@@ -138,6 +138,12 @@ describe("failure sentences (design §18.8)", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
+  it("says that installs are paused in the words of the notice", () => {
+    expect(render({ code: "PACKAGE_ID_CONFLICT", message: MESSAGE, detail: { reason: "installs-paused" } }).key).toBe("gitMarketplace.contentInventoryHeld");
+    expect(render({ code: "PACKAGE_ID_CONFLICT", message: MESSAGE, detail: { reason: "restart-ends-pause" } }).key).toBe("gitMarketplace.contentRestart");
+    expect(render({ code: "PACKAGE_ID_CONFLICT", message: MESSAGE }).key).toBe("gitMarketplace.error.idConflict");
+  });
+
   it("renders the reason-less sentence for a detail that does not belong to the code", () => {
     const plain = render({ code: "SOURCE_UNREACHABLE", message: MESSAGE });
     const foreign = render({ code: "SOURCE_UNREACHABLE", message: MESSAGE, detail: { reason: "token", host: "github.com" } });

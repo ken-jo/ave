@@ -31,7 +31,7 @@ const ANSWERS = [
   ["Independent local stdio MCP start with an explicit per-server route", "explicit on: contained with proven holder, pending while checking, otherwise refuse; explicit off: current exact local desktop owner choice and live owner check, otherwise deny", "same", "same"],
   ["Independent Windows extension start blocked solely by the verified MXC staging or protected-name limitation, or by a proven platform incompatibility with optional isolation", "exact local desktop question or valid trust receipt for the exact launch definition", "same (no reviewer)", "same"],
   ["explicit user ask rule", "ask the human; headless denies", "same", "same"],
-  ["headless ordinary host shell", "saved allow and live launch check; otherwise deny with one notice", "same", "same"],
+  ["headless ordinary host shell", "saved allow and live launch check; otherwise deny with one notice", "same", "same; with isolation off, everyday Git work, proven Git reads and a new repository need no saved allow (owner decision 2026-12-25)"],
   ["headless (no human), anything that would ask", "deny + \"do not retry\"", "same (the reviewer still decides first; a fallback to ask → deny)", "n/a"],
   ["W2 headless contained Bash or PowerShell", "allow a proven read-only command that chat runs without a card", "also contain a command that passes the chat containment check without unproven or destructive effects", "same"],
   ["W3 headless `write_file`, `edit_file`, `multi_edit` or `apply_patch`", "allow with a matching saved project Edit rule or persistent project approval covering the exact target path set", "same", "allow without a saved grant (owner decision 2026-12-24)"],
@@ -47,7 +47,7 @@ it("keeps every action and its answer in each mode, in order", () => {
 it("keeps the headless and floor rules behind the table", () => {
   const row = (action: string) => lines.find(line => line.startsWith(`| ${action}`));
   expect(row("질문† targets")).toContain("보호 파일, 위험한 삭제, 프로젝트 밖으로 나가는 링크는 매번 한 번만 허용한다.");
-  expect(row("headless ordinary host shell")).toContain("Mode, reviewer, read-only proof and remembered grants do not answer it.");
+  expect(row("headless ordinary host shell")).toContain("Mode, reviewer, read-only proof and remembered grants do not answer it, except as \"Git work in Allow mode without a person\" says.");
   expect(row("headless ordinary host shell")).toContain("A forced floor still denies, except the saved project rule on the Windows Git Bash plan (exact or literal token prefix, live launch evidence).");
   expect(row("PowerShell statement using provider-qualified variable notation")).toContain("A standalone Remove-PSDrive (rdr) takes the protected-path floor");
   expect(row("Independent local stdio MCP start")).toContain("No explicit host route for remote, headless or scheduled starts.");

@@ -1,4 +1,5 @@
 /** All app-only dispatch must pass callDeclaredAppOnlyTool and its shared ceiling; tests inject only a smaller deadline. */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { describe, expect, it, vi } from "vitest";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,16 @@ function runtimeWithAppVisibleTool(
   } as unknown as never);
   internals.methodMap.set(method, { pluginId: "test.plugin", handler });
   return rt;
+}
+
+/** As the coordinator does: a generation is admitted only inside the work that runs under its lease. */
+function leaseAdmission() {
+  const admitted = new AsyncLocalStorage<string>();
+  return {
+    isExactAdmitted: (_pluginId: string, generationId: string) => admitted.getStore() === generationId,
+    runWithLease: vi.fn((lease: { generation: { generationId: string } }, operation: () => Promise<unknown>) =>
+      admitted.run(lease.generation.generationId, operation)),
+  };
 }
 
 describe("PluginRuntime.callDeclaredAppOnlyTool — structural ceiling (#1553)", () => {
@@ -108,10 +119,7 @@ describe("PluginRuntime.callDeclaredAppOnlyTool — structural ceiling (#1553)",
       getActive: vi.fn(() => active),
       acquire: vi.fn(async () => ({ generation: predecessor, release })),
       acquireExact: vi.fn(async () => ({ generation: predecessor, release })),
-      runWithLease: vi.fn(async (
-        _lease: unknown,
-        operation: () => Promise<unknown>,
-      ) => operation()),
+      ...leaseAdmission(),
       replaceRuntime: vi.fn(),
     } as never);
 
@@ -193,10 +201,7 @@ describe("PluginRuntime.callDeclaredAppOnlyTool — structural ceiling (#1553)",
         }
         return { generation, release };
       }),
-      runWithLease: vi.fn(async (
-        _lease: unknown,
-        operation: () => Promise<unknown>,
-      ) => operation()),
+      ...leaseAdmission(),
       replaceRuntime: vi.fn(),
     } as never);
 

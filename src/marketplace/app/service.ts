@@ -1340,6 +1340,7 @@ export class MarketplaceService implements RetirementEntryLookup {
           entries.push({
             key: { sourceId: null, kind: item.kind, name: item.name },
             ...(item.repairAllowed && offer ? { reinstallSourceId: offer.sourceId } : {}),
+            ...(item.removeAllowed ? { removeAllowed: true } : {}),
             sourceOrigin: null,
             sourceLabel: null,
             displayName: item.name,
@@ -1603,7 +1604,8 @@ export class MarketplaceService implements RetirementEntryLookup {
     }
     const base = planPackage(row, version);
     if (installed?.held && (!installed.repairAllowed || adopt)) {
-      throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery prevents installation");
+      throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery prevents installation",
+        installed.installsPaused && { detail: { reason: "installs-paused" } });
     }
     const action: InstallAction = installed?.held
       ? { action: "replace", direction: "repair", from: null }
@@ -2028,7 +2030,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     }
     const installed = await this.installed(request.kind, request.name, "admission");
     const named = installed === null ? undefined : installed.sourceId === null ? null : this.viewSourceId(installed.sourceId);
-    if (!installed || named !== request.sourceId || installed.held && !installed.repairAllowed) {
+    if (!installed || named !== request.sourceId || installed.held && !installed.repairAllowed && !installed.removeAllowed) {
       const from = request.sourceId === null ? "without a source" : `from ${request.sourceId}`;
       throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${request.kind} ${request.name} is not installed ${from}`);
     }

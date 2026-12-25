@@ -85,7 +85,11 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
   const bound = entry.key.sourceId !== null;
   const unavailable = entry.state.state === "unavailable";
   const { reinstallSourceId } = entry;
-  const repair = useInstalledContent().marketplaceRepairPackages?.includes(`${entry.key.kind}:${entry.key.name}`);
+  const contentKey = `${entry.key.kind}:${entry.key.name}`;
+  const { marketplaceRecoveryPackages, marketplaceRepairPackages } = useInstalledContent();
+  const repair = marketplaceRepairPackages?.includes(contentKey);
+  // A listed package can also be unavailable without being installed, such as one for another platform.
+  const withheld = unavailable && (!bound || marketplaceRecoveryPackages?.includes(contentKey));
   const reinstall = repair && reinstallSourceId !== undefined && (
     <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => onReinstall(reinstallSourceId)}>
       {t("gitMarketplace.action.reinstall")}
@@ -108,7 +112,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
       {entry.incompatibility && (
         <p className="text-micro text-warning" data-testid="git-marketplace:card:incompatibility">{exclusionLabel(t, entry.incompatibility)}</p>
       )}
-      {unavailable && (
+      {withheld && (
         <p className="text-micro text-muted-foreground" data-testid="git-marketplace:card:unavailable">
           {t(reinstall && needsKeyAgain(entry.key) ? "gitMarketplace.state.keyAgain" : "gitMarketplace.state.withheld")}
         </p>
@@ -143,7 +147,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
           <button type="button" onClick={onOpen} className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))} data-testid="git-marketplace:card:state">
             {stateLabel(t, entry.state)}
           </button>
-        ) : (!unavailable || repair) && (
+        ) : (!unavailable || repair || entry.removeAllowed) && (
           <span className="ml-auto flex items-center gap-1.5">
             {reinstall}
             <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onUninstallUnbound}>

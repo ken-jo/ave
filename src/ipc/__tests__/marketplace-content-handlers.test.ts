@@ -75,7 +75,7 @@ const port = {
   servedFile: () => null,
 };
 const runtime = (service: typeof port) => ({
-  store: { list: () => [], lifecycle: () => [], hasRecoveryHold: () => false } as unknown as ContentStore,
+  store: { list: () => [], lifecycle: () => [], hasRecoveryHold: () => false, restartEndsPause: () => false } as unknown as ContentStore,
   service,
   reload: async () => {},
   removeAgentPluginData: async () => {},
@@ -85,7 +85,7 @@ const runtime = (service: typeof port) => ({
 });
 const installedDeps = (templates: unknown[] = [], selection: MarketplaceContentSelection = { status: "verified", selections: {} }) => ({
   pluginBundleLifecycle: { listRoutineTemplates: () => templates },
-  settingsService: { getSavedMarketplaceContentSelection: () => selection, onChanged: () => () => {} },
+  settingsService: { getSavedMarketplaceContentSelection: () => selection, deleteUnusedProviderKeys: async () => {}, onChanged: () => () => {} },
 } as unknown as IpcDeps);
 
 type SchemeHandler = (request: { url: string; headers: Headers; referrer: string }) => Promise<Response>;
@@ -127,7 +127,7 @@ describe("registerMarketplaceContentHandlers", () => {
     registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
       ...runtime(port), store: {
         lifecycle: () => [{ state: "withheld-ambiguous", target: { kind: "provider", name: "fixture-router", canRepair } }],
-        hasRecoveryHold: () => false,
+        hasRecoveryHold: () => false, restartEndsPause: () => false,
       } as unknown as ContentStore,
     }));
     await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
@@ -142,7 +142,7 @@ describe("registerMarketplaceContentHandlers", () => {
     registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
       ...runtime(port), store: {
         lifecycle: () => named ? [{ state: "withheld-ambiguous", target: { kind: "provider", name: "fixture-router", canRepair: false } }] : [],
-        hasRecoveryHold: () => true,
+        hasRecoveryHold: () => true, restartEndsPause: () => false,
       } as unknown as ContentStore,
     }));
     await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
@@ -175,8 +175,8 @@ describe("registerMarketplaceContentHandlers", () => {
   });
 });
 
-function settingsFixture(language = "en"): Pick<SettingsService, "getSavedMarketplaceContentSelection"> & { get(): { language: string } } {
-  return { get: () => ({ language }), getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {} }) };
+function settingsFixture(language = "en"): Pick<SettingsService, "getSavedMarketplaceContentSelection" | "deleteUnusedProviderKeys"> & { get(): { language: string } } {
+  return { get: () => ({ language }), getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {} }), deleteUnusedProviderKeys: async () => {} };
 }
 
 withSourceHostResources();

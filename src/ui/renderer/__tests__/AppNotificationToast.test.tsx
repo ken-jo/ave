@@ -72,6 +72,8 @@ describe("App notification history", () => {
       act(() => applyInstalledContent({ ...content, marketplaceRecoveryPackages: ["skill:review"], marketplaceRepairPackages: ["skill:review"] }));
       await user.click(screen.getByTestId("notification-bell"));
       expect(await screen.findByTestId("notification-history-row")).toHaveTextContent("일부 마켓플레이스 항목을 사용할 수 없습니다");
+      act(() => applyInstalledContent({ ...content, marketplaceRecoveryPackages: [], marketplaceInventoryHeld: true, marketplaceRestartNeeded: true }));
+      await waitFor(() => expect(screen.getByTestId("notification-history-row")).toHaveTextContent("남은 파일을 모두 제거했습니다"));
       act(() => applyInstalledContent(content));
       await waitFor(() => expect(screen.queryByTestId("notification-history-row")).toBeNull());
     } finally {

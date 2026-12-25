@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as lifecycleLog from "../../lifecycle-log.js";
 import { chmod, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeTestPluginRuntime, stopTestPluginRuntimes } from "../../__tests__/test-helpers.js";
@@ -541,7 +541,8 @@ export default async function createPlugin() {
   });
 
   describe("a kept switch-on that does not take place", () => {
-    const saved = async () => (JSON.parse(await readFile(registryPath, "utf-8")) as { plugins: { enabled: boolean }[] }).plugins[0]?.enabled;
+    // Read in one step: Ave renames over the file with a blocking wait, and a half-done read here would keep it locked meanwhile.
+    const saved = () => (JSON.parse(readFileSync(registryPath, "utf-8")) as { plugins: { enabled: boolean }[] }).plugins[0]?.enabled;
 
     /** Switched off and on again while the old process outlives every stop attempt; its end then settles the switch-on. */
     async function keepSwitchOn() {
@@ -571,7 +572,7 @@ export default async function createPlugin() {
       await vi.advanceTimersByTimeAsync(STOP_RETRY_WINDOW_MS);
       await on;
       vi.useRealTimers();
-      expect(await saved()).toBe(true);
+      expect(saved()).toBe(true);
       return { runtime, end, failToEnd };
     }
 
@@ -581,11 +582,52 @@ export default async function createPlugin() {
       registryCommitGate.refuseNext = () => {
         met = true;
         during();
-        vi.spyOn(process, "platform", "get").mockReturnValueOnce("win32");
+        // The spy answers undefined after its one value, so Windows keeps its own.
+        if (process.platform !== "win32") vi.spyOn(process, "platform", "get").mockReturnValueOnce("win32");
         throw Object.assign(new Error("registry.json is in use"), { code: "EPERM" });
       };
       return { met: () => met };
     }
+
+    function failRetirement(runtime: ReturnType<typeof makeRuntime>, phase: "runtime.stop" | "runtime.drain") {
+      const prepare = runtime.prepareRuntimeRetirement.bind(runtime);
+      const run = vi.fn(async () => { throw new Error("forced retirement failure"); });
+      const spy = vi.spyOn(runtime, "prepareRuntimeRetirement").mockImplementation((view, attempt) =>
+        prepare(view, attempt).map(step => step.phase === phase ? { ...step, run } : step));
+      return { run, restore: () => spy.mockRestore() };
+    }
+
+    it("is refused, not promised, when the retirement it waited behind has already failed", async () => {
+      const runtime = makeRuntime();
+      runtime.setGenerationAccess(makeLifecycle(runtime));
+      await runtime.startAll();
+      const retirement = failRetirement(runtime, "runtime.drain");
+      await expect(runtime.setPluginEnabled("se-plugin", false)).rejects.toThrow("generation retirement failed");
+      await vi.waitFor(() => expect(retirement.run).toHaveBeenCalledTimes(4));
+      const refused = await runtime.setPluginEnabled("se-plugin", true).then(() => undefined, (error: unknown) => error);
+      expect(refused).toMatchObject({ message: expect.stringContaining("shutdown is unconfirmed") });
+      expect(refused).not.toHaveProperty("code");
+      expect(retirement.run).toHaveBeenCalledTimes(9);
+      expect(saved()).toBe(false);
+      expect(runtime.listPluginCards()[0]).toMatchObject({ loadStatus: "failed", active: false });
+      expect(runtime.listPluginCards()[0]?.enableKept).not.toBe(true);
+
+      retirement.restore();
+      await runtime.setPluginEnabled("se-plugin", true);
+      await expect(runtime.call("se_ping")).resolves.toBe("pong");
+    }, 20_000);
+
+    it("is saved as off when it is repeated behind a retirement that then fails", async () => {
+      const { runtime, end } = await keepSwitchOn();
+      const retirement = failRetirement(runtime, "runtime.stop");
+      end();
+      await vi.waitFor(() => expect(retirement.run).toHaveBeenCalledTimes(1));
+      await expect(runtime.setPluginEnabled("se-plugin", true)).rejects.toThrow("shutdown is unconfirmed");
+      expect(saved()).toBe(false);
+      retirement.restore();
+      await runtime.setPluginEnabled("se-plugin", true);
+      expect(saved()).toBe(true);
+    }, 20_000);
 
     it("is saved as off when the start is refused and the file is locked once", async () => {
       const { end } = await keepSwitchOn();
@@ -593,7 +635,7 @@ export default async function createPlugin() {
       await writeFile(entry, `${await readFile(entry, "utf-8")}\n// changed after the install`);
       const lock = lockNextSave();
       end();
-      await vi.waitFor(async () => expect(await saved()).toBe(false), { timeout: 10_000 });
+      await vi.waitFor(() => expect(saved()).toBe(false), { timeout: 10_000 });
       expect(lock.met()).toBe(true);
     }, 20_000);
 
@@ -601,7 +643,7 @@ export default async function createPlugin() {
       const { failToEnd } = await keepSwitchOn();
       const lock = lockNextSave();
       failToEnd(new Error("stop failed"));
-      await vi.waitFor(async () => expect(await saved()).toBe(false), { timeout: 10_000 });
+      await vi.waitFor(() => expect(saved()).toBe(false), { timeout: 10_000 });
       expect(lock.met()).toBe(true);
     }, 20_000);
 
@@ -613,7 +655,7 @@ export default async function createPlugin() {
       await vi.waitFor(() => expect(lock.met()).toBe(true), { timeout: 10_000 });
       await quit;
       await withPluginInstallLock("se-plugin", async () => undefined);
-      expect(await saved()).toBe(true);
+      expect(saved()).toBe(true);
     }, 20_000);
   });
 
@@ -829,6 +871,136 @@ export default async function createPlugin() {
       expect(open().sort()).toEqual(["conversation-card", "other-plugin"]);
       turn.abort();
       await conversation;
+    }, 60_000);
+  });
+
+  describe("a person's switch-off while a call is open", () => {
+    const notes = (name: string) => join(testDir, name);
+    const source = (prefix: string, withStop: boolean) => `import { existsSync, writeFileSync } from "node:fs";
+export default async function createPlugin({ hostApi }) {
+  return { handlers: {
+    ${prefix}_ping: async () => "pong",
+    ${prefix}_hang: async () => {
+      writeFileSync(${JSON.stringify(notes(`${prefix}-begun`))}, "");
+      while (!existsSync(${JSON.stringify(notes(`${prefix}-go`))})) await new Promise(r => setTimeout(r, 20));
+      return "finished";
+    },
+    ${prefix}_ask: async () => { await hostApi.raiseAlert({ kind: "reply", key: "${prefix}" }); return "raised"; },
+  }, start: async () => {},${withStop ? ` stop: async () => {
+      hostApi.raiseAlert({ kind: "reply", key: "late" }).catch(() => {});
+      writeFileSync(${JSON.stringify(notes(`${prefix}-stopped`))}, "");
+    }` : ""} };
+}`;
+
+    async function install(id: string, prefix: string, withStop: boolean) {
+      const pluginDir = join(installedDir, id);
+      await mkdir(pluginDir, { recursive: true });
+      await writeFile(join(pluginDir, "entry.mjs"), source(prefix, withStop), "utf-8");
+      await writeFile(join(pluginDir, "plugin.json"), JSON.stringify(servedAgentPluginsDocument({
+        id, name: id, version: "1.0.0", entry: "entry.mjs", description: "switch-off test",
+        tools: ["ping", "hang", "ask"].map(name => ({
+          name: `${prefix}_${name}`, description: `${prefix}_${name} tool`, inputSchema: { type: "object", properties: {} },
+        })),
+      })), "utf-8");
+      const { receipt } = await buildInstallReceipt(pluginDir, {
+        pluginId: id, version: "1.0.0", installSource: "marketplace", artifactSha256: "a".repeat(64),
+        signerKeyId: "prod-v1", files: ["entry.mjs", "plugin.json"], installedAt: new Date(0).toISOString(),
+      });
+      await writeInstallReceipt(testDir, receipt);
+      return { id, manifestPath: join(pluginDir, "plugin.json"), enabled: true };
+    }
+
+    const exists = (name: string) => lstat(notes(name)).then(() => true, () => false);
+    const savedState = async () => (JSON.parse(await readFile(registryPath, "utf-8")) as { plugins: { id: string; enabled: boolean }[] })
+      .plugins.find(plugin => plugin.id === "se-plugin")?.enabled;
+
+    /** Two extensions in their own processes behind the production lifecycle. */
+    async function twoExtensions(withStop = true) {
+      const plugins = [await install("se-plugin", "se", withStop), await install("other-plugin", "other", true)];
+      await writeFile(registryPath, JSON.stringify({ version: 1, plugins }), "utf-8");
+      const page = { isDestroyed: () => false, send: vi.fn() };
+      const surface = testSurface(page);
+      const gate = new ApprovalGate(() => surface);
+      const permissionManager = new PermissionManager(join(testDir, "permissions.json"));
+      permissionManager.setMode("strict");
+      const raised = vi.fn(async () => ({ status: "raised" as const, alertId: "alert",
+        delivered: { card: true, osNotification: false, toast: false } }));
+      const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: installedDir }, {
+        installReceiptCacheRoot: testDir,
+        createHostApi: (pluginId, manifest, dataDir, incarnation) => {
+          const guarded = enforceMutatingEffects({ raiseAlert: raised }, {
+            pluginId, approvalGate: gate, permissionManager, assertActive: () => undefined,
+          });
+          return {
+            ...createNoopHostApiForTests(pluginId, manifest, dataDir),
+            raiseAlert: () => incarnation.trackOperation(guarded.raiseAlert()),
+          };
+        },
+      });
+      runtime.setGenerationAccess(makeLifecycle(runtime));
+      await runtime.startAll();
+      const call = (method: string) => runWithEffectGateContext(
+        { headless: false, approvalSurface: "interactive", toolName: method, sessionId: "session-1" },
+        async () => await runtime.call(method),
+      ).then(value => ({ value }), (error: Error) => ({ error: error.message }));
+      const open = () => gate.listPendingRendererRequests(surface).map(card => card.sourcePluginId);
+      const withdrawn = () => page.send.mock.calls.filter(([channel]) => channel === IPC_APPROVAL_SETTLED).length;
+      return { runtime, call, open, withdrawn, raised };
+    }
+
+    it.each([true, false])("ends the call and its process, and leaves the other extension's call alone (stop hook: %s)", async (withStop) => {
+      const h = await twoExtensions(withStop);
+      const cut = h.call("se_hang");
+      const kept = h.call("other_hang");
+      await vi.waitFor(async () => expect([await exists("se-begun"), await exists("other-begun")]).toEqual([true, true]), 10_000);
+
+      const from = Date.now();
+      await h.runtime.setPluginEnabled("se-plugin", false);
+      expect(Date.now() - from).toBeGreaterThanOrEqual(990);
+
+      expect(await cut).toEqual({ error: "extension switched off" });
+      expect(await exists("se-stopped")).toBe(withStop);
+      expect(await savedState()).toBe(false);
+      await writeFile(notes("other-go"), "");
+      expect(await kept).toEqual({ value: "finished" });
+      expect(await exists("other-stopped")).toBe(false);
+    }, 60_000);
+
+    it("takes the card of the waiting call along, and leaves the other extension's card alone", async () => {
+      const h = await twoExtensions();
+      const cut = h.call("se_ask");
+      const kept = h.call("other_ask");
+      await vi.waitFor(() => expect(h.open().sort()).toEqual(["other-plugin", "se-plugin"]), 10_000);
+      await h.runtime.setPluginEnabled("se-plugin", false);
+      expect(await cut).toEqual({ error: "extension switched off" });
+      expect(await exists("se-stopped")).toBe(true);
+      expect(h.open()).toEqual(["other-plugin"]);
+      expect(h.withdrawn()).toBe(1);
+      expect(h.raised).not.toHaveBeenCalled();
+      await h.runtime.setPluginEnabled("other-plugin", false);
+      expect(await kept).toEqual({ error: "extension switched off" });
+    }, 60_000);
+
+    it("lets a call finish that needs less than the second", async () => {
+      const h = await twoExtensions();
+      const running = h.call("se_hang");
+      await vi.waitFor(async () => expect(await exists("se-begun")).toBe(true), 10_000);
+      const off = h.runtime.setPluginEnabled("se-plugin", false);
+      await writeFile(notes("se-go"), "");
+      expect(await running).toEqual({ value: "finished" });
+      await off;
+      expect(await exists("se-stopped")).toBe(true);
+    }, 60_000);
+
+    it("takes a second switch-off and a switch-on during the wait in the order they were pressed", async () => {
+      const h = await twoExtensions();
+      const running = h.call("se_hang");
+      await vi.waitFor(async () => expect(await exists("se-begun")).toBe(true), 10_000);
+      const pressed = [false, false, true].map(enabled => h.runtime.setPluginEnabled("se-plugin", enabled));
+      expect(await running).toEqual({ error: "extension switched off" });
+      await Promise.all(pressed);
+      expect(await savedState()).toBe(true);
+      expect(await h.call("se_ping")).toEqual({ value: "pong" });
     }, 60_000);
   });
 

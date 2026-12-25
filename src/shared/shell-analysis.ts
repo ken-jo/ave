@@ -7,7 +7,7 @@ export type ShellWordPart =
   | { kind: "parameter"; name: string; quoted: boolean; index?: number | "@" }
   | { kind: "parameter-choice"; name: string; operator: "-" | ":-" | "+" | ":+"; operand: ShellWord; quoted: boolean }
   | { kind: "arithmetic-data"; variables: readonly string[] }
-  | { kind: "pattern"; value: string }
+  | { kind: "pattern"; value: string; /** One file that a loop found with the pattern, in quotes. */ single?: true }
   | { kind: "substitution"; body: ShellStatement; process: boolean; backquotes: boolean; quoted: boolean }
   | { kind: "unknown"; reason: string };
 export interface ShellWord { source: ShellSpan; parts: readonly ShellWordPart[]; preservesEmpty: boolean }
@@ -45,7 +45,7 @@ export type ShellStatement =
   | { kind: "if"; source: ShellSpan; condition: ShellStatement; consequent: ShellStatement; alternate: ShellStatement }
   | { kind: "while"; source: ShellSpan; condition: ShellStatement; body: ShellStatement; until: boolean }
   | { kind: "function"; source: ShellSpan; name: string; body: ShellStatement }
-  | { kind: "unsupported"; source: ShellSpan; reason: string; redirected?: { body: ShellStatement; redirects: readonly ShellRedirect[] } };
+  | { kind: "unsupported"; source: ShellSpan; reason: string; form: string; redirected?: { body: ShellStatement; redirects: readonly ShellRedirect[] } };
 
 export type ShellAnalysis = { ok: true; program: ShellStatement; totalTokens?: number } | { ok: false; reason: string };
 export interface PreparedShellAnalysis { readonly command: string; readonly analysis: ShellAnalysis }
@@ -72,6 +72,7 @@ export function displayShellWord(word: ShellWord): string {
 export function shellWordHasSingleField(word: ShellWord): boolean {
   return word.parts.every((part) => {
     if (part.kind === "literal" || part.kind === "unicode-escaped" || part.kind === "arithmetic-data") return true;
+    if (part.kind === "pattern") return part.single === true;
     if (part.kind === "parameter") return part.quoted && part.index !== "@" && part.name !== "@";
     if (part.kind === "substitution") return part.quoted && !part.process;
     if (part.kind === "parameter-choice") return part.quoted && shellWordHasSingleField(part.operand);
@@ -134,7 +135,8 @@ function span(node: ShellSyntaxNode, source: ShellSource): ShellSpan {
   return { start, end, raw: source.text.slice(from, to) };
 }
 function unsupported(node: ShellSyntaxNode, source: ShellSource): ShellStatement {
-  return { kind: "unsupported", source: span(node, source), reason: `Unsupported shell syntax: ${node.Type ?? "statement"}` };
+  const type = node.Type ?? "statement";
+  return { kind: "unsupported", source: span(node, source), reason: `Unsupported shell syntax: ${type}`, form: node.Select ? "SelectClause" : type };
 }
 export function analyzeShell(command: string, dialect: "bash" | "posix" = "bash", workLimits?: ShellParserLimits): ShellAnalysis {
   try {
@@ -190,7 +192,7 @@ function lowerStatement(node: ShellSyntaxNode, source: ShellSource): ShellStatem
       // Inherited input needs descriptor and consumption provenance; support only fixed output descriptors until execution owns that proof.
       if (redirects.some((redirect) => ![">", ">>", ">|", ">&", "&>", "&>>"].includes(value(redirect, "Op"))
         || (redirect.N && !/^0*[1-9][0-9]*$/.test(value(child(redirect, "N"), "Value"))))) {
-        return { kind: "unsupported", source: location, reason: "Unsupported compound input or dynamic descriptor redirection",
+        return { kind: "unsupported", source: location, reason: "Unsupported compound input or dynamic descriptor redirection", form: "CompoundInput",
           redirected: { body: statement, redirects: redirects.map(redirect => lowerRedirect(redirect, source)) } };
       }
       statement = { kind: "redirected", source: location, body: statement, redirects: redirects.map((redirect) => lowerRedirect(redirect, source)) };

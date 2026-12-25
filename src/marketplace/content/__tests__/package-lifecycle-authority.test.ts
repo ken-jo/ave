@@ -43,7 +43,7 @@ it("holds an unknown passive inventory when its ledger has disappeared", async (
     const bootSweep = await store.sweep();
     expect.soft(ledgerRecreatedAtSettingsBoot).toBe(false);
     expect.soft(bootSweep).toEqual([]);
-    expect.soft(store.lifecycle()).toContainEqual({ state: "withheld-ambiguous", target: { kind: "agent-plugin", name: "old-package", canRepair: false }, retained: [] });
+    expect.soft(store.lifecycle()).toContainEqual({ state: "withheld-ambiguous", target: { kind: "agent-plugin", name: "old-package", canRepair: false, canRemove: true }, retained: [] });
     expect.soft(existsSync(previous)).toBe(true);
     expect.soft(store.hasRecoveryHold()).toBe(true);
     const updated = await store.install(stage("new-package")).then(() => "committed", () => "refused");
@@ -126,6 +126,26 @@ it("withholds repair controls when the purported repair source cannot supply pro
     await expect(store.install(stagedMessaging(), { repair: true })).rejects.toThrow(/recovery requires an admitted repair|Marketplace content recovery required/);
     await expect(store.uninstall("messaging-connection", "fixture-chat", EMPTY_MARKETPLACE_POLICY)).rejects.toThrow(/Content recovery prevents removal|Marketplace content recovery required/);
     expect(readFileSync(settingsPath, "utf8")).toBe(JSON.stringify({ marketplace: [] }));
+  } finally {
+    vi.unstubAllEnvs();
+    await cleanupTmpDir(root);
+  }
+});
+
+it("names the pause as the reason, except for a held name that can be repaired or removed first", async () => {
+  const root = await mkdtemp(join(tmpdir(), "review-paused-install-"));
+  vi.stubEnv("AVE_HOME", root);
+  try {
+    const key = "messaging-connection:held-chat";
+    const store = await ContentStore.open({
+      root: join(root, "packages"),
+      settingsSelections: () => ({ status: "unavailable", repair: new Map([[key, null]]), repairProof: (asked) => asked === key ? "proof" : undefined }),
+      activation: createContentActivation({ settingsService: {} } as IpcDeps),
+    });
+    expect(store.hasRecoveryHold()).toBe(true);
+    const refusal = (name: string) => store.install(stagedMessaging("1.0.0", "a", name)).then(() => undefined, (error: unknown) => error);
+    expect(await refusal("other-chat")).toMatchObject({ code: "PACKAGE_ID_CONFLICT", detail: { reason: "installs-paused" } });
+    expect(await refusal("held-chat")).toMatchObject({ code: "PACKAGE_ID_CONFLICT", detail: undefined });
   } finally {
     vi.unstubAllEnvs();
     await cleanupTmpDir(root);

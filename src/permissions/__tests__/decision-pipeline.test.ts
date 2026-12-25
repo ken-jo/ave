@@ -525,6 +525,14 @@ describe("ordinary host permission matrix", () => {
       cells: MODES.map(() => "allow/headless-host-saved-rule") },
     { name: "headless unsaved", evidence: { headless: true, rules: { allow: "Memory allow" } },
       cells: MODES.map(() => "deny/headless-host-rule-required") },
+    { name: "headless git work", evidence: { headless: true, shell: { ...ordinaryHost, gitWorkOnly: true } },
+      cells: ["deny/headless-host-rule-required", "deny/headless-host-rule-required", "allow/allow-mode"] },
+    { name: "headless git work that uploads", evidence: { headless: true, shell: { ...ordinaryHost, gitWorkOnly: true }, exfiltration: { reason: "upload" } },
+      cells: MODES.map(() => "deny/headless-host-rule-required") },
+    { name: "headless git work under an unreadable restriction", evidence: { headless: true, shell: { ...ordinaryHost, gitWorkOnly: true }, ruleAnalysisAsk: "Uninspected restriction" },
+      cells: MODES.map(() => "deny/headless-host-rule-required") },
+    { name: "headless git work with a matching ask", evidence: { headless: true, shell: { ...ordinaryHost, gitWorkOnly: true }, rules: { ask: "Saved ask" } },
+      cells: MODES.map(() => "deny/rule-ask-no-approver") },
   ] satisfies readonly { name: string; evidence: Partial<PermissionDecisionRequest>; cells: readonly string[] }[];
 
   it.each(cases)("$name follows the three mode cells", ({ evidence, cells }) => {

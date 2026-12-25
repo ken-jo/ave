@@ -241,6 +241,8 @@ export interface ContentStoreOptions {
   sharedAuthority?: object;
   settingsSelections?: () => MarketplaceContentSelection;
   hasRetainedInventory?: () => Promise<boolean>;
+  /** Rejects while a stored sign-in of the Agent Plugin remains. */
+  revokeAgentPluginOAuth?: (name: string) => Promise<void>;
   prepareProjection?: (content: { loaded: LoadedContent[]; broken: BrokenContent[] }) => PreparedContentProjection;
 }
 
@@ -349,6 +351,10 @@ export class ContentStore {
     return this.ledger.hasRecoveryHold();
   }
 
+  restartEndsPause(): boolean {
+    return this.ledger.restartEndsPause;
+  }
+
   list(): LedgerEntry[] {
     return this.ledger.list();
   }
@@ -400,11 +406,13 @@ export class ContentStore {
       }
       const state = this.ledger.lifecycle(plan.kind, plan.name);
       const repairing = state.state === "repairing" || state.state === "withheld-ambiguous";
-      if ((repairing && (!options.repair || !state.target.canRepair || options.adopt))
+      // A held name that can be repaired or removed is the person's first step, also during a pause.
+      const paused = this.hasRecoveryHold() && !(repairing && state.target.canRepair);
+      if (paused || (repairing && (!options.repair || !state.target.canRepair || options.adopt))
         || state.state === "replacing" || state.state === "settled" && state.pendingRollback) {
-        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair");
+        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair",
+          paused ? { detail: { reason: this.restartEndsPause() ? "restart-ends-pause" : "installs-paused" } } : undefined);
       }
-      if (this.hasRecoveryHold() && !repairing) throw new Error("Marketplace content inventory unavailable");
       const admission = await this.settingsAdmission(plan.kind, plan.name, options.repair === true);
       const validateSettingsSelection = admission?.validate;
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
@@ -598,6 +606,17 @@ export class ContentStore {
         assertNotRequiredByPolicy(policy, kind, name, requiredByPolicy(policy, kind, name)?.source ?? null, "uninstall");
         await this.ledger.removeLeftover(kind, name);
         return leftover;
+      }
+      const unlisted = this.ledger.lifecycle(kind, name);
+      if (unlisted.state === "withheld-ambiguous" && unlisted.target.canRemove) {
+        assertNotRequiredByPolicy(policy, kind, name, requiredByPolicy(policy, kind, name)?.source ?? null, "uninstall");
+        // The sign-in goes first: without the files nothing would name it, and it would hold every install.
+        if (kind === "agent-plugin") await this.options.revokeAgentPluginOAuth?.(name);
+        await this.ledger.removeLeftover(kind, name);
+        await this.ledger.refreshMissingInventory(this.options.hasRetainedInventory);
+        const rest = this.ledger.lifecycle(kind, name);
+        // The last files are gone: the ordinary removal can now also drop the selection.
+        if (rest.state !== "withheld-ambiguous" || !rest.target.canRepair) return unlisted.target;
       }
       const state = this.ledger.lifecycle(kind, name);
       if (state.state === "removed" || state.state === "settled" && !state.generation) return null;

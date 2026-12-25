@@ -556,6 +556,11 @@ export async function gateMutatingEffect(params: {
     assertTargets();
     return;
   }
+  // An alert the extension declares and the person allowed for its install source is not asked again inside a tool call (owner decision
+  // 2026-12-25). Denials, forced floors and ask rules come before an answer like this one.
+  if (params.methodPath === "raiseAlert" && permission.decision !== "allow" && await params.standaloneScope?.(params.methodPath, params.target) === true) {
+    permission = manager.resolveRememberedPermission(permission, "The user allowed this extension's alerts.");
+  }
   if (attributed && ctx.onceGrants.has(key) || remembered && remembered !== "deny-always") {
     permission = manager.resolveRememberedPermission(permission, "The user approved this exact effect.");
   }

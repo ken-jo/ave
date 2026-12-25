@@ -1124,7 +1124,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         data-testid={`plugin-config:stopping:${selectedPlugin.id}`}
                         className="text-micro text-muted-foreground"
                       >
-                        {t("pluginConfigTab.stopping")}
+                        {t("pluginConfigTab.statusStopping")}
                       </span>
                     )}
                     {selectedPlugin.enableKept && !selectedPluginStopping && (

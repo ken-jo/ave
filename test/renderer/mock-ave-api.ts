@@ -688,6 +688,8 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     // Nothing is env-forced by default: a test that cares about the forced notice says so explicitly,
     // and every other test gets the ordinary case rather than a rejected promise from a missing method.
     envForcedSettings: vi.fn(async () => overrides.envForcedSettings ?? []),
+    takeDamagedSettingsNotice: vi.fn(async () => false),
+    revealDamagedSettings: vi.fn(async () => undefined),
     getModelCatalog: vi.fn(async (): Promise<ModelCatalogIpcResult> => overrides.modelCatalog ?? { ok: false, error: "catalog-unavailable" }),
     telemetryAllowedHosts: vi.fn(async () => overrides.telemetryAllowedHosts ?? ["localhost"]),
     onSettingsUpdated: vi.fn((handler: (settings: unknown) => void) => {
