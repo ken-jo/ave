@@ -69,6 +69,24 @@ describe("network operands", () => {
     ])("git bash refuses %s, where a file is meant", (command) => expect(bash(command)).not.toBeNull());
   });
 
+  const quoted = (word: string) => bash(`git clone '${word}'`);
+  it.each([
+    "https://example.invalid/a..b/repo.git", "https://example.invalid/..a/repo.git", "https://example.invalid/%2e%2e/%2e%2e/repo.git", "ssh://git@example.invalid/a..b", "git@example.invalid:me/a..b",
+  ])("reads %s, which has no parent segment, as an address", (word) => {
+    expect([quoted(word), powershell(`git clone ${word}`), isNetworkUrlOperand(word) || isGitSshRepository(["git", "clone", word], 2)]).toEqual([null, null, true]);
+  });
+
+  const parents = [
+    "https://example.invalid/../../../x", "https://example.invalid/a/../../../../x", "https://example.invalid/..", "https://../../../x", "ssh://git@example.invalid/../../../x",
+    "https://example.invalid?/../../../x", "https://example.invalid#/../../../x",
+    "https://example.invalid/..\\..\\..\\x", "https://example.invalid\\a", "https://example.invalid/a\\b", "ssh://git@example.invalid/a\\..\\..\\..\\x",
+    "git@example.invalid:../x", "git@example.invalid:me/../../x", "git@example.invalid:..", "git@example.invalid:..\\x", "git@example.invalid:me\\x",
+  ];
+  it.each(parents)("keeps %s, with a parent segment or a backslash, a path", (word) => {
+    expect([isNetworkUrlOperand(word), isGitSshRepository(["git", "clone", word], 2)]).toEqual([false, false]);
+  });
+  it.runIf(process.platform === "win32").each(parents)("git bash refuses %s on Windows", (word) => expect(quoted(word)).not.toBeNull());
+
   it("still asks about a folder outside the project beside an address", () => {
     for (const run of [bash, powershell]) {
       expect(run("git clone https://example.invalid/me/repo.git ../outside")).toBe("sandbox-boundary");
