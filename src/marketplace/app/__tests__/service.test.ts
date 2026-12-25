@@ -1820,6 +1820,29 @@ describe("MarketplaceService", () => {
     expect(await listed()).toEqual([expect.objectContaining({ sourceId: "beta-tools", name: "review", required: true, state: "installed" })]);
   });
 
+  it("refuses every content install with the pause as the reason while files have no record, and a used name with its own", async () => {
+    await addMarket(market("1.0.0", "acme-tools", { font: true }).url);
+    await addMarket(market("1.0.0", "beta-tools").url);
+    const refusal = async (key: { sourceId: string; kind: "skill" | "font"; name: string }) => {
+      try {
+        await service.executeInstall((await service.planInstall(key)).planId);
+      } catch (error) {
+        return error;
+      }
+    };
+    const review = { sourceId: "acme-tools", kind: "skill", name: "review" } as const;
+    expect(await refusal(review)).toBeUndefined();
+    expect(await refusal({ ...review, sourceId: "beta-tools" })).toMatchObject({ code: "PACKAGE_ID_CONFLICT", detail: undefined });
+    await service.close();
+    // The ledger is gone and the files of the skill stay.
+    rmSync(join(root, "packages", "ledger.json"));
+    await build();
+    expect(store.hasRecoveryHold()).toBe(true);
+    for (const key of [review, { sourceId: "acme-tools", kind: "font", name: "harbor" } as const]) {
+      expect(await refusal(key), key.name).toMatchObject({ code: "PACKAGE_ID_CONFLICT", detail: { reason: "installs-paused" } });
+    }
+  });
+
   it("removes a source and lists what it installed as source-removed", async () => {
     const { url } = market();
     await addMarket(url);

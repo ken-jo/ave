@@ -355,7 +355,7 @@ describe("installed content mutation admission", () => {
       expect(contentInstallRecords(restarted.content)).toEqual([
         {
           kind: "provider", name: PROVIDER_PRESET.providerId, sourceId: null, originCommit: null,
-          version: null, held: true, ...(source === "appeared" && { repairAllowed: true }),
+          version: null, held: true, ...(source === "appeared" ? { repairAllowed: true } : { installsPaused: true }),
         },
       ]);
       expect(existsSync(join(packages, "ledger.json"))).toBe(false);

@@ -83,7 +83,7 @@ describe("content inventory loss", () => {
         if (!(error instanceof MarketplaceError)) throw error;
         return `${error.code}: ${error.message}`;
       });
-      expect(outcome).toBe(expected === "installed" ? "installed" : "PACKAGE_ID_CONFLICT: Content recovery requires an admitted repair");
+      expect(outcome).toBe(expected === "installed" ? "installed" : "PACKAGE_ID_CONFLICT: Marketplace content inventory unavailable");
     } finally {
       if (process.platform !== "win32") vi.unstubAllEnvs();
     }
