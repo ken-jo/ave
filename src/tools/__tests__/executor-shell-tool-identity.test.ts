@@ -1,7 +1,8 @@
 // Name-based structural analysis covers plugin and external shell-shaped tools; canonical identity only seals builtin plans.
 // Sandbox wrapping is builtin-only, while path containment covers every command-bearing input.
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { mkdtempSync } from "node:fs";
@@ -183,5 +184,20 @@ describe("sandbox wrapping answers a DIFFERENT question — builtin bash/powersh
     const state = resolveReviewerSandboxCacheState("builtin", "shell_probe");
     expect(state.substrate).toBe("in-process");
     expect(state.wrapped).toBe(false);
+  });
+
+  it.each([
+    ["en", "[Bash AST blocked] Ave cannot read this shell form: arithmetic as a command, `((…))` or `let`. (pattern: shell-analysis) Rule: bash-ast/shell-analysis. Running the same command again will not help. The form is the reason, not the task. Write the same work without it, for example as separate commands. Each command is checked as usual and can still be refused."],
+    ["ko", "[Bash AST 차단] Ave가 읽지 못하는 셸 문법입니다: 명령으로 쓴 산술식 `((…))`, `let`. (pattern: shell-analysis) Rule: bash-ast/shell-analysis. 같은 명령을 다시 실행해도 통과하지 않습니다. 작업이 아니라 이 문법 때문에 차단되었습니다. 이 문법을 쓰지 말고 같은 작업을 다시 작성하세요. 예를 들어 명령을 나누어 하나씩 실행하세요. 각 명령은 평소대로 검사하며, 차단될 수도 있습니다."],
+  ] as const)("says what helps when only the form is unknown (%s)", async (locale, text) => {
+    const before = getLocale();
+    onTestFinished(() => { setLocale(before); });
+    setLocale(locale);
+    const form = await runProbe("bash", "let a=1");
+    expect(form.result).toMatchObject({ is_error: true, content: text });
+    expect(form.executeSpy).not.toHaveBeenCalled();
+    const rule = await runProbe("bash", "sudo echo a; let a=1");
+    expect(rule.result.content).toContain("bash-ast/sudo-escalation");
+    expect(rule.result.content).toContain(t("be_executor.denialRestructureCommand"));
   });
 });
