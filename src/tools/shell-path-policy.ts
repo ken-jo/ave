@@ -1807,10 +1807,16 @@ function filePatternOf(word: ShellWord | undefined): FilePattern | undefined {
   return signs?.every((entry) => entry !== undefined) ? readFilePattern(signs, false) : undefined;
 }
 
+/** The same for a PowerShell provider path, whose `*` also finds a leading dot. */
+export function wildcardFilePattern(path: string): FilePattern | undefined {
+  const closer = path.lastIndexOf("]");
+  return readFilePattern([...path].map((char, index) => ({ char, sign: "*?".includes(char) || char === "[" && index < closer })), true);
+}
+
 /** A file pattern in the last part of a path whose folder is written out. `name` stands for the files it finds; nothing is read to expand it. */
-function readFilePattern(signs: readonly { char: string; sign: boolean }[], findsDots: boolean): FilePattern | undefined {
+function readFilePattern(signs: readonly { char: string; sign: boolean }[], powerShell: boolean): FilePattern | undefined {
   if (!signs.some(({ sign }) => sign)) return undefined;
-  const separates = ({ char }: { char: string }): boolean => char === "/" || process.platform === "win32" && char === "\\";
+  const separates = ({ char }: { char: string }): boolean => char === "/" || (powerShell || process.platform === "win32") && char === "\\";
   const text = (part: typeof signs): string => part.map(({ char }) => char).join("");
   const first = signs.findIndex(({ sign }) => sign);
   const start = signs.findLastIndex((entry, index) => index < first && separates(entry)) + 1;
@@ -1827,9 +1833,9 @@ function readFilePattern(signs: readonly { char: string; sign: boolean }[], find
     expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" ? "." : ".*";
     if (sign && char === "[") closer = signs.findLastIndex((entry, at) => at < end && entry.char === "]");
   }
-  const pattern = new RegExp(`^${expression}$`, findsDots ? "siu" : "su");
+  const pattern = new RegExp(`^${expression}$`, powerShell ? "siu" : "su");
   // A leading dot is found only by a written dot.
-  return { folder: text(signs.slice(0, start)), name, tail: text(signs.slice(end)), matches: (candidate) => (findsDots || candidate.startsWith(".") === name.startsWith(".")) && pattern.test(candidate) };
+  return { folder: text(signs.slice(0, start)), name, tail: text(signs.slice(end)), matches: (candidate) => (powerShell || candidate.startsWith(".") === name.startsWith(".")) && pattern.test(candidate) };
 }
 
 /** Folders listed for the file patterns of one command. */
