@@ -1564,14 +1564,14 @@ export function isNetworkUrlOperand(value: string): boolean {
   return NETWORK_URL_OPERAND.test(value) && keepsItsSegments(value.slice(value.indexOf("//") + 2));
 }
 
-const withGitFlags = (table: GitOptionTable, flags: readonly string[], short: GitOptionTable["short"]): GitOptionTable =>
-  ({ values: table.values, flags: [...table.flags, ...flags], short: { ...table.short, ...short } });
+const everydayGitWith = (verb: string, flags: readonly string[], short: GitOptionTable["short"]): GitOptionTable =>
+  ({ values: EVERYDAY_GIT[verb]?.values ?? [], flags: [...EVERYDAY_GIT[verb]?.flags ?? [], ...flags], short: { ...EVERYDAY_GIT[verb]?.short, ...short } });
 // Commands whose first operand is another repository.
 const GIT_REMOTE_COMMANDS: Readonly<Record<string, GitOptionTable>> = {
   clone: GIT_CLONE_OPTIONS,
-  fetch: withGitFlags(EVERYDAY_GIT.fetch!, ["force", "prune"], { f: "force", p: "prune" }),
-  pull: withGitFlags(EVERYDAY_GIT.pull!, ["force", "prune", "rebase"], { f: "force", p: "prune", r: "rebase" }),
-  push: withGitFlags(EVERYDAY_GIT.push!, ["force", "force-with-lease", "delete", "mirror", "prune"], { f: "force", d: "delete" }),
+  fetch: everydayGitWith("fetch", ["force", "prune"], { f: "force", p: "prune" }),
+  pull: everydayGitWith("pull", ["force", "prune", "rebase"], { f: "force", p: "prune", r: "rebase" }),
+  push: everydayGitWith("push", ["force", "force-with-lease", "delete", "mirror", "prune"], { f: "force", d: "delete" }),
   "ls-remote": { values: ["sort"], flags: ["heads", "branches", "tags", "refs", "quiet", "exit-code", "symref"], short: { h: "heads", b: "branches", t: "tags", q: "quiet" } },
 };
 // The same after the remote's name.
@@ -1586,7 +1586,7 @@ export function isGitSshRepository(argv: readonly (string | undefined)[], index:
   const path = SSH_REPOSITORY.exec(argv[index] ?? "")?.[1];
   if (path === undefined || !keepsItsSegments(path) || !/^git(?:\.exe)?$/i.test(stripCommandPath(argv[0] ?? ""))) return false;
   let start = 1;
-  while (argv[start] === "-C" || argv[start] === "-c" || HARMLESS_GIT_OPTIONS.has(argv[start] ?? "")) start += /^-c$/i.test(argv[start]!) ? 2 : 1;
+  while (argv[start] === "-C" || argv[start] === "-c" || HARMLESS_GIT_OPTIONS.has(argv[start] ?? "")) start += /^-c$/i.test(argv[start] ?? "") ? 2 : 1;
   const remote = argv[start] === "remote";
   const table = remote ? GIT_REMOTE_SUBCOMMANDS[argv[start + 1] ?? ""] : GIT_REMOTE_COMMANDS[argv[start] ?? ""];
   if (table === undefined) return false;
