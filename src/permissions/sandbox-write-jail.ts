@@ -1,4 +1,5 @@
 // The write jail is the canonical union of plugin DATA storage and user-authorized directories; never grant the plugin root containing executable bundles or manifests, since self-rewrite enables later host execution. Reads use separate policy.
+import { existsSync } from "node:fs";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { aveHome } from "../shared/ave-home.js";
 import { baseAllowedDirectories } from "./base-allowed-directories.js";
@@ -22,7 +23,8 @@ export function deriveSandboxWritePaths(input: SandboxWriteJailInput, sessionId?
     raw.push(input.ownerPluginSandboxRoot);
   }
   for (const dir of input.allowedDirectories) {
-    if (dir !== "") raw.push(dir);
+    // An allowed folder that was deleted keeps its grant but is no write root: a container cannot start on it. The Windows plan leaves absent folders out itself.
+    if (dir !== "" && (process.platform === "win32" || existsSync(dir))) raw.push(dir);
   }
 
   const seen = new Set<string>();

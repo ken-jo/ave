@@ -115,6 +115,39 @@ describe("GitMarketplaceTab browse", () => {
     expect(within(card).getAllByRole("button")).toEqual([expect.objectContaining({ disabled: true })]);
     expect(fake.market.uninstall).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["a source offers it", "provider", "fixture-router", "team", ["다시 설치", "제거"], true],
+    ["no source offers it", "provider", "fixture-router", undefined, ["제거"], true],
+    ["it is a provider Ave has built in", "provider", "openai", "team", ["다시 설치", "제거"], false],
+    ["it is a skill", "skill", "review", "team", ["다시 설치", "제거"], false],
+    ["the organization requires it", "skill", "review", "team", ["다시 설치"], false, true],
+    ["the organization requires it and its source is gone", "skill", "review", undefined, [], false, true],
+  ] as const)("shows only the buttons that work for a withheld package known by name when %s", async (_case, kind, name, reinstallSourceId, buttons, keyAgain, required?: boolean) => {
+    const item = { ...entry(null, kind, name, { state: { state: "unavailable" }, sourceOrigin: null, sourceLabel: null, required: required === true }), ...(reinstallSourceId ? { reinstallSourceId } : {}) };
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    const offered = entry("team", kind, name, { state: { state: "unavailable" } });
+    fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(offered) });
+    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], marketplaceRecoveryPackages: [`${kind}:${name}`], marketplaceRepairPackages: [`${kind}:${name}`] } as never);
+    try {
+      renderTab(fake);
+      fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+      const card = await screen.findByTestId(`git-marketplace:card:unbound:${kind}:${name}`);
+      const actions = within(card).queryAllByRole("button").filter((button) => !(button as HTMLButtonElement).disabled);
+      expect(actions.map((button) => button.textContent)).toEqual(buttons);
+      expect(within(card).queryByText("API 키를 쓰는 제공자는 다시 설치한 뒤 키를 다시 입력해야 합니다.") !== null).toBe(keyAgain);
+      if (reinstallSourceId) {
+        fireEvent.click(within(card).getByRole("button", { name: "다시 설치" }));
+        await waitFor(() => expect(fake.market.packageDetail).toHaveBeenCalledWith({ sourceId: "team", kind, name }));
+      } else if (!required) {
+        fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+        await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith(item.key));
+      }
+    } finally {
+      act(() => resetInstalledContentForTests());
+    }
+  });
+
   it("shows the authored folder version and labels the generated receipt in the package sheet", async () => {
     const receipt = `0.0.0+t${"a".repeat(64)}`;
     const item = entry("team", "agent-plugin", "notes", { state: { state: "install", version: receipt } });

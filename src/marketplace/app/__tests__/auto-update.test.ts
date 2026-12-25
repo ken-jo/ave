@@ -12,6 +12,9 @@ import { sha256Hex as sha } from "../../__tests__/fixtures/package-files.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 import { scrubMarketplaceStrings } from "../../errors.js";
 import { classifyUpdate, type AutoUpdateSettings } from "../../updates/eligibility.js";
+import { emptyUpdateHistory, type PackageUpdateRecord, type UpdateHistory } from "../../updates/history.js";
+import { AppliedDefaults } from "../../boot-installs/applied.js";
+import { startMarketplaceBackground } from "../background.js";
 import type { ApplyDecision } from "../service.js";
 
 const RELEASE = { release: { repo: "acme/alpha", sha256: sha("never fetched") } };
@@ -32,12 +35,13 @@ const ALERTS = {
   kinds: [{ id: "digest", label: { en: "Morning digest" }, defaultEnabled: true, visibility: "summary-only", summary: { en: "Ready." }, prompt: { en: "Ready." } }],
 };
 
-function pluginFiles(options: { capabilities?: string[]; hook?: boolean; alerts?: boolean } = {}): Record<string, string> {
+function pluginFiles(options: { version?: string; capabilities?: string[]; hook?: boolean; alerts?: boolean } = {}): Record<string, string> {
+  const version = options.version ?? "1.0.0";
   const auth = authority(options.capabilities ?? ["notes:read"]);
   const extension = { displayName: "alpha", entry: "dist/index.js", ...auth, ...(options.hook ? { hooks: [{ id: "audit", path: "dist/hooks/audit.json" }] } : {}), ...(options.alerts ? { alerts: ALERTS } : {}) };
   return {
-    "plugins/alpha/plugin.json": `${JSON.stringify({ name: "alpha", version: "1.0.0", description: "alpha", extensions: { "ai.agent-connector.ave": extension } }, null, 2)}\n`,
-    "plugins/alpha/ave-package.json": `${JSON.stringify({ schemaVersion: 2, kind: "plugin", name: "alpha", version: "1.0.0", minAppVersion: "0.14.0", hostProtocol: "5", payload: { authority: auth, artifact: RELEASE } })}\n`,
+    "plugins/alpha/plugin.json": `${JSON.stringify({ name: "alpha", version, description: "alpha", extensions: { "ai.agent-connector.ave": extension } }, null, 2)}\n`,
+    "plugins/alpha/ave-package.json": `${JSON.stringify({ schemaVersion: 2, kind: "plugin", name: "alpha", version, minAppVersion: "0.14.0", hostProtocol: "5", payload: { authority: auth, artifact: RELEASE } })}\n`,
     ...(options.hook ? HOOK : {}),
   };
 }
@@ -131,6 +135,173 @@ describe("a folder's refresh (§18.7.6)", () => {
   });
 });
 
+describe("an update installed at an earlier start (§18.7.5)", () => {
+  type Start = "running" | "starting" | "off" | "stopped";
+  const ID = "team:plugin:alpha";
+
+  const recordedAs = (state: PackageUpdateRecord["state"], at = Date.now()): UpdateHistory => ({
+    ...emptyUpdateHistory(),
+    packages: { [ID]: { to: "1.0.0", from: "0.9.0", displayName: "alpha", state, attempts: 0, appliedAt: new Date(at).toISOString() } },
+  });
+
+  /** Starts the scheduler on the real service; `end` finishes a start still in progress. */
+  async function startWith(recorded: PackageUpdateRecord["state"] | UpdateHistory, initial: Start, online = true, whileReading?: (id: string, end: (next: Start) => void, state: () => string | undefined) => Promise<void>) {
+    let start = initial;
+    let finish = () => {};
+    const ended = new Promise<void>((resolve) => { finish = resolve; });
+    Object.assign(harness.installers.plugin, {
+      running: () => start === "running",
+      switchedOff: () => start === "off",
+      pendingStart: () => (start === "starting" ? ended : null),
+    });
+    const history = structuredClone(typeof recorded === "string" ? recordedAs(recorded) : recorded);
+    let saved = history;
+    const lists: string[][] = [];
+    const announced: string[] = [];
+    const state = () => saved.packages[ID]?.state;
+    const end = (next: Start) => { start = next; finish(); };
+    if (whileReading) {
+      const read = harness.service.appliedState.bind(harness.service);
+      vi.spyOn(harness.service, "appliedState").mockImplementation(async (key, to) => {
+        await whileReading(key.name, end, state);
+        return key.name === "alpha" ? read(key, to) : { state: "applied" };
+      });
+    }
+    // This rig has no git source to sync.
+    vi.spyOn(harness.service, "discover").mockResolvedValue(online ? { result: "ok", reached: ["team"] } : { result: "offline", reached: [] });
+    const background = startMarketplaceBackground({
+      service: async () => harness.service,
+      appliedDefaults: () => AppliedDefaults.open(join(root, "applied-defaults.json")),
+      defaults: [],
+      settings: () => ({ updateNotices: true, autoUpdate: true }),
+      activity: { isBusy: () => false, onIdle: () => () => {} },
+      history: { load: async () => ({ history, reset: false }), save: async (next) => { saved = structuredClone(next); } },
+      publishStatus: () => {},
+      publishNotice: (notice) => announced.push(...(notice.autoUpdated ?? []).map((update) => update.state)),
+      publishUpdates: (updates) => lists.push(updates.map((update) => `${update.key.name}: ${update.state}`)),
+      publishUpdateStatus: () => {},
+      onResume: () => () => {},
+      log: { info: () => {}, warn: () => {} },
+    });
+    onTestFinished(() => background.stop());
+    await background.started;
+    return { lists, announced, saved: () => saved, state, stop: () => background.stop(), end };
+  }
+
+  it("is not listed while the extension still starts, nor once it runs", async () => {
+    const start = await startWith("applied", "starting");
+    start.end("running");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(start.lists).toEqual([]);
+    expect(start.state()).toBe("applied");
+  });
+
+  it("is listed once the extension failed to start", async () => {
+    const start = await startWith("applied", "starting");
+    expect(start.lists).toEqual([]);
+    start.end("stopped");
+    await vi.waitFor(() => expect(start.lists).toEqual([["alpha: applied-not-running"]]));
+    expect(start.state()).toBe("applied-not-running");
+  });
+
+  it("leaves the list when an extension that needed a restart runs after it", async () => {
+    const start = await startWith("applied-not-running", "starting");
+    start.end("running");
+    await vi.waitFor(() => expect(start.state()).toBe("applied"));
+    expect(start.lists).toEqual([]);
+  });
+
+  it("is never listed from the update in the running app through two later starts", async () => {
+    await edit({ "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    const updated = await startWith(emptyUpdateHistory(), "starting");
+    await vi.waitFor(() => expect(updated.announced).toEqual(["applied"]));
+    let start = updated;
+    for (const name of ["update", "first restart", "later start"]) {
+      if (name !== "update") start = await startWith(start.saved(), "starting");
+      start.end("running");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(start.lists.flat(), name).toEqual([]);
+      expect(start.state(), name).toBe("applied");
+      start.stop();
+    }
+  });
+
+  it("is listed when the extension does not come up after an update in the running app", async () => {
+    await edit({ "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    const start = await startWith(emptyUpdateHistory(), "starting");
+    await vi.waitFor(() => expect(start.announced).toEqual(["applied"]));
+    expect(start.lists.flat()).toEqual([]);
+    start.end("stopped");
+    await vi.waitFor(() => expect(start.lists.at(-1)).toEqual(["alpha: applied-not-running"]));
+  });
+
+  it.each([
+    ["is still listed when the extension fails to start", "stopped", ["alpha: applied-not-running"], "applied-not-running"],
+    ["clears when the extension runs", "running", [], undefined],
+  ] as const)("stored more than a day ago %s", async (_name, end, listed, state) => {
+    const start = await startWith(recordedAs("applied-not-running", Date.now() - 30 * 60 * 60_000), "starting");
+    expect(start.lists).toEqual([]);
+    start.end(end);
+    await vi.waitFor(() => expect(start.state()).toBe(end === "running" ? "applied" : "applied-not-running"));
+    await vi.waitFor(() => expect(start.lists.flat()).toEqual(listed));
+    start.stop();
+    const later = await startWith(start.saved(), end);
+    expect(later.lists.flat()).toEqual(listed);
+    expect(later.state()).toBe(state);
+  });
+
+  it.each(["at a start without a connection", "after an update in the running app"])("is listed at the next start when Ave quits while the extension starts %s", async (when) => {
+    const update = when.startsWith("after");
+    if (update) await edit({ "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    const start = await startWith(update ? emptyUpdateHistory() : "applied-not-running", "starting", update);
+    if (update) await vi.waitFor(() => expect(start.announced).toEqual(["applied"]));
+    expect(start.lists.flat()).toEqual([]);
+    start.stop();
+    expect((await startWith(start.saved(), "stopped", false)).lists).toEqual([["alpha: applied-not-running"]]);
+  });
+
+  it("clears when its extension comes up while the next stored entry is still read", async () => {
+    const recorded = recordedAs("applied-not-running");
+    recorded.packages["team:plugin:beta"] = { ...recordedAs("applied-not-running").packages[ID], to: "1.0.0", state: "applied-not-running", attempts: 0, displayName: "beta" };
+    const start = await startWith(recorded, "starting", false, async (name, end, state) => {
+      if (name !== "beta") return;
+      end("running");
+      await vi.waitFor(() => expect(state()).toBe("applied"));
+    });
+    expect(start.lists.flat()).toEqual([]);
+    expect(Object.values(start.saved().packages).map((record) => record.state)).toEqual(["applied", "applied"]);
+  });
+
+  it("leaves a stored list at a start without a connection", async () => {
+    const start = await startWith("applied-not-running", "running", false);
+    expect(start.lists).toEqual([]);
+    expect(start.state()).toBe("applied");
+  });
+
+  // The person's own retry installs without touching the record of the refused automatic try.
+  it.each([
+    ["is not listed without a connection", false, false, [], "failed"],
+    ["is not listed, and the next check drops the entry", true, false, [], undefined],
+    ["does not hold back a later version", true, true, ["applied"], "applied"],
+  ] as const)("whose automatic try had failed for good %s", async (_name, online, later, announced, state) => {
+    const failed = recordedAs("failed");
+    failed.packages[ID] = { to: "1.0.0", from: "0.9.0", displayName: "alpha", state: "failed", attempts: 3, lastError: { code: "unavailable", at: new Date().toISOString() } };
+    if (later) await edit({ ...pluginFiles({ version: "1.1.0" }), "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    const start = await startWith(failed, "running", online);
+    await vi.waitFor(() => expect(start.announced).toEqual(announced));
+    expect(start.state()).toBe(state);
+    expect(start.lists.flat()).toEqual([]);
+  });
+
+  it.each([
+    ["is listed while it waits for a restart", "stopped", [["alpha: applied-not-running"]]],
+    ["is not listed for an extension the person switched off, which no restart starts", "off", []],
+    ["is not listed for a running extension", "running", []],
+  ] as const)("%s", async (_name, initial, lists) => {
+    expect((await startWith("applied", initial)).lists).toEqual(lists);
+  });
+});
+
 describe("checkpoint two (§18.7.3)", () => {
   it("defers an automatic update whose staged bytes add a bundled hook: needs-review, nothing installed", async () => {
     const before = harness.installed.get("alpha");
@@ -146,6 +317,34 @@ describe("checkpoint two (§18.7.3)", () => {
   it("an update that changes nothing it was accepted with applies", async () => {
     await edit({ "plugins/alpha/dist/index.js": "export default { version: 3 };\n" });
     await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "applied" });
+  });
+});
+
+describe("a moved minimum app version", () => {
+  const withMinimum = (minAppVersion: string, capabilities?: string[]): Record<string, string> => Object.fromEntries(
+    Object.entries(pluginFiles({ capabilities })).map(([path, text]) => [path, text.replaceAll('"0.14.0"', JSON.stringify(minAppVersion))]));
+
+  it.each(["0.15.0", "0.13.0"])("applies by itself when %s is the only change", async (minAppVersion) => {
+    await edit(withMinimum(minAppVersion));
+    const [candidate] = await harness.service.updateCandidates(new Set(["team"]));
+    expect(candidate?.facts.consent).toEqual([]);
+    await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "applied" });
+  });
+
+  it("next to a new right asks and lists only the right", async () => {
+    await edit(withMinimum("0.15.0", ["notes:read", "notes:write"]));
+    await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "superseded" });
+    expect((await harness.service.planUpdate(KEY)).consentDelta.map((entry) => entry.field)).toEqual(["authority.capabilities"]);
+  });
+
+  it("is not offered when this Ave does not meet it", async () => {
+    const before = harness.installed.get("alpha");
+    await edit(withMinimum("99.0.0"));
+    expect(await harness.service.updates()).toEqual([]);
+    expect(await harness.service.updateCandidates(new Set(["team"]))).toEqual([]);
+    await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "superseded" });
+    await expect(harness.service.planUpdate(KEY)).rejects.toMatchObject({ code: "PACKAGE_INCOMPATIBLE" });
+    expect(harness.installed.get("alpha")).toBe(before);
   });
 });
 
@@ -236,6 +435,57 @@ describe("the update review (§18.7.3)", () => {
     await harness.service.executeInstall(review.planId, [hook!.consent], true);
     expect(stage).toHaveBeenCalledTimes(1);
     expect(harness.installed.get("alpha")?.componentConsents).toEqual([hook!.consent]);
+  });
+
+  function switchOff() {
+    const { baseline } = harness.installers.plugin;
+    harness.installers.plugin.baseline = async (name) => {
+      const found = await baseline(name);
+      return found && { ...found, enabled: false };
+    };
+  }
+
+  it.each([
+    ["asks nothing about what a switched-off extension would run, and still shows what changed", false],
+    ["asks for a switched-off extension that policy requires, because the update switches it on", true],
+  ])("%s", async (_name, required) => {
+    switchOff();
+    if (required) harness.policy.change(policyLoad({ requiredInstalls: [{ source: "team", kind: "plugin", name: "alpha" }] }));
+    await edit(pluginFiles({ hook: true, alerts: true }));
+    const install = vi.spyOn(harness.installers.plugin, "install");
+
+    const review = await harness.service.planUpdate(KEY);
+
+    expect(review.consentDelta).toEqual(expect.arrayContaining([expect.objectContaining({ field: "hook:audit", before: null })]));
+    expect(review.reviewComponents.map(({ field }) => field)).toEqual(required ? ["hook:audit"] : []);
+    expect(review.backgroundWork === null).toBe(!required);
+    expect(review.newBackgroundWorkAtSwitchOn).toBe(required ? undefined : true);
+    await harness.service.executeInstall(review.planId, [], true);
+    expect(install.mock.lastCall?.[1].requiredByPolicy).toBe(required ? true : undefined);
+  });
+
+  it("does not announce background work of a switched-off extension when the update adds none", async () => {
+    await edit(pluginFiles({ alerts: true }));
+    await harness.service.executeInstall((await harness.service.planUpdate(KEY)).planId, [], true);
+    switchOff();
+    await edit(pluginFiles({ alerts: true, hook: true }));
+
+    const review = await harness.service.planUpdate(KEY);
+
+    expect(review.consentDelta).toEqual(expect.arrayContaining([expect.objectContaining({ field: "hook:audit" })]));
+    expect(review.newBackgroundWorkAtSwitchOn).toBeUndefined();
+  });
+
+  it.each([
+    ["asks nothing when a switched-off extension is installed again", false],
+    ["asks when an extension that is on is installed again", true],
+  ])("%s", async (_name, enabled) => {
+    if (!enabled) switchOff();
+    await edit(pluginFiles({ alerts: true }));
+
+    const review = await harness.service.planInstall(KEY);
+
+    expect(review.backgroundWork !== null).toBe(enabled);
   });
 
   it("a code-free release of a package with a hook is the one-row review", async () => {

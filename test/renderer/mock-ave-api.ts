@@ -164,7 +164,8 @@ type ApiOverrides = {
  * complete, bootable object instead of a partial one; App reads `llm.provider` during mount and throws on a bare stub. */
 export const MOCK_DEFAULT_SETTINGS = {
   appearance: DEFAULT_APPEARANCE,
-  llm: fakeLlmSettings({ provider: "openai", model: "gpt-4o-mini" }),
+  // A renderer test starts before any model list was fetched, and its stand-in API reaches no provider.
+  llm: { ...fakeLlmSettings({ provider: "openai", model: "gpt-4o-mini" }), modelListCache: {} },
   chat: { systemPrompt: "", autoCompact: true },
   workBoard: { toolApprovalSurface: "chat" },
   webSearch: { provider: "none" },

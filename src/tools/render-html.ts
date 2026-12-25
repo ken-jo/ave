@@ -32,6 +32,7 @@ export function createRenderHtmlTool(): Tool {
     description: t("be_renderHtml.toolDescription"),
     source: "builtin",
     category: "read",
+    resultReadAsJson: true,
     isReadOnly: () => true,
     jsonSchema: {
       type: "object",

@@ -113,6 +113,7 @@ import type { LateBindingRefs } from "../plugin-runtime.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { raceWithAbort } from "../../../shared/abortable-deadline.js";
 import { resolvePluginDisplayName } from "../../../shared/plugin-provenance.js";
+import { getActivePluginSurfacePermissionScope } from "../../plugin-surface-permissions.js";
 
 const log = createLogger("ave");
 const triggerDelivery = new KeyedMutex();
@@ -933,14 +934,17 @@ export function createHostApiFactory(
           { key: workerStartKey(pluginId, workerSpec.workerId), kind: "worker", label: `${pluginStartLabel(pluginId, manifest.name)} / ${workerSpec.workerId}`,
             recheck: () => probeExtensionStart("worker") },
           session,
-          (extensionStart) => spawnWorker({
-            ...workerSpec,
-            command,
-            pluginId,
-            // Only reviewed host declarations may allow worker reads inside the protected floor.
-            floorPierces: declaredHostDirectoryFloorPierces(manifest.sandbox),
-            extensionStart,
-          }));
+          (extensionStart) => {
+            const start = () => spawnWorker({
+              ...workerSpec,
+              command,
+              pluginId,
+              // Only reviewed host declarations may allow worker reads inside the protected floor.
+              floorPierces: declaredHostDirectoryFloorPierces(manifest.sandbox),
+              extensionStart,
+            });
+            return hostIncarnation.runWorkerStart?.(start) ?? start();
+          });
         if (!hostIncarnation.isActive()) {
           worker.stop();
           throw new Error(
@@ -991,7 +995,11 @@ export function createHostApiFactory(
         clear: options => deviceAuth.clear(options),
       },
       /** Bind chooser identity host-side; prefer the focused window and allow an unparented chooser when none exists. */
-      pickFolders: () => sendWindow((signal, admit) => pluginWindows().pick(pluginId, signal, admit)),
+      pickFolders: async () => {
+        const picked = await sendWindow((signal, admit) => pluginWindows().pick(pluginId, signal, admit));
+        getActivePluginSurfacePermissionScope()?.addPickedFolders(pluginId, picked.folders);
+        return picked;
+      },
       /** Validate the drive letter in the resolver that constructs the host-owned command. */
       resolveMappedDriveRoot: async (drive: string) => resolveMappedDriveRoot(drive),
       /** One host capture service owns the physical devices; plugins supply only bounded capture settings. */

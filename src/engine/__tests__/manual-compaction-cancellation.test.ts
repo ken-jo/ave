@@ -6,6 +6,7 @@ import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage } from "../llm/types.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
+import { answeredModelList } from "../../shared/__tests__/fake-llm-settings.js";
 import {
   makeConversationLoopDeps,
   makeConversationLoopMemoryManager,
@@ -22,6 +23,7 @@ function manualCompactionFixture() {
   const llm = structuredClone(DEFAULT_SETTINGS.llm);
   llm.provider = "claude";
   llm.vendors.claude = { ...getLlmVendorSettings(llm.vendors, "claude"), model: "chat-model", contextWindow: 4_096 };
+  llm.modelListCache = answeredModelList("claude", undefined, undefined, "chat-model");
   const get = deps.settingsService.get.bind(deps.settingsService);
   deps.settingsService = {
     ...deps.settingsService,

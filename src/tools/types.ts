@@ -56,6 +56,8 @@ export function trustFromSource(source: ToolSource): TrustLevel {
 /** Per-invocation execution context threaded through the §4.5.6 tool executor pipeline. `cwd` is the session
  * working directory enforced by the sandbox path validator; `metadata` is a free-form bag for hooks and future plumbing. */
 export interface ToolExecutionContext {
+  /** For `agent_spawn` only: what the person allowed in this conversation, for the helper it starts. */
+  conversationAnswers?: import("./executor-contract.js").ConversationAnswers;
   cwd: string;
   /** Control folders of repositories the permission check found absent; this command's isolation may create them. */
   newRepositories?: readonly string[];

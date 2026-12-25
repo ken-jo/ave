@@ -49,7 +49,7 @@ import type {
 } from "../../shared/git-marketplace.js";
 import type { McpRuntimeSpec } from "../../plugins/types.js";
 import { AGENT_PLUGIN_DECLARATION_PATHS, extensionDeclarationPaths, type PayloadFile } from "../../plugins/contribution-approval-digest.js";
-import { stagedBackgroundReview } from "../../plugins/plugin-background-effects.js";
+import { addsBackgroundWork, stagedBackgroundReview } from "../../plugins/plugin-background-effects.js";
 import type { PluginBackgroundWorkReview } from "../../shared/plugin-background-work.js";
 import { packageUpdateSkipKey } from "../../shared/skipped-plugin-updates.js";
 import { aggregateCatalog, findRevocation, versionExclusions, type CatalogRow, type VersionChoiceContext } from "../catalog/aggregate.js";
@@ -238,6 +238,8 @@ export type ApplyDecision = (facts: UpdateFacts, policy: MarketplacePolicy["auto
 
 export type AppliedState =
   | { state: "applied" | "applied-not-running" }
+  /** Whether it runs is known once `ended` settles. */
+  | { state: "starting"; ended: Promise<void> }
   | { state: "approval-pending"; pendingApproval: { installId: string; consentDelta: ConsentDelta; components: ReviewedComponentConsent[] } | null };
 
 type SettledInstall = InstalledRecord & { selection?: LedgerEntry };
@@ -1327,18 +1329,24 @@ export class MarketplaceService implements RetirementEntryLookup {
       });
       // Keep orphaned installs listed so users can uninstall them.
       const listed = new Set(entries.map((entry) => keyOf(entry.key.kind, entry.key.name)));
+      // Only an enabled source installs, so rows of a disabled one offer nothing.
+      const offers = installedAll.some((item) => item.repairAllowed) ? (await this.rows()).rows : [];
       for (const item of installed.values()) {
         if (listed.has(keyOf(item.kind, item.name))) continue;
         if (item.sourceId === null) {
+          const required = requiredByPolicy(this.policy, item.kind, item.name);
+          const offer = offers.find((row) => row.kind === item.kind && row.name === item.name && row.choice.state === "candidate"
+            && (!required || row.sourceId === required.source));
           entries.push({
             key: { sourceId: null, kind: item.kind, name: item.name },
+            ...(item.repairAllowed && offer ? { reinstallSourceId: offer.sourceId } : {}),
             sourceOrigin: null,
             sourceLabel: null,
             displayName: item.name,
             description: "",
             keywords: [],
             state: item.held ? { state: "unavailable" } : { state: "unbound", version: item.version },
-            required: requiredByPolicy(this.policy, item.kind, item.name) !== undefined,
+            required: required !== undefined,
             runsCode: runsCode(item.kind),
             sourceBadges: [],
           });
@@ -1647,11 +1655,21 @@ export class MarketplaceService implements RetirementEntryLookup {
       const held = this.plans.peek(plan.planId);
       if (held.kind !== "plugin") throw new Error(`plan ${plan.planId} is not an extension plan`);
       held.staged = await this.stagePlugin(null, held, held.plan);
-      return { ...plan, rungs: stagedRungViews(plan.rungs, held.staged), backgroundWork: await this.reviewBackgroundWork(held, held.staged) };
+      const baseline = await this.baselineOf("plugin", held.plan.name);
+      return {
+        ...plan,
+        rungs: stagedRungViews(plan.rungs, held.staged),
+        backgroundWork: !baseline || this.startsAfterInstall(plan.key, baseline) ? await this.reviewBackgroundWork(held, held.staged) : null,
+      };
     } catch (error) {
       this.plans.cancel(plan.planId);
       throw error;
     }
+  }
+
+  /** An extension that stays switched off starts nothing; what is new in it is asked when it is switched on. */
+  private startsAfterInstall(key: PackageKeyView, baseline: InstalledBaseline): boolean {
+    return baseline.enabled || requiresPackage(this.policy, key);
   }
 
   /** Holds the review hash with the plan: Install allows this work only if the page names the same hash. */
@@ -1729,6 +1747,12 @@ export class MarketplaceService implements RetirementEntryLookup {
         delta = authorityDelta(previous ? authorityView(previous) : authorityView({ capabilities: [] }), plan.authority);
       }
       const components = staged?.components ?? plan.components;
+      const starts = this.startsAfterInstall(key, baseline);
+      const installedManifest = baseline.files?.find(({ path }) => path === "plugin.json");
+      const asksAtSwitchOn = !starts && held.kind === "plugin" && held.staged !== undefined && addsBackgroundWork(
+        stagedBackgroundReview(key.name, held.staged.manifestDocument, held.plan),
+        installedManifest ? stagedBackgroundReview(key.name, JSON.parse(installedManifest.data.toString("utf8")), held.plan) : null,
+      );
       if (key.kind === "agent-plugin" && components) {
         const previous = await this.options.installers.content.installedComponents(key.name);
         componentsDelta = componentDelta(previous, components);
@@ -1744,9 +1768,10 @@ export class MarketplaceService implements RetirementEntryLookup {
         needsConfirmation: changedDownloadHost || widensAuthority(delta) || historyRewritten !== null,
         consentDelta,
         codeFreeChange: isCodeFreeChange(consentDelta),
-        reviewComponents: reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components),
+        reviewComponents: starts ? reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components) : [],
         rungs,
-        backgroundWork: held.kind === "plugin" && held.staged ? await this.reviewBackgroundWork(held, held.staged) : null,
+        ...(asksAtSwitchOn ? { newBackgroundWorkAtSwitchOn: true as const } : {}),
+        backgroundWork: starts && held.kind === "plugin" && held.staged ? await this.reviewBackgroundWork(held, held.staged) : null,
       };
     } catch (error) {
       this.plans.cancel(plan.planId);
@@ -1906,6 +1931,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         ...(review.reviewedAppVersion ? { reviewedAppVersion: review.reviewedAppVersion } : {}),
         ...(review.assertConsent ? { assertConsent: review.assertConsent } : {}),
         ...(review.unattended ? { unattended: true } : {}),
+        ...(requiresPackage(this.policy, { sourceId: plan.sourceId, kind: "plugin", name: plan.name }) ? { requiredByPolicy: true } : {}),
         ...(review.explicit && reviewed && held.dependencyReview ? { reviewedDependencies: held.dependencyReview } : {}),
         ...(extensionConsents.length > 0 ? { componentConsents: extensionConsents } : {}),
         ...(held.backgroundReview !== undefined && review.shownBackgroundWork === held.backgroundReview ? { backgroundConsent: held.backgroundReview } : {}),
@@ -2280,8 +2306,13 @@ export class MarketplaceService implements RetirementEntryLookup {
     const waiting = after.filter((component) => !component.approved
       && !before.some((prior) => prior.field === component.field && !prior.approved && prior.approvalDigest === component.approvalDigest));
     if (waiting.length > 0) return { state: "approval-pending" };
-    if (key.kind === "plugin" && !this.options.installers.plugin.running(key.name)) return { state: "applied-not-running" };
-    return { state: "applied" };
+    return { state: this.needsRestart(key) ? "applied-not-running" : "applied" };
+  }
+
+  /** A switched-off plugin does not run after a restart either. */
+  private needsRestart(key: Pick<PackageKeyView, "kind" | "name">): boolean {
+    const { plugin } = this.options.installers;
+    return key.kind === "plugin" && !plugin.running(key.name) && !plugin.switchedOff(key.name);
   }
 
   /** Re-read installed-generation state; null if the recorded source or version no longer matches. */
@@ -2293,8 +2324,9 @@ export class MarketplaceService implements RetirementEntryLookup {
       if (unapproved.length > 0) {
         return { state: "approval-pending", pendingApproval: key.kind === "agent-plugin" ? await this.pendingApprovalOf(key.name, unapproved) : null };
       }
-      if (key.kind === "plugin" && !this.options.installers.plugin.running(key.name)) return { state: "applied-not-running" };
-      return { state: "applied" };
+      if (!this.needsRestart(key)) return { state: "applied" };
+      const ended = this.options.installers.plugin.pendingStart(key.name);
+      return ended ? { state: "starting", ended } : { state: "applied-not-running" };
     });
   }
 

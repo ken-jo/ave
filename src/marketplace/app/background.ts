@@ -19,6 +19,7 @@ import {
   type UpdateStatusView,
 } from "../../shared/git-marketplace.js";
 import { isSkippedPackageUpdate, packageUpdateSkipKey, readSkippedPluginUpdates } from "../../shared/skipped-plugin-updates.js";
+import { PluginUpdateHeldError } from "../../plugins/plugin-update-held-error.js";
 import { isMarketplaceError, scrubMarketplaceErrorDetail } from "../errors.js";
 import { ApplyQueue, type ApplyItem, type ApplyOutcome } from "../updates/apply.js";
 import { classifyUpdate, requiresPackage, resolvePackageSwitch, resolveSourceSwitch, type AutoUpdateSettings, type UpdateClassification } from "../updates/eligibility.js";
@@ -78,6 +79,8 @@ export function syncIntervalMs(stored: number | undefined): number {
 }
 
 const RECENT_APPLIED_MS = 24 * HOUR_MS;
+/** Leaves the work of the boot pass time to settle before the failed checks are asked again. */
+const SECOND_TRY_DELAY_MS = 30_000;
 
 const APPLIED_STATES: ReadonlySet<UpdatePackageState> = new Set(["applied", "applied-not-running", "approval-pending"]);
 
@@ -89,6 +92,12 @@ function failureView(record: PackageUpdateRecord & { lastError: UpdateFailureRec
 
 interface QueuedUpdate extends ApplyItem {
   candidate: UpdateCandidate;
+}
+
+/** A running call or a slow worker start passes by itself and nothing was interrupted, so the refusal uses up no attempt. */
+function stillWorking(error: unknown): boolean {
+  const held = isMarketplaceError(error) ? error.cause : undefined;
+  return held instanceof PluginUpdateHeldError && held.reason !== "folder" && !held.stoppedWorker;
 }
 
 /** Unexpected pre-commit failures use unavailable; marketplace refusals retain their code and detail. */
@@ -167,7 +176,12 @@ function statusFrom(report: BootInstallReport): AppBootstrapStatus {
   return {
     phase: "complete",
     installed: report.installed.map((key) => key.name),
-    failed: report.failed.map((item) => ({ id: item.key.name, error: scrubDiagnosticSecrets(item.message), ...(item.consentRequired ? { consentRequired: { cause: item.consentRequired, platform: bootstrapPlatform() } } : {}) })),
+    failed: report.failed.map((item) => ({
+      id: item.key.name,
+      error: scrubDiagnosticSecrets(item.message),
+      ...(item.consentRequired ? { consentRequired: { cause: item.consentRequired, platform: bootstrapPlatform() } } : {}),
+      ...(item.checkTimeout ? { reason: "check-timeout" as const } : {}),
+    })),
   };
 }
 
@@ -212,6 +226,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   /** Null until classification has read the policy and sources. */
   let context: AutoUpdateContext | null = null;
   const pendingApprovals = new Map<string, NonNullable<Extract<AppliedState, { state: "approval-pending" }>["pendingApproval"]>>();
+  /** Installed updates whose extension still starts. */
+  const starting = new Set<string>();
   /** Null until the first discovery finishes. */
   let reached: ReadonlySet<string> | null = null;
   /** Only reached sources are classified; other offers retain stale prior state. */
@@ -219,6 +235,9 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   let discovering: Promise<DiscoveryOutcome> | null = null;
   let applying: Promise<void> | null = null;
   let bootPass: Promise<void> | null = null;
+  /** The boot pass failed only on checks that gave no answer in time: it is tried once more, and reported after that. */
+  let secondTryDue = false;
+  let secondTry: ReturnType<typeof setTimeout> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** Stops scheduler effects and service stages together. */
   const shutdown = new AbortController();
@@ -344,6 +363,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       listed.add(id);
     }
     for (const [id, record] of Object.entries(history.packages)) {
+      // Whether an extension that still starts needs the person is not known yet.
+      if (starting.has(id) && record.state !== "applied") continue;
       if (APPLIED_STATES.has(record.state) && !listed.has(id)) next.push(appliedView(id, record));
     }
     shown = next;
@@ -511,8 +532,36 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     return run;
   };
 
-  /** Recheck installed version and approval/runtime state; null if that version is gone. */
-  const settleApplied = async (id: string, record: PackageUpdateRecord): Promise<PackageUpdateRecord | null> => {
+  /** Settle an applied update once more when the start of its extension has ended. */
+  const settleStarted = async (id: string, ended: Promise<void>): Promise<void> => {
+    try {
+      await gate.work(() => ended);
+      // A running check writes the records it read before.
+      await gate.work(() => applying);
+      const record = history.packages[id];
+      const settled = record && APPLIED_STATES.has(record.state) ? await settleApplied(id, record, true) : null;
+      // It starts once more, and that start is waited for.
+      if (record && settled === record) return;
+      await commit(() => {
+        starting.delete(id);
+        // Another version of this package has its own record.
+        if (!record || !APPLIED_STATES.has(record.state) || history.packages[id]?.to !== record.to) return;
+        if (settled) history.packages[id] = settled;
+        else delete history.packages[id];
+      });
+      classifyShown();
+      publish();
+    } catch (error) {
+      starting.delete(id);
+      if (!(error instanceof SchedulerStopped)) log.warn(`marketplace could not read whether ${id} runs: ${errorMessage(error)}`);
+    }
+  };
+
+  /**
+   * Recheck installed version and approval/runtime state; null if that version is gone. While the extension starts, the
+   * record stays as it is: a quit or a failed start must still find what was stored.
+   */
+  const settleApplied = async (id: string, record: PackageUpdateRecord, startEnded = false): Promise<PackageUpdateRecord | null> => {
     const service = await gate.work(() => input.service());
     const settled = await gate.work(() => service.appliedState(parseUpdateRecordKey(id), record.to));
     if (!settled) {
@@ -521,7 +570,36 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     }
     if (settled.state === "approval-pending" && settled.pendingApproval) pendingApprovals.set(id, settled.pendingApproval);
     else pendingApprovals.delete(id);
-    return { ...record, state: settled.state };
+    if (settled.state !== "starting") return { ...record, state: settled.state };
+    if (startEnded || !starting.has(id)) {
+      starting.add(id);
+      void settleStarted(id, settled.ended);
+    }
+    return record;
+  };
+
+  /** What an earlier start recorded about running says nothing about this one; sources are not needed to read it. */
+  const settleRecorded = async (): Promise<void> => {
+    const recorded = Object.entries(history.packages).filter(([, record]) => record.state === "applied-not-running");
+    const settled: { id: string; record: PackageUpdateRecord; next: PackageUpdateRecord | null }[] = [];
+    for (const [id, record] of recorded) {
+      try {
+        const next = await settleApplied(id, record);
+        if (next !== record) settled.push({ id, record, next });
+      } catch (error) {
+        if (error instanceof SchedulerStopped) throw error;
+        log.warn(`marketplace could not read whether ${id} runs: ${errorMessage(error)}`);
+      }
+    }
+    if (settled.length === 0) return;
+    await commit(() => {
+      for (const { id, record, next } of settled) {
+        // Written anew while the others were read.
+        if (history.packages[id] !== record) continue;
+        if (next) history.packages[id] = next;
+        else delete history.packages[id];
+      }
+    });
   };
 
   const runApplyCheck = async (): Promise<void> => {
@@ -620,8 +698,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         await recheck();
         return;
       case "failed":
-        record = { ...base, state: "failed", attempts: attempts + 1, lastError: failureRecord(outcome.error, iso(now())) };
-        log.warn(`marketplace update of ${item.id} to ${candidate.to} failed (attempt ${attempts + 1}): ${errorMessage(outcome.error)}`);
+        record = { ...base, state: "failed", attempts: attempts + (stillWorking(outcome.error) ? 0 : 1), lastError: failureRecord(outcome.error, iso(now())) };
+        log.warn(`marketplace update of ${item.id} to ${candidate.to} failed (${record.attempts} attempts counted): ${errorMessage(outcome.error)}`);
         break;
       case "needs-review":
         // Consent deferral counts as neither a failure nor an attempt.
@@ -635,15 +713,17 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       history.packages[item.id] = record;
     });
     if (APPLIED_STATES.has(record.state)) {
-      if (record.state === "approval-pending") {
+      if (record.state !== "applied") {
         try {
           const settledRecord = await settleApplied(item.id, record);
           if (settledRecord) await commit(() => {
             history.packages[item.id] = settledRecord;
           });
+          // Until its start has ended, an installed update is not announced as one that waits for a restart.
+          if (settledRecord && record.state === "applied-not-running") record = settledRecord === record ? { ...record, state: "applied" } : settledRecord;
         } catch (error) {
           if (error instanceof SchedulerStopped) return;
-          log.warn(`marketplace could not read the approvals of ${item.id}: ${errorMessage(error)}`);
+          log.warn(`marketplace could not read the state of ${item.id}: ${errorMessage(error)}`);
         }
       }
       announce(candidate, record.state as AutoUpdatedView["state"]);
@@ -719,8 +799,15 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     arm();
   }
 
+  function cancelSecondTry(): void {
+    secondTryDue = false;
+    if (secondTry) clearTimeout(secondTry);
+    secondTry = null;
+  }
+
   const runBoot = (applyAtBoot: boolean): Promise<void> => {
     if (bootPass) return bootPass;
+    cancelSecondTry();
     const run = (async () => {
       gate.emit(() => input.publishStatus({ phase: "start" }));
       let applied: Promise<void> | null = null;
@@ -728,6 +815,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         const service = await gate.work(() => input.service());
         // Enforce persisted revocations before waiting for the network.
         await gate.work(() => service.enforceRevocations(gate.signal));
+        if (applyAtBoot) await settleRecorded();
         const discovered = discover();
         // The boot's apply check joins this discovery instead of starting another.
         if (applyAtBoot) applied = applyCheck();
@@ -738,10 +826,12 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         const { report, notice } = await gate.work(() => service.applyBootInstalls(input.defaults, appliedDefaults, gate.signal));
         if (report.installed.length > 0) log.info(`marketplace boot installs: ${describe(report.installed)}`);
         if (report.failed.length > 0) {
-          log.warn(`marketplace boot installs failed: ${report.failed.map((item) => `${packageKeyId(item.key)}: ${item.message}`).join("; ")}`);
+          log.warn(`marketplace boot installs failed: ${report.failed.map((item) => `${packageKeyId(item.key)}: ${item.message}${item.checkTimeout ? ` (cause: ${item.checkTimeout})` : ""}`).join("; ")}`);
         }
         if (notice) gate.emit(() => input.publishNotice(notice));
-        gate.emit(() => input.publishStatus(statusFrom(report)));
+        secondTryDue = applyAtBoot && report.failed.length > 0 && report.failed.every((item) => item.checkTimeout !== undefined);
+        // The status stays at "start" until the second try has its result.
+        if (!secondTryDue) gate.emit(() => input.publishStatus(statusFrom(report)));
       };
       try {
         await pass();
@@ -776,9 +866,19 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     },
   );
 
+  const retryBoot = async (): Promise<void> => {
+    await runBoot(false);
+    await recheck();
+    arm();
+  };
+
   const started = loaded.then(
     async () => {
       await runBoot(true);
+      if (secondTryDue && !gate.closed) {
+        secondTry = setTimeout(detached.bind(() => void retryBoot()), SECOND_TRY_DELAY_MS);
+        secondTry.unref?.();
+      }
       await recheck();
       arm();
     },
@@ -799,9 +899,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       outside(async () => {
         await loaded;
         if (gate.closed) throw new SchedulerStopped();
-        await runBoot(false);
-        await recheck();
-        arm();
+        await retryBoot();
       }),
     recheck: () => outside(recheck),
     settingsChanged: () =>
@@ -858,6 +956,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       shutdown.abort(new SchedulerStopped());
       if (timer) clearTimeout(timer);
       timer = null;
+      cancelSecondTry();
       offResume();
     },
   };

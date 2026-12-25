@@ -10,16 +10,16 @@ import {
   DEFAULT_CORP_CA_COMMON_NAME,
   normalizeCorpCaCommonName,
 } from "../shared/corp-ca-common-name.js";
-import { existsSync, lstatSync, readFileSync, type BigIntStats } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, type BigIntStats } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { aveHome } from "../shared/ave-home.js";
 import { prepareAppSettingsDirectory, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
+import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, contentInventoryAccounted, ledgerSettingsNames, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isRecord } from "../shared/is-record.js";
@@ -849,8 +849,25 @@ function recoveryFromSource(source: Pick<SettingsRecovery, "bytes" | "directory"
   return { ...source, needsBackup: source.bytes !== undefined, source: source.bytes === undefined ? "missing" : "readable" };
 }
 
-function recoveryMarker(repair: ReadonlyMap<string, string | null>, global: boolean) {
-  return repair.size ? Object.fromEntries(repair) : global ? true : undefined;
+function malformedSelectionField(stored: Record<string, unknown>, marketplace: MarketplaceSettings, field: "contentSelections" | "contentProviderKeyRevisions"): boolean {
+  return Object.hasOwn(stored, field) && !isDeepStrictEqual(stored[field], marketplace[field]);
+}
+
+/** A backup whose document or selections could not be read whole: the settings saved after it may lack selections that nothing else names. */
+function hasDamagedSettingsBackup(settingsPath: string): boolean {
+  try {
+    const prefix = `${basename(settingsPath)}.`;
+    return readdirSync(dirname(settingsPath)).some((name) => {
+      if (!name.startsWith(prefix) || !/^(?:corrupt|recovery)-.+\.bak$/u.test(name.slice(prefix.length))) return false;
+      const document: unknown = JSON.parse(readFileSync(join(dirname(settingsPath), name), "utf8"));
+      if (!isRecord(document)) return true;
+      const stored = isRecord(document.marketplace) ? document.marketplace : {};
+      const marketplace = normalizeMarketplace({ ...stored });
+      return malformedSelectionField(stored, marketplace, "contentSelections") || malformedSelectionField(stored, marketplace, "contentProviderKeyRevisions");
+    });
+  } catch {
+    return true;
+  }
 }
 
 function hasMarketplaceSelectionData(marketplace: MarketplaceSettings, ignoreEmptyMaps = false): boolean {
@@ -1034,6 +1051,8 @@ export class SettingsService {
   }
   private pendingMarketplaceContent?: MarketplaceContentRecovery;
   private readonly managedMarketplace: boolean;
+  /** The load found a recovery marker and did not settle it: a save under a hold stores one again. */
+  private loadedMarker = false;
   private marketplaceSelection: MarketplaceContentSelection["status"];
   #committedMarketplaceSelectors: MarketplaceSettings["contentSelections"];
   private contentRepair = new Map<string, string | null>();
@@ -2211,10 +2230,11 @@ export class SettingsService {
       if (managed) {
         this.settingsSource = { bytes: undefined, directory: recoveryDirectory };
         const { states } = ContentLedger.settingsSnapshot(marketplaceLedgerPath(), { status: "missing" }, this);
+        const { removed } = ledgerSettingsNames(marketplaceLedgerPath());
         for (const state of states) {
           if (state.state !== "withheld-ambiguous") continue;
           const key = `${state.target.kind}:${state.target.name}`;
-          if (isSettingsContentKey(key)) this.contentRepair.set(key, null);
+          if (isSettingsContentKey(key) && !removed.has(key)) this.contentRepair.set(key, null);
         }
       }
       const recovery = managed && (absentRecoveryNeeded() || this.contentRepair.size > 0 || this.recoveryRecord === undefined);
@@ -2231,6 +2251,9 @@ export class SettingsService {
     let raw: string | Buffer | undefined;
     const unreadable = (corruptDocument = false) => {
       this.settingsSource = undefined;
+      if (managed && corruptDocument) {
+        for (const key of ledgerSettingsNames(marketplaceLedgerPath()).listed) if (!this.contentRepair.has(key)) this.contentRepair.set(key, null);
+      }
       this.settingsRecovery = corruptDocument && Buffer.isBuffer(raw)
         ? { bytes: raw, needsBackup: true, directory: recoveryDirectory, absentLedger: retained ? "retained" : undefined }
         : undefined;
@@ -2330,19 +2353,32 @@ export class SettingsService {
       const marketplace = normalizeMarketplace(marketplaceParsed);
       this.#committedMarketplaceSelectors = structuredClone(marketplace.contentSelections);
       let marketplaceSelection: MarketplaceContentSelection["status"] = "verified";
-      const marker: unknown = managed ? stored.marketplaceContentRecoveryRequired : undefined;
+      const storedMarker: unknown = managed ? stored.marketplaceContentRecoveryRequired : undefined;
+      // Older versions stored a bare marker for any save under a hold. Unless the settings were damaged, a complete inventory settles it, in
+      // the file too: ignoring it would bring the hold back. Beside an incomplete one it can be all that holds, so it stays.
+      const settledMarker = storedMarker === true && this.recoveryRecord !== undefined
+        && !hasDamagedSettingsBackup(this.settingsPath) && contentInventoryAccounted(marketplaceLedgerPath());
+      if (settledMarker) migrationWriteBack = true;
+      const marker = settledMarker ? undefined : storedMarker;
+      this.loadedMarker = marker !== undefined;
       const markerEntries = isRecord(marker) ? Object.entries(marker) : [];
       const validMarkerEntries = markerEntries.filter(([key, id]) =>
         isSettingsContentKey(key) && (id === null || typeof id === "string" && CONTENT_INSTALL_ID.test(id)));
+      // Listed by the ledger, neither selected nor declared: the selection was lost, so the item is named instead of dropped.
+      const declared = new Set([...Object.keys(marketplace.contentSelections ?? {}),
+        ...[...marketplace.installedProviderIds, ...marketplace.installedProviderPresets.map((preset) => preset.providerId)].map((id) => `provider:${id}`),
+        ...marketplace.installedMessagingConnections.map(({ connectionId }) => `messaging-connection:${connectionId}`)]);
+      const unselected = managed && absentInventory === undefined && !pending
+        ? ledgerSettingsNames(marketplaceLedgerPath()).listed.filter((key) => !declared.has(key)) : [];
       const repair = Array.isArray(marker) && marker.length > 0 && marker.every(isSettingsContentKey)
         ? Object.fromEntries(marker.map((key) => [key, null]))
         : markerEntries.length > 0 && validMarkerEntries.length === markerEntries.length
-          ? marker as Record<string, string | null> : undefined;
+          ? marker as Record<string, string | null>
+          : marker === true && unselected.length > 0 && contentInventoryAccounted(marketplaceLedgerPath())
+            ? Object.fromEntries(unselected.map((key) => [key, null])) : undefined;
       const hasRecoveryMarker = marker !== undefined;
-      const malformedReferences = managed && Object.hasOwn(marketplaceParsed, "contentProviderKeyRevisions")
-        && !isDeepStrictEqual(marketplaceParsed.contentProviderKeyRevisions, marketplace.contentProviderKeyRevisions);
-      const malformed = malformedReferences || managed && Object.hasOwn(marketplaceParsed, "contentSelections")
-        && !isDeepStrictEqual(marketplaceParsed.contentSelections, marketplace.contentSelections);
+      const malformedReferences = managed && malformedSelectionField(marketplaceParsed, marketplace, "contentProviderKeyRevisions");
+      const malformed = malformedReferences || managed && malformedSelectionField(marketplaceParsed, marketplace, "contentSelections");
       const path = managed ? marketplaceLedgerPath() : "";
       const markerKeys = new Map(Object.entries(repair ?? {}));
       const rejectedNames = repair ? [] : Array.isArray(marker) ? marker.filter(isSettingsContentKey) : validMarkerEntries.map(([key]) => key);
@@ -2368,6 +2404,7 @@ export class SettingsService {
           sealLegacyMarketplace && !hasRecoveryMarker && this.recoveryRecord !== undefined,
           absentRecovery ? [...derived.keys()] : repair && Object.keys(repair), this.recoveryRecord)
         : undefined;
+      for (const key of unselected) invalid?.add(key);
       if (hold || invalidMetadata || invalid === null || hasRecoveryMarker && (!repair && !absentRecovery || !invalid)) {
         marketplaceSelection = "unavailable";
       }
@@ -2778,7 +2815,8 @@ export class SettingsService {
       : [];
     for (const [key, id] of selectionChanges) if (id !== null) repair.delete(key);
     if (repair.size > 0) omitMarketplaceContent(settings.marketplace, repair);
-    const marker = recoveryMarker(repair, !!hold || !!recovery && !recovery.absentLedger && this.isMarketplaceSelectionUnavailable());
+    const held = repair.size > 0 || !!hold || !!recovery && !recovery.absentLedger && this.isMarketplaceSelectionUnavailable();
+    const marker = repair.size ? Object.fromEntries(repair) : held && (this.loadedMarker || hasDamagedSettingsBackup(this.settingsPath)) ? true : undefined;
     const body = JSON.stringify({ ...settings, skillMemoryGeneration, marketplaceContentRecoveryRequired: marker }, null, 2);
     const repaired = selectionChanges.filter(([key, id]) => id !== null && this.recoveryRecord?.has(key)).map(([key]) => key);
     const pending = this.pendingMarketplaceContent;
@@ -2804,7 +2842,7 @@ export class SettingsService {
         recovery.bytes = bytes;
         recovery.source = "readable";
       }
-      this.settingsRecovery = marker ? recovery : undefined;
+      this.settingsRecovery = held ? recovery : undefined;
       this.contentRepair = repair;
       this.#committedMarketplaceSelectors = structuredClone(settings.marketplace.contentSelections);
       this.savedSkillMemoryGeneration = skillMemoryGeneration;

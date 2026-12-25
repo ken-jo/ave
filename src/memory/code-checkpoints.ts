@@ -63,7 +63,8 @@ type Change = z.infer<typeof ChangeSchema>;
 type StoredChange = z.infer<typeof StoredChangeSchema>;
 type Turn = z.infer<typeof StoredTurnSchema>;
 interface TurnIdentity { sessionId: string; messageId: string }
-interface ActiveTurn extends TurnIdentity { dir: string; unavailable: boolean; deleted: boolean; admitted: boolean; automaticWritesBlocked: boolean }
+/** `holders`: the turn itself while it runs, and every helper that records into it. */
+interface ActiveTurn extends TurnIdentity { holders: number; dir: string; unavailable: boolean; deleted: boolean; admitted: boolean; automaticWritesBlocked: boolean }
 interface DeferredSession {
   dir: string;
   sessionId: string;
@@ -73,6 +74,8 @@ const turnContext = new AsyncLocalStorage<ActiveTurn>();
 const requiredCheckpointContext = new AsyncLocalStorage<boolean>();
 const inFlight = new Set<ActiveTurn>();
 const liveChildren = new Map<string, number>();
+/** Those of {@link liveChildren} whose edits no turn records. */
+const unrecordedChildren = new Map<string, number>();
 const pendingUnavailable = new Map<string, DeferredSession>();
 export function _pendingUnavailableCountForTest(sessionId: string): number {
   return pendingUnavailable.get(childKey(sessionId))?.turns.size ?? 0;
@@ -424,8 +427,8 @@ async function snapshot(path: string, seal?: TargetSeal): Promise<{ bytes: Buffe
 }
 
 export async function withCodeCheckpoint<T>(identity: TurnIdentity, run: () => Promise<T>): Promise<T> {
-  const active: ActiveTurn = { ...identity, dir: namespace.dir, unavailable: false, deleted: false, admitted: false, automaticWritesBlocked: false };
-  if (liveChildren.has(childKey(identity.sessionId))) downgrade(active, "child alive");
+  const active: ActiveTurn = { ...identity, holders: 1, dir: namespace.dir, unavailable: false, deleted: false, admitted: false, automaticWritesBlocked: false };
+  if (unrecordedChildren.has(childKey(identity.sessionId))) downgrade(active, "child alive");
   inFlight.add(active);
   try {
     await exclusive(async () => {
@@ -438,7 +441,7 @@ export async function withCodeCheckpoint<T>(identity: TurnIdentity, run: () => P
     }).catch((error: unknown) => deferUnavailable(active, error));
     return await turnContext.run(active, run);
   } finally {
-    inFlight.delete(active);
+    releaseTurn(active);
     // Settling only prunes what this turn pinned; a failure must not replace the turn's own result.
     await exclusive(async () => { const turns = await load(); await save(turns); })
       .catch((error: unknown) => log.warn("code-checkpoints: settle after turn failed: %s", (error as Error).message));
@@ -507,20 +510,40 @@ export async function markCodeCheckpointUnavailable(sessionId?: string, reason =
   }).catch((error: unknown) => { for (const active of targets) if (!active.deleted) deferUnavailable(active, error); });
 }
 
-/** Count the executing lifetime, including background and detached work. */
-export async function trackCodeCheckpointChild(sessionId?: string): Promise<() => void> {
+function releaseTurn(active: ActiveTurn): void {
+  active.holders -= 1;
+  if (active.holders === 0) inFlight.delete(active);
+}
+
+function countChild(children: Map<string, number>, key: string, change: 1 | -1): void {
+  const count = (children.get(key) ?? 0) + change;
+  if (count === 0) children.delete(key);
+  else children.set(key, count);
+}
+
+/** Count the executing lifetime, including background and detached work. A child that `recordsInTurn` writes its edits into the turn that
+ * started it, also after that turn ended; any other child leaves the turns it overlaps without a restore point. */
+export async function trackCodeCheckpointChild(sessionId?: string, recordsInTurn = false): Promise<() => void> {
   const origin = sessionId ?? turnContext.getStore()?.sessionId;
   if (origin === undefined) return () => {};
   const key = childKey(origin);
-  liveChildren.set(key, (liveChildren.get(key) ?? 0) + 1);
-  await markCodeCheckpointUnavailable(origin, "child alive");
+  const started = turnContext.getStore();
+  const turn = recordsInTurn && started?.sessionId === origin ? started : undefined;
+  countChild(liveChildren, key, 1);
+  if (turn) {
+    turn.holders += 1;
+    inFlight.add(turn);
+  } else {
+    countChild(unrecordedChildren, key, 1);
+    await markCodeCheckpointUnavailable(origin, "child alive");
+  }
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    const count = (liveChildren.get(key) ?? 1) - 1;
-    if (count === 0) liveChildren.delete(key);
-    else liveChildren.set(key, count);
+    countChild(liveChildren, key, -1);
+    if (turn) releaseTurn(turn);
+    else countChild(unrecordedChildren, key, -1);
   };
 }
 

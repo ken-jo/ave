@@ -561,6 +561,13 @@ describe("browser tools", () => {
     expect(JSON.stringify(requests[2]?.messages).split(handbackNote)).toHaveLength(2);
   });
 
+  it.each([[BROWSER_TOOL.snapshot, {}], [BROWSER_TOOL.execute, { code: "return 1" }]] as const)("%s refuses an unknown field itself, without a second note", async (name, input) => {
+    const result = await harness({}).run(name, { ...input, colour: "red" });
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("unexpected browser tool input field");
+    expect(result.output).not.toContain("[Input Note]");
+  });
+
   it("drains a Resume posted on the assembly stack before the first provider read", async () => {
     const h = harness();
     bindConversationRegistry(h.tabs);

@@ -29,6 +29,8 @@ export interface PermissionDecisionRequest {
   tool: { name: string; source: ToolSource; kind: ToolCategory | "mcp" | "file-write"; readOnlyHint?: boolean };
   mode: ExecutionMode;
   headless: boolean;
+  /** A page of an installed extension calls that extension's own tool, which is not declared irreversible (owner decision 2026-12-24). */
+  ownExtensionPage?: true;
   // A headless Git Bash route with verified home privacy can report a missing saved rule.
   headlessGitBashHost?: true;
   unattended?: UnattendedStageEntry;
@@ -50,6 +52,8 @@ export interface PermissionDecisionRequest {
   shellAnalysisLimited?: true;
   // The floor is sandbox-unavailable with no other floor behind it, so its card may offer "This session".
   floorSessionEligible?: true;
+  // Only the turn's own file reads raised the floor of this write outside the project, so its card may offer "This conversation".
+  conversationOffered?: true;
   // The floor the sandbox-unavailable floor stands in front of; it keeps the card from offering "This session".
   competingFloor?: { code: PermissionFloorCode; reason: string };
   exfiltration?: { reason: string };
@@ -250,6 +254,9 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   }
   if (request.exfiltration) return applyMode(request, "exfiltration-guardrail", request.exfiltration.reason);
   if (request.secretRead) return applyMode(request, "secret-read", "Reading this secret file requires approval.");
+  if (request.ownExtensionPage && request.tool.source === "plugin") {
+    return { outcome: "allow", reasonCode: "own-extension-page", reason: "The installed extension's own page calls its own tool." };
+  }
   if (request.tool.kind === "mcp" || request.tool.source === "mcp") {
     return request.tool.readOnlyHint === true
       ? { outcome: "allow", reasonCode: "read-only-tool", reason: "The tool declares a read-only action." }
