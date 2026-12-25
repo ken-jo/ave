@@ -361,7 +361,8 @@ export function useTranscriptWindow(
     // Translate through the mounted first row before locating the next range.
     state.top = state.heights.top(range.first) + root.scrollTop - range.before;
     // The end needs no line of text to hold on to, and a line held in place stays the one. Looking one up lays out again.
-    state.anchor = held?.text?.startContainer.isConnected ? { ...held, top: root.scrollTop }
+    // A long step leaves its line far outside the view. The next range would drop that row and a redraw would mount it again.
+    state.anchor = held?.text?.startContainer.isConnected && Math.abs(held.y) < state.height ? { ...held, top: root.scrollTop }
       : capture(root, turns, 0, rows, root.scrollTop - top, !state.pinned) ?? (held && { ...held, top: root.scrollTop });
     if (range.first > 0 || range.end < turns.length) stick(root);
     // Rows that a scroll mounts are not news. Rows that arrive while the end is in view are.

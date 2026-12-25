@@ -887,6 +887,36 @@ describe("transcript window", () => {
       expect(Math.abs(place() - before - direction * steps.reduce((sum, step) => sum + step))).toBeLessThan(1);
     });
 
+    it.each([["up", -1], ["down", 1]])("holds a line of a row taller than the view on a step %s past every mounted row", (_name, direction) => {
+      const height = (id: string) => 900 + Number(id) * 37 % 120;
+      const { host, settle, around, scrollTo, visible } = mountRows(rows(600), height);
+      // The browser finds the line of 20 pixels at a point of the view.
+      const line = (_x: number, y: number) => {
+        const found = visible().find(({ rect }) => rect.top <= y && rect.bottom > y);
+        const text = found && document.createTreeWalker(found.row, NodeFilter.SHOW_TEXT).nextNode();
+        if (!text) return null;
+        const inset = Math.floor((y - found.rect.top) / 20) * 20;
+        const range = document.createRange();
+        range.setStart(text, 0);
+        range.getBoundingClientRect = () => new DOMRect(0, found.row.getBoundingClientRect().top + inset, 0, 20);
+        return range;
+      };
+      Object.defineProperty(document, "caretRangeFromPoint", { value: line, configurable: true });
+      onTestFinished(() => { Reflect.deleteProperty(document, "caretRangeFromPoint"); });
+      const place = () => {
+        const [{ id, rect }] = visible();
+        return Array.from({ length: Number(id) }, (_, i) => height(String(i))).reduce((sum, height) => sum + height, -rect.top);
+      };
+      around(300);
+      scrollTo(host.scrollTop + 200);
+      settle();
+      const before = place();
+      scrollTo(host.scrollTop + direction * 3200);
+      expect(visible()).toEqual([]);
+      settle();
+      expect(Math.abs(place() - before - direction * 3200)).toBeLessThan(1);
+    });
+
     it.each([-30_000, -3200, -700, 700, 3200, 30_000])("fills the view with painted rows while no script has answered a step of %i yet", step => {
       const { host, around, visible } = mountRows(rows(600), id => 100 + Number(id) * 37 % 120);
       around(300);
