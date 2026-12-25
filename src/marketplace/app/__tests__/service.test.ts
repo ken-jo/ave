@@ -38,7 +38,7 @@ import { SourceSyncer } from "../../sources/sync.js";
 import { McpInstaller } from "../mcp-installer.js";
 import { createPluginRetirementPort } from "../../../plugins/retired-config.js";
 import type { RetiredPluginConfigRecord } from "../../../shared/alerts-types.js";
-import { contentInstallRecords, type InstalledRecord, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../ports.js";
+import { contentInstallRecords, type InstalledRecord, type InstallerPorts, type McpInstallerPort, type PluginInstallerPort, type TokenStore } from "../ports.js";
 import type { RevocationFeed } from "../revocations.js";
 import { MarketplaceService } from "../service.js";
 import { hasMarketplaceInstallInFlight } from "../install-lifecycle.js";
@@ -77,14 +77,25 @@ class FakeManager {
 
   configs = new Map<string, McpServerConfig>();
   blocked = new Set<string>();
-  validateConfig(config: McpServerConfig) {
+  pressed: boolean[] = [];
+  validateConfig(config: McpServerConfig, pressed = false) {
+    this.pressed.push(pressed);
     return this.blocked.has(config.id) ? { valid: false as const, reason: `Unapproved server: '${config.id}'`, layer: 1 } : { valid: true as const };
   }
+  policyFileRefuses() { return true; }
+  serverLimitReached() { return null; }
+  async reviewInstall() { return { isolation: "off" as const, approves: true, inUse: false }; }
+  async matchesInstallRecord() { return true; }
   async getConfigs() {
     return [...this.configs.values()];
   }
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }) {
-    await transaction?.afterSave();
+  approved: string[] = [];
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; approve?: (saved: McpServerConfig) => void }) {
+    if (transaction?.approve) {
+      transaction.approve(config);
+      this.approved.push(config.id);
+    }
+    await transaction?.afterSave?.();
     this.configs.set(config.id, config);
     return { connected: true };
   }
@@ -1548,12 +1559,17 @@ describe("MarketplaceService", () => {
     await addMarket(url);
     const plan = await service.planInstall({ sourceId: "acme-tools", kind: "mcp", name: "notes" });
     expect(plan.mcp).toEqual({
-      transport: "stdio",
-      command: "npx",
-      args: ["-y", "@acme/notes@2.0.0", "--db", "$DATA_DIR/notes.db"],
-      url: null,
-      env: [],
-      usesDataDir: true,
+      next: {
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@acme/notes@2.0.0", "--db", "$DATA_DIR/notes.db"],
+        url: null,
+        env: [],
+        signIn: { kind: "none", keyName: null, settings: [] },
+        privateNetworks: false,
+        usesDataDir: true,
+      },
+      before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true,
     });
     expect(plan.runsCode).toBe(true);
     await service.executeInstall(plan.planId);
@@ -1566,23 +1582,131 @@ describe("MarketplaceService", () => {
     expect(manager.configs.has("notes")).toBe(false);
   });
 
+  describe("an MCP install without a person", () => {
+    const notes = { kind: "mcp" as const, name: "notes", source: "acme-tools" };
+    const withoutPress = () => {
+      expect(manager.configs.has("notes")).toBe(true);
+      expect(manager.pressed).toContain(false);
+      expect(manager.pressed).not.toContain(true);
+      expect(manager.approved).toEqual([]);
+    };
+
+    it.each(["required", "default"] as const)("carries no press for a %s install at boot", async (kind) => {
+      const managed = { ...notes, source: "corp" };
+      await service.close();
+      await build(policyLoad({
+        additional: [{ transport: "git", id: "corp", url: normalizeSourceUrl(market().url), auth: { kind: "none" } }],
+        ...(kind === "required" ? { requiredInstalls: [managed] } : {}),
+      }));
+      await service.refresh();
+      const applied = await AppliedDefaults.open(join(root, "packages", "default-installs.json"));
+      const { report } = await service.applyBootInstalls(kind === "default" ? [managed] : [], applied);
+      expect(report).toMatchObject({ installed: [managed], failed: [] });
+      withoutPress();
+    });
+
+    it.each(["required", "chosen"] as const)("carries no press for the automatic update of a %s server", async (kind) => {
+      const { url, repo } = market();
+      await addMarket(url);
+      const key = { sourceId: "acme-tools", kind: "mcp" as const, name: "notes" };
+      await service.executeInstall((await service.planInstall(key)).planId, [], true);
+      if (kind === "required") {
+        await service.close();
+        const { configs } = manager;
+        await build(policyLoad({ requiredInstalls: [notes] }));
+        manager.configs = configs;
+      }
+      repo.commit({ "mcp/notes/ave-package.json": descriptor("mcp", "notes", "2.1.0", { server: { transport: "stdio", command: "npx", args: ["-y", "@acme/notes@2.0.0", "--db", "$DATA_DIR/notes.db"] } }) }, "newer");
+      await service.refresh();
+      manager.pressed = [];
+      await expect(service.applyUpdate({ key, from: "2.0.0", to: "2.1.0", switchSource: false }, () => true)).resolves.toEqual({ state: "applied" });
+      withoutPress();
+    });
+
+    it("takes a missing answer about the press for none", async () => {
+      await addMarket(market().url);
+      const plan = await service.planInstall({ sourceId: "acme-tools", kind: "mcp", name: "notes" });
+      manager.pressed = [];
+      await service.executeInstall(plan.planId);
+      withoutPress();
+    });
+  });
+
+  describe("a pressed MCP install", () => {
+    const shown = ["-y", "@acme/notes@2.0.0", "--db", "$DATA_DIR/notes.db"];
+    async function planned() {
+      const { url, repo } = market();
+      await addMarket(url);
+      const plan = await service.planInstall({ sourceId: "acme-tools", kind: "mcp", name: "notes" });
+      expect(plan.mcp?.next.args).toEqual(shown);
+      return { plan, repo };
+    }
+    /** Starts the pressed install and stops it between the press and the save. */
+    async function heldAfterThePress(planId: string) {
+      let arrive = () => {}, resume = () => {};
+      const reached = new Promise<void>((resolve) => { arrive = resolve; });
+      const gate = new Promise<void>((resolve) => { resume = resolve; });
+      feedHold = { at: feedCalls + 1, wait: async () => { arrive(); await gate; } };
+      const running = service.executeInstall(planId, [], true, undefined, true);
+      running.catch(() => {});
+      await reached;
+      return { running, resume };
+    }
+
+    it("approves what the window showed when a newer commit arrives in between", async () => {
+      const { plan, repo } = await planned();
+      const { running, resume } = await heldAfterThePress(plan.planId);
+      repo.commit({ "mcp/notes/ave-package.json": descriptor("mcp", "notes", "3.0.0", { server: { transport: "stdio", command: "npx", args: ["-y", "@acme/notes@3.0.0"] } }) }, "newer");
+      resume();
+      await running;
+      expect(manager.configs.get("notes")?.args).toContain("@acme/notes@2.0.0");
+      expect(manager.approved).toEqual(["notes"]);
+      await expect(service.executeInstall(plan.planId, [], true, undefined, true)).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+    });
+
+    it("installs and approves nothing when the plan's definition changes in between", async () => {
+      const { plan } = await planned();
+      const { mcp } = (service as unknown as { options: { installers: { mcp: McpInstallerPort } } }).options.installers;
+      const install = mcp.install.bind(mcp);
+      vi.spyOn(mcp, "install").mockImplementationOnce((resolved, options) =>
+        install({ ...resolved, runtime: { transport: "stdio", command: "npx", args: ["-y", "@acme/notes@3.0.0"] } }, options));
+      await expect(service.executeInstall(plan.planId, [], true, undefined, true))
+        .rejects.toMatchObject({ code: "PLAN_EXPIRED", detail: { reason: "package-changed" } });
+      expect(manager.configs.size).toBe(0);
+      expect(manager.approved).toEqual([]);
+    });
+
+    it("leaves nothing behind when the execution ends before the save", async () => {
+      const { plan } = await planned();
+      const { running, resume } = await heldAfterThePress(plan.planId);
+      feedFails = true;
+      resume();
+      await expect(running).rejects.toThrow("revocation registry unwritable");
+      feedFails = false;
+      expect(manager.configs.size).toBe(0);
+      expect(manager.approved).toEqual([]);
+      expect(existsSync(join(root, "mcp-data", "notes"))).toBe(false);
+      await expect(service.executeInstall(plan.planId, [], true, undefined, true)).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+    });
+  });
+
   it("refuses to plan an MCP server the governance policy does not allow", async () => {
     const { url } = market();
     await addMarket(url);
     manager.blocked.add("notes");
     await expect(service.planInstall({ sourceId: "acme-tools", kind: "mcp", name: "notes" })).rejects.toMatchObject({ code: "PACKAGE_POLICY_BLOCKED" });
     manager.blocked.add("weather");
-    expect(() => service.previewDirectMcp({
+    await expect(service.previewDirectMcp({
       serverJson: JSON.stringify({ name: "io.example/weather", version: "0.3.0", remotes: [{ type: "streamable-http", url: "https://weather.example/mcp" }] }),
-    })).toThrow(expect.objectContaining({ code: "PACKAGE_POLICY_BLOCKED" }));
+    })).rejects.toMatchObject({ code: "PACKAGE_POLICY_BLOCKED" });
     expect(manager.configs.size).toBe(0);
   });
 
   it("installs a pasted server.json bound to no source and lists it as unbound until removed", async () => {
-    const preview = service.previewDirectMcp({
+    const preview = await service.previewDirectMcp({
       serverJson: JSON.stringify({ name: "io.example/weather", version: "0.3.0", remotes: [{ type: "streamable-http", url: "https://weather.example/mcp" }] }),
     });
-    expect(preview).toMatchObject({ name: "weather", version: "0.3.0", runtime: { transport: "http", url: "https://weather.example/mcp" }, options: { packages: 0, remotes: 1 } });
+    expect(preview).toMatchObject({ name: "weather", version: "0.3.0", review: { next: { transport: "http", url: "https://weather.example/mcp" }, isolation: "off", approves: true }, options: { packages: 0, remotes: 1 } });
     await expect(service.executeInstall(preview.planId)).resolves.toEqual({ key: { sourceId: null, kind: "mcp", name: "weather" }, version: null, action: { action: "install" }, rungs: [], connectionWarning: null });
     expect((await service.catalog({ installedOnly: true })).entries).toEqual([
       expect.objectContaining({ key: { sourceId: null, kind: "mcp", name: "weather" }, sourceOrigin: null, sourceLabel: null, state: { state: "unbound", version: null }, runsCode: true }),
@@ -1592,6 +1716,14 @@ describe("MarketplaceService", () => {
       keptDataDir: null,
     });
     expect((await service.catalog({ installedOnly: true })).entries).toEqual([]);
+  });
+
+  it("approves a pasted server.json the person installs", async () => {
+    const preview = await service.previewDirectMcp({
+      serverJson: JSON.stringify({ name: "io.example/weather", version: "0.3.0", remotes: [{ type: "streamable-http", url: "https://weather.example/mcp" }] }),
+    });
+    await service.executeInstall(preview.planId, [], true, undefined, true);
+    expect(manager.approved).toEqual(["weather"]);
   });
 
   it("adds a repository holding one SKILL.md as a direct source with a commit-named version", async () => {

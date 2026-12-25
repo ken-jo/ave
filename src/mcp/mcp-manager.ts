@@ -2701,11 +2701,49 @@ export class McpManager {
   }
 
   /** Serialize additions, persist before connecting, and reject duplicate ids. */
-  validateConfig(config: McpServerConfig): ValidationResult {
-    return this.governance.validateServer(config);
+  /** `pressed`: a person installs the server from a window that shows it. */
+  validateConfig(config: McpServerConfig, pressed = false): ValidationResult {
+    return pressed && this.governance.leavesInstallsToUser() ? this.governance.validateUserConfig(config) : this.governance.validateServer(config);
   }
 
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" }): Promise<McpConfigMutationResult> {
+  async reviewInstall(config: McpServerConfig, keepIsolation: "on" | "both" | undefined): Promise<{
+    isolation: "off" | "on" | "asks" | "blocked" | null; approves: boolean; inUse: boolean;
+  }> {
+    const saved = (await this.loadFromConfig()).find(({ id }) => id === config.id);
+    const kept = keepIsolation === "both" || keepIsolation === "on" && saved?.sandboxEnabled ? saved?.sandboxEnabled : undefined;
+    const route = config.transport === "stdio" ? stdioRoute(kept, true) : null;
+    const approval = this.governance.getApproval(config.id);
+    const listed = approval !== undefined && approval.userConfigFingerprint === undefined;
+    return {
+      // Until the check is done, the server starts isolated or asks; it never starts isolated less than shown.
+      isolation: route === null ? null : route === "unconfined" ? "off" : route === "approval" ? "asks"
+        : route === "contained" || route === "checking" ? "on" : "blocked",
+      approves: !listed && kept !== false && this.governance.leavesInstallsToUser(),
+      inUse: saved !== undefined && (await this.getManagementState()).servers[config.id]?.trusted === true,
+    };
+  }
+
+  serverLimitReached(config: McpServerConfig): number | null {
+    return this.governance.serverLimitReached(config);
+  }
+
+  policyFileRefuses(config: McpServerConfig): boolean {
+    return this.governance.policyFileRefuses(config);
+  }
+
+  /** Whether the saved definition is the one its package recorded, apart from the isolation choice. */
+  async matchesInstallRecord(recorded: McpServerConfig): Promise<boolean> {
+    const saved = (await this.loadFromConfig()).find(({ id }) => id === recorded.id);
+    if (!saved) return false;
+    const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath) : undefined;
+    if (selection) return Object.hasOwn(selection.packages, saved.id) && selectedMcpPackageMatchesLaunch(selection, saved);
+    const { sandboxEnabled: _isolation, ...definition } = saved;
+    return userServerFingerprint(definition) === userServerFingerprint(recorded);
+  }
+
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both";
+    /** Approves the definition being saved as Settings does; throws when the person did not approve that one. */
+    approve?: (saved: McpServerConfig) => void }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -2735,6 +2773,7 @@ export class McpManager {
     let normalizedConfig = structuredClone({ ...config, id: normalizedId }) as McpServerConfig;
     let packageUpdate = transaction?.packageRevision && { id: normalizedId, revision: transaction.packageRevision };
     let requiresTrust = false;
+    let trust: string | null = null;
 
     const pending = await this.withConfigLock(async () => {
       const save = async () => {
@@ -2768,12 +2807,17 @@ export class McpManager {
             packageUpdate = { id: normalizedId, revision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(normalizedConfig, revision) } };
           }
         }
+        // Off is given to one reviewed program, in Settings only.
+        if (requiresTrust && transaction?.approve && normalizedConfig.sandboxEnabled !== false && this.governance.leavesInstallsToUser()) {
+          transaction.approve(normalizedConfig);
+          trust = userServerFingerprint(normalizedConfig);
+        }
         const updated = exists
           ? existing.map((server) => server.id === normalizedId ? normalizedConfig : server)
           : [...existing, normalizedConfig];
         return this.commitServerMutation(updated, new Map([
           [serverApiKeySecretId(normalizedId), normalizedConfig.apiKey === undefined ? null : validatedApiKey(normalizedConfig.apiKey)],
-          [userServerTrustSecretId(normalizedId), null],
+          [userServerTrustSecretId(normalizedId), trust],
         ]), transaction?.afterSave, packageUpdate);
       };
       try {
@@ -2795,7 +2839,7 @@ export class McpManager {
     });
     if (pending) return pending;
     try {
-      if (requiresTrust || normalizedConfig.sandboxEnabled !== undefined) {
+      if (trust === null && (requiresTrust || normalizedConfig.sandboxEnabled !== undefined)) {
         if (transaction?.replaceExisting) await this.killSwitch(normalizedId);
         return { connected: false, requiresTrust: true };
       }

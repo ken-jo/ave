@@ -84,7 +84,8 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
   }
 
   const failure = props.tone === "error" ? null : props.failure;
-  const policy = failure !== null && POLICY_CODES.has(failure.code);
+  const policy = failure !== null && POLICY_CODES.has(failure.code)
+    && (failure.code !== "PACKAGE_POLICY_BLOCKED" || !failure.detail || failure.detail.reason === "organization-policy");
   const allowable = failure !== null && allowableWarning(failure) !== null;
   // Where Allow… is offered here, the risk it accepts is said here too.
   const risk = allowable && props.tone !== "error" && props.onAllow ? allowRisk(t, failure!) : null;

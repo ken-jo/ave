@@ -348,6 +348,30 @@ export class McpGovernance {
       managedServerIds: this.policy.servers.map((server) => server.id) };
   }
 
+  /** The marketplace installs unlisted servers only without a policy file, or where the file itself allows them; loading fills absent rules with the defaults. */
+  leavesInstallsToUser(): boolean {
+    const rules = this.policy.globalRules;
+    return this.policyStatus === "absent"
+      || this.policyStatus === "active" && rules !== DEFAULT_POLICY.globalRules && rules.allowUserApprovedServers === true;
+  }
+
+  /** For a refused definition: whether the policy file refused it, or Ave's own rules would without any file. */
+  policyFileRefuses(config: McpServerConfig): boolean {
+    if (this.policyStatus === "absent") return false;
+    if (!this.leavesInstallsToUser() && !this.policy.servers.some((entry) => entry.id === config.id)) return true;
+    const globalRules = { ...DEFAULT_POLICY.globalRules, blockedUrlPatterns: [] };
+    return new McpGovernance(this.policyPath, { policy: { ...DEFAULT_POLICY, globalRules }, policyStatus: "absent", runtimeApprovals: new Map() }).validateUserConfig(config).valid;
+  }
+
+  /** For a refused definition: the server limit, when only that stands in the way. */
+  serverLimitReached(config: McpServerConfig): number | null {
+    const { maxServersTotal } = this.policy.globalRules;
+    const policy = { ...this.policy, globalRules: { ...this.policy.globalRules, maxServersTotal: Number.POSITIVE_INFINITY } };
+    const unlimited = new McpGovernance(this.policyPath, { policy, policyStatus: this.policyStatus, runtimeApprovals: new Map(this.runtimeApprovals) });
+    const decision = this.leavesInstallsToUser() ? unlimited.validateUserConfig(config) : unlimited.validateServer(config);
+    return decision.valid ? maxServersTotal : null;
+  }
+
   /** Saving never publishes an approval; policy and transport checks still apply before any write. */
   validateUserConfig(config: McpServerConfig): ValidationResult {
     const isStringRecord = (value: unknown): boolean => value !== null && typeof value === "object" && !Array.isArray(value)

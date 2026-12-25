@@ -38,16 +38,20 @@ class FakeManager {
   validateConfig(config: McpServerConfig) {
     return this.blocked.has(config.id) ? { valid: false as const, reason: `Unapproved server: '${config.id}'`, layer: 1 } : { valid: true as const };
   }
+  policyFileRefuses() { return true; }
+  serverLimitReached() { return null; }
+  async reviewInstall() { return { isolation: "off" as const, approves: true, inUse: false }; }
+  async matchesInstallRecord() { return true; }
   async getConfigs() {
     return [...this.configs.values()];
   }
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }) {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void> }) {
     if (this.failNextAdd) {
       this.failNextAdd = false;
       throw new Error("connect refused");
     }
     if (this.configs.has(config.id) && !transaction?.replaceExisting) throw new Error(`${config.id} exists`);
-    await transaction?.afterSave();
+    await transaction?.afterSave?.();
     this.configs.set(config.id, config);
     const warning = this.disconnectedNextAdd;
     this.disconnectedNextAdd = null;
@@ -137,8 +141,8 @@ describe("McpInstaller", () => {
       installUnbound: () => installer.installUnbound("weather", { transport: "http", url: "https://weather.example/mcp" }),
       uninstall: () => installer.uninstall("notes", { removeData: true }),
     };
-    const reads = ["baseline", "admit", "list"];
-    const internal = ["serial", "dataDir", "configFor", "write", "owned", "swapConfig", "apply", "register"];
+    const reads = ["baseline", "admit", "review", "list"];
+    const internal = ["serial", "runtimeOf", "dataDir", "configFor", "admitConfig", "write", "owned", "swapConfig", "apply", "register"];
     expect(Object.getOwnPropertyNames(McpInstaller.prototype).filter((name) => name !== "constructor").sort())
       .toEqual([...reads, ...internal, ...Object.keys(mutators)].sort());
     setAppRelaunchRequested(true);
@@ -208,7 +212,7 @@ describe("McpInstaller", () => {
     const held = new Promise<void>((resolve) => { release = resolve; });
     const started = new Promise<void>((resolve) => { entered = resolve; });
     vi.spyOn(manager, "addConfig").mockImplementationOnce(async (_config, transaction) => {
-      await transaction?.afterSave(); entered(); await held; return { connected: true };
+      await transaction?.afterSave?.(); entered(); await held; return { connected: true };
     });
     const pending = installer.install(resolved("1.0.0"), { switchSource: false });
     try {
