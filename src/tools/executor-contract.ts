@@ -68,6 +68,8 @@ export interface ToolResult {
   hostRefused?: true;
   /** The host refused the call before the tool ran, so nothing of a page, a server or another program is in the result. */
   refusedBeforeRun?: true;
+  /** A helper's answer that holds nothing but what files gave, or nothing of the helper at all. Set for builtin tools only. */
+  onlyFileReads?: true;
   /** How often this exact call was refused for want of an approver since something could last change in this turn. */
   unansweredRefusals?: number;
   uiPayload?: McpUiPayload;

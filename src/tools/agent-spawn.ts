@@ -396,6 +396,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
                     spawnId,
                     authorizedChildSessionId,
                   ),
+                  ...(result.onlyFileReads ? { onlyFileReads: true as const } : {}),
                 },
                 // Track completion-report delivery so a report read through agent_status is not replayed as steering.
                 { terminalReport: true },
@@ -443,6 +444,8 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               agentName: profile?.name,
             }),
             isError: false,
+            // Only that it started; the helper has said nothing yet.
+            onlyFileReads: true,
           };
         }
 
@@ -512,6 +515,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               : {}),
           }),
           isError: false,
+          ...(result.onlyFileReads ? { onlyFileReads: true as const } : {}),
         };      } catch (err) {
         const message = (err as Error).message ?? "agent_spawn failed";
         // Untracked throws still need a terminal frame; the shared latch suppresses duplicates.
@@ -583,6 +587,7 @@ export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner"
         return {
           output: JSON.stringify(run ? { run } : { error: `sub-agent run not found: ${id}` }),
           isError: !run,
+          ...(run && runner.reportsOnlyFileReads(run) ? { onlyFileReads: true as const } : {}),
         };
       }
       const runs = runner.listRunStatuses(originSessionId, {
@@ -604,6 +609,7 @@ export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner"
             : {}),
         }),
         isError: false,
+        ...(runs.length > 0 && runs.every((run) => runner.reportsOnlyFileReads(run)) ? { onlyFileReads: true as const } : {}),
       };
     },
   });

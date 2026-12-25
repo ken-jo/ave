@@ -73,7 +73,7 @@ export interface PermissionDecisionRequest {
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
   fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean; headlessEdit?: { targetEligible: boolean; projectGrant?: string; approvalGeneration?: string } };
-  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; /** A path the command uses could not be read from its text. */ unresolvedPath?: true; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true };
+  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; /** A path the command uses could not be read from its text. */ unresolvedPath?: true; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true; /** Allow mode: nothing but everyday git work and new repositories. */ gitWorkOnly?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
   agentBrowser?: true;
@@ -218,6 +218,10 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     return { outcome: "ask", reasonCode: "rule-ask", reason: request.rules.ask };
   }
   if (request.headless && request.shell?.ordinaryHost && !request.userOwnedSurface && !request.agentBrowser) {
+    // Owner decision 2026-12-25: everyday git work and a new repository in Allow mode need no saved rule.
+    if (request.mode === "allow" && request.shell.gitWorkOnly && request.ruleAnalysisAsk === undefined && !request.exfiltration && !request.secretRead) {
+      return applyMode(request, "shell-approval", "This shell action requires approval.");
+    }
     return request.ruleAnalysisAsk !== undefined || request.rules?.savedHostAllow === undefined
       ? { outcome: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }
       : { outcome: "allow", reasonCode: HEADLESS_HOST_RULE_REASON_CODE, reason: "A current saved allow rule matches the host command." };
