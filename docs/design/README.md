@@ -27,6 +27,9 @@ contracts. The visual design system for the whole app is
   registry and sync, the `marketplace.json` and `ave-package.json` schemas,
   version choice, the artifact ladder, direct install, IPC, error codes, and UI
   states. Implemented; CI and source cite §18.4.1.
+- [One marketplace source does not stop the rest](./marketplace-source-isolation.md):
+  limiting a problem in one source's local data to that source, what must keep
+  pausing every install, and the open decisions. Proposed.
 - [Plugin alerts](./plugin-alerts.md): the host delivery contract for extension
   alerts (`alerts.kinds`, `raiseAlert`, the host pipeline, and
   the rollout plan). Proposed.
