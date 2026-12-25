@@ -342,6 +342,15 @@ describe("everyday git work with isolation off and nobody there (owner decision 
     }
   });
 
+  it("keeps a git read of a revision with a colon or a tilde", () => {
+    const reads = ["git show HEAD:notes.txt", "git log HEAD~3..HEAD"];
+    const pinned = vi.spyOn(startupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
+    onTestFinished(() => { pinned.mockRestore(); });
+    for (const decide of [decider(), decider({ dialect: "powershell" })]) expect(outcomes(decide, reads)).toEqual(all(reads, "allow-mode"));
+    const older = ["git diff HEAD~1", "git diff HEAD~1 -- notes.txt"];
+    expect(outcomes(decider(), older)).toEqual(all(older, "allow-mode"));
+  });
+
   it("does not count a git read of a credential file", () => {
     const reads = ["git diff --no-index ~/.aws/credentials notes.txt", "git blame --contents ~/.ssh/id_rsa notes.txt", "git blame --contents=$HOME/.aws/credentials notes.txt"];
     const pinned = vi.spyOn(startupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
