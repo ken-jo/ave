@@ -661,6 +661,8 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:settings:agent-setup-export",
         "ave:settings:agent-setup-import",
         "ave:settings:chat-route",
+        "ave:settings:damaged-copy:reveal",
+        "ave:settings:damaged-copy:take-notice",
         "ave:settings:decision-model-add",
         "ave:settings:decision-model-check",
         "ave:settings:decision-model-remove",
