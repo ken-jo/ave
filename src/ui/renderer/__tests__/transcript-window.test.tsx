@@ -1104,21 +1104,55 @@ describe("transcript window", () => {
       expect(row(0)).toBeNull();
     });
 
+    it("keeps the text in view and fills it on the next step when rows far away in a selection shrink", () => {
+      const { host, before, row, text, select, around, scrollTo, settle, visible } = selectable(50);
+      select(before, 0, text(50), 1);
+      around(300);
+      scrollTo(host.scrollTop + 50);
+      settle();
+      const shown = visible().map(({ id, rect }) => [id, rect.top]);
+      for (let i = 60; i < 100; i++) (row(i) as HTMLElement).style.height = "20px";
+      fireEvent(window, new Event("resize"));
+      settle();
+      expect(visible().map(({ id, rect }) => [id, rect.top])).toEqual(shown);
+      for (const step of [600, -1200]) {
+        scrollTo(host.scrollTop + step);
+        settle();
+        const rects = visible().map(({ rect }) => rect);
+        expect(rects[0]?.top).toBeLessThanOrEqual(0);
+        expect(rects[rects.length - 1].bottom).toBeGreaterThanOrEqual(640);
+      }
+    });
+
     it("neither draws nor measures the unchanged rows again for each update while a selection keeps them all", () => {
       const entries = rows(600);
       let drawn = 0;
       entries.splice(10, 1, { ...user("10"), get createdAt() { drawn++; return 5; } } as ChatEntry);
-      const { show, around, text, mounted, select, after } = selectable(0, entries);
+      const { host, show, around, row, text, mounted, select, before, after } = selectable(0, entries);
       select(after, 0, text(0), 1);
       around(599);
       expect(mounted()).toBe(600);
       show([...entries, user("next")]);
-      const measured = vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length;
-      drawn = 0;
-      show([...entries, user("next"), user("last")]);
+      const rects = vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock;
+      const cheap = (update: () => void) => {
+        const measured = rects.calls.length;
+        drawn = 0;
+        update();
+        expect(drawn).toBe(0);
+        expect(rects.calls.length - measured).toBeLessThan(200);
+      };
+      cheap(() => show([...entries, user("next"), user("last")]));
       expect(mounted()).toBe(602);
-      expect(drawn).toBe(0);
-      expect(vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length - measured).toBeLessThan(200);
+      show(entries);
+      select(before, 0, text(599), 1);
+      around(200);
+      expect(mounted()).toBeGreaterThan(400);
+      // The last answer grows out of view.
+      for (const height of [140, 160]) {
+        (row(599) as HTMLElement).style.height = `${height}px`;
+        cheap(() => show([...entries]));
+        expect(host.scrollHeight).toBe(599 * 120 + height);
+      }
     });
 
     it("gives the browser the mounted part of a kept selection for a right click on it, and nothing for one elsewhere", () => {

@@ -318,25 +318,33 @@ export function useTranscriptWindow(
     }
     const mounted = root.querySelector<HTMLElement>("[data-window-rows]");
     if (mounted) mounted.style.top = mounted.style.bottom = "auto"; // Measure the rows in their place.
-    // Rows held for a selection can be the whole conversation. Away from the view one measurement of each will do.
+    // Rows held for a selection can be the whole conversation. Away from the view one measurement of each will do
+    // while the first and the last of them are as far apart as measured. The last turn can be growing.
     const near = state.span && state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, 0, 0,
       state.pinned ? undefined : state.anchor?.index);
-    const rows = measureRows(root, 0, near && (turn => (turn < near.first || turn >= near.end) && state.heights.has(turn)));
     const end = root.querySelector("[data-window-end]")?.getBoundingClientRect().top;
-    const positions = rows.map(row => row.siblings[0]?.top);
-    let next = end;
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const y = positions[i];
-      if (next !== undefined && y !== undefined) state.heights.measure(range.first + i, next - y);
-      if (y !== undefined || near) next = y;
-    }
+    const measure = (skip?: (turn: number) => boolean) => {
+      const rows = measureRows(root, 0, skip);
+      let next = end;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const y = rows[i].siblings[0]?.top;
+        if (next !== undefined && y !== undefined) state.heights.measure(range.first + i, next - y);
+        if (y !== undefined || skip) next = y;
+      }
+      return rows;
+    };
+    let rows = measure(near && (turn => (turn < near.first || turn >= near.end) && turn > range.first && turn < turns.length - 1
+      && state.heights.has(turn)));
+    const start = rows[0]?.siblings[0]?.top;
+    if (near && start !== undefined && end !== undefined
+      && Math.abs(end - start - state.heights.top(range.end) + state.heights.top(range.first)) >= 1) rows = measure();
     state.height = root.clientHeight;
     const anchor = state.anchor;
     const top = root.scrollTop;
     let held: Anchor | undefined;
     if (state.target !== undefined) {
       const target = findHit(root, state.target);
-      const y = target?.getBoundingClientRect().top ?? positions[locateTurn(turns, state.target) - range.first];
+      const y = target?.getBoundingClientRect().top ?? rows[locateTurn(turns, state.target) - range.first]?.siblings[0]?.top;
       if (y !== undefined) {
         const inset = parseFloat(root.style.scrollPaddingTop) || 0;
         root.scrollTop += y - root.getBoundingClientRect().top - inset
