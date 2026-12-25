@@ -230,6 +230,20 @@ describe("stored keys of removed marketplace providers", () => {
     expect(storedNames()).toContain(key);
   });
 
+  it.each([true, false])("deletes the key of a removed provider that stays selected for chats (deleted by the removal: %s)", async (finished) => {
+    const app = await start();
+    const key = await installWithKey(app);
+    await app.settings.patch({ llm: { provider: "openai-compatible", marketplaceProviderPresetId: PROVIDER_PRESET.providerId } });
+
+    if (finished) await remove(app.content);
+    else await removeWithoutDelete(app.content);
+    expect(storedNames()).toEqual(finished ? [] : [key]);
+    const next = await start();
+
+    expect(next.settings.getSaved("llm")).toMatchObject({ provider: "openai-compatible", marketplaceProviderPresetId: PROVIDER_PRESET.providerId });
+    expect(storedNames()).toEqual([]);
+  });
+
   it("leaves providers with similar ids alone", async () => {
     const app = await start();
     await installWithKey(app);
