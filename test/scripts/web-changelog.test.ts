@@ -62,18 +62,18 @@ describe("English release notes", () => {
   it("translates every published release and preserves the grouped section order", () => {
     const all = parseChangelog(readFileSync("CHANGELOG.md", "utf8"));
     const published = all.slice(0, all.findIndex((r) => r.name === "v0.14.0") + 1);
-    expect(published.map((r) => r.name)).toEqual(["v0.17.2", "v0.17.1", "v0.17.0", "v0.16.0", "v0.15.0", "v0.14.0"]);
+    expect(published.map((r) => r.name)).toEqual(["v0.17.3", "v0.17.2", "v0.17.1", "v0.17.0", "v0.16.0", "v0.15.0", "v0.14.0"]);
     expect(staleEnglishNotes(published.map((r) => r.name))).toEqual([]);
     for (const r of published) {
       expect(englishRelease(r).blocks.map((b) => b.kind)).toEqual(r.blocks.map((b) => b.kind));
     }
     const blocks = englishRelease(currentRelease()).blocks;
     expect(blocks.filter((b) => b.kind === "h3").map((b) => b.text)).toEqual([
-      [{ t: "text", v: "Fixes for extensions and the marketplace" }],
+      [{ t: "text", v: "A fix for the selected model provider" }],
     ]);
     const fixes = blocks[1];
     if (fixes?.kind !== "list") throw new Error("Missing list of fixes");
-    expect(fixes.items[0]?.title).toEqual([{ t: "text", v: "Extension updates arrive again" }]);
+    expect(fixes.items[0]?.title).toEqual([{ t: "text", v: "Ave no longer switches to a provider you did not choose" }]);
   });
 
   it("keeps the ungrouped release as one list", () => {
