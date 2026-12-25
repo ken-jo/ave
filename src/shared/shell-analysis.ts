@@ -7,7 +7,7 @@ export type ShellWordPart =
   | { kind: "parameter"; name: string; quoted: boolean; index?: number | "@" }
   | { kind: "parameter-choice"; name: string; operator: "-" | ":-" | "+" | ":+"; operand: ShellWord; quoted: boolean }
   | { kind: "arithmetic-data"; variables: readonly string[] }
-  | { kind: "pattern"; value: string }
+  | { kind: "pattern"; value: string; /** One file that a loop found with the pattern, in quotes. */ single?: true }
   | { kind: "substitution"; body: ShellStatement; process: boolean; backquotes: boolean; quoted: boolean }
   | { kind: "unknown"; reason: string };
 export interface ShellWord { source: ShellSpan; parts: readonly ShellWordPart[]; preservesEmpty: boolean }
@@ -72,6 +72,7 @@ export function displayShellWord(word: ShellWord): string {
 export function shellWordHasSingleField(word: ShellWord): boolean {
   return word.parts.every((part) => {
     if (part.kind === "literal" || part.kind === "unicode-escaped" || part.kind === "arithmetic-data") return true;
+    if (part.kind === "pattern") return part.single === true;
     if (part.kind === "parameter") return part.quoted && part.index !== "@" && part.name !== "@";
     if (part.kind === "substitution") return part.quoted && !part.process;
     if (part.kind === "parameter-choice") return part.quoted && shellWordHasSingleField(part.operand);

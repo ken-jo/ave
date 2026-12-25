@@ -1300,15 +1300,18 @@ describe.skipIf(process.platform !== "darwin")("verified local reads through the
 // A made-up project; Git Bash without isolation asks in every mode, so the modes are measured on the other systems.
 describe.skipIf(process.platform === "win32")("file patterns in a written folder", () => {
   const write = (path: string, text: string): void => { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), text); };
-  const attempt = async (command: string, mode: "allow" | "strict", more: Partial<Parameters<typeof run>[0]> = {}) => {
+  const attempt = async (command: string, mode: "allow" | "strict", { beforeRun, ...more }: Partial<Parameters<typeof run>[0]> & { beforeRun?: () => void } = {}) => {
     rmSync(dir, { recursive: true, force: true });
     for (const [path, text] of [["notes.txt", "one\n"], ["data/a.csv", "a,1\n"], ["data/b.csv", "b,2\n"], ["out/keep", ""], [".git/hooks/pre-commit", "hook\n"],
-      ["held/.envrc", "x\n"], ["held/plain.txt", "x\n"], ["keys/id_rsa", "made-up\n"], ["project/.env", "made-up\n"], ["project/plain.txt", "x\n"], ["fake/etc/shadow", "made-up\n"]] as const) write(path, text);
+      ["held/.envrc", "x\n"], ["held/plain.txt", "x\n"], ["keys/id_rsa", "made-up\n"], ["project/.env", "made-up\n"], ["project/plain.txt", "x\n"], ["fake/etc/shadow", "made-up\n"],
+      ["certs/server.pem", "-----BEGIN PRIVATE KEY-----\nmade-up\n-----END PRIVATE KEY-----\n"], ["certs/readme.txt", "x\n"], ["links/plain.txt", "x\n"], ["barred/plain.txt", "x\n"]] as const) write(path, text);
+    for (const [target, link] of [["project/.env", "lnk-env"], ["project/.env", "links/note"], ["fake/etc/shadow", "barred/link"], ["notes.txt", "ordinary-link"]] as const) symlinkSync(join(dir, target), join(dir, link));
+    beforeRun?.();
     const { result, cards, decision, execute } = await run({ substrate: "sandbox-off", rules: [], command, executionMode: "default", answer: "allow-once", mode, validator: true, ...more });
     const { reasonCode } = await decision ?? {};
     vi.restoreAllMocks();
     await endShellSession("unsandboxed-rules");
-    return { cards: cards.length, ran: execute.mock.calls.length > 0 && result.is_error !== true, reasonCode, text: String(result.content) };
+    return { cards: cards.length, called: execute.mock.calls.length > 0 && !String(result.content).includes("Shell path policy"), ran: execute.mock.calls.length > 0 && result.is_error !== true, reasonCode, text: String(result.content) };
   };
 
   it.each([
@@ -1351,6 +1354,38 @@ describe.skipIf(process.platform === "win32")("file patterns in a written folder
     for (const command of ["cat fake/etc/shadow", "cat fake/etc/shado*"]) expect(await attempt(command, "allow")).toMatchObject({ ran: false, cards: 0 });
   });
 
+  it("sees the files a pattern finds as if each name were written, links and starred rows too", async () => {
+    for (const command of ["cat certs/server.pem", "cat certs/*", "cat certs/ser*", "cat certs/server.p??", "cat lnk*", "cat links/*", "for f in certs/*; do cat \"$f\"; done", "for f in lnk*; do cat \"$f\"; done"]) {
+      expect([command, (await attempt(command, "strict")).reasonCode]).toEqual([command, "secret-read"]);
+      expect([command, await attempt(command, "strict", { substrate: "sandbox-active", answer: "deny-once" })]).toMatchObject([command, { ran: false, cards: 1, reasonCode: "secret-read" }]);
+      expect([command, await attempt(command, "strict", { substrate: "sandbox-active", headless: true })]).toMatchObject([command, { ran: false, cards: 0 }]);
+    }
+    for (const command of ["cat barred/link", "cat barred/*", "for f in barred/l*; do cat \"$f\"; done"]) {
+      const found = await attempt(command, "allow");
+      expect([command, found]).toMatchObject([command, { ran: false, cards: 0 }]);
+      expect(found.text).not.toContain("made-up");
+    }
+    expect(await attempt("cat ordinary*", "allow")).toMatchObject({ ran: true, cards: 0 });
+  });
+
+  it("passes over a link that leads nowhere, except where the command could write through it", async () => {
+    const stale = async (command: string, mode: "allow" | "strict") => attempt(command, mode, { beforeRun: () => {
+      mkdirSync(join(dir, "old"));
+      writeFileSync(join(dir, "old", "a.txt"), "seen\n");
+      symlinkSync(join(dir, "nowhere"), join(dir, "old", "b-stale"));
+      symlinkSync("b-loop", join(dir, "old", "b-loop"));
+    } });
+    for (const command of ["ls old/*", "ls -d old/*", "for f in old/*; do echo \"$f\"; done"]) {
+      expect([command, await stale(command, "allow")]).toMatchObject([command, { cards: 0, called: true }]);
+      expect([command, await stale(command, "strict")]).toMatchObject([command, { cards: 1, called: true, reasonCode: "shell-approval" }]);
+    }
+    expect(await stale("mv old/b* out/", "allow")).toMatchObject({ ran: true, cards: 1, reasonCode: "protected-path" });
+    expect(await stale("rm old/*", "allow")).toMatchObject({ ran: true, cards: 1, reasonCode: "protected-path" });
+    expect(readdirSync(join(dir, "old"))).toEqual([]);
+    for (const command of ["cp notes.txt old/b-s*", "tee old/b-s* < notes.txt", "echo x > old/b-s*"]) expect([command, (await stale(command, "allow")).ran]).toEqual([command, false]);
+    expect(existsSync(join(dir, "nowhere"))).toBe(false);
+  });
+
   it("does not reach a pattern in the folder part, a command's output or a redirect", async () => {
     for (const command of ["cat */a.csv", "cat $(ls data)", "echo x > data/*.csv", "git -C da* status"]) expect([command, (await attempt(command, "allow")).ran]).toEqual([command, false]);
     expect(readdirSync(join(dir, "data"))).toHaveLength(2);
@@ -1363,4 +1398,29 @@ describe.skipIf(process.platform === "win32")("file patterns in a written folder
     expect(await attempt("rm data/*.csv", "allow", { headless: true })).toMatchObject({ ran: false, cards: 0 });
   });
 
+  it("runs a loop over a pattern by the answer of the same loop over written names", async () => {
+    for (const body of ["head -1 \"$f\"", "echo \"== $f\"; wc -l $f", "if [ -f \"$f\" ]; then cat \"$f\"; fi", "n=$(basename \"$f\" .csv); echo \"$n\"", "cp \"$f\" out/"]) {
+      for (const mode of ["allow", "strict"] as const) {
+        const found = await attempt(`for f in data/*.csv; do ${body}; done`, mode);
+        expect([body, found]).toMatchObject([body, { ran: true, cards: mode === "allow" ? 0 : 1, reasonCode: (await attempt(`for f in data/a.csv data/b.csv; do ${body}; done`, mode)).reasonCode }]);
+      }
+    }
+    expect(readdirSync(join(dir, "out")).sort()).toEqual(["a.csv", "b.csv", "keep"]);
+  });
+
+  it("sees a protected file behind the loop's variable", async () => {
+    expect((await attempt("for f in keys/*; do cat \"$f\"; done", "strict")).reasonCode).toBe("secret-read");
+    for (const command of ["for f in .git/hooks/*; do rm \"$f\"; done", "for f in data/*.csv; do rm \"$f\"; done", "for f in held/.e*; do rm \"$f\"; done", "for f in data/*.csv; do cat \"$f\"; f=held/.envrc; rm \"$f\"; done",
+      "for f in notes.txt data/*.csv; do [ \"$f\" = notes.txt ] && rm .git/hooks/pre-commit; done"]) {
+      expect([command, await attempt(command, "allow", { answer: "deny-once" })]).toMatchObject([command, { ran: false, cards: 1, reasonCode: "protected-path" }]);
+    }
+  });
+
+  it("forgets the pattern when the variable gets another value, and never runs a found file as a command", async () => {
+    for (const command of ["for f in data/*.csv; do read -r f < notes.txt; cat \"$f\"; done", "for f in data/*.csv; do f=$(ls); cat \"$f\"; done", "for f in data/*.csv; do unset f; f=$(ls); cat \"$f\"; done",
+      "for f in data/*.csv; do $f; done", "for f in data/*.csv; do eval \"$f\"; done", "for f in data/*.csv; do bash -c \"$f\"; done", "for d in da*; do cd \"$d\"; rm a.csv; done"]) {
+      expect([command, (await attempt(command, "allow")).ran]).toEqual([command, false]);
+    }
+    expect(readdirSync(join(dir, "data"))).toHaveLength(2);
+  });
 });

@@ -1020,10 +1020,10 @@ describe("shell-path-policy", () => {
       ).toContain("unresolved loop value");
     }));
 
-    it("leaves a glob unbound rather than guessing what it matches", withPolicyRoot((root) => {
-      expect(
-        validateShellCommandPathPolicy("for f in *.txt; do cat ./$f; done", root, root, []),
-      ).toContain("unresolved loop value");
+    it("judges a glob by its folder rather than guessing what it matches", withPolicyRoot((root) => {
+      expect(validateShellCommandPathPolicy("for f in *.txt; do cat ./$f; done", root, root, [], true)).toBeNull();
+      expect(validateShellCommandPathPolicy("for f in ../../*.txt; do cat ./$f; done", root, root, [], true)).toContain("outside");
+      expect(validateShellCommandPathPolicy("for d in *; do cat $d/a.txt; done", root, root, [])).toContain("a file pattern may stand only in the last part");
     }));
 
     it("does not bind a variable the command never loops over", withPolicyRoot((root) => {
