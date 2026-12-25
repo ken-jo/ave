@@ -37,7 +37,7 @@ const { ContentLedger } = ledgerModule;
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getSecrets", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getDamagedCopy", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
-const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys",
+const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys", "deleteUnusedProviderKeys",
   "replaceLlm", "setPluginConfig", "deletePluginConfig", "setSecret", "deleteSecret", "deletePluginSecrets"];
 const SETTINGS_INTERNALS = ["changeListeners", "damagedCopy", "savedSkillMemoryGeneration", "notifySavedChange", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
   "observedSecretMutation", "secretMutationRegressed", "leaseStateListeners", "readSecretFingerprint", "identityFingerprint",
@@ -45,7 +45,7 @@ const SETTINGS_INTERNALS = ["changeListeners", "damagedCopy", "savedSkillMemoryG
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
+  "isRetiredLlmCredential", "unusedProviderKeys", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
 
 function settingsMutators(service: SettingsService): Record<string, () => Promise<unknown>> {
   const marketplace = { ...service.get("marketplace"), installedProviderPresets: [] };
