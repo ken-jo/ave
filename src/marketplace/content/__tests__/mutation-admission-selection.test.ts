@@ -690,7 +690,7 @@ describe("installed content mutation admission", () => {
     } });
     const path = settingsFilePath(mutationFixture.root);
     const changed = JSON.parse(readFileSync(path, "utf8")) as AppSettings;
-    changed.marketplace.installedProviderPresets[0]!.baseUrl = "https://other.example.test/v1";
+    changed.marketplace.installedProviderPresets = [{ ...PROVIDER_PRESET, baseUrl: "https://other.example.test/v1" }];
     await fs.writeFile(path, JSON.stringify(changed));
 
     const withheld = makeSettings();
