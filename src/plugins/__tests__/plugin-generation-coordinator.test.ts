@@ -60,7 +60,6 @@ async function publishReady<TState>(
 describe("PluginGenerationCoordinator", () => {
   describe("a person's switch-off with a call still open", () => {
     afterEach(() => { vi.useRealTimers(); });
-    const settle = () => vi.advanceTimersByTimeAsync(0);
 
     async function withOpenCall(id = "g1") {
       const coordinator = new PluginGenerationCoordinator<GenerationState>();
@@ -90,7 +89,7 @@ describe("PluginGenerationCoordinator", () => {
       const retire = vi.fn(async () => undefined);
       await coordinator.commit(undefined, async () => undefined, retire, "bundle-host-test", undefined, 1_000);
       lease.release();
-      await settle();
+      await vi.advanceTimersByTimeAsync(0);
       expect(retire).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBe(0);
     });
@@ -104,7 +103,7 @@ describe("PluginGenerationCoordinator", () => {
       expect(lease.switchedOff?.aborted).toBe(false);
       expect(retire).not.toHaveBeenCalled();
       lease.release();
-      await settle();
+      await vi.advanceTimersByTimeAsync(0);
       expect(retire).toHaveBeenCalledOnce();
     });
 
@@ -122,10 +121,10 @@ describe("PluginGenerationCoordinator", () => {
       const retire = vi.fn(async () => undefined);
       await coordinator.commit(generation("g2"), async () => undefined, retire);
       old.release();
-      await settle();
+      await vi.advanceTimersByTimeAsync(0);
       expect(retire).not.toHaveBeenCalled();
       fresh.release();
-      await settle();
+      await vi.advanceTimersByTimeAsync(0);
       expect(retire).toHaveBeenCalledOnce();
     });
   });
