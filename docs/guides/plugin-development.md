@@ -304,6 +304,11 @@ retry changes nothing. A worker's state directory is a sibling of your `data/`
 directory: your plugin process cannot write it, and a worker that kept its state in
 `data/` must rebuild it in the state directory.
 
+On Windows, a worker or local tool server whose read is waiting on standard input can block while it loads some
+native libraries: a C runtime call on descriptor 0 waits for that read, so the first answer comes only when another
+request arrives. Before loading anything, duplicate descriptor 0, read requests from the copy, and point descriptor 0
+at the null device.
+
 ## UI Extensions
 
 Extension UI is a served MCP Apps HTML resource. Declare a `ui://` resource,
