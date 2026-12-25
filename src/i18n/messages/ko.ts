@@ -1580,7 +1580,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_browserTools.searchWhen": "browser_execute 메서드 사용법 찾기",
   "be_terminalRead.when": "이 대화에 연결된 터미널 창의 출력 읽기",
   "be_onDemand.workflow_template_propose": "단계와 검토가 있는 과정을 다시 쓸 수 있게 저장하기",
-  "be_onDemand.render_html": "차트, 표, 작은 대화형 화면을 대화 안에 보여주기",
+  "be_onDemand.render_html": "차트, 표, 작은 대화형 화면을 옆 패널에 보여주기",
   "be_onDemand.open_document": "PDF, 스프레드시트, 문서를 대화 옆에 열어 보여주기",
   "be_onDemand.powershell": "PowerShell 명령 실행하기",
   "be_onDemand.extract_archive": "tar, tar.gz 파일 풀기",

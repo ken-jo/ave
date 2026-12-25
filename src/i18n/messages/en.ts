@@ -1578,7 +1578,7 @@ export const en = {
   "be_browserTools.searchWhen": "find how a browser_execute method is used",
   "be_terminalRead.when": "read the output of the terminal pane bound to this chat",
   "be_onDemand.workflow_template_propose": "save a process with stages and reviews that can be run again",
-  "be_onDemand.render_html": "show a chart, table or small interactive page in the chat",
+  "be_onDemand.render_html": "show a chart, table or small interactive page in a side panel",
   "be_onDemand.open_document": "open a PDF, spreadsheet or document beside the chat for the person",
   "be_onDemand.powershell": "run a PowerShell command",
   "be_onDemand.extract_archive": "unpack a tar or tar.gz file",
