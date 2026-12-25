@@ -10,6 +10,7 @@ import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path
 import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE } from "../shell-option-tables.js";
 
 import {
+  inspectPosixShellPermissionPaths,
   validateShellCommandPathPolicy as validateShellCommandPathPolicyWithFence,
   validateShellWorkingDirectory,
 } from "../shell-path-policy.js";
@@ -885,6 +886,14 @@ describe("shell-path-policy", () => {
     for (const command of ["cat */a.csv", "cat ../*/a.csv"]) {
       expect(validateShellCommandPathPolicy(command, root, root, [])).toContain(`unresolved command operand ${command.slice(4)}: a file pattern may stand only in the last part`);
     }
+  }));
+
+  it("takes a link that leads nowhere only for git commands that never write through it", withPolicyRoot((root) => {
+    mkdirSync(join(root, "st"));
+    symlinkSync(join(root, "nowhere"), join(root, "st", "x"));
+    for (const command of ["git add st/*", "git rm st/*", "git mv st/* out/", "git checkout -- st/*", "git restore st/*"]) expect([command, validateShellCommandPathPolicy(command, root, root, [])]).toEqual([command, null]);
+    for (const command of ["git archive -o st/* HEAD", "git bundle create st/* HEAD", "git diff --output st/*", "git config -f st/* a.b c"]) expect([command, validateShellCommandPathPolicy(command, root, root, [])]).toEqual([command, expect.stringContaining("Shell path policy")]);
+    expect(inspectPosixShellPermissionPaths("git config -f data/a* a.b c", root, { dialect: "bash", environment: {} }).unknownProtectedWrite).toBeDefined();
   }));
 
   it("rejects unresolved shell variables in path operands", withPolicyRoot((root) => {

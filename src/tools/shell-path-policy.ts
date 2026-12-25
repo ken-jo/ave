@@ -1786,14 +1786,19 @@ function tarCreatesArchive(argv: readonly string[]): boolean {
   return argv.some(arg => ["--create", "--append", "--update", "--concatenate"].includes(arg) || /^-[^-fCTX]*[cruA]/u.test(arg));
 }
 
+function gitSubcommand(argv: readonly (string | undefined)[]): string | undefined {
+  return argv.find((value, at) => at > 0 && value !== undefined && !value.startsWith("-") && !/^(?:-[Cc]|--(?:git-dir|work-tree|namespace))$/u.test(argv[at - 1] ?? ""));
+}
+
 /** Operands that are a file pattern in a written folder. A program, an option's value, a URL and what stands before git's subcommand stay unread. */
-function filePatternOperands({ argv, words, knownArgv, slots }: CommandPolicyView): Map<number, FilePattern> {
+function filePatternOperands({ argv, words, slots }: CommandPolicyView): Map<number, FilePattern> {
   const patterns = new Map<number, FilePattern>();
   const verb = commandName(argv[0] ?? "").toLowerCase();
   if (["curl", "wget"].includes(verb)) return patterns;
   for (let index = 1; index < argv.length; index++) {
     if (argv[index] !== undefined || slots.programIndices?.has(index) || slots.extraCandidates.some((candidate) => candidate.index === index)) continue;
-    if (verb === "git" && !argv.slice(1, index).some((value, at) => value !== undefined && !value.startsWith("-") && !/^(?:-[Cc]|--(?:git-dir|work-tree|namespace))$/u.test(knownArgv[at] ?? ""))) continue;
+    // The operand check passes over `git config`, so a file it names by a pattern stays unread.
+    if (verb === "git" && [undefined, "config"].includes(gitSubcommand(argv.slice(0, index)))) continue;
     const pattern = filePatternOf(words[index]);
     if (pattern) patterns.set(index, pattern);
   }
@@ -2696,7 +2701,8 @@ function findShellPathPolicyViolationInDecision(
             continue;
           }
           const found = patterns.get(index);
-          const names = found ? protectedFilesFound(found, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv", "git"].includes(verb)
+          const names = found ? protectedFilesFound(found, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
+            && !(verb === "git" && ["add", "rm", "mv", "checkout", "restore"].includes(gitSubcommand(argv) ?? ""))
             && (verb !== "cp" || index === knownArgv.length - 1 || knownArgv.some((value) => /^-[^-]*t|^--target/u.test(value)))) : [];
           for(const path of [argument, ...names].flatMap((name) => operandPaths(name, !optionsEnded, verb))) {
             const copySource = evidence && verb === "cp" && (index < knownArgv.length - 1
