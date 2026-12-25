@@ -411,7 +411,7 @@ export class ContentStore {
       if (paused || (repairing && (!options.repair || !state.target.canRepair || options.adopt))
         || state.state === "replacing" || state.state === "settled" && state.pendingRollback) {
         throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair",
-          paused ? { detail: { reason: "installs-paused" } } : undefined);
+          paused ? { detail: { reason: this.restartEndsPause() ? "restart-ends-pause" : "installs-paused" } } : undefined);
       }
       const admission = await this.settingsAdmission(plan.kind, plan.name, options.repair === true);
       const validateSettingsSelection = admission?.validate;

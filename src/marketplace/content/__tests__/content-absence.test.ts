@@ -531,6 +531,8 @@ describe("content inventory loss", () => {
           const home = { ...options(), encryption: ENCRYPTION };
           await installThenLoseLedger(["provider", "skill"], home, async (installed) => {
             await installed.setSecret(marketplaceProviderPresetSecretKey("fixture-router"), "made-up-key");
+            await installed.patch({ llm: { provider: "openai-compatible", marketplaceProviderPresetId: "fixture-router" } });
+            expect(await installed.hasStoredSecret(marketplaceProviderPresetSecretKey("fixture-router"))).toBe(true);
           });
           const keys = () => JSON.parse(readFileSync(resolveConfigurationFile(join(fixture.root, "ave-secrets.json")), "utf8"));
           const storedKeys = keys();
@@ -553,6 +555,9 @@ describe("content inventory loss", () => {
             await removeByName(content, order[0]);
           }
 
+          // The provider stays selected for chats; without its preset and a key it has no row in the model settings.
+          expect(settings.get("llm").marketplaceProviderPresetId).toBe("fixture-router");
+          expect(await settings.hasStoredSecret(marketplaceProviderPresetSecretKey("fixture-router"))).toBe(false);
           expect(content.hasRecoveryHold()).toBe(false);
           await content.install(other(), {});
           expect(settings.get("marketplace").installedProviderPresets.map(({ providerId }) => providerId)).toEqual(["other-router"]);
@@ -569,7 +574,9 @@ describe("content inventory loss", () => {
           await settings.patch({ chat: { autoCompact: false } });
           await removeByName(content, "skill:fixture-skill");
           expect((await recoveryRuntime(settings, packages())).view.marketplaceRestartNeeded).toBeUndefined();
+          await expect(content.install(other(), {})).rejects.toMatchObject({ detail: { reason: "installs-paused" } });
           await removeByName(content, "agent:fixture-agent");
+          await expect(content.install(other(), {})).rejects.toMatchObject({ code: "PACKAGE_ID_CONFLICT", detail: { reason: "restart-ends-pause" } });
           expect((await recoveryRuntime(settings, packages())).view).toMatchObject({ marketplaceInventoryHeld: true, marketplaceRestartNeeded: true });
           await settings.patch({ chat: { autoCompact: true } });
           const next = await reopenRecovery(options(), packages());
