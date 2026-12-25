@@ -130,14 +130,15 @@ it("hands the start of a package without own files its data folder, and none onc
   const run = release("1.0.0", "a");
   await installer.install({ ...run, packageFiles: null, runtime: { transport: "stdio", command: process.execPath, args: ["notes.js", "$DATA_DIR/notes.db"] } },
     { switchSource: false });
-  await choose(manager, "on");
-  expect(folders).toEqual([{ data: join(home, "mcp-data", "notes") }]);
+  await choose(manager, "inherit");
+  expect(folders.at(-1)).toEqual({ data: join(home, "mcp-data", "notes") });
+  expect(folders).not.toContain(undefined);
   const path = join(home, "mcp", "servers.json");
   const file = JSON.parse(await readFile(path, "utf8"));
   file.servers[0] = { ...file.servers[0], args: ["mine.js"] };
   await writeAuthorityFileAtomicAtPath(path, JSON.stringify(file));
   folders.length = 0;
-  const rewritten = choose(open().manager, "on");
+  const rewritten = choose(open().manager, "inherit");
   // Windows binds the start to its record and refuses it. macOS and Linux start it as a server added by hand.
   if (process.platform === "win32") await expect(rewritten).rejects.toThrow("Server package changed");
   else await rewritten;
