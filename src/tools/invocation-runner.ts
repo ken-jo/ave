@@ -2876,7 +2876,9 @@ async function runToolInvocationAttempt(
         invocationPermissionContext.shellAnalysisLimited = true;
         if (directoryAuthorization?.permission.pipelineRequest?.shellAnalysisLimited !== true) directoryAuthorization = undefined;
       } else if (bashResult.decision === "deny") {
-        const msg = t("be_executor.bashAstBlock", { reason: bashResult.reason ?? "", patternId: bashResult.patternId ?? "" })
+        const msg = bashResult.unknownForm !== undefined
+          ? t("be_executor.bashAstUnknownForm", { form: bashResult.unknownForm, patternId: bashResult.patternId ?? "" })
+          : t("be_executor.bashAstBlock", { reason: bashResult.reason ?? "", patternId: bashResult.patternId ?? "" })
           + buildPolicyDenialGuidance({
             rule: `bash-ast/${bashResult.patternId ?? "unnamed"}`,
             operand: bashResult.operand,
