@@ -2092,6 +2092,9 @@ export const en = {
   "chatView.noApiKeyDescription": "Set a provider API key, or add a keyless local/router provider from Marketplace.",
   "chatView.openSettingsButton": "Open Settings",
   "chatView.openMarketplaceButton": "Open Marketplace",
+  "chatView.providerWithheldTitle": "Provider unavailable",
+  "chatView.checkInMarketplaceButton": "Check in Marketplace",
+  "chatView.modelNeededTitle": "Model needed",
   "chatView.approvalMemoryApplied": "Permission memory applied",
   "chatView.approvalScopePersistent": "persistent",
   "chatView.approvalScopeGlobal": "everywhere",
@@ -2209,6 +2212,7 @@ export const en = {
 
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "Please set up your API key first...",
+  "composerPlaceholder.modelMissing": "Choose a model first",
   "composerPlaceholder.responding": "Write a message",
   "composerPlaceholder.openingConversation": "Opening a new conversation…",
   "composerBusyEnter.steerAction": "Steer the running response",
@@ -3567,6 +3571,7 @@ export const en = {
   "gitMarketplace.error.idConflict": "Another install already uses this package's name: from another source, without a source, or in your settings. Remove that install first, or switch the package's source; Copy details says which.",
   "gitMarketplace.error.requiredByPolicy": "Your organization requires this package, so it cannot be removed or turned off. Ask your administrator if you need it gone.",
   "gitMarketplace.error.policyBlocked": "The MCP governance policy on this computer does not allow this server, so nothing was installed. Ask your administrator.",
+  "gitMarketplace.error.signInNotDeleted": "The extension's stored sign-in could not be deleted, so the extension was not removed. Try again; if it persists, use Copy details to report it.",
   "gitMarketplace.error.artifactNotPinned": "The marketplace did not pin this download, so it was skipped. Tell the marketplace's owner.",
   "gitMarketplace.error.digestMismatch": "The download is not the file the marketplace pinned, so nothing was installed from it. Try again later; tell the marketplace's owner if it persists.",
   "gitMarketplace.error.manifestMismatch": "The package's files disagree with its marketplace entry, so nothing was installed. Tell the marketplace's owner; Copy details shows the difference.",

@@ -1,3 +1,4 @@
+import { MarketplaceError } from "../marketplace/errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess, unavailableMcpFolders, type McpStdioAccess } from "./stdio-access.js";
@@ -365,7 +366,9 @@ export class McpManager {
   /** For files the person removes by name while no ledger lists them. */
   async revokeAgentPluginOAuth(name: string): Promise<void> {
     await this.revokeRemovedBundledPackage({ kind: "agent-plugin", name });
-    if (await this.hasRetainedAgentPluginOAuth(name)) throw new Error("agent plugin sign-in could not be removed");
+    if (await this.hasRetainedAgentPluginOAuth(name)) {
+      throw new MarketplaceError("PACKAGE_SIGN_IN_NOT_DELETED", "agent plugin sign-in could not be removed");
+    }
   }
 
   /** Committed removal revokes grants even if a same-id reinstall already appears in the installed set. */

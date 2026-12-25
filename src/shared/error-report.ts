@@ -59,6 +59,7 @@ const KIND_TITLES: Readonly<Record<ErrorReportKind, string>> = {
 /** Extension failures that come from Ave itself. The others name something the person, the extension or a policy decides. */
 export const REPORTABLE_EXTENSION_CODES: ReadonlySet<string> = new Set([
   "unavailable", "invalid-request", "unauthorized-frame", "SOURCE_LOCAL_DATA_DAMAGED", "SOURCE_LIST_UNREADABLE",
+  "PACKAGE_SIGN_IN_NOT_DELETED",
 ]);
 const CONVERSATION_CODES: ReadonlySet<string> = new Set(TURN_FAILURE_CATEGORIES);
 

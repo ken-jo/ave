@@ -21,6 +21,8 @@ export const TOOL_TIMEOUT_POLICY = {
   containedHeadlessBackgroundMaxMs: 2 * 60 * 60 * 1_000,
   containedBackgroundStopWaitMs: 30_000,
   globalCeilingMs: 120_000,
+  // A glob_files or list_files walk ends itself here, below their ceiling, and answers with what it found.
+  fileWalkMs: 100_000,
   browserResumeWaitMs: 90_000,
   browserLayoutWakeMs: 3_000,
   browserChallengeProbeMs: 750,

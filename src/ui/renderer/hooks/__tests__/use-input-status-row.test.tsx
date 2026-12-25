@@ -140,6 +140,22 @@ describe("composer model routing", () => {
     expect(api.hasApiKey).not.toHaveBeenCalled();
   });
 
+  it("names an installed provider package by its own name with the model chosen for it", async () => {
+    const preset = {
+      providerId: "example-gateway", label: "Example Gateway", baseUrl: "https://gateway.example.test/v1",
+      defaultModel: "example-model", modelOptions: ["example-model"], requiresApiKey: true,
+    };
+    const active = { kind: "api" as const, vendor: "openai-compatible" as const, model: "chosen", marketplaceProviderPresetId: preset.providerId };
+    const settings = fakeAppSettings({
+      llm: { provider: "openai-compatible", marketplaceProviderPresetId: preset.providerId,
+        vendors: { "openai-compatible": { model: "", presetModels: { [preset.providerId]: "chosen" } } } },
+      marketplace: { installedProviderPresets: [preset] },
+      activeChatModel: active,
+    });
+    const { result } = renderHook(() => useInputStatusRow(apiWith(settings)));
+    await waitFor(() => expect(result.current.vendorModel).toBe("Example Gateway · chosen"));
+  });
+
   it("updates the active model on settings broadcasts without querying credentials", async () => {
     const initial = fakeAppSettings({ llm: { activeChatRuntime: { kind: "subscription", provider: "claude-code" } } });
     const next = fakeAppSettings({ llm: { activeChatRuntime: { kind: "api" } } });
