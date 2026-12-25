@@ -665,8 +665,9 @@ What is deliberately NOT in this frame, and where it goes instead:
 - **A result or a proposal the user may leave for later** — a routine that fired, a plugin
   prompt staged for confirmation, a plugin's onboarding highlight — parks no turn. It is a
   card in the floating right lane of the focused pane (`FloatingRightLane`, rendered by the
-  pane frame, one width for every occupant): it follows focus, and it is drawn whatever that
-  pane shows — a conversation, Settings, a plugin view. A card raised by a conversation stays
+  pane frame, one width for every occupant): it follows focus and floats over whatever that pane
+  shows, but an onboarding proposal waits while Settings or an open decision is visible and then
+  comes back as it was. A card raised by a conversation stays
   with the pane holding that conversation; while that pane is not drawn the card waits with
   it and the conversation's sidebar row carries the pending-answer dot. Its actions are
   answer-shaped (accept, later, never) and the host stores the answer; it never inerts a

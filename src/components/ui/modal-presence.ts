@@ -118,6 +118,11 @@ export function useOnboardingBlocker(active: boolean, kind: OnboardingBlockerKin
   }, [active, visible, kind, key, owner]);
 }
 
+/** Whether proposals wait: something is registered. */
+export function useOnboardingBlocked(): boolean {
+  return useSyncExternalStore(subscribeOnboardingBlockers, () => getOnboardingBlockerCount() > 0, () => false);
+}
+
 /** Whether the registration named `key` is present, that is, its surface is mounted, active and drawn. */
 export function useOnboardingEntryPresent(key: string): boolean {
   const read = useCallback(() => isOnboardingEntryPresent(key), [key]);
