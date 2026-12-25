@@ -415,6 +415,8 @@ export function apiRowRequiresApiKey(
 ): boolean {
   const preset = row.presetId ? presets.get(row.presetId) : undefined;
   if (preset) return preset.requiresApiKey !== false;
+  // A preset that is not installed must not pass as the generic provider it is reached through.
+  if (row.presetId) return true;
   const vendorId = row.apiVendorId ?? "";
   return !(isLLMVendor(vendorId) && canUseLlmVendorWithoutApiKey(vendorId, { baseUrl: vendors[vendorId]?.baseUrl ?? "" }));
 }
