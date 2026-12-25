@@ -489,6 +489,9 @@ export type AvePreloadApi = {
   }>) => Promise<SettingsUpdateResult>;
   /** Settings paths the boot environment is forcing ON; presence only, never values. */
   envForcedSettings: () => Promise<readonly string[]>;
+  /** True once in a run that reset a damaged settings file. */
+  takeDamagedSettingsNotice: () => Promise<unknown>;
+  revealDamagedSettings: () => Promise<unknown>;
   /** Hosts `telemetry.endpoint` may point at. Read-only: the bound, not a setting. */
   telemetryAllowedHosts: () => Promise<readonly string[]>;
   onSettingsUpdated: (handler: (settings: AppSettings) => void) => () => void;

@@ -9,7 +9,7 @@ import { refreshWindowsBackgroundAdmission } from "../../permissions/windows-bac
 import { isWebSearchProvider } from "../../data/settings-normalization.js";
 /** Settings domain IPC handlers. Covers: ave:settings:*, ave:shell:open-external */
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
-import { app, ipcMain } from "electron";
+import { app, ipcMain, shell } from "electron";
 import { getIsPackaged } from "../../boot/dev-flags.js";
 import { desktopCalls, desktopNotice, wireObject } from "../../boot/desktop-loopback.js";
 import type { JsonObject } from "../../core-protocol/json.js";
@@ -756,6 +756,20 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   ipcMain.handle(CHANNELS.settings.envForcedSettings, (e) => {
     if (!admitHostRendererSender(e, CHANNELS.settings.envForcedSettings)) return UNAUTHORIZED_FRAME;
     return envForcedSettingsPaths();
+  });
+
+  let damagedCopyTold = false;
+  handleCall(CHANNELS.settings.takeDamagedCopyNotice, [], () => {
+    const tell = !damagedCopyTold && settingsService.getDamagedCopy() !== undefined;
+    if (tell) damagedCopyTold = true;
+    return tell;
+  });
+  // The page names no path: the core knows the one file this shows.
+  const damagedCopy = command(CHANNELS.settings.revealDamagedCopy, () => settingsService.getDamagedCopy() ?? null);
+  ipcMain.handle(CHANNELS.settings.revealDamagedCopy, async (e) => {
+    if (!admitHostRendererSender(e, CHANNELS.settings.revealDamagedCopy)) return UNAUTHORIZED_FRAME;
+    const path = await damagedCopy({});
+    if (path !== null) shell.showItemInFolder(path);
   });
 
   // The whole update pipeline (main-owned refusals, validation, merge, LLM/reviewer rewire, OS reconcile, broadcast), shared by the

@@ -514,6 +514,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "app.compactExhaustedLabel": "압축 실패",
   "app.compactExhaustedValue": "압축으로 복구 불가 — 모델 변경 또는 새 대화를 시작하세요",
   "app.manualInstallRequiredToast": "작업을 마무리하고 종료 후 업데이트를 진행하세요. 홈페이지에 나와있는 가이드에 따라 진행해 주세요.",
+  "app.settingsReset": "설정을 읽을 수 없어 초기화했습니다. 이전 설정 파일은 보관해 두었습니다.",
   "app.appErrorFallback": "앱 오류가 발생했습니다",
   "app.modelCatalogUnavailable": "모델 카탈로그를 불러오지 못해 앱을 시작할 수 없습니다. 창을 새로고침하고, 계속되면 Ave 를 다시 시작하세요.",
   "app.bootSettingsUnavailable": "설정을 읽지 못해 앱을 시작할 수 없습니다. 창을 새로고침하고, 계속되면 Ave 를 다시 시작하세요.",

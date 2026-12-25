@@ -1059,6 +1059,8 @@ export class SettingsService {
   private recoveryRecord?: ReadonlySet<string>;
   private settingsSource?: Pick<SettingsRecovery, "bytes" | "directory">;
   private settingsRecovery?: SettingsRecovery;
+  /** Where this start kept the damaged settings file that it reset. Set by the first save, which replaces that file. */
+  private damagedCopy?: string;
   private readonly settingsPath: string;
   private readonly secretsPath: string;
   private readonly secretStore: SecretDocumentStore;
@@ -1362,6 +1364,10 @@ export class SettingsService {
       }
     };
     return key === "marketplace" ? withInstalledStateMutation(persist) : persist();
+  }
+
+  getDamagedCopy(): string | undefined {
+    return this.damagedCopy;
   }
 
   /** Observes writes after they reach disk. Callbacks must not block the writer. */
@@ -2258,6 +2264,7 @@ export class SettingsService {
         ? { bytes: raw, needsBackup: true, directory: recoveryDirectory, absentLedger: retained ? "retained" : undefined }
         : undefined;
       const defaults = structuredClone(DEFAULT_SETTINGS);
+      defaults.appearance.language = normalizeLocale(systemLocale);
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
       return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "unreadable" }, marketplaceSelection: "unavailable" } as const;
     };
@@ -2698,6 +2705,7 @@ export class SettingsService {
             });
             recovery.needsBackup = false;
             this.settingsRecovery ??= recovery;
+            if (recovery.source !== "readable") this.damagedCopy = backup;
             log.warn({ backup }, "Backed up settings for recovery");
           }
           // No yield from admission to the file write below.

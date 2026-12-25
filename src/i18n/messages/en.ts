@@ -512,6 +512,7 @@ export const en = {
   "app.compactExhaustedLabel": "Compact failed",
   "app.compactExhaustedValue": "Cannot recover via compaction — change model or start a new chat",
   "app.manualInstallRequiredToast": "Finish your current work, quit the app, then update manually by following the guide on the homepage.",
+  "app.settingsReset": "Ave could not read your settings and reset them. The earlier file was kept.",
   "app.appErrorFallback": "An application error has occurred",
   "app.modelCatalogUnavailable": "Ave could not load its model catalog, so the app cannot start. Reload the window; if this keeps happening, restart Ave.",
   "app.bootSettingsUnavailable": "Ave could not read its settings, so the app cannot start. Reload the window; if this keeps happening, restart Ave.",
