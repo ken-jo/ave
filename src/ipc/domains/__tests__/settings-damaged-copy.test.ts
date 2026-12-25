@@ -64,6 +64,11 @@ describe("a start with a damaged settings file", () => {
     expect(existsSync(kept)).toBe(true);
   });
 
+  it("comes up in the system language, as a first start does", async () => {
+    writeFileSync(settingsFilePath(directory), "[]");
+    expect((await start()).get("appearance").language).toBe("ko");
+  });
+
   it("says nothing on a first start, or when one field had a wrong shape", async () => {
     await start();
     expect(await invoke(takeDamagedCopyNotice)).toBe(false);
