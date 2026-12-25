@@ -809,6 +809,13 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_bashAstValidator.curlPipeSh": "curl|sh 패턴",
   "be_bashAstValidator.sudoEscalation": "권한 상승 시도",
   "be_bashAstValidator.evalUntrusted": "eval 위험 사용",
+  "be_bashAstValidator.formCase": "`case` 문",
+  "be_bashAstValidator.formCountingFor": "C 방식 반복문 `for ((…))`",
+  "be_bashAstValidator.formSelect": "`select` 메뉴",
+  "be_bashAstValidator.formDeclaration": "`local`, `declare`, `typeset` 같은 변수 선언",
+  "be_bashAstValidator.formArithmetic": "명령으로 쓴 산술식 `((…))`, `let`",
+  "be_bashAstValidator.formCompoundInput": "반복문이나 블록 전체에 건 입력 또는 특수 리디렉션(예: `done < file`)",
+  "be_bashAstValidator.formOther": "알 수 없는 셸 문법({type})",
 
   // be_boot
   "be_boot.upgradeMarkersPlural": "~/.ave reference {count}개 파일",
@@ -1062,6 +1069,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_executor.approvalGateMissingLayer1": "[승인 게이트 미연결 — Layer 1] 도구 '{name}' ({source}) — 허용 디렉토리 외부 경로이지만 승인 게이트가 없어 차단.",
   "be_executor.shellPathPolicyBlock": "[Shell 경로 정책 차단] 도구 '{name}' — {reason}",
   "be_executor.bashAstBlock": "[Bash AST 차단] {reason} (pattern: {patternId})",
+  "be_executor.bashAstUnknownForm": "[Bash AST 차단] Ave가 읽지 못하는 셸 문법입니다: {form}. (pattern: {patternId}) Rule: bash-ast/{patternId}. 같은 명령을 다시 실행해도 통과하지 않습니다. 작업이 아니라 이 문법 때문에 차단되었습니다. 이 문법을 쓰지 말고 같은 작업을 다시 작성하세요. 예를 들어 명령을 나누어 하나씩 실행하세요. 각 명령은 평소대로 검사하며, 차단될 수도 있습니다.",
   "be_executor.permBlockPluginOutOfScope": "[권한 차단] 익스텐션 도구 '{name}' — 현재 실행 scope 밖의 pluginId={pluginId}",
   "be_executor.sensitivePathBlock": "[민감 경로 차단] 도구 '{name}' ({source}) — {filePath} matches {pattern}",
   "be_executor.denialJudgedOperand": "판정된 operand: {operand} (rule: {rule}).",
