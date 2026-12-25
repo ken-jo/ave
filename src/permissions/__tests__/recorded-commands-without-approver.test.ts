@@ -393,6 +393,9 @@ describe("everyday git work with isolation off and nobody there (owner decision 
     const others = ["git add .; npm test", "git commit -m $(node message.js)", "git add . > log.txt", "$env:PATH = './x'; git add .", "& { git add .; npm test }", "git status; npm test", "git diff > out.txt", "git diff --ext-diff"];
     expect(outcomes(decide, others)).toEqual(all(others, "headless-host-rule-required"));
     for (const command of ["function git { npm test }; git add .", "Set-Alias git npm; git add ."]) expect([command, decide(command).decision]).toEqual([command, "deny"]);
+    const revisions = ["git diff HEAD~1", "git diff HEAD~1 -- notes.txt", "git diff HEAD~3..HEAD", "git log HEAD~3..HEAD", "git show HEAD:notes.txt"];
+    expect(outcomes(decide, revisions)).toEqual(all(revisions, "allow-mode"));
+    for (const command of ["git diff --no-index ~/.ssh/id_rsa notes.txt", "git diff ~", "npm test HEAD~1", "git push origin HEAD~1 --force"]) expect([command, decide(command).reasonCode === "allow-mode"]).toEqual([command, false]);
     pinned.mockReturnValue(false);
     expect(decide("git add .").reasonCode).toBe("headless-host-rule-required");
   });

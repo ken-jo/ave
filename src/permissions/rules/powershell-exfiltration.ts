@@ -1914,11 +1914,13 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (credential === true || (credential instanceof RegExp && credential.test(stage.visible.filter((value): value is string => value !== undefined).join(" ")))) {
       credentialStore ??= "Host credential store access";
     }
-    let gitWork = /^(?:cd|Set-Location)$/iu.test(stage.raw[0] ?? "") || isProvenGitRead(stage.argv);
+    // A tilde inside a bare word is no home folder: `HEAD~1` is a revision. A word with a path separator stays unread.
+    const revisions = stage.argv.map((value, index) => value ?? (/^[\w.^-]+~[\w.^~-]*$/u.test(stage.raw[index] ?? "") ? stage.raw[index] : undefined));
+    let gitWork = /^(?:cd|Set-Location)$/iu.test(stage.raw[0] ?? "") || isProvenGitRead(revisions);
     const implicitWrite = inspectImplicitGitWriteTargets(stage.argv, currentDirectory, stageEnvironment, (path, _label, directory, effect) => add({ value: path, dynamic: false }, effect, false, false, directory), undefined,
       { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, written: stage.raw, onRepositoryCreation: () => { createsRepository = true; },
         onGitWork: () => { gitWork = stage.raw[0] === "git"; } });
-    gitWorkOnly &&= gitWork && stage.argv.every((value, index) => value !== undefined || CURRENT_BRANCH.test(stage.raw[index] ?? ""));
+    gitWorkOnly &&= gitWork && (isProvenGitRead(revisions) ? revisions : stage.argv).every((value, index) => value !== undefined || CURRENT_BRANCH.test(stage.raw[index] ?? ""));
     unknownProtectedWrite ??= implicitWrite;
     if (stage.proof.kind === "static-complete" && stage.proof.dataOnly) continue;
     // The archive programs are native binaries whose output options the native archive grammar owns.
