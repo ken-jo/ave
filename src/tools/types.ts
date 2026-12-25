@@ -158,6 +158,8 @@ export interface ToolExecutionResult {
   image?: ToolResultImage;
   /** Display-only page thumbnail for the user; never sent to the model. Honored for builtin tools only. */
   browserPreview?: import("../shared/browser-workspace.js").BrowserPreviewImage;
+  /** A helper's answer that holds nothing but what files gave, or nothing of the helper at all. Honored for builtin tools only. */
+  onlyFileReads?: true;
   /** Host-private terminal control emitted by a trusted builtin. The executor accepts only controls
    * minted by the host; structural values returned by a plugin, MCP server, or test double are ignored. */
 }
