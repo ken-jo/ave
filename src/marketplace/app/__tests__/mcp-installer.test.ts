@@ -53,8 +53,10 @@ class FakeManager {
     this.disconnectedNextAdd = null;
     return warning ? { connected: false, warning } : { connected: true };
   }
-  async removeConfig(id: string) {
+  async removeConfig(id: string): Promise<boolean | undefined> {
+    const isolation = this.configs.get(id)?.sandboxEnabled;
     this.configs.delete(id);
+    return isolation;
   }
 }
 
@@ -357,13 +359,14 @@ describe("McpInstaller", () => {
 
   it("keeps the server's config when uninstall cannot rewrite the record", async () => {
     await installer.install(resolved("1.0.0"), { switchSource: false });
+    Object.assign(manager.configs.get("notes") ?? {}, { sandboxEnabled: true });
     recordWrites.fail = true;
     try {
       await expect(installer.uninstall("notes", { removeData: false })).rejects.toThrow("disk full");
     } finally {
       recordWrites.fail = false;
     }
-    expect(manager.configs.get("notes")).toMatchObject({ command: "npx", args: ["-y", "notes-mcp@1.0.0"] });
+    expect(manager.configs.get("notes")).toMatchObject({ command: "npx", args: ["-y", "notes-mcp@1.0.0"], sandboxEnabled: true });
     expect(await installer.list()).toEqual([{ kind: "mcp", name: "notes", version: "1.0.0", sourceId: "acme", originCommit: SNAPSHOT }]);
   });
 

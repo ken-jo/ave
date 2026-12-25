@@ -253,7 +253,7 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
   if (input.requireSavedHeadlessRule ? allowRuleAuthorization?.headlessPlan !== input.plan : allowRuleAuthorization?.headlessPlan !== undefined) return undefined;
   if (!requiresExplicitHostShellApproval(input.plan, input.binding.toolName) && !policyApproved && !input.requireSavedHeadlessRule) return undefined;
   // On a plan under the sandbox-unavailable floor a saved rule stands in for fresh consent only as the exact-rule pass issued on this very plan
-  // (tree T:151); policy records are made only after a human card. A pass proof answers no other plan.
+  // (decision tree, "No-confinement floor"); policy records are made only after a human card. A pass proof answers no other plan.
   if (allowRuleAuthorization !== undefined && (requiresUnsandboxedShellAsk(input.plan)
     ? !exactRulePassesUnsandboxedShellAsk(input.plan) || allowRuleAuthorization.floorPlanIdentity !== input.plan.identity
     : allowRuleAuthorization.floorPlanIdentity !== undefined)) return undefined;
