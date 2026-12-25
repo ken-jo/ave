@@ -1,6 +1,6 @@
 /** Published protocol schemas must match served contracts and remain reproducible across platform line endings. */
 import { tsxChildEnv } from "../../../__tests__/support/tsx-child-env.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -28,7 +28,7 @@ import { createBoundHostApiDispatchTable } from "../bound-host-api-table.js";
 import { createValidationHost } from "../../../__tests__/support/plugin-validation/validation-host.js";
 import { goldenFiles } from "./host-protocol-golden-files.js";
 import { removeLinkOnly } from "../../../__tests__/support/tmp-dir-teardown.js";
-import { ts } from "ts-json-schema-generator";
+import { tsFs } from "ts-json-schema-generator";
 import {
   HOST_PROTOCOL_SCHEMA_LABEL,
   generateHostProtocolSchema,
@@ -362,20 +362,25 @@ describe("the generator writes the same bytes on every checkout", () => {
 
     // Generators must normalize source line endings so CRLF produces the same LF blobs.
     const sourceRoot = join(REPO_ROOT, "src").replaceAll("\\", "/");
-    const readFile = ts.sys.readFile.bind(ts.sys);
     const crlfSources = new Set<string>();
-    const reading = vi.spyOn(ts.sys, "readFile").mockImplementation((path, encoding) => {
-      const text = readFile(path, encoding);
-      if (text === undefined || !path.replaceAll("\\", "/").startsWith(sourceRoot)) return text;
-      crlfSources.add(relative(REPO_ROOT, path).replaceAll("\\", "/"));
-      return text.replace(/\r?\n/g, "\r\n");
-    });
-    let fromCrlf: string;
-    try {
-      fromCrlf = generateHostProtocolSchema().text;
-    } finally {
-      reading.mockRestore();
-    }
+    // Without the annotation the unique symbol widens to `symbol`.
+    const useOS: typeof tsFs.serverFS.useOS = tsFs.serverFS.useOS;
+    const fromCrlf = generateHostProtocolSchema({
+      fs: {
+        directoryExists: useOS,
+        fileExists: useOS,
+        getAccessibleEntries: useOS,
+        readFile: (path) => {
+          if (!path.replaceAll("\\", "/").startsWith(`${sourceRoot}/`)) return useOS;
+          crlfSources.add(relative(REPO_ROOT, path).replaceAll("\\", "/"));
+          return readFileSync(path, "utf-8").replace(/\r?\n/g, "\r\n");
+        },
+        realpath: useOS,
+        stat: useOS,
+        writeFile: useOS,
+        removeFile: useOS,
+      },
+    }).text;
     expect([...crlfSources]).toEqual(expect.arrayContaining([
       "src/plugins/public-contract.ts",
       "src/plugins/isolation/host-api-wire.ts",
