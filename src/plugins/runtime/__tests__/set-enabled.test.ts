@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as lifecycleLog from "../../lifecycle-log.js";
 import { chmod, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeTestPluginRuntime, stopTestPluginRuntimes } from "../../__tests__/test-helpers.js";
@@ -541,7 +541,8 @@ export default async function createPlugin() {
   });
 
   describe("a kept switch-on that does not take place", () => {
-    const saved = async () => (JSON.parse(await readFile(registryPath, "utf-8")) as { plugins: { enabled: boolean }[] }).plugins[0]?.enabled;
+    // Read in one step: Ave renames over the file with a blocking wait, and a half-done read here would keep it locked meanwhile.
+    const saved = () => (JSON.parse(readFileSync(registryPath, "utf-8")) as { plugins: { enabled: boolean }[] }).plugins[0]?.enabled;
 
     /** Switched off and on again while the old process outlives every stop attempt; its end then settles the switch-on. */
     async function keepSwitchOn() {
@@ -571,7 +572,7 @@ export default async function createPlugin() {
       await vi.advanceTimersByTimeAsync(STOP_RETRY_WINDOW_MS);
       await on;
       vi.useRealTimers();
-      expect(await saved()).toBe(true);
+      expect(saved()).toBe(true);
       return { runtime, end, failToEnd };
     }
 
@@ -581,7 +582,8 @@ export default async function createPlugin() {
       registryCommitGate.refuseNext = () => {
         met = true;
         during();
-        vi.spyOn(process, "platform", "get").mockReturnValueOnce("win32");
+        // The spy answers undefined after its one value, so Windows keeps its own.
+        if (process.platform !== "win32") vi.spyOn(process, "platform", "get").mockReturnValueOnce("win32");
         throw Object.assign(new Error("registry.json is in use"), { code: "EPERM" });
       };
       return { met: () => met };
@@ -606,7 +608,7 @@ export default async function createPlugin() {
       expect(refused).toMatchObject({ message: expect.stringContaining("shutdown is unconfirmed") });
       expect(refused).not.toHaveProperty("code");
       expect(retirement.run).toHaveBeenCalledTimes(9);
-      expect(await saved()).toBe(false);
+      expect(saved()).toBe(false);
       expect(runtime.listPluginCards()[0]).toMatchObject({ loadStatus: "failed", active: false });
       expect(runtime.listPluginCards()[0]?.enableKept).not.toBe(true);
 
@@ -621,10 +623,10 @@ export default async function createPlugin() {
       end();
       await vi.waitFor(() => expect(retirement.run).toHaveBeenCalledTimes(1));
       await expect(runtime.setPluginEnabled("se-plugin", true)).rejects.toThrow("shutdown is unconfirmed");
-      expect(await saved()).toBe(false);
+      expect(saved()).toBe(false);
       retirement.restore();
       await runtime.setPluginEnabled("se-plugin", true);
-      expect(await saved()).toBe(true);
+      expect(saved()).toBe(true);
     }, 20_000);
 
     it("is saved as off when the start is refused and the file is locked once", async () => {
@@ -633,7 +635,7 @@ export default async function createPlugin() {
       await writeFile(entry, `${await readFile(entry, "utf-8")}\n// changed after the install`);
       const lock = lockNextSave();
       end();
-      await vi.waitFor(async () => expect(await saved()).toBe(false), { timeout: 10_000 });
+      await vi.waitFor(() => expect(saved()).toBe(false), { timeout: 10_000 });
       expect(lock.met()).toBe(true);
     }, 20_000);
 
@@ -641,7 +643,7 @@ export default async function createPlugin() {
       const { failToEnd } = await keepSwitchOn();
       const lock = lockNextSave();
       failToEnd(new Error("stop failed"));
-      await vi.waitFor(async () => expect(await saved()).toBe(false), { timeout: 10_000 });
+      await vi.waitFor(() => expect(saved()).toBe(false), { timeout: 10_000 });
       expect(lock.met()).toBe(true);
     }, 20_000);
 
@@ -653,7 +655,7 @@ export default async function createPlugin() {
       await vi.waitFor(() => expect(lock.met()).toBe(true), { timeout: 10_000 });
       await quit;
       await withPluginInstallLock("se-plugin", async () => undefined);
-      expect(await saved()).toBe(true);
+      expect(saved()).toBe(true);
     }, 20_000);
   });
 
