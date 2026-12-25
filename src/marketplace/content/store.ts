@@ -401,12 +401,11 @@ export class ContentStore {
       const state = this.ledger.lifecycle(plan.kind, plan.name);
       const repairing = state.state === "repairing" || state.state === "withheld-ambiguous";
       // A held name that can be repaired or removed is the person's first step, also during a pause.
-      if (this.hasRecoveryHold() && !(repairing && state.target.canRepair)) {
-        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Marketplace content inventory unavailable", { detail: { reason: "installs-paused" } });
-      }
-      if ((repairing && (!options.repair || !state.target.canRepair || options.adopt))
+      const paused = this.hasRecoveryHold() && !(repairing && state.target.canRepair);
+      if (paused || (repairing && (!options.repair || !state.target.canRepair || options.adopt))
         || state.state === "replacing" || state.state === "settled" && state.pendingRollback) {
-        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair");
+        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair",
+          paused ? { detail: { reason: "installs-paused" } } : undefined);
       }
       const admission = await this.settingsAdmission(plan.kind, plan.name, options.repair === true);
       const validateSettingsSelection = admission?.validate;
