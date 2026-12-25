@@ -130,7 +130,7 @@ describe("GitMarketplaceTab browse", () => {
     const card = await screen.findByTestId("git-marketplace:card:unbound:agent-plugin:fixture-kit");
     fireEvent.click(within(card).getByRole("button", { name: "제거" }));
     const problem = await screen.findByTestId("git-marketplace:error");
-    expect(problem).toHaveTextContent("저장된 로그인 정보를 삭제하지 못해 플러그인을 제거하지 않았습니다.");
+    expect(problem).toHaveTextContent("저장된 로그인 정보를 삭제하지 못해 익스텐션을 제거하지 않았습니다.");
     expect(within(problem).getByRole("button", { name: "세부 정보 복사" })).toBeInTheDocument();
     expect(within(problem).getByTestId("error-report-button")).toBeInTheDocument();
   });
