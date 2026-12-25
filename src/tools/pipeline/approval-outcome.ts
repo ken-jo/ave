@@ -24,6 +24,11 @@ export function userAbortRefusal(): PermissionCheckResult {
   return { decision: "deny", reason: "user aborted turn", provenance: RULE_PROVENANCE };
 }
 
+/** The refusal of a call that ended because the person switched its extension off. */
+export function extensionSwitchedOffRefusal(): PermissionCheckResult {
+  return { decision: "deny", reason: "extension switched off", provenance: HOST_PROVENANCE };
+}
+
 /** A refusal an invocation selected for its terminal row before the host ended it. */
 export function isSelectedRefusal(selected: unknown): selected is PermissionCheckResult {
   return typeof selected === "object" && selected !== null && (selected as PermissionCheckResult).decision === "deny";

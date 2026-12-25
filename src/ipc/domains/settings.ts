@@ -9,7 +9,7 @@ import { refreshWindowsBackgroundAdmission } from "../../permissions/windows-bac
 import { isWebSearchProvider } from "../../data/settings-normalization.js";
 /** Settings domain IPC handlers. Covers: ave:settings:*, ave:shell:open-external */
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
-import { app, ipcMain } from "electron";
+import { app, ipcMain, shell } from "electron";
 import { getIsPackaged } from "../../boot/dev-flags.js";
 import { desktopCalls, desktopNotice, wireObject } from "../../boot/desktop-loopback.js";
 import type { JsonObject } from "../../core-protocol/json.js";
@@ -203,6 +203,10 @@ function activeLlmIdentity(
       provider === "openai-compatible"
         ? (llm.marketplaceProviderPresetId ?? null)
         : null,
+    // The id outlives a removal, so what is installed under it counts too.
+    marketplaceProviderPreset: provider === "openai-compatible"
+      ? installedProviderPresets?.find(({ providerId }) => providerId === llm.marketplaceProviderPresetId) ?? null
+      : null,
     model: block?.model ?? null,
     baseUrl: block?.baseUrl ?? null,
     wire: block?.wire ?? null,
@@ -215,13 +219,15 @@ function sameLlmSettings(left: LLMSettings, right: LLMSettings): boolean {
   return canonicalStringify(left) === canonicalStringify(right);
 }
 
-type ChatLoopDeps = Pick<IpcDeps, "conversationLoop" | "sideChatConversationLoop" | "paneChatLoops">;
+type ChatLoopDeps = Pick<IpcDeps, "conversationLoop" | "sideChatConversationLoop" | "paneChatLoops" | "listChatGroupLoops">;
 
-function chatLoops({ conversationLoop, sideChatConversationLoop, paneChatLoops }: ChatLoopDeps) {
-  return [conversationLoop, sideChatConversationLoop, ...(paneChatLoops?.all() ?? [])].filter((loop) => loop !== undefined);
+/** Every open chat once: main, side, panes and chat groups. The group list names the main chat too. */
+function chatLoops({ conversationLoop, sideChatConversationLoop, paneChatLoops, listChatGroupLoops }: ChatLoopDeps) {
+  const loops = [conversationLoop, sideChatConversationLoop, ...(paneChatLoops?.all() ?? []), ...(listChatGroupLoops?.() ?? [])];
+  return [...new Set(loops)].filter((loop) => loop !== undefined);
 }
 
-/** Keep main and side-chat provider instances on the same persisted settings. */
+/** Keep the provider instances of every open chat on the same persisted settings. */
 async function refreshChatRuntimeProviders(deps: ChatLoopDeps): Promise<void> {
   // Refresh each binding even if another one fails. ConversationLoop clears its provider before
   // rebuilding, so this leaves no stale API-key transport live under a subscription selection.
@@ -756,6 +762,20 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   ipcMain.handle(CHANNELS.settings.envForcedSettings, (e) => {
     if (!admitHostRendererSender(e, CHANNELS.settings.envForcedSettings)) return UNAUTHORIZED_FRAME;
     return envForcedSettingsPaths();
+  });
+
+  let damagedCopyTold = false;
+  handleCall(CHANNELS.settings.takeDamagedCopyNotice, [], () => {
+    const tell = !damagedCopyTold && settingsService.getDamagedCopy() !== undefined;
+    if (tell) damagedCopyTold = true;
+    return tell;
+  });
+  // The page names no path: the core knows the one file this shows.
+  const damagedCopy = command(CHANNELS.settings.revealDamagedCopy, () => settingsService.getDamagedCopy() ?? null);
+  ipcMain.handle(CHANNELS.settings.revealDamagedCopy, async (e) => {
+    if (!admitHostRendererSender(e, CHANNELS.settings.revealDamagedCopy)) return UNAUTHORIZED_FRAME;
+    const path = await damagedCopy({});
+    if (path !== null) shell.showItemInFolder(path);
   });
 
   // The whole update pipeline (main-owned refusals, validation, merge, LLM/reviewer rewire, OS reconcile, broadcast), shared by the

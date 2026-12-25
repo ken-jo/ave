@@ -805,6 +805,7 @@ describe("preload contextBridge world shape lock", () => {
           "retryPluginStart": "function",
           "retryWorkStage": "function",
           "retryWorkStageOutput": "function",
+          "revealDamagedSettings": "function",
           "runWorkBoardBriefing": "function",
           "runWorkBoardItem": "function",
           "safetyFilter": "function",
@@ -873,6 +874,7 @@ describe("preload contextBridge world shape lock", () => {
             "revokeShare",
             "snapshot",
           ],
+          "takeDamagedSettingsNotice": "function",
           "telegramConnection": [
             "approveCurrentConversation",
             "connect",

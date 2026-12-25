@@ -41,7 +41,7 @@ export async function migrateLegacyContent(input: LegacyContentInput): Promise<L
         report.adopted.push(key);
       }
     } catch (error) {
-      if (error instanceof MarketplaceError && error.code === "PACKAGE_ID_CONFLICT") {
+      if (error instanceof MarketplaceError && error.code === "PACKAGE_ID_CONFLICT" && error.detail?.reason !== "installs-paused") {
         input.log.warn(`legacy ${item.kind} ${item.name} is provided by another installed package: ${error.message}`);
         continue;
       }

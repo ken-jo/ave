@@ -48,6 +48,7 @@ import {
 } from "../shared/chat-origin.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import { t } from "../i18n/index.js";
+import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
 import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
 import { fileTargetSealFailureKey } from "../permissions/target-seal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
@@ -695,6 +696,7 @@ export async function authorizeToolInvocation(
           ),
           ...(approvalCacheKey === undefined ? {} : { approvalCacheKey }),
           hasSettledHumanDenial: () => services.invocationTerminal.settledRationaleRefusal !== undefined,
+          switchedOffResult: () => isExtensionSwitchedOffAbort(abortSignal?.reason) ? t("be_executor.extensionSwitchedOffBeforeRun") : undefined,
           recordTerminalDenial: async (reason, stopped) => {
             const settled = services.invocationTerminal.settledRationaleRefusal;
             if (context.terminalClaimed?.() || (settled === undefined && abortSignal?.aborted)) return;

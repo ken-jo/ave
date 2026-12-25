@@ -12,8 +12,10 @@ import * as storeModule from "../store.js";
 import * as ledgerModule from "../ledger.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
+import { persistRouteModelList } from "../../../engine/llm/model-list.js";
 import { buildProvider } from "../../../engine/turn/provider.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
+import { activeLlmRouteModel } from "../../../shared/llm-vendor-defaults.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import * as aveHome from "../../../shared/ave-home.js";
@@ -34,16 +36,16 @@ const { ContentLedger } = ledgerModule;
 
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getSecrets", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
-  "loadedMainLayout", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
-const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys",
+  "loadedMainLayout", "getDamagedCopy", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
+const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys", "deleteUnusedProviderKeys",
   "replaceLlm", "setPluginConfig", "deletePluginConfig", "setSecret", "deleteSecret", "deletePluginSecrets"];
-const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "notifySavedChange", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
+const SETTINGS_INTERNALS = ["changeListeners", "damagedCopy", "savedSkillMemoryGeneration", "notifySavedChange", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
   "observedSecretMutation", "secretMutationRegressed", "leaseStateListeners", "readSecretFingerprint", "identityFingerprint",
   "notifyLeaseState", "providerConfigChanged", "secretStateChanged", "secretStatesChanged", "settingsPath", "secretsPath",
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
+  "isRetiredLlmCredential", "unusedProviderKeys", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
 
 function settingsMutators(service: SettingsService): Record<string, () => Promise<unknown>> {
   const marketplace = { ...service.get("marketplace"), installedProviderPresets: [] };
@@ -659,6 +661,54 @@ describe("installed content mutation admission", () => {
       expect(await makeSettings().getSecret(key)).toBe("current-fixture-key");
     },
   );
+
+  it.runIf(process.platform === "win32").each([
+    ["a model list arrives", (settings) => persistRouteModelList(settings, { vendor: "openai", baseUrl: "https://api.openai.com/v1" }, {
+      ok: true, vendor: "openai", endpoint: "https://api.openai.com/v1/models", models: ["own-model"], fetchedAt: new Date().toISOString(),
+    })],
+    ["a model is pinned", (settings) => settings.patch({ llm: { pinnedModels: ["api:openai\nown-model"] } })],
+    ["the catalog refresh is switched off", (settings) => settings.patch({ llm: { modelCatalogRefresh: "off" } })],
+  ] satisfies [string, (settings: SettingsService) => Promise<unknown>][])("keeps a withheld provider selected when %s", async (_save, save) => {
+    await bootFixture();
+    const makeSettings = () => new SettingsService({
+      userDataPath: mutationFixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development",
+    });
+    const open = (settings: SettingsService) => ContentStore.open({
+      root: join(mutationFixture.root, "packages"), activation: createContentActivation({ settingsService: settings } as IpcDeps),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    });
+    const provider = (settings: SettingsService) =>
+      buildProvider({ settingsService: settings, providerFetch: () => fetch } as unknown as Parameters<typeof buildProvider>[0]);
+    const presetId = PROVIDER_PRESET.providerId;
+    const settings = makeSettings();
+    await (await open(settings)).install(stagedProvider());
+    await settings.setSecret(marketplaceProviderPresetSecretKey(presetId), "preset-fixture-key");
+    await settings.setSecret("llm.apiKey.openai", "openai-fixture-key");
+    await settings.patch({ llm: {
+      provider: "openai-compatible", marketplaceProviderPresetId: presetId,
+      vendors: { openai: { model: "own-model" }, "openai-compatible": { presetModels: { [presetId]: "chosen" } } },
+    } });
+    const path = settingsFilePath(mutationFixture.root);
+    const changed = JSON.parse(readFileSync(path, "utf8")) as AppSettings;
+    changed.marketplace.installedProviderPresets = [{ ...PROVIDER_PRESET, baseUrl: "https://other.example.test/v1" }];
+    await fs.writeFile(path, JSON.stringify(changed));
+
+    const withheld = makeSettings();
+    await save(withheld);
+    for (const current of [withheld, makeSettings()]) {
+      expect(current.get("llm")).toMatchObject({ provider: "openai-compatible", marketplaceProviderPresetId: presetId });
+      expect(await provider(current)).toBeNull();
+    }
+
+    const reopened = makeSettings();
+    await (await open(reopened)).install(stagedProvider(), { repair: true });
+    await reopened.setSecret(marketplaceProviderPresetSecretKey(presetId), "preset-fixture-key");
+    expect(activeLlmRouteModel(reopened.get("llm"))).toBe("chosen");
+    expect((await provider(reopened))?.vendor).toBe("openai-compatible");
+    await reopened.patch({ llm: { provider: "openai" } });
+    expect(reopened.get("llm").marketplaceProviderPresetId).toBeUndefined();
+    expect((await provider(reopened))?.vendor).toBe("openai");
+  });
 
   it.runIf(process.platform === "win32")("preserves a selected preset across boots with an unproven removal", async () => {
     await bootFixture();
