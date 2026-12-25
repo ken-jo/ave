@@ -1,5 +1,5 @@
 import { PROVIDER_PRESET, registerMutationAdmissionFixture, reopenRecovery, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +42,7 @@ function externalKey(): SecretEncryption {
   return createNodeSecretEncryption(path);
 }
 
+let settingsFile: string;
 let encryption: SecretEncryption;
 let secretPolicy: SecretPolicy;
 beforeEach(() => {
@@ -49,19 +50,26 @@ beforeEach(() => {
   secretPolicy = "development";
   warnings.length = 0;
   fixture.bootFixture();
+  settingsFile = settingsFilePath(fixture.root);
 });
 
 const options = () => ({ userDataPath: fixture.root, encryption, secretPolicy });
 const start = () => reopenRecovery(options(), join(fixture.root, "packages"));
-const settingsPath = () => settingsFilePath(fixture.root);
 const remove = (content: ContentStore, id = PROVIDER_PRESET.providerId) => content.uninstall("provider", id, EMPTY_MARKETPLACE_POLICY);
+function editMarketplace(edit: (marketplace: Record<string, Record<string, unknown>>) => void): void {
+  const document = JSON.parse(readFileSync(settingsFile, "utf8"));
+  edit(document.marketplace);
+  writeFileSync(settingsFile, JSON.stringify(document));
+}
 /** The entry names in the made-up secret document, without their values. */
 function storedNames(): string[] {
   const document = JSON.parse(readFileSync(resolveConfigurationFile(join(fixture.root, "ave-secrets.json")), "utf8")) as { entries: object };
   return Object.keys(document.entries).sort();
 }
-async function installWithKey(app: Awaited<ReturnType<typeof start>>, preset = PROVIDER_PRESET, version = "1.0.0", value = "made-up-key"): Promise<string> {
-  const { entry } = await app.content.install(stagedProvider(preset, version));
+async function installWithKey(app: Awaited<ReturnType<typeof start>>, preset = PROVIDER_PRESET, version = "1.0.0", value = "made-up-key", sourceId = "fixture"): Promise<string> {
+  const staged = stagedProvider(preset, version);
+  staged.plan.sourceId = sourceId;
+  const { entry } = await app.content.install(staged, { switchSource: true });
   const key = marketplaceProviderPresetSecretKey(preset.providerId);
   await app.settings.setSecret(key, value);
   return `${key}.${entry.settingsBinding?.credentialRevision}`;
@@ -97,11 +105,7 @@ describe("stored keys of removed marketplace providers", () => {
 
   it.each([
     ["the removal is selected", () => {}],
-    ["the settings select nothing", () => {
-      const document = JSON.parse(readFileSync(settingsPath(), "utf8"));
-      delete document.marketplace.contentSelections;
-      writeFileSync(settingsPath(), JSON.stringify(document));
-    }],
+    ["the settings select nothing", () => editMarketplace((marketplace) => { delete marketplace.contentSelections; })],
   ])("deletes the key at the next start when only the removal was saved and %s", async (_name, edit) => {
     const app = await start();
     const removed = await installWithKey(app);
@@ -129,10 +133,10 @@ describe("stored keys of removed marketplace providers", () => {
     expect(await next.settings.getSecret(KEY)).toBe("second-made-up-key");
   });
 
-  it("deletes the key of an address the provider no longer uses", async () => {
+  it.each(["fixture", "second-marketplace"])("deletes the key of an address the provider no longer uses after an update from %s", async (sourceId) => {
     const app = await start();
     await installWithKey(app);
-    const current = await installWithKey(app, MOVED_PRESET, "2.0.0", "moved-made-up-key");
+    const current = await installWithKey(app, MOVED_PRESET, "2.0.0", "moved-made-up-key", sourceId);
     expect(storedNames()).toHaveLength(2);
 
     const next = await start();
@@ -141,10 +145,12 @@ describe("stored keys of removed marketplace providers", () => {
     expect(await next.settings.getSecret(KEY)).toBe("moved-made-up-key");
   });
 
-  it("keeps the key through an update at the same address", async () => {
+  it.each(["fixture", "second-marketplace"])("keeps the key through an update at the same address from %s", async (sourceId) => {
     const app = await start();
     await installWithKey(app);
-    await app.content.install(stagedProvider(PROVIDER_PRESET, "2.0.0"));
+    const update = stagedProvider(PROVIDER_PRESET, "2.0.0");
+    update.plan.sourceId = sourceId;
+    await app.content.install(update, { switchSource: true });
 
     const next = await start();
 
@@ -165,16 +171,16 @@ describe("stored keys of removed marketplace providers", () => {
     expect(await next.settings.getSecret(KEY)).toBe("made-up-key");
   });
 
-  it.each([
+  it.each<[string, () => string, boolean]>([
     ["is damaged", () => "{ damaged", true],
     ["lists providers that cannot be read", () => JSON.stringify({ marketplace: { installedProviderPresets: [{}] } }), true],
     ["has key references that cannot be read", () => JSON.stringify({ marketplace: { contentProviderKeyRevisions: { [PROVIDER_PRESET.providerId]: 1 } } }), true],
-    ["names the key", () => readFileSync(settingsPath(), "utf8"), true],
+    ["names the key", () => readFileSync(settingsFile, "utf8"), true],
     ["names other keys only", () => JSON.stringify({ marketplace: { installedProviderPresets: [PROVIDER_PRESET] } }), false],
-  ] as const)("respects a settings copy that %s", async (_name, body, keeps) => {
+  ])("respects a settings copy that %s", async (_name, body, keeps) => {
     const app = await start();
     const removed = await installWithKey(app);
-    writeFileSync(`${settingsPath()}.corrupt-fixture.bak`, body());
+    writeFileSync(`${settingsFile}.corrupt-fixture.bak`, body());
 
     await remove(app.content);
     await start();
@@ -183,8 +189,10 @@ describe("stored keys of removed marketplace providers", () => {
   });
 
   it.each([
-    ["the settings are missing", () => rmSync(settingsPath())],
-    ["the settings are damaged", () => writeFileSync(settingsPath(), "{ damaged")],
+    ["the settings are missing", () => rmSync(settingsFile)],
+    ["the settings are damaged", () => writeFileSync(settingsFile, "{ damaged")],
+    ["the settings hold key references that cannot be read", () => editMarketplace((marketplace) => { marketplace.contentProviderKeyRevisions = { [OTHER_PRESET.providerId]: 1 }; })],
+    ["another provider is withheld", () => editMarketplace((marketplace) => { marketplace.contentSelections[`provider:${OTHER_PRESET.providerId}`] = randomUUID(); })],
     ["the list of installs is missing", () => rmSync(join(fixture.root, "packages", "ledger.json"))],
     ["the list of installs is damaged", () => writeFileSync(join(fixture.root, "packages", "ledger.json"), "{ damaged")],
   ])("keeps every key while %s", async (_name, damage) => {
@@ -201,16 +209,16 @@ describe("stored keys of removed marketplace providers", () => {
   it("keeps the key for older settings put back before it was deleted", async () => {
     const app = await start();
     await installWithKey(app);
-    const older = readFileSync(settingsPath());
+    const older = readFileSync(settingsFile);
     await removeWithoutDelete(app.content);
-    writeFileSync(settingsPath(), older);
+    writeFileSync(settingsFile, older);
 
     const next = await start();
 
     expect(await next.settings.getSecret(KEY)).toBe("made-up-key");
   });
 
-  it.skipIf(process.platform === "win32")("keeps a key stored before installs had their own until its provider is removed", async () => {
+  it.skipIf(process.platform === "win32").each([true, false])("keeps a key stored before installs had their own until its provider is removed (updated first: %s)", async (updates) => {
     const earlier = new SettingsService(options());
     const store = await ContentStore.open({
       root: join(fixture.root, "packages"), activation: createContentActivation({ settingsService: earlier } as IpcDeps),
@@ -218,7 +226,7 @@ describe("stored keys of removed marketplace providers", () => {
     await store.install(stagedProvider());
     await earlier.setSecret(KEY, "made-up-key");
     const app = await start();
-    await app.content.install(stagedProvider(PROVIDER_PRESET, "2.0.0"));
+    if (updates) await app.content.install(stagedProvider(PROVIDER_PRESET, "2.0.0"));
     const updated = await start();
     expect(storedNames()).toEqual([KEY]);
     expect(await updated.settings.getSecret(KEY)).toBe("made-up-key");

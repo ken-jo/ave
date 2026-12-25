@@ -3,7 +3,7 @@ import type { LedgerEntry } from "../marketplace/content/ledger.js";
 import { isRecord } from "../shared/is-record.js";
 import { isMarketplaceProviderPresetId, marketplaceProviderPresetSecretKey } from "../shared/marketplace-package-assets.js";
 
-const entryName = (id: string, revision: string | null | undefined) =>
+const entryName = (id: string, revision: string | null) =>
   revision ? `${marketplaceProviderPresetSecretKey(id)}.${revision}` : marketplaceProviderPresetSecretKey(id);
 
 /** The provider key entries a settings document names. Throws unless every provider in it can be read. */
@@ -32,12 +32,13 @@ export function replacedProviderKeys(rows: readonly LedgerEntry[], selections: R
   return [...newest].flatMap(([id, current]) => {
     const selected = selections[`provider:${id}`];
     if (selected === undefined ? !current.settingsBinding?.removed : selected !== current.origin.installId) return [];
-    const names = new Set<string>();
+    // An install from before each had its own entry left the plain name.
+    const names = new Set([entryName(id, null)]);
     const seen = new Set<LedgerEntry>();
     for (let row: LedgerEntry | undefined = current; row && !seen.has(row);) {
       seen.add(row);
       const binding: LedgerEntry["settingsBinding"] = row.settingsBinding;
-      if (row !== current && !binding?.removed) names.add(entryName(id, binding?.credentialRevision));
+      if (row !== current && binding?.credentialRevision) names.add(entryName(id, binding.credentialRevision));
       row = binding?.predecessor ? providers.find(({ name, origin }) => name === id && origin.installId === binding.predecessor) : undefined;
     }
     return [...names];
