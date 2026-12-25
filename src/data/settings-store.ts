@@ -1338,9 +1338,10 @@ export class SettingsService {
   isMarketplaceContentWithheld(kind: "provider" | "messaging-connection", name: string): boolean {
     if (!this.managedMarketplace) return false;
     const { hold, states } = ContentLedger.settingsSnapshot(marketplaceLedgerPath(), this.getSavedMarketplaceContentSelection(), this);
-    const own = states.filter(({ target }) => target.kind === kind && target.name === name).map(({ state }) => state);
+    const own = (item: { kind: string; name: string }) => item.kind === kind && item.name === name;
     // A hold hides every package, also one whose record cannot be read.
-    return own.some((state) => state !== "settled" && state !== "removed") || (hold && !own.includes("removed"));
+    return states.some((entry) => entry.state !== "settled" && entry.state !== "removed" && own(entry.target))
+      || (hold && !states.some((entry) => entry.state === "removed" && entry.retained.some(own)));
   }
 
   get<K extends keyof AppSettings>(key: K): AppSettings[K] {
