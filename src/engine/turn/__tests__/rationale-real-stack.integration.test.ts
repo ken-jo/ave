@@ -1,6 +1,8 @@
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { NO_APPROVER_MESSAGE } from "../../../permissions/decision-pipeline.js";
 import { HookRunner } from "../../../hooks/hook-runner.js";
+import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
+import { PluginGenerationCoordinator } from "../../../plugins/plugin-generation-coordinator.js";
 import { captureRationalePolicySnapshot } from "../../../tools/pipeline/rationale-policy-epoch.js";
 import { recordApproval, getUserApprovalGeneration, approvalCacheKeyIdentity, canonicalStringify, __resetSessionStoreForTest } from "../../../permissions/user-approval-store.js";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -13,6 +15,7 @@ import { watchPermissionEvents } from "../../../__tests__/support/permission-eve
 import {
   ApprovalGate,
   IPC_APPROVAL_REQUEST,
+  IPC_APPROVAL_SETTLED,
   type ApprovalRequest,
 } from "../../../permissions/approval-gate.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
@@ -156,6 +159,15 @@ const createPermissionManager = (directory: string): PermissionManager =>
     })),
     "auto",
   );
+
+const resultCheck = vi.hoisted((): { hold: (() => Promise<void>) | undefined } => ({ hold: undefined }));
+vi.mock("../../safety-filter.js", async (original) => ({
+  ...await original<object>(),
+  createToolResultCheck: () => async ({ signal }: { signal?: AbortSignal }) => {
+    await resultCheck.hold?.();
+    return signal?.aborted ? { mark: {}, content: "hidden unchecked", held: true } : undefined;
+  },
+}));
 
 describe("foreground rationale real-stack integration", () => {
   it.each([
@@ -618,6 +630,103 @@ describe("foreground rationale real-stack integration", () => {
       eventLog.mockRestore();
       hostService.shutdown();
 
+      await cleanupTmpDir(directory);
+    }
+  });
+
+  it.each(["its card", "the check of its result"])("goes on after the extension is switched off during %s", async (moment) => {
+    const directory = mkdtempSync(join(tmpdir(), "ave-rationale-switch-off-"));
+    vi.stubEnv("AVE_HOME", join(directory, "profile"));
+    __resetSessionStoreForTest();
+    const coordinator = new PluginGenerationCoordinator<{ runtime: object }>();
+    await (await coordinator.commit({
+      pluginId: "write-plugin", pluginVersion: "1.0.0", artifactGenerationId: "c".repeat(64), generationId: "gen-1",
+      manifestSha256: "1".repeat(64), receiptSha256: "a".repeat(64), contributions: [], state: { runtime: {} },
+    }, async () => undefined)).markDispatchReady();
+    const access = {
+      getActive: (id: string) => coordinator.getActive(id),
+      isExactAdmitted: (id: string, generationId: string) => coordinator.isExactAdmitted(id, generationId),
+      acquire: (id: string) => coordinator.acquire(id),
+      acquireExact: (id: string, generationId: string) => coordinator.acquireExact(id, generationId),
+      runWithLease: coordinator.runWithLease.bind(coordinator),
+    };
+    const registry = new ToolRegistry();
+    const write = vi.fn(async () => ({ output: "write-complete", isError: false }));
+    registry.register(createDynamicTool({
+      name: "write_fixture", description: "Apply one bounded workspace write.", source: "plugin", category: "write", version: "1",
+      pluginId: "write-plugin", pluginGeneration: { pluginId: "write-plugin", generationId: "gen-1" },
+      jsonSchema: { type: "object", properties: { payload: { type: "string" } }, required: ["payload"] },
+      isReadOnly: () => false, execute: write,
+    }));
+    const page = { isDestroyed: () => false, send: vi.fn() };
+    const sent = (channel: string) => page.send.mock.calls.filter(([name]) => name === channel).map(([, body]) => body);
+    const approvalGate = new ApprovalGate(testSurface(page));
+    const hostService = new RationaleHostService({
+      approvalGate,
+      getRationaleScopeReviewer: () => new LlmRationaleScopeReviewer({
+        complete: async () => ({
+          text: JSON.stringify({ level: "high", reason: "Needs a person.", scopeAlignment: "unclear", scopeReasons: ["Unclear."] }),
+          tokensIn: 1, tokensOut: 1, costUsd: 0,
+        }),
+      }, "scope-review-model"),
+      getRegistryGeneration: () => registry.getGeneration(),
+      getSandboxGeneration: () => "sandbox-generation-test",
+      invocationStartCas: new DurableHostInvocationStartCasStore({
+        filePath: join(directory, "invocation-journal.json"), executionKey: "rationale-switch-off-journal-secret-v1",
+        checkpointStore: new MemorySecretStore(),
+      }),
+    });
+    let loop!: ConversationLoop;
+    const permissionManager = createPermissionManager(directory);
+    const hookRunner = new HookRunner();
+    const policySnapshot = () => captureRationalePolicySnapshot({ permissionManager, hookRunner, additionalDirectories: loop.getTurnAdditionalDirectories() });
+    const provider = new ScriptedProvider();
+    loop = new ConversationLoop({
+      settingsService: { get: () => fakeLlmSettings(), getSecret: () => "test-key" },
+      systemPromptBuilder: { build: () => "system", setToolScope: vi.fn() },
+      toolRegistry: registry, permissionManager, hookRunner, scriptHookManager: new ScriptHookManager(), approvalGate,
+      pluginRuntime: { listPluginIds: () => ["write-plugin"], isPluginEnabled: () => true, getGenerationAccess: () => access },
+      forcedActivePluginIds: new Set(["write-plugin"]),
+      memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
+      disableSessionPersistence: true,
+      rationaleCoordinatorFactory: hostService.createCoordinatorFactory({
+        getRationalePolicyEpoch: () => policySnapshot().epoch,
+        getRationalePolicySnapshot: policySnapshot,
+        isSessionCurrent: (sessionId) => loop.sessionId === sessionId,
+      }),
+      enableDormantRationaleForTesting: true,
+    } as unknown as ConstructorParameters<typeof ConversationLoop>[0]);
+    (loop as { provider: LLMProvider | null }).provider = provider;
+
+    try {
+      const turn = loop.runTurn("perform the approved action", undefined, undefined,
+        { ...userKeyboardTurn(), requestAnchorRawIntent: "perform the approved action" });
+      await vi.waitFor(() => expect(sent(IPC_APPROVAL_REQUEST)).toHaveLength(1), 5_000);
+      expect(provider.rationaleBindings).toHaveLength(1);
+      const switchOff = async () => { await (await coordinator.commit(undefined, async () => undefined, undefined, "write-plugin", undefined, 20)).retired; };
+      if (moment === "the check of its result") {
+        resultCheck.hold = switchOff;
+        const card = sent(IPC_APPROVAL_REQUEST)[0] as ApprovalRequest;
+        approvalGate.resolve(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac });
+        expect((await turn).toolCalls.map((call) => call.result)).toEqual(["write-complete", RATIONALE_SIBLING_CANCELLED_RESULT]);
+        expect(write).toHaveBeenCalledOnce();
+        return;
+      }
+      await switchOff();
+
+      const result = await turn;
+      const sentence = "익스텐션이 꺼져서 이 작업을 실행하지 않았습니다.";
+      expect(sent(IPC_APPROVAL_SETTLED)).toEqual([expect.objectContaining({ requestId: sent(IPC_APPROVAL_REQUEST)[0].id })]);
+      expect(result.toolCalls.map((call) => call.result)).toEqual([sentence, RATIONALE_SIBLING_CANCELLED_RESULT]);
+      expect(write).not.toHaveBeenCalled();
+      expect(provider.requests).toHaveLength(3);
+      expect(JSON.stringify(provider.requests[2].messages).split(sentence)).toHaveLength(2);
+      expect(sent(IPC_APPROVAL_REQUEST)).toHaveLength(1);
+    } finally {
+      resultCheck.hold = undefined;
+      hostService.shutdown();
+      __resetSessionStoreForTest();
+      vi.unstubAllEnvs();
       await cleanupTmpDir(directory);
     }
   });

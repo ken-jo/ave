@@ -6,6 +6,8 @@ import { createHostSecretStore } from "../../lib/host-secret-store.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { admitToolInvocation, admitToolInvocationWhileOpen, appendToolInvocationAudit, toolInvocationsSealed } from "../../tools/invocation-ledger.js";
 import { HostExitAbortError, isHostExitAbort } from "../../shared/host-exit-abort.js";
+import { isExtensionSwitchedOffAbort } from "../../shared/extension-switched-off-abort.js";
+import { surroundingSwitchOff } from "../../plugins/switched-off-call.js";
 import { maskSensitiveData } from "../../shared/dlp.js";
 import { abortSupersedesApprovalDecision } from "../../tools/pipeline/approval-outcome.js";
 import { admitApprovalAnswer, approvalFailureKind, hostApprovalDenialReason, isHostApprovalCancelledDecision, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
@@ -578,6 +580,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
           {
             // Keep review and breaker scope independent of card attribution.
             sessionId: invocationSessionId,
+            abortSignal: surroundingSwitchOff(),
             ...(pluginAuthLifecycle ? { pluginAuthLifecycle } : {}),
             permissionContext: pluginSurfacePermissionScope.createPermissionContext(context, {
               // Effective origin selects approval handling: foreground may prompt; headless directory access fails closed.
@@ -701,6 +704,9 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
           }
           const ownPageCall = origin === "mcp-app" && expectedGenerationId !== undefined && pagePluginId !== undefined
             && isOwnExtensionPageTool(governedTool, { pluginId: pagePluginId, generationId: activeGeneration.generationId });
+          const cardSignal = generationLease.switchedOff
+            ? AbortSignal.any([admission.signal, generationLease.switchedOff])
+            : admission.signal;
           const askPerson = async (): Promise<{ denialReason?: string; answer: ReturnType<typeof admitApprovalAnswer> }> => {
             const card = {
               id: randomUUID(),
@@ -718,7 +724,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
               trustOrigin: "user-keyboard",
               createdAt: Date.now(),
               forceExplicit: true,
-              abortSignal: admission.signal,
+              abortSignal: cardSignal,
             } satisfies ApprovalRequestInput;
             const approvalPort: Pick<ApprovalPort, "requestAndWait"> = approvalGate;
             const decision = await approvalPort.requestAndWait(card);
@@ -809,7 +815,8 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
             pluginSurfaceExecutor.revokePluginOperationSession(appSessionId);
             throw error;
           }
-          if (admission.signal.aborted) {
+          if (cardSignal.aborted) {
+            const switchedOff = isExtensionSwitchedOffAbort(cardSignal.reason);
             pluginSurfaceExecutor.revokePluginOperationSession(appSessionId);
             await appendToolInvocationAudit({
               decision: "deny",
@@ -818,7 +825,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
               tool: toolName,
               source: "plugin",
               category: governedTool.category,
-              denyReasons: [{ reason: "host-shutdown", source: "plugin-operation-grant" }],
+              denyReasons: [{ reason: switchedOff ? "extension switched off" : "host-shutdown", source: "plugin-operation-grant" }],
               trustOrigin: "unknown",
               pluginOperation: {
                 pluginId,
@@ -827,7 +834,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
                 grantId: issued.grantId,
               },
             });
-            throw new Error("[plugin-operation-policy] operation grant cancelled by host shutdown");
+            throw new Error(`[plugin-operation-policy] operation grant cancelled by ${switchedOff ? "the extension's switch-off" : "host shutdown"}`);
           }
           return {
             operationGrantToken: issued.token,
