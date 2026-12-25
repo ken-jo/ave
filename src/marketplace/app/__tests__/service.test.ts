@@ -38,7 +38,7 @@ import { SourceSyncer } from "../../sources/sync.js";
 import { McpInstaller } from "../mcp-installer.js";
 import { createPluginRetirementPort } from "../../../plugins/retired-config.js";
 import type { RetiredPluginConfigRecord } from "../../../shared/alerts-types.js";
-import type { InstallerPorts, PluginInstallerPort, TokenStore } from "../ports.js";
+import { contentInstallRecords, type InstalledRecord, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../ports.js";
 import type { RevocationFeed } from "../revocations.js";
 import { MarketplaceService } from "../service.js";
 import { hasMarketplaceInstallInFlight } from "../install-lifecycle.js";
@@ -264,9 +264,7 @@ describe("MarketplaceService", () => {
       },
       content: {
         selected: async () => store.list(),
-        list: async () => store.list().map(({ kind, name, version, origin }) => ({
-          kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256, authoredVersion: origin.authoredVersion,
-        })),
+        list: async () => contentInstallRecords(store),
         installedComponents: async (name) => {
           const content = (await store.load()).loaded.find((item) => item.entry.kind === "agent-plugin" && item.entry.name === name)?.content;
           if (content?.kind !== "agent-plugin") throw new Error(`installed agent-plugin ${name} has no verified components`);
@@ -1777,6 +1775,49 @@ describe("MarketplaceService", () => {
       await expect(service.uninstall({ ...entry.key, sourceId: entry.key.sourceId! })).resolves.toMatchObject({ key: entry.key });
       expect(store.list()).toHaveLength(0);
     });
+  });
+
+  it("offers a withheld package known only by name from an enabled source, and only when it can be repaired", async () => {
+    const { url } = market();
+    await addMarket(url);
+    const withheld = (canRepair: boolean) => vi.spyOn(service as unknown as { installedAll(): Promise<InstalledRecord[]> }, "installedAll").mockResolvedValue([
+      { kind: "skill", name: "review", version: null, sourceId: null, originCommit: null, held: true, ...(canRepair ? { repairAllowed: true } : {}) },
+    ]);
+    const listed = async () => (await service.catalog({ installedOnly: true })).entries.map(({ key, state, reinstallSourceId }) => ({ key, state, reinstallSourceId }));
+    const named = { key: { sourceId: null, kind: "skill", name: "review" }, state: { state: "unavailable" } };
+    withheld(true);
+    expect(await listed()).toEqual([{ ...named, reinstallSourceId: "acme-tools" }]);
+    await service.setEnabled("acme-tools", false);
+    expect(await listed()).toEqual([{ ...named, reinstallSourceId: undefined }]);
+    await service.setEnabled("acme-tools", true);
+    withheld(false);
+    expect(await listed()).toEqual([{ ...named, reinstallSourceId: undefined }]);
+  });
+
+  it("reinstalls a withheld package the organization requires, from the required source only", async () => {
+    const acme = market();
+    const beta = market("1.0.0", "beta-tools");
+    await addMarket(acme.url);
+    await addMarket(beta.url);
+    const key = { sourceId: "beta-tools", kind: "skill" as const, name: "review" };
+    await service.executeInstall((await service.planInstall(key)).planId);
+    await service.close();
+    // The ledger is lost and the files of the package stay.
+    const ledger = join(root, "packages", "ledger.json");
+    writeFileSync(ledger, JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+    await build(policyLoad({ requiredInstalls: [{ kind: "skill", name: "review", source: "beta-tools" }] }));
+    const listed = async () => (await service.catalog({ installedOnly: true })).entries.map(({ key: listedKey, required, state, reinstallSourceId }) =>
+      ({ sourceId: listedKey.sourceId, name: listedKey.name, required, state: state.state, reinstallSourceId }));
+    expect(await listed()).toEqual([{ sourceId: null, name: "review", required: true, state: "unavailable", reinstallSourceId: "beta-tools" }]);
+    // Without its source no button is offered, and the unmet requirement says why.
+    const unmet = async () => (await service.autoUpdateContext()).unmetRequired.map(({ key: unmetKey, reason }) => [unmetKey.name, reason]);
+    expect(await unmet()).toEqual([]);
+    await service.setEnabled("beta-tools", false);
+    expect(await listed()).toEqual([expect.objectContaining({ name: "review", state: "unavailable", reinstallSourceId: undefined })]);
+    expect(await unmet()).toEqual([["review", "source-hidden"]]);
+    await service.setEnabled("beta-tools", true);
+    await service.executeInstall((await service.planInstall(key)).planId, [], true);
+    expect(await listed()).toEqual([expect.objectContaining({ sourceId: "beta-tools", name: "review", required: true, state: "installed" })]);
   });
 
   it("removes a source and lists what it installed as source-removed", async () => {
