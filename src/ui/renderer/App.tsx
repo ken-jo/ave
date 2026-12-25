@@ -225,8 +225,8 @@ export function App() {
         severity: "warning",
         message: t(marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
       });
-    }
-  }, [marketplaceRecovery, statusUpsertToast, t]);
+    } else notificationHistory.clear("marketplace-content-recovery");
+  }, [marketplaceRecovery, notificationHistory, statusUpsertToast, t]);
 
   // Notification clicks restore and focus the window through notifyClick; other toasts carry no notification.
   const handleStatusToastClick = useCallback(

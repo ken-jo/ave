@@ -3,9 +3,11 @@ import type { StudioErrorCode } from "../../../../shared/plugin-studio.js";
 import type { TranslateFn as Translate } from "../../../../i18n/translate.js";
 import type { ClaudeDesktopImportFailure } from "../../../../mcp/claude-desktop-import.js";
 import { packageVocabularyKind } from "../../../../shared/marketplace-package-sections.js";
+import { isLLMVendor } from "../../../../shared/llm-vendor-defaults.js";
 import { hasRedaction, type CredentialIssuer, type ReservedPrefix } from "../../../../shared/dlp.js";
 import {
   parseMarketplaceErrorDetail,
+  type CatalogEntryView,
   type GitMarketplaceFailure,
   type MarketplaceErrorDetail,
   type InstallActionView,
@@ -212,6 +214,11 @@ export function exclusionLabel(t: Translate, reason: VersionExclusionView): stri
   }
 }
 
+/** A model provider from the marketplace does not take its old key back after a reinstall; Ave's own providers keep theirs. */
+export function needsKeyAgain({ kind, name }: Pick<CatalogEntryView["key"], "kind" | "name">): boolean {
+  return kind === "provider" && !isLLMVendor(name);
+}
+
 export function actionLabel(t: Translate, action: InstallActionView): string {
   switch (action.action) {
     case "install": return t("gitMarketplace.action.install");
@@ -222,7 +229,7 @@ export function actionLabel(t: Translate, action: InstallActionView): string {
         case "reinstall": return t("gitMarketplace.action.reinstall");
         case "downgrade": return t("gitMarketplace.action.downgrade");
         case "changed": return t("gitMarketplace.action.changed");
-        case "repair": return t("gitMarketplace.action.repair");
+        case "repair": return t("gitMarketplace.action.reinstall");
       }
   }
 }
