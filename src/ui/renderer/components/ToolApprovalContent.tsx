@@ -58,7 +58,7 @@ import {
   type ElicitationEnumValue,
   type ElicitationFieldKind as ElicitationSchemaFieldKind,
 } from "../../../shared/mcp-elicitation-schema.js";
-import { displayHostPath, displayUrl, hasHiddenCharacters, revealHiddenCharacters } from "../../../shared/display-safe-text.js";
+import { displayHostPath, displayUrl, hasHiddenCharacters, middleTruncate, revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { isRecord } from "../../../shared/is-record.js";
 import { approvalActionSummary } from "../../../shared/approval-action-summary.js";
 import { ApprovalEditDiff, ApprovalWritePreview } from "./permissions/ApprovalEditDiff.js";
@@ -138,11 +138,58 @@ function isBoilerplateApprovalReason(value: string): boolean {
     || /\(\s*(?:category|trust)\s*:[^)]+\)\s*$/i.test(normalized);
 }
 
+/** One line per thing a shell command does that made the host ask. Up to three names, each escaped and cut; a file in the working directory is shown from there. */
+function shellAskReasonText(
+  { code, names, more }: NonNullable<ApprovalRequest["shellReasons"]>[number], cwd: string | undefined, translate: typeof t,
+): string {
+  const whole = (value = "") => revealHiddenCharacters(value, { lineBreaks: true });
+  const listed = (name: (value: string) => string = (value) => value) => names === undefined ? undefined
+    : [...names.map((value) => middleTruncate(revealHiddenCharacters(name(value), { lineBreaks: true }))), ...(more ? ["…"] : [])].join(", ");
+  switch (code) {
+    case "secret-read": {
+      const file = listed((name) => fromWorkingDirectory(displayHostPath(name), displayHostPath(cwd ?? "").replace(/[\\/]+$/u, "")));
+      return file === undefined ? translate("toolApprovalDialog.reasonSecretRead") : translate("toolApprovalDialog.reasonSecretReadFile", { file });
+    }
+    case "protected-path": return protectedPathReason(listed((name) => protectedEntryName(name, translate)), translate);
+    case "uncertain-target": {
+      const target = listed();
+      return target === undefined ? translate("toolApprovalDialog.reasonUncertainTarget") : translate("toolApprovalDialog.reasonUncertainTargetNamed", { target });
+    }
+    // Where a new repository goes is shown uncut.
+    case "repository-clone": return translate("toolApprovalDialog.reasonRepositoryClone", { source: whole(names?.[0]), folder: whole(names?.[1]) });
+    case "repository-create": return translate("toolApprovalDialog.reasonRepositoryCreate", { folder: whole(names?.[0]) });
+    case "critical-delete": return translate("toolApprovalDialog.reasonCriticalDelete", { path: whole(displayHostPath(names?.[0] ?? "")) });
+    case "drive-removal": return translate("toolApprovalDialog.reasonDriveRemoval");
+    case "project-escape": return translate("toolApprovalDialog.reasonProjectEscapeShell");
+  }
+}
+
+// Only a drive path ignores case.
+function fromWorkingDirectory(path: string, root: string): string {
+  const folded = (value: string) => /^[a-z]:/iu.test(root) ? value.toLowerCase() : value;
+  const inside = root !== "" && /[\\/]/u.test(path.charAt(root.length)) && folded(path.slice(0, root.length)) === folded(root);
+  return inside ? path.slice(root.length + 1) : path;
+}
+
+function protectedEntryName(entry: string, translate: typeof t): string {
+  return entry === "application-home" ? translate("toolApprovalDialog.protectedEntryApplicationHome")
+    : entry === "runtime-settings-file" ? translate("toolApprovalDialog.protectedEntryRuntimeSettings") : entry;
+}
+
+function protectedPathReason(entry: string | undefined, translate: typeof t): string {
+  if (entry === undefined) return translate("toolApprovalDialog.reasonProtectedPathGeneric");
+  return translate("toolApprovalDialog.reasonProtectedPath", { entry: revealHiddenCharacters(protectedEntryName(entry, translate), { lineBreaks: true }) });
+}
+
 /** The host's reason for asking, worded from its code. A protected entry is a list name (`.git`) or one of two host namespaces. */
 function approvalAskReason(
-  request: Pick<ApprovalRequest, "reason" | "reasonCode" | "reasonDetail" | "target" | "targetAbsent">,
+  request: Pick<ApprovalRequest, "reason" | "reasonCode" | "reasonDetail" | "target" | "targetAbsent" | "shellReasons" | "executionCwd">,
   translate: typeof t,
 ): string | null {
+  const shellReason = request.shellReasons?.[0];
+  if (shellReason && (request.reasonCode === "secret-read" || request.reasonCode === "protected-path" || request.reasonCode === "project-escape")) {
+    return shellAskReasonText(shellReason, request.executionCwd, translate);
+  }
   switch (request.reasonCode) {
     // The floor covers a link that leads out and an operand that walks out with parent segments; only the first has a second location.
     case "project-escape": return translate(request.target?.canonicalPath ? "toolApprovalDialog.reasonProjectEscape" : "toolApprovalDialog.reasonProjectEscapeOperand");
@@ -169,15 +216,7 @@ function approvalAskReason(
       return root === undefined ? request.reason
         : translate("toolApprovalDialog.reasonCriticalDelete", { path: revealHiddenCharacters(displayHostPath(root), { lineBreaks: true }) });
     }
-    case "protected-path": {
-      const entry = request.reasonDetail?.protectedEntry;
-      if (entry === undefined) return translate("toolApprovalDialog.reasonProtectedPathGeneric");
-      return translate("toolApprovalDialog.reasonProtectedPath", {
-        entry: entry === "application-home" ? translate("toolApprovalDialog.protectedEntryApplicationHome")
-          : entry === "runtime-settings-file" ? translate("toolApprovalDialog.protectedEntryRuntimeSettings")
-            : revealHiddenCharacters(entry, { lineBreaks: true }),
-      });
-    }
+    case "protected-path": return protectedPathReason(request.reasonDetail?.protectedEntry, translate);
     // No code, or one that belongs to another card (a user-owned surface's decision): the host's reason text stands.
     default: return null;
   }
@@ -1062,6 +1101,8 @@ export function ToolApprovalContent({
   const specificHostReason = request.reasonCode || isShellAnalysisLimit ? "" : request.reason.trim();
   const askReason = approvalAskReason(request, tHook) ?? (isShellAnalysisLimit
     ? revealHiddenCharacters(request.reason, { lineBreaks: true }) : null);
+  const otherShellReasons = (request.shellReasons ?? []).map((reason) => shellAskReasonText(reason, request.executionCwd, tHook))
+    .filter((line) => line !== askReason);
   const shownSecretPattern = request.reasonDetail?.secretPattern
     ? revealHiddenCharacters(request.reasonDetail.secretPattern, { lineBreaks: true }) : null;
   // The path-grant reason is host-derived and localized here; the raw request.reason for this kind is an internal English marker.
@@ -1214,6 +1255,9 @@ export function ToolApprovalContent({
                       {askReason}
                     </p>
                   ) : null}
+                  {otherShellReasons.map((line) => (
+                    <p key={line} className="mt-1 break-words text-micro leading-relaxed" data-testid="approval-other-reason">{line}</p>
+                  ))}
                   {isShellAnalysisLimit && request.reasonCode !== "shell-analysis-limit" ? (
                     <p className="mt-1 break-words text-micro leading-relaxed">
                       {tHook("toolApprovalDialog.reasonShellAnalysisLimit")}

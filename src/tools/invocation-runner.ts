@@ -2117,7 +2117,7 @@ async function runToolInvocationAttempt(
               context: invocationPermissionContext,
               sandboxAttestation: { ...(ownerPluginSandboxRoot ? { ownerPluginSandboxRoot } : {}) },
               mcpServerId: tool.mcpServerId, workerId: tool.workerId, pluginId: tool.pluginId, hostShellExecutionPlan,
-            }).verdict, dirLayerResult.forceModal === true, permissionFloorCode(dirLayerResult.reasonCode))
+            }).verdict, dirLayerResult.forceModal === true, permissionFloorCode(dirLayerResult.reasonCode), dirLayerResult.pipelineRequest?.competingFloor?.code)
           : undefined;
         const approvalRequest = {
           ...(commandRoute === undefined ? {} : { commandRoute }),
@@ -2159,7 +2159,7 @@ async function runToolInvocationAttempt(
           createdAt: Date.now(),
           target: approvalTargetFor(outOfAllowedTarget.filePath, outOfAllowedTarget.realPath),
           ...approvalTargetAbsence(toolUse.name, source, { filePath: outOfAllowedTarget.filePath }, executionCwd),
-          ...approvalReasonFields(dirLayerResult, { fileTarget: invocationCategory !== "shell", folderCard: true }),
+          ...approvalReasonFields(dirLayerResult, { fileTarget: invocationCategory !== "shell", shell: invocationCategory === "shell", commandText: { command: finalInput.command, powerShell: isCanonicalPowerShellTool(tool) }, folderCard: true }),
           ownerUnattended: invocationPermissionContext.ownerUnattended,
           ...(dirLayerResult.forceModal === true ? { forceExplicit: true as const } : {}),
           sensitivePathPattern: requestSensitivePathPattern,
