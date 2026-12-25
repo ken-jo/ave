@@ -413,6 +413,9 @@ export async function installedMcpFolders(home: string, config: McpServerConfig,
   if (config.transport !== "stdio") return;
   // `verifyInstalledMcpFiles` already bound a selected record to this launch.
   if (selected) return selected.packages[config.id] && { data: join(home, "mcp-data", assertSafeArtifactSlug(config.id)) };
+  // No package has such an id, so a damaged record file does not concern this server.
+  try { assertSafeArtifactSlug(config.id); }
+  catch { return; }
   const recordsPath = legacyMcpRecordsPath(home);
   const input = await readAveHomeInput(recordsPath);
   const recorded = input.status === "trusted" ? parseRecords(input.bytes.toString("utf8"), recordsPath) : [];

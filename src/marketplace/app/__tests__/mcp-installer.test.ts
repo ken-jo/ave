@@ -258,6 +258,12 @@ describe("McpInstaller", () => {
       await expect(installedMcpFolders(home, config)).resolves.toBeUndefined();
     });
 
+  it("leaves a server whose id no package can have alone when the install records do not parse", async () => {
+    await installer.install(resolved("1.0.0"), { switchSource: false });
+    await writeFile(recordsPath(), "{not json");
+    await expect(installedMcpFolders(home, { id: "My Server", transport: "stdio", command: "node", args: ["mine.js"] })).resolves.toBeUndefined();
+  });
+
   it("names the data folder for the starts an install makes itself: the first, an update and its roll-back", async () => {
     const starts: unknown[] = [];
     const add = manager.addConfig.bind(manager);
