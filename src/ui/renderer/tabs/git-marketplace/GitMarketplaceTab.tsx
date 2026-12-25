@@ -411,8 +411,9 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
 
   const uninstallUnbound = async (entry: CatalogEntryView) => {
     const result = await market.uninstall({ ...entry.key, ...(entry.key.kind === "mcp" ? { removeData: false } : {}) });
+    // A reload that succeeds clears the shown failure, so the refusal is set after it.
+    await loadCatalog();
     if (!result.ok) setFailure(result);
-    void loadCatalog();
   };
 
   /** An add the dialog still shows finished: close it and, for a single package, open the package. */

@@ -101,6 +101,26 @@ describe("GitMarketplaceTab browse", () => {
     await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith(item.key));
   });
 
+  it.each(["succeeds", "fails"])("keeps a refused removal in view when the reload %s, until the removal succeeds", async (reload) => {
+    const item = entry(null, "skill", "review", { state: { state: "unavailable" }, removeAllowed: true });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    renderTab(fake);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+    const card = await screen.findByTestId("git-marketplace:card:unbound:skill:review");
+    const before = fake.market.listCatalog.mock.calls.length;
+    fake.market.uninstall.mockResolvedValueOnce({ ok: false, code: "PACKAGE_REQUIRED_BY_POLICY", message: "required" });
+    if (reload === "fails") fake.market.listCatalog.mockResolvedValueOnce({ ok: false, code: "SOURCE_LIST_UNREADABLE", message: "unreadable" });
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    await waitFor(() => expect(fake.market.listCatalog).toHaveBeenCalledTimes(before + 1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(screen.getByTestId("git-marketplace:error")).toHaveTextContent("조직이 이 패키지를 필수로 지정해");
+    expect(within(screen.getByTestId("git-marketplace:error")).getByRole("button", { name: "세부 정보 복사" })).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    await waitFor(() => expect(screen.queryByTestId("git-marketplace:error")).toBeNull());
+    expect(fake.market.uninstall).toHaveBeenCalledTimes(2);
+  });
+
   it.each([false, true])("uninstalls a withheld package from the sheet of the first list, unless it is required (%s)", async (required) => {
     const item = entry("team", "provider", "fixture-router", { state: { state: "unavailable" }, required });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });
