@@ -1529,6 +1529,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_systemPromptBuilder.toolSchemasSourceNote": "설치 익스텐션(plugin:<id>)이나 MCP 서버(mcp:<id>)에서 온 도구 중 이 프롬프트를 쓸 때 로드되어 있던 것을 아래에 출처별로 적었습니다. 나중에 로드한 도구의 출처는 도구 카탈로그에 표시된 그대로입니다. 현재 로드되어 있어도 builtin 이라는 뜻은 아닙니다.",
   "be_systemPromptBuilder.shownToolIntro": "창에 이 도구가 다루는 화면이 열려 있습니다. 도구 목록에는 없으니 call_tool로 호출하세요.",
   "be_systemPromptBuilder.toolCatalogNotLoadedIntro": "아래 도구는 불러오지 않았으며 이름과 한 줄 설명만 있습니다. 할 수 없다고 말하거나 손으로 만들기 전에 여기를 먼저 보세요. `tool_search({query})`에 정확한 이름이나 단어를 넣어 정의를 받고, `call_tool({name, arguments})`로 호출하세요.",
+  "be_systemPromptBuilder.namesOnly": "목록이 길어 이름만 있습니다. `tool_search`는 하는 일로도 찾아 줍니다:",
   "be_systemPromptBuilder.toolCatalogGroupingNote": "카탈로그도 출처별로 그룹화됩니다. plugin:<id>/mcp:<id> 도구를 builtin 으로 설명하지 마세요.",
   "be_systemPromptBuilder.requestablePluginCatalogHeader": "## 사용 가능한 익스텐션 (현재 턴 미선택 — request_plugin 으로 선택)",
   "be_systemPromptBuilder.environmentDateTimeNote": "NOTE: 날짜/시간 관련 도구 호출 시 반드시 위에 표시된 호스트 로컬 시간을 기준으로, UTC 오프셋을 포함한 ISO 8601 형식으로 전달하세요.",

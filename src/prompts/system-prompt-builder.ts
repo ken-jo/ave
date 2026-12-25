@@ -19,8 +19,9 @@ import type { ProjectIdentity } from "../shared/project-identity.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import { BROWSER_TOOL } from "../shared/browser-tools.js";
 import { formatLocalIsoWithOffset, hostTimeZone } from "../shared/format-time.js";
-import { listedSkill, renderSkillLines, type ListedSkill } from "./skill-lines.js";
-import { renderToolDefinitions, renderToolGroups } from "./tool-groups.js";
+import { listedSkill, skillSourceLines, type ListedSkill } from "./skill-lines.js";
+import { fitSourceLines } from "./source-lines.js";
+import { renderToolDefinitions, renderToolGroups, toolSourceLines } from "./tool-groups.js";
 import type { TurnContextItem } from "./turn-context.js";
 import { execTurnRequested } from "../main/exec-mode.js";
 import { getHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
@@ -203,12 +204,13 @@ export class SystemPromptBuilder {
         `</${tag}>`,
       ].join("\n") });
     }
-    keyed("skills", this.renderSkillsCatalog());
+    const onDemand = this.renderOnDemandLines();
+    keyed("skills", onDemand.skills);
     keyed("mcpServerGuidance", this.renderMcpServerGuidance());
     keyed("appContext", this.renderAppContext());
     keyed("browserPane", this.renderBrowserPane());
     for (const [key, text] of this.shownToolItems()) keyed(key, text);
-    keyed("toolCatalog", this.renderToolCatalog());
+    keyed("toolCatalog", onDemand.toolCatalog);
     keyed("pluginCatalog", this.renderPluginCatalog());
     for (const [key, text] of this.renderResidentMemory()) keyed(key, text);
     const memoryScope = this.projectContext?.projectRoot
@@ -260,16 +262,28 @@ export class SystemPromptBuilder {
       .map(listedSkill);
   }
 
-  /** A line for every skill; its body enters the conversation through skill_load. */
-  private renderSkillsCatalog(): string {
-    const skills = this.listedSkills();
-    return skills.length === 0 ? "" : [
-      t("be_systemPromptBuilder.skillsCatalogUntrustedMetadata"),
-      t("be_systemPromptBuilder.skillsCatalogNoInstructions"),
-      t("be_systemPromptBuilder.skillsCatalogDescriptionHint"),
-      t("be_systemPromptBuilder.skillsCatalogLoadedBodyOnly"),
-      renderSkillLines(skills),
-    ].join("\n");
+  /** A line for each skill and for each extension or MCP tool that is not in the tool list; a body or definition comes when it is asked for. */
+  private renderOnDemandLines(): { skills: string; toolCatalog: string } {
+    const skills = skillSourceLines(this.listedSkills());
+    // Builtins that are held back have their fixed list in the system prompt.
+    const tools = toolSourceLines(this.toolScope ? this.deps.toolRegistry.getToolCatalogForScope(this.toolScope).filter((entry) => entry.source !== "builtin") : []);
+    const texts = fitSourceLines([...skills, ...tools]);
+    return {
+      skills: skills.length === 0 ? "" : [
+        t("be_systemPromptBuilder.skillsCatalogUntrustedMetadata"),
+        t("be_systemPromptBuilder.skillsCatalogNoInstructions"),
+        t("be_systemPromptBuilder.skillsCatalogDescriptionHint"),
+        t("be_systemPromptBuilder.skillsCatalogLoadedBodyOnly"),
+        ...texts.slice(0, skills.length),
+      ].join("\n"),
+      toolCatalog: tools.length === 0 ? "" : [
+        "<tool-catalog>",
+        t("be_systemPromptBuilder.toolCatalogNotLoadedIntro"),
+        t("be_systemPromptBuilder.toolCatalogGroupingNote"),
+        ...texts.slice(skills.length).flatMap((text) => ["", text]),
+        "</tool-catalog>",
+      ].join("\n"),
+    };
   }
 
   /** Server discovery instructions remain untrusted metadata, never host or user guidance. */
@@ -320,23 +334,6 @@ export class SystemPromptBuilder {
     if (!this.scopedToolSchemas().some((schema) => schema.name === BROWSER_TOOL.execute)
       && !(this.toolScope && this.deps.toolRegistry.getHeldBackDefinition(BROWSER_TOOL.execute, this.toolScope))) return "";
     return getBrowserPaneGuidance(sid);
-  }
-
-  /** The extension and MCP tools that are not in the tool list, one line each. */
-  private renderToolCatalog(): string {
-    const scope = this.toolScope;
-    if (!scope) return "";
-    // Builtins that are held back have their fixed list in the system prompt.
-    const catalog = this.deps.toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin");
-    if (catalog.length === 0) return "";
-    return [
-      "<tool-catalog>",
-      t("be_systemPromptBuilder.toolCatalogNotLoadedIntro"),
-      t("be_systemPromptBuilder.toolCatalogGroupingNote"),
-      "",
-      ...renderToolGroups(catalog, (entry) => `- **${entry.name}**: ${entry.description}`),
-      "</tool-catalog>",
-    ].join("\n");
   }
 
   /** The builtins that are not in the tool list. The run alone decides them, so this text stays the same in a conversation. */

@@ -1527,6 +1527,7 @@ export const en = {
   "be_systemPromptBuilder.toolSchemasSourceNote": "Tools that come from an installed extension (plugin:<id>) or an MCP server (mcp:<id>) and were loaded when this prompt was written are named below by source. A tool loaded later keeps the source shown in the tool catalog. Being currently loaded does not mean builtin.",
   "be_systemPromptBuilder.shownToolIntro": "The window shows this tool's surface now. It is not in the tool list; call it through call_tool.",
   "be_systemPromptBuilder.toolCatalogNotLoadedIntro": "The tools below are not loaded; each has its name and one line. Before you tell the person that something is not possible, or build it by hand, look here. Get a definition with `tool_search({query})`, by exact name or in words, and call the tool with `call_tool({name, arguments})`.",
+  "be_systemPromptBuilder.namesOnly": "Names only, because the list is long; `tool_search` also finds them by what they do:",
   "be_systemPromptBuilder.toolCatalogGroupingNote": "The catalog is also grouped by source. Do not describe plugin:<id>/mcp:<id> tools as builtin.",
   "be_systemPromptBuilder.requestablePluginCatalogHeader": "## Available Extensions (not selected for this turn — select via request_plugin)",
   "be_systemPromptBuilder.environmentDateTimeNote": "NOTE: When making tool calls related to date/time, always use the host's local time in ISO 8601 format with the UTC offset shown above.",

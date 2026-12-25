@@ -49,7 +49,7 @@ function lookUp(query: string, offered: OfferedTools): { found: Found[]; loaded?
 /** Whether a lookup would answer with the text of an extension or MCP server. */
 export function looksUpExtension(use: ToolUseBlock, offered: OfferedTools): boolean {
   const query = (use.input as { query?: unknown })?.query;
-  return typeof query === "string" && lookUp(query, offered).found.some(({ tool, skill }) => tool ? tool.source !== "builtin" : !skill.own);
+  return typeof query === "string" && lookUp(query, offered).found.some(({ tool, skill }) => tool ? tool.source !== "builtin" : skill.source !== undefined);
 }
 
 interface ToolSearchOutcome {

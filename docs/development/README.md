@@ -420,6 +420,11 @@ Every installed and switched-on skill in scope has a line: its name in full,
 because that is what `skill_load` takes, and at most 100 characters of its
 description. Its triggers are searched and not shown. Nothing is left out.
 
+These lines and those of held-back extension and MCP tools share one limit of
+8,000 estimated tokens. Over it the largest source goes to names only, then the
+next, until the rest fits. No name is ever left out. A development run may set
+another limit with `AVE_DEV_ON_DEMAND_LINE_LIMIT` (`0` gives names only).
+
 #### 3. Order Is Fixed; Search Is The Model's Step
 
 The lines are in a fixed order — user skills first, then the others, by name.
