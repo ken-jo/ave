@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
 import type { RunTurnOptions, TurnCallbacks } from "../turn/types.js";
-import { ToolRegistry } from "../../tools/registry.js";
+import { createCallTool } from "../../tools/call-tool.js";
+import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, ToolRegistry } from "../../tools/registry.js";
+import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
@@ -138,6 +140,47 @@ describe("a request the provider refuses as too long", () => {
     expect(requestChars(repeat)).toBeLessThan(requestChars(refused));
     expect(JSON.stringify(repeat.messages)).toContain("the newest question");
     expect(JSON.stringify(repeat.messages)).toContain("context of this turn");
+  });
+
+  it("still passes calls on to a tool that was looked up before the shortening of the same turn", async () => {
+    const plugin = "com.example.meeting";
+    const execute = vi.fn(async () => ({ output: "R".repeat(24_000), isError: false }));
+    const registry = new ToolRegistry();
+    registry.register(createDynamicTool({
+      name: TOOL_SEARCH_TOOL_NAME, description: "finds tools", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", required: ["query"], properties: { query: { type: "string" } } },
+      execute: async () => ({ output: "unreachable", isError: false }),
+    }));
+    registry.register(createCallTool());
+    // More extension tools than are offered in full, so all of them are looked up.
+    for (let n = 0; n <= EAGER_TOOL_EXPOSURE_CEILING; n += 1) registry.register(createDynamicTool({
+      name: `meeting_${n}`, description: `meeting ${n}`, source: "plugin", pluginId: plugin, category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+      execute,
+    }));
+    const round = (id: string, name: string, input: Record<string, unknown>): StreamEvent[] => [
+      { type: "tool_call", id, name, input }, { type: "message_complete", stopReason: "tool_use" },
+    ];
+    const call = (id: string) => round(id, CALL_TOOL_NAME, { name: "meeting_0", arguments: { id } });
+    const provider = new SizeLimitedProvider(HISTORY_CHARS + 30_000, [round("find", TOOL_SEARCH_TOOL_NAME, { query: "meeting_0" }), call("a"), call("b"), call("c")]);
+    const { run, events, loop } = await setup(provider, { deps: {
+      toolRegistry: registry, forcedActivePluginIds: [plugin],
+      pluginRuntime: { listPluginIds: () => [plugin], isPluginEnabled: () => true } as unknown as ConversationLoopDeps["pluginRuntime"],
+    } });
+
+    const result = await run();
+
+    expect(result.stopReason).toBe("end_turn");
+    expect(provider.refused).toHaveLength(1);
+    expect(events).toEqual(["started", "shortened"]);
+    const [refused, repeat] = provider.requests.slice((provider.refused[0] ?? 0) - 1);
+    expect(refused?.tools?.map((tool) => tool.name)).not.toContain("meeting_0");
+    expect(repeat?.tools).toEqual(refused?.tools);
+    expect(JSON.stringify(repeat?.messages)).toContain("meeting_0");
+    // Refused after the lookup and a first call, with calls still to come.
+    expect([3, 4]).toContain(provider.refused[0]);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(loop.getHistory().getMessages().filter((row) => row.role === "tool_result" && row.isError)).toEqual([]);
   });
 
   it("recovers a turn whose own tool results are all there is to shorten", async () => {
