@@ -1939,6 +1939,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
         unknownProtectedWrite ??= native.unknownProtectedWrite;
         createsRepository ||= native.createsRepository === true;
+        if (native.unresolvedFile) gitWorkOnly = false;
       }
       if (currentDirectory === null) unknownProtectedWrite ??= inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
       continue;

@@ -329,6 +329,28 @@ describe("everyday git work with isolation off and nobody there (owner decision 
     expect(outcomes(decider(), others).map(([command, code]) => [command, code === "allow-mode"])).toEqual(others.map((command) => [command, false]));
   });
 
+  it("does not count a git read whose file cannot be resolved", () => {
+    // A link to itself has no place on any system, like a POSIX home without a drive on Windows: the file behind it may be a key.
+    const loop = join(realpathSync.native(resources.makeTmpDir("ave-git-loop-")), "loop");
+    symlinkSync(loop, loop, "junction");
+    const file = `${loop.replaceAll("\\", "/")}/id_rsa`;
+    const reads = [`git diff ${file} /dev/null`, `git diff --no-index ${file} notes.txt`, `git blame --contents ${file} notes.txt`, `git status && git diff ${file} /dev/null`];
+    const pinned = vi.spyOn(startupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
+    onTestFinished(() => { pinned.mockRestore(); });
+    for (const decide of [decider(), decider({ dialect: "powershell" })]) {
+      expect(outcomes(decide, reads.map((read) => read.replace("&&", ";"))).filter(([, code]) => code === "allow-mode")).toEqual([]);
+    }
+  });
+
+  it("does not count a git read of a credential file", () => {
+    const reads = ["git diff --no-index ~/.aws/credentials notes.txt", "git blame --contents ~/.ssh/id_rsa notes.txt", "git blame --contents=$HOME/.aws/credentials notes.txt"];
+    const pinned = vi.spyOn(startupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
+    onTestFinished(() => { pinned.mockRestore(); });
+    for (const decide of [decider(), decider({ dialect: "powershell" })]) {
+      expect(outcomes(decide, reads).filter(([, code]) => code === "allow-mode")).toEqual([]);
+    }
+  });
+
   it("keeps the refusal of what Allow mode asks about", () => {
     for (const command of ["git push --force", "git reset --hard", "git commit --amend -m x", "git config core.hooksPath x", "git init", "git checkout notes.txt"]) expect([command, decider()(command).decision]).toEqual([command, "deny"]);
     expect(decider({ repository: false })("git init").reasonCode).toBe("allow-mode");

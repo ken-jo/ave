@@ -2146,6 +2146,8 @@ interface ShellWriteTargetProof {
   simpleDataCommand: boolean;
   /** Every command is everyday git work, the creation of a repository, or a `cd` between them. */
   gitWorkOnly: boolean;
+  /** A file it names has no place that can be resolved, so it may be a key. */
+  unresolvedFile?: true;
   createsRepository?: true;
   /** Control folders of the repositories the command creates where none was before. */
   newRepositories?: ReadonlySet<string>;
@@ -2291,6 +2293,7 @@ function findShellPathPolicyViolationInDecision(
       if (effect === "write") onUnknownWrite?.("The drive-relative write target depends on that drive's unresolved working directory.");
       if (evidence) {
         unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: drive-relative command operand is unresolved", candidate: label };
+        if (targetProof) targetProof.unresolvedFile = true;
         return;
       }
       decline("drive-relative command operand is unresolved");
@@ -2330,6 +2333,7 @@ function findShellPathPolicyViolationInDecision(
       }
       if (evidence) {
         unresolvedEvidence ??= { kind: "invalid-path", reason: "Shell path policy: cannot resolve command operand", candidate: label };
+        if (targetProof) targetProof.unresolvedFile = true;
         if (effect === "write") onUnknownWrite?.(`The write target's identity is unresolved: ${label}`);
         return;
       }
@@ -2643,6 +2647,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   createsRepository?: true;
   /** Nothing but everyday git work and the creation of repositories, by the rules of Allow mode. */
   gitWorkOnly?: true;
+  /** A file it names has no place that can be resolved, so a git read of it is not proven. */
+  unresolvedFile?: true;
 } {
   prepared ??= { command, analysis: analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) };
   if (literalBudget.depth >= 16 || literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
@@ -2658,7 +2664,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
     ...(targetProof.newRepositories?.size ? { newRepositories: [...targetProof.newRepositories] } : {}),
     ...(targetProof.clonedInto?.size ? { clonedInto: [...targetProof.clonedInto] } : {}),
     ...(targetProof.createsRepository ? { createsRepository: true as const } : {}),
-    ...(targetProof.gitWorkOnly && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
+    ...(targetProof.unresolvedFile ? { unresolvedFile: true as const } : {}),
+    ...(targetProof.gitWorkOnly && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
 function operandPaths(value: string, option: boolean, verb: string): string[] {
