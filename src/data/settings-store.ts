@@ -1059,6 +1059,8 @@ export class SettingsService {
   private recoveryRecord?: ReadonlySet<string>;
   private settingsSource?: Pick<SettingsRecovery, "bytes" | "directory">;
   private settingsRecovery?: SettingsRecovery;
+  /** Where this start kept the damaged settings file that it reset. Set by the first save, which replaces that file. */
+  private damagedCopy?: string;
   private readonly settingsPath: string;
   private readonly secretsPath: string;
   private readonly secretStore: SecretDocumentStore;
@@ -1364,6 +1366,10 @@ export class SettingsService {
     return key === "marketplace" ? withInstalledStateMutation(persist) : persist();
   }
 
+  getDamagedCopy(): string | undefined {
+    return this.damagedCopy;
+  }
+
   /** Observes writes after they reach disk. Callbacks must not block the writer. */
   onChanged(key: keyof AppSettings | "marketplaceContentRecoveryRequired", listener: () => void): () => void {
     let listeners = this.changeListeners.get(key);
@@ -1511,11 +1517,6 @@ export class SettingsService {
     }
     if (partial.llm || marketplacePatch) {
       this.settings.llm = reconcileLlmModelRetirement(this.settings.llm, nextMarketplace.installedProviderPresets);
-      const previousPreset = previousSettings.llm.marketplaceProviderPresetId;
-      if (previousPreset && this.contentRepair.has(`provider:${previousPreset}`)
-        && this.settings.llm.provider === "openai-compatible" && partial.llm?.marketplaceProviderPresetId === undefined) {
-        this.settings.llm.marketplaceProviderPresetId = previousPreset;
-      }
       if (marketplacePatch
         || Object.keys(partial.llm ?? {}).some((key) => key !== "dismissedModelDeprecations")
         || !isDeepStrictEqual(previousSettings.llm.retiredProvider, this.settings.llm.retiredProvider)) {
@@ -2258,6 +2259,7 @@ export class SettingsService {
         ? { bytes: raw, needsBackup: true, directory: recoveryDirectory, absentLedger: retained ? "retained" : undefined }
         : undefined;
       const defaults = structuredClone(DEFAULT_SETTINGS);
+      defaults.appearance.language = normalizeLocale(systemLocale);
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
       return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "unreadable" }, marketplaceSelection: "unavailable" } as const;
     };
@@ -2450,17 +2452,12 @@ export class SettingsService {
       }
       const visibleMarketplace = this.visibleMarketplace(marketplace, selection);
       const providerPresets = visibleMarketplace.installedProviderPresets;
-      const withheldRoute = managed && llm.provider === "openai-compatible" && llm.marketplaceProviderPresetId
-        && !providerPresets.some(({ providerId }) => providerId === llm.marketplaceProviderPresetId)
-        ? llm.marketplaceProviderPresetId : undefined;
       const normalizedLlm = mergeLlmPatch(
         llm,
         {},
         providerPresets,
       );
       llm = normalizedLlm;
-      // Keep the explicit route so startup cannot select a different provider when its preset is withheld.
-      if (withheldRoute) llm = { ...llm, provider: "openai-compatible", marketplaceProviderPresetId: withheldRoute };
       if (rawLlm?.compactionModel && llm.compactionModelSelection !== undefined) {
         migrationWriteBack = true;
       }
@@ -2698,19 +2695,13 @@ export class SettingsService {
             });
             recovery.needsBackup = false;
             this.settingsRecovery ??= recovery;
+            if (recovery.source !== "readable") this.damagedCopy = backup;
             log.warn({ backup }, "Backed up settings for recovery");
           }
           // No yield from admission to the file write below.
           const admitted = this.applyAdmittedWrites(batch, snapshot);
           let validatedContent = contentWrites.length > 0;
           for (const stage of contentWrites) validatedContent = stage(snapshot) && validatedContent;
-          const previousPreset = this.saved.llm.marketplaceProviderPresetId;
-          if (contentWrites.length > 0 && previousPreset && snapshot.llm.provider === "openai-compatible") {
-            const key = `provider:${previousPreset}`;
-            if (this.contentRepair.has(key) && snapshot.marketplace.contentSelections?.[key] === undefined) {
-              snapshot.llm.marketplaceProviderPresetId = previousPreset;
-            }
-          }
           const content = contentWrites.length > 0 ? structuredClone({
             marketplace: snapshot.marketplace, llm: snapshot.llm, appliedMigrations: snapshot.appliedMigrations,
           }) : undefined;

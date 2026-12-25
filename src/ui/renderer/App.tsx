@@ -130,6 +130,7 @@ import { usePluginLifecycleRefresh } from "./hooks/use-plugin-lifecycle-refresh.
 import type { NotificationToastMeta, ToastItem } from "./hooks/use-status-bar.js";
 import { useWindowNotices } from "./hooks/use-window-notices.js";
 import { useMarketplaceContentRecovery } from "./installed-content.js";
+import { useSettingsResetNotice } from "./hooks/use-settings-reset-notice.js";
 import { NotificationHistoryContext } from "./context/NotificationHistoryContext.js";
 import { useSettings } from "./hooks/use-settings.js";
 import { workBoardApprovalMatchesProject } from "./components/work-board/use-board-approvals.js";
@@ -218,6 +219,7 @@ export function App() {
     pushToast: statusPushToast,
     upsertToast: statusUpsertToast,
   } = useWindowNotices(api);
+  useSettingsResetNotice(api, statusPushToast);
   const marketplaceRecovery = useMarketplaceContentRecovery();
   useEffect(() => {
     if (marketplaceRecovery) {

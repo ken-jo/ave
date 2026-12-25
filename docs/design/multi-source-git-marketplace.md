@@ -2586,7 +2586,7 @@ subject in both catalogs.
 | `PACKAGE_IN_USE` | an update moved nothing because the installed extension is still in use | `call`, `worker`, `folder` (name) | `.inUse`, `.inUse.call`, `.inUse.worker`, `.inUse.folder` |
 | `PACKAGE_COMPAT_UNDECLARED` | git-installed plugin without `requires.minAppVersion` | — | `.compatUndeclared` |
 | `PACKAGE_YANKED` / `PACKAGE_REVOKED` | every version is yanked or revoked (revoked when all are revoked); `PACKAGE_REVOKED` also when a plan's version was revoked after the plan was made | — | `.yanked` / `.revoked` |
-| `PACKAGE_ID_CONFLICT` | same `(kind, name)` installed from another source, or from no source; also a signed-catalog install, update or rollback over a git-bound plugin | — | `.idConflict` |
+| `PACKAGE_ID_CONFLICT` | same `(kind, name)` installed from another source, or from no source; also a signed-catalog install, update or rollback over a git-bound plugin; `installs-paused` when Ave cannot confirm which content is installed and refuses every content install | `installs-paused` | `.idConflict`, `gitMarketplace.contentInventoryHeld` |
 | `PACKAGE_REQUIRED_BY_POLICY` | uninstall or disable of a `requiredInstalls` package | — | `.requiredByPolicy` |
 | `PACKAGE_POLICY_BLOCKED` | the MCP governance policy refuses the server (Layer 1), at plan and again at install | — | `.policyBlocked` |
 | `ARTIFACT_NOT_PINNED` | rung skipped: no sha256 in git | — | `.artifactNotPinned` |
@@ -5054,6 +5054,7 @@ the slice that adds the code or reason.
 | `PACKAGE_COMPAT_UNDECLARED` | E | "The plugin does not declare which Ave version it needs (`requires.minAppVersion`)." | "Ask its author to declare it." | "필요한 Ave 버전을 선언하지 않았습니다." |
 | `PACKAGE_YANKED`, `PACKAGE_REVOKED` | E | "Withdrawn by <source>: <reason>." | "Choose another version, or uninstall." | "<소스>가 철회했습니다." |
 | `PACKAGE_ID_CONFLICT` | E | "<name> is installed from <other source>." | *Switch to <source>* (its data stays, §15.1) | today's key |
+| `PACKAGE_ID_CONFLICT` · `installs-paused` | E | "Ave cannot confirm which marketplace content is installed, so marketplace installs are paused." | none; no single package has to go first | the notice's key |
 | `ARTIFACT_NOT_PINNED` | S | rung list: "The marketplace did not pin this download, so it was skipped." | — | "고정되지 않은 다운로드라 건너뛰었습니다." |
 | `ARTIFACT_DIGEST_MISMATCH` | E | "The download from <host> is not the file the marketplace pinned; nothing was installed from it." | "Try again later; tell the owner if it persists." | "고정된 파일과 다릅니다." |
 | `MANIFEST_MISMATCH` · `<field>` | E | "The package's files disagree with its marketplace entry (<field>), so nothing was installed." | "Tell the marketplace's owner." *Copy details* | "파일과 마켓플레이스 항목이 다릅니다." |

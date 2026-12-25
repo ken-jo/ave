@@ -620,6 +620,9 @@ export const CHANNELS = {
     // Which settings the boot environment is currently forcing ON. A read of
     // presence only — never the value of any variable.
     envForcedSettings: "ave:settings:env-forced",
+    // The copy of a damaged settings file that this start reset: whether to say so (true once), and showing the copy in its folder.
+    takeDamagedCopyNotice: "ave:settings:damaged-copy:take-notice",
+    revealDamagedCopy: "ave:settings:damaged-copy:reveal",
     deleteApiKey: "ave:settings:delete-api-key",
     listLlmModels: "ave:settings:list-llm-models",
     subscriptionRuntimeStatus: "ave:settings:subscription:status",
