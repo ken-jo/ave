@@ -3,6 +3,7 @@ import type React from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { RolePreset } from "../../../data/role-presets.js";
 import type { EstimateBreakdown } from "../../../lib/cost-estimator.js";
+import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import type { RouteInputModalities } from "../../../shared/context-budget.js";
 import type { ImageTokenRoute } from "../../../shared/multimodal-token-estimate.js";
@@ -57,6 +58,9 @@ export interface ChatContextValue {
 
   // API state
   hasApiKey: boolean | null;
+  activeChatModel?: ActiveChatModel | null;
+  /** Opens the model list of the composer that names this chat's model. */
+  onChooseModel?: () => void;
   /** True once the persisted active runtime selection has been loaded. */
   settingsLoaded?: boolean;
   onOpenSettings: (tab?: string) => void;

@@ -1,5 +1,6 @@
 import { t } from "../../../i18n/runtime.js";
 import { shortcutHint } from "../hooks/use-shortcuts.js";
+import type { ChatSetup } from "./chat-setup.js";
 import type { SuggestedRepliesSnapshot } from "../hooks/use-suggested-replies.js";
 
 export function hasActiveSuggestedReplies(suggestedReplies: SuggestedRepliesSnapshot): boolean {
@@ -7,7 +8,7 @@ export function hasActiveSuggestedReplies(suggestedReplies: SuggestedRepliesSnap
 }
 
 export function computeComposerPlaceholder(opts: {
-  hasApiKey: boolean | null | undefined;
+  setup: ChatSetup | null;
   streaming: boolean;
   /** Absent on a surface that has no suggested-replies feed (the side chat). */
   suggestedReplies?: SuggestedRepliesSnapshot;
@@ -16,7 +17,9 @@ export function computeComposerPlaceholder(opts: {
 }): string {
   if (opts.subscriptionPending) return t("subscriptionProvidersSection.statusChecking");
   if (opts.subscriptionUnavailable) return t("formatIpcError.subscriptionChatUnavailable");
-  if (opts.hasApiKey === false) return t("composerPlaceholder.apiKeyMissing");
+  if (opts.setup === "provider-withheld") return t("chatView.providerWithheldTitle");
+  if (opts.setup === "model") return t("composerPlaceholder.modelMissing");
+  if (opts.setup === "key") return t("composerPlaceholder.apiKeyMissing");
   if (opts.suggestedReplies && hasActiveSuggestedReplies(opts.suggestedReplies)) {
     return "";
   }

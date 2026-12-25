@@ -432,6 +432,42 @@ describe("SideChatView — New button gating during streaming", () => {
     expect(onOpenSettings).toHaveBeenCalledWith("llm");
   });
 
+  it("asks for a model and opens the model list instead of asking for a key", () => {
+    const { api } = makeApi();
+    const onChooseModel = vi.fn();
+    renderView(api, { hasApiKey: false, activeChatModel: { kind: "none", reason: "no-model-selected" }, onChooseModel });
+
+    const { textarea, view } = sideComposer();
+    expect(textarea.placeholder).toBe(t("composerPlaceholder.modelMissing"));
+    fireEvent.click(view.getByTestId("composer-model-needed-chip"));
+    expect(onChooseModel).toHaveBeenCalledOnce();
+  });
+
+  it("closes the chip's popover before it opens Marketplace", async () => {
+    const { api } = makeApi();
+    const onOpenSettings = vi.fn();
+    renderView(api, { hasApiKey: false, activeChatModel: { kind: "none", reason: "provider-withheld" }, onOpenSettings });
+
+    fireEvent.click(sideComposer().view.getByTestId("composer-provider-withheld-chip"));
+    fireEvent.click(await screen.findByTestId("composer-api-key-chip:marketplace"));
+    expect(onOpenSettings).toHaveBeenCalledWith("marketplace");
+    await waitFor(() => expect(screen.queryByTestId("composer-api-key-popover")).toBeNull());
+  });
+
+  it.each([["has no key", false], ["has a key", true]])(
+    "opens the model list on Enter, sends nothing and keeps the text when the selected provider %s", async (_label, hasApiKey) => {
+      const { api, spies } = makeApi();
+      const onChooseModel = vi.fn();
+      renderView(api, { hasApiKey, activeChatModel: { kind: "none", reason: "no-model-selected" }, onChooseModel });
+
+      const { textarea } = sideComposer();
+      fireEvent.change(textarea, { target: { value: "Keep this." } });
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      await waitFor(() => expect(onChooseModel).toHaveBeenCalledOnce());
+      expect(spies.send).not.toHaveBeenCalled();
+      expect(textarea.value).toBe("Keep this.");
+    });
+
   it("explains why a text-only model blocks Send until the image is removed", async () => {
     const { api } = makeApi();
     const llmModel = "text-model";
