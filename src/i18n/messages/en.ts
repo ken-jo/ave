@@ -807,6 +807,13 @@ export const en = {
   "be_bashAstValidator.curlPipeSh": "curl|sh pattern",
   "be_bashAstValidator.sudoEscalation": "Privilege escalation attempt",
   "be_bashAstValidator.evalUntrusted": "Dangerous use of eval",
+  "be_bashAstValidator.formCase": "a `case` statement",
+  "be_bashAstValidator.formCountingFor": "a C-style loop, `for ((…))`",
+  "be_bashAstValidator.formSelect": "a `select` menu",
+  "be_bashAstValidator.formDeclaration": "a variable declaration such as `local`, `declare` or `typeset`",
+  "be_bashAstValidator.formArithmetic": "arithmetic as a command, `((…))` or `let`",
+  "be_bashAstValidator.formCompoundInput": "input or a special redirect on a whole loop or block, such as `done < file`",
+  "be_bashAstValidator.formOther": "a shell form it does not know ({type})",
 
   // be_boot
   "be_boot.upgradeMarkersPlural": "~/.ave reference {count} files",
@@ -1060,6 +1067,7 @@ export const en = {
   "be_executor.approvalGateMissingLayer1": "[Approval gate not connected — Layer 1] Tool '{name}' ({source}) — path is outside allowed directories but blocked because approval gate is unavailable.",
   "be_executor.shellPathPolicyBlock": "[Shell path policy blocked] Tool '{name}' — {reason}",
   "be_executor.bashAstBlock": "[Bash AST blocked] {reason} (pattern: {patternId})",
+  "be_executor.bashAstUnknownForm": "[Bash AST blocked] Ave cannot read this shell form: {form}. (pattern: {patternId}) Rule: bash-ast/{patternId}. Running the same command again will not help. The form is the reason, not the task. Write the same work without it, for example as separate commands. Each command is checked as usual and can still be refused.",
   "be_executor.permBlockPluginOutOfScope": "[Permission blocked] Extension tool '{name}' — pluginId={pluginId} is outside the current execution scope.",
   "be_executor.sensitivePathBlock": "[Sensitive path blocked] Tool '{name}' ({source}) — {filePath} matches {pattern}",
   "be_executor.denialJudgedOperand": "Judged operand: {operand} (rule: {rule}).",
