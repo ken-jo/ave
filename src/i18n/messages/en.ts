@@ -1043,6 +1043,8 @@ export const en = {
   "be_executor.toolUnavailable": "[Unavailable] Tool '{name}' cannot run here right now: {error}. The arguments are fine; calling again with them fails the same way until this changes.",
   "be_executor.toolUnavailableAudit": "tool unavailable",
   "be_executor.toolExecutionCancelled": "Tool execution was cancelled.",
+  "be_executor.extensionSwitchedOff": "The extension was switched off, so this call was stopped. Part of its work may already be done.",
+  "be_executor.extensionSwitchedOffBeforeRun": "The extension was switched off, so this call did not run.",
   "be_executor.toolExecutionUnknownError": "Unknown tool execution error",
   "be_executor.toolCeilingExceeded": "Tool '{name}' was stopped by the Ave host after {seconds}s — this is the host execution ceiling, not the tool's own timeout. The result is unknown: the call may have finished its work just before it was cut off, so check the current state before assuming it did not. Repeating the call unchanged will hit the same ceiling. If this tool takes its own timeout argument, retry with a larger one; otherwise split the work into smaller steps.",
   "be_executor.permBlockCwdRoot": "[Permission blocked] Tool '{name}' ({source}) — execution cwd is filesystem root.",

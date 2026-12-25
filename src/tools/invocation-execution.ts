@@ -7,6 +7,7 @@ import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-ex
 import { sessionAuthorityWithheld, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
+import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
 import type { ToolAuditTerminationReason } from "./executor-contract.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, otherPrincipalFloor, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
@@ -1492,6 +1493,7 @@ export async function executeAuthorizedToolInvocation(
     }
   };
 
+  let handlerStarted = false;
   const attemptHandler = async (signal: AbortSignal): Promise<Awaited<ReturnType<Tool["execute"]>>> => {
     terminalWriteRefused = false;
     terminalReapproval = undefined;
@@ -1570,6 +1572,7 @@ export async function executeAuthorizedToolInvocation(
                       context.onBrowserActionActing?.();
                     };
                   }
+                  handlerStarted = true;
                   return tool.execute(finalInput, ctx);
                 },
                 preparedShellInvocation ? preparedShellCommand(preparedShellInvocation).homePath : undefined, signal);
@@ -1694,7 +1697,9 @@ export async function executeAuthorizedToolInvocation(
     });
     indeterminateSettlementTracked = true;
   }
-  const effectPermissionRefusal = effectApprovalRefusal === undefined ? undefined
+  const switchedOff = !outcome.ok && outcome.reason === "user-abort" && isExtensionSwitchedOffAbort(abortSignal?.reason);
+  // The switch-off also withdraws a card of the running call; that is no refusal of its own.
+  const effectPermissionRefusal = effectApprovalRefusal === undefined || switchedOff && effectApprovalRefusal.kind === "host-refused" ? undefined
     : effectApprovalRefusal.kind === "denied" ? refusal(effectApprovalRefusal.fresh.reason, RULE_PROVENANCE)
     : refusal(effectApprovalRefusal.reason, effectApprovalRefusal.kind === "person-denied" ? effectApprovalRefusal.provenance : HOST_PROVENANCE);
   if (effectNoApprover && effectApprovalRefusal?.kind !== "person-denied") {
@@ -1769,7 +1774,8 @@ export async function executeAuthorizedToolInvocation(
             seconds: String(Math.round(effectiveCeilingMs / 1000)),
           })
         : outcome.reason === "user-abort"
-          ? approvalCancellationContent ?? t("be_executor.toolExecutionCancelled")
+          ? switchedOff ? t(handlerStarted ? "be_executor.extensionSwitchedOff" : "be_executor.extensionSwitchedOffBeforeRun")
+            : approvalCancellationContent ?? t("be_executor.toolExecutionCancelled")
           : outcome.error.message || t("be_executor.toolExecutionUnknownError");
     if (cancellationSettlement) {
       // Only the settled output/error is diagnostic text. In particular, a

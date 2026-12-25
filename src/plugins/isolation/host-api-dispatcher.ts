@@ -1413,7 +1413,7 @@ export interface HostApiDispatcherOptions {
 
 interface HostInvocationTable {
   /** Resolve both live and retained invocation contexts; missing or evicted tokens refuse without weaker gating. */
-  resolve(token: string): { readonly run: InvocationContextRunner; readonly live: boolean } | undefined;
+  resolve(token: string): { readonly run: InvocationContextRunner; readonly live: boolean; readonly switchedOff?: boolean } | undefined;
   /** Context runners of the tool calls still in flight. */
   live(): Iterable<InvocationContextRunner>;
 }
@@ -1529,7 +1529,9 @@ export class HostApiDispatcher {
       );
     }
     const gated = readsEffectFrame(path);
-    if (!invocation.live && gated) {
+    const effect = pathEffectClass(path);
+    const writes = effect === "write" || effect === "verb-derived";
+    if (!invocation.live && gated || invocation.switchedOff && (gated || writes)) {
       throw new HostApiBoundaryError(
         "argument-marshalling-rejected",
         `[host-api-dispatcher] '${path}' names a tool call that has already settled`,

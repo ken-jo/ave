@@ -13,7 +13,7 @@ import { VerdictCache } from "../../../permissions/reviewer/verdict-cache.js";
 import { setReviewerForTest } from "../../../__tests__/support/reviewer-judge.js";
 import { makeRecentlyDeniedStore } from "../../../__tests__/support/recently-denied.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
-import { ApprovalGate, type ApprovalRequest } from "../../../permissions/approval-gate.js";
+import { ApprovalGate, IPC_APPROVAL_SETTLED, type ApprovalRequest } from "../../../permissions/approval-gate.js";
 import { gateMutatingEffect } from "../../../permissions/effect-enforcement.js";
 import { ApprovalSurfaceRegistry } from "../../../permissions/approval-surface-registry.js";
 import { ToolRegistry } from "../../../tools/registry.js";
@@ -22,6 +22,8 @@ import { manifestToolsToMcpTools } from "../../../mcp/plugin-server-projection.j
 import { TestPluginRuntime } from "../../../plugins/__tests__/test-helpers.js";
 import type { PluginManifest, PluginToolOperationPolicy } from "../../../plugins/types.js";
 import type { BootContext } from "../../context.js";
+import { ExtensionSwitchedOffAbortError } from "../../../shared/extension-switched-off-abort.js";
+import { runSwitchableCall } from "../../../plugins/switched-off-call.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
 vi.mock("../../conversation.js", () => ({ createHookRunner: () => new HookRunner() }));
@@ -129,6 +131,31 @@ describe("app tool approvals through production executor wiring", () => {
     h.allow();
     await expect(pending).resolves.toBe("panel result");
     expect(h.handler).toHaveBeenCalledOnce();
+  });
+  it.each(["mcp-app", "ui"] as const)("takes the card of a waiting %s call along when its extension is switched off", async (origin) => {
+    const h = await harness({ irreversible: true, origin });
+    const access = h.runtime.getGenerationAccess();
+    if (!access) throw new Error("generation access is missing");
+    const acquireExact = access.acquireExact.bind(access);
+    const switchedOff = new AbortController();
+    vi.spyOn(access, "acquireExact").mockImplementation(async (pluginId, generationId) =>
+      ({ ...await acquireExact(pluginId, generationId), switchedOff: switchedOff.signal }));
+    const pending = h.call().catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(h.cards).toHaveLength(1));
+    switchedOff.abort(new ExtensionSwitchedOffAbortError());
+    expect(await pending).toContain("익스텐션이 꺼져서 이 작업을 실행하지 않았습니다.");
+    expect(h.main.send).toHaveBeenCalledWith(IPC_APPROVAL_SETTLED, expect.objectContaining({ requestId: h.cards[0].id }));
+    expect(h.handler).not.toHaveBeenCalled();
+  });
+  it("takes along the card of a tool call that a switched-off extension's call has made", async () => {
+    const h = await harness({ irreversible: true, origin: "ui" });
+    const caller = new AbortController();
+    const pending = runSwitchableCall(caller.signal, () => h.call()).catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(h.cards).toHaveLength(1));
+    caller.abort(new ExtensionSwitchedOffAbortError());
+    expect(await pending).toContain("익스텐션이 꺼져서 이 작업을 실행하지 않았습니다.");
+    expect(h.main.send).toHaveBeenCalledWith(IPC_APPROVAL_SETTLED, expect.objectContaining({ requestId: h.cards[0].id }));
+    expect(h.handler).not.toHaveBeenCalled();
   });
   it("runs a declared read without an approval card", async () => {
     const h = await harness({ readOnly: true });

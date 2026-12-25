@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Readable, Writable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { t } from "../../i18n/index.js";
+import { callWasSwitchedOff } from "../switched-off-call.js";
 import { createLogger } from "../../lib/logger.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import {
@@ -154,9 +155,9 @@ export class PluginChildTransport {
       invocations: {
         resolve: (token) => {
           const live = this.liveInvocations.get(token);
-          if (live !== undefined) return { run: live, live: true };
+          if (live !== undefined) return { run: live, live: true, switchedOff: live(callWasSwitchedOff) };
           const settled = this.settledInvocations.get(token);
-          return settled === undefined ? undefined : { run: settled, live: false };
+          return settled === undefined ? undefined : { run: settled, live: false, switchedOff: settled(callWasSwitchedOff) };
         },
         live: () => this.liveInvocations.values(),
       },
