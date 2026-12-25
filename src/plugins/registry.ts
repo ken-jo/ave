@@ -1,11 +1,11 @@
 import { resolvePackageLifecycle } from "../marketplace/content/package-lifecycle.js";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, resolve } from "node:path";
 import type { PluginAccessSpec, PluginRegistry, PluginRegistryEntry, PluginRegistryEntryInstallSource } from "./types.js";
 import { logPluginLifecycle, PluginPhase } from "./lifecycle-log.js";
-import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
+import { AVE_HOME_INPUT_MAX_BYTES, assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
@@ -13,6 +13,7 @@ import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-l
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import { resolveTrustedRegistryManifestPath } from "./registry-manifest-trust.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
+import type { PluginRegistryState } from "../contract/app-contract.js";
 import { isTransientFsLockError } from "../lib/transient-fs-lock-retry.js";
 import { sleep } from "../shared/abortable-deadline.js";
 
@@ -230,6 +231,24 @@ export async function readPluginRegistry(registryPath: string): Promise<PluginRe
     );
   }
   return registry;
+}
+
+/**
+ * Whether the record can be read, for showing it. Reads only: a record that cannot be read stays as it is. A damaged record
+ * that also waits for review is "unreadable", because approving it would not bring the extensions back.
+ */
+export async function readPluginRegistryState(registryPath: string): Promise<PluginRegistryState> {
+  try {
+    if (!(await readPluginRegistry(registryPath)).pendingReview) return "readable";
+    const info = await stat(registryPath);
+    if (!info.isFile() || info.size > AVE_HOME_INPUT_MAX_BYTES) return "unreadable";
+    const parsed = JSON.parse(await readFile(registryPath, "utf-8")) as unknown;
+    if (!isRecord(parsed) || !Array.isArray(parsed.plugins)) return "unreadable";
+    validateRawPluginRegistry(parsed, registryPath);
+    return "pending-review";
+  } catch {
+    return "unreadable";
+  }
 }
 
 const REGISTRY_ENTRY_KEYS = new Set([

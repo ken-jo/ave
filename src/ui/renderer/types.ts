@@ -845,6 +845,8 @@ export type AvePreloadApi = {
     hookProbeToolName: string,
   ) => Promise<unknown>;
   listPluginCards: () => Promise<PluginCardSummary[]>;
+  /** Whether the record of installed extensions can be read; without it an empty card list does not mean that nothing is installed. */
+  getPluginRegistryState: () => Promise<{ state: import("../../contract/app-contract.js").PluginRegistryState }>;
   pluginDirectoryReadGrants: (input: import("../../shared/plugin-directory-read-settings.js").PluginDirectoryReadSettingsRequest) =>
     Promise<import("../../shared/plugin-directory-read-settings.js").PluginDirectoryReadSettingsResult>;
   listPluginContributionTrust: (pluginId?: string) => Promise<

@@ -1278,6 +1278,38 @@ describe("PluginConfigTab — option saves in a row", () => {
   });
 });
 
+describe("PluginConfigTab — unreadable record of installed extensions", () => {
+  const openWith = async (state: () => Promise<unknown>, cards: PluginCardSummary[] = []) => {
+    setRendererApi({ listPluginCards: vi.fn(async () => cards), getPluginRegistryState: vi.fn(state), listPluginUiExtensions: vi.fn(async () => []) });
+    render(<PluginConfigTab />);
+    await waitFor(() => expect(screen.queryByText(t("pluginConfigTab.loading"))).toBeNull());
+  };
+
+  it.each([
+    ["unreadable", "pluginConfigTab.registryUnreadableDetail"],
+    ["pending-review", "pluginConfigTab.registryPendingReviewDetail"],
+  ] as const)("says that the record is %s and does not claim that nothing is installed", async (state, detail) => {
+    await openWith(async () => ({ state }));
+    const notice = screen.getByTestId("plugin-config:registry-unreadable");
+    expect(notice).toHaveAttribute("role", "alert");
+    expect(notice).toHaveTextContent(t("pluginConfigTab.registryUnreadableTitle"));
+    expect(notice).toHaveTextContent(t(detail, { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") }));
+    expect(screen.queryByText(t("pluginConfigTab.noPluginsInstalled"))).toBeNull();
+  });
+
+  it("keeps the running extensions in the list beside the notice", async () => {
+    await openWith(async () => ({ state: "unreadable" }), [makePluginCard({ active: true, runtimeLoaded: true })]);
+    expect(screen.getByTestId("plugin-config:registry-unreadable")).toBeInTheDocument();
+    expect(screen.getByTestId("plugin-config:row:meeting")).toBeInTheDocument();
+  });
+
+  it("says that nothing is installed when the record can be read", async () => {
+    await openWith(async () => ({ state: "readable" }));
+    expect(screen.getByText(t("pluginConfigTab.noPluginsInstalled"))).toBeInTheDocument();
+    expect(screen.queryByTestId("plugin-config:registry-unreadable")).toBeNull();
+  });
+});
+
 describe("PluginConfigTab — auth UI", () => {
   it("shows a runtime stopping card on a fresh mount without a local toggle", async () => {
     const setPluginEnabled = vi.fn();
