@@ -1708,6 +1708,14 @@ describe("MarketplaceService", () => {
     expect((await service.catalog({ installedOnly: true })).entries).toEqual([]);
   });
 
+  it("approves a pasted server.json the person installs", async () => {
+    const preview = await service.previewDirectMcp({
+      serverJson: JSON.stringify({ name: "io.example/weather", version: "0.3.0", remotes: [{ type: "streamable-http", url: "https://weather.example/mcp" }] }),
+    });
+    await service.executeInstall(preview.planId, [], true, undefined, true);
+    expect(manager.approved).toEqual(["weather"]);
+  });
+
   it("adds a repository holding one SKILL.md as a direct source with a commit-named version", async () => {
     counter += 1;
     const name = `direct-${counter}`;
