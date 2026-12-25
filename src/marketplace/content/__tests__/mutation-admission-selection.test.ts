@@ -716,6 +716,27 @@ describe("installed content mutation admission", () => {
     expect(await resolveMainActiveChatModel(reopened)).toEqual({ kind: "none", reason: "no-model-selected" });
   });
 
+  it.runIf(process.platform === "win32")("says the selected provider is withheld when the ledger cannot be read", async () => {
+    await bootFixture();
+    const packageRoot = join(mutationFixture.root, "packages");
+    const makeSettings = () => new SettingsService({
+      userDataPath: mutationFixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development",
+    });
+    const presetId = PROVIDER_PRESET.providerId;
+    const settings = makeSettings();
+    await (await ContentStore.open({
+      root: packageRoot, activation: createContentActivation({ settingsService: settings } as IpcDeps),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    })).install(stagedProvider());
+    await settings.setSecret("llm.apiKey.openai", "openai-fixture-key");
+    await settings.patch({ llm: { provider: "openai-compatible", marketplaceProviderPresetId: presetId } });
+    await fs.writeFile(join(packageRoot, "ledger.json"), "{");
+
+    const damaged = makeSettings();
+    expect(damaged.get("marketplace").installedProviderPresets).toEqual([]);
+    expect(await resolveMainActiveChatModel(damaged)).toEqual({ kind: "none", reason: "provider-withheld" });
+  });
+
   it.runIf(process.platform === "win32")("preserves a selected preset across boots with an unproven removal", async () => {
     await bootFixture();
     const packageRoot = join(mutationFixture.root, "packages");
