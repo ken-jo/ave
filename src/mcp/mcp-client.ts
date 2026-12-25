@@ -1,5 +1,6 @@
 import { proxyDoorEnvironment } from "../main/proxy-door.js";
-import { assertOwnFolder, prepareMcpDataFolder, type McpStdioAccess } from "./stdio-access.js";
+import { assertOwnFolder, prepareMcpDataFolder } from "./package-folders.js";
+import type { McpStdioAccess } from "./stdio-access.js";
 import type { InstalledMcpFolders, VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { validMcpRoute } from "./user-server-trust.js";

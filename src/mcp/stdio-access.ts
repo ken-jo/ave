@@ -1,11 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { isIP } from "node:net";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { canonicalEgressHost, egressDestinationNetwork } from "../permissions/egress-grants.js";
 import { aveHome } from "../shared/ave-home.js";
-import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { routeLocality } from "../shared/local-path-io.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
@@ -128,20 +127,6 @@ export async function openMcpAccess(receipt: McpAccessReceipt, onBlocked: (host:
   assertCurrent();
   if (process.platform === "darwin") seedUvCacheMarker(home);
   return { home, scope: receipt.scope, assertCurrent, onBlocked };
-}
-
-/** A link would hand the server whatever it leads to. Windows holds the folder and checks its identity at the start instead. */
-export function assertOwnFolder(path: string): void {
-  if (process.platform === "win32") return;
-  const home = aveHome();
-  if (realpathSync.native(path) !== join(realpathSync.native(home), relative(home, path))) {
-    throw new Error(`mcp-folder-linked: ${path} is reached through a link. Put a real folder there, then start the server again`);
-  }
-}
-
-export async function prepareMcpDataFolder(path: string): Promise<void> {
-  await bindAveHomeFiles(path).mkdir(path, { recursive: true, mode: 0o700 });
-  assertOwnFolder(path);
 }
 
 export type McpStdioAccess = Awaited<ReturnType<typeof openMcpAccess>>;
