@@ -230,7 +230,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("s
     for (const key of ["DYLD_INSERT_LIBRARIES", "LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_OTHER", "PATH"]) {
       const start = vi.fn();
       await expect(withWorkerCommand("isolated", manifest, { ...request, env: { [key]: "/tmp" } }, start))
-        .rejects.toMatchObject({ code: "launcher-environment-refused" });
+        .rejects.toMatchObject({ code: "worker-not-launchable" });
       expect(start).not.toHaveBeenCalled();
     }
     await expect(withWorkerCommand("isolated", manifest, request, resolved =>

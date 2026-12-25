@@ -1,3 +1,4 @@
+import { MarketplaceError } from "../marketplace/errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess, unavailableMcpFolders, type McpStdioAccess } from "./stdio-access.js";
@@ -55,6 +56,7 @@ import { studioConnectorSpecDigest } from "../studio/connector-digest.js";
 import { containsStoredCredential } from "./studio-credential-guard.js";
 import { bundledMcpPackageId, type PluginMcpOwner, type PluginMcpTrustStore, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
 import type { PluginRuntimeGenerationAccess } from "../plugins/plugin-host-generation.js";
+import { runSwitchableCall } from "../plugins/switched-off-call.js";
 import { errorMessage } from "../shared/error-message.js";
 import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey, parseBundledConfigId, readBoundBundledCredential, type BundledPackageRef } from "./bundled-credential.js";
 import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED } from "../shared/mcp-error-code.js";
@@ -327,7 +329,7 @@ export class McpManager {
   }
 
   /** Registered tools and all other bundled calls share the exact-generation lease acquisition path. */
-  private async acquireOwnerLease(owner: { pluginId: string; activationId: string }): Promise<{ release(): void }> {
+  private async acquireOwnerLease(owner: { pluginId: string; activationId: string }): Promise<{ switchedOff?: AbortSignal; release(): void }> {
     let source: ((pluginId: string, activationId: string) => Promise<{ release(): void }>) | undefined;
     let matched = -1;
     for (const [prefix, acquire] of this.generationLeaseSources) {
@@ -353,12 +355,20 @@ export class McpManager {
   }
 
   /** Refuse a first content inventory if reconciliation could retire an existing grant. */
-  async hasRetainedAgentPluginOAuth(): Promise<boolean> {
+  async hasRetainedAgentPluginOAuth(name?: string): Promise<boolean> {
     const secrets = this.oauthPresentation?.secrets;
     if (!secrets) return false;
     const index = await this.readOAuthIndex(secrets);
     return !index || [...Object.keys(index), ...this.bundledOAuthSessions.keys()]
-      .some((id) => this.bundledGrantRetired(id, "agent-plugin"));
+      .some((id) => this.bundledGrantRetired(id, "agent-plugin") && (name === undefined || parseBundledConfigId(id)?.packageRef.name === name));
+  }
+
+  /** For files the person removes by name while no ledger lists them. */
+  async revokeAgentPluginOAuth(name: string): Promise<void> {
+    await this.revokeRemovedBundledPackage({ kind: "agent-plugin", name });
+    if (await this.hasRetainedAgentPluginOAuth(name)) {
+      throw new MarketplaceError("PACKAGE_SIGN_IN_NOT_DELETED", "agent plugin sign-in could not be removed");
+    }
   }
 
   /** Committed removal revokes grants even if a same-id reinstall already appears in the installed set. */
@@ -3194,12 +3204,12 @@ export class McpManager {
       clientLease.count += 1;
       this.bundledClientLeases.set(client, clientLease);
     }
-    let ownerLease: { release(): void } | undefined;
+    let ownerLease: { switchedOff?: AbortSignal; release(): void } | undefined;
     try {
       ownerLease = await this.acquireOwnerLease(owner);
       if (owner.localExecution && !owner.localExecution.isCurrent(workspace)) throw new Error("Local MCP source is unavailable in this workspace");
       owner.localExecution?.assertStart();
-      return await operation();
+      return await runSwitchableCall(ownerLease.switchedOff, operation);
     } finally {
       ownerLease?.release();
       if (clientLease && --clientLease.count === 0) {

@@ -31,6 +31,7 @@ export const MARKETPLACE_ERROR_CODES = [
   "PACKAGE_ID_CONFLICT",
   "PACKAGE_REQUIRED_BY_POLICY",
   "PACKAGE_POLICY_BLOCKED",
+  "PACKAGE_SIGN_IN_NOT_DELETED",
   "ARTIFACT_NOT_PINNED",
   "ARTIFACT_DIGEST_MISMATCH",
   "MANIFEST_MISMATCH",
@@ -202,6 +203,7 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
   /** Without a detail the name is in use; a pause refuses every name and is what has to end first. */
   PACKAGE_ID_CONFLICT: {
     "installs-paused": {},
+    "restart-ends-pause": {},
   },
 } as const satisfies Partial<Record<MarketplaceErrorCode, Record<string, Record<string, DetailFieldKind>>>>;
 

@@ -308,6 +308,8 @@ export interface SubAgentSpawnResult {
   resumeRefusal?: "invalid" | "exhausted";
   /** The child's tool trust origin when its turn ended. Absent when the turn did not report one; a caller must then assume the worst. */
   endTrustOrigin?: import("../tools/types.js").ToolTrustOrigin;
+  /** A helper of the conversation whose one run took in nothing but files, by the host's own record. Absent for a resumed run: what an earlier run read is not known here. */
+  onlyFileReads?: true;
 }
 
 /** SOT for "can this persisted child be resumed": the resume gate in `resumeWithPolicy` accepts only INPUT_REQUIRED, and it consumes this same predicate. `agent_list` advertises resumability through
@@ -589,6 +591,7 @@ interface TrackedSubAgentRun {
   error?: string;
   stopReason?: import("./turn/types.js").TurnStopReason;
   suspension?: SubAgentSuspension;
+  onlyFileReads?: true;
   abort?: () => void;
   /** Renderer-facing completion observer, held here rather than threaded through the dozen call sites that
    * finalize a run. `finalizeRun` clears it as it fires, which is what makes the terminal frame single-shot. */
@@ -1321,6 +1324,11 @@ export class SubAgentRunner {
     }
   }
 
+  /** Whether every one of these mailbox entries is the report of a helper that took in nothing but files. Not known after a restart. */
+  holdsOnlyFileReads(entryIds: readonly string[]): boolean {
+    return this.deps.messageBus?.holdsOnlyFileReads(entryIds) === true;
+  }
+
   /** Retire a durable mailbox report only when the parent has read that run's published completion; polling and delivery must remain single-shot. */
   async peekParentMailbox(parentSessionId: string): Promise<ParentMailboxEntry[]> {
     const bus = this.deps.messageBus;
@@ -1478,6 +1486,8 @@ export class SubAgentRunner {
    * the same session would each load the same pre-increment metadata, run, and last-writer-wins the counter (a lost update that defeats MAX_RESUMES). This in-memory map fail-closes the second concurrent resume of the same id. Single main-process, so a Map keyed on the session id is sufficient; no cross-process contention. */
   private readonly inFlight = new Map<string, InFlightResumeAttempt>();
   private readonly trackedRuns = new Map<string, TrackedSubAgentRun>();
+  /** Snapshots whose report holds nothing but what files gave; see {@link SubAgentSpawnResult.onlyFileReads}. Kept off the snapshot, which the model reads. */
+  private readonly fileReadReports = new WeakSet<SubAgentRunSnapshot>();
 
   private readonly activeChildren = new Map<string, ActiveSubAgentChild>();
   private readonly stageSubAgentScopes = new Map<string, StageSubAgentScope>();
@@ -2115,6 +2125,10 @@ export class SubAgentRunner {
     return this.snapshotRun(run);
   }
 
+  reportsOnlyFileReads(run: SubAgentRunSnapshot): boolean {
+    return this.fileReadReports.has(run);
+  }
+
   /** Only terminalReportPublished may retire a mailbox report; terminal task state can precede the actual result.
    * Record read and delivery independently so polling before enqueue cannot lose or duplicate the report. */
   private markTerminalReportRead(run: TrackedSubAgentRun): void {
@@ -2355,7 +2369,7 @@ export class SubAgentRunner {
     const pendingApproval = run.status === "running"
       ? this.deps.parentDeps.approvalGate?.pendingSessionApproval?.(run.childSessionId)
       : null;
-    return {
+    const snapshot: SubAgentRunSnapshot = {
       ...(run.spawnId ? { spawnId: run.spawnId } : {}),
       childSessionId: run.childSessionId,
       title: run.title,
@@ -2372,6 +2386,8 @@ export class SubAgentRunner {
       ...(run.stopReason !== undefined ? { stopReason: run.stopReason } : {}),
       ...(run.suspension !== undefined ? { suspension: run.suspension } : {}),
     };
+    if (run.onlyFileReads) this.fileReadReports.add(snapshot);
+    return snapshot;
   }
 
   private trackRun(args: {
@@ -2476,7 +2492,10 @@ export class SubAgentRunner {
     if (workBoardItemId !== null) void this.cleanupFinalizedStage(run.childSessionId, workBoardItemId);
     // Ask `updateRun` whether it took the patch: on refusal the summary, error, and transcript above never reached the run either, and only a landed result is a report a reader can be told it
     // has already seen. This is also what separates a finished run from one that merely READS terminal while it unwinds; an abort request and the pre-await terminal claim both get there first.
-    if (run.taskState === taskState) run.terminalReportPublished = true;
+    if (run.taskState === taskState) {
+      run.terminalReportPublished = true;
+      if (result.onlyFileReads) run.onlyFileReads = true;
+    }
     // The renderer frame leaves from HERE, inside the step that publishes the terminal state, and never from the caller that later awaits the run. Between those two points a parent polling `agent_status` used to be able to read `done` and answer from it while the sub-agent panel still showed the run as live.
     // Emitting synchronously after the state write closes that window: no other code can observe the run between the two lines. Fired even when the patch was refused: the frame reports the outcome the runner is returning to its caller, and a run whose result the state machine turned away still has to stop drawing as live.
     const onTerminal = run.onTerminal;
@@ -2966,6 +2985,7 @@ export class SubAgentRunner {
     inputRequired: TurnInputRequired | undefined;
     suspensionSessionId: string;
     endTrustOrigin?: import("../tools/types.js").ToolTrustOrigin;
+    onlyFileReads?: boolean;
   }): SubAgentSpawnResult {
     return {
       summary: args.summary,
@@ -2977,6 +2997,7 @@ export class SubAgentRunner {
       ...(args.ok ? {} : { error: args.failureReason ?? args.summary }),
       ...(args.stopReason ? { stopReason: args.stopReason } : {}),
       ...(args.endTrustOrigin ? { endTrustOrigin: args.endTrustOrigin } : {}),
+      ...(args.onlyFileReads ? { onlyFileReads: true as const } : {}),
       ...(args.ok && args.stopReason === "round-cap"
         ? {
             suspension: createBudgetSuspension(args.suspensionSessionId),
@@ -3439,6 +3460,7 @@ export class SubAgentRunner {
     let failureReason: string | undefined;
     let childStopReason: import("./turn/types.js").TurnStopReason | undefined;
     let childEndTrustOrigin: import("../tools/types.js").ToolTrustOrigin | undefined;
+    let childOnlyFileReads = false;
     let childInputRequired: TurnInputRequired | undefined;
 
     // Prepend the mode preamble (posture + auto-skill recommendation) to the instructions. The
@@ -3512,6 +3534,7 @@ export class SubAgentRunner {
       lastText = result.text;
       childStopReason = result.stopReason;
       childEndTrustOrigin = result.endTrustOrigin;
+      childOnlyFileReads = result.onlyFileReads === true;
       childInputRequired = result.inputRequired;
       ok = isSuccessfulSubAgentStopReason(childStopReason, childInputRequired);
       if (stageParent && (childStopReason === "round-cap" || childStopReason === "input-required")) {
@@ -3570,6 +3593,7 @@ export class SubAgentRunner {
       failureReason,
       stopReason: childStopReason,
       endTrustOrigin: childEndTrustOrigin,
+      onlyFileReads: childOnlyFileReads,
       inputRequired: childInputRequired,
       suspensionSessionId: child.sessionId,
     });

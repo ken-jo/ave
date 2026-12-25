@@ -1692,7 +1692,8 @@ export interface PluginHostApi {
    * Python interpreter for a confined worker, it throws `managed-python-unverified`.
    * A changed dependency rejects with `dependency-seal-mismatch` before launch on every supported platform.
    * Reusing a workerId that is running or
-   * stopping rejects with `worker-already-running`.
+   * stopping rejects with `worker-already-running`. A request this host refuses at every
+   * start rejects with `worker-not-launchable`, before anyone is asked; do not retry.
    *
    * OPTIONAL: undefined on host builds that predate this primitive — guard with
    * `typeof hostApi.spawnWorker === "function"`, mirroring `resolveApiKey?`.

@@ -6,6 +6,7 @@ import {
 import type { PluginRuntimeGenerationAccess } from "./plugin-host-generation.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
+import { runSwitchableCall } from "./switched-off-call.js";
 
 const log = createLogger("plugin-host-effect-scope");
 
@@ -144,9 +145,9 @@ export class HostApiGenerationScope {
         return;
       }
       try {
-        await binding.access.runWithLease(lease, async () => {
+        await binding.access.runWithLease(lease, () => runSwitchableCall(lease.switchedOff, async () => {
           await callback(...args);
-        });
+        }));
       } finally {
         lease.release();
       }

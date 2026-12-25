@@ -179,6 +179,10 @@ publisher named in the signature. The synchronous check just before spawn covers
 slot and extension). Same-user in-place changes between that recheck and
 process creation are outside the guarantee on every platform.
 
+### Linux condition
+
+On Linux ([owner decision 2026-11-28](permission-decision-tree.md#extensions-and-mcp)) Ave offers the engine and starts the system-owned app only while this boot's Linux container checks confirm, for every confinement route in use (agent shells, extension holders, the offline inference holder), that the pinned AF_UNIX seccomp helper (`apply-seccomp`) is present and working; otherwise Linux reports `linux-socket-filter-unavailable` and the earlier payload can still be removed. Ave binds each helper to its pin and file identity at the boot check and again before each confined launch. The launcher executes the helper by path, so a same-user replacement between the last check and execution is a known limit. Windows remains unsupported. No confinement floor, start ask or holder applies to it. Ave admits the app it finds (the publisher signature on macOS and the root-owned installation path on Linux) and gives it only private copies of admitted documents. On aarch64, the holder, both wraps and the shell received `EPERM` at `socket(AF_UNIX)` while the host connected; x64 relies on the same filter and has no separate pipe measurement.
+
 ## Session execution
 
 The [session process owner](../../src/observation/libreoffice-process.ts) owns

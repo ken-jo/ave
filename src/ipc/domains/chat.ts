@@ -1547,6 +1547,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
             inputOrigin: "agent-message",
             abortSignal,
             approvalReasonPrefix: mailboxTurn.approvalReasonPrefix,
+            reportsOnlyFileReads: mailboxTurn.reportsOnlyFileReads,
             displayText: mailboxTurn.displayText,
             hostInjectionId: mailboxTurn.hostInjectionId,
             subAgentReport: mailboxTurn.childTitle === undefined

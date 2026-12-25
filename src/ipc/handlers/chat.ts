@@ -64,7 +64,9 @@ export interface ParentMailboxTurn {
   hostInjectionId: string;
   initialGuidance: string;
   displayText: string;
-  approvalReasonPrefix: string;
+  /** Absent when `reportsOnlyFileReads` says that the reports hold nothing but what files gave. */
+  approvalReasonPrefix?: string;
+  reportsOnlyFileReads?: true;
   childTitle?: string;
 }
 
@@ -72,6 +74,7 @@ interface ParentMailboxRunner {
   // Snapshot also acknowledges reports already consumed through agent_status so they cannot be injected twice.
   peekParentMailbox(parentSessionId: string): Promise<ParentMailboxEntry[]>;
   acknowledgeParentMailbox(parentSessionId: string, entryIds: readonly string[]): Promise<unknown>;
+  holdsOnlyFileReads?(entryIds: readonly string[]): boolean;
 }
 
 function getParentMailboxRunner(deps: IpcDeps): ParentMailboxRunner | undefined {
@@ -126,7 +129,8 @@ export async function prepareParentMailboxTurn(deps: IpcDeps): Promise<ParentMai
       entries.map((entry) => entry.formattedText).join("\n\n"),
     ),
     displayText: entries.map((entry) => entry.formattedText).join("\n\n"),
-    approvalReasonPrefix: mailboxApprovalPrefix(entries),
+    ...(runner.holdsOnlyFileReads?.(entries.map((entry) => entry.id)) === true
+      ? { reportsOnlyFileReads: true as const } : { approvalReasonPrefix: mailboxApprovalPrefix(entries) }),
     ...(singleChildTitle !== undefined ? { childTitle: singleChildTitle } : {}),
   };
 }
@@ -507,6 +511,7 @@ export async function handleChatSend(
                 initialGuidanceDisplayText: mailboxTurn.displayText,
                 hostInjectionId: mailboxTurn.hostInjectionId,
                 approvalReasonPrefix: mailboxTurn.approvalReasonPrefix,
+                reportsOnlyFileReads: mailboxTurn.reportsOnlyFileReads,
                 subAgentReport: mailboxTurn.childTitle === undefined
                   ? {}
                   : { title: mailboxTurn.childTitle },

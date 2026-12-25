@@ -225,7 +225,7 @@ export function App() {
     if (marketplaceRecovery) {
       statusUpsertToast("marketplace-content-recovery", {
         severity: "warning",
-        message: t(marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
+        message: t(marketplaceRecovery === "restart" ? "gitMarketplace.contentRestart" : marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
       });
     } else notificationHistory.clear("marketplace-content-recovery");
   }, [marketplaceRecovery, notificationHistory, statusUpsertToast, t]);
@@ -1950,11 +1950,14 @@ export function App() {
     openProviderSettings();
     return settingsPresenceKey(paneId);
   }, [openProviderSettings]);
-  const openWelcomeModelPicker = useCallback((follow: (key: string) => void) => {
-    welcomeFollowRef.current = follow;
+  const openModelPicker = useCallback(() => {
     setActiveView("home");
     return requestModelPicker(chatGroupSessions.read(chatGroupsRef.current.focusedId)?.currentSessionId ?? "");
   }, [chatGroupSessions, setActiveView]);
+  const openWelcomeModelPicker = useCallback((follow: (key: string) => void) => {
+    welcomeFollowRef.current = follow;
+    return openModelPicker();
+  }, [openModelPicker]);
   const openGuideDestination = useCallback((destination: GuideDestination) => {
     switch (destination) {
       case "provider": openProviderSettings(); return;
@@ -2502,7 +2505,7 @@ export function App() {
   ]);
 
   const paneChatRuntime = useMemo<SideChatRuntime>(() => ({
-    hasApiKey: effectiveLlmReady, settingsLoaded, onOpenSettings,
+    hasApiKey: effectiveLlmReady, settingsLoaded, onOpenSettings, activeChatModel, onChooseModel: openModelPicker,
     subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
@@ -2510,7 +2513,7 @@ export function App() {
     usageAvailable: apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   }), [
-    effectiveLlmReady, settingsLoaded, onOpenSettings, subscriptionRuntimePolicy,
+    effectiveLlmReady, settingsLoaded, onOpenSettings, activeChatModel, openModelPicker, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
     llmVendor, llmModel, llmRouteModalities, llmImageTokenRoute, processingDisplayLevel, busyEnterMode, apiUsageProjectionAvailable,

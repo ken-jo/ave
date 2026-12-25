@@ -167,6 +167,8 @@ export async function queryLoop(
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
       isMemoryWriteTainted?: () => boolean;
+      /** Content that is not the turn's own file reads came in; see `tookOtherContent` of {@link onlyFileReadsAddedContent}. */
+      onOtherContent?: () => void;
       /** Rule "Work after reading": the run-turn facts of {@link onlyFileReadsAddedContent} joined with the loop's current ones. */
       onlyFileReadsAddedContent?: (current: Pick<Parameters<typeof onlyFileReadsAddedContent>[0],
         "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookOtherContent">) => boolean;
@@ -478,7 +480,8 @@ export async function queryLoop(
     // Kept apart from the rows: compaction can drop the row that shows it.
     let tookOtherContent = false;
     let tookExternalContent = false;
-    const onOtherCommandContent = (): void => { tookOtherContent = true; loopsWithOtherCommandContent.add(self); };
+    const noteOtherContent = (): void => { tookOtherContent = true; bounds.onOtherContent?.(); };
+    const onOtherCommandContent = (): void => { noteOtherContent(); loopsWithOtherCommandContent.add(self); };
     // Staged origin only tightens; non-user guidance forces remaining write, shell, and network calls to ask.
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
@@ -773,6 +776,11 @@ export async function queryLoop(
           kept.map((entry) => entry.approvalReasonPrefix),
         );
         self.guidanceQueue = [];
+        // A helper that took in nothing but files reports what the conversation could have read itself (owner decision 2026-12-25); memory stays held.
+        if (kept.some((entry) => entry.onlyFileReads)) {
+          bounds.onMemoryCaptureTaint?.("external-tool-result");
+          if (isUntaintedToolTrustOrigin(toolTrustOrigin)) toolTrustOrigin = "file-content";
+        }
         const queuedCausalContexts = kept
           .map((entry) => entry.a2aCausalContext)
           .filter((context): context is A2AAgentCausalContext => context !== undefined);
@@ -931,7 +939,7 @@ export async function queryLoop(
         if (lastRow && shownResults.texts.length > 0) {
           texts.push(...shownResults.texts);
           bounds.onMemoryCaptureTaint?.("external-tool-result");
-          tookOtherContent = true;
+          noteOtherContent();
         }
         // Skill memory grows as skills load during the turn; it is written again only when it changed.
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
@@ -2266,13 +2274,14 @@ export async function queryLoop(
         (name) => self.deps.toolRegistry.findByName(name), toolResultProducerIn(self.history.getMessages()));
       const wasFromFileReads = isFloorFromFileReads();
       if (tookExternal(toolUsesForExecutor)) bounds.onMemoryCaptureTaint?.("external-tool-result");
-      // A web or extension call the host refused before it ran mixed nothing in, so it does not count for that rule.
-      tookExternalContent ||= tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true));
-      tookOtherContent ||= tookExternalContent
+      // A web or extension call the host refused before it ran mixed nothing in, so it does not count for that rule; nor does a helper's answer
+      // that holds nothing but what files gave.
+      tookExternalContent ||= tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true && toolResults[index]?.onlyFileReads !== true));
+      if (tookExternalContent
         || turnTookMemoryContent(self.history.getMessages())
         // The output of a command an earlier turn started.
         || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>
-          name === "bash_output" || self.deps.toolRegistry.findByName(name)?.rereadsToolResult === true);
+          name === "bash_output" || self.deps.toolRegistry.findByName(name)?.rereadsToolResult === true)) noteOtherContent();
       const nextTrustOrigin = nextToolTrustOrigin(toolTrustOrigin, toolUsesForExecutor, toolResults);
       if (nextTrustOrigin !== toolTrustOrigin || wasFromFileReads) {
         toolTrustOrigin = nextTrustOrigin;

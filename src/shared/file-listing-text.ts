@@ -4,16 +4,19 @@
  * A result is one header line, then one line per entry. Fields are tab-separated. Entry paths are
  * relative to the header's root, with `/` separators.
  *
- * - list_files header: `root[\ttruncated][\tskippedUnreadable=<json>]`. Entry: `relativePath\tsize` for a
+ * - list_files header: `root[\ttruncated][\tscan notice][\tskippedUnreadable=<json>]`. Entry: `relativePath\tsize` for a
  *   file, `relativePath/` for a directory, `relativePath\tsymlink` or `relativePath\tother`. With mtime
  *   requested, every entry gains a final mtime field (ISO-8601 UTC) and a directory shows `-` for size.
  * - glob_files header: `root\tpattern[\ttruncated][\tscan notice][\tskippedUnreadable=<json>]`. Entry: `relativePath`.
  *   A partial local walk reports its scope even when the unreadable count is zero.
+ * - A walk that used up its time says so in its scan notice, with the folder it had reached.
  *
  * A path or pattern that contains a tab, a line break or another control character (C0, DEL, C1, U+2028,
  * U+2029), that starts with a double quote, or that starts or ends with whitespace, is written as a JSON
  * string with those characters escaped, so a file name can never forge another entry or field.
  */
+
+import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
 type ListedEntryType = "file" | "directory" | "symlink" | "other";
 
@@ -48,7 +51,10 @@ function needsQuoting(value: string): boolean {
  * edge space would be invisible. JSON.stringify leaves C1 and U+2028/U+2029 raw, so those are escaped too.
  */
 function listingField(value: string): string {
-  if (!needsQuoting(value)) return value;
+  return needsQuoting(value) ? quotedField(value) : value;
+}
+
+function quotedField(value: string): string {
   let quoted = "";
   for (const character of JSON.stringify(value)) {
     const code = character.charCodeAt(0);
@@ -64,10 +70,18 @@ function readField(field: string): string {
   return parsed;
 }
 
-function headerFlags(truncated: boolean, skipped: SkippedUnreadableSummary | undefined): string {
+function headerFlags(truncated: boolean, skipped: SkippedUnreadableSummary | undefined, timedOut?: string): string {
   const report = skipped && (skipped.count > 0 || skipped.scope !== undefined);
-  const notice = truncated && skipped?.scope ? "\tResults cover the scanned portion only. Later directories were not checked." : "";
+  const notice = timedOut !== undefined ? `\t${timedOut}` : truncated && skipped?.scope ? "\tResults cover the scanned portion only. Later directories were not checked." : "";
   return `${truncated ? "\ttruncated" : ""}${notice}${report ? `\tskippedUnreadable=${JSON.stringify(skipped)}` : ""}`;
+}
+
+function timedOutNotice(stoppedAt: string | undefined, count: number, what: "Matches" | "Entries"): string | undefined {
+  if (stoppedAt === undefined) return undefined;
+  // The name is always quoted: a bare one could read as the rest of the sentence.
+  const at = stoppedAt === "." ? "the top folder" : `folder ${quotedField(stoppedAt)}`;
+  return `Stopped after ${TOOL_TIMEOUT_POLICY.fileWalkMs / 1_000} s at ${at}. ${what} so far: ${count}. `
+    + "The rest of that folder and everything after it were not checked; look in a narrower folder.";
 }
 
 function mtimeField(mtimeMs: number | undefined): string {
@@ -78,10 +92,12 @@ export function renderListFilesText(input: {
   root: string;
   entries: readonly ListingEntry[];
   truncated: boolean;
+  /** Set when the walk ended for time: the root-relative folder it had reached. */
+  stoppedAt?: string;
   skippedUnreadable?: SkippedUnreadableSummary;
   includeMtime: boolean;
 }): string {
-  const lines = [`${listingField(input.root)}${headerFlags(input.truncated, input.skippedUnreadable)}`];
+  const lines = [`${listingField(input.root)}${headerFlags(input.truncated, input.skippedUnreadable, timedOutNotice(input.stoppedAt, input.entries.length, "Entries"))}`];
   for (const entry of input.entries) {
     const path = listingField(entry.type === "directory" ? `${entry.relativePath}/` : entry.relativePath);
     const second = entry.type === "file" ? String(entry.size ?? "-")
@@ -98,10 +114,12 @@ export function renderGlobFilesText(input: {
   pattern: string;
   relativePaths: readonly string[];
   truncated: boolean;
+  /** Set when the walk ended for time: the root-relative folder it had reached. */
+  stoppedAt?: string;
   skippedUnreadable?: SkippedUnreadableSummary;
 }): string {
   return [
-    `${listingField(input.root)}\t${listingField(input.pattern)}${headerFlags(input.truncated, input.skippedUnreadable)}`,
+    `${listingField(input.root)}\t${listingField(input.pattern)}${headerFlags(input.truncated, input.skippedUnreadable, timedOutNotice(input.stoppedAt, input.relativePaths.length, "Matches"))}`,
     ...input.relativePaths.map(listingField),
   ].join("\n");
 }

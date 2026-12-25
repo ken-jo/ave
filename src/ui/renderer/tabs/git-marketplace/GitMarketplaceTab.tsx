@@ -147,7 +147,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
           <button type="button" onClick={onOpen} className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))} data-testid="git-marketplace:card:state">
             {stateLabel(t, entry.state)}
           </button>
-        ) : (!unavailable || repair) && (
+        ) : (!unavailable || repair || entry.removeAllowed) && (
           <span className="ml-auto flex items-center gap-1.5">
             {reinstall}
             <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onUninstallUnbound}>
@@ -302,9 +302,9 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
       if (request.kind === "package") {
         setSheet({ key: request.key, mode: "update" });
       } else {
-        // Every installed package, whatever the list was filtered to, so no update is hidden.
+        // Every installed package the request names, whatever the list was filtered to, so none of them is hidden.
         setSheet(null);
-        setKind(null);
+        setKind(request.packageKind ?? null);
         setSourceId(null);
         setQuery("");
         setInstalledOnly(true);
@@ -411,8 +411,9 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
 
   const uninstallUnbound = async (entry: CatalogEntryView) => {
     const result = await market.uninstall({ ...entry.key, ...(entry.key.kind === "mcp" ? { removeData: false } : {}) });
+    // A reload that succeeds clears the shown failure, so the refusal is set after it.
+    await loadCatalog();
     if (!result.ok) setFailure(result);
-    void loadCatalog();
   };
 
   /** An add the dialog still shows finished: close it and, for a single package, open the package. */

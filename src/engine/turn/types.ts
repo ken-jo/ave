@@ -213,6 +213,8 @@ export interface RunTurnOptions {
   initialGuidanceDisplayText?: string;
   // Stamp the row actually holding child reports so reload cannot misattribute them to the user.
   subAgentReport?: { title?: string };
+  /** The host knows that every child report in this turn's input comes from helpers of this conversation that took in nothing but files. */
+  reportsOnlyFileReads?: true;
   /** Caller-chosen id for the turn's host-injected input row (initial guidance or an agent message), so the caller can
    * ask afterwards whether the row stayed: committed, or kept by a failed turn that sent it. */
   hostInjectionId?: string;
@@ -278,6 +280,8 @@ export interface TurnResult {
   inputRequired?: TurnInputRequired;
   /** The tool trust origin when the turn ended. Set only by a turn that ran to its end; absent means unknown, never clean. */
   endTrustOrigin?: import("../../tools/types.js").ToolTrustOrigin;
+  /** The turn worked for a person's conversation and took in nothing of others but what its file reads returned. */
+  onlyFileReads?: true;
 }
 
 export interface ConversationLoopDeps {

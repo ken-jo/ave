@@ -10,6 +10,8 @@ import type { ActiveChatRuntime, SubscriptionRuntimeId } from "./subscription-ru
 type ActiveChatModelUnavailableReason =
   | "no-connected-provider"
   | "retired-provider"
+  /** The selected provider package is installed, but its files could not be verified. */
+  | "provider-withheld"
   | "no-model-selected";
 
 export type ActiveChatModel =

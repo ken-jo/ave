@@ -173,6 +173,7 @@ function failedSyncLabel(t: Translate, code: Extract<SourceStatusView, { state: 
     case "PACKAGE_ID_CONFLICT":
     case "PACKAGE_REQUIRED_BY_POLICY":
     case "PACKAGE_POLICY_BLOCKED":
+    case "PACKAGE_SIGN_IN_NOT_DELETED":
     case "ARTIFACT_NOT_PINNED":
     case "ARTIFACT_DIGEST_MISMATCH":
     case "MANIFEST_MISMATCH":
@@ -597,11 +598,13 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
       if (!detail) return t("gitMarketplace.error.idConflict");
       switch (detail.reason) {
         case "installs-paused": return t("gitMarketplace.contentInventoryHeld");
+        case "restart-ends-pause": return t("gitMarketplace.contentRestart");
       }
-      return unhandled(detail.reason);
+      return unhandled(detail);
     }
     case "PACKAGE_REQUIRED_BY_POLICY": return t("gitMarketplace.error.requiredByPolicy");
     case "PACKAGE_POLICY_BLOCKED": return t("gitMarketplace.error.policyBlocked");
+    case "PACKAGE_SIGN_IN_NOT_DELETED": return t("gitMarketplace.error.signInNotDeleted");
     case "ARTIFACT_NOT_PINNED": return t("gitMarketplace.error.artifactNotPinned");
     case "ARTIFACT_DIGEST_MISMATCH": return t("gitMarketplace.error.digestMismatch");
     case "MANIFEST_MISMATCH": return t("gitMarketplace.error.manifestMismatch");

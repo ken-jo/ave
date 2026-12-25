@@ -124,9 +124,33 @@ export interface ShellExecutionFacts {
 export function withHostCdFaults(facts: ShellExecutionFacts | undefined, route: "host" | "host-unasked"): ShellExecutionFacts {
   return { ...(facts ?? { dialect: "bash", environment: {} }), hostCdFaults: true, ...(route === "host-unasked" ? { hostCdFaultWrites: true as const } : {}) };
 }
+/** A variable's text, or for a loop variable the file pattern whose files it holds; every other write to it ends that. */
+class ShellVariables extends Map<string, string | undefined> {
+  #patterns: Map<string, readonly ShellWordPart[]> | undefined;
+  constructor(entries: Iterable<readonly [string, string | undefined]> = []) {
+    // The base class would call `set` before the field exists.
+    super();
+    for (const [name, value] of entries) super.set(name, value);
+  }
+  override set(name: string, value: string | undefined): this { this.#patterns?.delete(name); return super.set(name, value); }
+  override delete(name: string): boolean { this.#patterns?.delete(name); return super.delete(name); }
+  override clear(): void { this.#patterns = undefined; super.clear(); }
+  bindPattern(name: string, parts: readonly ShellWordPart[]): void {
+    this.set(name, undefined);
+    this.#patterns ??= new Map();
+    this.#patterns.set(name, parts);
+  }
+  patternOf(name: string): readonly ShellWordPart[] | undefined { return this.#patterns?.get(name); }
+  copy(): ShellVariables {
+    const copy = new ShellVariables(this);
+    if (this.#patterns) copy.#patterns = new Map(this.#patterns);
+    return copy;
+  }
+  key(): unknown[] { return [[...this].sort(), [...this.#patterns ?? []]]; }
+}
 interface ShellState {
   cwd: string | null;
-  variables: Map<string, string | undefined>;
+  variables: ShellVariables;
   arrays: Map<string, readonly (string | undefined)[] | undefined>;
   exported: Set<string>;
   functions: Map<string, ShellStatement>;
@@ -167,7 +191,7 @@ export function assertStableShellEnvironmentVariable(
   }
 }
 function stateKey(state: ShellState): string {
-  return JSON.stringify([state.cwd, state.dialect, state.unicodeEscapes, state.prefixAssignmentRhs, state.inputRedirect?.source, [...state.variables].sort(), [...state.arrays].sort(), [...state.exported].sort(), [...state.readonlyVariables].sort(), [...state.unsetVariables].sort(), [...state.functions].map(([name, body]) => [name, body.source]), state.errexit, state.cdFault !== undefined, state.faultWritesOnly, state.removed]);
+  return JSON.stringify([state.cwd, state.dialect, state.unicodeEscapes, state.prefixAssignmentRhs, state.inputRedirect?.source, state.variables.key(), [...state.arrays].sort(), [...state.exported].sort(), [...state.readonlyVariables].sort(), [...state.unsetVariables].sort(), [...state.functions].map(([name, body]) => [name, body.source]), state.errexit, state.cdFault !== undefined, state.faultWritesOnly, state.removed]);
 }
 /** Commands that put no existing repository, and no link to one, where a removed folder was. */
 const LEAVES_REMOVED_FOLDERS: ReadonlySet<string> = new Set(["rm", "mkdir", "git", "touch", "chmod", "chown", "ls", "cat", "head", "tail", "wc", "grep", "date", "sleep",
@@ -176,7 +200,7 @@ function decline(reason: string, word?: ShellWord): never {
   throw new ShellExecutionError(reason, word?.source.raw);
 }
 function cloneState(state: ShellState): ShellState {
-  return { ...state, variables: new Map(state.variables), arrays: new Map(state.arrays), exported: new Set(state.exported), functions: new Map(state.functions), readonlyVariables: new Set(state.readonlyVariables), unsetVariables: new Set(state.unsetVariables) };
+  return { ...state, variables: state.variables.copy(), arrays: new Map(state.arrays), exported: new Set(state.exported), functions: new Map(state.functions), readonlyVariables: new Set(state.readonlyVariables), unsetVariables: new Set(state.unsetVariables) };
 }
 function standardInputRedirect(redirects: readonly ShellRedirect[], inherited?: ShellRedirect): ShellRedirect | undefined {
   let input = inherited;
@@ -197,7 +221,7 @@ function uniqueResults(results: readonly StateResult[]): StateResult[] {
 // A state limit reached by modeled cd failures alone, states differing only in working directory, is the ordinary unresolved-cwd ask.
 function declineStateLimit(reason: string, results: readonly { state: ShellState }[]): never {
   const placeless = (state: ShellState): string => {
-    const variables = new Map(state.variables);
+    const variables = state.variables.copy();
     variables.delete("PWD"); variables.delete("OLDPWD");
     return stateKey({ ...state, cwd: null, cdFault: undefined, variables });
   };
@@ -236,7 +260,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
   const guest = facts.guestPosixPaths === true;
   const initialCwd = guest ? typeof facts.guestCwd === "string" && /^\/(?!\/)/u.test(facts.guestCwd) && !facts.guestCwd.includes("\0")
     ? posix.normalize(facts.guestCwd) : null : cwd;
-  const initial: ShellState = { cwd: initialCwd, dialect: "bash", unicodeEscapes: facts.unicodeEscapes, prefixAssignmentRhs: facts.prefixAssignmentRhs, variables: new Map(Object.entries(facts.environment)), arrays: new Map(), exported: new Set(Object.keys(facts.environment)), functions: new Map(), readonlyVariables: new Set(), unsetVariables: new Set(), backquote: false, fromPipe: false, activeFunctions: [] };
+  const initial: ShellState = { cwd: initialCwd, dialect: "bash", unicodeEscapes: facts.unicodeEscapes, prefixAssignmentRhs: facts.prefixAssignmentRhs, variables: new ShellVariables(Object.entries(facts.environment)), arrays: new Map(), exported: new Set(Object.keys(facts.environment)), functions: new Map(), readonlyVariables: new Set(), unsetVariables: new Set(), backquote: false, fromPipe: false, activeFunctions: [] };
   initial.variables.set("PWD", initialCwd ?? undefined);
   // Filesystem effects cross process scopes; after possible mutation, pre-execution stat cannot prove a later chdir outcome. Keep this flag analysis-local.
   let filesystemMayChange = false;
@@ -334,6 +358,24 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     }
     return output;
   };
+  /** A word that differs from plain text only by a file pattern: its variables are read, its pattern signs stay. */
+  const expandPatternWord = (word: ShellWord, state: ShellState): ShellWord | undefined => {
+    const patternOf = (part: ShellWordPart) => part.kind === "parameter" && part.index === undefined ? state.variables.patternOf(part.name) : undefined;
+    if (!word.parts.some((part) => part.kind === "pattern" || patternOf(part))) return undefined;
+    const parts: ShellWordPart[] = [];
+    for (const part of word.parts) {
+      if (part.kind === "pattern" || part.kind === "literal") { parts.push(part); continue; }
+      const files = patternOf(part);
+      if (files) {
+        parts.push(...files.map((file) => file.kind === "pattern" && part.kind === "parameter" && part.quoted ? { ...file, single: true as const } : file));
+        continue;
+      }
+      const value = expandWord({ ...word, parts: [part] }, state);
+      if (value === undefined) return undefined;
+      parts.push({ kind: "literal", value });
+    }
+    return { ...word, parts };
+  };
   const resolveWord = (word: ShellWord, state: ShellState, depth: number, evaluation?: WordEvaluation): string | undefined => {
     inspectSubstitutions(word, state, depth, evaluation);
     return expandWord(word, state);
@@ -355,7 +397,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       throw error;
     }
     if (resolved === "" && !word.preservesEmpty) return [];
-    return [resolved === undefined ? word : literalWord(resolved, word.source)];
+    return [resolved === undefined ? expandPatternWord(word, state) ?? word : literalWord(resolved, word.source)];
   });
   const setScalar = (state: ShellState, name: string, value: string | undefined): void => {
     if (state.readonlyVariables.has(name)) decline("assignment to a readonly variable");
@@ -558,11 +600,11 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         const child = cloneState(commandState);
         child.dialect = dialect;
         child.unicodeEscapes = undefined; child.prefixAssignmentRhs = undefined;
-        child.variables = new Map([...child.variables].filter(([name]) => child.exported.has(name) && !child.arrays.has(name)));
+        child.variables = new ShellVariables([...child.variables].filter(([name]) => child.exported.has(name) && !child.arrays.has(name)));
         child.arrays.clear(); child.functions.clear(); child.readonlyVariables.clear(); child.errexit = undefined;
         if (nestedContext) {
           child.cwd = nestedContext.cwd;
-          child.variables = new Map(Object.entries(nestedContext.environment));
+          child.variables = new ShellVariables(Object.entries(nestedContext.environment));
           child.exported = new Set(Object.keys(nestedContext.environment));
           child.unsetVariables = new Set(nestedContext.unsetVariables);
         }
@@ -842,7 +884,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       case "for": {
         if (node.values === null) decline("implicit loop values are unresolved");
         const values = resolveWords(node.values, state, depth).map((word) => {
-          const value = staticShellWord(word);
+          const value = staticShellWord(word) ?? expandPatternWord(word, state)?.parts;
           if (value === undefined) decline("unresolved loop value", word);
           return value;
         });
@@ -851,9 +893,10 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         let active: StateResult[] = [{ state, status: "success" }];
         const exited: StateResult[] = [];
         for (const value of values) {
-          active = uniqueResults(active.flatMap((result) => {
+          const runBody = (from: readonly StateResult[]): StateResult[] => uniqueResults(from.flatMap((result) => {
             const next = cloneState(result.state);
-            setScalar(next, node.name, value);
+            setScalar(next, node.name, typeof value === "string" ? value : undefined);
+            if (typeof value !== "string") next.variables.bindPattern(node.name, value);
             const continuing: StateResult[] = [];
             for (const body of walk(node.body, next, depth + 1, loopContext)) {
               if (!body.control) { continuing.push(body); continue; }
@@ -861,6 +904,18 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
             }
             return continuing;
           }));
+          active = runBody(active);
+          // A pattern finds any number of files: the body runs again until it leaves no new state.
+          if (typeof value !== "string") {
+            const key = ({ state: left }: StateResult): string => stateKey(left) + JSON.stringify(left.cdFault ?? null);
+            const seen = new Set(active.map(key));
+            for (let fresh = active; fresh.length > 0;) {
+              fresh = runBody(fresh).filter((result) => !seen.has(key(result)));
+              for (const result of fresh) seen.add(key(result));
+              active = [...active, ...fresh];
+              if (seen.size > SHELL_ANALYSIS_LIMITS.states) declineStateLimit("loop authority state does not converge within the execution-state limit", active);
+            }
+          }
           if (active.length === 0) break;
         }
         return uniqueResults([...exited, ...active]);

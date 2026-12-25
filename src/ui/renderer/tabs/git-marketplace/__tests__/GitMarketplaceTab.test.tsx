@@ -90,6 +90,51 @@ describe("GitMarketplaceTab browse", () => {
     }
   });
 
+  it("offers only the removal of an unavailable package whose files may go", async () => {
+    const item = entry(null, "skill", "review", { state: { state: "unavailable" }, removeAllowed: true });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    renderTab(fake);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+    const card = await screen.findByTestId("git-marketplace:card:unbound:skill:review");
+    expect(within(card).queryByRole("button", { name: "다시 설치" })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith(item.key));
+  });
+
+  it.each(["succeeds", "fails"])("keeps a refused removal in view when the reload %s, until the removal succeeds", async (reload) => {
+    const item = entry(null, "skill", "review", { state: { state: "unavailable" }, removeAllowed: true });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    renderTab(fake);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+    const card = await screen.findByTestId("git-marketplace:card:unbound:skill:review");
+    const before = fake.market.listCatalog.mock.calls.length;
+    fake.market.uninstall.mockResolvedValueOnce({ ok: false, code: "PACKAGE_REQUIRED_BY_POLICY", message: "required" });
+    if (reload === "fails") fake.market.listCatalog.mockResolvedValueOnce({ ok: false, code: "SOURCE_LIST_UNREADABLE", message: "unreadable" });
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    await waitFor(() => expect(fake.market.listCatalog).toHaveBeenCalledTimes(before + 1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(screen.getByTestId("git-marketplace:error")).toHaveTextContent("조직이 이 패키지를 필수로 지정해");
+    expect(within(screen.getByTestId("git-marketplace:error")).getByRole("button", { name: "세부 정보 복사" })).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    await waitFor(() => expect(screen.queryByTestId("git-marketplace:error")).toBeNull());
+    expect(fake.market.uninstall).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why a plugin whose stored sign-in cannot be deleted stays, with its details to copy", async () => {
+    const item = entry(null, "agent-plugin", "fixture-kit", { state: { state: "unavailable" }, removeAllowed: true });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    fake.market.uninstall.mockResolvedValue({ ok: false, code: "PACKAGE_SIGN_IN_NOT_DELETED", message: "agent plugin sign-in could not be removed" });
+    renderTab(fake);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+    const card = await screen.findByTestId("git-marketplace:card:unbound:agent-plugin:fixture-kit");
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    const problem = await screen.findByTestId("git-marketplace:error");
+    expect(problem).toHaveTextContent("저장된 로그인 정보를 삭제하지 못해 익스텐션을 제거하지 않았습니다.");
+    expect(within(problem).getByRole("button", { name: "세부 정보 복사" })).toBeInTheDocument();
+    expect(within(problem).getByTestId("error-report-button")).toBeInTheDocument();
+  });
+
   it.each([false, true])("uninstalls a withheld package from the sheet of the first list, unless it is required (%s)", async (required) => {
     const item = entry("team", "provider", "fixture-router", { state: { state: "unavailable" }, required });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });

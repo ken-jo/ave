@@ -2181,6 +2181,13 @@ memory store never copies conversation text. The origin comes from host
 metadata only, never from model or renderer input, and a direct save from the
 memory UI has none.
 
+### Owner decisions on memory
+
+Changing these two sentences needs an owner decision. They came word for word from the [permission decision tree](permission-decision-tree.md) on 2026-12-25 and change no permission decision.
+
+- **Memory after external content (owner decision 2026-12-21):** a turn that took in any MCP or plugin tool result, a web search, web fetch or browser tool result, or another tool result Ave marks as external content cannot write or delete memory (`memory_write`, `memory_delete`) and gets no automatic memory capture, as Codex `memories.disable_on_external_context` does; the refusal names that reason and that the user can ask in a fresh turn. This only narrows the memory tools: every tool call's permission decision, the turn's trust origin and skill-memory evidence are unchanged.
+- **Memory note provenance (owner decision 2026-12-21):** a note in the user's `memories/` store enters prompts, or `memory_search` and `memory_read` results, only when its bytes match the digest Ave recorded in the Ave home trust manifest when it wrote them. A note without a matching digest is held out and listed, never deleted, grants nothing and does not make Ave home trust pending. Notes from before the digest existed are re-admitted once, at the first attended session with no pending Ave home review, only when Ave's own change history vouches for them.
+
 ## Insights
 
 Insights is the default home for calendar-based activity review:
@@ -3341,7 +3348,7 @@ staged declarations to the single-use plan before any dependency fetch.
 
 Installing these artifacts is host install work, not a plugin effect, and runs
 no plugin code ([permission decision tree](permission-decision-tree.md),
-Standalone reverse HostApi effects). The host seals them during a marketplace
+Extension dependencies). The host seals them during a marketplace
 install or update, before the new generation is promoted, and at first start
 when a root is missing. Downloads use the marketplace network gate with an
 exact size pin. The package byte ceiling applies only to marketplace packages.
@@ -3678,7 +3685,7 @@ approval choices, rules and requirements remain unchanged.
 
 New installs use Default (`strict`). The modes are Default, auto and Allow: Allow writes merged into Default (owner decision 2026-12-11, "3개로 합치기"), and a stored legacy `default` is read and written back as `strict`; an unknown stored mode is refused. Eligible checkpoint-backed project writes pass in every mode; Default runs them only in chat turns the user sent (owner decisions 2026-12-11, see the [permission decision tree](permission-decision-tree.md)). Ordinary reads remain allowed. Secret reads use mode/rules; secret writes follow file rules. Host credential stores and the process ownership lock remain admission-denied. Exact lexical/canonical identity, all-target checks and checkpoint recovery remain required. Ordinary outside writes use one folder/invocation card. See [Project file writes](permission-policy-design.md#project-file-writes) for eligibility and recovery.
 
-Owner-away cards wait without a timeout by default; optional `permissions.ownerAwayAutoSkipMinutes` denies after N minutes (0 means unlimited). Explicit ask rules need a live human before mode or review. An eligible ask-rule card allows the exact invocation once or for the acting conversation. A headless ordinary host command requires a current saved rule and its live launch binding. Other ordinary Auto requests can reach review, and a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
+Owner-away cards wait without a timeout by default; optional `permissions.ownerAwayAutoSkipMinutes` denies after N minutes (0 means unlimited). Explicit ask rules need a live human before mode or review. An eligible ask-rule card allows the exact invocation once or for the acting conversation. A headless ordinary host command requires a current saved rule and its live launch binding, except everyday Git work, Git reads and a new repository in Allow mode with isolation off. Other ordinary Auto requests can reach review, and a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
 
 Permission-policy file precedence, conservative handling of administrative read
 failures, and edit locking follow [Policy Files](permission-policy-design.md#policy-files).
@@ -3807,7 +3814,7 @@ The boot sandbox gate decision precedes every stdio MCP server spawn and every
 plugin start, enforced by the boot-order test (`bootstrap-integration.test.ts`)
 and the `StdioTransport` guard that refuses a spawn while the gate is undecided.
 
-A shell on an ordinary host plan follows the [decision tree](permission-decision-tree.md). Admission, deny rules, forced floors and explicit ask rules take precedence. An attended command can pass with a matching rule, permitted remembered authority, verified local read or the ordinary mode decision. Only the native verifier's whole-invocation proof yields `verified-host-read`. An ordinary host command without an approver requires a current saved user or project allow and a live launch permit before spawn. The verifier and the rule matcher retain their existing boundaries for contained execution. Command-text upload signals still use the ordinary guardrail. Actual sandboxed connections pass the egress proxy's destination policy.
+A shell on an ordinary host plan follows the [decision tree](permission-decision-tree.md). Admission, deny rules, forced floors and explicit ask rules take precedence. An attended command can pass with a matching rule, permitted remembered authority, verified local read or the ordinary mode decision. Only the native verifier's whole-invocation proof yields `verified-host-read`. An ordinary host command without an approver requires a current saved user or project allow and a live launch permit before spawn, except that Git work in Allow mode with isolation off needs no saved allow. The verifier and the rule matcher retain their existing boundaries for contained execution. Command-text upload signals still use the ordinary guardrail. Actual sandboxed connections pass the egress proxy's destination policy.
 
 Exact shell-rule identity preserves literal raw words, including case, module qualifier and quoting; normalization for detection does not change that identity. Versioned rule matching and literal analysis supply evidence rather than a separate exact-only host-shell policy.
 

@@ -13,6 +13,7 @@ import * as ledgerModule from "../ledger.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
 import { persistRouteModelList } from "../../../engine/llm/model-list.js";
+import { resolveMainActiveChatModel } from "../../../engine/turn/active-chat-model.js";
 import { buildProvider } from "../../../engine/turn/provider.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { activeLlmRouteModel } from "../../../shared/llm-vendor-defaults.js";
@@ -34,10 +35,10 @@ import { boundBundledCredential, bundledCredentialDeclaration, bundledCredential
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
 
-const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
+const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "isMarketplaceContentWithheld", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getSecrets", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getDamagedCopy", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
-const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys",
+const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys", "deleteUnusedProviderKeys",
   "replaceLlm", "setPluginConfig", "deletePluginConfig", "setSecret", "deleteSecret", "deletePluginSecrets"];
 const SETTINGS_INTERNALS = ["changeListeners", "damagedCopy", "savedSkillMemoryGeneration", "notifySavedChange", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
   "observedSecretMutation", "secretMutationRegressed", "leaseStateListeners", "readSecretFingerprint", "identityFingerprint",
@@ -45,7 +46,7 @@ const SETTINGS_INTERNALS = ["changeListeners", "damagedCopy", "savedSkillMemoryG
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
+  "isRetiredLlmCredential", "unusedProviderKeys", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
 
 function settingsMutators(service: SettingsService): Record<string, () => Promise<unknown>> {
   const marketplace = { ...service.get("marketplace"), installedProviderPresets: [] };
@@ -544,9 +545,9 @@ describe("installed content mutation admission", () => {
   });
 
   it("classifies every exported store and ledger member", async () => {
-    const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "hasCurrentInventory", "hasRecoveryHold", "lifecycle"];
+    const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "hasCurrentInventory", "hasRecoveryHold", "restartEndsPause", "lifecycle"];
     const storeWrites = ["install", "uninstall", "sweep", "approveComponents"];
-    const ledgerReads = ["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "leftovers", "selectionDurable"];
+    const ledgerReads = ["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "leftovers", "restartEndsPause", "selectionDurable"];
     const ledgerWrites = ["put", "remove", "stageSettingsRevision", "settingsPredecessor", "discardRefusedRevision", "recoverPendingInstall", "collectRetiredPayload", "discardInstallCandidate", "sweepRetired", "removeLeftover", "collectLeftover"];
     const ledger = await ContentLedger.open(join(mutationFixture.root, "packages", "ledger.json"));
     expect(members(ContentStore, mutationFixture.store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
@@ -698,6 +699,7 @@ describe("installed content mutation admission", () => {
     for (const current of [withheld, makeSettings()]) {
       expect(current.get("llm")).toMatchObject({ provider: "openai-compatible", marketplaceProviderPresetId: presetId });
       expect(await provider(current)).toBeNull();
+      expect(await resolveMainActiveChatModel(current)).toEqual({ kind: "none", reason: "provider-withheld" });
     }
 
     const reopened = makeSettings();
@@ -705,9 +707,34 @@ describe("installed content mutation admission", () => {
     await reopened.setSecret(marketplaceProviderPresetSecretKey(presetId), "preset-fixture-key");
     expect(activeLlmRouteModel(reopened.get("llm"))).toBe("chosen");
     expect((await provider(reopened))?.vendor).toBe("openai-compatible");
+    expect(await resolveMainActiveChatModel(reopened)).toMatchObject({ kind: "api", marketplaceProviderPresetId: presetId, model: "chosen" });
     await reopened.patch({ llm: { provider: "openai" } });
     expect(reopened.get("llm").marketplaceProviderPresetId).toBeUndefined();
     expect((await provider(reopened))?.vendor).toBe("openai");
+    await reopened.patch({ llm: { provider: "openai-compatible", marketplaceProviderPresetId: presetId } });
+    await (await open(reopened)).uninstall("provider", presetId, EMPTY_MARKETPLACE_POLICY);
+    expect(await resolveMainActiveChatModel(reopened)).toEqual({ kind: "none", reason: "no-model-selected" });
+  });
+
+  it.runIf(process.platform === "win32")("says the selected provider is withheld when the ledger cannot be read", async () => {
+    await bootFixture();
+    const packageRoot = join(mutationFixture.root, "packages");
+    const makeSettings = () => new SettingsService({
+      userDataPath: mutationFixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development",
+    });
+    const presetId = PROVIDER_PRESET.providerId;
+    const settings = makeSettings();
+    await (await ContentStore.open({
+      root: packageRoot, activation: createContentActivation({ settingsService: settings } as IpcDeps),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    })).install(stagedProvider());
+    await settings.setSecret("llm.apiKey.openai", "openai-fixture-key");
+    await settings.patch({ llm: { provider: "openai-compatible", marketplaceProviderPresetId: presetId } });
+    await fs.writeFile(join(packageRoot, "ledger.json"), "{");
+
+    const damaged = makeSettings();
+    expect(damaged.get("marketplace").installedProviderPresets).toEqual([]);
+    expect(await resolveMainActiveChatModel(damaged)).toEqual({ kind: "none", reason: "provider-withheld" });
   });
 
   it.runIf(process.platform === "win32")("preserves a selected preset across boots with an unproven removal", async () => {
@@ -797,11 +824,14 @@ describe("installed content mutation admission", () => {
       const evidence = join(payloadDir, "provider.json");
       await fs.mkdir(payloadDir, { recursive: true });
       await fs.writeFile(evidence, "unverified payload");
-      await expect(repair()).rejects.toThrow("recovery");
-      expect(readFileSync(evidence, "utf8")).toBe("unverified payload");
-      expect(existsSync(ledgerPath)).toBe(false);
-      await rm(conflict, { recursive: true });
+      if (action === "reinstall") {
+        await expect(repair()).rejects.toThrow("recovery");
+        expect(readFileSync(evidence, "utf8")).toBe("unverified payload");
+        expect(existsSync(ledgerPath)).toBe(false);
+        await rm(conflict, { recursive: true });
+      }
       await repair();
+      expect(existsSync(conflict)).toBe(action === "reinstall");
 
       const backups = (await readdir(mutationFixture.root)).filter((file) => file.endsWith(".bak"));
       expect(backups.map((file) => readFileSync(join(mutationFixture.root, file)))).toEqual([original]);

@@ -2,7 +2,7 @@ import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ENCRYPTION, OAUTH_KEY, observeOAuth, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
-import { PROVIDER_PRESET, registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
+import { PROVIDER_PRESET, recoveryRuntime, registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { hasInstalledStateMutationInFlight } from "../../../main/installed-state-mutation.js";
 import { parseContent } from "../kinds.js";
@@ -17,11 +17,14 @@ import { DEFAULT_INSTALLS } from "../../boot-installs/default-installs.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { retainedCommitsFrom } from "../../sources/retained.js";
 import { SourceSyncer, type SourceSyncOptions } from "../../sources/sync.js";
+import type { ContentStore } from "../store.js";
+import { contentInstallRecords } from "../../app/ports.js";
 import { ContentLedger, contentInventoryEstablished, contentLedgerOrigins, HOST_PACKAGE_RECORDS, settingsRepairProof, updateRecoveryIdentities } from "../ledger.js";
 import { emptyUpdateHistory, UPDATE_HISTORY_FILE, updateHistoryStore } from "../../updates/history.js";
 import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
 import { MarketplaceError } from "../../errors.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
+import { resolveConfigurationFile } from "../../../shared/ave-home-configuration-access.js";
 
 // A path listed here reads as pending review, as the home content trust manifest reports a changed file.
 const pendingReview = vi.hoisted(() => new Set<string>());
@@ -508,6 +511,156 @@ describe("content inventory loss", () => {
         expect(view.marketplaceRepairPackages).toBeUndefined();
         await expect(content.install(other(), {})).rejects.toThrow();
       }));
+
+      describe("files whose ledger is missing", () => {
+        const ledger = () => join(packages(), "ledger.json");
+        const removable = (content: ContentStore) => contentInstallRecords(content).filter((item) => item.removeAllowed).map((item) => `${item.kind}:${item.name}`).sort();
+        const removeByName = (content: ContentStore, key: string) => content.uninstall(...key.split(":") as ["skill", string], EMPTY_MARKETPLACE_POLICY);
+        const installThenLoseLedger = async (kinds: (keyof typeof STAGED)[], home = options(), whileInstalled?: (settings: SettingsService) => Promise<void>) => {
+          await writeSettings({});
+          const { content, settings } = await reopenRecovery(home, packages());
+          for (const kind of kinds) await content.install(STAGED[kind]("1.0.0"), {});
+          await whileInstalled?.(settings);
+          await fs.rm(ledger());
+        };
+
+        it.each([
+          ["provider:fixture-router", "skill:fixture-skill"],
+          ["skill:fixture-skill", "provider:fixture-router"],
+        ])("lets the person remove %s, then %s, and install again in the same run", (...order) => withHome(async () => {
+          const home = { ...options(), encryption: ENCRYPTION };
+          await installThenLoseLedger(["provider", "skill"], home, async (installed) => {
+            await installed.setSecret(marketplaceProviderPresetSecretKey("fixture-router"), "made-up-key");
+            await installed.patch({ llm: { provider: "openai-compatible", marketplaceProviderPresetId: "fixture-router" } });
+            expect(await installed.hasStoredSecret(marketplaceProviderPresetSecretKey("fixture-router"))).toBe(true);
+          });
+          const keys = () => JSON.parse(readFileSync(resolveConfigurationFile(join(fixture.root, "ave-secrets.json")), "utf8"));
+          const storedKeys = keys();
+          expect(JSON.stringify(storedKeys)).toContain("fixture-router");
+          const { settings, content } = await reopenRecovery(home, packages());
+          expect(removable(content)).toEqual(["provider:fixture-router", "skill:fixture-skill"]);
+          await expect(content.install(other(), {})).rejects.toThrow("recovery");
+
+          await removeByName(content, order[0]);
+          expect(existsSync(join(packages(), ...order[0].split(":")))).toBe(false);
+          expect(removable(content)).toEqual([order[1]]);
+          await expect(content.install(other(), {})).rejects.toThrow("recovery");
+          await removeByName(content, order[1]);
+          expect(existsSync(join(packages(), ...order[1].split(":")))).toBe(false);
+          expect(removable(content)).toEqual([]);
+          if (order[0].startsWith("provider")) {
+            const { view } = await recoveryRuntime(settings, packages());
+            expect(view.marketplaceRepairPackages).toEqual(["provider:fixture-router"]);
+            expect(view.marketplaceRestartNeeded).toBeUndefined();
+            await removeByName(content, order[0]);
+          }
+
+          // The provider stays selected for chats; without its preset and a key it has no row in the model settings.
+          expect(settings.get("llm").marketplaceProviderPresetId).toBe("fixture-router");
+          expect(await settings.hasStoredSecret(marketplaceProviderPresetSecretKey("fixture-router"))).toBe(false);
+          expect(content.hasRecoveryHold()).toBe(false);
+          await content.install(other(), {});
+          expect(settings.get("marketplace").installedProviderPresets.map(({ providerId }) => providerId)).toEqual(["other-router"]);
+          expect(keys()).toEqual(storedKeys);
+          const next = await reopenRecovery(home, packages());
+          expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+          expect(next.content.list().map((entry) => entry.name)).toEqual(["other-router"]);
+          expect(keys()).toEqual(storedKeys);
+        }));
+
+        it("asks for a restart once the last files are gone and only this run still pauses", () => withHome(async () => {
+          await installThenLoseLedger(["skill", "agent"]);
+          const { settings, content } = await reopenRecovery(options(), packages());
+          await settings.patch({ chat: { autoCompact: false } });
+          await removeByName(content, "skill:fixture-skill");
+          expect((await recoveryRuntime(settings, packages())).view.marketplaceRestartNeeded).toBeUndefined();
+          await expect(content.install(other(), {})).rejects.toMatchObject({ detail: { reason: "installs-paused" } });
+          await removeByName(content, "agent:fixture-agent");
+          await expect(content.install(other(), {})).rejects.toMatchObject({ code: "PACKAGE_ID_CONFLICT", detail: { reason: "restart-ends-pause" } });
+          expect((await recoveryRuntime(settings, packages())).view).toMatchObject({ marketplaceInventoryHeld: true, marketplaceRestartNeeded: true });
+          await settings.patch({ chat: { autoCompact: true } });
+          const next = await reopenRecovery(options(), packages());
+          expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+          expect(next.view.marketplaceRestartNeeded).toBeUndefined();
+          await next.content.install(other(), {});
+        }));
+
+        it("finishes a removal that stopped halfway", () => withHome(async () => {
+          await installThenLoseLedger(["provider"]);
+          await fs.rm(join(packages(), "provider", "fixture-router", ".installs"), { recursive: true });
+          const { content } = await reopenRecovery(options(), packages());
+          expect(removable(content)).toEqual(["provider:fixture-router"]);
+          await removeByName(content, "provider:fixture-router");
+          expect(existsSync(join(packages(), "provider", "fixture-router"))).toBe(false);
+        }));
+
+        it.each(["a file beside the versions", "a link beside the versions", "a link in its place", "a damaged ledger", "a newer ledger", "a ledger put back"])("removes nothing with %s", (state) => withHome(async () => {
+          await installThenLoseLedger(["skill"]);
+          const dir = join(packages(), "skill", "fixture-skill");
+          const elsewhere = join(fixture.root, "elsewhere");
+          await fs.mkdir(elsewhere);
+          await fs.writeFile(join(elsewhere, "keep.txt"), "keep");
+          if (state === "a file beside the versions") await fs.writeFile(join(dir, "notes.json"), "{}");
+          if (state === "a link beside the versions") await fs.symlink(elsewhere, join(dir, "2.0.0"), "junction");
+          if (state === "a link in its place") {
+            await fs.rename(dir, join(elsewhere, "fixture-skill"));
+            await fs.symlink(join(elsewhere, "fixture-skill"), dir, "junction");
+          }
+          if (state === "a damaged ledger") await writeAuthorityFileAtomicAtPath(ledger(), "{");
+          if (state === "a newer ledger") await writeAuthorityFileAtomicAtPath(ledger(), JSON.stringify({ version: 99, packages: [] }));
+          const opened = await reopenRecovery(options(), packages()).catch(() => undefined);
+          if (state === "a ledger put back") await writeAuthorityFileAtomicAtPath(ledger(), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+          else if (opened) expect(removable(opened.content)).toEqual([]);
+          if (opened) await removeByName(opened.content, "skill:fixture-skill").catch(() => undefined);
+          expect(await fs.readdir(join(dir, ".installs"))).toHaveLength(1);
+          expect(readFileSync(join(elsewhere, "keep.txt"), "utf8")).toBe("keep");
+        }));
+
+        it("removes nothing of a package that the organization requires", () => withHome(async () => {
+          await installThenLoseLedger(["skill"]);
+          const { content } = await reopenRecovery(options(), packages());
+          const required = { ...EMPTY_MARKETPLACE_POLICY, requiredInstalls: [{ kind: "skill" as const, name: "fixture-skill", source: "team-tools" }] };
+          await expect(content.uninstall("skill", "fixture-skill", required)).rejects.toMatchObject({ code: "PACKAGE_REQUIRED_BY_POLICY" });
+          expect(await fs.readdir(join(packages(), "skill", "fixture-skill", ".installs"))).toHaveLength(1);
+        }));
+
+        it("removes the files but leaves damaged settings and their pause alone", () => withHome(async () => {
+          await installThenLoseLedger(["provider"]);
+          await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), "{");
+          const { content } = await reopenRecovery(options(), packages());
+          await removeByName(content, "provider:fixture-router");
+          expect(existsSync(join(packages(), "provider", "fixture-router"))).toBe(false);
+          expect(readFileSync(settingsFilePath(fixture.root), "utf8")).toBe("{");
+          await expect(content.install(other(), {})).rejects.toThrow("recovery");
+        }));
+
+        it("removes nothing of packages in use when the ledger goes missing during a run", () => withHome(async () => {
+          await writeSettings({});
+          const { content } = await reopenRecovery(options(), packages());
+          await content.install(STAGED.skill("1.0.0"), {});
+          await fs.rm(ledger());
+          await expect(removeByName(content, "skill:fixture-skill")).rejects.toThrow("recovery");
+          expect(await fs.readdir(join(packages(), "skill", "fixture-skill", ".installs"))).toHaveLength(1);
+        }));
+
+        it.each(["goes with", "stays, and keeps"])("the stored sign-in of an Agent Plugin %s its files", (outcome) => withHome(async () => {
+          const home = { ...options(), encryption: ENCRYPTION };
+          await installThenLoseLedger(["Agent Plugin"], home);
+          const settings = new SettingsService(home);
+          const { makeManager, deleteSecret, seed } = observeOAuth(settings, join(fixture.root, "config", "mcp.json"));
+          await seed();
+          if (outcome !== "goes with") deleteSecret.mockRejectedValue(new Error("locked"));
+          const { content } = await recoveryRuntime(settings, packages(), makeManager());
+          expect(removable(content)).toEqual(["agent-plugin:fixture-kit"]);
+          expect(await settings.getSecret(OAUTH_KEY)).toBe("fixture-grant");
+          const removal = removeByName(content, "agent-plugin:fixture-kit");
+          if (outcome === "goes with") await removal;
+          else await expect(removal).rejects.toMatchObject({ code: "PACKAGE_SIGN_IN_NOT_DELETED" });
+          expect(await settings.getSecret(OAUTH_KEY)).toBe(outcome === "goes with" ? null : "fixture-grant");
+          expect(existsSync(join(packages(), "agent-plugin", "fixture-kit"))).toBe(outcome !== "goes with");
+          if (outcome === "goes with") expect((await recoveryRuntime(settings, packages(), makeManager())).view.marketplaceRestartNeeded).toBe(true);
+        }));
+      });
 
       it.each(["gone", "damaged"])("holds an installed provider when the settings file is %s", (state) => withHome(async () => {
         await writeSettings({});
