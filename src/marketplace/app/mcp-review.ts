@@ -34,13 +34,14 @@ function mcpRuntimeView(runtime: McpRuntimeSpec): McpRuntimeView {
 }
 
 export function mcpInstallReviewView(runtime: McpRuntimeSpec, review: McpServerReview): McpInstallReviewView {
-  const { shownBefore, inUse, isolation, approves } = review;
+  const { shownBefore, inUse, isolation, approves, needsReview } = review;
   const next = mcpRuntimeView(runtime);
   const before = shownBefore ? mcpRuntimeView(shownBefore) : null;
   return {
     next, before, isolation,
     // Without the recorded settings nobody saw the change, so the installer stores no approval.
     approves: approves && shownBefore !== undefined,
+    needsReview: needsReview || approves && shownBefore === undefined,
     beforeUnknown: shownBefore === undefined,
     changed: before !== null && !isDeepStrictEqual(before, next),
     // Only a definition that is in use already may leave its unchanged lines out.

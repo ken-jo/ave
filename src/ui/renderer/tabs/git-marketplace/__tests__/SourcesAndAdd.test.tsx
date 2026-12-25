@@ -429,7 +429,7 @@ function serverJsonPreview(select: { package?: number } | undefined) {
             privateNetworks: false,
             usesDataDir: true,
           },
-          before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true,
+          before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true, needsReview: false,
         },
         options: { packages: 2, remotes: 0 },
       },

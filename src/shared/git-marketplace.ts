@@ -298,8 +298,10 @@ export interface McpInstallReviewView {
   changesOnly: boolean;
   /** Null for a server that runs elsewhere; `blocked`: isolation is required and not available. */
   isolation: "off" | "on" | "asks" | "blocked" | null;
-  /** The press approves the server; false where a policy lists it or the person reviews it in Settings. */
+  /** The press approves the server. */
   approves: boolean;
+  /** The person reviews the new definition in Settings; false together with `approves` where a policy lists the server. */
+  needsReview: boolean;
 }
 
 export interface PackageDetailView {

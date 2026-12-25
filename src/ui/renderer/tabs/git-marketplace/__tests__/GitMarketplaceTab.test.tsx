@@ -784,10 +784,10 @@ describe("GitMarketplaceTab package sheet", () => {
     const fresh = entry("team", "mcp", "notes"), old = entry("team", "mcp", "files", { state: { state: "update", from: "1.0.0", to: "1.1.0" } });
     const fake = fakeMarketplace({ sources: [team], entries: [fresh, old] });
     fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(fresh, { mcp: {
-      next: runtime("1.0.0"), before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true } }) });
+      next: runtime("1.0.0"), before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true, needsReview: false } }) });
     fake.market.planUpdate.mockResolvedValue({ ok: true, value: {
       ...installPlan(old, { version: "1.1.0", action: { action: "replace", direction: "upgrade", from: "1.0.0" }, versionCommit: COMMIT_B, mcp: {
-        next: runtime("1.1.0"), before: runtime("1.0.0"), beforeUnknown: false, changed: true, changesOnly: true, isolation: "on", approves: true } }),
+        next: runtime("1.1.0"), before: runtime("1.0.0"), beforeUnknown: false, changed: true, changesOnly: true, isolation: "on", approves: true, needsReview: false } }),
       from: "1.0.0", commitRange: { from: COMMIT_A, to: COMMIT_B }, authorityDelta: null, historyRewritten: null, needsConfirmation: true,
       consentDelta, codeFreeChange: false, reviewComponents: [],
     } });

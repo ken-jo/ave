@@ -351,14 +351,14 @@ describe("an update", () => {
   it("tells the window what is installed, whether it is in use and whether the press approves", async () => {
     const first = open();
     await expect(first.installer.review("notes", program("1.0.0"), "fixture")).resolves
-      .toEqual({ shownBefore: null, isolation: "off", approves: true, inUse: false });
+      .toEqual({ shownBefore: null, isolation: "off", approves: true, needsReview: false, inUse: false });
     const { manager, installer } = await installed();
     const ask = () => installer.review("notes", program("2.0.0"), "fixture");
-    await expect(ask()).resolves.toEqual({ shownBefore: program("1.0.0"), isolation: "off", approves: true, inUse: true });
+    await expect(ask()).resolves.toEqual({ shownBefore: program("1.0.0"), isolation: "off", approves: true, needsReview: false, inUse: true });
     await choose(manager, "off");
-    await expect(ask()).resolves.toMatchObject({ isolation: "off", approves: false });
+    await expect(ask()).resolves.toMatchObject({ isolation: "off", approves: false, needsReview: true });
     await expect(installer.review("notes", program("2.0.0"), "other")).resolves.toMatchObject({ approves: true });
-    await expect(installer.review("notes", { transport: "http", url: PUBLIC_URL }, "fixture")).resolves.toMatchObject({ isolation: null, approves: true });
+    await expect(installer.review("notes", { transport: "http", url: PUBLIC_URL }, "fixture")).resolves.toMatchObject({ isolation: null, approves: true, needsReview: false });
   });
 
   it.each<[McpLaunchRoute, McpServerReview["isolation"]]>([
@@ -375,7 +375,7 @@ describe("an update", () => {
     await expect(open().installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: true });
     await policyFile({ ...RULES, allowUserApprovedServers: true }, [LISTED]);
     const { manager, installer } = open();
-    await expect(installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: false });
+    await expect(installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: false, needsReview: false });
     await installer.install(release("1.0.0"), { switchSource: false, press: press() });
     expect(stored.size).toBe(0);
     await expect(trusted(manager)).resolves.toBe(true);

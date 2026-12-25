@@ -37,7 +37,7 @@ const changes: Array<[string, McpRuntimeSpec, McpRuntimeSpec]> = [
 ];
 
 const review = (next: McpRuntimeSpec, state: Partial<McpServerReview> = {}) =>
-  mcpInstallReviewView(next, { shownBefore: null, isolation: "off", approves: true, inUse: false, ...state });
+  mcpInstallReviewView(next, { shownBefore: null, isolation: "off", approves: true, needsReview: false, inUse: false, ...state });
 function shown(next: McpRuntimeSpec, state: Partial<McpServerReview> = {}, update = false): string {
   const view = review(next, state);
   const { container } = render(<><McpRunSentence review={view} update={update} /><McpInstallReview review={view} /><McpConsentLine review={view} update={update} /></>);
@@ -127,7 +127,14 @@ describe("the lines of the window", () => {
     expect(consent(changed, { shownBefore: STDIO, inUse: true })).toBe("업데이트하면 바뀐 설정으로 이 서버의 사용을 승인합니다.");
     expect(consent(STDIO, { shownBefore: STDIO, inUse: true })).toBe("");
     expect(consent(STDIO, { shownBefore: STDIO })).toBe("업데이트하면 이 서버의 사용을 승인합니다.");
-    expect(review(changed, { shownBefore: undefined })).toMatchObject({ beforeUnknown: true, approves: false });
+    expect(review(changed, { shownBefore: undefined })).toMatchObject({ beforeUnknown: true, approves: false, needsReview: true });
     expect(consent(changed, { shownBefore: undefined })).toBe("이전 설정을 알 수 없습니다. 업데이트 후 MCP 설정에서 검토하세요.");
+    const listed = { approves: false, inUse: true };
+    expect(consent(changed, { ...listed, shownBefore: undefined })).toBe("이전 설정을 알 수 없습니다.");
+    expect(consent(changed, { ...listed, shownBefore: STDIO })).toBe("");
+    const off = { approves: false, needsReview: true, inUse: true };
+    expect(consent(changed, { ...off, shownBefore: STDIO })).toBe("업데이트 후 MCP 설정에서 검토하세요.");
+    expect(consent(changed, { ...off, shownBefore: undefined })).toBe("이전 설정을 알 수 없습니다. 업데이트 후 MCP 설정에서 검토하세요.");
+    expect(consent(STDIO, { ...off, shownBefore: STDIO })).toBe("");
   });
 });

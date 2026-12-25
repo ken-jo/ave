@@ -101,11 +101,14 @@ export function McpInstallReview({ review }: { review: McpInstallReviewView }) {
 /** Stands directly over the buttons. */
 export function McpConsentLine({ review, update }: { review: McpInstallReviewView; update: boolean }) {
   const { t } = useTranslation();
-  const key = review.beforeUnknown ? "gitMarketplace.mcp.beforeUnknown"
-    : !review.approves || review.changesOnly && !review.changed ? null
-      : !update ? "gitMarketplace.mcp.installApproves"
-        : review.changed ? "gitMarketplace.mcp.updateApproves" : "gitMarketplace.mcp.updateApprovesSame";
-  return key && (
-    <p className="border-t border-border/(--opacity-medium) pt-3 text-body-sm font-medium [word-break:keep-all]" data-testid="git-marketplace:mcp-consent">{t(key)}</p>
+  const keepsApproval = review.changesOnly && !review.changed;
+  const text = [
+    review.beforeUnknown && t("gitMarketplace.mcp.beforeUnknown"),
+    review.needsReview && !keepsApproval && t("gitMarketplace.mcp.reviewLater"),
+    review.approves && !keepsApproval && t(!update ? "gitMarketplace.mcp.installApproves"
+      : review.changed ? "gitMarketplace.mcp.updateApproves" : "gitMarketplace.mcp.updateApprovesSame"),
+  ].filter(Boolean).join(" ");
+  return text && (
+    <p className="border-t border-border/(--opacity-medium) pt-3 text-body-sm font-medium [word-break:keep-all]" data-testid="git-marketplace:mcp-consent">{text}</p>
   );
 }
