@@ -58,7 +58,7 @@ it("records both unattended decisions and retains every other table row", () => 
   expect(ownTools[0]).toContain("| allow | allow | allow | owner decision 2026-12-24");
   expect(tree).toContain("설치한 확장의 화면이 그 확장 자신의 도구를 부를 때는 묻지 않는다. 확장이 되돌릴 수 없다고 적은 도구, 다른 확장이나 Ave의 도구, 모델이 부르는 호출은 지금처럼 다룬다.");
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("46fa2ff91a7bc6967b44762afd758e75f5e84258f3020813dfe0ccfa69ea3b6c");
+    .toBe("7df64c6d740527296f84a90820e2bca7d775dafd50146e8110449590bec766b0");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
 });

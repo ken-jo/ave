@@ -6,7 +6,8 @@ import { readShellOptionValue as readOptionValue } from "../shared/shell-option-
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
-import { gitRevisionOperandIndices } from "../permissions/rules/git-readonly-argv.js";
+import { gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
+import { isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
@@ -1559,6 +1560,12 @@ function setsGitProgramVariable(environment: EverydayGitFacts["environment"], st
 const FILE_PATTERN = /^(?!-)(?=.*[*?[])[\w.@%+=,:~/\\*?[\]!^-]+$/u;
 export const CURRENT_BRANCH = /^("?)\$\((?:git branch --show-current|git rev-parse --abbrev-ref HEAD)\)\1$/u;
 
+/** The arguments are a git read by one of Ave's two checks; the two reads that name the current branch belong to a push. */
+export function isProvenGitRead(argv: readonly (string | undefined)[]): boolean {
+  return argv[0] === "git" && argv.every((word) => word !== undefined)
+    && (readOnlyGitArguments(argv, true) !== null || isReadOnlyGitLeaf(argv) || CURRENT_BRANCH.test(`$(${argv.join(" ")})`));
+}
+
 /** Whether these arguments are everyday work of `verb`: nothing is deleted, overwritten or thrown away, and no program is named. "settings" when it also writes the repository's settings. */
 function isEverydayGit(verb: string, args: readonly (string | undefined)[], written: readonly (string | undefined)[], facts: EverydayGitFacts, pathOf: (operand: string) => string): boolean | "settings" {
   const table = EVERYDAY_GIT[verb];
@@ -2475,8 +2482,7 @@ function findShellPathPolicyViolationInDecision(
       }
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
-        // The two reads that name the branch a push goes to belong to it.
-        let gitWork = CURRENT_BRANCH.test(`$(${argv.join(" ")})`);
+        let gitWork = isProvenGitRead(argv);
         const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; },
           { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: holdsNoRepositoryNow(event.removedFolders ?? []), everydayGit: facts.everydayGit, written: words.map((word) => word.source.raw), repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; },
             onGitWork: () => { gitWork = true; } });

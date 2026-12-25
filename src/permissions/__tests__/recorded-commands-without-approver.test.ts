@@ -303,7 +303,7 @@ describe("everyday git work with isolation off and nobody there (owner decision 
   ];
   // Attended, the mode allows most of these. Without a person each still needs its saved rule.
   const OTHERS = [
-    "npm install", "echo hi", "git status", "git add . && npm test", "git add . && rm -r build", "git commit -m \"$(node message.js)\"", "git commit -m x > log.txt", "{ git add .; } > log.txt", "git log > log.txt",
+    "npm install", "echo hi", "git add . && npm test", "git add . && rm -r build", "git commit -m \"$(node message.js)\"", "git commit -m x > log.txt", "{ git add .; } > log.txt", "git log > log.txt",
     "mkdir app && cd app && git init", "PATH=./x git commit -m x", "PATH=./x; git commit -m x", "export PATH=./x; git add .", "LD_PRELOAD=./x.so git add .", "env git add .", "sudo git add .", "./git add .", "bash -c 'git add .'",
     "git() { npm test; }; git add .", "git -c core.sshCommand=./x clone ssh://example.test/a", "git init app && cd app && git rebase --exec ./x main", "if npm test; then git add .; fi", "git add . | tee log.txt", "git rm old.txt",
   ];
@@ -315,6 +315,18 @@ describe("everyday git work with isolation off and nobody there (owner decision 
 
   it("leaves every other command to its saved rule", () => {
     expect(outcomes(decider(), OTHERS)).toEqual(all(OTHERS, "headless-host-rule-required"));
+  });
+
+  it("runs the git reads that Ave proves, alone and in one line with the work", () => {
+    const reads = ["git status", "git status --short", "git diff main dev --stat", "git diff main..dev --name-only", "git log --oneline -n 5", "git show HEAD", "git branch --list", "git remote -v", "git status 2>&1",
+      "git status && git add -A && git commit -m x", "git diff", "git diff --stat", "git diff --staged", "git diff HEAD", "git log -5", "git status -sb", "git branch -a", "git rev-parse HEAD", "git diff; git add . && git commit -m x && git log --oneline -n 1", "cd sub && git status"];
+    expect(outcomes(decider(), reads)).toEqual(all(reads, "allow-mode"));
+    for (const mode of ["auto", "strict"] as const) expect(decider({ mode })("git status").decision).toBe("deny");
+    expect(decider({ hostShellExecutionPlan: plan(true, "host") })("git status").reasonCode).toBe("headless-host-rule-required");
+    // An output file, a program that git would start, a read Ave does not prove, and another program in the line.
+    const others = ["git diff ~/.ssh/id_rsa /dev/null", "git diff > out.txt", "git diff --ext-diff", "git diff --output=out.txt HEAD", "git diff main dev --stat > out.txt", "git diff --output=out.txt", "git status && git log --oneline > out.txt", "git diff main dev --stat --ext-diff", "git -c diff.external=./x diff", "GIT_EXTERNAL_DIFF=./x git diff main dev --stat",
+      "export GIT_EXTERNAL_DIFF=./x; git show HEAD", "GIT_PAGER=./x git log", "git -c core.fsmonitor=./x status", "git diff --textconv", "git grep -O./x y", "git status && npm test", "git show HEAD | sh", "git log | head", "git status; echo done"];
+    expect(outcomes(decider(), others).map(([command, code]) => [command, code === "allow-mode"])).toEqual(others.map((command) => [command, false]));
   });
 
   it("keeps the refusal of what Allow mode asks about", () => {
@@ -332,9 +344,9 @@ describe("everyday git work with isolation off and nobody there (owner decision 
     const pinned = vi.spyOn(startupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
     onTestFinished(() => { pinned.mockRestore(); });
     const decide = decider({ dialect: "powershell" });
-    const git = ["git add .", "git commit -m x", "git add .; git commit -m x", "git push origin $(git branch --show-current)", "cd sub; git add ."];
+    const git = ["git add .", "git commit -m x", "git add .; git commit -m x", "git push origin $(git branch --show-current)", "cd sub; git add .", "git status", "git status; git add -A; git commit -m x"];
     expect(outcomes(decide, git)).toEqual(all(git, "allow-mode"));
-    const others = ["git add .; npm test", "git commit -m $(node message.js)", "git add . > log.txt", "$env:PATH = './x'; git add .", "& { git add .; npm test }", "git status"];
+    const others = ["git add .; npm test", "git commit -m $(node message.js)", "git add . > log.txt", "$env:PATH = './x'; git add .", "& { git add .; npm test }", "git status; npm test", "git diff > out.txt", "git diff --ext-diff"];
     expect(outcomes(decide, others)).toEqual(all(others, "headless-host-rule-required"));
     for (const command of ["function git { npm test }; git add .", "Set-Alias git npm; git add ."]) expect([command, decide(command).decision]).toEqual([command, "deny"]);
     pinned.mockReturnValue(false);

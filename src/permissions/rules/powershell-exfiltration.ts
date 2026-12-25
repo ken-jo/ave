@@ -39,7 +39,7 @@ import { createPermissionPathEvidence, PROTECTED_ROOT_ENTRIES, resolvePathForPol
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { archiveProgram, CURRENT_BRANCH, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
+import { archiveProgram, CURRENT_BRANCH, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -1905,7 +1905,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (credential === true || (credential instanceof RegExp && credential.test(stage.visible.filter((value): value is string => value !== undefined).join(" ")))) {
       credentialStore ??= "Host credential store access";
     }
-    let gitWork = /^(?:cd|Set-Location)$/iu.test(stage.raw[0] ?? "") || CURRENT_BRANCH.test(`$(${stage.raw.join(" ")})`);
+    let gitWork = /^(?:cd|Set-Location)$/iu.test(stage.raw[0] ?? "") || isProvenGitRead(stage.argv);
     const implicitWrite = inspectImplicitGitWriteTargets(stage.argv, currentDirectory, stageEnvironment, (path, _label, directory, effect) => add({ value: path, dynamic: false }, effect, false, false, directory), undefined,
       { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, written: stage.raw, onRepositoryCreation: () => { createsRepository = true; },
         onGitWork: () => { gitWork = stage.raw[0] === "git"; } });
