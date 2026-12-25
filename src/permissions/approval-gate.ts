@@ -73,8 +73,9 @@ import type { FloorSessionGrant } from "./permission-manager.js";
 
 import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
 import { posix, resolve as pathResolve, win32 } from "node:path";
-import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators } from "./sensitive-paths.js";
+import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
 import { POWERSHELL_DRIVE_REMOVAL_REASON } from "./rules/powershell-exfiltration.js";
+import { CLONES_REPOSITORY, CREATES_REPOSITORY, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
 import { admitLocalRoute, isLocalityFailure, judgeOrRefuse, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
@@ -144,50 +145,67 @@ const WORDED_ASK_REASON_CODES = ["shell-approval", "network-approval", "external
 // The stages that also ask for a shell command; `shellReasons` says what they found.
 const SHELL_REASON_CODES = ["protected-path", "project-escape", "secret-read"] as const;
 
-/** Why a shell command asks. `name` is the file or place, when one is known. */
+/** Why a shell command asks. `names` are the files or places, when known; `host-sentence` carries the host's own sentence. */
 export interface ShellAskReason {
-  readonly code: "secret-read" | "protected-path" | "uncertain-target" | "drive-removal" | "project-escape";
-  readonly name?: string;
+  readonly code: "secret-read" | "protected-path" | "uncertain-target" | "host-sentence" | "drive-removal" | "project-escape";
+  readonly names?: readonly string[];
 }
 
 type ShellReasonFacts = Pick<PermissionDecisionRequest, "pathFacts" | "floor" | "competingFloor" | "secretRead" | "paths">;
 
-// The place inside a protected entry that the command writes (`.git/hooks`), or the entry when no path spells it.
-function protectedPlace(entry: string, paths: ShellReasonFacts["paths"]): string {
-  const parts = entry.split("/");
+// The places inside protected entries that the command writes (`.git/hooks`), or the entry when no path spells it.
+function protectedPlaces({ paths, pathFacts }: ShellReasonFacts): string[] {
+  const known = pathFacts?.protectedEntry;
+  if (known === undefined) return [];
+  const places = new Map<string, string>();
   for (const path of paths ?? []) {
     if (path.effect !== "write") continue;
     for (const spelling of [path.lexical, path.canonical]) {
+      const entry = protectedControlEntryFor(spelling, (value) => value, { inspectHostFiles: false });
+      if (entry === undefined) continue;
+      const parts = entry.split("/");
       const segments = spelling.split(/[\\/]+/u).filter(Boolean);
       const at = segments.findIndex((_, index) => parts.every((part, offset) => segments[index + offset]?.toLowerCase() === part));
-      if (at >= 0) return segments.slice(at, at + parts.length + 1).join("/");
+      places.set(at < 0 ? entry : segments.slice(at, at + parts.length + 1).join("/"), entry);
+      break;
     }
   }
-  return entry;
+  return [...([...places.values()].includes(known) ? [] : [known]), ...places.keys()];
 }
 
-// Matches names only and opens nothing: the decision already judged these paths.
-function secretFile(request: ShellReasonFacts): string | undefined {
-  const pattern = request.pathFacts?.secretPattern;
-  if (pattern === undefined) return undefined;
+// Matches names only and opens nothing: the decision already judged these paths. No name when none spells what the decision found.
+function secretFiles({ paths, pathFacts }: ShellReasonFacts): string[] {
   const matches = createSensitivePathMatcher("read", undefined, (path) => path, { inspectKeyMaterial: false });
-  return request.paths?.find((path) => path.effect === "read" && (matches(path.lexical) === pattern || matches(path.canonical) === pattern))?.lexical;
+  const found = (paths ?? []).filter((path) => path.effect === "read")
+    .map((path) => ({ file: path.lexical, patterns: [matches(path.lexical), matches(path.canonical)].filter((pattern) => pattern !== null) }))
+    .filter(({ patterns }) => patterns.length > 0);
+  return found.some(({ patterns }) => patterns.some((pattern) => pattern === pathFacts?.secretPattern)) ? found.map(({ file }) => file) : [];
 }
 
-// The floor that asked comes first, then one it hides, then a secret read.
+// What a protected-path floor says beyond the places: a drive, the host's sentence with a new repository's destination, or a target it could not resolve.
+function floorReason(reason: string, placeKnown: boolean): ShellAskReason | undefined {
+  if (reason === POWERSHELL_DRIVE_REMOVAL_REASON) return { code: "drive-removal" };
+  if (reason.startsWith(CLONES_REPOSITORY) || reason.startsWith(CREATES_REPOSITORY)) return { code: "host-sentence", names: [reason] };
+  if (placeKnown && reason.startsWith(MUTATES_REPOSITORY_SETTINGS)) return undefined;
+  const prefix = [POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE].find((start) => reason.startsWith(start));
+  return { code: "uncertain-target", ...(prefix === undefined ? {} : { names: [reason.slice(prefix.length)] }) };
+}
+
+// The floor that asked comes first, then one it hides, then a secret read. The card shows three names; a fourth tells it that there are more.
 function shellAskReasons(request: ShellReasonFacts): ShellAskReason[] {
   const reasons: ShellAskReason[] = [];
-  const named = (code: ShellAskReason["code"], name: string | undefined) =>
-    reasons.push(name === undefined ? { code } : { code, name: maskSensitiveData(name).masked });
+  const add = ({ code, names = [] }: ShellAskReason) =>
+    reasons.push(names.length === 0 ? { code } : { code, names: [...new Set(names)].slice(0, 4).map((name) => maskSensitiveData(name).masked) });
   for (const floor of [request.floor, request.competingFloor]) {
-    if (floor?.code === "project-escape") reasons.push({ code: "project-escape" });
+    if (floor?.code === "project-escape") add({ code: "project-escape" });
     if (floor?.code !== "protected-path") continue;
-    const entry = request.pathFacts?.protectedEntry;
-    if (floor.reason === POWERSHELL_DRIVE_REMOVAL_REASON) reasons.push({ code: "drive-removal" });
-    else if (entry !== undefined) named("protected-path", protectedPlace(entry, request.paths));
-    else reasons.push({ code: "uncertain-target" });
+    const places = protectedPlaces(request);
+    const said = floor.reason === request.pathFacts?.protectedEntry ? undefined : floorReason(floor.reason, places.length > 0);
+    if (said) add(said);
+    // The sentence already names the control folder of the repository that it creates.
+    if (places.length > (said?.code === "host-sentence" ? 1 : 0)) add({ code: "protected-path", names: places });
   }
-  if (request.secretRead) named("secret-read", secretFile(request));
+  if (request.secretRead) add({ code: "secret-read", names: secretFiles(request) });
   return reasons;
 }
 

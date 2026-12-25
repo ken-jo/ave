@@ -2176,7 +2176,7 @@ describe("a conversation shown on a paired computer", () => {
 
   it("shows a shell card's reasons there", async () => {
     const { laptop, gate } = setup();
-    const shellReasons = [{ code: "secret-read", name: "/work/project/.env" }] as const;
+    const shellReasons = [{ code: "secret-read", names: ["/work/project/.env"] }] as const;
     void gate.requestAndWait(makeRequest({ id: "reasons-afar", sessionId, toolName: "bash", reasonCode: "secret-read", shellReasons })).catch(() => undefined);
     expect(sentApprovalCards<ApprovalRequest>(laptop).at(-1)).toMatchObject({ reasonCode: "secret-read", shellReasons });
   });

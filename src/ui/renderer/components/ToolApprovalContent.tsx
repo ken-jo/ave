@@ -138,33 +138,44 @@ function isBoilerplateApprovalReason(value: string): boolean {
     || /\(\s*(?:category|trust)\s*:[^)]+\)\s*$/i.test(normalized);
 }
 
-/** One line per thing a shell command does that made the host ask; a name is escaped and cut, and a file in the working directory is shown from there. */
+/** One line per thing a shell command does that made the host ask. Up to three names, each escaped and cut; a file in the working directory is shown from there. */
 function shellAskReasonText(
-  { code, name }: NonNullable<ApprovalRequest["shellReasons"]>[number], cwd: string | undefined, translate: typeof t,
+  { code, names }: NonNullable<ApprovalRequest["shellReasons"]>[number], cwd: string | undefined, translate: typeof t,
 ): string {
-  const shown = (value: string) => middleTruncate(revealHiddenCharacters(value, { lineBreaks: true }));
+  const listed = (name: (value: string) => string = (value) => value) => names === undefined ? undefined
+    : [...names.slice(0, 3).map((value) => middleTruncate(revealHiddenCharacters(name(value), { lineBreaks: true }))), ...(names.length > 3 ? ["…"] : [])].join(", ");
   switch (code) {
     case "secret-read": {
-      if (name === undefined) return translate("toolApprovalDialog.reasonSecretRead");
-      const path = displayHostPath(name);
-      const root = displayHostPath(cwd ?? "").replace(/[\\/]+$/u, "");
-      const inside = root !== "" && /[\\/]/u.test(path.charAt(root.length)) && path.slice(0, root.length).toLowerCase() === root.toLowerCase();
-      return translate("toolApprovalDialog.reasonSecretReadFile", { file: shown(inside ? path.slice(root.length + 1) : path) });
+      const file = listed((name) => fromWorkingDirectory(displayHostPath(name), displayHostPath(cwd ?? "").replace(/[\\/]+$/u, "")));
+      return file === undefined ? translate("toolApprovalDialog.reasonSecretRead") : translate("toolApprovalDialog.reasonSecretReadFile", { file });
     }
-    case "protected-path": return protectedPathReason(name === undefined ? undefined : shown(name), translate);
-    case "uncertain-target": return translate("toolApprovalDialog.reasonUncertainTarget");
+    case "protected-path": return protectedPathReason(listed((name) => protectedEntryName(name, translate)), translate);
+    case "uncertain-target": {
+      const target = listed();
+      return target === undefined ? translate("toolApprovalDialog.reasonUncertainTarget") : translate("toolApprovalDialog.reasonUncertainTargetNamed", { target });
+    }
+    // The host's sentence says more than an approved text (where a new repository goes), so it stands uncut.
+    case "host-sentence": return revealHiddenCharacters(names?.join(" ") ?? "", { lineBreaks: true });
     case "drive-removal": return translate("toolApprovalDialog.reasonDriveRemoval");
     case "project-escape": return translate("toolApprovalDialog.reasonProjectEscapeShell");
   }
 }
 
+// Only a drive path ignores case.
+function fromWorkingDirectory(path: string, root: string): string {
+  const folded = (value: string) => /^[a-z]:/iu.test(root) ? value.toLowerCase() : value;
+  const inside = root !== "" && /[\\/]/u.test(path.charAt(root.length)) && folded(path.slice(0, root.length)) === folded(root);
+  return inside ? path.slice(root.length + 1) : path;
+}
+
+function protectedEntryName(entry: string, translate: typeof t): string {
+  return entry === "application-home" ? translate("toolApprovalDialog.protectedEntryApplicationHome")
+    : entry === "runtime-settings-file" ? translate("toolApprovalDialog.protectedEntryRuntimeSettings") : entry;
+}
+
 function protectedPathReason(entry: string | undefined, translate: typeof t): string {
   if (entry === undefined) return translate("toolApprovalDialog.reasonProtectedPathGeneric");
-  return translate("toolApprovalDialog.reasonProtectedPath", {
-    entry: entry === "application-home" ? translate("toolApprovalDialog.protectedEntryApplicationHome")
-      : entry === "runtime-settings-file" ? translate("toolApprovalDialog.protectedEntryRuntimeSettings")
-        : revealHiddenCharacters(entry, { lineBreaks: true }),
-  });
+  return translate("toolApprovalDialog.reasonProtectedPath", { entry: revealHiddenCharacters(protectedEntryName(entry, translate), { lineBreaks: true }) });
 }
 
 /** The host's reason for asking, worded from its code. A protected entry is a list name (`.git`) or one of two host namespaces. */

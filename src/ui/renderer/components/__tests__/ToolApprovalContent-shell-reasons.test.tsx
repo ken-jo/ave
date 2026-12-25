@@ -18,11 +18,16 @@ const others = () => screen.queryAllByTestId("approval-other-reason").map((line)
 
 describe("shell card reasons", () => {
   it.each([
-    ["secret-read", { code: "secret-read", name: "/work/project/.env" }, "reasonSecretReadFile", { file: ".env" }],
-    ["secret-read", { code: "secret-read", name: "/work/project-two/.env" }, "reasonSecretReadFile", { file: "/work/project-two/.env" }],
+    ["secret-read", { code: "secret-read", names: ["/work/project/.env"] }, "reasonSecretReadFile", { file: ".env" }],
+    ["secret-read", { code: "secret-read", names: ["/work/project-two/.env"] }, "reasonSecretReadFile", { file: "/work/project-two/.env" }],
     ["secret-read", { code: "secret-read" }, "reasonSecretRead", {}],
-    ["protected-path", { code: "protected-path", name: ".git/hooks" }, "reasonProtectedPath", { entry: ".git/hooks" }],
+    ["protected-path", { code: "protected-path", names: [".git/hooks"] }, "reasonProtectedPath", { entry: ".git/hooks" }],
     ["protected-path", { code: "uncertain-target" }, "reasonUncertainTarget", {}],
+    ["protected-path", { code: "uncertain-target", names: ['"$X"'] }, "reasonUncertainTargetNamed", { target: '"$X"' }],
+    ["protected-path", { code: "protected-path", names: [".vscode/a", ".git/hooks"] }, "reasonProtectedPath", { entry: ".vscode/a, .git/hooks" }],
+    ["secret-read", { code: "secret-read", names: ["/work/project/.env", "/work/project/a/.env", "/home/me/.ssh/id_rsa", "/work/project/b/.env"] },
+      "reasonSecretReadFile", { file: ".env, a/.env, /home/me/.ssh/id_rsa, …" }],
+    ["secret-read", { code: "secret-read", names: ["/work/Project/.env"] }, "reasonSecretReadFile", { file: "/work/Project/.env" }],
     ["protected-path", { code: "drive-removal" }, "reasonDriveRemoval", {}],
     ["project-escape", { code: "project-escape" }, "reasonProjectEscapeShell", {}],
   ] as const)("words %s from %j", (reasonCode, reason, key, params) => {
@@ -34,8 +39,19 @@ describe("shell card reasons", () => {
 
   it("shows a file of a Windows working directory from there", () => {
     renderApproval(shellRequest({ executionCwd: "c:/Work/Project", reasonCode: "secret-read",
-      shellReasons: [{ code: "secret-read", name: "C:\\work\\project\\config\\.env" }] }), vi.fn());
+      shellReasons: [{ code: "secret-read", names: ["C:\\work\\project\\config\\.env"] }] }), vi.fn());
     expect(shown()).toBe(t("toolApprovalDialog.reasonSecretReadFile", { file: "config\\.env" }));
+  });
+
+  it.each([
+    "Clones https://x.y/z into /work/project/z (creates its .git)",
+    `Clones https://x.y/z into /work/project/${"deep/".repeat(20)}x/z (creates its .git)`,
+    "Creates a git repository (.git) at /work/project/sub",
+  ])("shows where a new repository goes: %s", (sentence) => {
+    const shellReasons = [{ code: "host-sentence" as const, names: [sentence] }];
+    renderApproval(shellRequest({ reasonCode: "protected-path", reason: sentence, shellReasons }), vi.fn());
+    expect(shown()).toBe(sentence);
+    expect(others()).toEqual([]);
   });
 
   it("keeps the host's sandbox sentence and adds the reason behind it", () => {
@@ -57,14 +73,14 @@ describe("shell card reasons", () => {
   });
 
   it("cuts a long name and keeps its end", () => {
-    renderApproval(shellRequest({ reasonCode: "secret-read", shellReasons: [{ code: "secret-read", name: `/work/project/${"a".repeat(300)}/.env` }] }), vi.fn());
+    renderApproval(shellRequest({ reasonCode: "secret-read", shellReasons: [{ code: "secret-read", names: [`/work/project/${"a".repeat(300)}/.env`] }] }), vi.fn());
     expect(shown()).toMatch(/a…a+\/\.env$/u);
     expect(shown()?.length).toBeLessThan(120);
   });
 
   it("spells hidden characters in a name", () => {
     const rlo = String.fromCodePoint(0x202e);
-    renderApproval(shellRequest({ reasonCode: "protected-path", shellReasons: [{ code: "protected-path", name: `.git/a${rlo}b\nc` }] }), vi.fn());
+    renderApproval(shellRequest({ reasonCode: "protected-path", shellReasons: [{ code: "protected-path", names: [`.git/a${rlo}b\nc`] }] }), vi.fn());
     expect(shown()).toContain(".git/a⟨U+202E⟩b⟨U+000A⟩c");
     expect(shown()).not.toContain(rlo);
   });

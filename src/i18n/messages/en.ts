@@ -7536,6 +7536,7 @@ export const en = {
   "toolApprovalDialog.reasonSecretRead": "This file may hold secrets, so reading it needs your approval.",
   "toolApprovalDialog.reasonSecretReadFile": "Reads a file that may hold secrets: {file}",
   "toolApprovalDialog.reasonUncertainTarget": "The target cannot be confirmed in advance and may be a protected path.",
+  "toolApprovalDialog.reasonUncertainTargetNamed": "The target cannot be confirmed in advance and may be a protected path: {target}",
   "toolApprovalDialog.reasonProjectEscapeShell": "A path in this command leaves the project folder.",
   "toolApprovalDialog.reasonDriveRemoval": "This can remove a connected drive, so it needs your approval every time.",
   "toolApprovalDialog.reasonFileWrite": "This file change needs your approval.",

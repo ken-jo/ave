@@ -1397,7 +1397,7 @@ export async function executeAuthorizedToolInvocation(
       userOwnedSurface: undefined, userOwnedSurfaceReviewFallback: undefined, reasonCode: undefined,
       ...browserApprovalCardFacts(tool, approvalMemory),
       reason: approvalReasonPrefix ? `${approvalReasonPrefix} ${permissionResult.reason}` : permissionResult.reason,
-      ...approvalReasonFields(permissionResult, { fileTarget: false, shell: true, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true,
+      ...approvalReasonFields(permissionResult, { fileTarget: false, shell: invocationCategory === "shell", externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true,
         surfaceReviewFallback: lateSurfaceFacts.userOwnedSurfaceReviewFallback === true }),
       ...(permissionResult.forceModal ? {
         forceExplicit: true as const, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false,

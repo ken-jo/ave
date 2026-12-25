@@ -778,7 +778,7 @@ describe("native invocation permission evidence", () => {
     expect(result.is_error).toBe(true);
     expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "protected-path" });
     expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ forceExplicit: true, reasonCode: "protected-path", shellReasons: [{ code: "protected-path", name: ".git/config" }] });
+    expect(requests[0]).toMatchObject({ forceExplicit: true, reasonCode: "protected-path", shellReasons: [{ code: "protected-path", names: [".git/config"] }] });
     expect(requests[0]?.reasonDetail).toBeUndefined();
   });
 
