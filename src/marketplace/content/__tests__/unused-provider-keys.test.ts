@@ -1,0 +1,230 @@
+import { PROVIDER_PRESET, registerMutationAdmissionFixture, reopenRecovery, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
+import { randomBytes } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
+import { createNodeSecretEncryption } from "../../../data/node-secret-encryption.js";
+import { SecretDocumentStore, type SecretEncryption, type SecretPolicy } from "../../../data/secret-document-store.js";
+import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { createContentActivation } from "../../../ipc/domains/marketplace-content.js";
+import type { IpcDeps } from "../../../ipc/types.js";
+import { resolveConfigurationFile } from "../../../shared/ave-home-configuration-access.js";
+import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
+import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
+import { ContentStore } from "../store.js";
+
+const warnings = vi.hoisted((): unknown[][] => []);
+vi.mock("../../../lib/logger.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../lib/logger.js")>();
+  return { ...actual, createLogger: (name: string) => {
+    const logger = actual.createLogger(name);
+    if (name === "settings") logger.warn = (...args: unknown[]) => { warnings.push(args); };
+    return logger;
+  } };
+});
+
+const fixture = registerMutationAdmissionFixture();
+const OTHER_PRESET = { ...PROVIDER_PRESET, providerId: "fixture-other", label: "Fixture Other", baseUrl: "https://other.example.test/v1" };
+const MOVED_PRESET = { ...PROVIDER_PRESET, baseUrl: "https://moved.example.test/v1" };
+const KEY = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
+const OTHER_KEY = marketplaceProviderPresetSecretKey(OTHER_PRESET.providerId);
+
+const keychainInMemory: SecretEncryption = {
+  isAsyncEncryptionAvailable: async () => true,
+  getSelectedStorageBackend: () => "gnome_libsecret",
+  encryptStringAsync: async (value) => Buffer.from(`sealed:${value}`),
+  decryptStringAsync: async (value) => ({ shouldReEncrypt: false, result: value.toString("utf8").slice("sealed:".length) }),
+};
+function externalKey(): SecretEncryption {
+  const path = join(fixture.fixtureRoot, "external-key");
+  writeFileSync(path, randomBytes(32), { mode: 0o600 });
+  return createNodeSecretEncryption(path);
+}
+
+let encryption: SecretEncryption;
+let secretPolicy: SecretPolicy;
+beforeEach(() => {
+  encryption = unavailableSecretEncryption;
+  secretPolicy = "development";
+  warnings.length = 0;
+  fixture.bootFixture();
+});
+
+const options = () => ({ userDataPath: fixture.root, encryption, secretPolicy });
+const start = () => reopenRecovery(options(), join(fixture.root, "packages"));
+const settingsPath = () => settingsFilePath(fixture.root);
+const remove = (content: ContentStore, id = PROVIDER_PRESET.providerId) => content.uninstall("provider", id, EMPTY_MARKETPLACE_POLICY);
+/** The entry names in the made-up secret document, without their values. */
+function storedNames(): string[] {
+  const document = JSON.parse(readFileSync(resolveConfigurationFile(join(fixture.root, "ave-secrets.json")), "utf8")) as { entries: object };
+  return Object.keys(document.entries).sort();
+}
+async function installWithKey(app: Awaited<ReturnType<typeof start>>, preset = PROVIDER_PRESET, version = "1.0.0", value = "made-up-key"): Promise<string> {
+  const { entry } = await app.content.install(stagedProvider(preset, version));
+  const key = marketplaceProviderPresetSecretKey(preset.providerId);
+  await app.settings.setSecret(key, value);
+  return `${key}.${entry.settingsBinding?.credentialRevision}`;
+}
+/** The removal is saved, but Ave ends or fails before the key is deleted. */
+async function removeWithoutDelete(content: ContentStore): Promise<void> {
+  const failing = vi.spyOn(SecretDocumentStore.prototype, "delete")
+    .mockRejectedValue(Object.assign(new Error("made-up-key leaked"), { code: "EIO" }));
+  try { await remove(content); }
+  finally { failing.mockRestore(); }
+}
+
+describe("stored keys of removed marketplace providers", () => {
+  it.each([
+    ["a system keychain", "packaged", () => keychainInMemory],
+    ["development storage", "development", () => unavailableSecretEncryption],
+    ...(process.platform === "win32" ? [] : [["an external key", "packaged", externalKey] as const]),
+  ] as const)("deletes only the removed provider's key from %s", async (_name, policy, create) => {
+    encryption = create();
+    secretPolicy = policy;
+    const app = await start();
+    const removed = await installWithKey(app);
+    const kept = await installWithKey(app, OTHER_PRESET, "1.0.0", "other-made-up-key");
+    expect(storedNames()).toEqual([kept, removed].sort());
+
+    await remove(app.content);
+
+    expect(storedNames()).toEqual([kept]);
+    const next = await start();
+    expect(await next.settings.getSecret(OTHER_KEY)).toBe("other-made-up-key");
+    expect(warnings).toEqual([]);
+  });
+
+  it.each([
+    ["the removal is selected", () => {}],
+    ["the settings select nothing", () => {
+      const document = JSON.parse(readFileSync(settingsPath(), "utf8"));
+      delete document.marketplace.contentSelections;
+      writeFileSync(settingsPath(), JSON.stringify(document));
+    }],
+  ])("deletes the key at the next start when only the removal was saved and %s", async (_name, edit) => {
+    const app = await start();
+    const removed = await installWithKey(app);
+
+    await removeWithoutDelete(app.content);
+
+    expect(app.settings.getSaved("marketplace").installedProviderPresets).toEqual([]);
+    expect(storedNames()).toEqual([removed]);
+    expect(warnings).toEqual([[expect.any(String), "EIO"]]);
+    edit();
+    await start();
+    expect(storedNames()).toEqual([]);
+  });
+
+  it("deletes the removed install's key and keeps the one entered after a reinstall", async () => {
+    const app = await start();
+    await installWithKey(app);
+    await removeWithoutDelete(app.content);
+    const current = await installWithKey(app, PROVIDER_PRESET, "1.0.0", "second-made-up-key");
+    expect(storedNames()).toHaveLength(2);
+
+    const next = await start();
+
+    expect(storedNames()).toEqual([current]);
+    expect(await next.settings.getSecret(KEY)).toBe("second-made-up-key");
+  });
+
+  it("deletes the key of an address the provider no longer uses", async () => {
+    const app = await start();
+    await installWithKey(app);
+    const current = await installWithKey(app, MOVED_PRESET, "2.0.0", "moved-made-up-key");
+    expect(storedNames()).toHaveLength(2);
+
+    const next = await start();
+
+    expect(storedNames()).toEqual([current]);
+    expect(await next.settings.getSecret(KEY)).toBe("moved-made-up-key");
+  });
+
+  it("keeps the key through an update at the same address", async () => {
+    const app = await start();
+    await installWithKey(app);
+    await app.content.install(stagedProvider(PROVIDER_PRESET, "2.0.0"));
+
+    const next = await start();
+
+    expect(await next.settings.getSecret(KEY)).toBe("made-up-key");
+  });
+
+  it("keeps the key when the removal is refused", async () => {
+    const app = await start();
+    await installWithKey(app);
+    await expect(app.content.uninstall("provider", PROVIDER_PRESET.providerId, EMPTY_MARKETPLACE_POLICY, undefined, () => {
+      if (app.content.list().length > 0 && JSON.parse(readFileSync(join(fixture.root, "packages", "ledger.json"), "utf8")).settingsRevisions.length > 1) {
+        throw new Error("removal refused");
+      }
+    })).rejects.toThrow("removal refused");
+
+    const next = await start();
+
+    expect(await next.settings.getSecret(KEY)).toBe("made-up-key");
+  });
+
+  it.each([
+    ["is damaged", () => "{ damaged", true],
+    ["lists providers that cannot be read", () => JSON.stringify({ marketplace: { installedProviderPresets: [{}] } }), true],
+    ["has key references that cannot be read", () => JSON.stringify({ marketplace: { contentProviderKeyRevisions: { [PROVIDER_PRESET.providerId]: 1 } } }), true],
+    ["names the key", () => readFileSync(settingsPath(), "utf8"), true],
+    ["names other keys only", () => JSON.stringify({ marketplace: { installedProviderPresets: [PROVIDER_PRESET] } }), false],
+  ] as const)("respects a settings copy that %s", async (_name, body, keeps) => {
+    const app = await start();
+    const removed = await installWithKey(app);
+    writeFileSync(`${settingsPath()}.corrupt-fixture.bak`, body());
+
+    await remove(app.content);
+    await start();
+
+    expect(storedNames()).toEqual(keeps ? [removed] : []);
+  });
+
+  it.each([
+    ["the settings are missing", () => rmSync(settingsPath())],
+    ["the settings are damaged", () => writeFileSync(settingsPath(), "{ damaged")],
+    ["the list of installs is missing", () => rmSync(join(fixture.root, "packages", "ledger.json"))],
+    ["the list of installs is damaged", () => writeFileSync(join(fixture.root, "packages", "ledger.json"), "{ damaged")],
+  ])("keeps every key while %s", async (_name, damage) => {
+    const app = await start();
+    const removed = await installWithKey(app);
+    await removeWithoutDelete(app.content);
+    damage();
+
+    await start().catch(() => undefined);
+
+    expect(storedNames()).toEqual([removed]);
+  });
+
+  it("keeps the key for older settings put back before it was deleted", async () => {
+    const app = await start();
+    await installWithKey(app);
+    const older = readFileSync(settingsPath());
+    await removeWithoutDelete(app.content);
+    writeFileSync(settingsPath(), older);
+
+    const next = await start();
+
+    expect(await next.settings.getSecret(KEY)).toBe("made-up-key");
+  });
+
+  it.skipIf(process.platform === "win32")("keeps a key stored before installs had their own until its provider is removed", async () => {
+    const earlier = new SettingsService(options());
+    const store = await ContentStore.open({
+      root: join(fixture.root, "packages"), activation: createContentActivation({ settingsService: earlier } as IpcDeps),
+    });
+    await store.install(stagedProvider());
+    await earlier.setSecret(KEY, "made-up-key");
+    const app = await start();
+    await app.content.install(stagedProvider(PROVIDER_PRESET, "2.0.0"));
+    const updated = await start();
+    expect(storedNames()).toEqual([KEY]);
+    expect(await updated.settings.getSecret(KEY)).toBe("made-up-key");
+
+    await remove(updated.content);
+
+    expect(storedNames()).toEqual([]);
+  });
+});

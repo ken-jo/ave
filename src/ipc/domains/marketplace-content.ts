@@ -222,6 +222,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
               ? settings.uninstallMarketplaceProviderPreset(entry.name, contentSelections, validateSettingsSelection)
               : settings.uninstallMarketplaceProviderPreset(entry.name),
         );
+        if (contentSelections) await settings.deleteUnusedProviderKeys();
         await afterPersist(what, finishError);
         return;
       }
@@ -386,6 +387,7 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
   });
   const swept = await store.sweep();
   if (swept.length > 0) log.info({ count: swept.length }, "removed install directories no installed package names");
+  await deps.settingsService.deleteUnusedProviderKeys();
   service = new InstalledContentService(store, assetToken);
   const reload = () => reloadContent(deps, root, service, store, mcpRuntime, hookRuntime);
   await reload();

@@ -25,6 +25,8 @@ import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-
 import { isRecord } from "../shared/is-record.js";
 import { admitWindowsReparse, holdWindowsDirectory } from "../shared/windows-path-facts.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
+import { isAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
+import { namedProviderKeys, replacedProviderKeys } from "./unused-provider-keys.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
 import {
   normalizeSidePanelSplitPercent,
@@ -853,13 +855,18 @@ function malformedSelectionField(stored: Record<string, unknown>, marketplace: M
   return Object.hasOwn(stored, field) && !isDeepStrictEqual(stored[field], marketplace[field]);
 }
 
+function settingsBackups(settingsPath: string): string[] {
+  const prefix = `${basename(settingsPath)}.`;
+  return readdirSync(dirname(settingsPath))
+    .filter((name) => name.startsWith(prefix) && /^(?:corrupt|recovery)-.+\.bak$/u.test(name.slice(prefix.length)))
+    .map((name) => join(dirname(settingsPath), name));
+}
+
 /** A backup whose document or selections could not be read whole: the settings saved after it may lack selections that nothing else names. */
 function hasDamagedSettingsBackup(settingsPath: string): boolean {
   try {
-    const prefix = `${basename(settingsPath)}.`;
-    return readdirSync(dirname(settingsPath)).some((name) => {
-      if (!name.startsWith(prefix) || !/^(?:corrupt|recovery)-.+\.bak$/u.test(name.slice(prefix.length))) return false;
-      const document: unknown = JSON.parse(readFileSync(join(dirname(settingsPath), name), "utf8"));
+    return settingsBackups(settingsPath).some((path) => {
+      const document: unknown = JSON.parse(readFileSync(path, "utf8"));
       if (!isRecord(document)) return true;
       const stored = isRecord(document.marketplace) ? document.marketplace : {};
       const marketplace = normalizeMarketplace({ ...stored });
@@ -1155,6 +1162,49 @@ export class SettingsService {
         // A secret-store exception can contain credential material.
         log.warn("retired vendor %s API key delete failed; retrying next boot", vendor);
       }
+    }
+  }
+
+  /** Delete the stored keys of removed marketplace providers and of addresses they no longer use. Runs after a saved removal and on every start,
+   * so a failed or interrupted delete is retried next start and never fails the removal. */
+  async deleteUnusedProviderKeys(): Promise<void> {
+    try {
+      for (const name of this.unusedProviderKeys()) {
+        if (!await this.secretStore.has(name)) continue;
+        const proof = await proveRemoval({
+          kind: "record", key: name,
+          read: () => this.secretStore.identity(),
+          erase: async (key) => { await this.secretStore.delete(key); },
+        }, () => this.unusedProviderKeys().includes(name));
+        if (proof) await removeContent(proof);
+      }
+    } catch (error) {
+      // A secret-store exception can contain credential material.
+      const reason = (error as NodeJS.ErrnoException).code ?? (error as Error).name;
+      log.warn("unused provider key delete failed (%s); retrying next start", reason);
+    }
+  }
+
+  /** A deleted key cannot be brought back: none is unused while the settings or the installed packages are in doubt, or while a copy set aside names it. */
+  private unusedProviderKeys(): string[] {
+    const source = this.settingsSource?.bytes;
+    const selection = this.getSavedMarketplaceContentSelection();
+    if (!this.managedMarketplace || !isAveHomeConfigurationOwner() || !source || selection.status !== "verified"
+      || this.contentRepair.size > 0 || this.settingsRecovery || this.pendingMarketplaceContent || this.loadedMarker
+      || this.withheldSecretKeys.size > 0 || this.restoringSecretKeys.size > 0 || this.invalidatingSecretKeys.size > 0
+      || !this.settingsRecoverySourceMatches(source)) return [];
+    const { hold, states, absentInventory, settingsRevisions } = ContentLedger.settingsSnapshot(marketplaceLedgerPath(), selection, this);
+    if (hold || absentInventory !== undefined
+      || !states.every((state) => state.state === "settled" ? !state.pendingRollback : state.state === "removed")) return [];
+    const replaced = replacedProviderKeys(settingsRevisions, selection.selections);
+    if (replaced.length === 0) return [];
+    try {
+      const documents = [source.toString("utf8"), ...settingsBackups(this.settingsPath).map((path) => readFileSync(path, "utf8"))];
+      const named = new Set(documents.flatMap(namedProviderKeys));
+      return replaced.filter((name) => !named.has(name));
+    } catch {
+      // What cannot be read whole may name any of them.
+      return [];
     }
   }
 
