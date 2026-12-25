@@ -3146,7 +3146,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.state.withheld": "설치 상태를 확인할 수 없어 사용하지 않습니다.",
   "gitMarketplace.contentRecovery": "설치 상태를 확인할 수 없어 일부 마켓플레이스 항목을 사용할 수 없습니다. 마켓플레이스에서 해당 항목을 확인하세요.",
   "gitMarketplace.contentInventoryHeld": "설치된 마켓플레이스 콘텐츠 목록을 확인할 수 없어 마켓플레이스 설치를 잠시 멈췄습니다.",
-  "gitMarketplace.contentRestart": "남은 파일을 모두 제거했습니다. Ave를 다시 시작하면 다시 설치할 수 있습니다.",
+  "gitMarketplace.contentRestart": "남은 파일을 모두 제거했습니다. 다시 설치하려면 Ave를 다시 시작하세요.",
   "gitMarketplace.state.installedFrom": "{source}에서 설치됨",
   "gitMarketplace.state.installedWithoutSource": "소스 없이 설치됨",
   "gitMarketplace.state.sourceRemoved": "소스 제거됨",
