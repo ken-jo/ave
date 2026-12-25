@@ -607,7 +607,7 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
       const detail = parseMarketplaceErrorDetail(code, failure.detail);
       if (!detail) return t("gitMarketplace.error.policyBlocked");
       switch (detail.reason) {
-        case "organization-policy": return t("gitMarketplace.error.policyBlocked");
+        case "organization-policy": return t("gitMarketplace.error.policyBlocked.organization");
         case "server-rules": return t("gitMarketplace.error.policyBlocked.rules");
         case "press-required": return t("gitMarketplace.error.policyBlocked.press");
       }

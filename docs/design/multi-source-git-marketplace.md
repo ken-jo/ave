@@ -2589,7 +2589,7 @@ subject in both catalogs.
 | `PACKAGE_YANKED` / `PACKAGE_REVOKED` | every version is yanked or revoked (revoked when all are revoked); `PACKAGE_REVOKED` also when a plan's version was revoked after the plan was made | — | `.yanked` / `.revoked` |
 | `PACKAGE_ID_CONFLICT` | same `(kind, name)` installed from another source, or from no source; also a signed-catalog install, update or rollback over a git-bound plugin; `installs-paused` when Ave cannot confirm which content is installed and refuses every content install | `installs-paused` | `.idConflict`, `gitMarketplace.contentInventoryHeld` |
 | `PACKAGE_REQUIRED_BY_POLICY` | uninstall or disable of a `requiredInstalls` package | — | `.requiredByPolicy` |
-| `PACKAGE_POLICY_BLOCKED` | the server may not be installed, at plan and again at install: `organization-policy` for a policy file, `server-rules` for Ave's own rules, `press-required` without a person's press | `organization-policy`, `server-rules`, `press-required` | `.policyBlocked`, `.policyBlocked.rules`, `.policyBlocked.press` |
+| `PACKAGE_POLICY_BLOCKED` | the server may not be installed, at plan and again at install: `organization-policy` for a policy file, `server-rules` for Ave's own rules, `press-required` without a person's press | `organization-policy`, `server-rules`, `press-required` | `.policyBlocked`, `.policyBlocked.organization`, `.policyBlocked.rules`, `.policyBlocked.press` |
 | `PACKAGE_SIGN_IN_NOT_DELETED` | uninstall of an Agent Plugin whose stored sign-in could not be deleted; its files stay | — | `.signInNotDeleted` |
 | `ARTIFACT_NOT_PINNED` | rung skipped: no sha256 in git | — | `.artifactNotPinned` |
 | `ARTIFACT_DIGEST_MISMATCH` | sha256 differs | — | `.digestMismatch` |

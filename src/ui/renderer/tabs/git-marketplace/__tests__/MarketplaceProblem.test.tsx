@@ -52,6 +52,15 @@ describe("MarketplaceProblem", () => {
     expect(writeText).toHaveBeenCalledWith("SOURCE_POLICY_BLOCKED · blocked-by-pattern\nblocked by managed policy: https://github.com/acme/market");
   });
 
+  it.each([["organization-policy", true], ["server-rules", false], ["press-required", false]] as const)(
+    "names the organization for a refused MCP server only when its policy refused: %s", (reason, organization) => {
+      render(<MarketplaceProblem testId="problem" subject={ENTRY_SUBJECT}
+        failure={{ code: "PACKAGE_POLICY_BLOCKED", message: "MCP server notes may not be installed", detail: { reason } }} />);
+      const problem = screen.getByTestId("problem");
+      expect(problem.getAttribute("data-tone") === "policy").toBe(organization);
+      expect(/조직|관리자/u.test(problem.textContent ?? "")).toBe(organization);
+    });
+
   it("asks before a warning's risk, and answers Continue or Cancel", () => {
     const onContinue = vi.fn();
     const onCancel = vi.fn();
