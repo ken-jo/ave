@@ -800,7 +800,7 @@ it("closes a waiting plugin operation grant card when the person switches the ex
     expect.objectContaining({ requestId: sent(IPC_APPROVAL_REQUEST)[0].id }),
   ]));
   expect(await result).toMatchObject([{
-    status: "rejected", reason: expect.objectContaining({ message: expect.stringContaining("extension switched off") }),
+    status: "rejected", reason: expect.objectContaining({ message: expect.stringContaining("operation grant denied (approval request cancelled)") }),
   }]);
   expect(mocks.issueInspectedPluginOperationGrant).not.toHaveBeenCalled();
   expect(capture.events.filter(({ event }) => event === "plugin_operation_decision")).toEqual([
