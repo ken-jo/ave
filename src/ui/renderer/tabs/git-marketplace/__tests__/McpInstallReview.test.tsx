@@ -77,12 +77,25 @@ describe("the lines of the window", () => {
     expect(screen.getByTestId("git-marketplace:mcp-runtime").textContent).toBe("실행할 명령npx");
   });
 
-  it("shows only the changed lines of a server in use, with the new pieces marked", () => {
+  it("shows only the changed parts of a server in use, each one whole and with the new pieces marked", () => {
     const old: McpRuntimeSpec = { ...STDIO, env: { LOG_LEVEL: "info", REGION: "eu" } };
     render(<McpInstallReview review={review({ ...old, env: { LOG_LEVEL: "debug", REGION: "eu" } }, { shownBefore: old, inUse: true })} />);
     const window = screen.getByTestId("git-marketplace:mcp-runtime");
-    expect(window.textContent).toBe('고정 환경 변수이전LOG_LEVEL="info"이후LOG_LEVEL="debug"');
+    expect(window.textContent).toBe('고정 환경 변수이전LOG_LEVEL="info"REGION="eu"이후LOG_LEVEL="debug"REGION="eu"');
     expect([...window.querySelectorAll("strong")].map((piece) => piece.textContent)).toEqual(['LOG_LEVEL="info"', 'LOG_LEVEL="debug"']);
+  });
+
+  it("says that a side has nothing only when it has nothing", () => {
+    const env = (value: Record<string, string>): McpRuntimeSpec => ({ transport: "stdio", command: "npx", env: value });
+    const between = (one: McpRuntimeSpec, other: McpRuntimeSpec) => {
+      render(<McpInstallReview review={review(other, { shownBefore: one, inUse: true })} />);
+      const text = screen.getByTestId("git-marketplace:mcp:env").textContent;
+      cleanup();
+      return text;
+    };
+    expect(between(env({ A: "1" }), env({ A: "1", B: "2" }))).toBe('이전A="1"이후A="1"B="2"');
+    expect(between(env({ A: "1", B: "2" }), env({ A: "1" }))).toBe('이전A="1"B="2"이후A="1"');
+    expect(between(env({}), env({ A: "1" }))).toBe('이전없음이후A="1"');
   });
 
   it("shows the unchanged lines too when the installed server was never approved", () => {

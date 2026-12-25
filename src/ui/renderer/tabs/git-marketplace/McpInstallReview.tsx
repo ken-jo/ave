@@ -70,14 +70,11 @@ export function McpInstallReview({ review }: { review: McpInstallReviewView }) {
     const oldLines = old?.lines ?? [];
     const same = JSON.stringify(oldLines) === JSON.stringify(lines);
     if (before && !same) {
-      const has = (list: Lines, line: string[]) => list.some((item) => JSON.stringify(item) === JSON.stringify(line));
-      const only = (list: Lines, other: Lines) => review.changesOnly && id === "env" ? list.filter((line) => !has(other, line)) : list;
-      const from = only(oldLines, lines), to = only(lines, oldLines);
       return [(
         <ReviewSection key={id} title={title}>
           <div className="grid grid-cols-[auto_1fr] items-baseline gap-x-2 gap-y-1" data-testid={`git-marketplace:mcp:${id}`}>
-            <span className="text-micro text-muted-foreground">{t("gitMarketplace.mcp.before")}</span><Code lines={from} other={to} />
-            <span className="text-micro text-muted-foreground">{t("gitMarketplace.mcp.after")}</span><Code lines={to} other={from} />
+            <span className="text-micro text-muted-foreground">{t("gitMarketplace.mcp.before")}</span><Code lines={oldLines} other={lines} />
+            <span className="text-micro text-muted-foreground">{t("gitMarketplace.mcp.after")}</span><Code lines={lines} other={oldLines} />
           </div>
         </ReviewSection>
       )];
