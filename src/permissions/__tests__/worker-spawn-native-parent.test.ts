@@ -7,7 +7,8 @@ vi.mock("../windows-extension-start-integrity.js", async original => ({
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { PassThrough } from "node:stream";
@@ -87,6 +88,20 @@ const { removeSuiteMxcStagingParent, suiteMxcStagingParent } = await import("../
 afterAll(removeSuiteMxcStagingParent);
 const { buildSafeChildEnv } = await import("../../tools/safe-env.js");
 const { __resetActiveWrappedWorkersForTest, runWithWindowsMxcWorkerParent, spawnWorker, withWorkerCommand, WorkerNotLaunchableError } = await import("../worker-spawn.js");
+
+// Without AVE_TEST_TMP_ROOT the run home lies under the account's own `.ave`, whose read boundary withholds the bootstrap's grant.
+let scratch = "";
+let runHome: string | undefined;
+beforeEach(() => {
+  scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-native-parent-")));
+  runHome = process.env.AVE_HOME;
+  process.env.AVE_HOME = join(scratch, "home");
+});
+afterEach(() => {
+  if (runHome === undefined) delete process.env.AVE_HOME;
+  else process.env.AVE_HOME = runHome;
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 const PLUGIN = "example-plugin";
 const bootstrapRoot = (): string => join(aveHome(), "..", "native-parent-bootstrap");
