@@ -30,6 +30,8 @@ const registryCommitGate = vi.hoisted(() => ({
   started: undefined as (() => void) | undefined,
   wait: undefined as Promise<void> | undefined,
   release: undefined as (() => void) | undefined,
+  /** Called instead of the next save. */
+  refuseNext: undefined as (() => never) | undefined,
 }));
 
 // Three 2 s stop attempts, separated by 100 ms and 200 ms retirement retries.
@@ -56,6 +58,9 @@ vi.mock("../../registry.js", async (importOriginal) => {
     updatePluginRegistry: async (
       ...args: Parameters<typeof actual.updatePluginRegistry>
     ) => {
+      const refuse = registryCommitGate.refuseNext;
+      registryCommitGate.refuseNext = undefined;
+      refuse?.();
       registryCommitGate.started?.();
       if (registryCommitGate.wait) await registryCommitGate.wait;
       return actual.updatePluginRegistry(...args);
@@ -528,6 +533,83 @@ export default async function createPlugin() {
     expect(runtime.listPluginCards()[0]).toMatchObject({ loadStatus: "disabled", active: false });
     const registry = JSON.parse(await readFile(registryPath, "utf-8")) as { plugins: { enabled: boolean }[] };
     expect(registry.plugins[0]?.enabled).toBe(false);
+  });
+
+  describe("a kept switch-on that does not take place", () => {
+    const saved = async () => (JSON.parse(await readFile(registryPath, "utf-8")) as { plugins: { enabled: boolean }[] }).plugins[0]?.enabled;
+
+    /** Switched off and on again while the old process outlives every stop attempt; its end then settles the switch-on. */
+    async function keepSwitchOn() {
+      const runtime = makeRuntime();
+      runtime.setGenerationAccess(makeLifecycle(runtime));
+      await runtime.startAll();
+      const instance = runtime.getRuntimeGenerationProjection("se-plugin")?.instance;
+      if (!instance?.stop) throw new Error("Plugin stop fixture is missing");
+      const originalStop = instance.stop.bind(instance);
+      let end!: () => void;
+      let failToEnd!: (error: Error) => void;
+      const ended = new Promise<void>((resolve, reject) => { end = resolve; failToEnd = reject; });
+      ended.catch(() => undefined);
+      const processEnded = new Promise<void>((resolve) => {
+        vi.spyOn(instance, "stop").mockImplementation(async () => {
+          await originalStop();
+          resolve();
+          await ended;
+        });
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const off = expect(runtime.setPluginEnabled("se-plugin", false)).rejects.toThrow("generation retirement failed");
+      await processEnded;
+      await vi.advanceTimersByTimeAsync(STOP_RETRY_WINDOW_MS);
+      await off;
+      const on = expect(runtime.setPluginEnabled("se-plugin", true)).rejects.toMatchObject({ code: "plugin-enable-deferred" });
+      await vi.advanceTimersByTimeAsync(STOP_RETRY_WINDOW_MS);
+      await on;
+      vi.useRealTimers();
+      expect(await saved()).toBe(true);
+      return { runtime, end, failToEnd };
+    }
+
+    /** Another program holds registry.json during the next save, as on Windows. */
+    function lockNextSave(during: () => void = () => undefined): { met: () => boolean } {
+      let met = false;
+      registryCommitGate.refuseNext = () => {
+        met = true;
+        during();
+        vi.spyOn(process, "platform", "get").mockReturnValueOnce("win32");
+        throw Object.assign(new Error("registry.json is in use"), { code: "EPERM" });
+      };
+      return { met: () => met };
+    }
+
+    it("is saved as off when the start is refused and the file is locked once", async () => {
+      const { end } = await keepSwitchOn();
+      const entry = join(installedDir, "se-plugin", "entry.mjs");
+      await writeFile(entry, `${await readFile(entry, "utf-8")}\n// changed after the install`);
+      const lock = lockNextSave();
+      end();
+      await vi.waitFor(async () => expect(await saved()).toBe(false), { timeout: 10_000 });
+      expect(lock.met()).toBe(true);
+    }, 20_000);
+
+    it("is saved as off when the old process fails to end and the file is locked once", async () => {
+      const { failToEnd } = await keepSwitchOn();
+      const lock = lockNextSave();
+      failToEnd(new Error("stop failed"));
+      await vi.waitFor(async () => expect(await saved()).toBe(false), { timeout: 10_000 });
+      expect(lock.met()).toBe(true);
+    }, 20_000);
+
+    it("stays saved as on when Ave quits while the file is locked", async () => {
+      const { runtime, failToEnd } = await keepSwitchOn();
+      let quit: Promise<unknown> | undefined;
+      const lock = lockNextSave(() => { quit = runtime.stopAll(); });
+      failToEnd(new Error("stop failed"));
+      await vi.waitFor(() => expect(lock.met()).toBe(true), { timeout: 10_000 });
+      await quit;
+      await withPluginInstallLock("se-plugin", async () => undefined);
+      expect(await saved()).toBe(true);
+    }, 20_000);
   });
 
   it("throws for an unknown plugin id", async () => {

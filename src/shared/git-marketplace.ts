@@ -363,6 +363,8 @@ export interface UpdatePlanView extends InstallPlanView {
   codeFreeChange: boolean;
   /** Return only reviewed bundled component identities and their displayed approval digests. */
   reviewComponents: ReviewComponentView[];
+  /** The extension stays switched off and this update adds background work, which is asked about at the switch-on. */
+  newBackgroundWorkAtSwitchOn?: true;
 }
 
 export type ReviewComponentView =
