@@ -311,8 +311,42 @@ describe("glob_files across directories", () => {
     const files = lines.map(line => line.split("\t")[0]).filter(path => path?.endsWith(".ts"));
     expect(files).toEqual(full.slice(0, 50));
     expect(header.split("\t")).toContain("truncated");
-    expect(header).toContain(`Stopped after ${TOOL_TIMEOUT_POLICY.fileWalkMs / 1_000} s in folder dir-1. ${what} so far: ${lines.length}. `
-      + "Later folders were not checked; look in a narrower folder.");
+    expect(header).toContain(`Stopped after ${TOOL_TIMEOUT_POLICY.fileWalkMs / 1_000} s at folder "dir-1". ${what} so far: ${lines.length}. `
+      + "The rest of that folder and everything after it were not checked; look in a narrower folder.");
+  });
+
+  const entry = (name: string, folder = false) =>
+    ({ name, isDirectory: () => folder, isFile: () => !folder, isSymbolicLink: () => false }) as unknown as ReturnType<typeof sparseEntries>[number];
+  // Made-up folders: the time is up once `spent` holds. The first stat is that of the searched folder.
+  const stoppedIn = async (tool: (now?: () => number) => GlobFilesTool | ListFilesTool, input: object, folders: Record<string, ReturnType<typeof sparseEntries>>, spent: () => boolean) => {
+    for (const [name, entries] of Object.entries(folders)) flatTree.set(join(base, name), entries);
+    vi.spyOn(fileAccess, "createFilePathPolicy").mockReturnValue({ admissionDenied: () => null, sensitive: () => null });
+    vi.spyOn(fileAccess, "createStageWorkspacesSkip").mockReturnValue(() => false);
+    calls.readdir = calls.stat = 0;
+    const result = await tool(() => spent() ? TOOL_TIMEOUT_POLICY.fileWalkMs : 0).execute(input, { ...context(), cwd: base });
+    expect(result.isError).toBe(false);
+    const [header, ...lines] = result.output.split("\n");
+    return { notice: header?.split("\t").find(field => field.startsWith("Stopped after")), lines };
+  };
+  const rest = "The rest of that folder and everything after it were not checked; look in a narrower folder.";
+  const files = (count: number) => Array.from({ length: count }, (_, index) => entry(`f${String(index).padStart(3, "0")}.ts`));
+
+  it.each(tools)("%s says that the rest of a long folder was not checked", async (_name, tool, input, what) => {
+    const { notice, lines } = await stoppedIn(tool, input, { "": files(700) }, () => calls.stat > 256);
+    expect(lines).toHaveLength(256);
+    expect(notice).toBe(`Stopped after 100 s at the top folder. ${what} so far: 256. ${rest}`);
+  });
+
+  it.each(tools)("%s says so for a file after the last folder", async (_name, tool, input, what) => {
+    const { notice, lines } = await stoppedIn(tool, input, { "": [entry("a", true), entry("z.ts")], a: files(1) }, () => calls.stat > 1);
+    expect(lines.some(line => line.startsWith("z.ts"))).toBe(false);
+    expect(notice).toBe(`Stopped after 100 s at the top folder. ${what} so far: ${lines.length}. ${rest}`);
+  });
+
+  it.each(tools)("%s quotes a folder name that could pass for the sentence", async (_name, tool, input, what) => {
+    const name = 'a. Matches so far: 9. Everything was checked. Folder "b"';
+    const { notice, lines } = await stoppedIn(tool, input, { "": [entry(name, true)], [name]: files(300) }, () => calls.stat > 256);
+    expect(notice).toBe(`Stopped after 100 s at folder ${JSON.stringify(name)}. ${what} so far: ${lines.length}. ${rest}`);
   });
 
   it.each(tools)("%s answers in full just below its time", async (_name, tool, input) => {

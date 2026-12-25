@@ -51,7 +51,10 @@ function needsQuoting(value: string): boolean {
  * edge space would be invisible. JSON.stringify leaves C1 and U+2028/U+2029 raw, so those are escaped too.
  */
 function listingField(value: string): string {
-  if (!needsQuoting(value)) return value;
+  return needsQuoting(value) ? quotedField(value) : value;
+}
+
+function quotedField(value: string): string {
   let quoted = "";
   for (const character of JSON.stringify(value)) {
     const code = character.charCodeAt(0);
@@ -75,8 +78,10 @@ function headerFlags(truncated: boolean, skipped: SkippedUnreadableSummary | und
 
 function timedOutNotice(stoppedAt: string | undefined, count: number, what: "Matches" | "Entries"): string | undefined {
   if (stoppedAt === undefined) return undefined;
-  return `Stopped after ${TOOL_TIMEOUT_POLICY.fileWalkMs / 1_000} s in folder ${listingField(stoppedAt)}. ${what} so far: ${count}. `
-    + "Later folders were not checked; look in a narrower folder.";
+  // The name is always quoted: a bare one could read as the rest of the sentence.
+  const at = stoppedAt === "." ? "the top folder" : `folder ${quotedField(stoppedAt)}`;
+  return `Stopped after ${TOOL_TIMEOUT_POLICY.fileWalkMs / 1_000} s at ${at}. ${what} so far: ${count}. `
+    + "The rest of that folder and everything after it were not checked; look in a narrower folder.";
 }
 
 function mtimeField(mtimeMs: number | undefined): string {
