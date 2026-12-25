@@ -256,6 +256,8 @@ export interface ExecutionStageContext {
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
   checkToolResult: ExecuteOptions["checkToolResult"];
+  /** Without the switch-off of the called extension: a result that is back is still checked to the end. */
+  turnAbortSignal: AbortSignal | undefined;
   toolResultTokenCap: ExecuteOptions["toolResultTokenCap"];
   toolOutputCaptureFactory?: ExecuteOptions["toolOutputCaptureFactory"];
   executionCwd: string;
@@ -332,6 +334,7 @@ export async function executeAuthorizedToolInvocation(
     a2aCausalContext,
     toolResultChunkReader,
     checkToolResult,
+    turnAbortSignal,
     toolResultTokenCap: requestedToolResultTokenCap,
     toolOutputCaptureFactory,
     executionCwd,
@@ -1962,7 +1965,7 @@ export async function executeAuthorizedToolInvocation(
 
   // The safety filter reads what the tool brought back before hooks, history and the model do. It decides nothing about the call.
   const isToolText = settledToolDetail !== undefined || (!isRefusalText && interruptionReason === undefined);
-  const checked = isToolText ? await checkToolResult?.({ name: toolUse.name, input: finalInput, content, tokenCap: resultTokenCap, signal: abortSignal }) : undefined;
+  const checked = isToolText ? await checkToolResult?.({ name: toolUse.name, input: finalInput, content, tokenCap: resultTokenCap, signal: turnAbortSignal }) : undefined;
   if (checked) {
     meta.safetyFilter = checked.mark;
     if (checked.content !== undefined) {

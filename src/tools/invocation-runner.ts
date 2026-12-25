@@ -3562,6 +3562,7 @@ async function runToolInvocationAttempt(
       a2aCausalContext,
       toolResultChunkReader,
       checkToolResult,
+      turnAbortSignal: callerAbortSignal,
       toolResultTokenCap,
       toolOutputCaptureFactory,
       executionCwd,

@@ -14,6 +14,7 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { PluginGenerationCoordinator, type ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import type { PluginRuntimeGenerationAccess } from "../../plugins/plugin-host-generation.js";
 import { createDynamicTool } from "../base.js";
+import type { ToolResultCheck } from "../executor-contract.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
@@ -59,8 +60,8 @@ async function harness(ask: boolean, work: (gate: ApprovalGate, manager: Permiss
   }));
   const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, new ScriptHookManager(), undefined, undefined, undefined, () => access);
   const events = collectPermissionEvents().events;
-  const run = () => executor.executeAll([{ id: "call-1", name: "probe", input: {} }],
-    { sessionId: "session-1", permissionContext: userPermissionContext() });
+  const run = (checkToolResult?: ToolResultCheck) => executor.executeAll([{ id: "call-1", name: "probe", input: {} }],
+    { sessionId: "session-1", permissionContext: userPermissionContext(), checkToolResult });
   const retire = vi.fn(async () => undefined);
   const switchOff = async () => await (await coordinator.commit(
     undefined, async () => undefined, retire, "probe-plugin", undefined, 20,
@@ -92,6 +93,19 @@ describe("a tool call whose extension the person switches off", () => {
     expect(result.content).toBe(BEGAN);
     expect(h.terminal()).toEqual(rows);
     expect(h.cards()).toEqual([]);
+  });
+
+  it("checks a result that came back before the switch-off to the end", async () => {
+    const asked = deferred<AbortSignal | undefined>();
+    const answer = deferred<void>();
+    const h = await harness(false, async () => "in time");
+    const running = h.run(async ({ signal }) => { asked.resolve(signal); await answer.promise; return undefined; });
+    const signal = await asked.promise;
+    await h.switchOff();
+    expect(signal?.aborted).not.toBe(true);
+    answer.resolve();
+    const [result] = await running;
+    expect(result.content).toContain("in time");
   });
 
   it("ends as never run while it waits at its own card, which leaves the page", async () => {
