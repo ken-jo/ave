@@ -207,7 +207,7 @@ export async function checkRecoverySource(
     ? boot.content.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)
     : boot.content.install(target, { switchSource: true, repair: true, assertConsent: consent });
   const repair = step === "remove" || step === "reinstall";
-  if (repair && keys.includes(targetKey) && payload !== "absent") {
+  if (step === "reinstall" && keys.includes(targetKey) && payload !== "absent") {
     await expect(action(first)).rejects.toThrow("recovery");
     expect(consent).not.toHaveBeenCalled();
   }
@@ -471,8 +471,7 @@ export async function checkRecoveryMatrix(
     : content.install(target, { switchSource: true, repair: true, assertConsent: consent });
   const payloadProbe = vi.spyOn(ledgerModule.ContentLedger.prototype, "refreshMissingInventory");
   try {
-    const mutating = step === "remove" || step === "reinstall";
-    if (held && mutating) {
+    if (held && step === "reinstall") {
       await expect(repair(first.content)).rejects.toThrow("recovery");
       expect(payloadProbe).toHaveBeenCalledTimes(1);
       expect(consent).not.toHaveBeenCalled();

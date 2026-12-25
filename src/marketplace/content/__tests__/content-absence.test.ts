@@ -559,6 +559,7 @@ describe("content inventory loss", () => {
           const next = await reopenRecovery(home, packages());
           expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
           expect(next.content.list().map((entry) => entry.name)).toEqual(["other-router"]);
+          expect(keys()).toEqual(storedKeys);
         }));
 
         it("asks for a restart once the last files are gone and only this run still pauses", () => withHome(async () => {
@@ -605,6 +606,24 @@ describe("content inventory loss", () => {
           if (opened) await removeByName(opened.content, "skill:fixture-skill").catch(() => undefined);
           expect(await fs.readdir(join(dir, ".installs"))).toHaveLength(1);
           expect(readFileSync(join(elsewhere, "keep.txt"), "utf8")).toBe("keep");
+        }));
+
+        it("removes nothing of a package that the organization requires", () => withHome(async () => {
+          await installThenLoseLedger(["skill"]);
+          const { content } = await reopenRecovery(options(), packages());
+          const required = { ...EMPTY_MARKETPLACE_POLICY, requiredInstalls: [{ kind: "skill" as const, name: "fixture-skill", source: "team-tools" }] };
+          await expect(content.uninstall("skill", "fixture-skill", required)).rejects.toMatchObject({ code: "PACKAGE_REQUIRED_BY_POLICY" });
+          expect(await fs.readdir(join(packages(), "skill", "fixture-skill", ".installs"))).toHaveLength(1);
+        }));
+
+        it("removes the files but leaves damaged settings and their pause alone", () => withHome(async () => {
+          await installThenLoseLedger(["provider"]);
+          await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), "{");
+          const { content } = await reopenRecovery(options(), packages());
+          await removeByName(content, "provider:fixture-router");
+          expect(existsSync(join(packages(), "provider", "fixture-router"))).toBe(false);
+          expect(readFileSync(settingsFilePath(fixture.root), "utf8")).toBe("{");
+          await expect(content.install(other(), {})).rejects.toThrow("recovery");
         }));
 
         it("removes nothing of packages in use when the ledger goes missing during a run", () => withHome(async () => {

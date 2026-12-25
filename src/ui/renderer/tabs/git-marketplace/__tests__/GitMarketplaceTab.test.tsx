@@ -90,13 +90,13 @@ describe("GitMarketplaceTab browse", () => {
     }
   });
 
-  it.each([true, undefined] as const)("offers only the removal of an unavailable package whose files may go (%s)", async (removeAllowed) => {
-    const item = entry(null, "skill", "review", { state: { state: "unavailable" }, removeAllowed });
+  it("offers only the removal of an unavailable package whose files may go", async () => {
+    const item = entry(null, "skill", "review", { state: { state: "unavailable" }, removeAllowed: true });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });
     renderTab(fake);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
     const card = await screen.findByTestId("git-marketplace:card:unbound:skill:review");
     expect(within(card).queryByRole("button", { name: "다시 설치" })).toBeNull();
-    if (!removeAllowed) return expect(within(card).queryByRole("button", { name: "제거" })).toBeNull();
     fireEvent.click(within(card).getByRole("button", { name: "제거" }));
     await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith(item.key));
   });

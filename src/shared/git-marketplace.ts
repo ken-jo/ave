@@ -198,7 +198,6 @@ export interface CatalogEntryView {
   incompatibility?: "host_protocol";
   /** The first source that offers a withheld package known only by name; absent when it can only be removed. */
   reinstallSourceId?: string;
-  /** An unavailable package whose files the person may still remove. */
   removeAllowed?: true;
   /** Required installs cannot be uninstalled or disabled. */
   required: boolean;

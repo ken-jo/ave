@@ -75,7 +75,7 @@ const port = {
   servedFile: () => null,
 };
 const runtime = (service: typeof port) => ({
-  store: { list: () => [], lifecycle: () => [], hasRecoveryHold: () => false } as unknown as ContentStore,
+  store: { list: () => [], lifecycle: () => [], hasRecoveryHold: () => false, restartEndsPause: () => false } as unknown as ContentStore,
   service,
   reload: async () => {},
   removeAgentPluginData: async () => {},
@@ -127,7 +127,7 @@ describe("registerMarketplaceContentHandlers", () => {
     registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
       ...runtime(port), store: {
         lifecycle: () => [{ state: "withheld-ambiguous", target: { kind: "provider", name: "fixture-router", canRepair } }],
-        hasRecoveryHold: () => false,
+        hasRecoveryHold: () => false, restartEndsPause: () => false,
       } as unknown as ContentStore,
     }));
     await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
@@ -142,7 +142,7 @@ describe("registerMarketplaceContentHandlers", () => {
     registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
       ...runtime(port), store: {
         lifecycle: () => named ? [{ state: "withheld-ambiguous", target: { kind: "provider", name: "fixture-router", canRepair: false } }] : [],
-        hasRecoveryHold: () => true,
+        hasRecoveryHold: () => true, restartEndsPause: () => false,
       } as unknown as ContentStore,
     }));
     await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
