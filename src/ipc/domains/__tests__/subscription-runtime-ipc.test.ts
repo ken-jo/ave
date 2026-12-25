@@ -10,6 +10,7 @@ import { MAX_COMPOSER_ATTACHMENT_COUNT, MAX_COMPOSER_IMAGE_BYTES } from "../../.
 import { SETTINGS } from "../../../shared/ipc-channels.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { deferred } from "../../../__tests__/test-helpers.js";
+import { setupCommittedAveHome } from "../../../__tests__/support/committed-ave-home.js";
 import { repairTestEncryption } from "../../../__tests__/support/package-repair-encryption.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
@@ -357,52 +358,56 @@ describe("common subscription runtime IPC", () => {
     expect(paneLoop.abortCurrentTurn).not.toHaveBeenCalled();
   });
 
-  it("stops the running turn of a chat group on a switch, and its next turn uses the new choice", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "chat-group-switch-"));
-    try {
-      const settingsService = new SettingsService({ userDataPath: dir, encryption: repairTestEncryption });
-      await settingsService.setSecret("llm.apiKey.openai", "fixture-key");
-      await settingsService.patch({ llm: { provider: "openai", vendors: { openai: { model: "gpt-5" } } } });
-      const requested = deferred<void>();
-      const finish = deferred<void>();
-      apiTurn.mockImplementation(async function* ({ abortSignal }: StreamTurnParams) {
-        yield { type: "text_delta", text: "Partial" };
-        requested.resolve();
-        await Promise.race([finish.promise, new Promise((stop) => abortSignal?.addEventListener("abort", stop))]);
-        yield { type: "message_complete", stopReason: "end_turn" };
-      });
-      const group = new ConversationLoop(makeConversationLoopDeps({
-        settingsService,
-        toolRegistry: new ToolRegistry(),
-        subscriptionProviderFactory: (selection) => ({
-          vendor: "openai",
-          subscriptionRuntime: selection,
-          async *streamTurn() {
-            yield { type: "text_delta", text: "From the subscription" };
-            yield { type: "message_complete", stopReason: "end_turn" };
-          },
-        }) as never,
-      }));
-      await group.refreshProvider();
-      const main = makeDeps();
-      const deps = { ...main, settingsService, listChatGroupLoops: () => [main.conversationLoop, group] };
-      const { registerSettingsHandlers } = await import("../settings.js");
-      registerSettingsHandlers(deps as never);
+  describe("with a real chat group", () => {
+    setupCommittedAveHome("chat-group-switch-home-");
 
-      const running = group.runTurn("Hello.", undefined, undefined, userKeyboardTurn());
-      await requested.promise;
-      await expect(invoke("ave:settings:subscription:use-for-chat", "codex", "gpt-5")).resolves.toMatchObject({ ok: true });
-      finish.resolve();
-      await expect(running).resolves.toMatchObject({ stopReason: "interrupted", text: "Partial" });
-      // The group list names the main chat too.
-      expect(main.conversationLoop.abortCurrentTurn).toHaveBeenCalledOnce();
+    it("stops the running turn of a chat group on a switch, and its next turn uses the new choice", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "chat-group-switch-"));
+      try {
+        const settingsService = new SettingsService({ userDataPath: dir, encryption: repairTestEncryption });
+        await settingsService.setSecret("llm.apiKey.openai", "fixture-key");
+        await settingsService.patch({ llm: { provider: "openai", vendors: { openai: { model: "gpt-5" } } } });
+        const requested = deferred<void>();
+        const finish = deferred<void>();
+        apiTurn.mockImplementation(async function* ({ abortSignal }: StreamTurnParams) {
+          yield { type: "text_delta", text: "Partial" };
+          requested.resolve();
+          await Promise.race([finish.promise, new Promise((stop) => abortSignal?.addEventListener("abort", stop))]);
+          yield { type: "message_complete", stopReason: "end_turn" };
+        });
+        const group = new ConversationLoop(makeConversationLoopDeps({
+          settingsService,
+          toolRegistry: new ToolRegistry(),
+          subscriptionProviderFactory: (selection) => ({
+            vendor: "openai",
+            subscriptionRuntime: selection,
+            async *streamTurn() {
+              yield { type: "text_delta", text: "From the subscription" };
+              yield { type: "message_complete", stopReason: "end_turn" };
+            },
+          }) as never,
+        }));
+        await group.refreshProvider();
+        const main = makeDeps();
+        const deps = { ...main, settingsService, listChatGroupLoops: () => [main.conversationLoop, group] };
+        const { registerSettingsHandlers } = await import("../settings.js");
+        registerSettingsHandlers(deps as never);
 
-      await expect(group.runTurn("Again.", undefined, undefined, userKeyboardTurn()))
-        .resolves.toMatchObject({ stopReason: "end_turn", text: "From the subscription" });
-      expect(apiTurn).toHaveBeenCalledOnce();
-    } finally {
-      await cleanupTmpDir(dir);
-    }
+        const running = group.runTurn("Hello.", undefined, undefined, userKeyboardTurn());
+        await requested.promise;
+        await expect(invoke("ave:settings:subscription:use-for-chat", "codex", "gpt-5")).resolves.toMatchObject({ ok: true });
+        finish.resolve();
+        await expect(running).resolves.toMatchObject({ stopReason: "interrupted", text: "Partial" });
+        // The group list names the main chat too.
+        expect(main.conversationLoop.abortCurrentTurn).toHaveBeenCalledOnce();
+
+        await expect(group.runTurn("Again.", undefined, undefined, userKeyboardTurn()))
+          .resolves.toMatchObject({ stopReason: "end_turn", text: "From the subscription" });
+        expect(apiTurn).toHaveBeenCalledOnce();
+      } finally {
+        await cleanupTmpDir(dir);
+      }
+    });
   });
 
   it("keeps the running turn of a chat group when a save switches nothing", async () => {
