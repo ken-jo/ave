@@ -196,6 +196,8 @@ export interface CatalogEntryView {
   state: PackageStateView;
   /** Installed versions excluded from the source remain removable with a compatibility explanation. */
   incompatibility?: "host_protocol";
+  /** The first source that offers a withheld package known only by name; absent when it can only be removed. */
+  reinstallSourceId?: string;
   /** Required installs cannot be uninstalled or disabled. */
   required: boolean;
   runsCode: boolean;

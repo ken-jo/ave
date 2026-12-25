@@ -342,7 +342,7 @@ export class ContentStore {
   }
 
   lifecycle(): PackageLifecycle[] {
-    return this.ledger.states();
+    return [...this.ledger.states(), ...this.ledger.leftovers().map((target): PackageLifecycle => ({ state: "withheld-ambiguous", target, retained: [] }))];
   }
 
   hasRecoveryHold(): boolean {
@@ -355,7 +355,7 @@ export class ContentStore {
 
   hasVerifiedInventory(): boolean {
     return this.ledger.selectionDurable && !this.hasRecoveryHold() && !this.ledger.missing
-      && this.lifecycle().every((state) => state.state === "settled" && !state.pendingRollback || state.state === "removed");
+      && this.ledger.states().every((state) => state.state === "settled" && !state.pendingRollback || state.state === "removed");
   }
 
   hasCurrentInventory(): boolean {
@@ -491,9 +491,11 @@ export class ContentStore {
           await select?.();
         }
         if (previous && !admission) this.removeWhenRetired(previous, activated.retired);
+        await this.ledger.collectLeftover(entry);
         return { action, entry };
       } catch (error) {
-        const discarded = admission && await this.ledger.discardRefusedFirstRevision(entry).catch((error: unknown) => {
+        // A refused repair keeps its intent, so that the next attempt or start can finish it.
+        const discarded = admission && !admission.repairBasis && await this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
           log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
           return false;
         });
@@ -587,6 +589,12 @@ export class ContentStore {
         throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content selection changed before removal");
       }
       validateRemoval?.();
+      const leftover = this.ledger.leftovers().find((target) => target.kind === kind && target.name === name);
+      if (leftover) {
+        assertNotRequiredByPolicy(policy, kind, name, requiredByPolicy(policy, kind, name)?.source ?? null, "uninstall");
+        await this.ledger.removeLeftover(kind, name);
+        return leftover;
+      }
       const state = this.ledger.lifecycle(kind, name);
       if (state.state === "removed" || state.state === "settled" && !state.generation) return null;
       if (state.state === "replacing" || state.state === "settled" && state.pendingRollback

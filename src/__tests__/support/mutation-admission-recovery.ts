@@ -528,9 +528,7 @@ export async function checkRecoveryMatrix(
     const repaired = ready === first ? await reopenRecovery(options, packageRoot)
       : await recoveryRuntime(ready.settings, packageRoot);
     const settled = JSON.parse(readFileSync(ledgerPath, "utf8"));
-    // The ledger records its selection publication mode on Windows only.
-    if (process.platform === "win32") expect(settled).toMatchObject({ version: 3, selectionPublication: "write-through", settingsRevisions });
-    else expect(settled).toMatchObject({ version: 3, settingsRevisions });
+    expect(settled).toMatchObject({ version: 3, selectionPublication: process.platform === "win32" ? "write-through" : "rename", settingsRevisions });
     expect(settled).not.toHaveProperty("settingsRepairs");
     expect(repaired.settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: { [targetKey]: freshId } });
     const remaining = keys.filter((key) => key !== targetKey);
