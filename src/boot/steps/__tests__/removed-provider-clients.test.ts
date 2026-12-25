@@ -26,6 +26,11 @@ import { wireReviewerAndPermissions } from "../reviewer-permission-wiring.js";
 
 const sent = vi.hoisted((): Array<{ baseUrl: string | undefined; apiKey: string }> => []);
 
+// The address check resolves names; a test must not ask the real resolver.
+vi.mock("node:dns", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:dns")>(),
+  promises: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
+}));
 vi.mock("../../../engine/llm/provider-factory.js", async (original) => ({
   ...await original<typeof import("../../../engine/llm/provider-factory.js")>(),
   createProvider: ({ vendor, baseUrl, apiKey }: ProviderConfig) => ({

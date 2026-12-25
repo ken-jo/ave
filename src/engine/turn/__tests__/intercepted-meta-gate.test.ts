@@ -14,6 +14,8 @@ function gateSelf(
   } as unknown as LoopContext;
 }
 
+const NOTHING_OFFERED = { loaded: [], heldBack: [], definition: () => undefined };
+
 describe("intercepted meta gate — direct user", () => {
   it("uses the ordinary meta route for direct user operations", async () => {
     const requestAndWait = vi.fn();
@@ -30,6 +32,7 @@ describe("intercepted meta gate — direct user", () => {
       undefined,
       "llm-tool-arg",
       "user-session",
+      NOTHING_OFFERED,
     );
 
     expect(result.approved).toEqual(toolUses);
@@ -53,6 +56,7 @@ describe("intercepted meta gate — sub-agent ask", () => {
       "sub-agent helper",
       "llm-tool-arg",
       "sub-session",
+      NOTHING_OFFERED,
     );
 
     expect(result.approved).toEqual(toolUses);
