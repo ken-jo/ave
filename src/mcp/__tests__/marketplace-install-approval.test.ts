@@ -1,0 +1,322 @@
+/** Installing a server from the marketplace approves it, through the real installer, MCP manager and policy file. */
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { McpInstaller } from "../../marketplace/app/mcp-installer.js";
+import type { McpInstallPress } from "../../marketplace/app/ports.js";
+import type { ResolvedMcpServer } from "../../marketplace/resolve/mcp.js";
+import { __resetSandboxRequestedAtBootForTest, setPluginWorkerConfinementRequestedAtBoot } from "../../permissions/sandbox-capability.js";
+import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
+import type { McpRuntimeSpec } from "../../plugins/types.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { McpGovernance } from "../mcp-governance.js";
+import { McpManager } from "../mcp-manager.js";
+import type { McpServerConfig } from "../types.js";
+
+const { started } = vi.hoisted(() => ({ started: [] as McpServerConfig[] }));
+vi.mock("../mcp-client.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../mcp-client.js")>();
+  class ProgramClient {
+    private status = "disconnected";
+    readonly isStdio = true;
+    constructor(private readonly config: McpServerConfig) {}
+    async connect() { this.status = "connected"; started.push(this.config); }
+    async disconnect() { this.status = "disconnected"; }
+    setPublicationTargets() {}
+    getState() { return { id: this.config.id, status: this.status, registeredTools: [] }; }
+  }
+  return { ...actual, McpClient: new Proxy(actual.McpClient, {
+    construct: (target, args) => args[0].transport === "stdio" ? new ProgramClient(args[0]) : Reflect.construct(target, args),
+  }) };
+});
+
+registerConfigurationOwner();
+withSourceHostResources();
+
+const PUBLIC_URL = "https://93.184.216.34/mcp";
+const stored = new Map<string, string>();
+const secrets = {
+  getSecret: async (key: string) => stored.get(key) ?? null,
+  setSecret: async (key: string, value: string) => { stored.set(key, value); },
+  deleteSecret: async (key: string) => { stored.delete(key); },
+};
+let root: string;
+let home: string;
+let close = () => {};
+let server: Server | undefined;
+
+beforeEach(async () => {
+  stored.clear();
+  started.length = 0;
+  root = await mkdtemp(join(tmpdir(), "ave-mcp-install-"));
+  if (process.platform === "win32") ({ home, close } = bootWindowsHomeDriftFixture(root));
+  else {
+    home = join(root, "home");
+    vi.stubEnv("AVE_HOME", home);
+    close = () => { vi.unstubAllEnvs(); };
+  }
+  setPluginWorkerConfinementRequestedAtBoot(false);
+});
+afterEach(async () => {
+  __resetSandboxRequestedAtBootForTest();
+  await new Promise<void>((resolve) => { if (server) { server.closeAllConnections(); server.close(() => resolve()); } else resolve(); });
+  server = undefined;
+  close();
+  await rm(root, { recursive: true, force: true });
+});
+
+const RULES = { maxServersTotal: 10, blockedUrlPatterns: [], allowedUrlPatterns: [], policyRefreshIntervalMs: 1_800_000 };
+async function policyFile(globalRules: object | undefined, servers: object[] = []) {
+  await writeFile(join(root, "policy.json"), JSON.stringify({ version: "1.0", defaultPolicy: "deny", servers, ...(globalRules ? { globalRules } : {}) }));
+}
+
+function open(networkFetch: typeof fetch = unusedNetworkFetch) {
+  const installRoot = join(home, "mcp");
+  const governance = new McpGovernance(join(root, "policy.json"));
+  const manager = new McpManager(governance, new ToolRegistry(), networkFetch, join(installRoot, "servers.json"),
+    undefined, undefined, secrets);
+  const installer = new McpInstaller({
+    recordsPath: join(home, "packages", "mcp-installs.json"), dataRoot: join(home, "mcp-data"), nodePath: process.execPath, manager,
+    files: new PluginArtifactStore({ installRoot, cacheRoot: join(installRoot, ".cache") }),
+  });
+  return { governance, manager, installer };
+}
+
+const program = (label: string): McpRuntimeSpec => ({ transport: "stdio", command: process.execPath, args: ["notes.js", label] });
+function release(version: string, runtime = program(version)): ResolvedMcpServer {
+  const commit = "a".repeat(40);
+  return {
+    plan: { sourceId: "fixture", sourceOrigin: "custom", snapshotCommit: commit, versionCommit: commit,
+      packagePath: "mcp/notes", kind: "mcp", name: "notes", version, minAppVersion: "0.0.0" },
+    from: "descriptor", runtime, packageFiles: null,
+  };
+}
+const press = (shownBefore: McpInstallPress["shownBefore"] = null): McpInstallPress => ({ stands: () => true, shownBefore });
+const refused = (reason: string) => ({ code: "PACKAGE_POLICY_BLOCKED", detail: { reason } });
+
+const savedServers = async (): Promise<McpServerConfig[]> =>
+  existsSync(join(home, "mcp", "servers.json")) ? JSON.parse(await readFile(join(home, "mcp", "servers.json"), "utf8")).servers : [];
+const trusted = async (manager: McpManager) => (await manager.getManagementState()).servers.notes?.trusted;
+async function choose(manager: McpManager, mode: "on" | "off") {
+  const { fingerprint, image } = (await manager.getManagementState()).servers.notes ?? {};
+  if (!image) throw new Error("Expected a reviewed image");
+  await manager.startServer("notes", fingerprint, mode === "off" ? { mode, image: image.identity } : { mode }, () => true);
+}
+
+describe("where the organization leaves the choice to the person", () => {
+  it.each([
+    ["no policy file", undefined],
+    ["a policy file that allows servers the person approves", { ...RULES, allowUserApprovedServers: true }],
+  ])("installs, starts and keeps a pressed server with %s", async (_what, rules) => {
+    if (rules) await policyFile(rules);
+    const { manager, installer } = open();
+    installer.admit("notes", program("1.0.0"), true);
+
+    await expect(installer.install(release("1.0.0"), { switchSource: false, press: press() })).resolves.toMatchObject({ connectionWarning: null });
+
+    expect(started).toHaveLength(1);
+    await expect(trusted(manager)).resolves.toBe(true);
+    await expect(open().manager.connectAll()).resolves.toMatchObject({ connected: ["notes"] });
+  });
+
+  it("does the same for a pasted definition", async () => {
+    const { manager, installer } = open();
+    await expect(installer.installUnbound("notes", program("1.0.0"), press())).resolves.toEqual({ connectionWarning: null });
+    await expect(trusted(manager)).resolves.toBe(true);
+  });
+
+  it("installs nothing that no press stands behind", async () => {
+    const { installer } = open();
+    expect(() => installer.admit("notes", program("1.0.0"))).toThrow(expect.objectContaining(refused("press-required")));
+    await expect(installer.install(release("1.0.0"), { switchSource: false })).rejects.toMatchObject(refused("press-required"));
+    await expect(installer.installUnbound("notes", program("1.0.0"))).rejects.toMatchObject(refused("press-required"));
+    await expect(savedServers()).resolves.toEqual([]);
+    expect(started).toEqual([]);
+  });
+
+  it("installs nothing when the press ends before the approval is saved", async () => {
+    const { installer } = open();
+    const stands = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    await expect(installer.install(release("1.0.0"), { switchSource: false, press: { stands, shownBefore: null } }))
+      .rejects.toMatchObject(refused("press-required"));
+    await expect(savedServers()).resolves.toEqual([]);
+    expect(started).toEqual([]);
+    expect([...stored.keys()].filter((key) => key.includes("trust"))).toEqual([]);
+  });
+
+  it("still refuses a definition that breaks Ave's own rules, without naming an organization", async () => {
+    const { installer } = open();
+    const runtime: McpRuntimeSpec = { transport: "http", url: "https://notes.ngrok.io/mcp" };
+    expect(() => installer.admit("notes", runtime, true)).toThrow(expect.objectContaining(refused("server-rules")));
+    await expect(installer.installUnbound("notes", runtime, press())).rejects.toMatchObject(refused("server-rules"));
+  });
+});
+
+describe("where a policy file does not say that people may approve servers", () => {
+  it.each([
+    ["leaves the field out", RULES],
+    ["has no rules at all", undefined],
+    ["forbids it", { ...RULES, allowUserApprovedServers: false }],
+  ])("refuses a pressed server when the file %s", async (_what, rules) => {
+    await policyFile(rules);
+    const { installer } = open();
+    expect(() => installer.admit("notes", program("1.0.0"), true)).toThrow(expect.objectContaining(refused("organization-policy")));
+    await expect(installer.install(release("1.0.0"), { switchSource: false, press: press() })).rejects.toMatchObject(refused("organization-policy"));
+    await expect(savedServers()).resolves.toEqual([]);
+    expect(started).toEqual([]);
+  });
+
+  it("refuses when the file cannot be read as a policy", async () => {
+    await writeFile(join(root, "policy.json"), "{");
+    await expect(open().installer.install(release("1.0.0"), { switchSource: false, press: press() })).rejects.toMatchObject(refused("organization-policy"));
+  });
+
+  it("installs a server the file lists, with or without a press, and records no approval of the person", async () => {
+    await policyFile(RULES, [{ id: "notes", name: "notes", status: "approved", transport: "stdio", allowedCommands: [process.execPath],
+      requiredAuth: "none", tlsRequired: false, allowedCapabilities: ["tools"] }]);
+    const { installer } = open();
+    await expect(installer.install(release("1.0.0"), { switchSource: false })).resolves.toMatchObject({ connectionWarning: null });
+    await expect(installer.install(release("2.0.0"), { switchSource: false, press: press(program("1.0.0")) })).resolves.toMatchObject({ connectionWarning: null });
+    expect([...stored].filter(([key, value]) => key.includes("trust") && value)).toEqual([]);
+  });
+});
+
+describe("an update", () => {
+  async function installed() {
+    const opened = open();
+    await opened.installer.install(release("1.0.0"), { switchSource: false, press: press() });
+    return opened;
+  }
+  const update = async (installer: McpInstaller) =>
+    installer.install(release("2.0.0"), { switchSource: false, press: press(await installer.installedRuntime("notes")) });
+
+  it("approves the new definition when the window showed the installed one beside it", async () => {
+    const { manager, installer } = await installed();
+    await expect(update(installer)).resolves.toMatchObject({ connectionWarning: null });
+    await expect(trusted(manager)).resolves.toBe(true);
+    expect(started.at(-1)).toMatchObject({ args: ["notes.js", "2.0.0"] });
+  });
+
+  it("approves nothing when the window showed another old definition", async () => {
+    const { manager, installer } = await installed();
+    started.length = 0;
+    await installer.install(release("2.0.0"), { switchSource: false, press: press(program("0.9.0")) });
+    await expect(trusted(manager)).resolves.toBe(false);
+    expect(started).toEqual([]);
+  });
+
+  it("approves nothing when the settings were edited by hand", async () => {
+    await installed();
+    const path = join(home, "mcp", "servers.json");
+    const document = JSON.parse(await readFile(path, "utf8"));
+    document.servers[0].args.push("--extra");
+    await writeAuthorityFileAtomicAtPath(path, JSON.stringify(document));
+    const { manager, installer } = open();
+    await expect(installer.installedRuntime("notes")).resolves.toBeUndefined();
+    started.length = 0;
+    await update(installer);
+    await expect(trusted(manager)).resolves.toBe(false);
+    expect(started).toEqual([]);
+  });
+
+  it("approves nothing without a press", async () => {
+    const { manager, installer } = await installed();
+    started.length = 0;
+    await installer.install(release("2.0.0"), { switchSource: false });
+    await expect(trusted(manager)).resolves.toBe(false);
+    expect(started).toEqual([]);
+  });
+
+  it("changes nothing when the press ends before the approval is saved", async () => {
+    const { installer } = await installed();
+    const stands = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    await expect(installer.install(release("2.0.0"), { switchSource: false, press: { stands, shownBefore: program("1.0.0") } }))
+      .rejects.toMatchObject(refused("press-required"));
+    expect((await installer.list())[0]).toMatchObject({ version: "1.0.0" });
+    await expect(savedServers()).resolves.toMatchObject([{ args: ["notes.js", "1.0.0"] }]);
+  });
+
+  it("approves nothing once a policy file no longer says so", async () => {
+    const { governance, manager, installer } = await installed();
+    await policyFile(RULES);
+    governance.reloadPolicy();
+    started.length = 0;
+    await installer.install(release("2.0.0"), { switchSource: false, press: press(program("1.0.0")) });
+    await expect(trusted(manager)).resolves.toBe(false);
+    expect(started).toEqual([]);
+  });
+
+  it("keeps isolation on and approves", async () => {
+    const { manager, installer } = await installed();
+    await choose(manager, "on");
+    await update(installer);
+    expect((await savedServers())[0]).toMatchObject({ sandboxEnabled: true });
+    await expect(trusted(manager)).resolves.toBe(true);
+  });
+
+  it("keeps isolation off and leaves the approval to Settings", async () => {
+    const { manager, installer } = await installed();
+    await choose(manager, "off");
+    started.length = 0;
+    await update(installer);
+    expect((await savedServers())[0]).toMatchObject({ sandboxEnabled: false });
+    await expect(trusted(manager)).resolves.toBe(false);
+    expect(started).toEqual([]);
+  });
+});
+
+describe("a server at an address", () => {
+  async function ownServer(): Promise<{ route: typeof fetch; methods: string[] }> {
+    const methods: string[] = [];
+    server = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        if (request.method !== "POST") { response.writeHead(405).end(); return; }
+        const { id, method, params } = JSON.parse(body);
+        methods.push(method);
+        if (id === undefined) { response.writeHead(202).end(); return; }
+        const result = method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "own", version: "1" } }
+          : method === "tools/list" ? { tools: [{ name: "look_up", description: "Look up", inputSchema: { type: "object" } }] } : undefined;
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id, ...(result ? { result } : { error: { code: -32601, message: "Method not found" } }) }));
+      });
+    });
+    await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    return { methods, route: (input, init) => {
+      if (String(input) !== PUBLIC_URL) throw new Error(`Unexpected address ${String(input)}`);
+      return fetch(`http://127.0.0.1:${port}/mcp`, init);
+    } };
+  }
+
+  it("connects after one press and offers its tools", async () => {
+    const { route, methods } = await ownServer();
+    const { manager, installer } = open(route);
+    await expect(installer.installUnbound("notes", { transport: "http", url: PUBLIC_URL }, press())).resolves.toEqual({ connectionWarning: null });
+    expect(methods).toContain("tools/list");
+    await expect(trusted(manager)).resolves.toBe(true);
+    await manager.killSwitch("notes");
+  });
+
+  it("does not connect to this computer", async () => {
+    const reached = vi.fn();
+    server = createServer((_request, response) => { reached(); response.end(); });
+    await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const { installer } = open(fetch);
+    const outcome = await installer.installUnbound("notes", { transport: "http", url: `https://127.0.0.1:${port}/mcp` }, press())
+      .catch((error: Error) => error);
+    expect(outcome).not.toEqual({ connectionWarning: null });
+    expect(reached).not.toHaveBeenCalled();
+  });
+});

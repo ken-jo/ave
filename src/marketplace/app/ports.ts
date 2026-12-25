@@ -114,16 +114,26 @@ export interface ContentInstallerPort {
   uninstall(kind: PackageKind, name: string, options?: { removeData: boolean; expectedSelection?: LedgerEntry; validateRemoval?: () => void }): Promise<void>;
 }
 
+/** A person's press on Install or Update, and what the window showed as the server's earlier definition. */
+export interface McpInstallPress {
+  /** Asked again when the approval is saved. */
+  stands(): boolean;
+  /** Null: no earlier server. Undefined: the window could not show it, so nothing is approved. */
+  shownBefore: McpRuntimeSpec | null | undefined;
+}
+
 export interface McpInstallerPort {
   list(): Promise<InstalledRecord[]>;
   /** Null when this installer does not own the server. */
   baseline(name: string): Promise<ConsentFingerprint | null>;
-  /** PACKAGE_POLICY_BLOCKED when the MCP governance policy would refuse the server: checked when a plan is made and again at install. */
-  admit(name: string, runtime: McpRuntimeSpec): void;
+  /** PACKAGE_POLICY_BLOCKED when the server may not be installed: checked when a plan is made and again at install. */
+  admit(name: string, runtime: McpRuntimeSpec, pressed?: boolean): void;
+  /** Null when this installer does not own the server; undefined when its settings are no longer the recorded ones. */
+  installedRuntime(name: string): Promise<McpRuntimeSpec | null | undefined>;
   /** `connectionWarning`: the server was added but its first connection failed. */
-  install(resolved: ResolvedMcpServer, options: { switchSource: boolean }): Promise<{ action: InstallAction; connectionWarning: string | null }>;
+  install(resolved: ResolvedMcpServer, options: { switchSource: boolean; press?: McpInstallPress }): Promise<{ action: InstallAction; connectionWarning: string | null }>;
   /** Pasted server specs are bound to no source. */
-  installUnbound(name: string, runtime: McpRuntimeSpec): Promise<{ connectionWarning: string | null }>;
+  installUnbound(name: string, runtime: McpRuntimeSpec, press?: McpInstallPress): Promise<{ connectionWarning: string | null }>;
   /** Remove data only on request; otherwise return the kept directory. */
   uninstall(name: string, options: { removeData: boolean }): Promise<{ keptDataDir: string | null }>;
 }

@@ -2700,11 +2700,28 @@ export class McpManager {
   }
 
   /** Serialize additions, persist before connecting, and reject duplicate ids. */
-  validateConfig(config: McpServerConfig): ValidationResult {
-    return this.governance.validateServer(config);
+  /** `pressed`: a person installs the server from a window that shows it. */
+  validateConfig(config: McpServerConfig, pressed = false): ValidationResult {
+    return pressed && this.governance.leavesInstallsToUser() ? this.governance.validateUserConfig(config) : this.governance.validateServer(config);
   }
 
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" }): Promise<McpConfigMutationResult> {
+  hasPolicyFile(): boolean {
+    return this.governance.getUserServerPolicy().policyStatus !== "absent";
+  }
+
+  /** Whether the saved definition is the one its package recorded, apart from the isolation choice. */
+  async matchesInstallRecord(recorded: McpServerConfig): Promise<boolean> {
+    const saved = (await this.loadFromConfig()).find(({ id }) => id === recorded.id);
+    if (!saved) return false;
+    const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath) : undefined;
+    if (selection) return Object.hasOwn(selection.packages, saved.id) && selectedMcpPackageMatchesLaunch(selection, saved);
+    const { sandboxEnabled: _isolation, ...definition } = saved;
+    return userServerFingerprint(definition) === userServerFingerprint(recorded);
+  }
+
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both";
+    /** Approves the saved definition as Settings does; throws once the person's press no longer stands. */
+    approve?: () => void }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -2734,6 +2751,7 @@ export class McpManager {
     let normalizedConfig = structuredClone({ ...config, id: normalizedId }) as McpServerConfig;
     let packageUpdate = transaction?.packageRevision && { id: normalizedId, revision: transaction.packageRevision };
     let requiresTrust = false;
+    let trust: string | null = null;
 
     const pending = await this.withConfigLock(async () => {
       const save = async () => {
@@ -2767,12 +2785,17 @@ export class McpManager {
             packageUpdate = { id: normalizedId, revision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(normalizedConfig, revision) } };
           }
         }
+        // Off is given to one reviewed program, in Settings only.
+        if (requiresTrust && transaction?.approve && normalizedConfig.sandboxEnabled !== false && this.governance.leavesInstallsToUser()) {
+          transaction.approve();
+          trust = userServerFingerprint(normalizedConfig);
+        }
         const updated = exists
           ? existing.map((server) => server.id === normalizedId ? normalizedConfig : server)
           : [...existing, normalizedConfig];
         return this.commitServerMutation(updated, new Map([
           [serverApiKeySecretId(normalizedId), normalizedConfig.apiKey === undefined ? null : validatedApiKey(normalizedConfig.apiKey)],
-          [userServerTrustSecretId(normalizedId), null],
+          [userServerTrustSecretId(normalizedId), trust],
         ]), transaction?.afterSave, packageUpdate);
       };
       try {
@@ -2794,7 +2817,7 @@ export class McpManager {
     });
     if (pending) return pending;
     try {
-      if (requiresTrust || normalizedConfig.sandboxEnabled !== undefined) {
+      if (trust === null && (requiresTrust || normalizedConfig.sandboxEnabled !== undefined)) {
         if (transaction?.replaceExisting) await this.killSwitch(normalizedId);
         return { connected: false, requiresTrust: true };
       }

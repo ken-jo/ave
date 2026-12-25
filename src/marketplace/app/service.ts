@@ -107,7 +107,7 @@ import { OperationLock } from "./operation-lock.js";
 import { withMarketplaceInstall } from "./install-lifecycle.js";
 import { KeyedMutex, type MutexLease } from "./keyed-mutex.js";
 import { Tickets } from "./tickets.js";
-import { contentInstallRecord, type ComponentApprovalState, type InstallerPorts, type InstalledRecord, type TokenStore } from "./ports.js";
+import { contentInstallRecord, type ComponentApprovalState, type InstallerPorts, type InstalledRecord, type McpInstallPress, type TokenStore } from "./ports.js";
 import {
   authorityDelta,
   authorityView,
@@ -157,8 +157,8 @@ type HeldPlan = { policyDigest: string; folder: CapturedFolder | null } & (
   /** Execution reuses these reviewed bytes without another download. */
   | { kind: "plugin"; plan: PluginInstallPlan; switchSource: boolean; installed: InstallIdentity; staged?: StagedPluginArtifact; dependencyReview?: string; backgroundReview?: string }
   | { kind: "content"; plan: ContentPlan; switchSource: boolean; adopt: boolean; installed: InstallIdentity; staged?: StagedContent }
-  | { kind: "mcp"; resolved: ResolvedMcpServer; switchSource: boolean; installed: InstallIdentity }
-  | { kind: "mcp-unbound"; name: string; runtime: McpRuntimeSpec }
+  | { kind: "mcp"; resolved: ResolvedMcpServer; switchSource: boolean; installed: InstallIdentity; shownBefore: McpInstallPress["shownBefore"] }
+  | { kind: "mcp-unbound"; name: string; runtime: McpRuntimeSpec; shownBefore: McpInstallPress["shownBefore"] }
 );
 
 function heldTarget(held: HeldPlan): InstallTarget {
@@ -190,6 +190,8 @@ interface InstallReview {
   assertConsent?: (consent: ConsentFingerprint) => void;
   /** The update scheduler applies this without the user. */
   unattended?: true;
+  /** The person's press, asked again while it is acted on. */
+  press?: () => boolean;
   /** The background work review the page showed before the person pressed Install or Update. */
   shownBackgroundWork?: string;
 }
@@ -1550,26 +1552,27 @@ export class MarketplaceService implements RetirementEntryLookup {
 
   async planInstall(request: InstallPlanRequest): Promise<InstallPlanView> {
     return this.operation(async () => {
-      const plan = await this.plan(request, false);
+      const plan = await this.plan(request, false, true);
       if (plan.key.kind !== "plugin") return plan;
       return plan.action.action === "switch" ? this.reviewReplacement(plan) : this.reviewPluginInstall(plan);
     });
   }
 
-  private async plan(request: InstallPlanRequest, adopt: boolean): Promise<InstallPlanView> {
+  /** `forPress`: a window shows the plan and a person decides. */
+  private async plan(request: InstallPlanRequest, adopt: boolean, forPress = false): Promise<InstallPlanView> {
     if (request.kind === "language") throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Language packages are no longer supported");
     const planned = this.source(request.sourceId);
     // Capture first, then derive the row from that same read.
     const folder = planned.transport === "folder" ? await this.captureFolder(planned.id, request.kind, request.name) : null;
     try {
-      return await this.planFrom(request, adopt, folder);
+      return await this.planFrom(request, adopt, folder, forPress);
     } catch (error) {
       if (folder) await discardMarketplaceScratch(folder.captured.dir);
       throw error;
     }
   }
 
-  private async planFrom(request: InstallPlanRequest, adopt: boolean, folder: { captured: CapturedFolder; revision: string } | null): Promise<InstallPlanView> {
+  private async planFrom(request: InstallPlanRequest, adopt: boolean, folder: { captured: CapturedFolder; revision: string } | null, forPress: boolean): Promise<InstallPlanView> {
     const { row, snapshot } = await this.row(request);
     if (request.snapshotCommit !== undefined && request.snapshotCommit !== row.snapshotCommit) {
       throw new MarketplaceError("PLAN_EXPIRED", "The catalog revision changed before planning", { detail: { reason: "package-changed" } });
@@ -1623,8 +1626,9 @@ export class MarketplaceService implements RetirementEntryLookup {
       const plan = { ...base, kind: "mcp" as const };
       const resolve = (access: RepositoryAccess) => resolveMcpPackage(plan, { ...access, limits: this.options.mcpLimits, workRoot: this.options.workRoot });
       const resolved = captured?.kind === "legacy" ? await resolve(captured.access) : await this.repositoryAccess(row.sourceId, resolve);
-      this.options.installers.mcp.admit(row.name, resolved.runtime);
-      held = { kind: "mcp", resolved, switchSource, policyDigest, folder: captured, installed: installIdentity(installed) };
+      this.options.installers.mcp.admit(row.name, resolved.runtime, forPress);
+      const shownBefore = await this.options.installers.mcp.installedRuntime(row.name);
+      held = { kind: "mcp", resolved, switchSource, policyDigest, folder: captured, installed: installIdentity(installed), shownBefore };
       mcp = mcpRuntimeView(resolved.runtime);
     } else {
       held = { kind: "content", plan: base as ContentPlan, switchSource, adopt, policyDigest, folder: captured, installed: installIdentity(installed) };
@@ -1694,7 +1698,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     if (!installed || installed.sourceId !== source.id) {
       throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is not installed from ${source.id}`);
     }
-    return this.reviewReplacement(await this.plan(key, false));
+    return this.reviewReplacement(await this.plan(key, false, true));
   }
 
   private async reviewReplacement(plan: InstallPlanView): Promise<UpdatePlanView> {
@@ -1814,11 +1818,13 @@ export class MarketplaceService implements RetirementEntryLookup {
     componentConsents: readonly ComponentConsent[] = [],
     reviewedAuthority = false,
     shownBackgroundWork?: string,
+    press?: () => boolean,
   ): Promise<InstallResultView> {
     return this.executeInstallWithReview(planId, componentConsents, {
       reviewedAppVersion: reviewedAuthority ? getAveAppVersion() : null,
       ...(reviewedAuthority ? { explicit: true } : {}),
       ...(shownBackgroundWork === undefined ? {} : { shownBackgroundWork }),
+      ...(press ? { press } : {}),
     });
   }
 
@@ -1981,11 +1987,15 @@ export class MarketplaceService implements RetirementEntryLookup {
       // MCP command versions are consent-bearing, so automatic updates cannot reach this path.
       if (review.assertConsent) review.assertConsent(mcpConsent(held.resolved.runtime));
       this.progress(planId, "installing");
-      const outcome = await this.options.installers.mcp.install(held.resolved, { switchSource: held.switchSource });
+      const outcome = await this.options.installers.mcp.install(held.resolved, {
+        switchSource: held.switchSource,
+        ...(review.press ? { press: { stands: review.press, shownBefore: held.shownBefore } } : {}),
+      });
       result = { key: { sourceId: plan.sourceId, kind: "mcp", name: plan.name }, version: plan.version, action: installActionView(outcome.action), rungs: [], connectionWarning: outcome.connectionWarning };
     } else {
       this.progress(planId, "installing");
-      const { connectionWarning } = await this.options.installers.mcp.installUnbound(held.name, held.runtime);
+      const { connectionWarning } = await this.options.installers.mcp.installUnbound(held.name, held.runtime,
+        review.press && { stands: review.press, shownBefore: held.shownBefore });
       result = { key: { sourceId: null, kind: "mcp", name: held.name }, version: null, action: { action: "install" }, rungs: [], connectionWarning };
     }
     this.catalogChanged();
@@ -2075,7 +2085,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     return { key: { sourceId: viewed, kind: key.kind, name: key.name }, keptDataDir };
   }
 
-  previewDirectMcp(request: DirectMcpPreviewRequest): DirectMcpPreviewView {
+  async previewDirectMcp(request: DirectMcpPreviewRequest): Promise<DirectMcpPreviewView> {
     let document: unknown;
     try {
       document = parseStrictJson(request.serverJson);
@@ -2096,8 +2106,9 @@ export class MarketplaceService implements RetirementEntryLookup {
     if (!name) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `server.json name ${record.name} does not end in a usable name`);
     const runtime = runtimeFromServerJson(document, request.select);
     assertMcpRuntimePinned(name, runtime);
-    this.options.installers.mcp.admit(name, runtime);
-    const ticket = this.plans.issue({ kind: "mcp-unbound", name, runtime, policyDigest: this.options.policy.digest, folder: null }, `unbound:mcp:${name}`);
+    this.options.installers.mcp.admit(name, runtime, true);
+    const shownBefore = await this.options.installers.mcp.installedRuntime(name);
+    const ticket = this.plans.issue({ kind: "mcp-unbound", name, runtime, shownBefore, policyDigest: this.options.policy.digest, folder: null }, `unbound:mcp:${name}`);
     return {
       planId: ticket.id,
       expiresAt: ticket.expiresAt,

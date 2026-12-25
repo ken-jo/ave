@@ -205,6 +205,12 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
     "installs-paused": {},
     "restart-ends-pause": {},
   },
+  PACKAGE_POLICY_BLOCKED: {
+    "organization-policy": {},
+    "server-rules": {},
+    /** Nobody's press on Install stands behind the request. */
+    "press-required": {},
+  },
 } as const satisfies Partial<Record<MarketplaceErrorCode, Record<string, Record<string, DetailFieldKind>>>>;
 
 type DetailFields = typeof MARKETPLACE_ERROR_DETAIL_FIELDS;

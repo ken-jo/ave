@@ -140,7 +140,7 @@ async function skillInstall() {
 async function unboundMcpInstall() {
   const root = mkdtempSync(join(tmpdir(), "ave-relaunch-marketplace-"));
   marketplace = await folderService({ root, home: root, folders: nodeFolders() });
-  const preview = marketplace.service.previewDirectMcp({
+  const preview = await marketplace.service.previewDirectMcp({
     serverJson: jsonText({ name: "io.example/weather", version: "0.3.0", remotes: [{ type: "streamable-http", url: "https://weather.example/mcp" }] }),
   });
   return { harness: marketplace, planId: preview.planId, written: join(root, "mcp-installed") };

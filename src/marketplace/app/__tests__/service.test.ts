@@ -80,6 +80,8 @@ class FakeManager {
   validateConfig(config: McpServerConfig) {
     return this.blocked.has(config.id) ? { valid: false as const, reason: `Unapproved server: '${config.id}'`, layer: 1 } : { valid: true as const };
   }
+  hasPolicyFile() { return true; }
+  async matchesInstallRecord() { return true; }
   async getConfigs() {
     return [...this.configs.values()];
   }
@@ -1572,14 +1574,14 @@ describe("MarketplaceService", () => {
     manager.blocked.add("notes");
     await expect(service.planInstall({ sourceId: "acme-tools", kind: "mcp", name: "notes" })).rejects.toMatchObject({ code: "PACKAGE_POLICY_BLOCKED" });
     manager.blocked.add("weather");
-    expect(() => service.previewDirectMcp({
+    await expect(service.previewDirectMcp({
       serverJson: JSON.stringify({ name: "io.example/weather", version: "0.3.0", remotes: [{ type: "streamable-http", url: "https://weather.example/mcp" }] }),
-    })).toThrow(expect.objectContaining({ code: "PACKAGE_POLICY_BLOCKED" }));
+    })).rejects.toMatchObject({ code: "PACKAGE_POLICY_BLOCKED" });
     expect(manager.configs.size).toBe(0);
   });
 
   it("installs a pasted server.json bound to no source and lists it as unbound until removed", async () => {
-    const preview = service.previewDirectMcp({
+    const preview = await service.previewDirectMcp({
       serverJson: JSON.stringify({ name: "io.example/weather", version: "0.3.0", remotes: [{ type: "streamable-http", url: "https://weather.example/mcp" }] }),
     });
     expect(preview).toMatchObject({ name: "weather", version: "0.3.0", runtime: { transport: "http", url: "https://weather.example/mcp" }, options: { packages: 0, remotes: 1 } });

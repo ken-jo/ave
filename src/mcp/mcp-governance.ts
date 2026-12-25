@@ -348,6 +348,13 @@ export class McpGovernance {
       managedServerIds: this.policy.servers.map((server) => server.id) };
   }
 
+  /** The marketplace installs unlisted servers only without a policy file, or where the file itself allows them; loading fills absent rules with the defaults. */
+  leavesInstallsToUser(): boolean {
+    const rules = this.policy.globalRules;
+    return this.policyStatus === "absent"
+      || this.policyStatus === "active" && rules !== DEFAULT_POLICY.globalRules && rules.allowUserApprovedServers === true;
+  }
+
   /** Saving never publishes an approval; policy and transport checks still apply before any write. */
   validateUserConfig(config: McpServerConfig): ValidationResult {
     const isStringRecord = (value: unknown): boolean => value !== null && typeof value === "object" && !Array.isArray(value)
