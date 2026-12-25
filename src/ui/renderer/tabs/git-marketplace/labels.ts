@@ -597,8 +597,9 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
       if (!detail) return t("gitMarketplace.error.idConflict");
       switch (detail.reason) {
         case "installs-paused": return t("gitMarketplace.contentInventoryHeld");
+        case "restart-ends-pause": return t("gitMarketplace.contentRestart");
       }
-      return unhandled(detail.reason);
+      return unhandled(detail);
     }
     case "PACKAGE_REQUIRED_BY_POLICY": return t("gitMarketplace.error.requiredByPolicy");
     case "PACKAGE_POLICY_BLOCKED": return t("gitMarketplace.error.policyBlocked");

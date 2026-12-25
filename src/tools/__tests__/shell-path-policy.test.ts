@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join as nativeJoin, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,7 @@ import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path
 import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE } from "../shell-option-tables.js";
 
 import {
+  inspectPosixShellPermissionPaths,
   validateShellCommandPathPolicy as validateShellCommandPathPolicyWithFence,
   validateShellWorkingDirectory,
 } from "../shell-path-policy.js";
@@ -874,6 +875,27 @@ describe("shell-path-policy", () => {
     expect(validateShellCommandPathPolicy("[IO.Path]::Combine($HOME, '.ssh')", root, root, [])).toContain("Shell path policy:");
   }));
 
+  it("reads a file pattern in a written folder as a file of that folder", withPolicyRoot((root) => {
+    mkdirSync(join(root, "etc"));
+    writeFileSync(join(root, "etc", "shadow"), "made-up");
+    for (const command of ["ls *.txt", "head -1 data/*.csv", "ls -d */", "cp data/[ab]?.csv out/", "cat etc/pass*", "cat etc/*.txt"]) {
+      expect([command, validateShellCommandPathPolicy(command, root, root, [], true)]).toEqual([command, null]);
+    }
+    expect(validateShellCommandPathPolicy("head -1 ../../data/*.csv", root, root, [], true)).toContain("outside");
+    for (const command of ["cat etc/shadow", "cat etc/shado*", "cat etc/*", "cat etc/[s]hadow"]) expect(validateShellCommandPathPolicy(command, root, root, [])).toContain("Sensitive path");
+    for (const command of ["cat */a.csv", "cat ../*/a.csv"]) {
+      expect(validateShellCommandPathPolicy(command, root, root, [])).toContain(`unresolved command operand ${command.slice(4)}: a file pattern may stand only in the last part`);
+    }
+  }));
+
+  it("takes a link that leads nowhere only for git commands that never write through it", withPolicyRoot((root) => {
+    mkdirSync(join(root, "st"));
+    symlinkSync(join(root, "nowhere"), join(root, "st", "x"));
+    for (const command of ["git add st/*", "git rm st/*", "git mv st/* out/", "git checkout -- st/*", "git restore st/*"]) expect([command, validateShellCommandPathPolicy(command, root, root, [])]).toEqual([command, null]);
+    for (const command of ["git archive -o st/* HEAD", "git bundle create st/* HEAD", "git diff --output st/*", "git config -f st/* a.b c"]) expect([command, validateShellCommandPathPolicy(command, root, root, [])]).toEqual([command, expect.stringContaining("Shell path policy")]);
+    expect(inspectPosixShellPermissionPaths("git config -f data/a* a.b c", root, { dialect: "bash", environment: {} }).unknownProtectedWrite).toBeDefined();
+  }));
+
   it("rejects unresolved shell variables in path operands", withPolicyRoot((root) => {
     expect(validateShellCommandPathPolicy("cat $PROJECT_SECRET/file.txt", root, root, [])).toContain("unresolved command operand");
   }));
@@ -1007,10 +1029,10 @@ describe("shell-path-policy", () => {
       ).toContain("unresolved loop value");
     }));
 
-    it("leaves a glob unbound rather than guessing what it matches", withPolicyRoot((root) => {
-      expect(
-        validateShellCommandPathPolicy("for f in *.txt; do cat ./$f; done", root, root, []),
-      ).toContain("unresolved loop value");
+    it("judges a glob by its folder rather than guessing what it matches", withPolicyRoot((root) => {
+      expect(validateShellCommandPathPolicy("for f in *.txt; do cat ./$f; done", root, root, [], true)).toBeNull();
+      expect(validateShellCommandPathPolicy("for f in ../../*.txt; do cat ./$f; done", root, root, [], true)).toContain("outside");
+      expect(validateShellCommandPathPolicy("for d in *; do cat $d/a.txt; done", root, root, [])).toContain("a file pattern may stand only in the last part");
     }));
 
     it("does not bind a variable the command never loops over", withPolicyRoot((root) => {
