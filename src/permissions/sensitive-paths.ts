@@ -43,7 +43,7 @@ import { mxcRuntimeRootFloorPath } from "./mxc-runtime-floor.js";
 import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutStreamSuffixes } from "../shared/shell-native-path.js";
 import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
-  type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLocalityDecision,
+  type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLiveLookups, withLocalityDecision,
 } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
 import { projectLocalWindowsFilesystemPath } from "../shared/shell-filesystem-path.js";
@@ -100,7 +100,7 @@ export function getRuntimeSensitiveKeyPaths(): readonly string[] {
     assertSandboxLiteral(configured);
     let canonical: string;
     try {
-      canonical = localFs.realpathNative(admitLocalRoute(configured).verdict);
+      canonical = withLiveLookups(() => localFs.realpathNative(admitLocalRoute(configured).verdict));
     } catch {
       throw new Error("AVE_SECRET_KEY_FILE could not be resolved safely");
     }
@@ -1276,7 +1276,7 @@ export function judgedPathNamesOpenedFile(judged: string, opened: BigIntStats): 
  * handle, and its bytes count only if the path still names that file after the read (`judgedPathNamesOpenedFile`).
  */
 function keyMaterialEvidence(path: string, openedDescriptor?: number): "none" | "key" | "unknown" {
-  return withLocalityDecision(() => readKeyMaterialEvidence(path, openedDescriptor));
+  return withLiveLookups(() => readKeyMaterialEvidence(path, openedDescriptor));
 }
 
 function readKeyMaterialEvidence(path: string, openedDescriptor?: number): "none" | "key" | "unknown" {

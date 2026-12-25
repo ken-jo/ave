@@ -11,7 +11,7 @@ import {
   resolvePathForPolicy,
 } from "../permissions/sensitive-paths.js";
 import { createStageWorkspacesMatcher } from "../permissions/stage-workspace-binding.js";
-import { matcherMemo, withLocalityDecision } from "../shared/local-path-io.js";
+import { matcherMemo, withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
 import { markHostRefusal } from "./host-refusal.js";
 import { validateSandboxPath } from "../sandbox/path-validator.js";
 import type { ToolExecutionContext, ToolExecutionResult } from "./types.js";
@@ -41,17 +41,19 @@ export function admissionDeniedFilePattern(path: string, effect: PathEffect = "r
 }
 
 /**
- * Reusable file path predicates. Resolved policy anchors, and the lookups behind them, are shared within the current
- * locality decision.
+ * Reusable file path predicates. Resolved policy anchors, and every lookup behind a judgment, are shared within the
+ * current locality decision.
  */
 export function createFilePathPolicy(effect: PathEffect = "read", options: { keyMaterialByName?: boolean } = {}): {
   sensitive: (path: string) => string | null;
   admissionDenied: (path: string) => string | null;
 } {
   const canonicalize = createPathCanonicalizer();
+  const sensitive = asSpelledThenResolved(createSensitivePathMatcher(effect, undefined, canonicalize, options));
+  const admissionDenied = asSpelledThenResolved(withRuntimeFloor(createAdmissionDeniedPathMatcher(effect, undefined, canonicalize)));
   return {
-    sensitive: asSpelledThenResolved(createSensitivePathMatcher(effect, undefined, canonicalize, options)),
-    admissionDenied: asSpelledThenResolved(withRuntimeFloor(createAdmissionDeniedPathMatcher(effect, undefined, canonicalize))),
+    sensitive: (path) => withSharedLookups(() => sensitive(path)),
+    admissionDenied: (path) => withSharedLookups(() => admissionDenied(path)),
   };
 }
 
@@ -62,7 +64,7 @@ export function createFilePathPolicy(effect: PathEffect = "read", options: { key
 export function createStageWorkspacesSkip(root: string): (path: string) => boolean {
   const inside = createStageWorkspacesMatcher();
   const owner = {};
-  const skip = (path: string) => withLocalityDecision(() => {
+  const skip = (path: string) => withSharedLookups(() => {
     const memo = matcherMemo<boolean>(owner);
     let rootInside = memo.get("inside");
     if (rootInside === undefined) {
