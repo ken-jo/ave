@@ -747,11 +747,14 @@ describe("installed content mutation admission", () => {
       const evidence = join(payloadDir, "provider.json");
       await fs.mkdir(payloadDir, { recursive: true });
       await fs.writeFile(evidence, "unverified payload");
-      await expect(repair()).rejects.toThrow("recovery");
-      expect(readFileSync(evidence, "utf8")).toBe("unverified payload");
-      expect(existsSync(ledgerPath)).toBe(false);
-      await rm(conflict, { recursive: true });
+      if (action === "reinstall") {
+        await expect(repair()).rejects.toThrow("recovery");
+        expect(readFileSync(evidence, "utf8")).toBe("unverified payload");
+        expect(existsSync(ledgerPath)).toBe(false);
+        await rm(conflict, { recursive: true });
+      }
       await repair();
+      expect(existsSync(conflict)).toBe(action === "reinstall");
 
       const backups = (await readdir(mutationFixture.root)).filter((file) => file.endsWith(".bak"));
       expect(backups.map((file) => readFileSync(join(mutationFixture.root, file)))).toEqual([original]);

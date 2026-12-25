@@ -1,5 +1,5 @@
 import { existsSync, promises as fs, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ENCRYPTION, OAUTH_KEY, observeOAuth, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
 import { PROVIDER_PRESET, recoveryRuntime, registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
@@ -24,6 +24,7 @@ import { emptyUpdateHistory, UPDATE_HISTORY_FILE, updateHistoryStore } from "../
 import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
 import { MarketplaceError } from "../../errors.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
+import { resolveConfigurationFile } from "../../../shared/ave-home-configuration-access.js";
 
 // A path listed here reads as pending review, as the home content trust manifest reports a changed file.
 const pendingReview = vi.hoisted(() => new Set<string>());
@@ -531,7 +532,7 @@ describe("content inventory loss", () => {
           await installThenLoseLedger(["provider", "skill"], home, async (installed) => {
             await installed.setSecret(marketplaceProviderPresetSecretKey("fixture-router"), "made-up-key");
           });
-          const keys = () => JSON.parse(readFileSync(join(dirname(settingsFilePath(fixture.root)), "ave-secrets.json"), "utf8"));
+          const keys = () => JSON.parse(readFileSync(resolveConfigurationFile(join(fixture.root, "ave-secrets.json")), "utf8"));
           const storedKeys = keys();
           expect(JSON.stringify(storedKeys)).toContain("fixture-router");
           const { settings, content } = await reopenRecovery(home, packages());
