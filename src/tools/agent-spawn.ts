@@ -121,6 +121,18 @@ function agentSpawnRunsInBackground(metadata: Readonly<Record<string, unknown>>)
   return !stageSpawn && metadata.supportsA2AParentDelivery === true && metadata.approvalSurface !== "unavailable";
 }
 
+/** The tools for a helper that runs, so that none of them needs a lookup. */
+function followUpTools(spawnId: string, childSessionId: string | undefined): Record<string, string> {
+  const id = JSON.stringify({ id: spawnId });
+  return {
+    how: t("be_agentSpawn.followUpHow"),
+    agent_status: `${id}: ${t("be_agentSpawn.followUpStatus")}`,
+    agent_interrupt: `${id}: ${t("be_agentSpawn.followUpInterrupt")}`,
+    ...(childSessionId ? { agent_guide: `${JSON.stringify({ childSessionId, message: "..." })}: ${t("be_agentSpawn.followUpGuide")}` } : {}),
+    agent_list: `{}: ${t("be_agentSpawn.followUpList")}`,
+  };
+}
+
 export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
   return createDynamicTool({
     name: "agent_spawn",
@@ -441,6 +453,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               ...(resumeId ? { resumeId } : {}),
               ...(linkedChildSessionId ? { childSessionId: linkedChildSessionId } : {}),
               agentName: profile?.name,
+              next: followUpTools(spawnId, linkedChildSessionId),
             }),
             isError: false,
           };
@@ -541,6 +554,10 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
 export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner">): Tool {
   return createDynamicTool({
     name: "agent_status",
+    onDemand: {
+      when: t("be_onDemand.agent_status"),
+      searchWords: "helper sub-agent progress status far background research result 도우미 에이전트 진행 상태 얼마나 백그라운드 조사 결과",
+    },
     // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
     externalContentResult: true,
     // Describe persisted-child lookup before an empty live-run list can be mistaken for completed work.
@@ -612,6 +629,10 @@ export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner"
 export function createAgentInterruptTool(deps: Pick<AgentSpawnToolDeps, "getRunner">): Tool {
   return createDynamicTool({
     name: "agent_interrupt",
+    onDemand: {
+      when: t("be_onDemand.agent_interrupt"),
+      searchWords: "helper sub-agent stop cancel abort end 도우미 에이전트 멈춰 중단 그만 취소 중지",
+    },
     description: "Request interruption of a running sub-agent by spawnId or childSessionId.",
     source: "builtin",
     category: "meta",

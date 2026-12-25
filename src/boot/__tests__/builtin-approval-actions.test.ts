@@ -9,6 +9,8 @@ import { isUnattendedReadTool } from "../../tools/base.js";
 import { tmpdir } from "node:os";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { BUILTIN_APPROVAL_ACTIONS } from "../../ui/renderer/components/permissions/builtin-approval-action.js";
+import { matchCatalog } from "../../engine/turn/on-demand-tools.js";
+import { toolInputErrors } from "../../tools/input-schema.js";
 import { isRecord } from "../../shared/is-record.js";
 import { BROWSER_CODE_METHODS } from "../../shared/browser-tools.js";
 import { approvalAction } from "../../ui/renderer/components/permissions/approval-action.js";
@@ -178,4 +180,41 @@ it("exposes exactly the scheduled read-only stage tools from the boot registry",
     hasProviderSpy.mockRestore();
     refreshProviderSpy.mockRestore();
   }
+});
+
+describe("builtins on demand", () => {
+  const HELD = [
+    "agent_guide", "agent_interrupt", "agent_list", "agent_status", "browser_execute", "browser_search", "extract_archive", "mcp_resource_list",
+    "mcp_resource_read", "memory_delete", "open_document", "plugin_studio_draft", "plugin_studio_read", "plugin_studio_validate",
+    ...(process.platform === "win32" ? [] : ["powershell"]), "render_html", "session_goal", "terminal_read", "workflow_template_propose",
+  ];
+
+  it("holds back exactly the rare tools, each with a line and search words in both languages", async () => {
+    const held = (await registeredBuiltins()).listAll().filter((tool) => tool.onDemand !== undefined);
+    expect(held.map((tool) => tool.name).sort()).toEqual(HELD);
+    for (const { name, onDemand } of held) {
+      expect(onDemand?.when, name).not.toMatch(/^be_|^$/);
+      expect(onDemand?.searchWords, name).toMatch(/[a-z]{3}/);
+      expect(onDemand?.searchWords, name).toMatch(/[가-힣]{2}/);
+    }
+  });
+
+  it("finds every one by its exact name, and by a person's words in both languages", async () => {
+    const catalog = (await registeredBuiltins()).listAll().flatMap(({ name, onDemand }) => onDemand ? [{ name, description: onDemand.when, searchWords: onDemand.searchWords }] : []);
+    for (const name of HELD) expect(matchCatalog(name, catalog).map((entry) => entry.name)).toEqual([name]);
+    for (const [words, name] of [
+      ["차트로 그려서 보여줘", "render_html"], ["draw a chart", "render_html"], ["압축파일 풀어줘", "extract_archive"], ["unpacking an archive", "extract_archive"],
+      ["그 얘기는 잊어줘", "memory_delete"], ["reusable process", "workflow_template_propose"], ["확장 하나 만들어줘", "plugin_studio_draft"],
+    ] as const) expect(matchCatalog(words, catalog)[0]?.name, words).toBe(name);
+  });
+
+  it("can check the arguments of every one, and lets a field with a default be left out", async () => {
+    const registry = await registeredBuiltins();
+    for (const name of HELD) expect(() => toolInputErrors(registry.findByName(name)?.toJsonSchema(), {}, { fillDefaults: true }), name).not.toThrow();
+    if (process.platform !== "win32") {
+      const input = { command: "Get-Date" };
+      expect(toolInputErrors(registry.findByName("powershell")?.toJsonSchema(), input, { fillDefaults: true })).toEqual([]);
+      expect(input).toEqual({ command: "Get-Date" });
+    }
+  });
 });

@@ -15,7 +15,7 @@ export const MAX_TOOL_SEARCH_MATCHES = 3;
 export const MIN_CATALOG_MATCH_TOKEN_LENGTH = 2;
 const MAX_INPUT_ERRORS = 3;
 
-type SearchedEntry = Pick<ToolCatalogEntry, "name" | "description">;
+type SearchedEntry = Pick<ToolCatalogEntry, "name" | "description" | "searchWords">;
 
 /** What the present request offers. */
 export interface OfferedTools {
@@ -32,6 +32,9 @@ function definitionInView(name: string, messages: readonly GenericMessage[]): bo
     && (row.toolName === TOOL_SEARCH_TOOL_NAME || row.isError === true) && row.content.includes(definitionStart(name)));
 }
 
+/** They stand in any sentence, and begin or sit in many tool names ("me" in "memory_delete"). */
+const FUNCTION_WORDS = new Set("a an and are as at be by do for from i in is it me my of on or our that the these this to up us we what with you your".split(" "));
+
 function tokenizeQuery(query: string): string[] {
   const normalized = query.toLowerCase().trim();
   if (normalized.length === 0) return [];
@@ -39,7 +42,17 @@ function tokenizeQuery(query: string): string[] {
     normalized,
     ...normalized.split(/[\s,.;:()[\]{}"'`/\\|]+/),
     ...normalized.split(/[\s,.;:()[\]{}"'`/\\|_-]+/),
-  ].map((token) => token.trim()).filter((token) => token.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH))];
+  ].map((token) => token.trim()).filter((token) => token.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH && !FUNCTION_WORDS.has(token)))];
+}
+
+const searchWordsOf = (entry: SearchedEntry): string[] => (entry.searchWords ?? "").toLowerCase().split(" ").filter(Boolean);
+
+/** Korean puts particles and endings behind a word, English its plural or tense: either may be the longer form. */
+function isWordForm(token: string, word: string): boolean {
+  if (token === word) return true;
+  const [short, long] = token.length < word.length ? [token, word] : [word, token];
+  // A short English word begins many others: "for" is not "forget".
+  return long.startsWith(short) && (/[가-힣]/.test(short) || (short.length >= 4 && long.length - short.length <= 3));
 }
 
 // Damp common tokens with catalog-normalized IDF in [0.2, 1] while retaining a positive match floor.
@@ -47,10 +60,10 @@ function computeIdfWeights(catalog: readonly SearchedEntry[], queryTokens: reado
   const weights = new Map<string, number>();
   const total = catalog.length;
   if (total === 0) return weights;
-  const texts = catalog.map((entry) => `${entry.name} ${entry.description}`.toLowerCase());
+  const texts = catalog.map((entry) => ({ text: `${entry.name} ${entry.description}`.toLowerCase(), words: searchWordsOf(entry) }));
   const denom = Math.log(1 + total) || 1;
   for (const token of queryTokens) {
-    const frequency = texts.filter((text) => text.includes(token)).length;
+    const frequency = texts.filter(({ text, words }) => text.includes(token) || words.some((word) => isWordForm(token, word))).length;
     const idf = frequency > 0 ? Math.log(1 + total / frequency) : Math.log(1 + total);
     weights.set(token, Math.min(1, Math.max(0.2, idf / denom)));
   }
@@ -60,6 +73,7 @@ function computeIdfWeights(catalog: readonly SearchedEntry[], queryTokens: reado
 function scoreCatalogEntry(query: string, tokens: readonly string[], entry: SearchedEntry, idfWeights?: ReadonlyMap<string, number>): number {
   const name = entry.name.toLowerCase();
   const description = entry.description.toLowerCase();
+  const words = searchWordsOf(entry);
   const nameTokens = name.split(/[_\-\s.]+/).filter((token) => token.length > 0);
   // Exact name matches stay unweighted but must meet the minimum query length.
   let score = name === query && query.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH ? 1_000 : 0;
@@ -72,6 +86,7 @@ function scoreCatalogEntry(query: string, tokens: readonly string[], entry: Sear
     else if (nameTokens.includes(token)) tokenScore = 300;
     else if (name.includes(token)) tokenScore = 120;
     if (description.includes(token)) tokenScore += 30;
+    if (words.some((word) => isWordForm(token, word))) tokenScore += 100;
     // Missing weights default to one; common catalog tokens contribute less.
     score += tokenScore * (idfWeights?.get(token) ?? 1);
   }
@@ -230,7 +245,7 @@ function passedArguments(value: unknown): Record<string, unknown> | undefined {
 
 function inputErrors(definition: ToolSchemaEntry, input: Record<string, unknown>): string[] {
   try {
-    return toolInputErrors(definition.input_schema, input);
+    return toolInputErrors(definition.input_schema, input, { fillDefaults: true });
   } catch {
     // A schema that cannot be checked decides nothing; the tool judges its input, as on a direct call.
     return [];

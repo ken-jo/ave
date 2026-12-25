@@ -6,13 +6,16 @@ import { isRecord } from "../shared/is-record.js";
 const Ajv2020 = ((Ajv2020Module as unknown as { default?: unknown }).default ?? Ajv2020Module) as AjvCtor;
 
 /** What does not fit a tool's own schema, one line each; empty when the input fits. Throws for a schema that cannot be checked. */
-export function toolInputErrors(schema: unknown, input: unknown): string[] {
+export function toolInputErrors(schema: unknown, input: unknown, options: {
+  /** A field with a default may be left out, although the schema lists it as required. The input itself stays as it is. */
+  fillDefaults?: true;
+} = {}): string[] {
   if (!isRecord(schema) || schema.$async === true) throw new Error("tool schema cannot be checked");
   const Constructor = typeof schema.$schema === "string" && schema.$schema.includes("2020-12") ? Ajv2020 : resolveAjv();
-  const validator = new Constructor({ strict: false, allErrors: true, coerceTypes: false, useDefaults: false, removeAdditional: false });
+  const validator = new Constructor({ strict: false, allErrors: true, coerceTypes: false, useDefaults: options.fillDefaults === true, removeAdditional: false });
   resolveAddFormats()(validator);
   const validate = validator.compile(schema);
-  return validate(input) ? [] : (validate.errors ?? []).map(errorLine);
+  return validate(options.fillDefaults ? structuredClone(input) : input) ? [] : (validate.errors ?? []).map(errorLine);
 }
 
 function errorLine(error: ErrorObject): string {

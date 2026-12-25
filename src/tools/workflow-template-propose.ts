@@ -77,6 +77,10 @@ const draftSchema = z.strictObject({
 export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore): Tool {
   return createDynamicTool({
     name: WORKFLOW_TEMPLATE_PROPOSE_TOOL,
+    onDemand: {
+      when: t("be_onDemand.workflow_template_propose"),
+      searchWords: "workflow template reusable process procedure steps pipeline repeat 워크플로 워크플로우 템플릿 절차 과정 순서 단계 재사용 반복",
+    },
     resultReadAsJson: true,
     description: t("be_workflowTemplates.proposeToolDescription"),
     source: "builtin",

@@ -17,6 +17,8 @@ export interface ScriptedModel {
   toolResults(): string[];
   /** Messages in each request that offered tools, in dispatch order. */
   requests(): readonly (readonly ScriptedRequestMessage[])[];
+  /** The tool list of each of those requests, as sent. */
+  toolLists(): string[];
   close(): Promise<void>;
 }
 
@@ -29,6 +31,7 @@ export interface ScriptedModel {
 export async function startScriptedModel(steps: readonly (ScriptedStep | Promise<ScriptedStep>)[], model = "scripted-e2e-model"): Promise<ScriptedModel> {
   const toolResults: string[] = [];
   const requests: ScriptedRequestMessage[][] = [];
+  const toolLists: string[] = [];
   const send = (response: ServerResponse, delta: Record<string, unknown>, finish: string | null) => {
     response.write(`data: ${JSON.stringify({ id: "scripted", object: "chat.completion.chunk", created: 0,
       model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
@@ -46,7 +49,10 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
       messages?: ScriptedRequestMessage[]; tools?: unknown[];
     };
     const messages = body.messages ?? [];
-    if (body.tools?.length) requests.push(messages);
+    if (body.tools?.length) {
+      requests.push(messages);
+      toolLists.push(JSON.stringify(body.tools));
+    }
     const results = messages.filter((message) => message.role === "tool")
       .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content));
     if (body.tools?.length && results.length > toolResults.length) toolResults.splice(0, toolResults.length, ...results);
@@ -81,6 +87,7 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
     baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     toolResults: () => [...toolResults],
     requests: () => [...requests],
+    toolLists: () => [...toolLists],
     close: () => new Promise<void>((resolve, reject) => {
       server.closeAllConnections();
       server.close((error) => error ? reject(error) : resolve());

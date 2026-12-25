@@ -1,3 +1,4 @@
+import { t } from "../i18n/index.js";
 import { createDynamicTool, type Tool } from "./base.js";
 import { PluginStudioStore } from "../studio/store.js";
 import type { StudioDraftView, StudioWriteRequest } from "../shared/plugin-studio.js";
@@ -29,6 +30,10 @@ export function createPluginStudioTools(store: PluginStudioStore = new PluginStu
   return [
     createDynamicTool({
       name: "plugin_studio_draft", source: "builtin", category: "meta", decisionOverride: "ask",
+      onDemand: {
+        when: t("be_onDemand.plugin_studio_draft"),
+        searchWords: "extension plugin create build make own custom 확장 플러그인 만들기 만들어 개발 제작",
+      },
       description: "Create or update a plugin draft in Studio. The user reviews and installs it separately.",
       jsonSchema: { type: "object", required: ["name"], properties: {
         name: { type: "string" }, version: { type: "string" }, description: { type: "string" },
@@ -49,6 +54,10 @@ export function createPluginStudioTools(store: PluginStudioStore = new PluginStu
     }),
     createDynamicTool({
       name: "plugin_studio_read", source: "builtin", category: "meta", decisionOverride: "ask",
+      onDemand: {
+        when: t("be_onDemand.plugin_studio_read"),
+        searchWords: "extension plugin draft read source 확장 플러그인 초안 읽기",
+      },
       description: "Read a plugin draft and its package texts from Studio.",
       jsonSchema: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
       isReadOnly: () => true,
@@ -56,6 +65,10 @@ export function createPluginStudioTools(store: PluginStudioStore = new PluginStu
     }),
     createDynamicTool({
       name: "plugin_studio_validate", source: "builtin", category: "meta", decisionOverride: "ask",
+      onDemand: {
+        when: t("be_onDemand.plugin_studio_validate"),
+        searchWords: "extension plugin draft check validate lint error 확장 플러그인 초안 검사 오류",
+      },
       description: "Validate a plugin draft and return grouped diagnostics and advisory lint findings.",
       jsonSchema: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
       isReadOnly: () => true,

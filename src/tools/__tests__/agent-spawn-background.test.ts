@@ -85,7 +85,9 @@ describe("agent_spawn background routing", () => {
       background: true,
     }, parentContext());
     expect(fresh.isError).toBe(false);
-    expect(JSON.parse(fresh.output)).toMatchObject({ background: true });
+    expect(JSON.parse(fresh.output)).toMatchObject({ background: true, next: {
+      agent_status: expect.stringContaining(JSON.stringify({ id: JSON.parse(fresh.output).spawnId })), agent_interrupt: expect.any(String), agent_list: expect.any(String),
+    } });
     expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
       background: true,
       originSessionId: "parent-session",
