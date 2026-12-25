@@ -360,6 +360,19 @@ describe("everyday git work with isolation off and nobody there (owner decision 
     }
   });
 
+  it("treats a file pattern as the protected name it finds", () => {
+    const decide = (command: string) => {
+      const cwd = realpathSync.native(resources.makeTmpDir("ave-git-pattern-"));
+      mkdirSync(join(cwd, ".git")); mkdirSync(join(cwd, "keys"));
+      for (const file of [".env", "keys/id_rsa", "notes.txt"]) writeFileSync(join(cwd, file), "made-up");
+      return decider({ ruleSubject: { kind: "shell", dialect: "bash", command, cwd } })(command).reasonCode;
+    };
+    for (const [name, pattern] of [["git add .env", "git add .en*"], ["git add notes.txt", "git add *.txt"], ["git diff --no-index .env notes.txt", "git diff --no-index .en* notes.txt"]] as const) {
+      expect([pattern, decide(pattern)]).toEqual([pattern, decide(name)]);
+    }
+    for (const command of ["git add .en*", "git commit -F .en*", "git commit -F keys/id_*", "git commit --file=.en*"]) expect([command, decide(command) === "allow-mode"]).toEqual([command, false]);
+  });
+
   it("keeps the refusal of what Allow mode asks about", () => {
     for (const command of ["git push --force", "git reset --hard", "git commit --amend -m x", "git config core.hooksPath x", "git init", "git checkout notes.txt"]) expect([command, decider()(command).decision]).toEqual([command, "deny"]);
     expect(decider({ repository: false })("git init").reasonCode).toBe("allow-mode");
@@ -380,6 +393,9 @@ describe("everyday git work with isolation off and nobody there (owner decision 
     const others = ["git add .; npm test", "git commit -m $(node message.js)", "git add . > log.txt", "$env:PATH = './x'; git add .", "& { git add .; npm test }", "git status; npm test", "git diff > out.txt", "git diff --ext-diff"];
     expect(outcomes(decide, others)).toEqual(all(others, "headless-host-rule-required"));
     for (const command of ["function git { npm test }; git add .", "Set-Alias git npm; git add ."]) expect([command, decide(command).decision]).toEqual([command, "deny"]);
+    const revisions = ["git diff HEAD~1", "git diff HEAD~1 -- notes.txt", "git diff HEAD~3..HEAD", "git log HEAD~3..HEAD", "git show HEAD:notes.txt"];
+    expect(outcomes(decide, revisions)).toEqual(all(revisions, "allow-mode"));
+    for (const command of ["git diff --no-index ~/.ssh/id_rsa notes.txt", "git diff ~", "npm test HEAD~1", "git push origin HEAD~1 --force"]) expect([command, decide(command).reasonCode === "allow-mode"]).toEqual([command, false]);
     pinned.mockReturnValue(false);
     expect(decide("git add .").reasonCode).toBe("headless-host-rule-required");
   });

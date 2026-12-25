@@ -7,7 +7,7 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 import type { PowerShellArgument, PowerShellValueArgument } from "../powershell-ast.js";
 import { EventEmitter } from "node:events";
 import childProcess, { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -17,6 +17,7 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 
 import { mintOneShotHostShellPermit } from "../../__tests__/support/host-shell-approval.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
+import { inspectPowerShellPermissionPaths } from "../../permissions/rules/powershell-exfiltration.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { powerShellLiteral as psLiteral } from "../../__tests__/support/powershell-ast.js";
 import { POWERSHELL_RECURSIVE_TRAVERSAL_REFUSAL } from "../../shared/powershell-recursive-traversal.js";
@@ -1144,6 +1145,40 @@ describe("powershell tool", () => {
       try {
         const summary = ast([{ name: "Get-Content", arguments: [psLiteral("Get-Content"), psLiteral(operand)] }]);
         expect(findPowerShellAstPathViolation(summary, root, root, [], false)).toBeNull();
+      } finally { await cleanupTmpDir(root); }
+    });
+
+    it("reads a wildcard in a written folder as files of that folder, and as a blocked name it finds there", async () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-pwsh-wildcard-")));
+      const check = (name: string, operand: string) => findPowerShellAstPathViolation(ast([{ name, arguments: [psLiteral(name), psLiteral(operand)] }]), root, root, [], false);
+      try {
+        mkdirSync(join(root, "etc"));
+        writeFileSync(join(root, "etc", "shadow"), "made-up");
+        writeFileSync(join(root, ".env"), "made-up");
+        for (const [name, operand] of [["Get-ChildItem", "*.txt"], ["Get-Content", "data/*.csv"], ["Get-Content", "etc/pass*"], ["Remove-Item", "*.txt"], ["Set-Content", "data/*.csv"]] as const) expect([operand, check(name, operand)]).toEqual([operand, null]);
+        expect(check("Get-Content", "etc/shado*")?.kind).toBe("sensitive-path");
+        for (const [name, operand] of [["Get-Content", "*/a.csv"], ["Remove-Item", "*/a.txt"], ["Get-Content", "~/*.txt"]] as const) {
+          expect([operand, check(name, operand)?.reason]).toEqual([operand, expect.stringContaining("home or wildcard path")]);
+        }
+        const secrets = (command: string) => inspectPowerShellPermissionPaths(command, root).paths.filter((path) => path.secret !== null).length;
+        expect(secrets("Get-Content *")).toBe(1);
+        expect(secrets("Get-Content *.csv")).toBe(0);
+        mkdirSync(join(root, "certs"));
+        writeFileSync(join(root, "certs", "server.pem"), "-----BEGIN PRIVATE KEY-----\nmade-up\n-----END PRIVATE KEY-----\n");
+        expect([secrets("Get-Content certs/server.pem"), secrets("Get-Content certs/*"), secrets("Get-Content certs/*.txt")]).toEqual([1, 1, 0]);
+        // A junction needs no right on Windows, so the link names a folder.
+        mkdirSync(join(root, ".ssh"));
+        symlinkSync(join(root, ".ssh"), join(root, "lnk-keys"), "junction");
+        symlinkSync(join(root, "etc"), join(root, "lnk-etc"), "junction");
+        expect([secrets("Get-ChildItem lnk-keys"), secrets("Get-ChildItem lnk-k*"), secrets("Get-ChildItem lnk-e*")]).toEqual([1, 1, 0]);
+        symlinkSync(join(root, "nowhere"), join(root, "dead-link"), "junction");
+        expect(["Get-ChildItem", "Remove-Item", "Move-Item"].map((name) => check(name, "dead*"))).toEqual([null, null, null]);
+        expect(check("Set-Content", "dead*")).not.toBeNull();
+        mkdirSync(join(root, ".git"));
+        const removed = (command: string) => inspectPowerShellPermissionPaths(command, root);
+        expect(removed("Remove-Item *.txt").paths.some((path) => path.protectedControl)).toBe(false);
+        expect(removed("Remove-Item *").paths.some((path) => path.protectedControl && path.deleteIntent)).toBe(true);
+        expect(removed("Remove-Item *.txt").unknownProtectedWrite).toBeDefined();
       } finally { await cleanupTmpDir(root); }
     });
 
