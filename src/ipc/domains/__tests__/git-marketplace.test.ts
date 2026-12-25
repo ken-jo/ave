@@ -1023,7 +1023,7 @@ describe("git marketplace IPC boundary", () => {
       .resolves.toEqual({ ok: true, value: installed });
     expect(executeInstall).toHaveBeenLastCalledWith("p1", consents, true, undefined, false);
     await invokeFileIpcHandler(handlers, channels.installExecute, "p2");
-    expect(executeInstall).toHaveBeenLastCalledWith("p2", [], true, undefined, undefined);
+    expect(executeInstall).toHaveBeenLastCalledWith("p2", [], true, undefined, false);
   });
 
   it("answers a marketplace failure with its code, and an unexpected one as unavailable", async () => {
