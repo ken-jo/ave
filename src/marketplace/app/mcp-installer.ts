@@ -524,8 +524,11 @@ export class McpInstaller implements McpInstallerPort {
   }
 
   admit(name: string, runtime: McpRuntimeSpec, pressed = false): void {
+    this.admitConfig(name, this.configFor({ name: assertSafeArtifactSlug(name), runtime }), pressed);
+  }
+
+  private admitConfig(name: string, config: McpServerConfig, pressed: boolean): void {
     const { manager } = this.deps;
-    const config = this.configFor({ name: assertSafeArtifactSlug(name), runtime });
     const decision = manager.validateConfig(config, pressed);
     if (!decision.valid) {
       const reason = !pressed && manager.validateConfig(config, true).valid ? "press-required" : manager.hasPolicyFile() ? "organization-policy" : "server-rules";
@@ -592,7 +595,7 @@ export class McpInstaller implements McpInstallerPort {
     const createdDataDir = !(await exists(dataDir));
     await this.files.mkdir(dataDir, { recursive: true });
     try {
-      return await this.register(records, previous, record, zipBuffer, approve);
+      return await this.register(records, previous, record, zipBuffer, press !== undefined, approve);
     } catch (error) {
       // Remove data only after a failed first install; pre-existing data belongs to the server.
       if (createdDataDir && !(error instanceof WindowsAveHomeDaclRefusedError)) {
@@ -602,10 +605,12 @@ export class McpInstaller implements McpInstallerPort {
     }
   }
 
-  private async register(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null, approve: McpApproval | undefined): Promise<string | null> {
+  private async register(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null, pressed: boolean, approve: McpApproval | undefined): Promise<string | null> {
     if (usesWindowsMcpSelection(this.configPath)) {
       const publish = async (payload?: string) => {
         const config = this.configFor(record, payload);
+        // The files lie in a folder of their own, which no policy could name before.
+        if (payload) this.admitConfig(record.name, config, pressed);
         const revision = { record, payload };
         const result = await this.deps.manager.addConfig(config, {
           replaceExisting: previous !== null,

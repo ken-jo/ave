@@ -1,15 +1,17 @@
 /** Installing a server from the marketplace approves it, through the real installer, MCP manager and policy file. */
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import AdmZip from "adm-zip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { McpInstaller } from "../../marketplace/app/mcp-installer.js";
 import type { McpInstallPress } from "../../marketplace/app/ports.js";
@@ -21,6 +23,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { McpGovernance } from "../mcp-governance.js";
 import { McpManager } from "../mcp-manager.js";
 import type { McpServerConfig } from "../types.js";
+import { userServerFingerprint } from "../user-server-trust.js";
 
 const { started } = vi.hoisted(() => ({ started: [] as McpServerConfig[] }));
 vi.mock("../mcp-client.js", async (importOriginal) => {
@@ -153,7 +156,7 @@ describe("where the organization leaves the choice to the person", () => {
     await expect(installer.installUnbound("notes", program("1.0.0"), press(definition))).rejects.toMatchObject(outdated);
     await expect(savedServers()).resolves.toEqual([]);
     expect(started).toEqual([]);
-    expect([...stored.keys()].filter((key) => key.includes("trust"))).toEqual([]);
+    expect([...stored.values()]).toEqual([]);
   });
 
   it("asks the approval about the definition that is being saved", async () => {
@@ -199,7 +202,45 @@ describe("where a policy file does not say that people may approve servers", () 
     const { installer } = open();
     await expect(installer.install(release("1.0.0"), { switchSource: false })).resolves.toMatchObject({ connectionWarning: null });
     await expect(installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), program("1.0.0")) })).resolves.toMatchObject({ connectionWarning: null });
-    expect([...stored].filter(([key, value]) => key.includes("trust") && value)).toEqual([]);
+    const [saved] = await savedServers();
+    if (!saved) throw new Error("Expected a saved server");
+    expect([...stored.values()]).not.toContain(userServerFingerprint(saved));
+  });
+});
+
+describe("a package that brings its own program", () => {
+  const runtime = (version: string): McpRuntimeSpec => ({ transport: "stdio", command: "$PLUGIN_DIR/server/notes.exe", args: [version] });
+  function packaged(version: string): ResolvedMcpServer {
+    const zip = new AdmZip();
+    zip.addFile("server/notes.exe", Buffer.from(version));
+    const zipBuffer = zip.toBuffer();
+    return { ...release(version, runtime(version)), packageFiles: { zipBuffer, digest: sha256Hex(zipBuffer) } };
+  }
+  const folders = async () => (await readdir(join(home, "mcp"))).filter((name) => name.startsWith("marketplace-payload-") || name === "notes");
+
+  it("approves the program where it finally lies, on install and on update", async () => {
+    const { manager, installer } = open();
+    for (const [version, before] of [["1.0.0", null], ["2.0.0", runtime("1.0.0")]] as const) {
+      await expect(installer.install(packaged(version), { switchSource: false, press: press(runtime(version), before) })).resolves.toMatchObject({ connectionWarning: null });
+      const [saved] = await savedServers();
+      if (!saved?.command) throw new Error("Expected a saved command");
+      await expect(readFile(saved.command, "utf8")).resolves.toBe(version);
+      expect(started.at(-1)).toMatchObject({ command: saved.command, args: [version] });
+      expect([...stored.values()]).toContain(userServerFingerprint(saved));
+      await expect(trusted(manager)).resolves.toBe(true);
+    }
+    await expect(open().manager.connectAll()).resolves.toMatchObject({ connected: ["notes"] });
+  });
+
+  it.runIf(process.platform === "win32")("names the policy when it lists another path than the installed one", async () => {
+    const listed = `${join(home, "mcp", "notes")}/server/notes.exe`;
+    await policyFile(RULES, [{ id: "notes", name: "notes", status: "approved", transport: "stdio", allowedCommands: [listed] }]);
+    const { installer } = open();
+    installer.admit("notes", runtime("1.0.0"), true);
+    await expect(installer.install(packaged("1.0.0"), { switchSource: false, press: press(runtime("1.0.0")) })).rejects.toMatchObject(refused("organization-policy"));
+    await expect(savedServers()).resolves.toEqual([]);
+    await expect(folders()).resolves.toEqual([]);
+    expect(started).toEqual([]);
   });
 });
 

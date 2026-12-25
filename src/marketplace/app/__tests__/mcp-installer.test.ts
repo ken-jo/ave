@@ -140,7 +140,7 @@ describe("McpInstaller", () => {
       uninstall: () => installer.uninstall("notes", { removeData: true }),
     };
     const reads = ["baseline", "admit", "installedRuntime", "list"];
-    const internal = ["serial", "runtimeOf", "dataDir", "configFor", "write", "owned", "swapConfig", "apply", "register"];
+    const internal = ["serial", "runtimeOf", "dataDir", "configFor", "admitConfig", "write", "owned", "swapConfig", "apply", "register"];
     expect(Object.getOwnPropertyNames(McpInstaller.prototype).filter((name) => name !== "constructor").sort())
       .toEqual([...reads, ...internal, ...Object.keys(mutators)].sort());
     setAppRelaunchRequested(true);
