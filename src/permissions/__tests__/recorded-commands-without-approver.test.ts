@@ -1,9 +1,11 @@
 // Commands an agent sent in runs nobody attended (heredoc bodies shortened), each refused then although the mode was Allow.
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
+import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { PermissionManager } from "../permission-manager.js";
+import * as startupPolicy from "../../shared/powershell-startup-policy.js";
 import { PermissionTestResources } from "./test-resources.js";
 
 vi.mock("../../workload/runtime.js", async original => ({
@@ -273,6 +275,113 @@ describe("everyday git work in a repository that exists", () => {
     const decide = inRepository("allow", HOST, "powershell");
     for (const command of ["git add .", "git add src/*.ts", "git add *.txt", "git commit -m x", "git commit -m 'Set EDITOR=vim'", "git checkout main", "git push origin main", "git push origin $(git branch --show-current)"]) expect([command, decide(command).decision]).toEqual([command, "allow"]);
     for (const command of ["git commit --amend -m x", "git push --force", "git checkout notes.txt", "$env:GIT_EDITOR = './x'; git commit", "$env:EDITOR='./x'; git commit", `\${env:HOME} = '/x'; git push`, "if ($true) { $env:GIT_SSH_COMMAND = './x'; git push }", "$env:GIT_EDITOR = './x'; bash -c 'git add . && git commit'"]) expect([command, decide(command)]).toMatchObject([command, PROTECTED]);
+  });
+});
+
+describe("everyday git work with isolation off and nobody there (owner decision 2026-12-25)", () => {
+  const NONE = { kind: "none", confidence: "assumed", platform: process.platform, reason: "test" } as const;
+  const plan = (requestedSandbox: boolean, executionMode: "default" | "host") => buildHostShellExecutionPlan({ platform: process.platform, requestedSandbox, executionMode, activeCapability: requestedSandbox
+    ? { kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "test", confines: { filesystem: true, process: true, network: true } } : NONE });
+  const OFF = plan(false, "default");
+  const decider = (options: { repository?: boolean; mode?: "allow" | "auto" | "strict"; hostShellExecutionPlan?: typeof OFF; dialect?: "bash" | "powershell" } & Record<string, unknown> = {}) => {
+    const { repository = true, mode = "allow", hostShellExecutionPlan = OFF, dialect = "bash", ...context } = options;
+    const cwd = realpathSync.native(resources.makeTmpDir("ave-git-alone-"));
+    if (repository) mkdirSync(join(cwd, ".git"));
+    writeFileSync(join(cwd, "notes.txt"), "not committed");
+    const manager = new PermissionManager(join(cwd, "permissions.json"));
+    manager.setMode(mode);
+    return (command: string) => manager.checkDetailed(dialect, "builtin", "shell", null, { ruleSubject: { kind: "shell", dialect, command, cwd }, sessionId: "git-alone",
+      shellExecution: { runsSandboxed: false, environmentSnapshot: { PATH: "/usr/bin", HOME: "/home/alice" } }, hostShellExecutionPlan, ...NOBODY, headless: true, ...context });
+  };
+  const outcomes = (decide: ReturnType<typeof decider>, commands: readonly string[]) => commands.map((command) => [command, decide(command).reasonCode]);
+  const all = (commands: readonly string[], reasonCode: string) => commands.map((command) => [command, reasonCode]);
+  const GIT = [
+    "git add .", "git add -A && git commit -qm x", "git commit -am x --author 'A <a@b>'", "git add src/*.ts", "cd sub && git add a; git commit -m x", "git checkout -qb dev || git checkout main", "git switch -c dev",
+    "git branch dev", "git merge --no-ff dev", "git fetch origin", "git pull --ff-only 2>/dev/null", "git push origin main 2>&1", "git push https://example.test/a.git main", "git push origin $(git branch --show-current)",
+    "GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t git commit -m x", "git config user.email t@t; git config user.name t", "git push -u origin main",
+    "git init app", "git init app && cd app && git remote add origin u && git add . && git commit -qm x && git branch -M main && git push -qu origin main", "git clone https://example.test/a/project.git",
+  ];
+  // Attended, the mode allows most of these. Without a person each still needs its saved rule.
+  const OTHERS = [
+    "npm install", "echo hi", "git add . && npm test", "git add . && rm -r build", "git commit -m \"$(node message.js)\"", "git commit -m x > log.txt", "{ git add .; } > log.txt", "git log > log.txt",
+    "mkdir app && cd app && git init", "PATH=./x git commit -m x", "PATH=./x; git commit -m x", "export PATH=./x; git add .", "LD_PRELOAD=./x.so git add .", "env git add .", "sudo git add .", "./git add .", "bash -c 'git add .'",
+    "git() { npm test; }; git add .", "git -c core.sshCommand=./x clone ssh://example.test/a", "git init app && cd app && git rebase --exec ./x main", "if npm test; then git add .; fi", "git add . | tee log.txt", "git rm old.txt",
+  ];
+
+  it("runs in Allow mode only", () => {
+    expect(outcomes(decider(), GIT)).toEqual(all(GIT, "allow-mode"));
+    for (const mode of ["auto", "strict"] as const) for (const command of GIT) expect([command, decider({ mode })(command).decision]).toEqual([command, "deny"]);
+  });
+
+  it("leaves every other command to its saved rule", () => {
+    expect(outcomes(decider(), OTHERS)).toEqual(all(OTHERS, "headless-host-rule-required"));
+  });
+
+  it("runs the git reads that Ave proves, alone and in one line with the work", () => {
+    const reads = ["git status", "git status --short", "git diff main dev --stat", "git diff main..dev --name-only", "git log --oneline -n 5", "git show HEAD", "git branch --list", "git remote -v", "git status 2>&1",
+      "git status && git add -A && git commit -m x", "git diff", "git diff --stat", "git diff --staged", "git diff HEAD", "git log -5", "git status -sb", "git branch -a", "git rev-parse HEAD", "git diff; git add . && git commit -m x && git log --oneline -n 1", "cd sub && git status"];
+    expect(outcomes(decider(), reads)).toEqual(all(reads, "allow-mode"));
+    for (const mode of ["auto", "strict"] as const) expect(decider({ mode })("git status").decision).toBe("deny");
+    expect(decider({ hostShellExecutionPlan: plan(true, "host") })("git status").reasonCode).toBe("headless-host-rule-required");
+    // An output file, a program that git would start, a read Ave does not prove, and another program in the line.
+    const others = ["git diff ~/.ssh/id_rsa /dev/null", "git diff > out.txt", "git diff --ext-diff", "git diff --output=out.txt HEAD", "git diff main dev --stat > out.txt", "git diff --output=out.txt", "git status && git log --oneline > out.txt", "git diff main dev --stat --ext-diff", "git -c diff.external=./x diff", "GIT_EXTERNAL_DIFF=./x git diff main dev --stat",
+      "export GIT_EXTERNAL_DIFF=./x; git show HEAD", "GIT_PAGER=./x git log", "git -c core.fsmonitor=./x status", "git diff --textconv", "git grep -O./x y", "git status && npm test", "git show HEAD | sh", "git log | head", "git status; echo done"];
+    expect(outcomes(decider(), others).map(([command, code]) => [command, code === "allow-mode"])).toEqual(others.map((command) => [command, false]));
+  });
+
+  it("does not count a git read whose file cannot be resolved", () => {
+    // A link to itself has no place on any system, like a POSIX home without a drive on Windows: the file behind it may be a key.
+    const loop = join(realpathSync.native(resources.makeTmpDir("ave-git-loop-")), "loop");
+    symlinkSync(loop, loop, "junction");
+    const file = `${loop.replaceAll("\\", "/")}/id_rsa`;
+    const reads = [`git diff ${file} /dev/null`, `git diff --no-index ${file} notes.txt`, `git blame --contents ${file} notes.txt`, `git status && git diff ${file} /dev/null`];
+    const pinned = vi.spyOn(startupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
+    onTestFinished(() => { pinned.mockRestore(); });
+    for (const decide of [decider(), decider({ dialect: "powershell" })]) {
+      expect(outcomes(decide, reads.map((read) => read.replace("&&", ";"))).filter(([, code]) => code === "allow-mode")).toEqual([]);
+    }
+  });
+
+  it("keeps a git read of a revision with a colon or a tilde", () => {
+    const reads = ["git show HEAD:notes.txt", "git log HEAD~3..HEAD"];
+    const pinned = vi.spyOn(startupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
+    onTestFinished(() => { pinned.mockRestore(); });
+    for (const decide of [decider(), decider({ dialect: "powershell" })]) expect(outcomes(decide, reads)).toEqual(all(reads, "allow-mode"));
+    const older = ["git diff HEAD~1", "git diff HEAD~1 -- notes.txt"];
+    expect(outcomes(decider(), older)).toEqual(all(older, "allow-mode"));
+  });
+
+  it("does not count a git read of a credential file", () => {
+    const reads = ["git diff --no-index ~/.aws/credentials notes.txt", "git blame --contents ~/.ssh/id_rsa notes.txt", "git blame --contents=$HOME/.aws/credentials notes.txt"];
+    const pinned = vi.spyOn(startupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
+    onTestFinished(() => { pinned.mockRestore(); });
+    for (const decide of [decider(), decider({ dialect: "powershell" })]) {
+      expect(outcomes(decide, reads).filter(([, code]) => code === "allow-mode")).toEqual([]);
+    }
+  });
+
+  it("keeps the refusal of what Allow mode asks about", () => {
+    for (const command of ["git push --force", "git reset --hard", "git commit --amend -m x", "git config core.hooksPath x", "git init", "git checkout notes.txt"]) expect([command, decider()(command).decision]).toEqual([command, "deny"]);
+    expect(decider({ repository: false })("git init").reasonCode).toBe("allow-mode");
+    expect(decider({ trustOrigin: "file-content", floor: { code: "other-principal", reason: "x" } })("git add .").decision).toBe("deny");
+  });
+
+  it("does not reach a host request on a computer whose isolation is on", () => {
+    expect(decider({ hostShellExecutionPlan: plan(true, "host") })("git add .").reasonCode).toBe("headless-host-rule-required");
+    expect(decider({ hostShellExecutionPlan: plan(false, "host") })("git add .").reasonCode).toBe("allow-mode");
+  });
+
+  it("does the same in PowerShell whose startup is pinned", () => {
+    const pinned = vi.spyOn(startupPolicy, "isPowerShellStartupPinned").mockReturnValue(true);
+    onTestFinished(() => { pinned.mockRestore(); });
+    const decide = decider({ dialect: "powershell" });
+    const git = ["git add .", "git commit -m x", "git add .; git commit -m x", "git push origin $(git branch --show-current)", "cd sub; git add .", "git status", "git status; git add -A; git commit -m x"];
+    expect(outcomes(decide, git)).toEqual(all(git, "allow-mode"));
+    const others = ["git add .; npm test", "git commit -m $(node message.js)", "git add . > log.txt", "$env:PATH = './x'; git add .", "& { git add .; npm test }", "git status; npm test", "git diff > out.txt", "git diff --ext-diff"];
+    expect(outcomes(decide, others)).toEqual(all(others, "headless-host-rule-required"));
+    for (const command of ["function git { npm test }; git add .", "Set-Alias git npm; git add ."]) expect([command, decide(command).decision]).toEqual([command, "deny"]);
+    pinned.mockReturnValue(false);
+    expect(decide("git add .").reasonCode).toBe("headless-host-rule-required");
   });
 });
 

@@ -520,6 +520,7 @@ export async function executeAuthorizedToolInvocation(
   let handlerRefused = false;
   let uiPayload: import("../mcp/types.js").McpUiPayload | undefined;
   let rawResult: unknown;
+  let onlyFileReads = false;
   let image: ToolResultImage | undefined;
   let effectUnanswered: PermissionCheckResult | undefined;
   let effectNoApprover = false;
@@ -1739,6 +1740,7 @@ export async function executeAuthorizedToolInvocation(
     if (result.image) {
       image = result.image;
     }
+    onlyFileReads = source === "builtin" && result.onlyFileReads === true;
     const browserPreview = source === "builtin" ? parseBrowserPreviewImage(result.browserPreview) : null;
     if (browserPreview) meta.browserPreview = browserPreview;
     if (isError) terminationReason = "error";
@@ -2186,6 +2188,7 @@ export async function executeAuthorizedToolInvocation(
     ...(hostRefused && { hostRefused: true }),
     ...(uiPayload && { uiPayload }),
     ...(rawResult !== undefined && { rawResult }),
+    ...(onlyFileReads && { onlyFileReads: true }),
     ...(image && { image }),
     ...(outputArtifact ? { outputArtifact } : {}),
     durationMs,

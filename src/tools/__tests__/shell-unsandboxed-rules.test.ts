@@ -1002,6 +1002,17 @@ describe("headless saved shell rules", () => {
     },
   );
 
+  it("commits in Allow mode with isolation off and no rule, and leaves another command to its saved rule", async () => {
+    const context = { substrate: "sandbox-off", executionMode: "default", answer: "deny-once", mode: "allow", headless: true, rules: [] } as const;
+    const git = await run({ ...context, command: "git init -q app && cd app && git config user.name t && git config user.email t@t && git commit -q --allow-empty -m first" });
+    expect(git.result.is_error, String(git.result.content)).toBeUndefined();
+    expect(execFileSync("git", ["log", "--format=%an %s"], { cwd: join(dir, "app"), encoding: "utf8" })).toBe("t first\n");
+    const other = await run({ ...context, command: "touch marker" });
+    expect(other.result).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+    expect(existsSync(join(dir, "marker"))).toBe(false);
+    expect([...git.cards, ...other.cards]).toHaveLength(0);
+  });
+
   it("emits the saved-rule notice for a host command with incomplete restriction analysis", async () => {
     const outcome = await run({
       substrate: "sandbox-off", executionMode: "default", answer: "deny-once", mode: "allow", headless: true,
