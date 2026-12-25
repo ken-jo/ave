@@ -270,8 +270,10 @@ describe("decision path", () => {
     pm.setMode("allow");
     expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("git log origin/main"))).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
     expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("sudo git log --all x"))).toMatchObject({ decision: "deny" });
-    // An opaque nested shell without a forced signal follows the ordinary host-shell mode.
-    expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("bash -c 'git log --all x'"))).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
+    // Owner decision 2026-12-25: a deny rule also judges the fixed text given to a nested shell. An ask rule judges the command as written.
+    expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("bash -c 'git log --all x'"))).toMatchObject({ decision: "deny" });
+    expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("bash -c 'git log -3'"))).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
+    expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("bash -c 'git log origin/main'"))).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
   });
 
   it("project rules live in Ave home, keyed by the canonical project root, and never in the repo", async () => {
