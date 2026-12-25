@@ -20,7 +20,7 @@ import { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { formatDateTime } from "../../../shared/format-time.js";
 import { errorMessage } from "../../../shared/error-message.js";
-import { MCP_ACCESS_AVE_HOME, MCP_ACCESS_FOLDER_MISSING, MCP_COMMAND_BATCH_FILE, MCP_COMMAND_RELATIVE_PATH, MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED, MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../../shared/mcp-error-code.js";
+import { MCP_ACCESS_AVE_HOME, MCP_ACCESS_FOLDER_MISSING, MCP_ISOLATED_EXIT, MCP_ISOLATION_REFUSED, MCP_COMMAND_BATCH_FILE, MCP_COMMAND_RELATIVE_PATH, MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED, MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../../shared/mcp-error-code.js";
 import { invokeErrorCode, invokeErrorDetail } from "../format-ipc-error.js";
 import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe-names.js";
 
@@ -29,6 +29,8 @@ function getMcpConfigError(error: unknown): string | undefined {
   if (message.includes("invalid-mcp-access:")) return t("mcpTab.invalidAccess");
   if (message.includes(`${MCP_ACCESS_AVE_HOME}:`)) return t("mcpTab.accessAveHome");
   if (message.includes(`${MCP_ACCESS_FOLDER_MISSING}:`)) return t("mcpTab.accessFolderMissing");
+  if (message.includes(`${MCP_ISOLATED_EXIT}:`)) return t("mcpTab.isolatedExit");
+  if (message.includes(`${MCP_ISOLATION_REFUSED}:`)) return t("mcpTab.isolationRefused");
   if (message.includes("(git-stores)")) return t("mcpTab.tooManyGitStores");
   if (message.includes("mcp-launcher-unavailable:")) return t("mcpTab.launcherUnavailable");
   if (message.includes("mcp-trust-stale:")) return t("mcpTab.trustStale");
@@ -40,6 +42,12 @@ function getMcpConfigError(error: unknown): string | undefined {
   if (message.includes(`${MCP_COMMAND_RELATIVE_PATH}:`)) return t("mcpTab.commandRelativePath");
   if (message.includes(`${MCP_COMMAND_BATCH_FILE}:`)) return t("mcpTab.commandBatchFile");
   return undefined;
+}
+
+/** The cause isolation itself gave for not starting the server, without its code. */
+function getIsolationRefusalCause(message: string): string | undefined {
+  const code = `${MCP_ISOLATION_REFUSED}: `;
+  return message.startsWith(code) ? message.slice(code.length) : undefined;
 }
 
 function savedRestartPending(error: unknown): string | undefined {
@@ -764,6 +772,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                 const status = st?.status ?? "disconnected";
                 const retryStop = st?.lastError?.startsWith("mcp-stop-timeout:");
                 const restartRequired = st?.lastError?.startsWith("mcp-stop-unverified:");
+                const isolationRefusalCause = st?.lastError ? getIsolationRefusalCause(st.lastError) : undefined;
                 const launch = management?.servers[id];
                 const currentReview = review?.id === id && review.fingerprint === launch?.fingerprint
                   && (review.mode !== "off" || review.image === launch.image?.identity) ? review : undefined;
@@ -836,9 +845,10 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                         {st?.lastError && (
                           <p className="mt-1 text-dense text-destructive line-clamp-2">{
                             authStatus === "required" ? t("mcpTab.authRequiredMessage")
-                              : authStatus === "error" ? t("mcpTab.authFailedMessage") : getMcpConfigError(st.lastError) ?? st.lastError
+                              : authStatus === "error" ? t("mcpTab.authFailedMessage") : isolationRefusalCause ?? getMcpConfigError(st.lastError) ?? st.lastError
                           }</p>
                         )}
+                        {isolationRefusalCause && <p className="mt-1 text-dense text-muted-foreground">{t("mcpTab.isolationRefused")}</p>}
                         {st?.containedQuarantined && !restartRequired && (
                           <p data-testid={`mcp-contained-quarantined-${id}`} role="status" className="mt-1 text-dense text-warning">
                             {t("mcpTab.containedQuarantined")}
