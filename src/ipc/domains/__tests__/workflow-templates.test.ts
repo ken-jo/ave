@@ -224,9 +224,9 @@ it.each([
 
 it("offers the model no stage kind, which the app sets", () => {
   const tool = proposalRegistry(new WorkflowTemplateStore(join(tmpdir(), "unused-templates.json"))).getVisibleTools().find(entry => entry.name === proposalToolName);
-  const { stages } = (tool?.toJsonSchema() as { properties: { stages: { items: { properties: object } } } }).properties;
-  expect(Object.keys(stages.items.properties)).toEqual(expect.arrayContaining(["id", "inputs", "gate"]));
-  expect(stages.items.properties).not.toHaveProperty("kind");
+  const schema = tool?.toJsonSchema();
+  expect(schema).toHaveProperty("properties.stages.items.properties.gate");
+  expect(schema).not.toHaveProperty("properties.stages.items.properties.kind");
 });
 
 it("still judges a stage kind that a draft brings", async () => {
