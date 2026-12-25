@@ -7,7 +7,7 @@ import {
   MAX_SKILL_TRIGGER_CHARS,
   type SkillCatalogEntry,
 } from "../main/skill-store.js";
-import type { ToolCatalogEntry, ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
+import type { ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
 import { stripAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { budgetTokens } from "../shared/token-estimate.js";
 import { t } from "../i18n/index.js";
@@ -21,18 +21,15 @@ import { isWorkloadBrokerActive } from "../workload/runtime.js";
 import { hostScriptRuntimePaths } from "../main/host-script-runtime.js";
 import type { ProjectIdentity } from "../shared/project-identity.js";
 import { escapeHtml } from "../shared/escape-html.js";
-import { BROWSER_TOOL, isBrowserToolName } from "../shared/browser-tools.js";
-import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
-import { browserWorkflowGuidance } from "../tools/browser-code-catalog.js";
+import { BROWSER_TOOL } from "../shared/browser-tools.js";
 import { formatLocalIsoWithOffset, hostTimeZone } from "../shared/format-time.js";
+import { renderToolDefinitions, renderToolGroups } from "./tool-groups.js";
 import type { TurnContextItem } from "./turn-context.js";
 import { execTurnRequested } from "../main/exec-mode.js";
 import { getHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
 import { shellExecutionEnvironmentPrompt } from "../shared/shell-execution-environment.js";
 
 const log = createLogger("system-prompt");
-
-type ToolProvenanceEntry = Pick<ToolSchemaEntry | ToolCatalogEntry, "source" | "pluginId" | "mcpServerId">;
 
 type RequestablePluginCatalogCard = {
   id: string;
@@ -58,33 +55,6 @@ function isRequestablePluginCatalogCard(
   return true;
 }
 
-function toolProvenanceLabel(tool: ToolProvenanceEntry): string {
-  if (tool.source === "plugin") return `plugin:${tool.pluginId ?? "unknown"}`;
-  if (tool.source === "mcp") return `mcp:${tool.mcpServerId ?? "unknown"}`;
-  return "builtin";
-}
-
-function renderToolGroups<T extends ToolProvenanceEntry>(
-  entries: readonly T[],
-  renderEntry: (entry: T) => string,
-): string[] {
-  const groups = new Map<string, T[]>();
-  for (const entry of entries) {
-    const label = toolProvenanceLabel(entry);
-    const group = groups.get(label) ?? [];
-    group.push(entry);
-    groups.set(label, group);
-  }
-
-  const lines: string[] = [];
-  for (const [label, group] of groups) {
-    if (lines.length > 0) lines.push("");
-    lines.push(`### ${label}`);
-    for (const entry of group) lines.push(renderEntry(entry));
-  }
-  return lines;
-}
-
 export interface PromptSource {
   id: number;
   name: string;
@@ -104,8 +74,6 @@ export interface SystemPromptBuilderDeps {
   /** Pull active-session card context at next prompt build; slot writes must never start turns. */
   getAppModelContext?: (sessionId: string) => string;
   getBrowserPaneGuidance?: (sessionId: string) => string;
-  /** Non-empty when browser_execute scripts run without OS confinement on this host; the model is told so. */
-  getBrowserCodeIsolationGuidance?: () => string;
   /** Render approved-server instructions as untrusted metadata through callbacks, without importing network layers. */
   mcpServerGuidanceProvider?: () => Array<{ serverId: string; instructions: string }>;
   /** The project instructions come from the project folder alone, not from a repository around it. */
@@ -126,12 +94,12 @@ export interface TurnMemoryUse {
 /** The tool scope a prompt is built for; null exposes every tool. */
 type PromptToolScope = {
   activePluginIds: Set<string>;
-  activeToolNames?: Set<string>;
+  loadedToolNames?: ReadonlySet<string>;
   includeBuiltins: boolean;
   includeMcp: boolean;
   includeEgress: boolean;
   deferral?: boolean;
-  deferredBuiltinNames?: ReadonlySet<string>;
+  holdBuiltins?: boolean;
 } | null;
 
 /** What a turn's context is rendered for: the tool scope, session and role preset the turn sends with. */
@@ -148,12 +116,12 @@ export class SystemPromptBuilder {
   private readonly deps: SystemPromptBuilderDeps;
   private toolScope: {
     activePluginIds: Set<string>;
-    activeToolNames?: Set<string>;
+    loadedToolNames?: ReadonlySet<string>;
     includeBuiltins: boolean;
     includeMcp: boolean;
     includeEgress: boolean;
     deferral?: boolean;
-    deferredBuiltinNames?: ReadonlySet<string>;
+    holdBuiltins?: boolean;
   } | null = null;
   private indexedDocsContext: string = "";
   private projectContext: ProjectIdentity | null = null;
@@ -242,6 +210,7 @@ export class SystemPromptBuilder {
     keyed("mcpServerGuidance", this.renderMcpServerGuidance());
     keyed("appContext", this.renderAppContext());
     keyed("browserPane", this.renderBrowserPane());
+    keyed("shownTools", this.renderShownTools());
     keyed("toolCatalog", this.renderToolCatalog());
     keyed("pluginCatalog", this.renderPluginCatalog());
     for (const [key, text] of this.renderResidentMemory()) keyed(key, text);
@@ -381,21 +350,17 @@ export class SystemPromptBuilder {
     const sid = this.activeSessionId;
     const { getBrowserPaneGuidance } = this.deps;
     if (!sid || !getBrowserPaneGuidance) return "";
-    if (!this.scopedToolSchemas().some((schema) => schema.name === BROWSER_TOOL.execute)) return "";
+    if (!this.scopedToolSchemas().some((schema) => schema.name === BROWSER_TOOL.execute)
+      && !(this.toolScope && this.deps.toolRegistry.getHeldBackDefinition(BROWSER_TOOL.execute, this.toolScope))) return "";
     return getBrowserPaneGuidance(sid);
   }
 
-  /** Only scoped deferred tools; tool_search promotes them and loaded schemas must not duplicate them. */
+  /** The extension and MCP tools that are not in the tool list, one line each. */
   private renderToolCatalog(): string {
     const scope = this.toolScope;
     if (!scope) return "";
-    const catalog = this.deps.toolRegistry.getToolCatalogForScope({
-      activePluginIds: scope.activePluginIds,
-      activeToolNames: scope.activeToolNames ?? new Set<string>(),
-      includeMcp: scope.includeMcp,
-      deferral: scope.deferral,
-      ...(scope.deferredBuiltinNames ? { deferredBuiltinNames: scope.deferredBuiltinNames } : {}),
-    });
+    // Builtins that are held back have their fixed list in the system prompt.
+    const catalog = this.deps.toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin");
     if (catalog.length === 0) return "";
     return [
       "<tool-catalog>",
@@ -405,6 +370,24 @@ export class SystemPromptBuilder {
       ...renderToolGroups(catalog, (entry) => `- **${entry.name}**: ${entry.description}`),
       "</tool-catalog>",
     ].join("\n");
+  }
+
+  /** The builtins that are not in the tool list. The run alone decides them, so this text stays the same in a conversation. */
+  private renderBuiltinsOnDemand(): string {
+    const held = this.toolScope ? this.deps.toolRegistry.getToolCatalogForScope(this.toolScope).filter((entry) => entry.source === "builtin") : [];
+    return held.length === 0 ? "" : [
+      "<tools-on-demand>",
+      t("be_systemPromptBuilder.toolCatalogNotLoadedIntro"),
+      "",
+      ...held.map((entry) => `- ${entry.name}: ${entry.description}`),
+      "</tools-on-demand>",
+    ].join("\n");
+  }
+
+  /** The tools for a surface that is open in the window, so that its first use needs no lookup. */
+  private renderShownTools(): string {
+    const shown = this.toolScope ? this.deps.toolRegistry.getShownDefinitions(this.toolScope) : [];
+    return shown.length === 0 ? "" : [t("be_systemPromptBuilder.shownToolsIntro"), renderToolDefinitions(shown)].join("\n");
   }
 
   private renderPluginCatalog(): string {
@@ -546,12 +529,12 @@ export class SystemPromptBuilder {
   /** Measure the same nonempty source list as build, including join separators; restore temporary tool scope before returning. */
   getSourceSizeBreakdown(scope?: {
     activePluginIds: Set<string>;
-    activeToolNames?: Set<string>;
+    loadedToolNames?: ReadonlySet<string>;
     includeBuiltins: boolean;
     includeMcp: boolean;
     includeEgress: boolean;
     deferral?: boolean;
-    deferredBuiltinNames?: ReadonlySet<string>;
+    holdBuiltins?: boolean;
   } | null): {
     sources: Array<{ id: number; label: string; chars: number; estTokens: number }>;
     totalChars: number;
@@ -603,12 +586,12 @@ export class SystemPromptBuilder {
   /** Null tool scope exposes all tools; otherwise limit schemas to the current turn. */
   setToolScope(scope: {
     activePluginIds: Set<string>;
-    activeToolNames?: Set<string>;
+    loadedToolNames?: ReadonlySet<string>;
     includeBuiltins: boolean;
     includeMcp: boolean;
     includeEgress: boolean;
     deferral?: boolean;
-    deferredBuiltinNames?: ReadonlySet<string>;
+    holdBuiltins?: boolean;
   } | null): void {
     this.toolScope = scope;
   }
@@ -755,25 +738,27 @@ export class SystemPromptBuilder {
       name: "Tool Schemas",
       refresh: "per-turn",
       build: () => {
-        // The browser guidance and extension tool sources follow the tool scope, as the request's tools array does: a scope
+        // The tools' own guidance and extension tool sources follow the tool scope, as the request's tools array does: a scope
         // change rewrites the cached tools block (first in the provider's order) whatever this section says.
         const schemas = this.scopedToolSchemas();
-        const browserEnabled = schemas.some((schema) => isBrowserToolName(schema.name));
-        const isolationGuidance = schemas.some((schema) => schema.name === BROWSER_TOOL.execute)
-          ? deps.getBrowserCodeIsolationGuidance?.() ?? ""
-          : "";
         // The tool definitions sent beside this prompt already carry every name and description. They lack only which
         // extension or server a tool comes from.
         const external = schemas.filter((schema) => schema.source !== "builtin");
         const lines = [
-          ...(browserEnabled ? [BROWSER_HUMAN_VERIFICATION_GUIDANCE, browserWorkflowGuidance()] : []),
-          ...(isolationGuidance ? [isolationGuidance] : []),
+          ...new Set(schemas.flatMap((schema) => schema.guidance?.() ?? [])),
           ...(external.length > 0
             ? [t("be_systemPromptBuilder.toolSchemasSourceNote"), "", ...renderToolGroups(external, (tool) => `- ${tool.name}`)]
             : []),
         ];
         return lines.length > 0 ? ["<available-tools>", ...lines, "</available-tools>"].join("\n") : "";
       },
+    });
+
+    this.sources.push({
+      id: 5.1,
+      name: "Tools On Demand",
+      refresh: "static",
+      build: () => this.renderBuiltinsOnDemand(),
     });
 
     this.sources.push({

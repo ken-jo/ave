@@ -7,9 +7,3 @@ export const EAGER_TOOL_EXPOSURE_CEILING = 200;
 export const EAGER_TOOL_EXPOSURE_TOKEN_BUDGET = 48000;
 
 export const MAX_TOOL_SEARCH_PER_TURN = 4;
-export const MAX_TOOL_SEARCH_PER_SESSION = 20;
-
-/** Discovery must be available without a separate cross-agent approval. */
-export function canDeferBuiltins(turnSearches: number, sessionSearches: number, approvalReasonPrefix?: string): boolean {
-  return !approvalReasonPrefix && turnSearches < MAX_TOOL_SEARCH_PER_TURN && sessionSearches < MAX_TOOL_SEARCH_PER_SESSION;
-}

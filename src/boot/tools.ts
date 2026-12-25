@@ -7,6 +7,7 @@ import { createRenderHtmlTool } from "../tools/render-html.js";
 import { createWebSearchTool } from "../tools/web-search.js";
 import { createWebFetchTool } from "../tools/web-fetch.js";
 import { createRequestPluginTool } from "../tools/request-plugin.js";
+import { createCallTool } from "../tools/call-tool.js";
 import { createToolSearchTool } from "../tools/tool-search.js";
 import { createAskUserQuestionTool } from "../tools/ask-user-question.js";
 import { createRoutineScheduleTool, type RoutineScheduleToolDeps } from "../tools/routine-schedule.js";
@@ -60,6 +61,7 @@ export function registerRequestPluginMetaTool(toolRegistry: ToolRegistry): void 
 
 export function registerToolSearchMetaTool(toolRegistry: ToolRegistry): void {
   toolRegistry.register(createToolSearchTool());
+  toolRegistry.register(createCallTool());
 }
 
 /** Construct the idle scheduler unconditionally; missing it disables every shared idle consumer. */

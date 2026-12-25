@@ -48,7 +48,7 @@ export interface PostTurnHookContext {
     loadedToolSourceCounts: { builtin: number; plugin: number; mcp: number };
     deferredCatalogCount: number;
     deferredCatalogSourceCounts: { plugin: number; mcp: number };
-    promotedToolNames: string[];
+    lookedUpToolNames: string[];
     loadedPluginIds: string[];
     loadedMcpServerIds: string[];
     deferredPluginIds: string[];

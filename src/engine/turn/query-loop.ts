@@ -48,7 +48,8 @@ import type {
   ToolUseBlock,
 } from "../../tools/executor.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
-import { canDeferBuiltins, MAX_TOOL_SEARCH_PER_SESSION, MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
+import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
+import { forwardCalls, handleToolSearch, looksUpOwnTools, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
@@ -195,7 +196,7 @@ export async function queryLoop(
     vendorModel?: string;
     modelSettings?: RunModelSettings;
     finalToolSchemas: ToolSchema[];
-    promotedToolNames: string[];
+    lookedUpToolNames: string[];
   }> {
     // What history stores of an answer. A routine loop keeps its <summary> block out of the conversation; the turn's return keeps it.
     const storedText = (text: string, partial = false): string => (self.deps.stripRoutineSummary ? stripRoutineSummary(text, { partial }) : text);
@@ -274,10 +275,6 @@ export async function queryLoop(
     let toolSearches = 0;
     const rebuildTurnToolSchemas = (): ToolSchema[] => {
       if (toolsWithheld) return [];
-      // A successful search can spend the last slot, and guidance can introduce a separate approval for discovery.
-      if (scope.deferredBuiltinNames && !canDeferBuiltins(toolSearches, self.sessionToolSearches, activeApprovalReasonPrefix)) {
-        for (const name of scope.deferredBuiltinNames) scope.activeToolNames.add(name);
-      }
       return withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
     };
     let toolSchemas: ToolSchema[] = rebuildTurnToolSchemas();
@@ -347,7 +344,7 @@ export async function queryLoop(
         ? { modelSettings: turnModelSettings }
         : {}),
       finalToolSchemas: [...toolSchemas],
-      promotedToolNames: [...new Set(promotedToolNamesForTurn)],
+      lookedUpToolNames: [...new Set(lookedUpToolNamesForTurn)],
     });
     // A fallback model answered the current round: its cache is not the one the chat route keeps.
     let roundFellBack = false;
@@ -458,41 +455,17 @@ export async function queryLoop(
         (self.cumulativeUsage.cacheWriteTokens ?? 0) + cacheWrite;
     };
     let pluginExpansions = 0;
-    const promotedToolNamesForTurn: string[] = [];
-    let pendingBuiltinNotice = "";
+    const lookedUpToolNamesForTurn: string[] = [];
+    const offeredTools = (): OfferedTools => ({
+      loaded: toolSchemas,
+      heldBack: toolsWithheld ? [] : self.deps.toolRegistry.getToolCatalogForScope(scope),
+      definition: (name) => toolsWithheld ? undefined : self.deps.toolRegistry.getHeldBackDefinition(name, scope),
+    });
     const searchTools = (uses: ToolUseBlock[]) => {
-      const loadedToolNames = new Set(toolSchemas.map((tool) => tool.name));
-      const outcome = handleToolSearch(uses, {
-        turnSearches: toolSearches,
-        sessionSearches: self.sessionToolSearches,
-        activeToolNames: scope.activeToolNames,
-        loadedToolNames,
-        loadedTools: toolSchemas.map(({ name, description }) => ({ name, description })),
-        catalog: self.deps.toolRegistry.getToolCatalogForScope(scope),
-      });
+      const outcome = handleToolSearch(uses, offeredTools(), toolSearches);
       toolSearches = outcome.nextTurnSearches;
-      self.sessionToolSearches = outcome.nextSessionSearches;
-      promotedToolNamesForTurn.push(...outcome.promotedToolNames);
-      if (!outcome.promotedToolNames.length) return { ...outcome, addedSchemas: 0 };
-
-      const previousCount = toolSchemas.length;
-      toolSchemas = rebuildTurnToolSchemas();
-      const addedSchemas = Math.max(0, toolSchemas.length - previousCount);
-      // Only announce schemas actually sent, excluding earlier loads and explicit matches.
-      const automatic = toolSchemas.map((tool) => tool.name).filter((name) =>
-        scope.deferredBuiltinNames?.has(name) && !loadedToolNames.has(name) && !outcome.promotedToolNames.includes(name),
-      );
-      const notice = automatic.length ? t("be_conversationLoop.builtinsLoaded", { names: automatic.join(", ") }) : "";
-      if (notice) pendingBuiltinNotice = notice;
-      for (const result of outcome.results) {
-        if (result.is_error) continue;
-        result.content = t("be_conversationLoop.searchToolLoaded", {
-          content: notice ? `${result.content} ${notice}` : result.content,
-          loadedCount: toolSchemas.length,
-          added: addedSchemas,
-        });
-      }
-      return { ...outcome, addedSchemas };
+      lookedUpToolNamesForTurn.push(...outcome.lookedUpToolNames);
+      return outcome;
     };
     let roundIndex = 0;
     // Every round assembled for send rebuilds the same memory selection; record its injected ids once for the turn.
@@ -817,9 +790,6 @@ export async function queryLoop(
           }
         }
         if (previousProvenance.stagedOrigin !== stagedOrigin || previousProvenance.toolTrustOrigin !== toolTrustOrigin || previousProvenance.activeApprovalReasonPrefix !== activeApprovalReasonPrefix) refreshExtensionPolicy();
-        if (!previousProvenance.activeApprovalReasonPrefix && activeApprovalReasonPrefix && scope.deferredBuiltinNames) {
-          toolSchemas = rebuildTurnToolSchemas();
-        }
 
         if (dropped.length > 0) {
           await self.reportGuidanceDrops(dropped, "joined-limit", callbacks);
@@ -954,12 +924,6 @@ export async function queryLoop(
           );
           if (rendered.text !== undefined) texts.push(rendered.text);
           emitted = rendered.emitted;
-        }
-        // Correct the earlier catalog on the new row without rewriting the cached request prefix.
-        if (pendingBuiltinNotice) {
-          const update = renderTurnContext([{ key: "loadedBuiltins", text: pendingBuiltinNotice, perTurn: true }]);
-          if (update.text) texts.push(update.text);
-          pendingBuiltinNotice = "";
         }
         if (progressNudgeText !== undefined) texts.push(progressNudgeText);
         // Results the safety filter held back and the person chose to show. As outside content they weigh on memory like the first time.
@@ -1103,7 +1067,7 @@ export async function queryLoop(
         scope,
         toolSchemas,
         self.lastRoundInputProjection,
-        promotedToolNamesForTurn,
+        lookedUpToolNamesForTurn,
       );
       const requestDiagnostics = self.buildProviderRequestDiagnostics({
         round,
@@ -1493,7 +1457,9 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: pendingToolCalls, stopReason } = stream;
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, stopReason } = stream;
+      // From here on every reader sees the tool that was meant, never the one that passes the call on.
+      const { calls: pendingToolCalls, refusals: callRefusals } = forwardCalls(writtenToolCalls, offeredTools(), self.history.getMessages());
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
@@ -1759,11 +1725,23 @@ export async function queryLoop(
         });
       }
 
+      for (const tc of pendingToolCallsCapped) {
+        const content = callRefusals.get(tc.id);
+        if (content === undefined) continue;
+        noteFirstBrowserResult(tc.name, self.history.appendToolResult({
+          role: "tool_result", toolUseId: tc.id, toolName: tc.name, content, isError: true,
+        }));
+        allToolCalls.push({ name: tc.name, input: tc.input, result: content });
+        refusedToolCalls += 1;
+        toolErrorsRun += 1;
+        decide({ kind: "tool_call.not_passed_on", branch: tc.via === undefined ? "name" : "arguments", data: { round: roundIndex, tool: tc.name } });
+      }
+
       const advertisedToolNames = turnExtensionPolicyContext.getStore()?.unattendedStage
         ? new Set(toolSchemas.map(tool => tool.name))
         : undefined;
       const parsedToolUses: ToolUseBlock[] = pendingToolCallsCapped
-        .filter((tc) => !tc.invalidInput)
+        .filter((tc) => !tc.invalidInput && !callRefusals.has(tc.id))
         .map((tc) => ({
           id: tc.id, name: tc.name, input: tc.input,
         }));
@@ -1823,6 +1801,7 @@ export async function queryLoop(
         activeApprovalReasonPrefix,
         toolTrustOrigin,
         effectiveSessionId,
+        offeredTools(),
       );
       refusedToolCalls += interceptedMetaGate.denied.length;
       for (const denied of interceptedMetaGate.denied) {
@@ -1915,28 +1894,21 @@ export async function queryLoop(
         });
       }
 
-      // Search promotion rebuilds schemas and synthesizes paired results before remaining execution.
+      // Lookups are answered before the remaining calls execute.
       let toolUsesForExecutor: ToolUseBlock[];
       const toolSearchesBefore = toolSearches;
-      const sessionToolSearchesBefore = self.sessionToolSearches;
       const requestedToolSearches = pluginOutcome.remaining
         .filter((toolUse) => toolUse.name === TOOL_SEARCH_TOOL).length;
       const searchOutcome = searchTools(pluginOutcome.remaining);
       toolUsesForExecutor = [...searchOutcome.remaining, ...deferredOrderedToolUses, ...unadvertisedToolUses];
-      const searchPromotedThisRound = searchOutcome.promotedToolNames.length > 0;
+      const lookedUpThisRound = searchOutcome.lookedUpToolNames.length > 0;
       if (requestedToolSearches > 0) {
         decide({
           kind: "tool_search",
-          branch: searchPromotedThisRound
-            ? "promoted"
-            : toolSearchesBefore >= MAX_TOOL_SEARCH_PER_TURN ||
-              sessionToolSearchesBefore >= MAX_TOOL_SEARCH_PER_SESSION
-              ? "cap"
-              : "none",
+          branch: lookedUpThisRound ? "found" : toolSearchesBefore >= MAX_TOOL_SEARCH_PER_TURN ? "cap" : "none",
           data: {
             requested: requestedToolSearches,
-            promoted: searchOutcome.promotedToolNames.length,
-            addedSchemas: searchOutcome.addedSchemas,
+            found: searchOutcome.lookedUpToolNames.length,
             turnSearches: toolSearches,
             cap: MAX_TOOL_SEARCH_PER_TURN,
           },
@@ -1952,19 +1924,15 @@ export async function queryLoop(
           ...(rr.is_error && { isError: true }),
         });
       }
-      for (const promoted of searchOutcome.promotedToolNames) {
-        allToolCalls.push({
-          name: TOOL_SEARCH_TOOL,
-          input: { promoted },
-          result: `loaded:${promoted}`,
-        });
+      for (const name of searchOutcome.lookedUpToolNames) {
+        allToolCalls.push({ name: TOOL_SEARCH_TOOL, input: { query: name }, result: `definition:${name}` });
       }
 
-      // Successful meta-only promotion refunds its assistant-round budget.
+      // A round that only activated an extension or looked tools up gets its assistant-round budget back.
       if (toolUsesForExecutor.length === 0) {
-        const promotedSomething =
-          pluginOutcome.activatedPluginIds.length > 0 || searchPromotedThisRound;
-        if (promotedSomething) round--;
+        const deliveredSomething =
+          pluginOutcome.activatedPluginIds.length > 0 || lookedUpThisRound;
+        if (deliveredSomething) round--;
         continue;
       }
 
@@ -2119,6 +2087,7 @@ export async function queryLoop(
                 activeApprovalReasonPrefix,
                 toolTrustOrigin,
                 effectiveSessionId,
+                offeredTools(),
               );
               const denied = gated.denied[0];
               if (denied) {
@@ -2757,259 +2726,7 @@ function handleRequestPlugin(
   };
 }
 
-// Promote catalog tools without execution; synthesize paired results and let the caller rebuild schemas.
-
-export const TOOL_SEARCH_TOOL = TOOL_SEARCH_TOOL_NAME;
-
-export { MAX_TOOL_SEARCH_PER_TURN, MAX_TOOL_SEARCH_PER_SESSION };
-
-export const MAX_TOOL_SEARCH_PROMOTIONS_PER_SEARCH = 5;
-
-export const MIN_CATALOG_MATCH_TOKEN_LENGTH = 2;
-
-interface ToolSearchCatalogEntry {
-  name: string;
-  description: string;
-}
-
-export interface ToolSearchState {
-  turnSearches: number;
-
-  sessionSearches: number;
-
-  activeToolNames: Set<string>;
-
-  loadedToolNames?: Set<string>;
-
-  loadedTools?: ToolSearchCatalogEntry[];
-
-  catalog: ToolSearchCatalogEntry[];
-}
-
-interface ToolSearchOutcome {
-  results: Array<Pick<ToolResult, "tool_use_id" | "content" | "hostRefused"> & { is_error: boolean }>;
-
-  remaining: ToolUseBlock[];
-
-  promotedToolNames: string[];
-
-  nextTurnSearches: number;
-
-  nextSessionSearches: number;
-}
-
-function uniqueStrings(values: string[]): string[] {
-  return [...new Set(values)];
-}
-
-function tokenizeQuery(query: string): string[] {
-  const normalized = query.toLowerCase().trim();
-  if (normalized.length === 0) return [];
-  return uniqueStrings([
-    normalized,
-    ...normalized.split(/[\s,.;:()[\]{}"'`/\\|]+/),
-    ...normalized.split(/[\s,.;:()[\]{}"'`/\\|_-]+/),
-  ].map((token) => token.trim()).filter((token) => token.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH));
-}
-
-function tokenizeName(name: string): string[] {
-  return name.toLowerCase().split(/[_\-\s.]+/).filter((token) => token.length > 0);
-}
-
-function entrySearchText(entry: ToolSearchCatalogEntry): string {
-  return `${entry.name} ${entry.description}`.toLowerCase();
-}
-
-// Damp common tokens with catalog-normalized IDF in [0.2, 1] while retaining a positive match floor.
-function computeIdfWeights(
-  catalog: ToolSearchCatalogEntry[],
-  queryTokens: string[],
-): Map<string, number> {
-  const weights = new Map<string, number>();
-  const total = catalog.length;
-  if (total === 0) return weights;
-  const texts = catalog.map(entrySearchText);
-  const denom = Math.log(1 + total) || 1;
-  for (const token of queryTokens) {
-    if (weights.has(token)) continue;
-    let documentFrequency = 0;
-    for (const text of texts) {
-      if (text.includes(token)) documentFrequency += 1;
-    }
-    const idf = documentFrequency > 0 ? Math.log(1 + total / documentFrequency) : Math.log(1 + total);
-    weights.set(token, Math.min(1, Math.max(0.2, idf / denom)));
-  }
-  return weights;
-}
-
-function scoreCatalogEntry(
-  query: string,
-  tokens: string[],
-  entry: ToolSearchCatalogEntry,
-  idfWeights?: Map<string, number>,
-): number {
-  const name = entry.name.toLowerCase();
-  const description = entry.description.toLowerCase();
-  const nameTokens = tokenizeName(entry.name);
-  // Exact name matches stay unweighted but must meet the minimum query length.
-  let score = name === query && query.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH ? 1_000 : 0;
-
-  for (const token of tokens) {
-    // Reject short tokens here even if a caller bypasses tokenizer filtering.
-    if (token.length < MIN_CATALOG_MATCH_TOKEN_LENGTH) continue;
-    let tokenScore = 0;
-    if (name === token) {
-      tokenScore = 700;
-    } else if (name.startsWith(token)) {
-      tokenScore = 350;
-    } else if (nameTokens.includes(token)) {
-      tokenScore = 300;
-    } else if (name.includes(token)) {
-      tokenScore = 120;
-    }
-
-    if (description.includes(token)) {
-      tokenScore += 30;
-    }
-
-    // Missing weights default to one; common catalog tokens contribute less.
-    score += tokenScore * (idfWeights?.get(token) ?? 1);
-  }
-
-  return score;
-}
-
-/** @internal Tests may exercise scorer guards independently of tokenizer filtering. */
-export { scoreCatalogEntry as _scoreCatalogEntryForTest };
-/** @internal Pure IDF test seam; import only from __tests__. */
-export { computeIdfWeights as _computeIdfWeightsForTest };
-
-function matchCatalog(
-  query: string,
-  catalog: ToolSearchCatalogEntry[],
-): ToolSearchCatalogEntry[] {
-  const normalizedQuery = query.toLowerCase().trim();
-  const tokens = tokenizeQuery(query);
-  if (tokens.length === 0) return [];
-  const idfWeights = computeIdfWeights(catalog, tokens);
-  return catalog
-    .map((entry) => ({ entry, score: scoreCatalogEntry(normalizedQuery, tokens, entry, idfWeights) }))
-    .filter((candidate) => candidate.score > 0)
-    .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
-    .slice(0, MAX_TOOL_SEARCH_PROMOTIONS_PER_SEARCH)
-    .map((candidate) => candidate.entry);
-}
-
-export function handleToolSearch(
-  toolUses: ToolUseBlock[],
-  state: ToolSearchState,
-): ToolSearchOutcome {
-  const results: ToolSearchOutcome["results"] = [];
-  const remaining: ToolUseBlock[] = [];
-  const promotedToolNames: string[] = [];
-  let turnSearches = state.turnSearches;
-  let sessionSearches = state.sessionSearches;
-
-  for (const tu of toolUses) {
-    if (tu.name !== TOOL_SEARCH_TOOL) {
-      remaining.push(tu);
-      continue;
-    }
-    const query = (tu.input as { query?: unknown })?.query;
-    if (typeof query !== "string" || query.trim().length === 0) {
-      results.push({
-        tool_use_id: tu.id,
-        content: t("be_toolSearch.queryRequired"),
-        is_error: true,
-        hostRefused: true,
-      });
-    } else if (tokenizeQuery(query).length === 0) {
-      results.push({
-        tool_use_id: tu.id,
-        content: t("be_toolSearch.queryTokenTooShort", { minLen: String(MIN_CATALOG_MATCH_TOKEN_LENGTH) }),
-        is_error: true,
-        hostRefused: true,
-      });
-    } else if (turnSearches >= MAX_TOOL_SEARCH_PER_TURN) {
-      results.push({
-        tool_use_id: tu.id,
-        content: t("be_toolSearch.turnLimitExceeded", { max: String(MAX_TOOL_SEARCH_PER_TURN), query }),
-        is_error: true,
-        hostRefused: true,
-      });
-    } else if (sessionSearches >= MAX_TOOL_SEARCH_PER_SESSION) {
-      log.warn(
-        `tool_search session cap reached (${MAX_TOOL_SEARCH_PER_SESSION}). ` +
-        `Rejecting query '${query}'.`,
-      );
-      results.push({
-        tool_use_id: tu.id,
-        content: t("be_toolSearch.sessionLimitExceeded", { max: String(MAX_TOOL_SEARCH_PER_SESSION), query }),
-        is_error: true,
-        hostRefused: true,
-      });
-    } else {
-      const normalizedQuery = query.trim().toLowerCase();
-      const loadedCatalog = state.loadedTools ?? [...(state.loadedToolNames ?? state.activeToolNames)]
-        .map((name) => ({ name, description: "" }));
-      const exactLoaded = loadedCatalog.find(
-        (tool) => tool.name.toLowerCase() === normalizedQuery,
-      );
-      if (exactLoaded) {
-        results.push({
-          tool_use_id: tu.id,
-          content: t("be_toolSearch.alreadyLoaded", { name: exactLoaded.name }),
-          is_error: false,
-        });
-      } else {
-        const matches = matchCatalog(query, state.catalog).filter(
-          (m) => !state.activeToolNames.has(m.name),
-        );
-        if (matches.length === 0) {
-          const loadedMatches = matchCatalog(query, loadedCatalog);
-          if (loadedMatches.length > 0) {
-            results.push({
-              tool_use_id: tu.id,
-              content: t("be_toolSearch.alreadyLoadedMultiple", { names: loadedMatches.map((m) => m.name).join(", ") }),
-              is_error: false,
-            });
-          } else {
-            results.push({
-              tool_use_id: tu.id,
-              content: t("be_toolSearch.noMatchFound", {
-                query,
-                catalog: state.catalog.map((c) => c.name).join(", ") || t("be_toolSearch.catalogEmpty"),
-              }),
-              is_error: true,
-            });
-          }
-        } else {
-          for (const m of matches) {
-            state.activeToolNames.add(m.name);
-            promotedToolNames.push(m.name);
-          }
-          turnSearches += 1;
-          sessionSearches += 1;
-          results.push({
-            tool_use_id: tu.id,
-            content: t("be_toolSearch.toolsPromoted", { count: String(matches.length), names: matches.map((m) => m.name).join(", ") }),
-            is_error: false,
-          });
-        }
-      }
-    }
-  }
-
-  return {
-    results,
-    remaining,
-    promotedToolNames,
-    nextTurnSearches: turnSearches,
-    nextSessionSearches: sessionSearches,
-  };
-}
-
-// Intercepted scope-mutating meta tools bypass execution and need approval for non-local-user origins.
+const TOOL_SEARCH_TOOL = TOOL_SEARCH_TOOL_NAME;
 
 interface InterceptedMetaGateResult {
   approved: ToolUseBlock[];
@@ -3030,6 +2747,7 @@ export async function gateCrossAgentInterceptedMetaTools(
   approvalReasonPrefix: string | undefined,
   trustOrigin: ToolTrustOrigin,
   sessionId: string,
+  offered: OfferedTools,
 ): Promise<InterceptedMetaGateResult> {
   if (!approvalReasonPrefix) {
     return { approved: toolUses, denied: [] };
@@ -3038,7 +2756,8 @@ export async function gateCrossAgentInterceptedMetaTools(
   const approved: ToolUseBlock[] = [];
   const denied: InterceptedMetaGateResult["denied"] = [];
   for (const toolUse of toolUses) {
-    if (toolUse.name !== REQUEST_PLUGIN_TOOL && toolUse.name !== TOOL_SEARCH_TOOL) {
+    // Ave's own tools were never asked about; a lookup that can bring an extension's text is.
+    if (toolUse.name !== REQUEST_PLUGIN_TOOL && (toolUse.name !== TOOL_SEARCH_TOOL || looksUpOwnTools(toolUse, offered))) {
       approved.push(toolUse);
       continue;
     }

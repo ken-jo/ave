@@ -120,7 +120,8 @@ describe("A2A question control and causal propagation", () => {
       const self = { deps: { approvalGate: outcome === "unavailable" ? undefined : gate },
         currentAbortController: controller };
       const status = outcome === "replayed" ? "rejected" : outcome;
-      const result = await gateCrossAgentInterceptedMetaTools(self as never, [toolUse as never], "[Sub-Agent]", "agent-message", sessionId);
+      const result = await gateCrossAgentInterceptedMetaTools(self as never, [toolUse as never], "[Sub-Agent]", "agent-message", sessionId,
+        { loaded: [], heldBack: [], definition: () => undefined });
       expect.soft(result).toEqual({ approved: [], denied: [expect.objectContaining({
         toolUseId: toolUse.id, content: expect.stringContaining(`cross-agent-approval-${status}`),
       })] });

@@ -260,7 +260,7 @@ function isValidToolCallBlock(call: unknown): boolean {
   if (!call || typeof call !== "object" || Array.isArray(call)) return false;
   const c = call as Record<string, unknown>;
   // Accept exported registry origin only after validating every value.
-  if (!hasOnlyKeys(c, ["id", "name", "input", "source", "category", "pluginId", "mcpServerId"])) {
+  if (!hasOnlyKeys(c, ["id", "name", "input", "source", "category", "pluginId", "mcpServerId", "via"])) {
     return false;
   }
   return (
@@ -272,7 +272,8 @@ function isValidToolCallBlock(call: unknown): boolean {
     isValidOptionalMember(c.source, IMPORTABLE_TOOL_SOURCES) &&
     isValidOptionalMember(c.category, IMPORTABLE_TOOL_CATEGORIES) &&
     isValidOptionalString(c.pluginId) &&
-    isValidOptionalString(c.mcpServerId)
+    isValidOptionalString(c.mcpServerId) &&
+    (c.via === undefined || c.via === "call_tool")
   );
 }
 

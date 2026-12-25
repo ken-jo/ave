@@ -1453,9 +1453,13 @@ on. The prefix breaks only at these known points, each one deliberate:
   placeholder; inside a turn, the request image bound (below) replaces the
   oldest images with the same placeholder when compaction could not bring the
   count down.
-- **The tool set changes:** a `tool_search` promotion, a plugin activation, or
-  a tool schema the provider refused rebuilds the tool list, which is the first
-  block of the request. The harness keeps the tool list fixed.
+- **The tool set changes:** a plugin activation below the exposure ceiling, or
+  a tool schema the provider refused, rebuilds the tool list, which is the first
+  block of the request. Looking a tool up does not: `tool_search` answers with
+  the definition as an ordinary result, and `call_tool` passes the call on. The
+  loop turns `call_tool` into the call of the named tool right after the model's
+  answer, so permission, cards, hooks, records and the chat see that tool alone;
+  the provider is sent the call as the model wrote it.
 - **Tool-result clear:** at a turn start, after an idle gap past the cache
   lifetime or where the preflight guard would otherwise compact, older large
   tool results become a stub that names them (below), in one batch.

@@ -465,6 +465,8 @@ export interface ToolCallBlock {
   category?: ToolCategory;
   pluginId?: string;
   mcpServerId?: string;
+  /** The model reached this tool through call_tool, and the provider is sent the call that way again. Host-side only. */
+  via?: "call_tool";
   /**
    * Present only when the provider's arguments for this call were not a usable
    * object. Host-side only, like the origin fields above. `input` is `{}` in

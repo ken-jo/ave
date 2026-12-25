@@ -71,6 +71,8 @@ export type TurnDecisionKind =
   | "tool_schema.drop"
   // Malformed argument calls receive an error result instead of execution.
   | "tool_call.invalid_arguments"
+  // A call_tool that names no offered tool, or whose arguments do not fit the one it names.
+  | "tool_call.not_passed_on"
   | "length.continuation"
   | "reasoning_only.continuation"
   | "tool_search"
@@ -418,16 +420,16 @@ export interface ToolScope {
   sessionId?: string;
   activePluginIds: Set<string>;
 
-  activeToolNames: Set<string>;
-  forcedToolNames: Set<string>;
+  /** Named by a fixed list: always in the tool list. */
+  loadedToolNames?: ReadonlySet<string>;
   includeBuiltins: boolean;
   // Arbitrary model-chosen egress is off for unattended lanes.
   includeEgress: boolean;
   includeMcp: boolean;
-  // Eager mode exposes all eligible schemas; deferral loads active names and catalogs the remainder.
+  // At or above the exposure ceiling extension and MCP tools stay out of the tool list; see call_tool.
   deferral: boolean;
-  // Builtins whose window surface was absent at turn start; independent of `deferral`, fixed for the turn.
-  deferredBuiltinNames?: ReadonlySet<string>;
+  // Builtins with `onDemand` stay out of the tool list too; decided by the kind of run.
+  holdBuiltins: boolean;
   // Plugins scoped by a user-selected plugin prompt for this turn only; excluded from carried scope.
   turnOnlyPluginIds?: Set<string>;
 }
@@ -437,7 +439,7 @@ export interface ToolExposureMetrics {
   loadedToolSourceCounts: ToolSourceCounts;
   deferredCatalogCount: number;
   deferredCatalogSourceCounts: Pick<ToolSourceCounts, "plugin" | "mcp">;
-  promotedToolNames: string[];
+  lookedUpToolNames: string[];
   loadedPluginIds: string[];
   loadedMcpServerIds: string[];
   deferredPluginIds: string[];

@@ -77,3 +77,13 @@ export function makeBasicConversationLoopDeps(
 export function toolCallRound(name: string, input: Record<string, unknown> = {}): StreamEvent[] {
   return [{ type: "tool_call", id: randomUUID(), name, input }, { type: "message_complete", stopReason: "tool_use" }];
 }
+
+/** The same with an id of the test's own. */
+export function toolRound(id: string, name: string, input: Record<string, unknown> = {}): StreamEvent[] {
+  return [{ type: "tool_call", id, name, input }, { type: "message_complete", stopReason: "tool_use" }];
+}
+
+/** One model round that answers in text. */
+export function said(text: string): StreamEvent[] {
+  return [{ type: "text_delta", text }, { type: "message_complete", stopReason: "end_turn" }];
+}
