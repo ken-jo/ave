@@ -90,7 +90,7 @@ import {
   type ResolveApiKeyPurpose,
   type ResolveApiKeyVendor,
 } from "../../../main/host-api/resolve-api-key.js";
-import { spawnWorker, withWorkerCommand } from "../../../permissions/worker-spawn.js";
+import { spawnWorker, withWorkerCommand, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
 import { pluginStartLabel, runExtensionStart, turnExtensionStartSession, workerStartKey } from "../../../permissions/extension-start-consent.js";
 import { probeExtensionStart } from "../../../permissions/os-sandbox.js";
 import { declaredHostDirectoryFloorPierces } from "../../../plugins/sandbox-authority.js";
@@ -1280,7 +1280,15 @@ export function createHostApiFactory(
       if (!launchWorker) throw new Error("Worker launcher unavailable");
       boundApi = enforceActiveHostApi(pluginId, hostIncarnation, {
         ...gatedApi,
-        spawnWorker: spec => withWorkerCommand(pluginId, manifest, spec, launchWorker),
+        spawnWorker: async spec => {
+          try {
+            return await withWorkerCommand(pluginId, manifest, spec, launchWorker);
+          } catch (error) {
+            if (!(error instanceof WorkerNotLaunchableError)) throw error;
+            throw new WorkerNotLaunchableError(error.reason, t("be_mxcExtensionErrors.workerNotLaunchable",
+              { name: resolvePluginDisplayName(pluginId, manifest.name) }));
+          }
+        },
       }, async (key, nestedLifecycleMutation) => {
         if (!shouldRestartAfterPluginConfigWrite({
           mutatedCleartextConfig: true,
