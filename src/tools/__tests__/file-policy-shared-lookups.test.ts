@@ -46,7 +46,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   }) as typeof actual.readdir };
 });
 
-import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { admitLocalPath, localFs, withLiveLookups, withLocalityDecision, withSharedLookups } from "../../shared/local-path-io.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../file-access-policy.js";
 import { GlobFilesTool, GrepFilesTool, ListFilesTool } from "../file-tools.js";
 
@@ -199,6 +199,22 @@ describe("file path policy with shared lookups", () => {
     link(join(outside, ".ssh"), at("a"));
     expect(policy.sensitive(at("a", "deep"))).not.toBeNull();
   });
+});
+
+it("keeps shared answers inside one decision and off lookups that have to be live", () => {
+  probe.shared = true;
+  const path = at("later.ts");
+  const there = () => localFs.lstat(admitLocalPath(path)) !== undefined;
+  withLocalityDecision(() => {
+    expect(withSharedLookups(there)).toBe(false);
+    file(path);
+    expect(there()).toBe(true);
+    withSharedLookups(() => {
+      expect(there()).toBe(false);
+      expect(withLiveLookups(there)).toBe(true);
+    });
+  });
+  expect(withSharedLookups(there)).toBe(true);
 });
 
 describe("file search with shared lookups", () => {

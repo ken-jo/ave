@@ -64,7 +64,7 @@ export function createFilePathPolicy(effect: PathEffect = "read", options: { key
 export function createStageWorkspacesSkip(root: string): (path: string) => boolean {
   const inside = createStageWorkspacesMatcher();
   const owner = {};
-  const skip = (path: string) => withSharedLookups(() => {
+  const skip = (path: string) => withLocalityDecision(() => {
     const memo = matcherMemo<boolean>(owner);
     let rootInside = memo.get("inside");
     if (rootInside === undefined) {
@@ -74,7 +74,7 @@ export function createStageWorkspacesSkip(root: string): (path: string) => boole
     return !rootInside && inside(path);
   });
   if (process.platform !== "win32") skip(root);
-  return skip;
+  return (path) => withSharedLookups(() => skip(path));
 }
 
 /** Execute-time sensitive and directory gates shared by native file operations. */
