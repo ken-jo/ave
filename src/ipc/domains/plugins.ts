@@ -952,7 +952,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       ? deps.mcpManager.setBundledApiKey(bundled.packageRef, bundled.server, apiKey)
       : deps.mcpManager.setApiKey(serverId, apiKey);
   });
-  handleCall(CHANNELS.mcp.configRemove, ["serverId"], ({ serverId }: { serverId: string }) => deps.mcpManager.removeConfig(serverId));
+  handleCall(CHANNELS.mcp.configRemove, ["serverId"], async ({ serverId }: { serverId: string }) => { await deps.mcpManager.removeConfig(serverId); });
   // Rendering has no user-action rate bucket; legitimate card mounts must not starve prompt or attachment requests.
   // Proxy-session capacity and dispose-on-unmount own reclamation.
   const readUiResource = largeCommand(CHANNELS.mcp.uiResource, async ({ serverId, uri, generationId }: { serverId: string; uri: string; generationId?: string }) => {

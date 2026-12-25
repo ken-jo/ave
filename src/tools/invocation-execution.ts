@@ -37,6 +37,7 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
+import { isCanonicalPowerShellTool } from "./shell-tools.js";
 import { browserActionToolOf, browserApprovalCardFacts, isBrowserActionTool, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
@@ -1318,7 +1319,7 @@ export async function executeAuthorizedToolInvocation(
       ? classifyCurrentRule() : undefined;
     // A forced card is graded for display only: it carries the verdict, never a rule basis.
     const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !permissionResult.pipelineRequest?.userOwnedSurface
-      ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode)) : undefined;
+      ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode), permissionResult.pipelineRequest?.competingFloor?.code) : undefined;
     const readjudicationAssessment = source === "plugin" && context.pluginRuntimeInstance !== undefined &&
       permissionResult.forceModal !== true && !evaluationContext.headless &&
       !permissionResult.pipelineRequest?.userOwnedSurface &&
@@ -1346,7 +1347,7 @@ export async function executeAuthorizedToolInvocation(
       ownerUnattended: invocationPermissionContext.ownerUnattended === true,
       ...(approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) ? { target: approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) } : {}),
           ...approvalTargetAbsence(toolUse.name, source, approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode), executionCwd),
-      ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell",
+      ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell", shell: invocationCategory === "shell", commandText: { command: finalInput.command, powerShell: isCanonicalPowerShellTool(tool) },
         externalContentNote: hostTerminalFacts.hostTerminal?.afterExternalContent === true,
             surfaceReviewFallback: userOwnedSurfaceCardFacts(permissionResult).userOwnedSurfaceReviewFallback === true }),
       sensitivePathPattern, evaluationContext,
@@ -1397,7 +1398,7 @@ export async function executeAuthorizedToolInvocation(
       userOwnedSurface: undefined, userOwnedSurfaceReviewFallback: undefined, reasonCode: undefined,
       ...browserApprovalCardFacts(tool, approvalMemory),
       reason: approvalReasonPrefix ? `${approvalReasonPrefix} ${permissionResult.reason}` : permissionResult.reason,
-      ...approvalReasonFields(permissionResult, { fileTarget: false, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true,
+      ...approvalReasonFields(permissionResult, { fileTarget: false, shell: invocationCategory === "shell", commandText: { command: finalInput.command, powerShell: isCanonicalPowerShellTool(tool) }, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true,
         surfaceReviewFallback: lateSurfaceFacts.userOwnedSurfaceReviewFallback === true }),
       ...(permissionResult.forceModal ? {
         forceExplicit: true as const, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false,

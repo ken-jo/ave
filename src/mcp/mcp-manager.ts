@@ -63,7 +63,7 @@ import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED } from ".
 import { assertServerCurrent, bindConfigRevision, normalizedServers } from "./server-config.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { isMcpServerWrapped } from "../permissions/sandbox-capability.js";
-import { userServerApproval, userServerFingerprint, userServerTrustSecretId, validMcpRoute } from "./user-server-trust.js";
+import { userServerApproval, userServerFingerprint, userServerTrustSecretId, validMcpRoute, removedIsolationChoice, withIsolationChoice } from "./user-server-trust.js";
 import {
   deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, mcpStdioStartIdentity, mcpStdioStartKey, type PendingExtensionStart,
 } from "../permissions/extension-start-consent.js";
@@ -2704,7 +2704,7 @@ export class McpManager {
     return this.governance.validateServer(config);
   }
 
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision }): Promise<McpConfigMutationResult> {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -2731,8 +2731,8 @@ export class McpManager {
       );
     }
     if (!validMcpRoute(config)) throw new Error("invalid-mcp-route: Invalid server confinement setting");
-    const normalizedConfig = structuredClone({ ...config, id: normalizedId }) as McpServerConfig;
-    const packageUpdate = transaction?.packageRevision && { id: normalizedId, revision: transaction.packageRevision };
+    let normalizedConfig = structuredClone({ ...config, id: normalizedId }) as McpServerConfig;
+    let packageUpdate = transaction?.packageRevision && { id: normalizedId, revision: transaction.packageRevision };
     let requiresTrust = false;
 
     const pending = await this.withConfigLock(async () => {
@@ -2750,11 +2750,23 @@ export class McpManager {
           throw new Error(code ? `${code}: ${message}` : message);
         }
         const existing = await this.loadConfigForWrite();
-        const exists = existing.some((server) => server.id === normalizedId);
+        const previous = existing.find((server) => server.id === normalizedId);
+        const exists = previous !== undefined;
         if (exists && !transaction?.replaceExisting) {
           throw new Error(`[mcp-manager] ${t("be_mcpManager.serverIdAlreadyExists", { id: normalizedId })}`);
         }
         if (!exists && transaction?.replaceExisting) throw new Error("The previous MCP configuration is missing");
+        if (transaction?.keepIsolation && previous) {
+          const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath) : undefined;
+          const recorded = selection !== undefined && Object.hasOwn(selection.packages, normalizedId)
+            && selectedMcpPackageMatchesLaunch(selection, previous);
+          const keepsOff = transaction.keepIsolation === "both" && recorded;
+          normalizedConfig = withIsolationChoice(normalizedConfig, previous.sandboxEnabled || keepsOff ? previous.sandboxEnabled : undefined);
+          if (packageUpdate) {
+            const { revision } = packageUpdate;
+            packageUpdate = { id: normalizedId, revision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(normalizedConfig, revision) } };
+          }
+        }
         const updated = exists
           ? existing.map((server) => server.id === normalizedId ? normalizedConfig : server)
           : [...existing, normalizedConfig];
@@ -2967,13 +2979,15 @@ export class McpManager {
   }
 
   /** Remove from the effective list, including legacy-backup entries, and write a new primary if needed. */
-  async removeConfig(serverId: string): Promise<void> {
+  /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
+  async removeConfig(serverId: string, recorded?: McpServerConfig): Promise<boolean | undefined> {
     this.assertConfigRecoverable();
     const previousRetirement = this.oauthRetirements.get(serverId) ?? 0;
     const retirement = previousRetirement + 1;
     // Retire pending publication immediately. A local process must exit before its definition disappears.
     this.oauthRetirements.set(serverId, retirement);
     let committed = false;
+    let isolation: boolean | undefined;
     const predecessor = this.clients.get(serverId);
     const retiring = this.processes.stop(serverId);
     const assertNotReplaced = () => {
@@ -2989,6 +3003,7 @@ export class McpManager {
       const remove = async () => {
         const existing = await this.loadConfigForWrite();
         const removedConfig = existing.find((config) => config.id === serverId);
+        isolation = removedConfig && removedIsolationChoice(removedConfig, recorded);
         const removedTrust = removedConfig ? await this.readUserServerTrust(removedConfig) : null;
         // Resolve credentials before rewriting config; invalid OAuth endpoints have no stored key.
         removedKey = removedConfig?.transport === "http" && removedConfig.auth === "oauth"
@@ -3047,7 +3062,7 @@ export class McpManager {
         await retireCredentials().catch((error: unknown) => log.warn({ err: error }, "MCP authorization retirement is pending"));
       } else await retireCredentials();
     });
-    return retiring.then(commitRemoval).catch((error: unknown) => {
+    return retiring.then(commitRemoval).then(() => isolation).catch((error: unknown) => {
       if (!committed && this.oauthRetirements.get(serverId) === retirement) {
         if (previousRetirement === 0) this.oauthRetirements.delete(serverId);
         else this.oauthRetirements.set(serverId, previousRetirement);

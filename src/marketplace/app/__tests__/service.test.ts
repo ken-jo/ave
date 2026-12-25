@@ -88,8 +88,9 @@ class FakeManager {
     this.configs.set(config.id, config);
     return { connected: true };
   }
-  async removeConfig(id: string) {
+  async removeConfig(id: string): Promise<boolean | undefined> {
     this.configs.delete(id);
+    return undefined;
   }
 }
 

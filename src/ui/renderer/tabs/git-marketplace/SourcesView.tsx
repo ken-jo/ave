@@ -10,6 +10,7 @@ import { Input } from "../../../../components/ui/input.js";
 import { Switch } from "../../../../components/ui/switch.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { cn } from "../../../../lib/utils.js";
+import { middleTruncate } from "../../../../shared/display-safe-text.js";
 import { scrubDiagnosticSecrets } from "../../../../shared/dlp.js";
 import type { GitMarketplaceApi, GitMarketplaceFailure, PackageKeyView, SourceBadge, SourceView, SourceWarning } from "../../../../shared/git-marketplace.js";
 import {
@@ -19,7 +20,6 @@ import {
   badgeTooltip,
   failureText,
   kindLabel,
-  middleTruncate,
   originLabel,
   OTHER_SUBJECT,
   relativeTime,
