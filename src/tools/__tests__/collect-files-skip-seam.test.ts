@@ -280,18 +280,20 @@ describe("glob_files across directories", () => {
   });
 
   it.each(tools)("%s reads no further folder after the ceiling ended the call", async (_name, tool, input) => {
-    const reading = Promise.withResolvers<void>();
-    const held = Promise.withResolvers<void>();
+    let startReading = () => {};
+    const reading = new Promise<void>(resolve => { startReading = resolve; });
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
     calls.readdir = 0;
-    calls.onReaddir = () => { reading.resolve(); return held.promise; };
+    calls.onReaddir = () => { startReading(); return held; };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       let ended: Promise<unknown> | undefined;
       const outcome = runWithCeiling(signal => ended = tool().execute(input, context(signal)), 1_000, undefined, "walk");
-      await reading.promise;
+      await reading;
       vi.advanceTimersByTime(1_000);
       expect((await outcome).ok).toBe(false);
-      held.resolve();
+      release();
       await ended;
     } finally {
       vi.useRealTimers();
