@@ -63,6 +63,8 @@ export interface InstalledContentView {
   marketplaceRepairPackages?: string[];
   /** The whole inventory is held and no named package can settle it. After damaged settings that left no name, saves in a later start settle it. */
   marketplaceInventoryHeld?: true;
+  /** Nothing holds the inventory any more except this run. */
+  marketplaceRestartNeeded?: true;
 }
 
 /** Derive CSS family aliases from package names so packages cannot shadow system or sibling fonts. */
@@ -101,5 +103,6 @@ export function parseInstalledContentResult(value: unknown): InstalledContentRes
   if (repair !== undefined && (!Array.isArray(repair)
     || !repair.every((key) => isMarketplaceContentKey(key) && recovery?.includes(key)))) return null;
   if (content.marketplaceInventoryHeld !== undefined && content.marketplaceInventoryHeld !== true) return null;
+  if (content.marketplaceRestartNeeded !== undefined && content.marketplaceRestartNeeded !== true) return null;
   return { ok: true, content: content as unknown as InstalledContentView };
 }

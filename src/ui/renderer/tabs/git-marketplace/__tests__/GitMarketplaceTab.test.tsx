@@ -90,6 +90,17 @@ describe("GitMarketplaceTab browse", () => {
     }
   });
 
+  it("offers only the removal of an unavailable package whose files may go", async () => {
+    const item = entry(null, "skill", "review", { state: { state: "unavailable" }, removeAllowed: true });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    renderTab(fake);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+    const card = await screen.findByTestId("git-marketplace:card:unbound:skill:review");
+    expect(within(card).queryByRole("button", { name: "다시 설치" })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith(item.key));
+  });
+
   it.each([false, true])("uninstalls a withheld package from the sheet of the first list, unless it is required (%s)", async (required) => {
     const item = entry("team", "provider", "fixture-router", { state: { state: "unavailable" }, required });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });

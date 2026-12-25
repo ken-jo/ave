@@ -3156,6 +3156,7 @@ export const en = {
   "gitMarketplace.state.withheld": "Ave could not verify this installation, so it is not used.",
   "gitMarketplace.contentRecovery": "Some marketplace items are unavailable because Ave could not verify their installation. Check them in Marketplace.",
   "gitMarketplace.contentInventoryHeld": "Ave cannot confirm which marketplace content is installed, so marketplace installs are paused.",
+  "gitMarketplace.contentRestart": "All left-over files are removed. Restart Ave to install again.",
   "gitMarketplace.state.installedFrom": "Installed from {source}",
   "gitMarketplace.state.installedWithoutSource": "Installed without a source",
   "gitMarketplace.state.sourceRemoved": "Source removed",

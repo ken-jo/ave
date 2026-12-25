@@ -354,12 +354,18 @@ export class McpManager {
   }
 
   /** Refuse a first content inventory if reconciliation could retire an existing grant. */
-  async hasRetainedAgentPluginOAuth(): Promise<boolean> {
+  async hasRetainedAgentPluginOAuth(name?: string): Promise<boolean> {
     const secrets = this.oauthPresentation?.secrets;
     if (!secrets) return false;
     const index = await this.readOAuthIndex(secrets);
     return !index || [...Object.keys(index), ...this.bundledOAuthSessions.keys()]
-      .some((id) => this.bundledGrantRetired(id, "agent-plugin"));
+      .some((id) => this.bundledGrantRetired(id, "agent-plugin") && (name === undefined || parseBundledConfigId(id)?.packageRef.name === name));
+  }
+
+  /** For files the person removes by name while no ledger lists them. */
+  async revokeAgentPluginOAuth(name: string): Promise<void> {
+    await this.revokeRemovedBundledPackage({ kind: "agent-plugin", name });
+    if (await this.hasRetainedAgentPluginOAuth(name)) throw new Error("agent plugin sign-in could not be removed");
   }
 
   /** Committed removal revokes grants even if a same-id reinstall already appears in the installed set. */

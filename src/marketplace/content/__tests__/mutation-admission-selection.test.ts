@@ -544,9 +544,9 @@ describe("installed content mutation admission", () => {
   });
 
   it("classifies every exported store and ledger member", async () => {
-    const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "hasCurrentInventory", "hasRecoveryHold", "lifecycle"];
+    const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "hasCurrentInventory", "hasRecoveryHold", "restartEndsPause", "lifecycle"];
     const storeWrites = ["install", "uninstall", "sweep", "approveComponents"];
-    const ledgerReads = ["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "leftovers", "selectionDurable"];
+    const ledgerReads = ["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "leftovers", "restartEndsPause", "selectionDurable"];
     const ledgerWrites = ["put", "remove", "stageSettingsRevision", "settingsPredecessor", "discardRefusedRevision", "recoverPendingInstall", "collectRetiredPayload", "discardInstallCandidate", "sweepRetired", "removeLeftover", "collectLeftover"];
     const ledger = await ContentLedger.open(join(mutationFixture.root, "packages", "ledger.json"));
     expect(members(ContentStore, mutationFixture.store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
@@ -797,11 +797,14 @@ describe("installed content mutation admission", () => {
       const evidence = join(payloadDir, "provider.json");
       await fs.mkdir(payloadDir, { recursive: true });
       await fs.writeFile(evidence, "unverified payload");
-      await expect(repair()).rejects.toThrow("recovery");
-      expect(readFileSync(evidence, "utf8")).toBe("unverified payload");
-      expect(existsSync(ledgerPath)).toBe(false);
-      await rm(conflict, { recursive: true });
+      if (action === "reinstall") {
+        await expect(repair()).rejects.toThrow("recovery");
+        expect(readFileSync(evidence, "utf8")).toBe("unverified payload");
+        expect(existsSync(ledgerPath)).toBe(false);
+        await rm(conflict, { recursive: true });
+      }
       await repair();
+      expect(existsSync(conflict)).toBe(action === "reinstall");
 
       const backups = (await readdir(mutationFixture.root)).filter((file) => file.endsWith(".bak"));
       expect(backups.map((file) => readFileSync(join(mutationFixture.root, file)))).toEqual([original]);
