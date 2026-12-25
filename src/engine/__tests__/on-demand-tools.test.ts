@@ -252,6 +252,36 @@ describe("a builtin that is held back", () => {
     for (const name of ["surface_act", "pane_read"]) expect(sent.split(`tool-definition name=\\"${name}\\"`), name).toHaveLength(2);
   });
 
+  it("sends the lines of a new server and not those of the others again", async () => {
+    const provider = new RecordingProvider([said("one"), said("two"), said("three"), said("four")]);
+    const loop = makeLoop(provider, { open: false, executed: 0 }, { skills: [{ name: "ledger", description: "Tidies a ledger.", triggers: [] }] });
+    const { toolRegistry } = loop.deps;
+    const connect = (server: string, count: number) => {
+      for (let i = 0; i < count; i++) toolRegistry.register(readTool(`${server}_${i}`, { source: "mcp", mcpServerId: server }));
+    };
+    const go = async () => {
+      await loop.runTurn("go on", undefined, undefined, userKeyboardTurn());
+      const sent = (provider.messages.at(-1) ?? []).map(({ content }) => typeof content === "string" ? content : JSON.stringify(content)).join("\n");
+      return sent.slice(sent.lastIndexOf("<turn-context>"), sent.lastIndexOf("</turn-context>")).replaceAll("\\n", "\n");
+    };
+    connect("almanac", ENOUGH_TO_HOLD_BACK);
+    const first = await go();
+    expect(first).toContain("### mcp:almanac");
+    expect(first).toContain("Tidies a ledger.");
+
+    connect("tickets", 2);
+    const second = await go();
+    expect(second).toContain("### mcp:tickets\n- **tickets_0**");
+    expect(second).not.toContain("almanac");
+    expect(second).not.toContain("ledger");
+
+    toolRegistry.unregisterByMcp("tickets");
+    const third = await go();
+    expect(third).toContain("The earlier list of mcp:tickets tools no longer applies.");
+    expect(third).not.toContain("almanac");
+    expect(await go()).toBe(third);
+  });
+
   it.each([true, false])("finds a skill only in a run that can read it (skill_load: %s)", async (readable) => {
     const provider = new RecordingProvider([toolRound("look", TOOL_SEARCH_TOOL_NAME, { query: "tidy the ledger" }), said("ok")]);
     const loop = makeLoop(provider, { open: false, executed: 0 }, { skills: [

@@ -204,13 +204,13 @@ export class SystemPromptBuilder {
         `</${tag}>`,
       ].join("\n") });
     }
-    const onDemand = this.renderOnDemandLines();
-    keyed("skills", onDemand.skills);
+    const onDemand = this.onDemandItems();
+    for (const [key, text] of onDemand.skills) keyed(key, text);
     keyed("mcpServerGuidance", this.renderMcpServerGuidance());
     keyed("appContext", this.renderAppContext());
     keyed("browserPane", this.renderBrowserPane());
     for (const [key, text] of this.shownToolItems()) keyed(key, text);
-    keyed("toolCatalog", onDemand.toolCatalog);
+    for (const [key, text] of onDemand.toolCatalog) keyed(key, text);
     keyed("pluginCatalog", this.renderPluginCatalog());
     for (const [key, text] of this.renderResidentMemory()) keyed(key, text);
     const memoryScope = this.projectContext?.projectRoot
@@ -262,27 +262,29 @@ export class SystemPromptBuilder {
       .map(listedSkill);
   }
 
-  /** A line for each skill and for each extension or MCP tool that is not in the tool list; a body or definition comes when it is asked for. */
-  private renderOnDemandLines(): { skills: string; toolCatalog: string } {
+  /**
+   * A line for each skill and for each extension or MCP tool that is not in the tool list; a body or definition comes when it
+   * is asked for. One item for each source, so that a new server sends its own lines and not those of the others again.
+   */
+  private onDemandItems(): Record<"skills" | "toolCatalog", [key: string, text: string][]> {
     const skills = skillSourceLines(this.listedSkills());
     // Builtins that are held back have their fixed list in the system prompt.
     const tools = toolSourceLines(this.toolScope ? this.deps.toolRegistry.getToolCatalogForScope(this.toolScope).filter((entry) => entry.source !== "builtin") : []);
     const texts = fitSourceLines([...skills, ...tools]);
     return {
-      skills: skills.length === 0 ? "" : [
-        t("be_systemPromptBuilder.skillsCatalogUntrustedMetadata"),
-        t("be_systemPromptBuilder.skillsCatalogNoInstructions"),
-        t("be_systemPromptBuilder.skillsCatalogDescriptionHint"),
-        t("be_systemPromptBuilder.skillsCatalogLoadedBodyOnly"),
-        ...texts.slice(0, skills.length),
-      ].join("\n"),
-      toolCatalog: tools.length === 0 ? "" : [
-        "<tool-catalog>",
-        t("be_systemPromptBuilder.toolCatalogNotLoadedIntro"),
-        t("be_systemPromptBuilder.toolCatalogGroupingNote"),
-        ...texts.slice(skills.length).flatMap((text) => ["", text]),
-        "</tool-catalog>",
-      ].join("\n"),
+      skills: skills.length === 0 ? [] : [
+        ["skills", [
+          t("be_systemPromptBuilder.skillsCatalogUntrustedMetadata"),
+          t("be_systemPromptBuilder.skillsCatalogNoInstructions"),
+          t("be_systemPromptBuilder.skillsCatalogDescriptionHint"),
+          t("be_systemPromptBuilder.skillsCatalogLoadedBodyOnly"),
+        ].join("\n")],
+        ...skills.map(({ source }, index): [string, string] => [`skills:${source}`, texts[index] ?? ""]),
+      ],
+      toolCatalog: tools.length === 0 ? [] : [
+        ["toolCatalog", [t("be_systemPromptBuilder.toolCatalogNotLoadedIntro"), t("be_systemPromptBuilder.toolCatalogGroupingNote")].join("\n")],
+        ...tools.map(({ source }, index): [string, string] => [`toolCatalog:${source}`, `<tool-catalog>\n${texts[skills.length + index] ?? ""}\n</tool-catalog>`]),
+      ],
     };
   }
 

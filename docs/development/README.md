@@ -425,6 +425,10 @@ These lines and those of held-back extension and MCP tools share one limit of
 next, until the rest fits. No name is ever left out. A development run may set
 another limit with `AVE_DEV_ON_DEMAND_LINE_LIMIT` (`0` gives names only).
 
+Each extension, server and the person's own skills is one item of the turn
+context, so a new server sends its own lines and not those of the others again.
+A source that goes away is named as gone.
+
 #### 3. Order Is Fixed; Search Is The Model's Step
 
 The lines are in a fixed order — user skills first, then the others, by name.
