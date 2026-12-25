@@ -191,7 +191,7 @@ describe("sandbox wrapping answers a DIFFERENT question — builtin bash/powersh
     ["ko", "[Bash AST 차단] Ave가 읽지 못하는 셸 문법입니다: 명령으로 쓴 산술식 `((…))`, `let`. (pattern: shell-analysis) Rule: bash-ast/shell-analysis. 같은 명령을 다시 실행해도 통과하지 않습니다. 작업이 아니라 이 문법 때문에 차단되었습니다. 이 문법을 쓰지 말고 같은 작업을 다시 작성하세요. 예를 들어 명령을 나누어 하나씩 실행하세요. 각 명령은 평소대로 검사하며, 차단될 수도 있습니다."],
   ] as const)("says what helps when only the form is unknown (%s)", async (locale, text) => {
     const before = getLocale();
-    onTestFinished(() => setLocale(before));
+    onTestFinished(() => { setLocale(before); });
     setLocale(locale);
     const form = await runProbe("bash", "let a=1");
     expect(form.result).toMatchObject({ is_error: true, content: text });

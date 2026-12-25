@@ -352,7 +352,7 @@ describe("BashAstValidator — a form that the reader does not know", () => {
     ["trap", "trap 'echo a' EXIT"],
     ["eval", "eval 'echo a'"],
     ["a parser error", "echo 'a"],
-    ["a limit", "(".repeat(400) + "echo a" + ")".repeat(400)],
+    ["a limit", `${"(".repeat(400)}echo a${")".repeat(400)}`],
   ])("is not the reason when %s refuses", (_reason, command) => {
     const result = new BashAstValidator().validate("bash", makeInput(command));
     assert.equal(result.decision, "deny");
