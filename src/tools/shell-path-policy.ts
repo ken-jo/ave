@@ -2661,7 +2661,7 @@ function findShellPathPolicyViolationInDecision(
       }
       // Removing, moving or overwriting by a pattern asks a person in every mode, as an unknown target does.
       if (evidence) for (const index of patterns.keys()) {
-        if (isUnknownWriteTarget(verb, index, view.argv, view.knownArgv, projectedSlots, words[index])) onUnknownWrite?.(`The write target may be protected: ${words[index]?.source.raw}`);
+        if (isUnknownWriteTarget(verb, index, view.argv, view.knownArgv, projectedSlots, words[index])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[index]?.source.raw}`);
       }
       if (evidence) {
         for (let index = 1; index < argv.length; index++) {
