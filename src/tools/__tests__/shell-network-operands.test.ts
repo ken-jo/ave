@@ -219,5 +219,9 @@ describe("git and docker colon operands", () => {
     expect(isNonPathColonOperand(["hub", "push", "origin", "main:main"], 3)).toBe(false);
     expect(isNonPathColonOperand(["git", "push", undefined, "origin", "main:main"], 4)).toBe(false);
     expect(isNonPathColonOperand(["git", "fetch", "--multiple", "a:b"], 3)).toBe(false);
+    expect(isNonPathColonOperand(["git", "fetch", "origin", REMOTE], 3)).toBe(false);
+    expect(isNonPathColonOperand(["git", "push", "origin", REMOTE], 3)).toBe(false);
+    expect(isNonPathColonOperand(["git", "fetch", "origin", `+${REMOTE}`], 3)).toBe(false);
+    expect(isNonPathColonOperand(["git", "push", "origin", "+main:refs/heads/main"], 3)).toBe(true);
   });
 });
