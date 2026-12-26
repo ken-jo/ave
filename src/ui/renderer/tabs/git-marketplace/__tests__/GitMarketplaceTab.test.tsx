@@ -90,6 +90,53 @@ describe("GitMarketplaceTab browse", () => {
     }
   });
 
+  const mixed = () => [
+    entry("team", "skill", "new-skill"),
+    entry("team", "mcp", "current-server", { state: { state: "installed", version: "1.0.0" } }),
+    entry("team", "mcp", "other-server"),
+    entry("team", "mcp", "old-server", { state: { state: "update", from: "1.0.0", to: "1.1.0" } }),
+    entry("team", "skill", "current-skill", { state: { state: "source-removed", version: "1.0.0" } }),
+    entry("team", "skill", "old-skill", { state: { state: "update", from: "2.0.0", to: "2.1.0" } }),
+  ];
+  const shownCards = async () => [...(await screen.findByTestId("git-marketplace:cards")).children].map((card) => card.getAttribute("data-testid")?.split(":").at(-1));
+
+  it("lists packages with an update first, then installed ones, and keeps the order within each", async () => {
+    renderTab(fakeMarketplace({ sources: [team], entries: mixed() }));
+    expect(await shownCards()).toEqual(["old-server", "old-skill", "current-server", "current-skill", "new-skill", "other-server"]);
+    fireEvent.click(screen.getByTestId("git-marketplace:kind:mcp"));
+    expect(await shownCards()).toEqual(["old-server", "current-server", "other-server"]);
+  });
+
+  it("shows only packages with an update on their own tab, whatever kind was chosen", async () => {
+    renderTab(fakeMarketplace({ sources: [team], entries: mixed() }));
+    fireEvent.click(screen.getByTestId("git-marketplace:kind:mcp"));
+    const tab = await screen.findByTestId("git-marketplace:updates-tab");
+    expect(tab).toHaveTextContent("업데이트 2");
+    fireEvent.click(tab);
+    expect(await shownCards()).toEqual(["old-server", "old-skill"]);
+    expect(screen.getAllByRole("tab", { selected: true })).toEqual([tab]);
+
+    fireEvent.click(screen.getByTestId("git-marketplace:kind:all"));
+    expect(await shownCards()).toHaveLength(6);
+    fireEvent.click(tab);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+    await waitFor(async () => expect(await shownCards()).toEqual(["old-server", "old-skill", "current-server", "current-skill"]));
+    expect(screen.getAllByRole("tab", { selected: true })).toEqual([screen.getByTestId("git-marketplace:installed")]);
+  });
+
+  it("has no updates tab without an update, and says so when the last one goes while it is open", async () => {
+    const entries = [entry("team", "mcp", "old-server", { state: { state: "update", from: "1.0.0", to: "1.1.0" } })];
+    const fake = fakeMarketplace({ sources: [team], entries });
+    renderTab(fake);
+    fireEvent.click(await screen.findByTestId("git-marketplace:updates-tab"));
+    entries[0] = entry("team", "mcp", "old-server", { state: { state: "installed", version: "1.1.0" } });
+    act(() => fake.emitCatalogChanged());
+    expect(await screen.findByTestId("git-marketplace:empty")).toHaveTextContent("검토할 업데이트가 없습니다.");
+    fireEvent.click(screen.getByTestId("git-marketplace:kind:all"));
+    expect(await shownCards()).toEqual(["old-server"]);
+    expect(screen.queryByTestId("git-marketplace:updates-tab")).toBeNull();
+  });
+
   it("offers only the removal of an unavailable package whose files may go", async () => {
     const item = entry(null, "skill", "review", { state: { state: "unavailable" }, removeAllowed: true });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });

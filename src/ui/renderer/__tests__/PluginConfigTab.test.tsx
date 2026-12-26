@@ -1961,6 +1961,54 @@ it("opens a requested plugin under the existing anchor and updates its unseen ba
   await waitFor(() => expect(screen.queryByTestId("alert-unseen:meeting")).toBeNull());
 });
 
+describe("PluginConfigTab — stopping state", () => {
+  const occurrencesOutsideList = () => screen.getAllByText("중지 중…")
+    .filter((element) => !element.closest('[data-testid^="plugin-config:row:"]'));
+
+  it("shows a stopping extension once in the detail card and announces it", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async (): Promise<PluginCardSummary[]> => [makePluginCard({
+        active: false, runtimeLoaded: false, loadStatus: "disabled" as const, stopping: true,
+      })]),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    const badge = await screen.findByTestId("plugin-config:detail-status:meeting");
+    expect(occurrencesOutsideList()).toHaveLength(1);
+    expect(within(badge).getByRole("status")).toHaveTextContent(/^중지 중…$/);
+  });
+
+  it("replaces the loaded badge while a switch-off is running", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async (): Promise<PluginCardSummary[]> => [makePluginCard({ active: true, runtimeLoaded: true })]),
+      setPluginEnabled: vi.fn(() => new Promise(() => undefined)),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    const toggle = await screen.findByTestId("plugin-config:enabled-toggle:meeting");
+    fireEvent.click(toggle);
+    const badge = screen.getByTestId("plugin-config:detail-status:meeting");
+    expect(badge).toHaveTextContent(/^중지 중…$/);
+    expect(within(badge).getByRole("status")).toBeInTheDocument();
+    expect(occurrencesOutsideList()).toHaveLength(1);
+  });
+
+  it("keeps the explanation beside the stopping badge when switching on is waiting", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async (): Promise<PluginCardSummary[]> => [makePluginCard({
+        active: false, runtimeLoaded: false, loadStatus: "disabled" as const, enableKept: true,
+      })]),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    expect(await screen.findByTestId("plugin-config:enable-kept:meeting")).toHaveAttribute("role", "status");
+    const badge = screen.getByTestId("plugin-config:detail-status:meeting");
+    expect(badge).toHaveTextContent(/^중지 중…$/);
+    expect(within(badge).queryByRole("status")).toBeNull();
+    expect(occurrencesOutsideList()).toHaveLength(1);
+  });
+});
+
 /** The Doctor's arm and confinement, and a running plugin's refused attempt (`docs/history/plugin-hostapi-protocol-migration.md` §9.8
  * A1, decisions 51 and 52). */
 describe("PluginConfigTab — where a plugin runs, and a refused attempt", () => {

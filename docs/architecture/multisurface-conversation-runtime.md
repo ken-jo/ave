@@ -192,7 +192,8 @@ Plugin and server outputs use the ordinary one-time execution approval on the
 eligible desktop and every current paired owner controller that has opened
 Work reviews. This applies regardless of which surface approved the gate. The
 card shows the resolved owner, known destination facts and the full prepared
-arguments. If any required value cannot be displayed losslessly, both surfaces
+arguments. On the phone an encoded file reads as its size, type and name; the
+full arguments open below it. If any required value cannot be displayed losslessly, both surfaces
 refuse the output. An execution card cannot answer native-only secondary asks.
 An app-control card (a listed risky change requested from outside the app,
 such as a delete) is also answerable from any current paired
