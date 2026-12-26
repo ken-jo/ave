@@ -10,6 +10,7 @@ import {
   createParser,
   createProgram,
   ts,
+  tsApi,
   type CompletedConfig,
 } from "ts-json-schema-generator";
 import { CORE_PROTOCOL_ERROR_CODES } from "../../src/core-protocol/errors.js";
@@ -40,14 +41,24 @@ function fail(message: string): never {
 }
 
 function memberName(member: ts.TypeElement, source: ts.SourceFile): string {
-  if (!ts.isPropertySignature(member) || !member.name
+  if (!ts.isPropertySignatureDeclaration(member) || !member.name
     || !(ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))) {
     fail(`a method table entry is not 'method: Shape': ${member.getText(source)}`);
   }
   return member.name.text;
 }
 
+// The compiler runs in a child process; close it here so no caller keeps one alive.
 export function generateCoreProtocolSchema(): { path: string; text: string } {
+  const api = new tsApi.API();
+  try {
+    return projectCoreProtocolSchema(api);
+  } finally {
+    api.close();
+  }
+}
+
+function projectCoreProtocolSchema(api: tsApi.API): { path: string; text: string } {
   const version = CORE_PROTOCOL_VERSION;
   const config: CompletedConfig = {
     ...DEFAULT_CONFIG,
@@ -59,7 +70,7 @@ export function generateCoreProtocolSchema(): { path: string; text: string } {
     jsDoc: "basic",
     additionalProperties: false,
   };
-  const program = createProgram(config);
+  const program = createProgram(config, api);
   const generator = new SchemaGenerator(program, createParser(program, config), createFormatter(config), config);
   const source = program.getSourceFile(`${POSIX_ROOT}/${METHODS}`) ?? fail(`the program did not load ${METHODS}`);
 
@@ -91,13 +102,13 @@ export function generateCoreProtocolSchema(): { path: string; text: string } {
     for (const member of declaration.members) {
       const method = memberName(member, source);
       const description = summaryOf(member) ?? fail(`'${method}' in ${table.name} has no doc comment; it is the method's description`);
-      const shape = (member as ts.PropertySignature).type ?? fail(`'${method}' in ${table.name} has no type`);
+      const shape = (member as ts.PropertySignatureDeclaration).type ?? fail(`'${method}' in ${table.name} has no type`);
       if (table.kind === "notification") {
         target[method] = { description, params: schemaOf(shape) };
         continue;
       }
       if (!ts.isTypeLiteralNode(shape)) fail(`'${method}' in ${table.name} is not '{ params; result }'`);
-      const parts = new Map(shape.members.map((part) => [memberName(part, source), part as ts.PropertySignature]));
+      const parts = new Map(shape.members.map((part) => [memberName(part, source), part as ts.PropertySignatureDeclaration]));
       const params = parts.get("params")?.type ?? fail(`'${method}' in ${table.name} has no params`);
       const result = parts.get("result")?.type ?? fail(`'${method}' in ${table.name} has no result`);
       if (parts.size !== 2) fail(`'${method}' in ${table.name} carries members other than params and result`);
