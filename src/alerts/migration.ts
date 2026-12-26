@@ -2,6 +2,7 @@ import type { AlertKindDeclaration, AlertInheritRule, ConfigInheritDeclaration }
 import type { AlertKindChoice, AlertSettings, RetiredPluginConfigRecord } from "../shared/alerts-types.js";
 import type { PluginConfigRecord } from "../shared/plugin-config.js";
 import { sanitizePluginConfig } from "../shared/plugin-config.js";
+import { errorMessage } from "../shared/error-message.js";
 import { alertKindKey } from "./kinds.js";
 
 export interface AlertMigrationPorts {
@@ -86,7 +87,14 @@ export class AlertMigration {
   }
 
   async run(): Promise<void> {
-    const installed = await this.ports.installed();
+    let installed: Awaited<ReturnType<AlertMigrationPorts["installed"]>>;
+    try {
+      installed = await this.ports.installed();
+    } catch (err) {
+      // Without the list no record can be settled, and none is dropped: they wait for a list that can be read.
+      this.ports.warn(`Alert inheritance waits for the list of installed plugins: ${errorMessage(err)}`);
+      return;
+    }
     const records = structuredClone(this.ports.records.get());
     for (const [predecessor, record] of Object.entries(records)) {
       // Write eligible host choices before consuming records; unregistered kinds keep mappings pending.

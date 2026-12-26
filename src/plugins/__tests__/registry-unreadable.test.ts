@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { preparePluginRegistryForBoot } from "../plugin-boot-recovery.js";
 import { resolvePluginPaths } from "../plugin-paths.js";
-import { migratePluginRegistry, readPluginRegistryState, updatePluginRegistry, vouchedInstalledPluginIds } from "../registry.js";
+import { isDamagedAveHomeInput, migratePluginRegistry, readPluginRegistryState, updatePluginRegistry, vouchedInstalledPluginIds } from "../registry.js";
 import { makeTestPluginRuntime, servedAgentPluginsDocument, stopTestPluginRuntimes } from "./test-helpers.js";
 
 describe("a record of installed extensions that cannot be read", () => {
@@ -40,12 +40,16 @@ describe("a record of installed extensions that cannot be read", () => {
     const before = await readFile(registryPath);
     const written = await stat(registryPath).then(({ ino, mtimeMs }) => ({ ino, mtimeMs }));
     expect(await readPluginRegistryState(registryPath)).toBe("unreadable");
+    expect(isDamagedAveHomeInput("plugins/registry.json", before)).toBe(true);
 
     await expect(preparePluginRegistryForBoot(resolvePluginPaths({ pluginsRoot }))).rejects.toThrow();
     await expect(migratePluginRegistry(registryPath)).rejects.toThrow();
     await expect(updatePluginRegistry(registryPath, (registry) => { registry.plugins.push(row()); })).rejects.toThrow();
     await expect(vouchedInstalledPluginIds(registryPath)).rejects.toThrow();
-    await expect(makeTestPluginRuntime({ rootDir: root, registryPath, pluginsRoot }).startAll()).rejects.toThrow();
+    const runtime = makeTestPluginRuntime({ rootDir: root, registryPath, pluginsRoot });
+    // The app opens without extensions; only a restart reads the record again.
+    await runtime.startAll();
+    expect(runtime.listPluginIds()).toEqual([]);
 
     expect(await readFile(registryPath)).toEqual(before);
     expect(await readdir(join(pluginsRoot, "kept"))).toEqual(["plugin.json", "plugin.mjs"]);
@@ -57,5 +61,15 @@ describe("a record of installed extensions that cannot be read", () => {
     expect(await readPluginRegistryState(registryPath)).toBe("readable");
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }));
     expect(await readPluginRegistryState(registryPath)).toBe("readable");
+  });
+
+  it("keeps running extensions when the record is damaged after they started", async () => {
+    await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [row()] }));
+    const runtime = makeTestPluginRuntime({ rootDir: root, registryPath, pluginsRoot });
+    await runtime.startAll();
+    expect(runtime.listPluginIds()).toEqual(["kept"]);
+    await writeFile(registryPath, "{");
+    await expect(runtime.restartAll()).rejects.toThrow();
+    expect(runtime.listPluginIds()).toEqual(["kept"]);
   });
 });

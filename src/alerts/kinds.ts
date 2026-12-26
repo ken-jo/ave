@@ -90,7 +90,14 @@ export class RegistrationLedger {
       this.known = stored;
       return;
     }
-    this.known = new Set(await installedAtFirstUse());
+    try {
+      this.known = new Set(await installedAtFirstUse());
+    } catch (err) {
+      // Nothing is stored, so the next start seeds the ledger from a list it can read.
+      this.known = new Set();
+      log.warn(`the alert registration ledger waits for the list of installed plugins: ${errorMessage(err)}`);
+      return;
+    }
     this.persist();
     await this.writes;
   }

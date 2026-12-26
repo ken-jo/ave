@@ -125,6 +125,18 @@ describe("RegistrationLedger", () => {
     expect(reloaded.register("otherfixture")).toBe("update");
   });
 
+  it("opens without the install list and seeds from it at the next start", async () => {
+    const ledger = new RegistrationLedger(() => dir);
+    await ledger.load(async () => { throw new Error("the install list cannot be read"); });
+    await ledger.flush();
+    expect(ledger.register("newfixture")).toBe("install");
+
+    const reloaded = new RegistrationLedger(() => dir);
+    await reloaded.load(async () => ["fixturemail"]);
+    expect(reloaded.register("fixturemail")).toBe("update");
+    await reloaded.flush();
+  });
+
   it("forgets an uninstalled plugin, so a reinstall is fresh", async () => {
     const ledger = new RegistrationLedger(() => dir);
     await ledger.load(async () => ["fixturemail"]);

@@ -50,6 +50,18 @@ describe("HomeContentReview", () => {
     await waitFor(() => expect(screen.getAllByTestId("home-trust-row")).toHaveLength(2));
   });
 
+  it("says that a damaged list cannot be used and offers only removal", async () => {
+    install(review({ approveAllOffered: false, rows: [
+      { key: "plugins/registry.json", path: "/home/u/.ave/plugins/registry.json", kind: "file", hash: "a".repeat(64), reason: "changed", approvable: false, damaged: true },
+    ] }));
+    render(<HomeContentReview />);
+    const row = await screen.findByTestId("home-trust-row");
+    expect(row).toHaveTextContent(t("permissionsTab.homeTrustReasonDamaged"));
+    expect(row).not.toHaveTextContent(t("permissionsTab.homeTrustReasonChanged"));
+    expect(screen.queryByTestId("home-trust-approve")).toBeNull();
+    expect(screen.getByTestId("home-trust-remove")).toBeInTheDocument();
+  });
+
   it("shows each row with its reason and masked summary, and offers Approve only where allowed", async () => {
     install(review());
     render(<HomeContentReview />);

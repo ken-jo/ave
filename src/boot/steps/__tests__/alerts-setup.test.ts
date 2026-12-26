@@ -103,6 +103,22 @@ afterEach(async () => {
 });
 
 describe("setupAlerts", () => {
+  it("starts when the list of installed extensions cannot be read, and leaves what waits for it untouched", async () => {
+    const { ctx } = context();
+    const waiting = { retiredfixture: { config: { senders: ["original"] }, enabled: true, sourceId: "ave", retiredAtAppVersion: "0.12.0",
+      successors: { plugins: [], hostKinds: [] }, consumedBy: [],
+    } };
+    records = structuredClone(waiting);
+    vi.mocked(ctx.pluginMarketplace.listInstalledPackages).mockRejectedValue(new Error("Invalid plugin registry"));
+    disposers.push(await setupAlerts(ctx));
+    expect(ctx.alertsService).toBeDefined();
+    expect(records).toEqual(waiting);
+
+    vi.mocked(ctx.pluginMarketplace.listInstalledPackages).mockResolvedValue([]);
+    await ctx.alertsService.reconcileMigration();
+    expect(records).toEqual({});
+  });
+
   it.each(["plugin", "all"] as const)("lets a callback raise while external migration encounters its %s lifecycle lock", async (scope) => {
     const { ctx } = context();
     installed = [{ name: "fixturemail", version: "1.0.0", sourceId: "ave", originCommit: null }];

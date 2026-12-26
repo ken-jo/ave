@@ -977,9 +977,10 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         >
           <p className="font-medium">{t("pluginConfigTab.registryUnreadableTitle")}</p>
           <p>
-            {registryState === "pending-review"
-              ? t("pluginConfigTab.registryPendingReviewDetail", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })
-              : t("pluginConfigTab.registryUnreadableDetail")}
+            {t(registryState === "pending-review" ? "pluginConfigTab.registryPendingReviewDetail" : "pluginConfigTab.registryUnreadableDetail", {
+              tabPermissions: t("settingsContent.tabPermissions"),
+              homeTrustTitle: t("permissionsTab.homeTrustTitle"),
+            })}
           </p>
         </div>
       )}
