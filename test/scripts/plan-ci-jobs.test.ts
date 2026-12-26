@@ -45,7 +45,7 @@ describe("CI job path selection", () => {
     }
   });
 
-  it("fails closed on unresolved diffs, full plans, best-effort plans, integration bases, and global infra", () => {
+  it("fails closed on unresolved diffs, best-effort plans, integration bases, and global infra", () => {
     const allTrue = {
       windows_arm64_path_kind: true,
       windows_payload_packaging: true,
@@ -58,12 +58,25 @@ describe("CI job path selection", () => {
     };
     expect(pr(null)).toMatchObject(allTrue);
     expect(pr([])).toMatchObject(allTrue);
-    expect(pr(["src/engine/auto-compact.ts"], { plan: full })).toMatchObject(allTrue);
+    expect(pr(["package.json", "src/engine/auto-compact.ts"], { plan: full })).toMatchObject(allTrue);
     expect(pr(["src/engine/auto-compact.ts"], { plan: affected([UNRELATED_TEST], null) })).toMatchObject(allTrue);
     expect(pr(["src/engine/auto-compact.ts"], { baseRef: "integration/core" })).toMatchObject(allTrue);
     for (const path of [".github/workflows/ci.yml", "package.json", "bun.lock", "scripts/plan-ci-jobs.mjs"]) {
       expect(pr([path]), path).toMatchObject(allTrue);
     }
+  });
+
+  it("selects the Windows jobs of a full plan by changed path and keeps the others", () => {
+    const others = { background_ui: true, linux_confinement_x64: true, packaged_smoke_linux: true };
+    expect(pr(["src/engine/auto-compact.ts"], { plan: full })).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: false,
+      windows_nsis_smoke: false,
+      windows_script_tests: false,
+      windows_dev_boot: false,
+      ...others,
+    });
+    expect(pr(["src/main/main.ts"], { plan: full })).toMatchObject({ windows_nsis_smoke: true, windows_dev_boot: true, windows_script_tests: false, ...others });
   });
 
   it("skips unaffected optional jobs on an isolated engine PR", () => {

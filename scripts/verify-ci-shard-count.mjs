@@ -38,11 +38,14 @@ export function readPlanFile(text, root) {
   if (!valid) throw new Error("the CI plan file is not a { mode, reason, tests } plan");
   const testOnlyFiles = testOnlyFilesFromPlan(plan, root);
   const { mode, reason, tests, testOnlyChanges, tracedEvent } = plan;
+  // A malformed list reads as an unresolved diff, which narrows nothing.
+  const changedPaths = Array.isArray(plan.changedPaths) && plan.changedPaths.length > 0
+    && plan.changedPaths.every((path) => typeof path === "string") ? { changedPaths: plan.changedPaths } : {};
   if (mode === "affected" && tests.length === 0) throw new Error("affected CI selection must not be empty");
   if (testOnlyFiles !== null) return { mode, reason, tests, testOnlyFiles, testOnlyChanges };
   // Only the suite planner's evidence of a fully traced selection narrows tiers; anything else is dropped.
   const traced = mode === "affected" && tracedEvent === "pull_request";
-  return traced ? { mode, reason, tests, tracedEvent } : { mode, reason, tests };
+  return { mode, reason, tests, ...(traced && { tracedEvent }), ...changedPaths };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

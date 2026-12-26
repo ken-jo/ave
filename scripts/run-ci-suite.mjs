@@ -370,8 +370,9 @@ export function planCiSuite(eventName, { headRef, baseRef } = {}) {
   if (changes.reason) {
     return full(changes.reason);
   }
+  const changedPaths = [...new Set(changes.entries.map(({ path }) => path))];
   if (changes.entries.some(({ status }) => /^[RC]/u.test(status))) {
-    return full("the pull request renames or copies files");
+    return { ...full("the pull request renames or copies files"), changedPaths };
   }
   const testOnlyFiles = testOnlyFilesForDiff(changes.entries);
   const trackedTests = trackedVitestFiles();
@@ -417,17 +418,23 @@ export function planCiSuite(eventName, { headRef, baseRef } = {}) {
   });
   const rule = isCategoryMergeToMain(headRef, baseRef)
     ? (isTestOnlyDiff(changes.entries) ? "test-only category merge" : "category merge: affected checks") : `pull request into ${baseRef}`;
-  return { ...plan, reason: `${rule}; ${plan.reason}`, ...(traced && { tracedEvent: eventName }) };
+  return { ...plan, reason: `${rule}; ${plan.reason}`, ...(traced && { tracedEvent: eventName }), changedPaths };
 }
 
-// Only pull requests proven renderer-only omit native regression runners. Unknown
-// paths, broad plans and every other event retain all platforms.
+const RENDERER_DIRECTORIES = ["src/ui/renderer/", "src/components/", "src/i18n/messages/"];
+
+/** Whether every path is renderer code or message text, which no native test runs. */
+export function isRendererOnly(paths) {
+  return paths.length > 0 && paths.every((path) => path !== "src/ui/renderer/types.ts" && RENDERER_DIRECTORIES.some((prefix) => path.startsWith(prefix)));
+}
+
+// Only pull requests proven renderer-only omit native regression runners, however many
+// tests they reach. Unknown paths and every other event retain all platforms.
 export function platformChecksRequired(eventName, plan, changes, baseRef) {
   if (eventName !== "pull_request" || !Array.isArray(changes) || changes.some(({ status }) => /^[RC]/u.test(status))) return true;
   // A selected suite may require a platform job outside the integration shortcut.
   if (baseRef?.startsWith("integration/")) return plan.testOnlyFiles !== undefined;
-  if (plan.mode === "full" || changes.length === 0) return true;
-  return changes.some(({ path }) => path === "src/ui/renderer/types.ts" || !["src/ui/renderer/", "src/components/", "src/i18n/messages/"].some((prefix) => path.startsWith(prefix)));
+  return !isRendererOnly(changes.map(({ path }) => path));
 }
 
 function describeRun(plan, coverage) {

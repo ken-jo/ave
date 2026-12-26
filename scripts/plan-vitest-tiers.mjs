@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { testOnlyFilesFromPlan } from "./lib/ci-test-only-selection.mjs";
 import { NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
-import { readPlanFile } from "./run-ci-suite.mjs";
+import { isRendererOnly, readPlanFile } from "./run-ci-suite.mjs";
 
 // Changes to these select every tier.
 export const TIER_INFRASTRUCTURE = [
@@ -68,7 +68,9 @@ export function planVitestTiers({ eventName, baseRef, plan, changedPaths }) {
   if (!Array.isArray(changedPaths)) return all("the diff is unresolved");
   const decoded = decodePlan(plan);
   if (decoded === null) return all("the suite plan is unreadable");
-  if (decoded.mode === "full") return all("the full plan runs every tier");
+  if (decoded.mode === "full") {
+    return isRendererOnly(changedPaths) ? { native: false, reason: "a renderer-only change reaches no native test" } : all("the full plan runs every tier");
+  }
   if (decoded.tracedEvent !== eventName) return all("the affected plan is best-effort");
   const infrastructure = changedPaths.find(path => TIER_INFRASTRUCTURE.includes(path));
   if (infrastructure) return all(`${infrastructure} defines the tiers`);

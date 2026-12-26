@@ -515,6 +515,8 @@ function readCatalogValueChanges(beforeText, afterText, before, after, allowKeyC
  * Unsupported catalog modules and unreadable or unparseable consumers keep
  * full checks too. Unless unresolved consumers are included, a proven value
  * import of a non-relative specifier keeps full checks before the tree is parsed.
+ * When they are included, an unresolved module counts as a consumer only if one of
+ * its strings is a changed namespace or starts with one.
  *
  * Returns { namespaces, testFiles, consumerModules } or { reason }.
  */
@@ -581,8 +583,11 @@ function findBareModuleImporter(texts) {
     !statement.moduleSpecifier.text.startsWith("./") && !statement.moduleSpecifier.text.startsWith("../"))) ?? null;
 }
 
+/** Whether a string or template literal is the namespace or starts with it: "ns", "ns.key", `ns.${key}`. */
+const startsStringWith = (text, namespace) => ["'", '"', "`"].some((quote) =>
+  text.includes(`${quote}${namespace}.`) || text.includes(`${quote}${namespace}${quote}`));
+
 function selectParsedMessageConsumers(texts, sources, resolveDeclarations, changedNamespaces, trackedFiles, includeUnresolvedConsumers = false) {
-  let unresolvedConsumers = false;
   const named = new Set();
   const testFiles = new Set();
   const consumerModules = new Set();
@@ -598,11 +603,13 @@ function selectParsedMessageConsumers(texts, sources, resolveDeclarations, chang
       return { reason: `${path} has an unsupported message consumer shape; full checks required` };
     }
     if (consumers.unresolved && !includeUnresolvedConsumers) return { reason: `${path} has an unresolved dynamic message consumer; full checks required` };
-    unresolvedConsumers ||= consumers.unresolved;
     const namespaces = [...consumers.named];
     for (const namespace of namespaces) named.add(namespace);
     const readsCatalog = !path.startsWith("src/i18n/") && text.includes("i18n/messages");
-    if (!isI18nSuite && namespaces.length === 0 && !readsCatalog && !consumers.unresolved) continue;
+    // A computed key still starts from its namespace in some string, so an unresolved module without one reads other text.
+    const spelledHere = consumers.unresolved ? [...changedNamespaces].filter((namespace) => startsStringWith(text, namespace)) : [];
+    for (const namespace of spelledHere) named.add(namespace);
+    if (!isI18nSuite && namespaces.length === 0 && !readsCatalog && spelledHere.length === 0) continue;
     // Playwright specs and screenshot trees are outside every Vitest run.
     if (path.split("/").some((segment) => deniedTestTreeSegments.has(segment))) continue;
     if (isCollectedVitestFile(path)) testFiles.add(path);
@@ -611,7 +618,7 @@ function selectParsedMessageConsumers(texts, sources, resolveDeclarations, chang
     else consumerModules.add(path);
   }
   const unnamed = [...changedNamespaces].filter((namespace) => !named.has(namespace)).sort();
-  if (unnamed.length > 0 && !(includeUnresolvedConsumers && unresolvedConsumers)) {
+  if (unnamed.length > 0) {
     return { reason: `no source file names message namespace ${unnamed.join(", ")}; a computed key may reach it, full checks required` };
   }
   const sortedTests = [...testFiles].sort();

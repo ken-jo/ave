@@ -120,8 +120,15 @@ describe("Windows timing refresh", () => {
     });
   });
 
-  it("reports a missing regression step and leaves the timing override absent", () => {
-    const log = fullLog().replaceAll("Windows tests (24)\tRun Windows regressions", "Windows tests (24)\tUNKNOWN STEP");
+  it("reads a log whose steps GitHub left unnamed", () => {
+    collectTimings(fullLog().replaceAll("\tRun Windows regressions\t", "\tUNKNOWN STEP\t"), (result, output) => {
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(output, "utf8"))["test/scripts/timing-1.test.ts"]).toBe(25);
+    });
+  });
+
+  it("reports a shard without its regression run and leaves the timing override absent", () => {
+    const log = fullLog().replaceAll("Windows tests (24)\tRun Windows regressions", "Windows tests (24, old)\tRun Windows regressions");
     collectTimings(log, (result, output) => {
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("Missing Windows timings for shard 24");
