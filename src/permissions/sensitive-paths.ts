@@ -43,7 +43,7 @@ import { mxcRuntimeRootFloorPath } from "./mxc-runtime-floor.js";
 import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutStreamSuffixes } from "../shared/shell-native-path.js";
 import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
-  type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLocalityDecision,
+  type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLiveLookups, withLocalityDecision,
 } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
 import { projectLocalWindowsFilesystemPath } from "../shared/shell-filesystem-path.js";
@@ -84,7 +84,8 @@ export function protectRuntimeSettingsPath(path: string, resourcePath?: string):
 
 // The native host's configured external key is secret regardless of its name or workspace grants. Both the host guard and the OS deny floor consume these same literal paths. Host startup resolves them before exposing tools; retain that target if a directory symlink changes later. The host owns this process environment setting and keeps it unchanged for the encryption lifetime.
 export function getRuntimeSensitiveKeyPaths(): readonly string[] {
-  return withLocalityDecision(() => {
+  // Read live: the result is kept for the process.
+  return withLiveLookups(() => withLocalityDecision(() => {
     const configured = process.env.AVE_SECRET_KEY_FILE;
     if (configured === undefined) return NO_RUNTIME_SECRET_KEY_PATHS;
     if (runtimeSecretKeyPaths?.configured === configured) return runtimeSecretKeyPaths.paths;
@@ -108,7 +109,7 @@ export function getRuntimeSensitiveKeyPaths(): readonly string[] {
     const paths = Object.freeze([...new Set([pathResolve(configured), canonical])]);
     runtimeSecretKeyPaths = { configured, paths };
     return paths;
-  });
+  }));
 }
 
 // Where a SensitiveEntry's segments hang off. - `ave-home` — below the Ave home root (`~/.ave` unless `AVE_HOME`). - `home` — below the real user home (`os.homedir`). - `root` — below the filesystem root (`/etc/…`). The host-tool guard is anchor-INSENSITIVE by design: it matches a canonicalized absolute path with an anchor-free `**\/` prefix, so a credential store dropped outside the user's home (a copied `.ssh` under `/tmp`, a second `HOME` in a container mount) is still caught. The anchor also identifies the literal runtime roots. Both enforcement points resolve `ave-home` rows at call time so a relocated profile retains its protection.
@@ -1276,7 +1277,7 @@ export function judgedPathNamesOpenedFile(judged: string, opened: BigIntStats): 
  * handle, and its bytes count only if the path still names that file after the read (`judgedPathNamesOpenedFile`).
  */
 function keyMaterialEvidence(path: string, openedDescriptor?: number): "none" | "key" | "unknown" {
-  return withLocalityDecision(() => readKeyMaterialEvidence(path, openedDescriptor));
+  return withLiveLookups(() => readKeyMaterialEvidence(path, openedDescriptor));
 }
 
 function readKeyMaterialEvidence(path: string, openedDescriptor?: number): "none" | "key" | "unknown" {
