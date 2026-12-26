@@ -164,7 +164,7 @@ describe("a request the provider refuses as too long", () => {
     const call = (id: string) => round(id, CALL_TOOL_NAME, { name: "meeting_0", arguments: { id } });
     const provider = new SizeLimitedProvider(HISTORY_CHARS + 30_000, [round("find", TOOL_SEARCH_TOOL_NAME, { query: "meeting_0" }), call("a"), call("b"), call("c")]);
     const { run, events, loop } = await setup(provider, { deps: {
-      toolRegistry: registry, forcedActivePluginIds: [plugin],
+      toolRegistry: registry, forcedActivePluginIds: new Set([plugin]),
       pluginRuntime: { listPluginIds: () => [plugin], isPluginEnabled: () => true } as unknown as ConversationLoopDeps["pluginRuntime"],
     } });
 
