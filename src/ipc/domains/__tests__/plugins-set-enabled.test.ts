@@ -1,6 +1,6 @@
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { afterEach, describe, it, expect, vi, beforeEach, onTestFinished } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTmpDirTracker } from "../../../__tests__/support/tmp-dir-teardown.js";
@@ -11,6 +11,7 @@ import { t } from "../../../i18n/index.js";
 import type { ApprovalGate } from "../../../permissions/approval-gate.js";
 import { EffectBoundaryDeniedError, gateMutatingEffect, runWithEffectGateContext } from "../../../permissions/effect-enforcement.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
+import { resolvePluginPaths } from "../../../plugins/plugin-paths.js";
 import { PluginDeploymentDeniedError } from "../../../plugins/deployment-guard.js";
 import { ContributionTrustReviewStaleError } from "../../../plugins/plugin-contribution-trust.js";
 import { backgroundEffectSubject, PluginBackgroundEffectApprovals, withinBackgroundScope } from "../../../plugins/plugin-background-effects.js";
@@ -719,6 +720,25 @@ describe("ave:plugins:set-enabled", () => {
         pluginId: "com.example.meeting", enabled: false,
       });
     }
+  });
+});
+
+describe("ave:plugins:registry-state", () => {
+  it("tells the host renderer whether the record can be read, and no one else", async () => {
+    const { deps } = await setup();
+    const pluginsRoot = mkdtempSync(join(tmpdir(), "ave-registry-state-"));
+    onTestFinished(() => rmSync(pluginsRoot, { recursive: true, force: true }));
+    const pluginPaths = resolvePluginPaths({ pluginsRoot });
+    Object.assign(deps, { pluginPaths });
+    writeFileSync(pluginPaths.registryPath, JSON.stringify({ version: 1, plugins: [] }));
+    expect(await invoke("ave:plugins:registry-state")).toEqual({ state: "readable" });
+    writeFileSync(pluginPaths.registryPath, "{");
+    expect(await invoke("ave:plugins:registry-state")).toEqual({ state: "unreadable" });
+    expect(readFileSync(pluginPaths.registryPath, "utf8")).toBe("{");
+    const handler = handlers.get("ave:plugins:registry-state");
+    if (!handler) throw new Error("Registry state handler missing");
+    const hostile = await handler({ senderFrame: { url: "https://untrusted.example" } });
+    expect(hostile).toMatchObject({ ok: false, error: "unauthorized-frame" });
   });
 });
 

@@ -1,11 +1,11 @@
 import { resolvePackageLifecycle } from "../marketplace/content/package-lifecycle.js";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, resolve } from "node:path";
 import type { PluginAccessSpec, PluginRegistry, PluginRegistryEntry, PluginRegistryEntryInstallSource } from "./types.js";
 import { logPluginLifecycle, PluginPhase } from "./lifecycle-log.js";
-import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
+import { AVE_HOME_INPUT_MAX_BYTES, assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
@@ -13,6 +13,7 @@ import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-l
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import { resolveTrustedRegistryManifestPath } from "./registry-manifest-trust.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
+import type { PluginRegistryState } from "../contract/app-contract.js";
 import { isTransientFsLockError } from "../lib/transient-fs-lock-retry.js";
 import { sleep } from "../shared/abortable-deadline.js";
 
@@ -130,6 +131,44 @@ export async function vouchedInstalledPluginIds(registryPath: string): Promise<R
   return entries && new Set(entries.map((entry) => entry.id));
 }
 
+interface DecodedPluginRegistry {
+  registry: PluginRegistry;
+  migratedCount: number;
+  out: { devLinkRewritten: boolean; legacyToolGrantsRemoved: boolean; legacyEventOrApprovalGrantsRemoved: boolean };
+}
+
+/** Parse, check and migrate in memory; only explicit transactions may persist without overwriting concurrent writers. */
+function decodePluginRegistry(bytes: Buffer, registryPath: string): DecodedPluginRegistry {
+  const parsed = JSON.parse(bytes.toString("utf-8")) as unknown;
+  if (!isRecord(parsed) || !Array.isArray(parsed.plugins)) throw new Error(`Invalid plugin registry: ${registryPath}`);
+  if (parsed.version !== undefined && typeof parsed.version !== "number") {
+    throw new Error(`Invalid plugin registry version: ${registryPath}`);
+  }
+  validateRawPluginRegistry(parsed, registryPath);
+  let migratedCount = 0;
+  const out = { devLinkRewritten: false, legacyToolGrantsRemoved: false, legacyEventOrApprovalGrantsRemoved: false };
+  const plugins: PluginRegistryEntry[] = parsed.plugins.map((entry) => {
+    const migrated = migrateLegacyEntry(entry, out);
+    if (migrated === null) return entry as PluginRegistryEntry;
+    migratedCount += 1;
+    return migrated;
+  });
+  const registry: PluginRegistry = { version: parsed.version ?? 1, plugins };
+  validatePluginRegistry(registry, registryPath);
+  return { registry, migratedCount, out };
+}
+
+/** For the home content review: an input whose approval could not bring anything back, because Ave cannot read what it holds. */
+export function isDamagedAveHomeInput(key: string, bytes: Buffer): boolean {
+  if (key !== "plugins/registry.json") return false;
+  try {
+    decodePluginRegistry(bytes, key);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 export async function readPluginRegistry(registryPath: string): Promise<PluginRegistry> {
   logPluginLifecycle("debug", { pluginId: "<registry>", phase: PluginPhase.DISCOVERY_START, registryPath }, "registry read");
   // One verified buffer. An absent first-boot registry means empty state; other read failures remain errors. A registry pending
@@ -143,38 +182,15 @@ export async function readPluginRegistry(registryPath: string): Promise<PluginRe
     logPluginLifecycle("warn", { pluginId: "<registry>", phase: PluginPhase.DISCOVERY_SKIP, reason: "registry_pending_review", registryPath }, "registry is waiting for review");
     return { version: 1, plugins: [], pendingReview: true };
   }
-  const raw = input.bytes.toString("utf-8");
-  let parsed: unknown;
+  let decoded: DecodedPluginRegistry;
   try {
-    parsed = JSON.parse(raw) as unknown;
+    decoded = decodePluginRegistry(input.bytes, registryPath);
   } catch (err) {
-    logPluginLifecycle("error", { pluginId: "<registry>", phase: PluginPhase.DISCOVERY_FAIL, err, reason: "invalid_json", registryPath }, "registry parse failed");
+    const reason = err instanceof SyntaxError ? "invalid_json" : "invalid_format";
+    logPluginLifecycle("error", { pluginId: "<registry>", phase: PluginPhase.DISCOVERY_FAIL, err, reason, registryPath }, "registry malformed");
     throw err;
   }
-  if (!isRecord(parsed) || !Array.isArray(parsed.plugins)) {
-    logPluginLifecycle("error", { pluginId: "<registry>", phase: PluginPhase.DISCOVERY_FAIL, reason: "invalid_format", registryPath }, "registry malformed");
-    throw new Error(`Invalid plugin registry: ${registryPath}`);
-  }
-  if (parsed.version !== undefined && typeof parsed.version !== "number") {
-    throw new Error(`Invalid plugin registry version: ${registryPath}`);
-  }
-  // Migrate in memory; only explicit transactions may persist without overwriting concurrent writers.
-  let migratedCount = 0;
-  const out = { devLinkRewritten: false, legacyToolGrantsRemoved: false, legacyEventOrApprovalGrantsRemoved: false };
-  validateRawPluginRegistry(parsed, registryPath);
-  const plugins: PluginRegistryEntry[] = parsed.plugins.map((entry) => {
-    const migrated = migrateLegacyEntry(entry, out);
-    if (migrated !== null) {
-      migratedCount += 1;
-      return migrated;
-    }
-    return entry as PluginRegistryEntry;
-  });
-  const registry: PluginRegistry = {
-    version: parsed.version ?? 1,
-    plugins,
-  };
-  validatePluginRegistry(registry, registryPath);
+  const { registry, migratedCount, out } = decoded;
   if (out.devLinkRewritten) {
     // Report dev-link rewrites once because receipt enforcement can make the migrated install fail visibly.
     logPluginLifecycle(
@@ -230,6 +246,22 @@ export async function readPluginRegistry(registryPath: string): Promise<PluginRe
     );
   }
   return registry;
+}
+
+/**
+ * Whether the record can be read, for showing it. Reads only: a record that cannot be read stays as it is. A damaged record
+ * that also waits for review is "unreadable", because approving it would not bring the extensions back.
+ */
+export async function readPluginRegistryState(registryPath: string): Promise<PluginRegistryState> {
+  try {
+    if (!(await readPluginRegistry(registryPath)).pendingReview) return "readable";
+    const info = await stat(registryPath);
+    if (!info.isFile() || info.size > AVE_HOME_INPUT_MAX_BYTES) return "unreadable";
+    decodePluginRegistry(await readFile(registryPath), registryPath);
+    return "pending-review";
+  } catch {
+    return "unreadable";
+  }
 }
 
 const REGISTRY_ENTRY_KEYS = new Set([

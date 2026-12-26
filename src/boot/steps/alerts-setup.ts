@@ -126,21 +126,20 @@ export async function setupAlerts(ctx: BootContext): Promise<() => void> {
       && revocationRegistry.evaluate("plugin", row.name, row.version).kind === "block").map((row) => row.name));
     handleMigrationChanged();
   };
-  const handleRevocationsUpdated = () => {
-    void reconcileRevocations().catch((err: unknown) => {
-      log.warn(`alert revocation reconciliation failed: ${errorMessage(err)}`);
-    });
-  };
+  const handleRevocationsUpdated = () => reconcileRevocations().catch((err: unknown) => {
+    log.warn(`alert revocation reconciliation failed: ${errorMessage(err)}`);
+  });
   const unsubscribeRevocations = revocationRegistry.onUpdated(handleRevocationsUpdated);
   const unsubscribeInstalled = onEvent("plugin.installed", handleRevocationsUpdated);
-  await reconcileRevocations();
+  // A list of installed extensions that cannot be read must not keep the app from opening.
+  await handleRevocationsUpdated();
   const unsubscribe = onEvent("plugin.uninstalled", (data) => {
     const pluginId = (data as { pluginId?: unknown } | undefined)?.pluginId;
     if (typeof pluginId !== "string") return;
     service.pluginUninstalled(pluginId).catch((err: unknown) => {
       log.warn(`alerts cleanup for uninstalled plugin '${pluginId}' failed: ${errorMessage(err)}`);
     });
-    handleRevocationsUpdated();
+    void handleRevocationsUpdated();
   });
   ctx.alertsService = service;
   return () => {
