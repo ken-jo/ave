@@ -4,7 +4,7 @@ import { onReplyShown } from "../../onboarding/guide-signals.js";
 import { ThemeWrapper } from "./mcp-app-test-helpers.js";
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { notifyWorkspaceFilesChanged } from "../../utils/workspace-files-signal.js";
 import { registerProjectAdded, registerProjectListRefresh } from "../../utils/project-list-signal.js";
 import { useLayoutEffect, useState, type ReactElement } from "react";
@@ -330,6 +330,8 @@ describe("ChatSidePanel", () => {
     (window as unknown as { aveDrop: unknown }).aveDrop = (globalThis as unknown as { aveDrop: unknown }).aveDrop;
   });
   afterEach(() => {
+    // Unmount while the bridge is still there: an effect the test left pending runs now and reads it.
+    cleanup();
     if (previousWindowAve === undefined) {
       delete (window as unknown as { ave?: unknown }).ave;
     } else {
