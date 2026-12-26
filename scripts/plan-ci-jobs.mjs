@@ -175,10 +175,9 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
 
   const decoded = decodePlan(plan);
   if (decoded === null) return allEnabled("the suite plan is unreadable");
-  if (decoded.mode === "full") return allEnabled("the full plan runs all enabled jobs");
-
+  const full = decoded.mode === "full";
   const testOnlyChanges = decoded.testOnlyChanges;
-  if (testOnlyChanges === undefined && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
+  if (!full && testOnlyChanges === undefined && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
 
   const globalInfra = changedPaths.find(path => startsWithAny(path, GLOBAL_JOB_INFRASTRUCTURE));
   if (globalInfra) return allEnabled(`${globalInfra} affects all CI jobs`);
@@ -191,12 +190,19 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
   const diffIsTestOnly = testOnlyChanges?.length === changedPathSet.size
     && testOnlyChanges.every(({ path }) => changedPathSet.has(path));
 
-  return {
+  // A suite plan is full when the tests a change reaches are unknown or too many. The Windows jobs
+  // below build, package and start the app, and the changed paths alone say whether they apply.
+  const windowsJobs = {
     windows_arm64_path_kind: platformChecks && anyMatch(ARM64_PATH_KIND_TRIGGERS, ARM64_PATH_KIND_NAME),
     windows_payload_packaging: preparation && anyMatch(PAYLOAD_PACKAGING_TRIGGERS, PAYLOAD_PACKAGING_NAME),
     windows_nsis_smoke: anyMatch(NSIS_SMOKE_TRIGGERS),
     windows_script_tests: preparation && anyMatch(SCRIPT_TEST_TRIGGERS, undefined, changedPaths),
     windows_dev_boot: preparation && anyMatch(DEV_BOOT_TRIGGERS),
+  };
+  if (full) return { ...allEnabled("the full plan runs all enabled jobs, Windows jobs by changed path"), ...windowsJobs };
+
+  return {
+    ...windowsJobs,
     background_ui: anyMatch(BACKGROUND_UI_TRIGGERS),
     linux_confinement_x64: platformChecks && anyMatch(LINUX_X64_TRIGGERS, LINUX_X64_NAME),
     packaged_smoke_linux: !diffIsTestOnly,

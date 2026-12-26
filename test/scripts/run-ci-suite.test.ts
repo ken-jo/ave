@@ -985,7 +985,7 @@ describe("change-triggered mandatory domains and native runners", () => {
   });
 
   const affected = { mode: "affected" as const, reason: "related", tests: ["test/a.test.ts"] };
-  it("only omits native runners for a pull request with a proven renderer-only affected diff", () => {
+  it("only omits native runners for a pull request with a proven renderer-only diff, whatever it reaches", () => {
     const ui = [modified("src/ui/renderer/tabs/DocumentSettingsContent.tsx")];
     expect(platformChecksRequired("pull_request", affected, ui)).toBe(false);
     for (const path of ["src/main/main.ts", "src/shared/path.ts", "src/tools/bash.ts", "src/ui/renderer/types.ts", "native/helper.c", "unknown"]) {
@@ -993,7 +993,8 @@ describe("change-triggered mandatory domains and native runners", () => {
     }
     expect(platformChecksRequired("pull_request", affected)).toBe(true);
     expect(platformChecksRequired("pull_request", affected, [])).toBe(true);
-    expect(platformChecksRequired("pull_request", { ...affected, mode: "full" }, ui)).toBe(true);
+    expect(platformChecksRequired("pull_request", { ...affected, mode: "full" }, ui)).toBe(false);
+    expect(platformChecksRequired("pull_request", { ...affected, mode: "full" }, [...ui, modified("src/main/main.ts")])).toBe(true);
     for (const event of ["push", "schedule", "workflow_dispatch"]) expect(platformChecksRequired(event, affected, ui), event).toBe(true);
     expect(platformChecksRequired("pull_request", affected, [modified("src/main/main.ts")], "integration/core")).toBe(false);
   });

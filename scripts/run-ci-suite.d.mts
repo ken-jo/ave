@@ -31,4 +31,5 @@ export declare function planCiSuite(
   refs?: { headRef?: string; baseRef?: string },
 ): CiSuitePlan;
 
+export declare function isRendererOnly(paths: readonly string[]): boolean;
 export declare function platformChecksRequired(eventName: string, plan: CiSuitePlan, changes?: readonly GitRawDiffEntry[], baseRef?: string): boolean;
