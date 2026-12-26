@@ -3163,6 +3163,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.allSources": "모든 소스",
   "gitMarketplace.kindTabsLabel": "패키지 종류",
   "gitMarketplace.kindAll": "전체",
+  "gitMarketplace.updatesTab": "업데이트",
   "gitMarketplace.installedTab": "설치됨",
   "gitMarketplace.addMenu": "추가",
   "gitMarketplace.addMarketplace": "마켓플레이스 추가…",
