@@ -99,8 +99,8 @@ describe("McpTab server trust", () => {
   });
 
   it.each([
-    ["en", "mcp-access-ave-home", "Ave's data folder and the folders above it can't be allowed as write folders, because they hold settings, sign-ins and other servers' data. Choose a folder elsewhere."],
-    ["ko", "mcp-access-ave-home", "Ave 데이터 폴더와 그 상위 폴더는 쓰기 폴더로 허용할 수 없습니다. 설정, 로그인 정보, 다른 서버의 데이터가 들어 있기 때문입니다. 그 밖의 폴더를 선택하세요."],
+    ["en", "mcp-access-ave-home", "To protect settings, sign-ins and other servers' data, you can't select Ave's data folder, its subfolders or its parent folders as write folders. Choose a different folder."],
+    ["ko", "mcp-access-ave-home", "설정과 로그인 정보, 다른 서버의 데이터를 보호하기 위해 Ave 데이터 폴더와 그 상위·하위 폴더는 쓰기 폴더로 지정할 수 없습니다. 다른 폴더를 선택하세요."],
     ["en", "mcp-access-folder-missing", "One of the write folders does not exist. Check the path or create the folder first."],
     ["ko", "mcp-access-folder-missing", "입력한 쓰기 폴더 중에 존재하지 않는 폴더가 있습니다. 경로를 확인하거나 폴더를 먼저 만드세요."],
     ["en", "mcp-command-relative-path", "Use an absolute path or a program name on PATH."],

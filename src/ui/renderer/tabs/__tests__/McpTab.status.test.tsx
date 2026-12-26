@@ -48,5 +48,7 @@ it.each([
   } });
   const { container } = render(<McpTab />);
   for (const text of texts) await waitFor(() => expect([...container.querySelectorAll("p")].map(node => node.textContent)).toContain(text));
+  const guidance = [...container.querySelectorAll("p")].find(node => node.textContent === texts.at(-1));
+  expect(guidance).not.toHaveClass("line-clamp-2");
   expect(container.textContent).not.toContain(lastError.split(":")[0]);
 });

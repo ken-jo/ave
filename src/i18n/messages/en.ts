@@ -8732,7 +8732,7 @@ export const en = {
   "mcpTab.access.deniedSites": "Denied sites",
   "mcpTab.access.folders": "Write folders",
   "mcpTab.invalidAccess": "Check the site names and existing absolute folder paths, then review the server again.",
-  "mcpTab.accessAveHome": "Ave's data folder and the folders above it can't be allowed as write folders, because they hold settings, sign-ins and other servers' data. Choose a folder elsewhere.",
+  "mcpTab.accessAveHome": "To protect settings, sign-ins and other servers' data, you can't select Ave's data folder, its subfolders or its parent folders as write folders. Choose a different folder.",
   "mcpTab.accessFolderMissing": "One of the write folders does not exist. Check the path or create the folder first.",
   "mcpTab.isolatedExit": "The server ended while isolated, before it answered. A folder or site it needs may not be allowed. Check Settings → MCP servers → Server confinement.",
   "mcpTab.isolationRefused": "The server was not started because its isolation could not be set up. Check Settings → MCP servers → Server confinement.",

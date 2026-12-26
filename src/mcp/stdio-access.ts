@@ -60,7 +60,7 @@ function folderPath(path: string): string {
   const home = realpathSync.native(aveHome());
   if (candidate !== physical || physical === parse(physical).root) throw invalid();
   if (isPathWithin(home, physical) || isPathWithin(physical, home)) {
-    throw new Error(`${MCP_ACCESS_AVE_HOME}: The Ave data folder and the folders above it cannot be write folders`);
+    throw new Error(`${MCP_ACCESS_AVE_HOME}: The Ave data folder, its subfolders and its parent folders cannot be write folders`);
   }
   return physical;
 }

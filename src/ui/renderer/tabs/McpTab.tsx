@@ -773,6 +773,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                 const retryStop = st?.lastError?.startsWith("mcp-stop-timeout:");
                 const restartRequired = st?.lastError?.startsWith("mcp-stop-unverified:");
                 const isolationRefusalCause = st?.lastError ? getIsolationRefusalCause(st.lastError) : undefined;
+                const guidance = st?.lastError && !isolationRefusalCause ? getMcpConfigError(st.lastError) : undefined;
                 const launch = management?.servers[id];
                 const currentReview = review?.id === id && review.fingerprint === launch?.fingerprint
                   && (review.mode !== "off" || review.image === launch.image?.identity) ? review : undefined;
@@ -843,9 +844,9 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                           </p>
                         ) : null}
                         {st?.lastError && (
-                          <p className="mt-1 text-dense text-destructive line-clamp-2">{
+                          <p className={guidance ? "mt-1 text-dense text-destructive" : "mt-1 text-dense text-destructive line-clamp-2"}>{
                             authStatus === "required" ? t("mcpTab.authRequiredMessage")
-                              : authStatus === "error" ? t("mcpTab.authFailedMessage") : isolationRefusalCause ?? getMcpConfigError(st.lastError) ?? st.lastError
+                              : authStatus === "error" ? t("mcpTab.authFailedMessage") : isolationRefusalCause ?? guidance ?? st.lastError
                           }</p>
                         )}
                         {isolationRefusalCause && <p className="mt-1 text-dense text-muted-foreground">{t("mcpTab.isolationRefused")}</p>}
