@@ -120,8 +120,11 @@ describe("Windows timing refresh", () => {
     });
   });
 
-  it("reads a log whose steps GitHub left unnamed", () => {
-    collectTimings(fullLog().replaceAll("\tRun Windows regressions\t", "\tUNKNOWN STEP\t"), (result, output) => {
+  it("reads a log whose steps GitHub left unnamed and whose colour codes gh spelled out", () => {
+    const log = fullLog().replaceAll("\tRun Windows regressions\t", "\tUNKNOWN STEP\t")
+      .replace("\u2713 node test/scripts/timing-1.test.ts (1 test)", "^[[32m\u2713^[[39m ^[[30m^[[43m node ^[[49m^[[39m test/scripts/timing-1.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m");
+    expect(log).toContain("^[[32m");
+    collectTimings(log, (result, output) => {
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(readFileSync(output, "utf8"))["test/scripts/timing-1.test.ts"]).toBe(25);
     });
