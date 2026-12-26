@@ -78,6 +78,20 @@ function stateTone(entry: CatalogEntryView): string {
   }
 }
 
+/** A package with an update comes first, then an installed one. */
+function listRank(entry: CatalogEntryView): number {
+  switch (entry.state.state) {
+    case "update":
+      return 0;
+    case "installed":
+    case "unbound":
+    case "source-removed":
+      return 1;
+    default:
+      return 2;
+  }
+}
+
 function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport }: { entry: CatalogEntryView; onOpen: () => void;
   onReinstall: (sourceId: string) => void; onUninstallUnbound: () => void; onExport: (projection: boolean) => void }) {
   const { t } = useTranslation();
@@ -173,6 +187,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
   const [kind, setKind] = useState<PackageKind | null>(initialKind);
   const [sourceId, setSourceId] = useState<string | null>(null);
   const [installedOnly, setInstalledOnly] = useState(false);
+  const [updatesOnly, setUpdatesOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [sheet, setSheet] = useState<{ key: PackageKeyView; mode: "detail" | "update" } | null>(null);
   const [localPreview, setLocalPreview] = useState<StudioLocalPreview | null>(null);
@@ -308,6 +323,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
         setSourceId(null);
         setQuery("");
         setInstalledOnly(true);
+        setUpdatesOnly(false);
       }
     };
     take();
@@ -405,7 +421,13 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
     });
   };
 
-  const entries = useMemo(() => (catalog?.entries ?? []).filter((entry) => kind === null || entry.key.kind === kind), [catalog, kind]);
+  const updateCount = useMemo(() => (catalog?.entries ?? []).filter((entry) => entry.state.state === "update").length, [catalog]);
+  const entries = useMemo(
+    () => (catalog?.entries ?? [])
+      .filter((entry) => updatesOnly ? entry.state.state === "update" : kind === null || entry.key.kind === kind)
+      .sort((a, b) => listRank(a) - listRank(b)),
+    [catalog, kind, updatesOnly],
+  );
   const shownSources = sources.filter((source) => source.enabled);
   const total = catalog ? Object.values(catalog.counts).reduce((sum, count) => sum + count, 0) : 0;
 
@@ -624,7 +646,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                 );
               })}
             </div>
-            {/* The kinds wrap among themselves; Installed stays at the strip's end instead of wrapping alone onto a row. */}
+            {/* The kinds wrap among themselves; Updates and Installed stay at the strip's end instead of wrapping alone onto a row. */}
             <div className="flex items-start gap-1 border-b pb-1" role="tablist" aria-label={t("gitMarketplace.kindTabsLabel")}>
               <div className="flex min-w-0 flex-1 flex-wrap gap-1">
               {[null, ...KIND_ORDER].map((item) => (
@@ -632,24 +654,42 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                   key={item ?? "all"}
                   type="button"
                   role="tab"
-                  aria-selected={kind === item && !installedOnly}
+                  aria-selected={kind === item && !installedOnly && !updatesOnly}
                   onClick={() => {
                     setKind(item);
                     setInstalledOnly(false);
+                    setUpdatesOnly(false);
                   }}
-                  className={cn("rounded-md px-2.5 py-1 text-micro", kind === item && !installedOnly ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
+                  className={cn("rounded-md px-2.5 py-1 text-micro", kind === item && !installedOnly && !updatesOnly ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
                   data-testid={`git-marketplace:kind:${item ?? "all"}`}
                 >
                   {item === null ? t("gitMarketplace.kindAll") : kindLabel(t, item)} <span className="text-muted-foreground">{item === null ? total : catalog?.counts[item] ?? 0}</span>
                 </button>
               ))}
               </div>
+              {(updateCount > 0 || updatesOnly) && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={updatesOnly}
+                  onClick={() => {
+                    setUpdatesOnly(true);
+                    setInstalledOnly(false);
+                    setKind(null);
+                  }}
+                  className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro text-info", updatesOnly ? `${SELECTED_ROW_RAISE} font-medium` : "hover:bg-muted/(--opacity-half)")}
+                  data-testid="git-marketplace:updates-tab"
+                >
+                  {t("gitMarketplace.updatesTab")} {updateCount}
+                </button>
+              )}
               <button
                 type="button"
                 role="tab"
                 aria-selected={installedOnly}
                 onClick={() => {
                   setInstalledOnly(true);
+                  setUpdatesOnly(false);
                   setKind(null);
                 }}
                 className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro", installedOnly ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
@@ -663,7 +703,8 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
               <p className="text-micro text-muted-foreground">{t("gitMarketplace.loading")}</p>
             ) : entries.length === 0 ? (
               <EmptyState align="center" className="px-0 py-6" data-testid="git-marketplace:empty"
-                title={sources.some((source) => source.status.state === "never-synced" || source.status.state === "syncing") ? t("gitMarketplace.emptySyncing") : t("gitMarketplace.empty")} />
+                title={sources.some((source) => source.status.state === "never-synced" || source.status.state === "syncing") ? t("gitMarketplace.emptySyncing")
+                  : updatesOnly ? t("gitMarketplace.updates.none") : t("gitMarketplace.empty")} />
             ) : (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-2" data-testid="git-marketplace:cards">
                 {entries.map((entry) => (

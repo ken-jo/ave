@@ -3161,6 +3161,7 @@ export const en = {
   "gitMarketplace.allSources": "All sources",
   "gitMarketplace.kindTabsLabel": "Package kinds",
   "gitMarketplace.kindAll": "All",
+  "gitMarketplace.updatesTab": "Updates",
   "gitMarketplace.installedTab": "Installed",
   "gitMarketplace.addMenu": "Add",
   "gitMarketplace.addMarketplace": "Add marketplace…",
