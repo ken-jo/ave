@@ -2,7 +2,7 @@ import { ProgressiveBlocksContext } from "./ProgressiveContent.js";
 import { RenderBudget, offscreenControls } from "../state/transcript-range.js";
 import { useTranscriptWindow, type WindowOptions } from "../hooks/use-transcript-window.js";
 import { transcriptRow } from "../hooks/use-transcript-interactions.js";
-import { useTranscriptTurns, type TranscriptTurn } from "../hooks/use-transcript-turns.js";
+import { sameEntryPrefix, useTranscriptTurns, type TranscriptTurn } from "../hooks/use-transcript-turns.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
@@ -222,7 +222,7 @@ function sameMembership(turn: TranscriptTurn, a?: ReadonlySet<number>, b?: Reado
 function useToolTimeline(entries: ChatEntry[]) {
   const previous = useRef<ChatEntry[]>([]);
   const end = entries.findLastIndex(entry => entry.kind === "tool_group" || entry.kind === "permission_review") + 1;
-  if (previous.current.length !== end || previous.current.some((entry, i) => entry !== entries[i])) {
+  if (previous.current.length !== end || !sameEntryPrefix(previous.current, entries, end)) {
     previous.current = entries.slice(0, end);
   }
   return previous.current;
@@ -378,7 +378,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   }, [toolEntries]);
   const sandboxModesByToolUseId = useMemo(() => toolSandboxModes(terminalObservation.commands), [terminalObservation.commands]);
 
-  const hasSteering = entries.some(entry => entry.kind === "user" && entry.steering);
+  // Retry is unavailable while streaming, so steering cannot affect a live row.
+  const hasSteering = !streaming && entries.some(entry => entry.kind === "user" && entry.steering);
   const renderTurn = useCallback((inputs: TurnInputs): RenderedTurn => {
   const { reviews, attached, callCounts, pageTrail } = inputs.tools;
   const { turn, last, firstRecord, summary, currentMatch, matches, stars } = inputs;
