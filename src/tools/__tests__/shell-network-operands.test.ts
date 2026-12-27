@@ -5,8 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { inspectShellPermissionPaths } from "../../permissions/rules/literal-shell-inspection.js";
 import { findPowerShellAstPathViolation, type PowerShellAstSummary } from "../shell-tools.js";
-import { findShellPathPolicyViolation, isGitSshRepository, isNetworkUrlOperand } from "../shell-path-policy.js";
+import { findShellPathPolicyViolation, isGitSshRepository, isNetworkUrlOperand, isNonPathColonOperand } from "../shell-path-policy.js";
 
 const REMOTE = "git@example.invalid:me/repo.git";
 
@@ -100,5 +101,147 @@ describe("network operands", () => {
     expect(isGitSshRepository(["git", "clone", undefined, REMOTE], 3)).toBe(false);
     expect(isGitSshRepository(["git.exe", "clone", REMOTE], 2)).toBe(true);
     expect(isGitSshRepository(["hub", "clone", REMOTE], 2)).toBe(false);
+  });
+});
+
+describe("git and docker colon operands", () => {
+  let root = "";
+  beforeAll(() => {
+    if (process.platform === "win32") configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    root = realpathSync(mkdtempSync(join(tmpdir(), "shell-colon-operands-")));
+  });
+  afterAll(() => cleanupTmpDir(root));
+
+  const bash = (command: string) => findShellPathPolicyViolation(command, root, root, [], true)?.kind ?? null;
+  const powershell = (command: string, extra?: { parameters?: ReadonlySet<string>; redirections?: readonly string[] }) => {
+    const [name = "", ...words] = command.split(" ");
+    const literals = [name, ...words].map((word) =>
+      extra?.parameters?.has(word) && word.startsWith("-")
+        ? { kind: "parameter" as const, text: word, name: word.slice(1) }
+        : { kind: "literal" as const, text: word, value: word },
+    );
+    const redirections = (extra?.redirections ?? []).map((word) => ({ kind: "literal" as const, text: word, value: word }));
+    const summary: PowerShellAstSummary = { errors: [], unsupported: [], members: [], redirections, commands: [{ name, text: name, arguments: literals }] };
+    return findPowerShellAstPathViolation(summary, root, root, [], true)?.kind ?? null;
+  };
+
+  // Only Windows classifies these as Git operands before the PowerShell provider-path check.
+  // POSIX still refuses the same drive-like prefixes, even when Git Bash accepts them.
+  const providerPathDecision = process.platform === "win32" ? null : "dynamic-path";
+  const providerLike = [
+    "git push origin main:main",
+    "git push origin HEAD:refs/heads/x",
+    "git push -u origin main:main",
+    "git fetch origin a:b",
+    "git show HEAD:src/a.ts",
+    "git show HEAD:.env",
+    "git cat-file -p HEAD:src/a.ts",
+    "git diff HEAD:a.ts HEAD:b.ts",
+  ];
+  const passing = [
+    "git push origin @:refs/heads/main",
+    "git push origin :old",
+    "git log --format=%h:%s",
+    "git log --pretty=%h:%s",
+    "git log --pretty=format:%h:%s",
+    "docker run -p 80:80 img",
+    "docker run --publish 80:80 img",
+    "docker run --publish=80:80 img",
+    "docker pull a/b:tag",
+    "docker run -p 80:80 a/b:tag",
+  ];
+  it.each([...providerLike, ...passing])("lets git bash run %s", (command) => expect(bash(command)).toBeNull());
+  it.each(passing)("lets PowerShell run %s", (command) => expect(powershell(command)).toBeNull());
+
+  it.each(providerLike)("keeps PowerShell's platform decision for %s", (command) => {
+    expect(powershell(command)).toBe(providerPathDecision);
+  });
+
+  it("keeps PowerShell's platform decision for a parameter-typed cat-file -p", () => {
+    expect(powershell("git cat-file -p HEAD:src/a.ts", { parameters: new Set(["-p"]) })).toBe(providerPathDecision);
+  });
+
+  it("lets PowerShell run docker with a parameter-typed -p", () => {
+    expect(powershell("docker run -p 80:80 img", { parameters: new Set(["-p"]) })).toBeNull();
+  });
+
+  it("lets git bash run git show HEAD:src/a.ts after cd", () => {
+    expect(bash("cd sub && git show HEAD:src/a.ts")).toBeNull();
+  });
+
+  it("keeps HEAD:src/a.ts in permission evidence", () => {
+    const evidence = inspectShellPermissionPaths("git show HEAD:src/a.ts", root);
+    expect(evidence.paths).toContainEqual(expect.objectContaining({
+      lexical: expect.stringMatching(/HEAD:src\/a\.ts$/),
+    }));
+  });
+
+  describe.runIf(process.platform === "win32")("that stay refused on Windows", () => {
+    const refused = [
+      "cat a.txt:s",
+      "git add a.txt:s",
+      "git diff -- a.txt:s",
+      "git show --output=a.txt:s HEAD",
+      "git push --receive-pack=a:b origin main",
+      "docker run -v C:/x:/y img",
+      "docker cp a:b c:d",
+      "git push --unknown origin main:main",
+      "git show --unknown HEAD:src/a.ts",
+      "docker run --unknown -p 80:80 img",
+    ];
+    it.each(refused)("git bash refuses %s", (command) => expect(bash(command)).not.toBeNull());
+    it.each(refused)("PowerShell refuses %s", (command) => expect(powershell(command)).not.toBeNull());
+
+    it("refuses redirection to a colon name", () => {
+      expect(bash("echo hi > a:b")).not.toBeNull();
+      expect(bash("git show HEAD > a:b")).not.toBeNull();
+      expect(powershell("echo hi", { redirections: ["a:b"] })).not.toBeNull();
+    });
+  });
+
+  const parentCases: ReadonlyArray<{ argv: readonly string[]; bashCommand: string; psCommand: string; index: number }> = [
+    { argv: ["git", "show", "HEAD:../x"], bashCommand: "git show 'HEAD:../x'", psCommand: "git show HEAD:../x", index: 2 },
+    { argv: ["git", "show", "HEAD:a/../../x"], bashCommand: "git show 'HEAD:a/../../x'", psCommand: "git show HEAD:a/../../x", index: 2 },
+    { argv: ["git", "show", "HEAD:..\\x"], bashCommand: "git show 'HEAD:..\\x'", psCommand: "git show HEAD:..\\x", index: 2 },
+    { argv: ["git", "push", "origin", "main:../x"], bashCommand: "git push origin 'main:../x'", psCommand: "git push origin main:../x", index: 3 },
+    { argv: ["git", "push", "origin", ":../x"], bashCommand: "git push origin ':../x'", psCommand: "git push origin :../x", index: 3 },
+    { argv: ["git", "log", "--format=../a:b"], bashCommand: "git log '--format=../a:b'", psCommand: "git log --format=../a:b", index: 2 },
+  ];
+  it.each(parentCases)("keeps $bashCommand a path on every platform", ({ argv, index }) => {
+    expect(isNonPathColonOperand(argv, index)).toBe(false);
+  });
+  it.runIf(process.platform === "win32").each(parentCases)("refuses $bashCommand on Windows in both shells", ({ bashCommand, psCommand }) => {
+    expect(bash(bashCommand)).not.toBeNull();
+    expect(powershell(psCommand)).not.toBeNull();
+  });
+
+  it("reads HEAD:a/..b, which has no parent segment, as a revision operand", () => {
+    expect([bash("git show HEAD:a/..b"), powershell("git show HEAD:a/..b"), isNonPathColonOperand(["git", "show", "HEAD:a/..b"], 2)]).toEqual([null, providerPathDecision, true]);
+  });
+
+  it("still judges an outside folder with -C or cd", () => {
+    expect(bash("git -C ../outside show HEAD:a")).toBe("sandbox-boundary");
+    expect(powershell("git -C ../outside show HEAD:a")).toBe("sandbox-boundary");
+    expect(powershell("git -C ../outside show HEAD:a", { parameters: new Set(["-C"]) })).toBe("sandbox-boundary");
+    expect(bash("cd ../outside && git show HEAD:a")).toBe("sandbox-boundary");
+  });
+
+  it("recognizes the Git HEAD shorthand only in a refspec source position", () => {
+    expect(isNonPathColonOperand(["git", "push", "origin", "@:refs/heads/main"], 3)).toBe(true);
+    expect(isNonPathColonOperand(["git", "push", "origin", "+@:refs/heads/main"], 3)).toBe(true);
+    expect(isNonPathColonOperand(["git", "push", "@:refs/heads/main"], 2)).toBe(false);
+    expect(isNonPathColonOperand(["git", "push", "origin", "main:@"], 3)).toBe(false);
+  });
+
+  it("checks executable name, dynamic options, and fetch --multiple", () => {
+    expect(isNonPathColonOperand(["git.exe", "push", "origin", "main:main"], 3)).toBe(true);
+    expect(isNonPathColonOperand(["docker.exe", "pull", "a/b:tag"], 2)).toBe(true);
+    expect(isNonPathColonOperand(["hub", "push", "origin", "main:main"], 3)).toBe(false);
+    expect(isNonPathColonOperand(["git", "push", undefined, "origin", "main:main"], 4)).toBe(false);
+    expect(isNonPathColonOperand(["git", "fetch", "--multiple", "a:b"], 3)).toBe(false);
+    expect(isNonPathColonOperand(["git", "fetch", "origin", REMOTE], 3)).toBe(false);
+    expect(isNonPathColonOperand(["git", "push", "origin", REMOTE], 3)).toBe(false);
+    expect(isNonPathColonOperand(["git", "fetch", "origin", `+${REMOTE}`], 3)).toBe(false);
+    expect(isNonPathColonOperand(["git", "push", "origin", "+main:refs/heads/main"], 3)).toBe(true);
   });
 });
