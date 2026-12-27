@@ -252,6 +252,19 @@ describe("a request the provider refuses as too long", () => {
     expect(events).toEqual(["error:context-error"]);
   });
 
+  it("does not repeat after a provider retracts the text it streamed", async () => {
+    const provider = new SizeLimitedProvider(0, [], [
+      { type: "text_delta", text: "Partial answer" },
+      { type: "text_replaced", text: "" },
+      TOO_LONG,
+    ]);
+    const { run, events } = await setup(provider);
+
+    expect((await run()).stopReason).toBe("context-error");
+    expect(provider.requests).toHaveLength(1);
+    expect(events).toEqual(["error:context-error"]);
+  });
+
   it("spends no second shortening in a turn that began with one", async () => {
     const provider = new SizeLimitedProvider(0);
     const { loop, run, events } = await setup(provider);

@@ -1275,14 +1275,12 @@ export async function queryLoop(
       }
       self.rememberCachedChatRequest(cacheReported && !roundFellBack ? sentRequest : undefined);
 
-      // End on context drift instead of mutating active tool history in a mid-loop retry.
-      if (stream.kind === "context_error") {
+      // Switching models and shortening both replay the request. Neither may repeat a started round.
+      if (stream.kind === "context_error" && !stream.began && requestPrefill === undefined && !abortSignal?.aborted) {
         // The easy model's window was not known, or smaller than stated.
         if (!answered && await bounds.leaveEasy?.("too-long")) return startOver();
         const recovery = bounds.tooLongRecovery;
-        // Nothing of the round is out and no cut-off answer is being continued, so the same request can go out again, shorter.
-        if (recovery && !recovery.used && !stream.began && requestPrefill === undefined && !abortSignal?.aborted
-          && self.provider && !self.deps.disableSessionPersistence) {
+        if (recovery && !recovery.used && self.provider && !self.deps.disableSessionPersistence) {
           recovery.used = true;
           self.contextErrorPending = true;
           const shortened = await shortenRound({ turnStartMessageId: bounds.turnMessageId, intraTurn: assistantRoundsRun > 0 });
