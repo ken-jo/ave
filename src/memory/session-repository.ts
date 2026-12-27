@@ -48,6 +48,8 @@ import {
 import { countLines } from "../shared/tool-result-trim.js";
 import { budgetTokens } from "../shared/token-estimate.js";
 import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-index.js";
+import { ArchivedSearchSources, searchLargeHistory } from "./large-session-search.js";
+import type { SessionSearchUnanswered } from "../shared/session-search.js";
 import { InvalidSessionFilenameError, isSessionIoError } from "./session-read-error.js";
 import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
@@ -57,6 +59,7 @@ import { scanMatchingJsonlLines, scanMatchingLinesForDisplay } from "./session-j
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import { type ArchivedHistory, historyCursor, historyRevision, isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
 import { copyLargeCheckpoint, inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
+import { parseArchivedHistory, pendingArchiveLink, stageArchiveLink } from "./session-archive-recovery.js";
 import {
   appendJsonlRecords, appendObservers,
   orderToolResultRows,
@@ -739,11 +742,7 @@ function normalizeCheckpoint(raw: unknown): Checkpoint | null {
   if (r.summary !== null && typeof r.summary !== "string") return null;
   const msgCount = r.messageCountAtTrigger;
   if (typeof msgCount !== "number" || msgCount < 0 || !Number.isInteger(msgCount)) return null;
-  const a = r.archivedHistory;
-  const archivedHistory = isRecord(a) && typeof a.end === "number" && Number.isSafeInteger(a.end) && a.end > 0
-    && typeof a.source === "string" && /^[a-f0-9]{64}$/.test(a.source)
-    && typeof a.copy === "string" && /^[a-f0-9]{64}$/.test(a.copy)
-    ? { source: a.source, copy: a.copy, end: a.end } : undefined;
+  const archivedHistory = parseArchivedHistory(r.archivedHistory);
 
   const compactNum =
     typeof r.compactNum === "number" && r.compactNum >= 0 && Number.isInteger(r.compactNum)
@@ -1050,8 +1049,39 @@ export class SessionRepository {
     this.searchIndex.close();
   }
 
-  searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
-    onUnavailable?: () => void): SessionSearchEntry[] {
+  private readonly archivedSearchSources = new ArchivedSearchSources();
+
+  searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
+    return this.indexedMatches(query, options) ?? [];
+  }
+
+  searchSessionsIncludingHistory(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
+    signal?: AbortSignal): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
+    return this.searchAdmittedHistory(query, options, () => {}, signal);
+  }
+
+  protected async searchAdmittedHistory(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped">,
+    assertLive: () => void, signal?: AbortSignal): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
+    if ([...query.trim()].length < 2) return [];
+    if (signal?.aborted) return { unanswered: "busy" };
+    const large = new Set<string>();
+    let matches: SessionSearchEntry[] | undefined;
+    try {
+      matches = this.indexedMatches(query, options, id => large.add(id));
+    } catch {
+      return { unanswered: "unavailable" };
+    }
+    if (!matches) return { unanswered: "unavailable" };
+    return searchLargeHistory({
+      sessions: this.sessionsDir, checkpoints: this.checkpointsDir, query, matches, large, archives: this.archivedSearchSources,
+      metadata: id => this.readSessionMetadataForSearch(id), allowed: meta => matchesSessionScope(meta, options),
+      latestArchive: id => this.archivedHistoryCheckpoint(id),
+      text: row => stripStagedEnvelopeTags(extractSearchableContent([row])), assertLive, signal,
+    });
+  }
+
+  private indexedMatches(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped">,
+    onGap?: (id: string) => void): SessionSearchEntry[] | undefined {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
     // Display unwrapped titles and snippets while keeping the raw source tags searchable.
@@ -1060,11 +1090,11 @@ export class SessionRepository {
       routineId: options.routineId,
       projectRoot: options.projectRoot,
       includeUnscoped: options.includeUnscoped,
-    }, onUnavailable))?.map((hit) => ({
+    }, onGap))?.map((hit) => ({
       ...hit,
       ...(hit.title ? { title: unwrapStagedText(hit.title, t) } : {}),
       matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),
-    })) ?? [];
+    }));
   }
 
   listSessionEntries(limit = 50, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
@@ -1372,7 +1402,9 @@ export class SessionRepository {
   // One index row requires a single text value. Never scan a paged source in a
   // synchronous rebuild or let an old full-text row stand in for it.
   private sessionSearchInput(sessionId: string, metadata: SessionMetadata | null, messages?: unknown[]) {
+    if (metadata?.checkpoints?.some(entry => entry.archivedHistory)) this.archivedSearchSources.add(sessionId);
     if (this.isLargeSession(sessionId)) {
+      this.archivedSearchSources.add(sessionId);
       return {
         sessionId, unavailable: true, content: "", timestamp: "",
         sessionKind: metadata?.sessionKind ?? "main", routineId: metadata?.routineId, projectRoot: metadata?.projectRoot,
@@ -1632,9 +1664,19 @@ export class SessionRepository {
     return latest;
   }
 
+  archivedHistoryCheckpoint(sessionId: string) {
+    if (!isValidSessionId(sessionId)) return;
+    const last = this.loadSessionMetadata(sessionId)?.checkpoints?.at(-1);
+    const pending = pendingArchiveLink(this.checkpointsDir, sessionId, join(this.sessionsDir, `${sessionId}.jsonl`), last?.compactNum ?? 0);
+    if (pending) return pending;
+    if (last?.archivedHistory && last.compactNum !== undefined && Number.isSafeInteger(last.compactNum)) {
+      return { compactNum: last.compactNum, archivedHistory: last.archivedHistory };
+    }
+  }
+
   archivedHistoryBefore(sessionId: string, first: unknown) {
     if (!isValidSessionId(sessionId) || !isCompactBoundaryRecord(first)) return;
-    const archive = this.loadSessionMetadata(sessionId)?.checkpoints?.at(-1)?.archivedHistory;
+    const archive = this.archivedHistoryCheckpoint(sessionId)?.archivedHistory;
     if (archive && Number.isSafeInteger(archive.end) && archive.end > 0) {
       return historyCursor(archive.source, archive.end);
     }
@@ -1645,7 +1687,7 @@ export class SessionRepository {
     let path = join(this.sessionsDir, `${sessionId}.jsonl`);
     let archive: ArchivedHistory | undefined;
     if (before !== undefined && !isLargeSessionFile(path)) {
-      const checkpoint = this.loadSessionMetadata(sessionId)?.checkpoints?.at(-1);
+      const checkpoint = this.archivedHistoryCheckpoint(sessionId);
       if (!checkpoint?.archivedHistory || !Number.isSafeInteger(checkpoint.compactNum) || !statSync(path, { throwIfNoEntry: false })?.isFile()) {
         throw new Error("Stale history page");
       }
@@ -1679,7 +1721,7 @@ export class SessionRepository {
       if (journal && (regularTranscript(sidecar).size > 32n * 1024n * 1024n || !parseTurnInflightRecord(readFileSync(sidecar, "utf8")))) {
         throw new Error("Invalid large session journal");
       }
-      const { tail, source, schedules, count } = await inspectLargeTranscript(path, version, signal);
+      const { tail, source, schedules, count, recentTurnStarts } = await inspectLargeTranscript(path, version, signal);
       validate();
       if (journal && !tail) throw new Error("Recover interrupted history before summarizing this conversation");
       const normalize = ({ row, start }: { row: unknown; start: number }) =>
@@ -1715,25 +1757,30 @@ export class SessionRepository {
           const first = rows[1];
           const firstId = isRecord(first) && isRecord(first.meta) ? first.meta.messageId : undefined;
           const end = tail?.[0]?.start ?? (typeof firstId === "string" ? recent.get(firstId) : undefined);
-          if (end) boundary.archivedHistory = {
-            source: historyRevision(sessionId, version), copy: historyRevision(sessionId, snapshot), end,
-          };
+          const pending = join(this.checkpointsDir, sessionId, "history-pending.json");
+          if (end && boundary.compactNum !== undefined) {
+            boundary.archivedHistory = {
+              source: historyRevision(sessionId, version), copy: historyRevision(sessionId, snapshot), end,
+            };
+            await stageArchiveLink(pending, boundary.compactNum, boundary.archivedHistory, rows[0], schedules);
+          }
           validate();
           signal.throwIfAborted();
           await this.saveSessionLocked(sessionId, path, rows, schedules);
+          // Once the transcript is published it must never be replayed. Retain the
+          // verified link across crashes or metadata errors until metadata is durable.
+          try {
+            const metadata = this.loadSessionMetadata(sessionId) ?? {};
+            await this.saveSessionMetadata(sessionId, {
+              ...this.appendCheckpoint(metadata, boundary), summaryPreamble: boundary.summary ?? undefined,
+            });
+            if (boundary.archivedHistory) rmSync(pending, { force: true });
+          } catch (error) {
+            log.warn({ sessionId, error: errorMessage(error) }, "Large session checkpoint finalization failed");
+          }
         }, { createTarget: false });
-        // The new transcript already carries the fenced boundary. A metadata
-        // failure after publication must never replay the old file or recap twice.
-        try {
-          const metadata = this.loadSessionMetadata(sessionId) ?? {};
-          await this.saveSessionMetadata(sessionId, {
-            ...this.appendCheckpoint(metadata, boundary), summaryPreamble: boundary.summary ?? undefined,
-          });
-        } catch (error) {
-          log.warn({ sessionId, error: errorMessage(error) }, "Large session checkpoint metadata could not be saved");
-        }
       };
-      return { messages, stream, count, commit, schedules };
+      return { messages, stream, count, commit, schedules, recentTurnStarts };
     };
   }
 
