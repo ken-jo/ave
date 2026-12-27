@@ -307,9 +307,17 @@ describe("workspace.listDir folder-view entries", () => {
     const ctimes = new Map<string, bigint>();
     const moved = new Map<string, string>();
     const statPath = fsModule.lstatSync;
+    const runTemp = dirname(root);
+    const runTempStat = statPath(runTemp, { bigint: true });
     const lstat = vi.spyOn(fsModule, "lstatSync").mockImplementation((...args) => {
       const stat = statPath(...args);
       if (typeof args[0] !== "string" || !stat || !("ctimeNs" in stat)) return stat;
+      // Other workers create temp folders between lookups in one row. Stabilize only the shared
+      // directory's timestamp while its identity holds. The project and all its children stay live.
+      if (args[0] === runTemp && stat.dev === runTempStat.dev && stat.ino === runTempStat.ino
+        && stat.mode === runTempStat.mode && stat.birthtimeNs === runTempStat.birthtimeNs) {
+        stat.ctimeNs = runTempStat.ctimeNs;
+      }
       const first = ctimes.get(args[0]);
       if (first === undefined) ctimes.set(args[0], stat.ctimeNs);
       else if (first !== stat.ctimeNs && !moved.has(args[0])) moved.set(args[0], rows.at(-1)?.name ?? "the listing setup");
