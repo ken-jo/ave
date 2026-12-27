@@ -1,5 +1,8 @@
 type ScoredNote = { filename: string; score: number };
 
+// Match the default number of entries selected by MemoryManager.
+const SELECTION_SIZE = 6;
+
 /**
  * A translation can stand out among notes in its script but fall below a
  * global cosine cutoff. Use the median of each visible pool as background.
@@ -12,6 +15,7 @@ export function balanceBilingualMatches(
   korean: (filename: string) => boolean,
   floor: number,
   margin: number,
+  queryKorean: boolean,
 ): string[] {
   const hangul: ScoredNote[] = [];
   const other: ScoredNote[] = [];
@@ -35,5 +39,23 @@ export function balanceBilingualMatches(
     if (hit.score < floor - margin / 2) break;
     if (words.has(hit.filename) || (index < 3 && hit.score >= floor)) keep.add(hit.filename);
   }
-  return [...new Set([...ranked.filter((key) => keep.has(key)), ...leaders])];
+  const matches = [...new Set([...ranked.filter((key) => keep.has(key)), ...leaders])];
+  if (matches.length <= SELECTION_SIZE) return matches;
+
+  // A strong translation can trail a full page of literal matches. Reserve
+  // space only for qualifying leaders in the other script, keeping the
+  // original order within the selected entries and within the overflow.
+  const translations = new Set([...leaders].filter((key) => korean(key) !== queryKorean));
+  if (!translations.size) return matches;
+  const selected: string[] = [];
+  const overflow: string[] = [];
+  let remaining = SELECTION_SIZE - translations.size;
+  for (const key of matches) {
+    if (translations.has(key)) selected.push(key);
+    else if (remaining > 0) {
+      selected.push(key);
+      remaining--;
+    } else overflow.push(key);
+  }
+  return selected.concat(overflow);
 }
