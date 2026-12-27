@@ -4,13 +4,13 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { COMMAND_LINE_BUDGET_CHARS, commandLineLength, runCommand } from "./hooks/spawn-command.mjs";
 import { EMPTY_TEST_ONLY_NOTICE, intersectTestOnlyFiles, readTestOnlyFiles } from "./lib/ci-test-only-selection.mjs";
-import { isTestOnlyPlan, readWindowsCiPlan, windowsShardSuites } from "./lib/windows-test-requirements.mjs";
+import { isNarrowedPlan, readWindowsCiPlan, windowsShardSuites } from "./lib/windows-test-requirements.mjs";
 import { collectedVitestFiles } from "./lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
 
 // The planner assigns each selected suite to exactly one shard and splits each
 // shard into the command batches the runner executes. Shard IDs are fixed; a
-// test-only plan uses only as many of them as its changed suites need.
+// narrowed pull request plan uses only as many of them as its suites need.
 export const WINDOWS_TEST_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
 export const WINDOWS_TEST_WORKERS = 2;
 export const WINDOWS_TIER_TEST_SHARDS = [1, 2];
@@ -48,13 +48,13 @@ export function tierWindowsSuites(collected, tiers) {
 /**
  * Check that a plan assigns every selected suite to exactly one fixed,
  * non-empty shard. The reference is the caller's own checkout, not the plan.
- * Only a test-only plan has fewer shards, and one empty shard when no changed
- * suite runs there.
+ * Only a narrowed pull request plan has fewer shards, and one empty shard when
+ * none of its suites runs there.
  */
-export function assertWindowsPlan(plan, collected, expectedTiers, defaultSuites = defaultWindowsSuites(collected), testOnly = false) {
+export function assertWindowsPlan(plan, collected, expectedTiers, defaultSuites = defaultWindowsSuites(collected), narrowed = false) {
   const planned = Array.isArray(plan?.shards) ? plan.shards.length : 0;
-  const ids = testOnly ? WINDOWS_TEST_SHARDS.slice(0, Math.max(1, planned)) : WINDOWS_TEST_SHARDS;
-  assertShardAssignment(plan?.shards, ids, defaultSuites, "Windows plan", testOnly && defaultSuites.length === 0);
+  const ids = narrowed ? WINDOWS_TEST_SHARDS.slice(0, Math.max(1, planned)) : WINDOWS_TEST_SHARDS;
+  assertShardAssignment(plan?.shards, ids, defaultSuites, "Windows plan", narrowed && defaultSuites.length === 0);
   const tiers = plan?.tiers;
   if (!Array.isArray(tiers) || tiers.some(tier => !WINDOWS_PLAN_TIERS.includes(tier)) || new Set(tiers).size !== tiers.length) {
     throw new Error(`Windows plan tiers must be a subset of ${WINDOWS_PLAN_TIERS.join(", ")}`);
@@ -100,7 +100,9 @@ function windowsShard(plan, shard, root, expectedTiers, tier = "default", eventN
   if (!ids.includes(shard)) throw new Error(`Invalid Windows test shard: ${shard}`);
   const collected = collectedVitestFiles(root);
   const impact = eventName === "pull_request" ? readWindowsCiPlan(root, collected, ciPlanPath) : null;
-  assertWindowsPlan(plan, collected, expectedTiers, windowsShardSuites(root, defaultWindowsSuites(collected), eventName, impact), isTestOnlyPlan(impact));
+  const defaults = defaultWindowsSuites(collected);
+  const suites = windowsShardSuites(root, defaults, eventName, impact);
+  assertWindowsPlan(plan, collected, expectedTiers, suites, isNarrowedPlan(defaults, suites, impact));
   if (tier === "tiers" && plan.tiers.length === 0) throw new Error("The Windows plan selects no tier");
   const planned = tier === "default" ? plan.shards : plan.tierShards;
   const bucket = planned.find(({ id }) => id === shard);

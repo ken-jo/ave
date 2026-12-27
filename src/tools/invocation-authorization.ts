@@ -5,6 +5,7 @@ import { assertIssuedConversationShellRoute } from "../permissions/host-shell-ex
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, browserExactOriginAdmissionDenial, userOwnedBrowserScopeOf } from "./browser-tools.js";
+import { mcpIsolationCardFact } from "./pipeline/mcp-isolation-card-fact.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pipeline/user-owned-surface.js";
 import { isConfinedHostShellExecution, isWindowsContainerShell } from "../permissions/host-shell-execution-plan.js";
 import { randomUUID } from "node:crypto";
@@ -1091,6 +1092,7 @@ export async function authorizeToolInvocation(
                 ),
               }
             : {}),
+          ...mcpIsolationCardFact(tool),
           ...hostTerminalFacts,
           ...userOwnedSurfaceCardFacts(permissionResult),
           ...(context.hostTerminalReapproval && !permissionResult.forceModal &&

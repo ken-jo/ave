@@ -1787,12 +1787,14 @@ const IN_PROCESS_READ_TOOLS: ReadonlySet<string> = new Set([
 function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null {
   const plan = request.executionPlan;
   const cap = plan?.capability ?? request.sandboxCapability;
-  if (!cap && !request.commandRoute) return null;
+  if (!cap && !request.commandRoute && !request.mcpServerIsolated) return null;
   if (!plan && !request.commandRoute && request.source === "builtin" && IN_PROCESS_READ_TOOLS.has(request.toolName)) return null;
 
   let value: string;
   if (request.commandRoute) {
     value = commandRouteLabel(request.commandRoute, t, { approvalDetail: true });
+  } else if (request.mcpServerIsolated) {
+    value = t("toolApprovalDialog.sandboxServerIsolated");
   } else if (cap?.kind === "partial") {
     value = t("toolApprovalDialog.sandboxPartial");
   } else if (cap?.kind === "fs-only") {

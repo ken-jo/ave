@@ -858,6 +858,8 @@ interface StaticProgram {
   /** An HTTP upload in a nested body; its stage is not part of the direct program. */
   nestedUpload: string | null;
   dynamic: boolean;
+  /** The executable lacks a grammar, but the parser resolved every word in a single direct call. */
+  unregisteredArgv?: readonly string[];
   /** An isolated read-only cmdlet whose unknown argv slots are typed patterns. */
   permissionPatternData?: true;
   literalEvaluation: StaticStage | null;
@@ -904,6 +906,7 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
   // Comments may carry directives processed before the startup prelude.
   // They remain visible to the lexer, but never supply positive argv proof.
   let dynamic = analysis.facts.get("unproven-comment") === true || analysis.facts.get("unproven-background") === true;
+  let unregisteredArgv: readonly string[] | undefined;
   let maximumDepth = 1;
   let nestedUpload: string | null = null;
   // `inline`: every enclosing body is a control-statement body; `switchBody`: the pipelines are switch clauses.
@@ -960,7 +963,14 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
           name: argv[0] === undefined ? undefined : canonicalName(argv[0]), fedByPipeline: stageIndex > 0, pipelineId,
           proof: verified?.(argv, raw) ?? proveStaticArgv(argv, "powershell", raw, analysis.visits),
           ...(permissionPatternArgv ? { permissionPatternArgv } : {}) };
-        if (stage.proof.kind === "unproven") dynamic = true;
+        if (stage.proof.kind === "unproven") {
+          // Preserve the rule verdict. A literal executable name is distinct from an alias, invocation
+          // operator, qualified name or an argument assembled by the shell.
+          if (!dynamic && only?.stages.length === 1 && stage.proof.unregisteredProgram &&
+              (stage.name === raw[0] || stage.name === `${raw[0]}.exe`) &&
+              argv.every((value, index) => value === raw[index])) unregisteredArgv = raw;
+          dynamic = true;
+        }
         stages.push(stage);
       }
     }
@@ -972,6 +982,7 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
   if (stages.length > 1 && stages.some((stage) => stage.proof.kind === "static-complete" && stage.proof.changesState)) dynamic = true;
   const encodedReason = encodedPowerShellExecutionReason(stages.flatMap((stage) => stage.argv), stages.flatMap((stage) => stage.raw));
   return { stages, nestedUpload, dynamic, literalEvaluation, encodedReason,
+    ...(unregisteredArgv && encodedReason === null ? { unregisteredArgv } : {}),
     ...(stages.length === 1 && stages[0]?.permissionPatternArgv && encodedReason === null
       ? { permissionPatternData: true as const } : {}) };
 }
@@ -1616,8 +1627,10 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
   // A lexer-flagged token holds code the permission reading did not see: only a visible floor outranks the limit.
   if (parsed.facts.get("lexer-flagged") === true) return { ...shellFloorBudgetSignals(), sensitive, exfiltration,
     ...(sensitive !== null || exfiltration !== null ? { outcome: "visible-floor" as const } : {}) };
-  return recordLiteralShellFlow(finalizeSignals(sensitive, exfiltration, program.dynamic && !program.permissionPatternData || program.encodedReason !== null || work.unresolvedPath,
-    !work.unresolvedPath && program.literalEvaluation !== null && program.encodedReason === null), { readsPath, network });
+  const signals = finalizeSignals(sensitive, exfiltration, program.dynamic && !program.permissionPatternData || program.encodedReason !== null || work.unresolvedPath,
+    !work.unresolvedPath && program.literalEvaluation !== null && program.encodedReason === null);
+  if (program.unregisteredArgv && !work.unresolvedPath && !network && signals.outcome === "unproven") signals.unregisteredProgramOnly = true;
+  return recordLiteralShellFlow(signals, { readsPath, network });
 }
 
 function applyStartupPolicy(signals: ShellFloorSignals, executionPlan?: HostShellExecutionPlan): ShellFloorSignals {
@@ -1733,6 +1746,7 @@ export function inspectPowerShellPermissionPaths(
 function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
+  literalProgramArgv?: readonly string[];
   credentialStore: string | null;
   unknownProtectedWrite?: string;
   evidenceLimitExceeded?: true;
@@ -1773,7 +1787,11 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         fedByPipeline: false, pipelineId, proof: { kind: "unproven" as const } };
     }), nestedUpload: null, dynamic: true, literalEvaluation: null, encodedReason: null }
     : staticProgramFor(parsed);
-  let unproven = parsed.analysisLimited || parsed.syntax.pipelines === null || program.dynamic && !program.permissionPatternData || program.encodedReason !== null;
+  // Track path uncertainty independently. The public unproven verdict still includes the missing program grammar.
+  let unproven = parsed.analysisLimited || parsed.syntax.pipelines === null ||
+    program.dynamic && !program.permissionPatternData && !program.unregisteredArgv || program.encodedReason !== null;
+  let literalProgramArgv = native === undefined && !redirectFacts?.length && program.unregisteredArgv &&
+    parsed.command.trim().replace(/[ \t]+/gu, " ") === program.unregisteredArgv.join(" ") ? program.unregisteredArgv : undefined;
   let credentialStore: string | null = null;
   let unknownProtectedWrite: string | undefined = fallback?.unknownProtectedWrite;
   let evidenceLimitExceeded = fallback?.unproven?.kind === "analysis-limit";
@@ -1890,6 +1908,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const nativeRoles = native !== undefined && stages.length === 1 && native.argv.length === stage.raw.length
       && native.argv.every((word, index) => word === stage.raw[index] && word === stage.argv[index]) ? native : undefined;
     const literalBodies = nativeRoles === undefined ? literalStageBodies(parsedStage) : [];
+    if (literalBodies.length) literalProgramArgv = undefined;
     for (const body of literalBodies) {
       const childBudget = { tokens: budget.tokens, depth: budget.depth + 1 };
       if (body.dialect === "powershell") {
@@ -1950,7 +1969,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
         unknownProtectedWrite ??= native.unknownProtectedWrite;
         createsRepository ||= native.createsRepository === true;
-        if (native.unresolvedFile) gitWorkOnly = false;
+        if (native.unresolvedFile) { gitWorkOnly = false; literalProgramArgv = undefined; }
       }
       if (currentDirectory === null) unknownProtectedWrite ??= inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
       continue;
@@ -2027,7 +2046,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     }
     if (stage.argv.some((value) => value === undefined)) unproven = true;
   }
-  return { paths, unproven, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
+  return { paths, unproven: unproven || program.unregisteredArgv !== undefined, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
+    ...(literalProgramArgv && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? { literalProgramArgv } : {}),
     ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }

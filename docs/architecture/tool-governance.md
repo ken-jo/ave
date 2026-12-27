@@ -90,6 +90,15 @@ their tools are registered.
 - Missing file: the built-in default policy applies (no managed servers,
   user-approved servers allowed). Unparseable file: the default policy applies
   with user-approved servers disabled.
+- A person's press on Install or Update in the marketplace approves that server
+  as Trust in Settings does, where no policy file exists or the file itself sets
+  `allowUserApprovedServers: true`. The press is spent when the install starts
+  and belongs to that one install, however long it takes. It approves only the
+  definition the window showed; if another one is to be saved, nothing is
+  installed. An install without a person needs a server the policy lists.
+- On purpose, a policy file that leaves `allowUserApprovedServers` out refuses
+  marketplace installs of servers it does not list, although Settings still lets
+  a person add and approve such a server.
 - The policy may also list `bundledServers` (package, server, and a 64-hex
   fingerprint) for MCP servers shipped inside plugins.
 

@@ -12,7 +12,7 @@ import * as programs from "../../shared/host-program-path.js";
 import * as routes from "../stdio-route.js";
 import * as jobs from "../../permissions/windows-extension-job.js";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -101,7 +101,8 @@ const { governanceWithPolicy, buildPolicy, stdioApproval } = await import("./tes
 const { windowsSubstrateFor } = await import("../../boot/steps/windows-sandbox-plan.js");
 const { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate, __resetWrappedMcpServersForTest, isMcpServerWrapped } = await import("../../permissions/sandbox-capability.js");
 const { MxcHolderQuarantinedError } = await import("../../sandbox/wrap-bundled-command.js");
-const { MxcProcessCleanupError } = await import("../../permissions/mxc-extension-errors.js");
+const { MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcHolderStartRefusedError, MxcImagePathUnverifiedError, MxcInstallAclWeakError,
+  MxcProcessCleanupError, MxcProcessContractError, MxcWritableDenyAncestorError } = await import("../../permissions/mxc-extension-errors.js");
 const { buildSafeChildEnv } = await import("../../tools/safe-env.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 
@@ -152,13 +153,13 @@ function enterMockHost(attempt: WindowsExtensionAttempt): void {
 }
 
 function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<void>, marketplacePackage?: ConstructorParameters<typeof McpClient>[9],
-  stdioAccess?: ConstructorParameters<typeof McpClient>[12]) {
+  stdioAccess?: ConstructorParameters<typeof McpClient>[12], registry = new ToolRegistry()) {
   const config = {
     id: "fs", transport: "stdio" as const, command: "ave-mcp-fs", args: ["--root", "C:\\data"],
     sandboxRoot: "C:\\ave\\mcp\\fs\\sandbox", env: { FS_MODE: "ro" }, apiKey: "k-123", apiKeyEnv: "FS_TOKEN", ...overrides,
   };
   const approval = stdioApproval(config.id, config.command, { requiredAuth: "api-key", apiKeyEnv: "FS_TOKEN" });
-  return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch,
+  return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), registry, unusedNetworkFetch,
     undefined, undefined, undefined, undefined, undefined, marketplacePackage, retire ? { retire } : undefined, undefined, stdioAccess);
 }
 
@@ -997,6 +998,63 @@ describe("contained MCP stdio server", () => {
     await mcp.disconnect();
   });
 
+  it.each([
+    { route: "windows-mxc", answers: false, code: true },
+    { route: "windows-mxc", answers: true, code: false },
+    { route: "unconfined", answers: false, code: false },
+  ] as const)("says that a server ended while isolated only before its first answer (%o)", async ({ route, answers, code }) => {
+    const server = containedServer({
+      ...(answers ? LEGACY_HANDSHAKE : {}),
+      [answers ? "initialize" : "server/discover"]: () => { server.exit(1); return undefined; },
+    });
+    state.holderSpawn.mockResolvedValue({ ...server.holder, confinement: route });
+    const mcp = client();
+    const ended = t("be_mcpClient.processExitedUnexpectedly");
+    await expect(mcp.connect()).rejects.toThrow(ended);
+    expect(mcp.getState().lastError?.includes("mcp-isolated-exit:")).toBe(code);
+  });
+
+  it.each([
+    [new MxcCapabilityUnavailableError("probe failed"), true],
+    [new MxcHolderStartRefusedError("request-rejected", "bad row"), true],
+    [new MxcWritableDenyAncestorError("C:\\work\\private", "C:\\work"), true],
+    [new MxcImagePathUnverifiedError(), false],
+    [new MxcProcessContractError("transport lost"), false],
+    [new MxcBootstrapRefusedError(193), false],
+    [new MxcInstallAclWeakError(), false],
+    [new Error("spawn failed"), false],
+  ])("marks isolation's own refusal and keeps its cause (%s)", async (refusal, marked) => {
+    state.holderSpawn.mockRejectedValue(refusal);
+    const mcp = client();
+    const failure: unknown = await mcp.connect().catch((error: unknown) => error);
+    expect(failure).toBe(refusal);
+    expect(mcp.getState().lastError).toBe(marked ? `mcp-isolation-refused: ${refusal.message}` : refusal.message);
+  });
+
+  it("adds the isolation note after an unchanged access error, only while the server is isolated", async () => {
+    let text = "";
+    const server = containedServer({ ...LEGACY_HANDSHAKE,
+      "tools/call": () => ({ result: { isError: true, content: [{ type: "text", text }] } }) });
+    state.holderSpawn.mockResolvedValue(server.holder);
+    const registry = new ToolRegistry();
+    const mcp = client({}, undefined, undefined, undefined, registry);
+    await mcp.connect();
+    const tool = registry.listAll().find(entry => entry.mcpServerId === "fs");
+    if (tool === undefined) throw new Error("The server registered no tool");
+    const run = async (value: string) => {
+      text = value;
+      return (await tool.execute({}, undefined as never)).output;
+    };
+    const note = t("be_mcpClient.isolatedAccessError");
+    for (const error of ["EPERM: operation not permitted, open 'C:\\work\\a.txt'", "EACCES", "Access is denied.", "[Errno 13] Permission denied"]) {
+      expect(await run(error)).toBe(`${error}\n\n${note}`);
+    }
+    expect(await run("ENOENT: no such file")).toBe("ENOENT: no such file");
+    __resetWrappedMcpServersForTest();
+    expect(await run("EACCES")).toBe("EACCES");
+    await mcp.disconnect();
+  });
+
   it("reconnects as a new incarnation after an unexpected exit, once the old one is verified dead", async () => {
     const first = containedServer(LEGACY_HANDSHAKE);
     let finishRelease!: () => void;
@@ -1092,35 +1150,90 @@ describe("contained MCP stdio server", () => {
 });
 
 describe("MCP transport selection", () => {
-  it("grants a marketplace server its own data directory and no other server's", async () => {
-    const { mkdirSync, rmSync } = await import("node:fs");
-    const { join } = await import("node:path");
-    const { aveHome } = await import("../../shared/ave-home.js");
-    const own = join(aveHome(), "mcp-data", "fs");
-    const other = join(aveHome(), "mcp-data", "bob-server");
-    mkdirSync(own, { recursive: true });
-    mkdirSync(other, { recursive: true });
+  it.each(["win32", "darwin", "linux"] as const)("lets an isolated package write its own data folder and no other on %s", async platform => {
+    setProcessPlatform(platform);
+    const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-data-"));
+    vi.stubEnv("AVE_HOME", home);
+    const own = join(home, "mcp-data", "fs");
+    const neighbour = join(home, "mcp-data", "bob-server");
+    mkdirSync(neighbour, { recursive: true });
+    state.holderSpawn.mockResolvedValue(containedServer(LEGACY_HANDSHAKE).holder);
+    const mcp = client({}, undefined, undefined, { ownerApprovedMcp: true, folders: { data: own } });
     try {
-      const payload = "C:\\ave\\mcp\\fs";
-      const server = containedServer(LEGACY_HANDSHAKE);
-      state.holderSpawn.mockResolvedValue(server.holder);
-      const mcp = client({ marketplacePayloadRoot: payload }, undefined, { root: payload, dataDirectory: own, digest: "fixture", assertCurrent: () => {} });
-      try {
-        await mcp.connect();
-        expect(state.holderSpawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-          allowRead: [payload, own],
-          ownedReadRoots: [payload, own],
-          dataOnlyDirectory: own,
-          allowWrite: ["C:\\ave\\mcp\\fs\\sandbox"],
-        }));
-      } finally {
-        await mcp.disconnect();
-      }
+      await mcp.connect();
+      const [input] = state.holderSpawn.mock.calls[0];
+      expect(input).toMatchObject({ allowRead: [], ownedReadRoots: [], allowWrite: ["C:\\ave\\mcp\\fs\\sandbox", own] });
+      expect(input.dataOnlyDirectory).toBe(platform === "win32" ? own : undefined);
+      expect(existsSync(own)).toBe(true);
     } finally {
-      rmSync(own, { recursive: true, force: true });
-      rmSync(other, { recursive: true, force: true });
+      await mcp.disconnect();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("keeps a Windows package's own files read-only beside its writable data folder", async () => {
+    const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-data-"));
+    vi.stubEnv("AVE_HOME", home);
+    const program = join(home, "mcp", "payload");
+    const data = join(home, "mcp-data", "fs");
+    mkdirSync(program, { recursive: true });
+    state.holderSpawn.mockResolvedValue(containedServer(LEGACY_HANDSHAKE).holder);
+    const mcp = client({ marketplacePayloadRoot: program }, undefined, { root: program, digest: "tree", assertCurrent: () => {} },
+      { ownerApprovedMcp: true, folders: { data } });
+    try {
+      await mcp.connect();
+      expect(state.holderSpawn.mock.calls[0]?.[0]).toMatchObject({
+        allowRead: [program], ownedReadRoots: [program], allowWrite: ["C:\\ave\\mcp\\fs\\sandbox", data], dataOnlyDirectory: data,
+      });
+    } finally {
+      await mcp.disconnect();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["darwin", "linux"] as const)("lets an isolated package read its own program folder and write nothing there on %s", async platform => {
+    setProcessPlatform(platform);
+    const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-program-"));
+    vi.stubEnv("AVE_HOME", home);
+    const program = join(home, "mcp", "fs");
+    const sandboxRoot = join(program, "sandbox");
+    const data = join(home, "mcp-data", "fs");
+    for (const path of [sandboxRoot, join(home, "mcp", "bob-server")]) mkdirSync(path, { recursive: true });
+    state.holderSpawn.mockResolvedValue(containedServer(LEGACY_HANDSHAKE).holder);
+    const mcp = client({ sandboxRoot }, undefined, undefined, { ownerApprovedMcp: true, folders: { data, program } });
+    try {
+      await mcp.connect();
+      expect(state.holderSpawn.mock.calls[0]?.[0]).toMatchObject({
+        allowRead: [program], ownedReadRoots: [program], allowWrite: [sandboxRoot, data],
+      });
+    } finally {
+      await mcp.disconnect();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each((["darwin", "linux"] as const).flatMap(platform =>
+    ["mcp-data/fs", "mcp-data", "mcp/fs", "mcp"].map(linked => [platform, linked] as const)))(
+    "says why an isolated package does not start on %s when %s is a link", async (platform, linked) => {
+      setProcessPlatform(platform);
+      const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-data-"));
+      vi.stubEnv("AVE_HOME", home);
+      const outside = join(home, "outside");
+      mkdirSync(join(outside, "fs"), { recursive: true });
+      for (const folder of ["mcp-data", "mcp"]) if (folder !== linked) mkdirSync(join(home, folder, ...(linked.startsWith(`${folder}/`) ? [] : ["fs"])), { recursive: true });
+      symlinkSync(outside, join(home, linked), "junction");
+      const mcp = client({}, undefined, undefined, { ownerApprovedMcp: true, folders: { data: join(home, "mcp-data", "fs"), program: join(home, "mcp", "fs") } });
+      try {
+        await expect(mcp.connect()).rejects.toThrow(/mcp-folder-linked: .*reached through a link/);
+        expect(state.holderSpawn).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
 
   it.each(["darwin", "linux"] as const)("never takes the container route on %s", async (platform) => {
     setProcessPlatform(platform);

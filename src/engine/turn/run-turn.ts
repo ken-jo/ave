@@ -877,14 +877,15 @@ async function runTurnInSpan(
     if (!options?.routineScope) {
       self.lastTurnScope = carriedPluginIds(scope);
     }
+    const projectFinalInput = () => self.projectProviderRequestInput({
+      systemPrompt: result.finalSystemPrompt,
+      messages: self.history.getMessages(),
+      toolSchemas: result.finalToolSchemas,
+    });
     const postTurnToolExposure = self.buildToolExposureMetrics(
       scope,
       result.finalToolSchemas,
-      self.projectProviderRequestInput({
-        systemPrompt,
-        messages: self.history.getMessages(),
-        toolSchemas: result.finalToolSchemas,
-      }),
+      projectFinalInput(),
       result.lookedUpToolNames,
     );
 
@@ -925,6 +926,7 @@ async function runTurnInSpan(
           isError: false,
         })),
         toolExposure: postTurnToolExposure,
+        extensionToolsHeldBack: self.extensionToolsHeldBack,
         route: subscriptionAuditRoute ?? routeResult.route,
         ...(isSubscriptionRuntime && result.subscriptionUsage.length > 0
           ? { subscriptionUsage: result.subscriptionUsage }
@@ -1005,11 +1007,7 @@ async function runTurnInSpan(
     if (willEmitSummary) {
       // Input fullness is provider-calibrated final request context; output and cache usage aggregate every round.
       // Fresh billing input subtracts per-round cache usage, never turn cache from last-round input.
-      const postTurnProjection = self.projectProviderRequestInput({
-        systemPrompt,
-        messages: self.history.getMessages(),
-        toolSchemas: result.finalToolSchemas,
-      });
+      const postTurnProjection = projectFinalInput();
       const lastRoundProjection =
         self.lastRoundInputProjection ?? postTurnProjection;
       turnTokensIn = projectNextTurnInputTokens({

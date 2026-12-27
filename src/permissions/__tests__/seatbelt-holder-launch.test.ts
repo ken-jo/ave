@@ -204,6 +204,17 @@ describe("macOS holder launch", () => {
     expect(Object.keys(launch.env).filter(key => key.toLowerCase().includes("proxy"))).toEqual([]);
   });
 
+  it("opens a package's own folders under the denied Ave home, the program for reading only, and nothing beside them", () => {
+    const [program, data] = [`${AVE_HOME}/mcp/own`, `${AVE_HOME}/mcp-data/own`];
+    const { grants, profile } = composeSeatbeltHolderLaunch(input({ readRoots: [program], writeRoots: [`${program}/sandbox`, data] }),
+      { ...host(), allowWrite: [`${program}/sandbox`, data] });
+    expect(grants.readwrite).toEqual(expect.arrayContaining([`${program}/sandbox`, data]));
+    expect(grants.readwrite).toHaveLength(2);
+    expect(grants.readonly).toContain(program);
+    expect(grants.ungrantedDenies).toContain(AVE_HOME);
+    for (const path of ["mcp", "mcp-data"]) expect(profile).not.toContain(`(subpath "${AVE_HOME}/${path}")`);
+  });
+
   it("still denies the floors with no caller rows, and refuses a caller's read base in any spelling", () => {
     const launch = composeSeatbeltHolderLaunch(input({ readRoots: [], writeRoots: [] }), { ...host(), allowWrite: [] , lookups });
     expect(launch.grants.denied).toContain("/users/example/.ssh");

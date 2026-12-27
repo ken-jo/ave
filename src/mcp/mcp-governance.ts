@@ -73,7 +73,7 @@ const USER_TRUST_DISABLED_POLICY: McpGovernancePolicy = {
 export class McpGovernance {
   private policy: McpGovernancePolicy;
   private policyStatus: McpPolicyStatus;
-  private runtimeApprovals: Map<string, McpServerApproval>;
+  private readonly runtimeApprovals: Map<string, McpServerApproval>;
   private readonly policyPath: string;
   private refreshTimer: NodeJS.Timeout | null = null;
 
@@ -348,6 +348,30 @@ export class McpGovernance {
       managedServerIds: this.policy.servers.map((server) => server.id) };
   }
 
+  /** The marketplace installs unlisted servers only without a policy file, or where the file itself allows them; loading fills absent rules with the defaults. */
+  leavesInstallsToUser(): boolean {
+    const rules = this.policy.globalRules;
+    return this.policyStatus === "absent"
+      || this.policyStatus === "active" && rules !== DEFAULT_POLICY.globalRules && rules.allowUserApprovedServers === true;
+  }
+
+  /** For a refused definition: whether the policy file refused it, or Ave's own rules would without any file. */
+  policyFileRefuses(config: McpServerConfig): boolean {
+    if (this.policyStatus === "absent") return false;
+    if (!this.leavesInstallsToUser() && !this.policy.servers.some((entry) => entry.id === config.id)) return true;
+    const globalRules = { ...DEFAULT_POLICY.globalRules, blockedUrlPatterns: [] };
+    return new McpGovernance(this.policyPath, { policy: { ...DEFAULT_POLICY, globalRules }, policyStatus: "absent", runtimeApprovals: new Map() }).validateUserConfig(config).valid;
+  }
+
+  /** For a refused definition: the server limit, when only that stands in the way. */
+  serverLimitReached(config: McpServerConfig): number | null {
+    const { maxServersTotal } = this.policy.globalRules;
+    const policy = { ...this.policy, globalRules: { ...this.policy.globalRules, maxServersTotal: Number.POSITIVE_INFINITY } };
+    const unlimited = new McpGovernance(this.policyPath, { policy, policyStatus: this.policyStatus, runtimeApprovals: new Map(this.runtimeApprovals) });
+    const decision = this.leavesInstallsToUser() ? unlimited.validateUserConfig(config) : unlimited.validateServer(config);
+    return decision.valid ? maxServersTotal : null;
+  }
+
   /** Saving never publishes an approval; policy and transport checks still apply before any write. */
   validateUserConfig(config: McpServerConfig): ValidationResult {
     const isStringRecord = (value: unknown): boolean => value !== null && typeof value === "object" && !Array.isArray(value)
@@ -414,27 +438,6 @@ export class McpGovernance {
     const approvals = new Map(this.runtimeApprovals);
     approvals.set(approval.id, Object.freeze({ ...approval }));
     return new McpGovernance(this.policyPath, { policy: this.policy, policyStatus: this.policyStatus, runtimeApprovals: approvals });
-  }
-
-  /** Publish generation approvals atomically only after preparation. */
-  replaceRuntimeApprovals(
-    predecessorServerIds: Iterable<string>,
-    approvals: readonly McpServerApproval[],
-  ): void {
-    const next = new Map(this.runtimeApprovals);
-    for (const serverId of predecessorServerIds) next.delete(serverId);
-    for (const approval of approvals) {
-      if (!this.isRuntimeApprovalAdmitted(approval)) throw new Error("runtime approval not admitted by policy");
-      if (this.policy.servers.some((entry) => entry.id === approval.id)) {
-        throw new Error(`runtime MCP approval '${approval.id}' collides with managed policy`);
-      }
-      const existing = next.get(approval.id);
-      if (existing && JSON.stringify(existing) !== JSON.stringify(approval)) {
-        throw new Error(`runtime MCP approval '${approval.id}' has conflicting policy`);
-      }
-      next.set(approval.id, Object.freeze({ ...approval }));
-    }
-    this.runtimeApprovals = next;
   }
 
   prepareRuntimeApprovals(

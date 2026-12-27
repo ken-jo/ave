@@ -26,8 +26,8 @@ import { mcpRuntimeConfig, type ResolvedMcpServer } from "../resolve/mcp.js";
 import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
 import { isSourcePin } from "../sources/source-tree.js";
-import type { InstalledRecord, McpInstallerPort } from "./ports.js";
-import { withIsolationChoice } from "../../mcp/user-server-trust.js";
+import type { InstalledRecord, McpInstallerPort, McpInstallPress, McpServerReview } from "./ports.js";
+import { userServerFingerprint, withIsolationChoice } from "../../mcp/user-server-trust.js";
 import { mcpConsent } from "../updates/consent.js";
 import { parseConsentFingerprint, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
@@ -310,10 +310,10 @@ function mcpServerFilesTree(zipBuffer: Buffer): string {
 }
 
 /**
- * Trees an install in progress is putting in place, by server: its connection runs before the record that vouches for the new
- * files is written (so a failed connection can roll back), and those files come from the verified archive in this process.
+ * Records an install in progress is about to write, by server: its connection runs before the record is written (so a failed
+ * connection can roll back), and its files come from the verified archive in this process.
  */
-const installingTrees = new Map<string, string>();
+const installing = new Map<string, McpRecord>();
 
 /** Thrown when an installed MCP server's package files are not the ones its install record vouches for. */
 class McpInstalledFilesError extends Error {
@@ -325,7 +325,6 @@ class McpInstalledFilesError extends Error {
 
 export interface VerifiedMcpPackage {
   readonly root: string;
-  readonly dataDirectory: string;
   readonly digest: string;
   readonly assertCurrent: () => void;
 }
@@ -363,7 +362,7 @@ export async function verifyInstalledMcpFiles(
       assertSelectedTreeDigest(serverId, installDir, digest);
       assertSelectedTreeEntries(serverId, readdirSync(installDir));
     };
-    return { root: installDir, dataDirectory: join(home, "mcp-data", assertSafeArtifactSlug(record.name)), digest, assertCurrent };
+    return { root: installDir, digest, assertCurrent };
   }
   let installDir: string;
   try { installDir = join(root, assertSafeArtifactSlug(serverId)); }
@@ -384,7 +383,7 @@ export async function verifyInstalledMcpFiles(
   }
   const record = records.find((candidate) => candidate.name === serverId);
   if (!record?.hasFiles) return;
-  const expected = record.origin?.filesTree ?? installingTrees.get(serverId);
+  const expected = record.origin?.filesTree ?? installing.get(serverId)?.origin?.filesTree;
   if (typeof expected !== "string") throw new McpInstalledFilesError(serverId, "its install record has no file digest; reinstall it");
   let names: string[];
   try { names = await readdir(installDir); }
@@ -398,7 +397,37 @@ export async function verifyInstalledMcpFiles(
   let actual: string;
   try { actual = readAveHomeTreeDigestSync(serverFiles); }
   catch (error) { throw new McpInstalledFilesError(serverId, `its files cannot be verified (${(error as Error).message})`); }
-  if (actual !== expected && actual !== installingTrees.get(serverId)) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
+  if (actual !== expected && actual !== installing.get(serverId)?.origin?.filesTree) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
+}
+
+export interface InstalledMcpFolders {
+  /** The package's own `$DATA_DIR`. */
+  readonly data: string;
+  /** Its verified program files on macOS and Linux. Windows starts them from {@link VerifiedMcpPackage}. */
+  readonly program?: string;
+}
+
+/** The folders of a server the marketplace installed. The install record must describe the very start in `config`: a server added
+ * by hand has none, also under the name of a package that is still recorded. */
+export async function installedMcpFolders(home: string, config: McpServerConfig, selected?: McpSelection): Promise<InstalledMcpFolders | undefined> {
+  if (config.transport !== "stdio") return;
+  // `verifyInstalledMcpFiles` already bound a selected record to this launch.
+  if (selected) return selected.packages[config.id] && { data: join(home, "mcp-data", assertSafeArtifactSlug(config.id)) };
+  // No package has such an id, so a damaged record file does not concern this server.
+  try { assertSafeArtifactSlug(config.id); }
+  catch { return; }
+  const recordsPath = legacyMcpRecordsPath(home);
+  const input = await readAveHomeInput(recordsPath);
+  const recorded = input.status === "trusted" ? parseRecords(input.bytes.toString("utf8"), recordsPath) : [];
+  const dataDir = join(home, "mcp-data", config.id);
+  const installDir = join(home, "mcp", config.id);
+  // An update that rolls back starts the recorded package again while its own record is still pending.
+  const record = [installing.get(config.id), recorded.find(({ name }) => name === config.id)].find(candidate => {
+    if (!candidate) return false;
+    const installed = mcpRuntimeConfig(candidate.name, candidate.runtime, { installDir, dataDir, nodePath: hostExecutable() });
+    return installed.transport === "stdio" && isDeepStrictEqual([config.command, config.args ?? []], [installed.command, installed.args ?? []]);
+  });
+  return record && { data: dataDir, ...(record.hasFiles && process.platform !== "win32" ? { program: installDir } : {}) };
 }
 
 async function assertSelectedTree(serverId: string, installDir: string, expected: string | null | undefined): Promise<void> {
@@ -437,20 +466,25 @@ export interface McpInstallerDeps {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
     getConfigPath(): string;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" }): Promise<{ connected: boolean; warning?: string }>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: (saved: McpServerConfig) => void; requested?: boolean }): Promise<{ connected: boolean; warning?: string }>;
     /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
     removeConfig(id: string, recorded?: McpServerConfig): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
-    validateConfig(config: McpServerConfig): ValidationResult;
+    validateConfig(config: McpServerConfig, pressed?: boolean): ValidationResult;
+    /** How the definition would start and whether a press approves it, with the isolation choice that is kept. */
+    reviewInstall(config: McpServerConfig, keepIsolation: "on" | "both" | undefined): Promise<Omit<McpServerReview, "shownBefore">>;
+    serverLimitReached(config: McpServerConfig): number | null;
+    policyFileRefuses(config: McpServerConfig): boolean;
+    matchesInstallRecord(recorded: McpServerConfig): Promise<boolean>;
   };
   nodePath: string;
   now?: () => Date;
 }
 
 /** The same name from another source is another package and gets no choice; without a source only the stricter one is safe. */
-function keptIsolation(previous: McpRecord | null, next: McpRecord): "on" | "both" | undefined {
-  if (!previous || previous.origin?.sourceId !== next.origin?.sourceId) return undefined;
-  return next.origin ? "both" : "on";
+function keptIsolation(previous: McpRecord | null, sourceId: string | undefined): "on" | "both" | undefined {
+  if (!previous || previous.origin?.sourceId !== sourceId) return undefined;
+  return sourceId === undefined ? "on" : "both";
 }
 
 /** Zip entries whose mode carries an execute bit: the artifact store writes files without their mode. */
@@ -470,6 +504,9 @@ async function exists(path: string): Promise<boolean> {
     throw error;
   }
 }
+
+/** `payload`: the folder a package's files were extracted to. */
+type McpApproval = (saved: McpServerConfig, payload?: string) => void;
 
 export class McpInstaller implements McpInstallerPort {
   private queue: Promise<unknown> = Promise.resolve();
@@ -509,10 +546,32 @@ export class McpInstaller implements McpInstallerPort {
     return record.consent ?? mcpConsent(record.runtime);
   }
 
-  admit(name: string, runtime: McpRuntimeSpec): void {
-    const decision = this.deps.manager.validateConfig(this.configFor({ name: assertSafeArtifactSlug(name), runtime }));
+  async review(name: string, runtime: McpRuntimeSpec, sourceId: string | null): Promise<McpServerReview> {
+    const previous = (await readRecords(this.deps.recordsPath, this.configPath)).find((item) => item.name === name) ?? null;
+    return {
+      shownBefore: await this.runtimeOf(previous),
+      ...await this.deps.manager.reviewInstall(this.configFor({ name, runtime }), keptIsolation(previous, sourceId ?? undefined)),
+    };
+  }
+
+  private async runtimeOf(record: McpRecord | null): Promise<McpRuntimeSpec | null | undefined> {
+    if (!record) return null;
+    return await this.deps.manager.matchesInstallRecord(this.configFor(record)) ? record.runtime : undefined;
+  }
+
+  admit(name: string, runtime: McpRuntimeSpec, pressed = false): void {
+    this.admitConfig(name, this.configFor({ name: assertSafeArtifactSlug(name), runtime }), pressed);
+  }
+
+  private admitConfig(name: string, config: McpServerConfig, pressed: boolean): void {
+    const { manager } = this.deps;
+    const decision = manager.validateConfig(config, pressed);
     if (!decision.valid) {
-      throw new MarketplaceError("PACKAGE_POLICY_BLOCKED", `the MCP governance policy does not allow ${name} (layer ${decision.layer}): ${decision.reason}`);
+      const pressMissing = !pressed && manager.validateConfig(config, true).valid;
+      const max = pressMissing ? null : manager.serverLimitReached(config);
+      const detail = max !== null ? { reason: "server-limit" as const, max }
+        : { reason: pressMissing ? "press-required" as const : manager.policyFileRefuses(config) ? "organization-policy" as const : "server-rules" as const };
+      throw new MarketplaceError("PACKAGE_POLICY_BLOCKED", `MCP server ${name} may not be installed (layer ${decision.layer}): ${decision.reason}`, { detail });
     }
   }
 
@@ -536,11 +595,12 @@ export class McpInstaller implements McpInstallerPort {
     previous: McpRecord | null,
     record: McpRecord,
     afterSave: () => Promise<void>,
+    approve: McpApproval | undefined,
   ): Promise<{ warning: string | null; restore: () => Promise<void> }> {
     const next = this.configFor(record);
-    const keepIsolation = keptIsolation(previous, record);
+    const keepIsolation = keptIsolation(previous, record.origin?.sourceId);
     if (process.platform === "win32") {
-      const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, keepIsolation, afterSave });
+      const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, keepIsolation, afterSave, approve, requested: approve !== undefined });
       return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore: async () => {} };
     }
     const isolation = previous ? await this.deps.manager.removeConfig(previous.name, this.configFor(previous)) : undefined;
@@ -549,7 +609,7 @@ export class McpInstaller implements McpInstallerPort {
     };
     try {
       const added = await this.deps.manager.addConfig(
-        keepIsolation === "both" || keepIsolation === "on" && isolation ? withIsolationChoice(next, isolation) : next);
+        keepIsolation === "both" || keepIsolation === "on" && isolation ? withIsolationChoice(next, isolation) : next, { approve, requested: approve !== undefined });
       return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore };
     } catch (error) {
       await restore();
@@ -557,14 +617,24 @@ export class McpInstaller implements McpInstallerPort {
     }
   }
 
-  private async apply(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null): Promise<string | null> {
+  private async apply(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null, press?: McpInstallPress): Promise<string | null> {
     assertAveHomeAcceptsInstalls();
-    this.admit(record.name, record.runtime);
+    this.admit(record.name, record.runtime, press !== undefined);
+    const outdated = () => new MarketplaceError("PLAN_EXPIRED", `${record.name} is no longer what the person approved`, { detail: { reason: "package-changed" } });
+    if (press && !isDeepStrictEqual(record.runtime, press.definition)) throw outdated();
+    // The press covers only a change the window showed against what is really installed.
+    const before = press && await this.runtimeOf(previous);
+    const approve: McpApproval | undefined = press && before !== undefined && isDeepStrictEqual(before, press.shownBefore) ? (saved, payload) => {
+      const { sandboxEnabled: _isolation, ...definition } = saved;
+      if (userServerFingerprint(definition) !== userServerFingerprint(this.configFor({ name: record.name, runtime: press.definition }, payload))) {
+        throw outdated();
+      }
+    } : undefined;
     const dataDir = this.dataDir(record.name);
     const createdDataDir = !(await exists(dataDir));
     await this.files.mkdir(dataDir, { recursive: true });
     try {
-      return await this.register(records, previous, record, zipBuffer);
+      return await this.register(records, previous, record, zipBuffer, press !== undefined, approve);
     } catch (error) {
       // Remove data only after a failed first install; pre-existing data belongs to the server.
       if (createdDataDir && !(error instanceof WindowsAveHomeDaclRefusedError)) {
@@ -574,15 +644,19 @@ export class McpInstaller implements McpInstallerPort {
     }
   }
 
-  private async register(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null): Promise<string | null> {
+  private async register(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null, pressed: boolean, approve: McpApproval | undefined): Promise<string | null> {
     if (usesWindowsMcpSelection(this.configPath)) {
       const publish = async (payload?: string) => {
         const config = this.configFor(record, payload);
+        // The files lie in a folder of their own, which no policy could name before.
+        if (payload) this.admitConfig(record.name, config, pressed);
         const revision = { record, payload };
         const result = await this.deps.manager.addConfig(config, {
           replaceExisting: previous !== null,
-          keepIsolation: keptIsolation(previous, record),
+          keepIsolation: keptIsolation(previous, record.origin?.sourceId),
           packageRevision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(config, revision) },
+          approve: approve && ((saved) => approve(saved, payload)),
+          requested: approve !== undefined,
         });
         return result.connected ? null : result.warning ?? "the server did not connect";
       };
@@ -597,11 +671,10 @@ export class McpInstaller implements McpInstallerPort {
     }
     const next = records.filter((item) => item.name !== record.name).concat(record);
     const register = async (): Promise<string | null> => {
-      const tree = record.origin?.filesTree;
-      if (typeof tree === "string") installingTrees.set(record.name, tree);
+      installing.set(record.name, record);
       let swapped: Awaited<ReturnType<McpInstaller["swapConfig"]>>;
-      try { swapped = await this.swapConfig(previous, record, () => this.write(next)); }
-      finally { installingTrees.delete(record.name); }
+      try { swapped = await this.swapConfig(previous, record, () => this.write(next), approve); }
+      finally { installing.delete(record.name); }
       if (process.platform === "win32") return swapped.warning;
       try {
         await this.write(next);
@@ -648,7 +721,7 @@ export class McpInstaller implements McpInstallerPort {
     );
   }
 
-  install(resolved: ResolvedMcpServer, options: { switchSource: boolean }): Promise<{ action: InstallAction; connectionWarning: string | null }> {
+  install(resolved: ResolvedMcpServer, options: { switchSource: boolean; press?: McpInstallPress }): Promise<{ action: InstallAction; connectionWarning: string | null }> {
     return this.serial(async () => {
       const { plan } = resolved;
       const { records, current } = await this.owned(plan.name);
@@ -675,18 +748,18 @@ export class McpInstaller implements McpInstallerPort {
           installedAt: (this.deps.now?.() ?? new Date()).toISOString(),
         },
       };
-      const connectionWarning = await this.apply(records, current, record, resolved.packageFiles?.zipBuffer ?? null);
+      const connectionWarning = await this.apply(records, current, record, resolved.packageFiles?.zipBuffer ?? null, options.press);
       return { action, connectionWarning };
     });
   }
 
-  installUnbound(name: string, runtime: McpRuntimeSpec): Promise<{ connectionWarning: string | null }> {
+  installUnbound(name: string, runtime: McpRuntimeSpec, press?: McpInstallPress): Promise<{ connectionWarning: string | null }> {
     return this.serial(async () => {
       const { records, current } = await this.owned(assertSafeArtifactSlug(name));
       if (current?.origin) {
         throw new MarketplaceError("PACKAGE_ID_CONFLICT", `MCP server ${name} is installed from ${current.origin.sourceId}; uninstall it first`);
       }
-      return { connectionWarning: await this.apply(records, current, { name, version: null, runtime, hasFiles: false, origin: null }, null) };
+      return { connectionWarning: await this.apply(records, current, { name, version: null, runtime, hasFiles: false, origin: null }, null, press) };
     });
   }
 

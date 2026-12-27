@@ -88,6 +88,9 @@ export type PluginRetryStartResult =
   | { ok: true; status: "started" | "preparing" }
   | { ok: false; error: string };
 
+/** Whether the record of installed extensions can be read now. Only "readable" makes an empty card list mean that nothing is installed. */
+export type PluginRegistryState = "readable" | "pending-review" | "unreadable";
+
 export const CHANNELS = {
   transcript: {
     open: "ave:transcript:open",
@@ -239,6 +242,7 @@ export const CHANNELS = {
     retryStart: "ave:plugins:retry-start",
     uiList: "ave:plugins:ui:list",
     cards: "ave:plugins:cards",
+    registryState: "ave:plugins:registry-state",
     configGet: "ave:plugins:config:get",
     configSet: "ave:plugins:config:set",
     configSchemaGet: "ave:plugins:config:schema:get",

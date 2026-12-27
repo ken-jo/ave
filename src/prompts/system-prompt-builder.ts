@@ -2,11 +2,7 @@ import { hostname, platform, userInfo } from "node:os";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
 import type { MemoryTurnQuery, NoteEntry, PromptMemorySource } from "../memory/memory-manager.js";
 import { memoryUseStoreForSessionId, type MemoryUsageRecorder } from "../memory/memory-usage-log.js";
-import {
-  MAX_SKILL_TRIGGERS,
-  MAX_SKILL_TRIGGER_CHARS,
-  type SkillCatalogEntry,
-} from "../main/skill-store.js";
+import type { SkillCatalogEntry } from "../main/skill-store.js";
 import type { ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
 import { stripAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { budgetTokens } from "../shared/token-estimate.js";
@@ -23,7 +19,9 @@ import type { ProjectIdentity } from "../shared/project-identity.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import { BROWSER_TOOL } from "../shared/browser-tools.js";
 import { formatLocalIsoWithOffset, hostTimeZone } from "../shared/format-time.js";
-import { renderToolDefinitions, renderToolGroups } from "./tool-groups.js";
+import { listedSkill, skillSourceLines, type ListedSkill } from "./skill-lines.js";
+import { fitSourceLines } from "./source-lines.js";
+import { renderToolDefinitions, renderToolGroups, toolSourceLines } from "./tool-groups.js";
 import type { TurnContextItem } from "./turn-context.js";
 import { execTurnRequested } from "../main/exec-mode.js";
 import { getHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
@@ -206,12 +204,13 @@ export class SystemPromptBuilder {
         `</${tag}>`,
       ].join("\n") });
     }
-    keyed("skills", this.renderSkillsCatalog());
+    const onDemand = this.onDemandItems();
+    for (const [key, text] of onDemand.skills) keyed(key, text);
     keyed("mcpServerGuidance", this.renderMcpServerGuidance());
     keyed("appContext", this.renderAppContext());
     keyed("browserPane", this.renderBrowserPane());
     for (const [key, text] of this.shownToolItems()) keyed(key, text);
-    keyed("toolCatalog", this.renderToolCatalog());
+    for (const [key, text] of onDemand.toolCatalog) keyed(key, text);
     keyed("pluginCatalog", this.renderPluginCatalog());
     for (const [key, text] of this.renderResidentMemory()) keyed(key, text);
     const memoryScope = this.projectContext?.projectRoot
@@ -253,56 +252,40 @@ export class SystemPromptBuilder {
     ].join("\n");
   }
 
-  /** Dispatch metadata only; skill bodies enter context through explicit skill_load results. */
-  private renderSkillsCatalog(): string {
-    const { getAvailableSkills } = this.deps;
-    if (!getAvailableSkills) return "";
-    const allSkills = getAvailableSkills(this.projectContext?.projectRoot);
-    // Catalog only user skills and skills owned by plugins in current tool scope; see skill-loading-policy.md.
-    const activePluginIds = this.toolScope?.activePluginIds ?? new Set<string>();
-    const inScope = allSkills.filter(
-      (s) => !s.pluginOwner || activePluginIds.has(s.pluginOwner.pluginId),
-    );
-    if (inScope.length === 0) return "";
-    // Keep user-first alphabetical ordering stable so an unchanged catalog is not written again; relevance scoring belongs in reactive lookup.
-    const ordered = inScope.slice().sort((a, b) => {
-      const ap = a.pluginOwner ? 1 : 0;
-      const bp = b.pluginOwner ? 1 : 0;
-      if (ap !== bp) return ap - bp;
-      return a.name.localeCompare(b.name);
-    });
-    // Token budget is authoritative after the count prefilter; show at least one entry and expose overflow through skill_list.
-    const skills: SkillCatalogEntry[] = [];
-    let catalogTokens = 0;
-    for (const s of ordered) {
-      if (skills.length >= MAX_SKILL_CATALOG_ENTRIES) break;
-      const recordTokens = budgetTokens(renderSkillCatalogRecord(s));
-      if (skills.length > 0 && catalogTokens + recordTokens > SKILL_CATALOG_TOKEN_BUDGET) {
-        break;
-      }
-      skills.push(s);
-      catalogTokens += recordTokens;
-    }
-    if (skills.length === 0) return "";
-    const hiddenCount = Math.max(0, inScope.length - skills.length);
-    const records = skills.map(renderSkillCatalogRecord);
-    return [
-      '<ave-available-skills trust="untrusted-metadata">',
-      t("be_systemPromptBuilder.skillsCatalogUntrustedMetadata"),
-      t("be_systemPromptBuilder.skillsCatalogNoInstructions"),
-      t("be_systemPromptBuilder.skillsCatalogDescriptionHint"),
-      t("be_systemPromptBuilder.skillsCatalogLoadedBodyOnly"),
-      "",
-      "```json",
-      "{",
-      '  "skills": [',
-      ...records.map((record, index) => `    ${record}${index === records.length - 1 ? "" : ","}`),
-      "  ]",
-      "}",
-      "```",
-      ...(hiddenCount > 0 ? [`${hiddenCount} more skills hidden; call skill_list to inspect the full catalog.`] : []),
-      "</ave-available-skills>",
-    ].join("\n");
+  /** The skills of a run with this scope: a person's own, and those of the extensions and servers in scope. */
+  listedSkills(toolScope: { activePluginIds: Iterable<string> } | null = this.toolScope): ListedSkill[] {
+    const active = new Set(toolScope?.activePluginIds ?? []);
+    return (this.deps.getAvailableSkills?.(this.projectContext?.projectRoot) ?? [])
+      .filter((skill) => !skill.pluginOwner || active.has(skill.pluginOwner.pluginId))
+      // Own skills first, then by name: an unchanged list is not written again.
+      .sort((a, b) => Number(!!a.pluginOwner) - Number(!!b.pluginOwner) || a.name.localeCompare(b.name))
+      .map(listedSkill);
+  }
+
+  /**
+   * A line for each skill and for each extension or MCP tool that is not in the tool list; a body or definition comes when it
+   * is asked for. One item for each source, so that a new server sends its own lines and not those of the others again.
+   */
+  private onDemandItems(): Record<"skills" | "toolCatalog", [key: string, text: string][]> {
+    const skills = skillSourceLines(this.listedSkills());
+    // Builtins that are held back have their fixed list in the system prompt.
+    const tools = toolSourceLines(this.toolScope ? this.deps.toolRegistry.getToolCatalogForScope(this.toolScope).filter((entry) => entry.source !== "builtin") : []);
+    const texts = fitSourceLines([...skills, ...tools]);
+    return {
+      skills: skills.length === 0 ? [] : [
+        ["skills", [
+          t("be_systemPromptBuilder.skillsCatalogUntrustedMetadata"),
+          t("be_systemPromptBuilder.skillsCatalogNoInstructions"),
+          t("be_systemPromptBuilder.skillsCatalogDescriptionHint"),
+          t("be_systemPromptBuilder.skillsCatalogLoadedBodyOnly"),
+        ].join("\n")],
+        ...skills.map(({ source }, index): [string, string] => [`skills:${source}`, texts[index] ?? ""]),
+      ],
+      toolCatalog: tools.length === 0 ? [] : [
+        ["toolCatalog", [t("be_systemPromptBuilder.toolCatalogNotLoadedIntro"), t("be_systemPromptBuilder.toolCatalogGroupingNote")].join("\n")],
+        ...tools.map(({ source }, index): [string, string] => [`toolCatalog:${source}`, `<tool-catalog>\n${texts[skills.length + index] ?? ""}\n</tool-catalog>`]),
+      ],
+    };
   }
 
   /** Server discovery instructions remain untrusted metadata, never host or user guidance. */
@@ -353,23 +336,6 @@ export class SystemPromptBuilder {
     if (!this.scopedToolSchemas().some((schema) => schema.name === BROWSER_TOOL.execute)
       && !(this.toolScope && this.deps.toolRegistry.getHeldBackDefinition(BROWSER_TOOL.execute, this.toolScope))) return "";
     return getBrowserPaneGuidance(sid);
-  }
-
-  /** The extension and MCP tools that are not in the tool list, one line each. */
-  private renderToolCatalog(): string {
-    const scope = this.toolScope;
-    if (!scope) return "";
-    // Builtins that are held back have their fixed list in the system prompt.
-    const catalog = this.deps.toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin");
-    if (catalog.length === 0) return "";
-    return [
-      "<tool-catalog>",
-      t("be_systemPromptBuilder.toolCatalogNotLoadedIntro"),
-      t("be_systemPromptBuilder.toolCatalogGroupingNote"),
-      "",
-      ...renderToolGroups(catalog, (entry) => `- **${entry.name}**: ${entry.description}`),
-      "</tool-catalog>",
-    ].join("\n");
   }
 
   /** The builtins that are not in the tool list. The run alone decides them, so this text stays the same in a conversation. */
@@ -799,42 +765,6 @@ export class SystemPromptBuilder {
   }
 }
 
-function sanitizeSkillCatalogText(value: string): string {
-  return value
-    .replace(/[\r\n]+/g, " ")
-    .replace(/[<>]/g, "")
-    .trim();
-}
-
-function truncateSkillCatalogText(value: string, maxChars: number): string {
-  if (value.length <= maxChars) return value;
-  return `${value.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
-function renderSkillCatalogRecord(skill: SkillCatalogEntry): string {
-  const name = truncateSkillCatalogText(sanitizeSkillCatalogText(skill.name), MAX_SKILL_NAME_CHARS);
-  const description = truncateSkillCatalogText(
-    sanitizeSkillCatalogText(skill.description),
-    MAX_SKILL_DESCRIPTION_CHARS,
-  );
-  // Strip trusted-block delimiters from skill triggers and reassert count and length limits at rendering.
-  const triggers = skill.triggers
-    .slice(0, MAX_SKILL_TRIGGERS)
-    .map((trigger) => truncateSkillCatalogText(sanitizeSkillCatalogText(trigger), MAX_SKILL_TRIGGER_CHARS))
-    .filter((trigger) => trigger.length > 0);
-  const record: { name: string; description: string; triggers?: string[] } = {
-    name,
-    description: description || t("be_systemPromptBuilder.skillNoDescription"),
-  };
-  if (triggers.length > 0) record.triggers = triggers;
-  return JSON.stringify(record);
-}
-
-const MAX_SKILL_CATALOG_ENTRIES = 80;
-// Budget resident skill metadata by tokens after the count prefilter; overflow remains reachable via skill_list.
-const SKILL_CATALOG_TOKEN_BUDGET = 6000;
 // Bound server guidance so a compromised connection cannot bloat every turn.
 const MAX_MCP_GUIDANCE_SERVERS = 16;
 const MAX_MCP_GUIDANCE_CHARS = 8192;
-const MAX_SKILL_NAME_CHARS = 96;
-const MAX_SKILL_DESCRIPTION_CHARS = 320;

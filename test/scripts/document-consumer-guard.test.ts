@@ -335,6 +335,7 @@ describe("documentation consumer guard", () => {
     expect(source("vitest.config.ts")).toContain('import "./scripts/lib/document-consumer-guard.mjs"');
     expect(source("config/vitest.analysis.config.ts")).toContain('name: "document-input-guard"');
     expect(source("config/vitest.analysis.config.ts")).toContain("documentGuardImportArgument(),");
+    expect(source("scripts/run-script-tests.mjs")).toContain("documentGuardImportArgument(),");
     expect(source("scripts/build-main-esbuild.mjs")).toContain("assertBundledDocumentInputs(Object.keys(result.metafile.inputs)");
     expect(source("scripts/build-main-esbuild.mjs")).toContain("assertPackagedDocumentInputs(JSON.parse(");
     expect(source("package.json")).toContain("node --import ./scripts/lib/document-consumer-guard.mjs ./node_modules/webpack/bin/webpack.js");

@@ -1,9 +1,21 @@
-/** Count only active-plugin and in-scope MCP tools; builtins and meta tools are always eager. Defer large surfaces to bound repeated schema cost without imposing discovery rounds on ordinary turns. */
-
-/** At the ceiling, defer eligible tools; below it, expose full schemas without discovery round trips. */
+/**
+ * How much text of installed extensions and servers a request carries before their tools are held back, in tokens of
+ * `estimateTokens`, the measure a request is sized with. At either limit each tool gets a line instead of a definition.
+ * Builtins have their own rule (`Tool.onDemand`).
+ */
+export const EXTENSION_TOOL_TOKEN_LIMIT = 8_000;
+/** Keep even very short definitions from filling the provider's tool list. */
 export const EAGER_TOOL_EXPOSURE_CEILING = 200;
 
-/** Bound estimated schema tokens as well as count: a few large schemas can exceed the request budget. Measure the same serialized eligible payload used by request projection. */
-export const EAGER_TOOL_EXPOSURE_TOKEN_BUDGET = 48000;
+/** How much the lines of held-back extension tools and of skills may take together, by the same measure. */
+const ON_DEMAND_LINE_TOKEN_LIMIT = 8_000;
+
+/** The line limit; a development run may set another to compare lines with names. */
+export function onDemandLineLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const set = env.AVE_DEV_ON_DEMAND_LINE_LIMIT;
+  if (set === undefined) return ON_DEMAND_LINE_TOKEN_LIMIT;
+  if (!/^\d+$/.test(set)) throw new Error(`AVE_DEV_ON_DEMAND_LINE_LIMIT must be a number of tokens, not "${set}"`);
+  return Number(set);
+}
 
 export const MAX_TOOL_SEARCH_PER_TURN = 4;

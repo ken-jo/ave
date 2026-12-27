@@ -3,6 +3,10 @@ export const MCP_CREDENTIAL_MIGRATION_FAILED = "mcp-credential-migration-failed"
 export const MCP_GOVERNANCE_UNAPPROVED_SERVER = "mcp-governance-unapproved-server";
 export const MCP_COMMAND_RELATIVE_PATH = "mcp-command-relative-path";
 export const MCP_COMMAND_BATCH_FILE = "mcp-command-batch-file";
+export const MCP_ACCESS_AVE_HOME = "mcp-access-ave-home";
+export const MCP_ACCESS_FOLDER_MISSING = "mcp-access-folder-missing";
+export const MCP_ISOLATED_EXIT = "mcp-isolated-exit";
+export const MCP_ISOLATION_REFUSED = "mcp-isolation-refused";
 
 /** Remove only the explicitly supported leading code, preserving the localized detail. */
 export function stripMcpErrorCode(message: string): string {

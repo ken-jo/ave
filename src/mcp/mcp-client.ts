@@ -1,6 +1,7 @@
 import { proxyDoorEnvironment } from "../main/proxy-door.js";
+import { assertOwnFolder, prepareMcpDataFolder } from "./package-folders.js";
 import type { McpStdioAccess } from "./stdio-access.js";
-import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
+import type { InstalledMcpFolders, VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { validMcpRoute } from "./user-server-trust.js";
 import { assertAveHomePrivacyForConfinement } from "../shared/ave-home.js";
@@ -10,6 +11,7 @@ import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtens
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { waitForMcpExit } from "./stdio-ownership.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
+import { mcpStartFailureText } from "./isolation-start-refusal.js";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
 import { statSync } from "node:fs";
@@ -93,7 +95,7 @@ import {
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { findWindowsImage, HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, isWindowsBatchFile, resolveHostProgram } from "../shared/host-program-path.js";
-import { MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
+import { MCP_ISOLATED_EXIT, MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
 import type { Readable, Writable } from "node:stream";
 import { terminateChildProcess } from "../tools/terminate-child-process.js";
 import {
@@ -505,7 +507,7 @@ export class McpClient {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly lifecycle?: StdioLifecycle,
     private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
-    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean },
+    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean; folders?: InstalledMcpFolders },
   ) {
     this.state = {
       id: config.id,
@@ -686,7 +688,7 @@ export class McpClient {
     } catch (cause) {
       const err = describeStartFailure(cause);
       this.state.status = "error";
-      this.state.lastError = errorMessage(err);
+      this.state.lastError = mcpStartFailureText(err);
       // Manager-owned starts retire through the same slot as Stop, even before publication.
       if (!this.lifecycle?.onClose) {
         this.clearDiscoveredSurfaces();
@@ -1944,7 +1946,7 @@ class StdioTransport implements McpTransport {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
     private readonly hostChoice?: { owner: () => boolean; image: string },
-    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean },
+    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean; folders?: InstalledMcpFolders },
   ) {}
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -2230,7 +2232,7 @@ class StdioTransport implements McpTransport {
 
 
   /** The container form: native pipes carry the MCP framing, and the server keeps its sandbox/data write roots and payload
-   * read root. A configured cwd is honored only inside those roots, never added to them. A replacement waits for the
+   * read root. An installed package also writes its own data directory. A configured cwd is honored only inside those roots, never added to them. A replacement waits for the
    * previous incarnation's verified termination and is refused for good when that termination is unverified. */
   private async prepareContained(
     spawnCommand: { command: string; args: string[] },
@@ -2250,12 +2252,13 @@ class StdioTransport implements McpTransport {
     const ownerApprovedMcp = process.platform === "win32" && this.stdioAccess?.ownerApprovedMcp === true;
     const launch = ownerApprovedMcp ? resolveWindowsNpx(spawnCommand, baseEnv) : spawnCommand;
     const script = "script" in launch && typeof launch.script === "string" ? launch.script : undefined;
+    const { data, program } = this.stdioAccess?.folders ?? {};
+    if (data) await prepareMcpDataFolder(data);
+    if (program) assertOwnFolder(program);
     const allowWrite = [...(access?.scope.folders ?? []), ...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
-      ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
-    const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : undefined);
+      ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : []), ...(data ? [data] : [])];
+    const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : program);
     const payload = payloadRoot ? [payloadRoot] : [];
-    const dataOnlyDirectory = process.platform === "win32" ? this.marketplacePackage?.dataDirectory : undefined;
-    const ownedReads = dataOnlyDirectory === undefined ? payload : [...payload, dataOnlyDirectory];
     return await spawnMxcBundledHolder({
       label,
       ...(this.config.sandboxEnabled === true ? { requiresMcpHolder: true } : {}),
@@ -2267,10 +2270,10 @@ class StdioTransport implements McpTransport {
       ...(script ? { interpretedFiles: [script] } : {}),
       ...(access ? { profileHome: access.home, approvedWrites: access.scope.folders } : {}),
       ...(cwd ? { cwd } : {}),
-      allowRead: ownedReads,
+      allowRead: payload,
       allowWrite,
-      ownedReadRoots: ownedReads,
-      ...(dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory }),
+      ownedReadRoots: payload,
+      ...(data && process.platform === "win32" ? { dataOnlyDirectory: data } : {}),
       ...(this.startSignal ? { signal: this.startSignal } : {}),
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id,
         ...(access ? { mcpAccess: { sites: access.scope.sites, deniedSites: access.scope.deniedSites, onBlocked: access.onBlocked } } : {}) },
@@ -2304,18 +2307,21 @@ class StdioTransport implements McpTransport {
       if (text) log.warn(`${id} stderr: %s`, scrubSecrets(text));
     });
     void holder.process.completion.then(
-      (result) => this.containedEnded(holder, `code=${result.exitCode} timedOut=${result.timedOut}`),
-      (error: unknown) => this.containedEnded(holder, `stream fault: ${errorMessage(error)}`),
+      (result) => this.containedEnded(holder, `code=${result.exitCode} timedOut=${result.timedOut}`, true),
+      (error: unknown) => this.containedEnded(holder, `stream fault: ${errorMessage(error)}`, false),
     ).catch((error: unknown) => log.error(`${id} contained exit handling failed: %s`, errorMessage(error)));
   }
 
-  private containedEnded(holder: MxcBundledHolder | WindowsExtensionJobHolder, detail: string): void {
+  private containedEnded(holder: MxcBundledHolder | WindowsExtensionJobHolder, detail: string, exited: boolean): void {
     if (this.native !== holder || this.nativeEnded) return;
     this.nativeEnded = true;
+    // Read before the marker goes: only an answer sets it.
+    const isolatedUnanswered = exited && holder.confinement !== "unconfined" && this.wrappedOwner === null;
     log.warn(`${this.config.id} contained process exited: ${detail}`);
     this.revokeContainedMarker();
     this.releaseContained(holder);
-    if (!this.closedExternally) this.closeHandler?.(t("be_mcpClient.processExitedUnexpectedly"));
+    const reason = t("be_mcpClient.processExitedUnexpectedly");
+    if (!this.closedExternally) this.closeHandler?.(isolatedUnanswered ? `${MCP_ISOLATED_EXIT}: ${reason}` : reason);
   }
 
   /** `windows-mxc` is reported only once the native pipes carried a JSON-RPC 2.0 response (an id with a result or an
@@ -3059,6 +3065,3 @@ export function extractParamHeaders(
   }
   return headers;
 }
-
-/** A marketplace server's `$DATA_DIR` (`McpInstaller.dataDir`: `<Ave home>/mcp-data/<slug>`), derived from its host-validated id and
- * granted only once the installer has created it. Read-only: it stays out of the write roots, as before. */

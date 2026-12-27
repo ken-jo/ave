@@ -541,9 +541,8 @@ admitted(a) =
   wherever it is asked — connect, reconnect, tool call, a reused client — and a
   policy-fingerprint approval whose fingerprint is still listed is returned with the
   rule `false`, which is what makes it usable.
-- **Insertion.** `registerRuntimeApproval` (`:405-414`), `scopedRuntimeApproval`
-  (`:421-427`), `replaceRuntimeApprovals` (`:431-447`) and `prepareRuntimeApprovals`
-  (`:451-475`) throw `runtime approval not admitted by policy` for an approval that
+- **Insertion.** `registerRuntimeApproval`, `scopedRuntimeApproval` and
+  `prepareRuntimeApprovals` throw `runtime approval not admitted by policy` for an approval that
   `admitted` rejects. Because `scopedRuntimeApproval` runs before the client is
   constructed (`mcp-manager.ts:338-343`), a refused preparation spawns nothing and
   connects nothing. The manager additionally evaluates `admitted` before starting

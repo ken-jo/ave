@@ -32,8 +32,8 @@ export function assertMxcFilesystemPolicy(
   const sameData = (path: string): boolean => data !== undefined && path.toLowerCase() === data.toLowerCase();
   if (dataParent !== undefined) {
     const overlaps = (path: string): boolean => isWindowsPathAtOrUnder(path, dataParent) || isWindowsPathAtOrUnder(dataParent, path);
-    if (!grants.readonly.map(normalizePath).some(sameData)
-      || grants.readwrite.map(normalizePath).some(overlaps)
+    if (!grants.readwrite.map(normalizePath).some(sameData)
+      || grants.readonly.map(normalizePath).some(overlaps)
       || roots.some((path) => !sameData(path) && overlaps(path))
       || entries.some((path) => isWindowsPathAtOrUnder(path, dataParent))) {
       throw new Error("Container filesystem policy conflicts with marketplace data isolation");

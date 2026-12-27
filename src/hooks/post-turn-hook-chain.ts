@@ -43,6 +43,7 @@ export interface PostTurnHookContext {
   usageByModel?: TokenUsageByModel[];
   // Separate non-billable subscription telemetry; never enters price normalization.
   subscriptionUsage?: SubscriptionUsageTelemetry[];
+  extensionToolsHeldBack?: boolean;
   toolExposure?: {
     loadedToolCount: number;
     loadedToolSourceCounts: { builtin: number; plugin: number; mcp: number };
@@ -151,17 +152,23 @@ export class PostTurnHookChain {
     }
 
     try {
-      if (this.deps.memoryManager && detector.newTitle) {
-        const sessionMeta = this.deps.memoryManager.sessions.loadSessionMetadata(ctx.sessionId) ?? {};
-        await this.deps.memoryManager.sessions.saveSessionMetadata(ctx.sessionId, {
-          ...sessionMeta,
-          title: detector.newTitle,
-        });
-        // No user content in logs: the id and the title's length only.
-        log.info("update-title: session %s title set (%d chars)", ctx.sessionId, detector.newTitle.length);
+      if (this.deps.memoryManager && (detector.newTitle || ctx.extensionToolsHeldBack)) {
+        const sessions = this.deps.memoryManager.sessions;
+        const sessionMeta = sessions.loadSessionMetadata(ctx.sessionId) ?? {};
+        if (detector.newTitle || !sessionMeta.extensionToolsHeldBack) {
+          await sessions.saveSessionMetadata(ctx.sessionId, {
+            ...sessionMeta,
+            ...(detector.newTitle ? { title: detector.newTitle } : {}),
+            ...(ctx.extensionToolsHeldBack ? { extensionToolsHeldBack: true } : {}),
+          });
+        }
+        if (detector.newTitle) {
+          // No user content in logs: the id and the title's length only.
+          log.info("update-title: session %s title set (%d chars)", ctx.sessionId, detector.newTitle.length);
+        }
       }
     } catch (err) {
-      log.warn("update-title failed: %s", err);
+      log.warn("update session metadata failed: %s", err);
     }
 
     // Use the captured route for token-bearing turns, with only validated model identifiers.

@@ -68,6 +68,7 @@ import {
 import { aveHome } from "../../shared/ave-home.js";
 import { packageUpdateSkipKey, putSkippedPluginUpdate, readSkippedPluginUpdates } from "../../shared/skipped-plugin-updates.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import { attestNativeInput, securitySettingsGestures, type SecuritySettingsDecision } from "../security-settings-gesture.js";
 import type { IpcDeps } from "../types.js";
 import { createCoreCommands } from "../core-command.js";
 import { announceExtensionChange } from "../extension-changes.js";
@@ -802,17 +803,28 @@ export function registerGitMarketplaceHandlers(
   handle(channels.packageDetail, (service, [key]) => service.detail(packageKey(key)));
   handle(channels.installPlan, (service, [request]) => service.planInstall(planRequest(request)));
   handle(channels.updatePlan, (service, [key]) => service.planUpdate(packageKey(key)));
-  handle(channels.installExecute, async (service, [planId, consents, shownBackgroundWork]) => {
+  const executeInstall = serviceRequest(channels.installExecute, async (service, [planId, consents, shownBackgroundWork, gesture]) => {
+    const operation = { channel: channels.installExecute, payload: { planId, consents, shownBackgroundWork } };
+    const decision = gesture as SecuritySettingsDecision | undefined;
+    // Spent once, here, as the execution starts; from then on it belongs to this execution.
+    const pressed = decision !== undefined && !(securitySettingsGestures.redeemSurface(decision, operation) instanceof Error)
+      && securitySettingsGestures.stands(decision, operation);
     if (shownBackgroundWork !== undefined && !(typeof shownBackgroundWork === "string" && SHA256.test(shownBackgroundWork))) {
       throw new InvalidRequest("the shown background work is not a sha256");
     }
-    const result = await service.executeInstall(text(planId, "planId", 64), componentConsents(consents), true, shownBackgroundWork);
+    const result = await service.executeInstall(text(planId, "planId", 64), componentConsents(consents), true, shownBackgroundWork, pressed);
     // Skip the version left by manual rollback so the next apply check cannot undo it.
     if (result.action.action === "replace" && result.action.direction === "downgrade" && result.action.from !== null) {
       await skipVersion(deps, result.key, result.action.from);
       void background?.settingsChanged().catch((error: unknown) => log.warn({ err: errorMessage(error) }, "marketplace settings recheck failed"));
     }
     return result;
+  });
+  ipcMain.handle(channels.installExecute, (event: IpcMainInvokeEvent, planId?: unknown, consents?: unknown, shownBackgroundWork?: unknown, intent?: unknown) => {
+    if (!admitHostRendererSender(event, channels.installExecute)) return UNAUTHORIZED;
+    const operation = { channel: channels.installExecute, payload: { planId, consents, shownBackgroundWork } };
+    const gesture = event.senderFrame === event.sender.mainFrame ? attestNativeInput(event.sender, intent, operation) : undefined;
+    return executeInstall({ 0: planId, 1: consents, 2: shownBackgroundWork, 3: gesture });
   });
   handle(channels.uninstall, (service, [request]) => service.uninstall(uninstallRequest(request)));
   handle(channels.directPreview, (service, [request]) => service.previewDirectMcp(directMcpRequest(request)));

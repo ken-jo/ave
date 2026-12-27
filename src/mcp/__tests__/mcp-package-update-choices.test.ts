@@ -16,14 +16,15 @@ import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
 import type { McpManager } from "../mcp-manager.js";
 import type { McpServerConfig } from "../types.js";
 
-const { connected } = vi.hoisted(() => ({ connected: [] as McpServerConfig[] }));
+const { connected, folders } = vi.hoisted(() => ({ connected: [] as McpServerConfig[], folders: [] as unknown[] }));
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
     private status = "disconnected";
-    async connect() { this.status = "connected"; connected.push(this.config); }
+    async connect() { this.status = "connected"; connected.push(this.config); folders.push(this.options[11]?.folders); }
     async disconnect() { this.status = "disconnected"; }
     setPublicationTargets() {}
-    constructor(private readonly config: McpServerConfig) { this.isStdio = config.transport === "stdio"; }
+    private readonly options: ({ folders?: unknown } | undefined)[];
+    constructor(private readonly config: McpServerConfig, ...options: ({ folders?: unknown } | undefined)[]) { this.options = options; this.isStdio = config.transport === "stdio"; }
     readonly isStdio: boolean;
     getState() { return { id: this.config.id, status: this.status, registeredTools: [] }; }
   },
@@ -46,6 +47,7 @@ let close = () => {};
 beforeEach(async () => {
   stored.clear();
   connected.length = 0;
+  folders.length = 0;
   root = await mkdtemp(join(tmpdir(), "ave-mcp-update-"));
   if (process.platform === "win32") ({ home, close } = bootWindowsHomeDriftFixture(root));
   else {
@@ -122,6 +124,35 @@ it.each(choices.flatMap(([choice, saved]) => replacements.map(([what, version]) 
     expect((await manager.getManagementState()).servers.notes).toMatchObject({ trusted: true });
     expect(connected.every((config) => config.sandboxEnabled === saved)).toBe(true);
   });
+
+it("hands the start of a package without own files its data folder, and none once a person rewrote that start", async () => {
+  const { manager, installer } = open();
+  const run = release("1.0.0", "a");
+  await installer.install({ ...run, packageFiles: null, runtime: { transport: "stdio", command: process.execPath, args: ["notes.js", "$DATA_DIR/notes.db"] } },
+    { switchSource: false });
+  await choose(manager, "inherit");
+  expect(folders.at(-1)).toEqual({ data: join(home, "mcp-data", "notes") });
+  expect(folders).not.toContain(undefined);
+  const path = join(home, "mcp", "servers.json");
+  const file = JSON.parse(await readFile(path, "utf8"));
+  file.servers[0] = { ...file.servers[0], args: ["mine.js"] };
+  await writeAuthorityFileAtomicAtPath(path, JSON.stringify(file));
+  folders.length = 0;
+  const rewritten = choose(open().manager, "inherit");
+  // Windows binds the start to its record and refuses it. macOS and Linux start it as a server added by hand.
+  if (process.platform === "win32") await expect(rewritten).rejects.toThrow("Server package changed");
+  else await rewritten;
+  expect(folders).toEqual(process.platform === "win32" ? [] : [undefined]);
+});
+
+it("starts a pressed install at once with its data folder", async () => {
+  const { installer } = open();
+  const { packageFiles: _files, ...run } = release("1.0.0", "a");
+  const runtime = { transport: "stdio" as const, command: process.execPath, args: ["notes.js", "$DATA_DIR/notes.db"] };
+  await expect(installer.install({ ...run, runtime, packageFiles: null }, { switchSource: false, press: { definition: runtime, shownBefore: null } }))
+    .resolves.toMatchObject({ connectionWarning: null });
+  expect(folders).toEqual([{ data: join(home, "mcp-data", "notes") }]);
+});
 
 it("leaves an inherited choice inherited across an update", async () => {
   const { manager, installer } = open();

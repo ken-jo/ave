@@ -257,6 +257,8 @@ export class ConversationLoop {
   activeTurnJournal: import("./turn/turn-journal.js").TurnJournal | null = null;
 
   lastTurnScope: Set<string> | null = null;
+  /** This conversation holds the tools of extensions and servers back; see shouldDeferToolSchemas. */
+  extensionToolsHeldBack = false;
 
   sessionPluginExpansions = 0;
   // Session-only activations may expose allowlisted disabled plugins without persisting enabled state.
@@ -1368,14 +1370,15 @@ export class ConversationLoop {
   }
 
   resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
-    return resolveToolScope(input, this.deps, {
-      lastTurnScope: this.lastTurnScope,
-      sessionActivatedPluginIds: this.sessionActivatedPluginIds,
-    }, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
+    const scope = resolveToolScope(input, this.deps, this, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
+    this.extensionToolsHeldBack ||= scope.deferral;
+    return scope;
   }
 
   shouldDeferToolSchemas(activePluginIds: Set<string>): boolean {
-    return shouldDeferToolSchemas(this.deps, activePluginIds, this.getSessionProjectRoot() ?? undefined);
+    const held = shouldDeferToolSchemas(this.deps, activePluginIds, this.getSessionProjectRoot() ?? undefined, this.extensionToolsHeldBack);
+    this.extensionToolsHeldBack ||= held;
+    return held;
   }
 
   filterAllowedPluginIds(pluginIds: string[]): string[] {
