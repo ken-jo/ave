@@ -55,6 +55,9 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import { scanMatchingJsonlLines } from "./session-jsonl.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
+import { isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
+import { inspectLargeTranscript, regularTranscript } from "./large-session-resume.js";
+import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import {
   appendJsonlRecords, appendObservers,
   orderToolResultRows,
@@ -539,6 +542,13 @@ export function derivedRowId(sessionId: string, seed: string): string {
 }
 
 // Independent history and resume readers must derive the same identity for legacy rows.
+function stampLargeRowId(sessionId: string, offset: number, message: unknown): unknown {
+  if (!isRecord(message)) return message;
+  const meta = isRecord(message.meta) ? message.meta : {};
+  if (typeof meta.messageId === "string" && meta.messageId) return message;
+  return { ...message, meta: { ...meta, messageId: derivedRowId(sessionId, `large-row:${offset}`) } };
+}
+
 function stampLegacyRowIds(sessionId: string, messages: unknown[]): unknown[] {
   const taken = new Set<string>();
   const keepsOwnId = new Array<boolean>(messages.length).fill(false);
@@ -1058,17 +1068,18 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`saveSession: invalid sessionId "${sessionId}"`);
     }
+    if (this.isLargeSession(sessionId)) throw new Error("Large session resume required before saving");
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
     await withFileLock(targetPath, () => this.saveSessionLocked(sessionId, targetPath, messages.slice()), { createTarget: false });
   }
 
-  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
-    await this.commitSessionLocked(sessionId, targetPath, messages);
+  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
+    await this.commitSessionLocked(sessionId, targetPath, messages, schedules);
     this.indexSessionForSearch(sessionId, messages);
   }
 
-  protected async commitSessionLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
-    await this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
+  protected async commitSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
+    await this.writeSessionTranscriptLocked(sessionId, targetPath, messages, schedules);
     // Whole-history save supersedes orphan recovery state only after directory sync.
     if (!this.isTurnJournalLive(sessionId)) {
       removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
@@ -1097,16 +1108,17 @@ export class SessionRepository {
   }
 
   // Rewrite through temp, fsync, and rename so crashes retain a complete prior transcript.
-  protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
+  protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
     this.assertSessionWritable(sessionId);
+    if (!schedules && this.isLargeSession(sessionId)) throw new Error("Large session resume required before saving");
     const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
     let bytes: Buffer | undefined;
     try {
-      bytes = await readFile(targetPath);
+      if (!schedules) bytes = await readFile(targetPath);
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
     }
-    const records = bytes ? schedulesInBuffer(bytes) : [];
+    const records = schedules ?? (bytes ? schedulesInBuffer(bytes) : []);
     const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
     // Replacement still holds the transcript lock, so retain its one-second contention budget.
     const replace = () => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS);
@@ -1123,8 +1135,10 @@ export class SessionRepository {
       captureIds: prepared.keepCaptureIds, resultKeys: prepared.keepArtifactKeys,
     });
     const checkpoints = this.checkpointReferences(sessionId);
-    this.cleanupToolResultArtifacts(sessionId, prepared.keepArtifactKeys, checkpoints.resultKeys);
-    this.cleanupToolOutputArtifacts(sessionId, prepared.keepCaptureIds, checkpoints.captureIds);
+    if (checkpoints) {
+      this.cleanupToolResultArtifacts(sessionId, prepared.keepArtifactKeys, checkpoints.resultKeys);
+      this.cleanupToolOutputArtifacts(sessionId, prepared.keepCaptureIds, checkpoints.captureIds);
+    }
     const ids = rowIdsOf(messages);
     const stat = statPathIfPresent(targetPath);
     if (ids && stat) {
@@ -1149,6 +1163,7 @@ export class SessionRepository {
         if (isMissingPathError(err)) return null;
         throw err;
       });
+      if (onDisk && onDisk.size >= LARGE_SESSION_BYTES) throw new Error("Large session resume required before appending");
       // Read history after acquiring the lock so a waiting writer cannot undo a newer saved snapshot.
       const messages = typeof readMessages === "function" ? readMessages() : readMessages;
       const observe = process.env.AVE_TRANSCRIPT_INDEX === "1" ? appendObservers().get(targetPath) : undefined;
@@ -1212,6 +1227,7 @@ export class SessionRepository {
 
   // Persist the in-flight marker before the first provider call so any later crash remains recoverable.
   async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
+    if (this.isLargeSession(sessionId)) throw new Error("Large session resume required before journaling");
     if (!isValidSessionId(sessionId)) {
       throw new Error(`beginTurnJournal: invalid sessionId "${sessionId}"`);
     }
@@ -1248,7 +1264,7 @@ export class SessionRepository {
 
   // Remove the sidecar only after its owner confirms the transcript contains the turn.
   clearTurnJournal(sessionId: string): void {
-    if (!isValidSessionId(sessionId) || this.isTurnJournalLive(sessionId)) return;
+    if (!isValidSessionId(sessionId) || this.isTurnJournalLive(sessionId) || this.isLargeSession(sessionId)) return;
     removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
   }
 
@@ -1440,6 +1456,7 @@ export class SessionRepository {
   loadCheckpointSnapshot(sessionId: string, compactNum: number): unknown[] | null {
     if (!isValidSessionId(sessionId)) return null;
     const snapshotPath = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
+    if (isLargeSessionFile(snapshotPath)) throw new RangeError("Large checkpoint requires bounded replay");
     const raw = readUtf8FileIfPresent(snapshotPath);
     if (raw === null) return null;
     const messages: unknown[] = [];
@@ -1520,6 +1537,97 @@ export class SessionRepository {
     };
   }
 
+  isLargeSession(sessionId: string): boolean {
+    return isValidSessionId(sessionId) && isLargeSessionFile(join(this.sessionsDir, `${sessionId}.jsonl`));
+  }
+
+  // A previous attempt can have durably archived the source but stopped before
+  // publishing its metadata. Never reuse that number for a later compaction.
+  latestSnapshotNumber(sessionId: string): number {
+    if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
+    let latest = 0;
+    for (const entry of readdirIfPresent(join(this.checkpointsDir, sessionId))) {
+      const match = /^(\d+)\.jsonl$/.exec(entry);
+      if (match) latest = Math.max(latest, Number(match[1]));
+    }
+    if (!Number.isSafeInteger(latest + 1)) throw new Error("Invalid session snapshot number");
+    return latest;
+  }
+
+  loadHistoryPage(sessionId: string, before?: string) {
+    if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
+    const page = readSessionHistoryPage(join(this.sessionsDir, `${sessionId}.jsonl`), sessionId, before, stampLargeRowId);
+    if (!page) return;
+    return { ...page, messages: orderToolResultRows(page.messages).map(message => this.normalizeStoredOutputCapture(sessionId, message)) };
+  }
+
+  // Capture a version, never a renderer page. Selecting a conversation must not
+  // summarize it, create a journal or expose a partial history to a provider.
+  largeResumeSource(sessionId: string) {
+    if (!this.isLargeSession(sessionId)) return;
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    const sidecar = turnInflightPath(this.sessionsDir, sessionId);
+    const version = regularTranscript(path);
+    const journal = fileVersion(sidecar);
+    const validate = () => {
+      this.assertSessionWritable(sessionId);
+      if (realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity || this.isSessionDeletionPending?.(sessionId)
+        || this.isTurnJournalLive(sessionId) || fileVersion(sidecar) !== journal
+        || versionOf(regularTranscript(path)) !== versionOf(version)) {
+        throw new Error("Large session changed. Reopen it before sending.");
+      }
+    };
+    return async (signal: AbortSignal) => {
+      validate();
+      if (journal && (regularTranscript(sidecar).size > 32n * 1024n * 1024n || !parseTurnInflightRecord(readFileSync(sidecar, "utf8")))) {
+        throw new Error("Invalid large session journal");
+      }
+      const { tail, source, schedules, count } = await inspectLargeTranscript(path, version, signal);
+      validate();
+      if (journal && !tail) throw new Error("Recover interrupted history before summarizing this conversation");
+      const normalize = ({ row, start }: { row: unknown; start: number }) =>
+        this.normalizeStoredOutputCapture(sessionId, stampLargeRowId(sessionId, start, row));
+      const stored = tail?.map(normalize);
+      const messages = stored && orderToolResultRows(this.recoverOrphanedTurn(sessionId, stored) ?? stored);
+      const stream = async function* () {
+        validate();
+        for await (const item of source()) yield normalize(item);
+        validate();
+      };
+      const commit = async (rows: unknown[], boundary: Checkpoint) => {
+        await withFileLock(path, async () => {
+          signal.throwIfAborted();
+          validate();
+          const folder = join(this.checkpointsDir, sessionId);
+          const disk = bindAveHomeFiles(folder, this.aveDir);
+          for (const dir of [this.checkpointsDir, folder]) {
+            await disk.mkdir(dir, { recursive: true, mode: 0o700 });
+            if (!lstatSync(dir).isDirectory()) throw new Error("Invalid checkpoint directory");
+          }
+          const checkpoint = join(folder, `${boundary.compactNum}.jsonl`);
+          // Never replace a previous snapshot, even after a failed metadata update.
+          await disk.copyFile(path, checkpoint, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+          await syncExistingFile(checkpoint);
+          if (regularTranscript(checkpoint).size !== version.size) throw new Error("Incomplete large session checkpoint");
+          validate();
+          signal.throwIfAborted();
+          await this.saveSessionLocked(sessionId, path, rows, schedules);
+        }, { createTarget: false });
+        // The new transcript already carries the fenced boundary. A metadata
+        // failure after publication must never replay the old file or recap twice.
+        try {
+          const metadata = this.loadSessionMetadata(sessionId) ?? {};
+          await this.saveSessionMetadata(sessionId, {
+            ...this.appendCheckpoint(metadata, boundary), summaryPreamble: boundary.summary ?? undefined,
+          });
+        } catch (error) {
+          log.warn({ sessionId, error: errorMessage(error) }, "Large session checkpoint metadata could not be saved");
+        }
+      };
+      return { messages, stream, count, commit };
+    };
+  }
+
   loadSession(sessionId: string): unknown[] | null {
     return this.loadSessionWithSource(sessionId)?.messages ?? null;
   }
@@ -1538,6 +1646,7 @@ export class SessionRepository {
     try {
       const version = this.isTurnJournalLive(sessionId)
         ? undefined : usageVersion(fd, turnInflightPath(this.sessionsDir, sessionId));
+      if (fstatSync(fd).size >= LARGE_SESSION_BYTES) throw new RangeError("Session usage requires a bounded scan");
       if (version && version === previousVersion) return "unchanged";
       const loaded = this.decodeSession(sessionId, readFileSync(fd, "utf-8"));
       // Only a user row in the transcript itself rules out checkpoint recovery on future reads.
@@ -1552,6 +1661,7 @@ export class SessionRepository {
 
   private loadSessionWithSource(sessionId: string, readMetadata?: MetadataReader): { messages: unknown[]; transcriptOnly: boolean } | null {
     if (!isValidSessionId(sessionId)) return null;
+    if (this.isLargeSession(sessionId)) throw new RangeError("Large session requires paged history or verified resume");
     const raw = readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
     return raw === null ? null : this.decodeSession(sessionId, raw, readMetadata);
   }
@@ -1644,8 +1754,11 @@ export class SessionRepository {
   startToolOutputCapture(sessionId: string, toolUseId: string): ToolOutputCapture {
     if (!isValidSessionId(sessionId)) throw new TypeError("tool-output-session-id-invalid");
     const capture = this.toolOutputArtifacts.start(sessionId, toolUseId, () => {
+      if (this.isLargeSession(sessionId)) return;
+      const checkpoints = this.checkpointReferences(sessionId);
+      if (!checkpoints) return;
       const transcript = this.readArtifactReferences(join(this.sessionsDir, `${sessionId}.jsonl`));
-      this.cleanupToolOutputArtifacts(sessionId, transcript.captureIds, this.checkpointReferences(sessionId).captureIds);
+      this.cleanupToolOutputArtifacts(sessionId, transcript.captureIds, checkpoints.captureIds);
     });
     // Pin before finish publishes or releases its reservation; waiting first permits pruning in the microtask gap.
     let pending = this.unpublishedOutputCaptures.get(sessionId);
@@ -2742,12 +2855,14 @@ export class SessionRepository {
     return references;
   }
 
-  private checkpointReferences(sessionId: string): ArtifactReferences {
+  private checkpointReferences(sessionId: string): ArtifactReferences | undefined {
     const captureIds = new Set<string>();
     const resultKeys = new Set<string>();
     const dir = join(this.checkpointsDir, sessionId);
     for (const entry of readdirIfPresent(dir)) {
       if (!entry.endsWith(".jsonl")) continue;
+      // Never prune unaccounted artifacts or load a multi-GiB checkpoint as a string.
+      if (isLargeSessionFile(join(dir, entry))) return;
       const references = this.readArtifactReferences(join(dir, entry));
       for (const id of references.captureIds) captureIds.add(id);
       for (const key of references.resultKeys) resultKeys.add(key);

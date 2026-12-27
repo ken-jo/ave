@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
+import type { ScheduleRunRecord } from "../shared/routines-types.js";
 import { withFileLock } from "../lib/with-file-lock.js";
 import { writeUtf8FileAtomicSync, isMissingPathError } from "../lib/atomic-file.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
@@ -157,12 +158,12 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }
 
-  protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
+  protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
     // Keep reads inadmissible across every await, including directory sync and journal retirement.
     this.beginSearchMutation();
     this.searchSourceWrites += 1;
     try {
-      await this.commitSessionLocked(sessionId, targetPath, messages);
+      await this.commitSessionLocked(sessionId, targetPath, messages, schedules);
     } catch (error) {
       this.searchIndexState = "stale";
       throw error;
@@ -187,6 +188,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
+    if (this.isLargeSession(sessionId)) throw new Error("Large session resume required before journaling");
     if (!isValidSessionId(sessionId)) {
       throw new Error(`beginTurnJournal: invalid sessionId "${sessionId}"`);
     }
@@ -242,7 +244,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override clearTurnJournal(sessionId: string): void {
-    if (!isValidSessionId(sessionId) || this.isTurnJournalLive(sessionId)) return;
+    if (!isValidSessionId(sessionId) || this.isTurnJournalLive(sessionId) || this.isLargeSession(sessionId)) return;
     const path = turnInflightPath(this.sessionsDir, sessionId);
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return;
     this.markSessionChanged(sessionId);

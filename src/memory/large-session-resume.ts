@@ -1,0 +1,93 @@
+import { lstatSync, type BigIntStats } from "node:fs";
+import { openReadOnlyFile } from "../shared/ave-home-authority.js";
+import { isRecord } from "../shared/is-record.js";
+import type { ScheduleRunRecord } from "../shared/routines-types.js";
+import { checkVersion } from "./session-jsonl.js";
+import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
+
+const MIB = 1024 * 1024;
+const MAX_ROW = 32 * MIB;
+
+export function regularTranscript(path: string) {
+  const file = lstatSync(path, { bigint: true });
+  if (!file.isFile() || file.nlink !== 1n || !Number.isSafeInteger(Number(file.size))) {
+    throw new Error("Invalid large session source");
+  }
+  return file;
+}
+
+// A renderer page can omit fields and start in a tool batch. Never build a
+// model request from it. Read the original bytes and pin identity on every pass.
+export async function* records(path: string, version: BigIntStats, signal: AbortSignal) {
+  const fd = await openReadOnlyFile(path);
+  try {
+    checkVersion(version, await fd.stat({ bigint: true }));
+    const chunk = Buffer.allocUnsafe(MIB);
+    const decode = new TextDecoder("utf-8", { fatal: true });
+    let pending: Buffer[] = [];
+    let start = 0;
+    let position = 0;
+    while (true) {
+      signal.throwIfAborted();
+      const { bytesRead } = await fd.read(chunk, 0, chunk.length, position);
+      const bytes = chunk.subarray(0, bytesRead);
+      let from = 0;
+      while (from < bytesRead || (!bytesRead && pending.length)) {
+        const lf = bytes.indexOf(10, from);
+        const end = lf < 0 ? bytesRead : lf;
+        const length = position + end - start;
+        if (length > MAX_ROW) throw new RangeError("Session row exceeds scan memory budget");
+        const part = bytes.subarray(from, end);
+        if (lf < 0 && bytesRead) {
+          pending.push(Buffer.from(part));
+          break;
+        }
+        const line = decode.decode(pending.length ? Buffer.concat([...pending, part]) : part);
+        pending = [];
+        if (line.trim()) yield { row: JSON.parse(line) as unknown, start, length };
+        from = end + 1;
+        start = position + from;
+      }
+      if (!bytesRead) break;
+      position += bytesRead;
+    }
+    checkVersion(version, await fd.stat({ bigint: true }));
+    checkVersion(version, regularTranscript(path));
+  } finally {
+    await fd.close();
+  }
+}
+
+export async function inspectLargeTranscript(path: string, version: BigIntStats, signal: AbortSignal) {
+  let tail: Array<{ row: unknown; start: number }> | undefined;
+  let tailBytes = 0;
+  let scheduleBytes = 0;
+  let count = 0;
+  const schedules: ScheduleRunRecord[] = [];
+  for await (const { row, start, length } of records(path, version, signal)) {
+    if (isScheduleRunRecord(row)) {
+      const valid = storedSchedule(row);
+      if (!valid || (scheduleBytes += length) > 8 * MIB) throw new Error("Invalid or oversized session schedule history");
+      schedules.push(valid);
+      continue;
+    }
+    if (!isRecord(row) || !["assistant", "user", "tool_result"].includes(String(row.role))
+      || !(typeof row.content === "string" || (row.role === "user" && Array.isArray(row.content)))) {
+      throw new Error("Invalid large session message");
+    }
+    count++;
+    if (isRecord(row.meta) && row.meta.compactBoundary === true) {
+      if (row.role !== "user") throw new Error("Invalid session summary boundary");
+      tail = [];
+      tailBytes = 0;
+    }
+    if (tail && (tailBytes += length) <= MAX_ROW) tail.push({ row, start });
+  }
+  if (!count || tailBytes > MAX_ROW) throw new RangeError("Session has no bounded resume context");
+  async function* source() {
+    for await (const { row, start } of records(path, version, signal)) {
+      if (!isScheduleRunRecord(row)) yield { row, start };
+    }
+  }
+  return { tail, source, count, schedules };
+}
