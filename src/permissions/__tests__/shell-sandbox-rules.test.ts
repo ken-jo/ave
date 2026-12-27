@@ -9,14 +9,18 @@ import { analysisLimitAnswer } from "../../__tests__/support/permission-lane.js"
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PermissionManager } from "../permission-manager.js";
+import { PermissionManager, type PermissionCheckContext } from "../permission-manager.js";
+import { withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
+import { refusedShellPrefix } from "../rules/shell-prefix-values.js";
 import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
-import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, lookupApproval, recordApproval, __resetSessionStoreForTest } from "../user-approval-store.js";
+import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, lookupApproval, recordApproval, setApprovalConversationRootResolver, __resetSessionStoreForTest } from "../user-approval-store.js";
 import { runWithToolExecutionCwd } from "../../tools/execution-context.js";
 import { ToolExecutor } from "../../tools/executor.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { BashTool } from "../../tools/shell-tools.js";
+import { BashAstValidator } from "../../main/bash-ast-validator.js";
+import * as sandboxCapability from "../sandbox-capability.js";
 import { userPermissionContext } from "../../tools/__tests__/tool-context-fixture.js";
 import { VerdictCache } from "../reviewer/verdict-cache.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
@@ -395,6 +399,7 @@ describe("shell confinement and escape rules", () => {
 });
 
 function executorWithDock(options: {
+  validatedCommand?: string;
   executionMode?: "host" | "sandbox";
   headless?: boolean;
   answer?: () => "allow-once" | "deny-once";
@@ -410,15 +415,94 @@ function executorWithDock(options: {
   });
   const nativeWebContents = { isDestroyed: () => false, send };
   gate = new ApprovalGate(testSurface(nativeWebContents));
-  const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
+  const validator = options.validatedCommand === undefined ? undefined : new BashAstValidator({ mode: "deny" });
+  const executor = new ToolExecutor(registry, undefined, manager, validator, gate, undefined);
   const executionMode = options.executionMode ?? "host";
   const input = executionMode === "host"
     ? { command: "printf ready", executionMode, justification: "Read the host environment" }
-    : { command: "printf ready" };
+    : { command: options.validatedCommand ?? "printf ready" };
   const permissionContext = options.headless === true ? { ...userPermissionContext(), headless: true } : userPermissionContext();
   const run = () => runWithToolExecutionCwd(dir, () => executor.executeAll([{ id: "retry", name: "bash", input }], { sessionId: "conversation", permissionContext }));
   return { run, requests, input, send };
 }
+
+describe("contained project file transfers", () => {
+  const plan = () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" });
+  function transfer(command: string, extra: PermissionCheckContext = {}) {
+    return manager.checkDetailed("bash", "builtin", "shell", null, {
+      sessionId: "chat", trustOrigin: "llm-tool-arg", nativeToolLaunch: true, invocationCwd: dir, invocationSubject: { command },
+      ruleSubject: { kind: "shell", dialect: "bash", command, cwd: dir },
+      hostShellExecutionPlan: plan(), shellExecution: { runsSandboxed: true }, ...extra,
+    });
+  }
+
+  it("keeps other commands, patterns, indirect execution and sensitive or outside operands out of the exception", () => {
+    expect(transfer("cp source target").decision).toBe("allow");
+    for (const command of [
+      "cp *.txt folder", "mv {a,b} folder", "cp $src target", "cp source target >log", "cp source target && echo done",
+      "cp .env target", "mv source .env", "cp source .git/config", "cp .git/config target", "cp ../source target", "mv source ../target",
+      "truncate -s 0 target", "tee target", "unlink target", "install source target", "rm -f target",
+    ]) expect(transfer(command).decision, command).not.toBe("allow");
+  });
+
+  it.each(["strict", "auto", "allow"] as const)("retains the protective signals for sensitive and outside operands in %s", mode => {
+    manager.setMode(mode);
+    for (const command of ["cp .env target", "cp source .env", "mv source .git/config", "cp .git/config target", "mv source ../target"]) {
+      expect(transfer(command).pipelineRequest?.shell?.destructive, command).toBe(true);
+    }
+  });
+
+  it("requires an attended, trusted, isolated foreground call in its own conversation", () => {
+    const command = "mv source target";
+    expect(transfer(command).decision).toBe("allow");
+    setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
+    for (const extra of [
+      { headless: true }, { ownerUnattended: true }, { trustOrigin: "file-content" }, { sessionId: "child" },
+      { invocationSubject: { command, run_in_background: true } }, { nativeToolLaunch: undefined },
+      { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined },
+      { hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: windowsProxyOnlyCapability() }) },
+    ] satisfies PermissionCheckContext[]) {
+      expect(transfer(command, extra).decision, JSON.stringify(extra)).not.toBe("allow");
+    }
+    const release = withholdSessionAuthorityFor("chat");
+    try {
+      expect(transfer(command).decision).not.toBe("allow");
+    } finally {
+      release();
+    }
+  });
+
+  it("preserves deny and ask rules and the saved-rule ban", () => {
+    for (const name of ["cp", "mv"]) {
+      expect(refusedShellPrefix([name, "source", "target"], false)).toBe("destructive");
+      for (const action of ["deny", "ask"] as const) {
+        manager.setRules([withCurrentShellRuleVersion({ pattern: `Bash(${name} *)`, action })]);
+        expect(transfer(`${name} source target`).decision).toBe(action);
+      }
+    }
+  });
+
+  it.each(["strict", "auto", "allow"] as const)("runs a literal copy or move without a card in %s", async mode => {
+    manager.setMode(mode);
+    writeFileSync(join(dir, "source"), "project data");
+    writeFileSync(join(dir, "target"), "previous");
+    mkdirSync(join(dir, "folder"));
+    const issued = vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockReturnValue(plan());
+    const launch = vi.spyOn(BashTool.prototype, "execute").mockResolvedValue({ output: "ready", isError: false });
+    try {
+      for (const command of ["cp source new", "mv source target", "cp source folder", "mv folder renamed", "cp -n source target", "mv -f source target", "cp source target folder"]) {
+        const { run, requests } = executorWithDock({ executionMode: "sandbox", validatedCommand: command, answer: () => "deny-once" });
+        const [result] = await run();
+        expect(requests, command).toHaveLength(0);
+        expect(result?.content, command).toBe("ready");
+      }
+      expect(launch).toHaveBeenCalledTimes(7);
+    } finally {
+      launch.mockRestore();
+      issued.mockRestore();
+    }
+  });
+});
 
 describe("plain-shell invocation authorization", () => {
   it("reuses exact session approval for a host retry and keeps subsequent calls sandboxed", async () => {

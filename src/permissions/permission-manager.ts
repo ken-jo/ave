@@ -51,6 +51,7 @@ import { isRuleSpecifier, matchesWebFetchHost, parseRuleSpecifier } from "./rule
 import { isLiteralPwdOrEcho, resolveGitBashExecutable, RUNS_OTHER_CODE, sameShellExecutable, type GitBashExecutableProof, type ShellExecutableIdentity } from "./rules/git-bash-executable.js";
 import { evaluateScopedRules, type ScopedRuleSubject, type ScopedRuleEvaluation } from "./rules/scoped-rule-matcher.js";
 import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
+import { staticShellWord } from "../shared/shell-analysis.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
@@ -702,6 +703,26 @@ const OWN_COMPUTER_JOB_MODE: ExecutionMode = "strict";
  */
 function unattendedLaneDecidesMode(request: PermissionDecisionRequest | undefined): boolean {
   return request?.unattended !== undefined && !isNativeShellRequest(request.tool) && !request.fileWrite?.headlessEdit;
+}
+
+/** A single literal transfer can qualify for this invocation even though it can never be a saved shell rule. */
+function literalProjectTransfer(
+  parsed: ReturnType<typeof parseShellFloorCommand>, cwd: string, project: string, paths: readonly PermissionPathEvidence[],
+): boolean {
+  const { analysis } = parsed;
+  if (!analysis.ok || analysis.program.kind !== "sequence" || analysis.program.statements.length !== 1) return false;
+  const statement = analysis.program.statements[0];
+  if (statement?.kind !== "command" || statement.assignments.length || statement.redirects.length) return false;
+  const [name, ...args] = statement.words.map(staticShellWord);
+  if ((name !== "cp" && name !== "mv") || /[*?\[\]{}]/u.test(parsed.command)) return false;
+  if (args[0] === "-n" || args[0] === "-f") args.shift();
+  if (args[0] === "--") args.shift();
+  if (args.length < 2 || args.length !== paths.length || args.some(arg => !arg || arg.startsWith("-") || arg.startsWith("~"))) return false;
+  const contains = createProjectMembership(project);
+  // A protected read need not have a write floor. Check the source as well as the destination.
+  return contains(cwd) && paths.every(path => path.secret === null && !path.protectedControl && !path.projectEscape &&
+    [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(spelling =>
+      contains(spelling) && protectedControlEntryFor(spelling) === undefined));
 }
 
 export class PermissionManager {
@@ -2597,11 +2618,6 @@ export class PermissionManager {
         if (grant !== undefined && grantCovers(grant, category)) rules.remembered = "Previous approval covers this tool.";
       }
     }
-    const shellDestructive = ruleSubject !== undefined && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {
-      const wrapped = wrapperCommand(leaf.argv);
-      const argv = wrapped.ordinaryAsk === undefined && wrapped.code === undefined && wrapped.candidateRange === undefined && !wrapped.runtimeArgv && !wrapped.nestedDialect ? leaf.argv.slice(wrapped.index) : leaf.argv;
-      return isDestructiveShellArgv(argv) || noReusableRuleReason(argv.map((arg) => arg ?? "")) !== null;
-    })));
     const unattendedPowerShell = unattended && parsedPowerShell && !analysisLimited && !ruleProofLimited
       ? powerShellRuleShape(parsedPowerShell) : undefined;
     // Meta is host dispatch metadata; normalize its authenticated contract to an effect kind.
@@ -2644,6 +2660,21 @@ export class PermissionManager {
     // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
     const conversationEligible = conversationCommand && (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
       || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
+    const containedTransfer = toolName === "bash" && shellShape?.ok && shellShape.commands.length === 1 &&
+      conversationEligible && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
+      !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) && context.remoteControllerAuthority === undefined &&
+      context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
+      (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg") && !context.onlyFileReads &&
+      context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
+      shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && subject?.command === command && !subject?.run_in_background &&
+      floor === undefined && parsed && shellSignals?.outcome === "static-complete" && shellPaths && context.invocationCwd !== undefined &&
+      literalProjectTransfer(parsed, conversationCwd, context.invocationCwd, shellPaths.paths);
+    const shellDestructive = ruleSubject !== undefined && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {
+      const wrapped = wrapperCommand(leaf.argv);
+      const argv = wrapped.ordinaryAsk === undefined && wrapped.code === undefined && wrapped.candidateRange === undefined && !wrapped.runtimeArgv && !wrapped.nestedDialect ? leaf.argv.slice(wrapped.index) : leaf.argv;
+      const transfer = containedTransfer && (argv[0] === "cp" || argv[0] === "mv");
+      return isDestructiveShellArgv(argv) || (!transfer && noReusableRuleReason(argv.map((arg) => arg ?? "")) !== null);
+    })));
     // The command the person already allowed for the conversation passes after any file, page or extension; a new one is not offered the choice there.
     const conversationSubject = (conversationEligible || conversationCommand && context.conversationAnswers !== undefined && context.trustOrigin === "file-content") && (context.disposableSubstrate === undefined || brokerGuestRoute)
       ? sha256Hex(exactCanonicalStringify({
