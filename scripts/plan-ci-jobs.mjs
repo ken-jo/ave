@@ -1,5 +1,5 @@
-// Select PR-skippable CI jobs from the diff and suite plan. Unresolved inputs,
-// full plans and non-PR events run every job that docs-impact/platform selection enables.
+// Select PR-skippable CI jobs from the diff and suite plan. Unresolved diffs
+// and non-PR events run every job that docs-impact/platform selection enables.
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -33,17 +33,21 @@ const PAYLOAD_PACKAGING_TRIGGERS = [
 ];
 const PAYLOAD_PACKAGING_NAME = /mxc-launcher-pins|check-mxc|fetch-mxc/iu;
 
-const NSIS_SMOKE_TRIGGERS = [
-  ...ARM64_PATH_KIND_TRIGGERS,
-  ...PAYLOAD_PACKAGING_TRIGGERS,
-  "build/",
-  "resources/",
+const DESKTOP_BOOT_TRIGGERS = [
   "src/app-entry.ts",
   "src/main.ts",
   "src/main/",
   "src/desktop-boot.ts",
   "src/boot.ts",
   "src/boot/",
+];
+
+const NSIS_SMOKE_TRIGGERS = [
+  ...ARM64_PATH_KIND_TRIGGERS,
+  ...PAYLOAD_PACKAGING_TRIGGERS,
+  "build/",
+  "resources/",
+  ...DESKTOP_BOOT_TRIGGERS,
   "src/lib/logger",
   "src/shared/ave-home",
   "src/shared/windows-boot-path-facts",
@@ -72,8 +76,7 @@ const SCRIPT_TEST_TRIGGERS = [
 ];
 
 const DEV_BOOT_TRIGGERS = [
-  "src/main/",
-  "src/boot/",
+  ...DESKTOP_BOOT_TRIGGERS,
   "src/preload/",
   "src/shared/",
   "src/ipc/",
@@ -152,8 +155,8 @@ function decodePlan(plan) {
 
 /**
  * Compute boolean selection flags for PR-skippable CI jobs.
- * Non-PR events, unresolved diffs, full/untraced plans and integration-base PRs
- * fail closed and run every job enabled by platformChecks / windowsTierTests.
+ * Non-PR events, unresolved diffs, untraced affected plans and integration-base PRs
+ * run every enabled job. A full suite plan still selects Windows jobs by path.
  */
 export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChecks, windowsTierTests }) {
   const preparation = platformChecks || windowsTierTests;

@@ -76,7 +76,15 @@ describe("CI job path selection", () => {
       windows_dev_boot: false,
       ...others,
     });
-    expect(pr(["src/main/main.ts"], { plan: full })).toMatchObject({ windows_nsis_smoke: true, windows_dev_boot: true, windows_script_tests: false, ...others });
+    for (const path of ["src/app-entry.ts", "src/main.ts", "src/desktop-boot.ts", "src/boot.ts", "src/boot/dev-flags.ts", "src/main/cli-entry.ts"]) {
+      expect(pr([path], { plan: full }), path).toMatchObject({
+        windows_nsis_smoke: true,
+        windows_dev_boot: true,
+        windows_script_tests: false,
+        ...others,
+      });
+      expect(pr([path]), path).toMatchObject({ windows_nsis_smoke: true, windows_dev_boot: true });
+    }
   });
 
   it("skips unaffected optional jobs on an isolated engine PR", () => {
