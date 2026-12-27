@@ -40,14 +40,16 @@ export function registerWorkflowTemplateHandlers(
     const resolved = resolveAuthorizedWorkspaceProject(scope.projectRoot);
     return resolved.authorized && resolved.project !== null;
   };
-  const loadProposal = (id: string) => {
-    requireTemplate(store, "template-not-found");
-    const proposal = store.getProposal(id);
-    const scope = proposal.draft.scope;
+  const checkReviewedScope = (scope: TemplateScope): void => {
     if (scope.kind === "project") {
       const resolved = resolveAuthorizedWorkspaceProject(scope.projectRoot);
       requireTemplate(resolved.authorized && resolved.project?.projectRoot === scope.projectRoot, "scope-not-authorised");
     }
+  };
+  const loadProposal = (id: string) => {
+    requireTemplate(store, "template-not-found");
+    const proposal = store.getProposal(id);
+    checkReviewedScope(proposal.draft.scope);
     return proposal;
   };
   const load = async (id: unknown) => {
@@ -148,12 +150,11 @@ export function registerWorkflowTemplateHandlers(
     requireTemplate(input);
     spend(record, WORK_BOARD.templateConfirm, workBoardDecisionKey(WORK_BOARD.templateConfirm, id, raw));
     const proposalId = isWorkflowTemplateProposalId(id) ? id : undefined;
-    if (proposalId) loadProposal(proposalId);
-    else {
-      const { draft } = await load(id);
-      if (draft) requireTemplate(authorizedScope(draft.scope), "scope-not-authorised");
-    }
-    const result = await store.confirmDraft(id, input, { who: "user", origin: "local-desktop" }, createToolEffectResolver(deps.toolRegistry));
+    const draft = proposalId ? loadProposal(proposalId).draft : (await load(id)).draft;
+    if (!proposalId && draft) checkReviewedScope(draft.scope);
+    const result = await store.confirmDraft(id, input, {
+      who: "user", origin: "local-desktop", ...(draft?.scope.kind === "project" && { checkReviewedScope }),
+    }, createToolEffectResolver(deps.toolRegistry));
     const { version } = result;
     logPermissionEvent("template_confirmed", { proposalId: permissionLogId(proposalId, "workflow-proposal"), templateId: permissionLogId(version.templateId, "uuid"),
       version: version.version, graphHash: permissionLogId(version.graphHash, "graph-hash"), origin: "local-desktop", });

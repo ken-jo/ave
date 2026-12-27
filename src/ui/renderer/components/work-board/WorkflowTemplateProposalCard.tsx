@@ -1,6 +1,7 @@
 import { WORK_BOARD } from "../../../../shared/ipc-channels.js";
 import { workBoardDecisionProps } from "../../../../shared/work-board-decision-intent.js";
-import { useLayoutEffect, useRef, useState } from "react";
+import { WorkflowProjects, workflowProject } from "./workflow-projects.js";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -28,6 +29,12 @@ export function WorkflowTemplateProposalCard({ name, result, completed }: {
   result: unknown;
   completed: boolean;
 }) {
+  const id = completed && name === WORKFLOW_TEMPLATE_PROPOSE_TOOL ? proposalIdFromResult(result) : undefined;
+  return id ? <Proposal key={id} id={id} /> : null;
+}
+
+function Proposal({ id }: { id: string }) {
+  const projects = useContext(WorkflowProjects);
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [proposal, setProposal] = useState<WorkflowTemplateProposal>();
@@ -50,8 +57,7 @@ export function WorkflowTemplateProposalCard({ name, result, completed }: {
     }
   }, [isSaved]);
 
-  const id = completed && name === WORKFLOW_TEMPLATE_PROPOSE_TOOL ? proposalIdFromResult(result) : undefined;
-  if (!id) return null;
+  const missing = proposal?.draft.scope.kind === "project" && !workflowProject(proposal.draft.scope, projects);
 
   async function openProposal(proposalId: string) {
     setProposal(undefined);
@@ -78,7 +84,7 @@ export function WorkflowTemplateProposalCard({ name, result, completed }: {
   }
 
   async function handleConfirm() {
-    if (!proposal || proposal.id !== id || busy) return;
+    if (!proposal || proposal.id !== id || busy || missing) return;
     setError(undefined);
     setBusy(true);
     try {
@@ -115,11 +121,11 @@ export function WorkflowTemplateProposalCard({ name, result, completed }: {
             <DialogDescription>{t("workflowTemplates.confirmationDescription")}</DialogDescription>
           </DialogHeader>
           {proposal && editing ? (
-            <WorkflowDraftReview api={window.aveApi} templateId={null} initialDraft={proposal.draft} projects={[]}
+            <WorkflowDraftReview api={window.aveApi} templateId={null} initialDraft={proposal.draft} projects={projects}
               onBusyChange={setBusy} onSaved={({ unattended }) => handleSaved(unattended)} />
           ) : (
             <>
-              {proposal && <WorkflowTemplateDetails {...proposal} />}
+              {proposal && <WorkflowTemplateDetails projects={projects} {...proposal} />}
               {busy && <p role="status" className="text-body-sm">{t(proposal ? "workflowTemplates.saving" : "workBoard.loadingLabel")}</p>}
               {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
             </>
@@ -128,7 +134,7 @@ export function WorkflowTemplateProposalCard({ name, result, completed }: {
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>{t("workBoard.cancelButton")}</Button>
             {!editing && <>
               {proposal && <Button type="button" variant="outline" disabled={busy} onClick={() => setEditing(true)}>{t("workflowTemplates.editProposal")}</Button>}
-              <Button type="button" {...(proposal && workBoardDecisionProps(WORK_BOARD.templateConfirm, proposal.id, { expectedGraphHash: proposal.graphHash, expectedDraftRevision: proposal.id }))} onClick={() => void handleConfirm()} disabled={!proposal || busy}>
+              <Button type="button" {...(proposal && workBoardDecisionProps(WORK_BOARD.templateConfirm, proposal.id, { expectedGraphHash: proposal.graphHash, expectedDraftRevision: proposal.id }))} onClick={() => void handleConfirm()} disabled={!proposal || busy || missing}>
                 {t("workflowTemplates.confirmSave")}
               </Button>
             </>}

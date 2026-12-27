@@ -157,7 +157,8 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
           scope = asked;
         }
         const { id, graphHash } = store.propose(sessionId, { ...rest, scope });
-        return { isError: false, output: JSON.stringify({ status: "pending-confirmation", proposalId: id, graphHash, scope }) };
+        // The local review needs the resolved root. The model only needs the scope kind it requested.
+        return { isError: false, output: JSON.stringify({ status: "pending-confirmation", proposalId: id, graphHash, scope: { kind: scope.kind } }) };
       } catch (error) {
         if (!(error instanceof WorkflowTemplateError)) throw error;
         return refusal(error.code, error.field ?? "draft", error.refusals);

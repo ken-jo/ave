@@ -472,6 +472,49 @@ it("revalidates a draft project before confirmation", async () => {
   expect(store.confirmDraft).not.toHaveBeenCalled();
 });
 
+it("refuses a reviewed project that now resolves to a different registered root", async () => {
+  const { event, store } = setup();
+  store.get.mockResolvedValueOnce({ template: { id: "t", scope: { kind: "all" } }, draft: { scope: { kind: "project", projectRoot: "/old" } } } as never);
+  vi.mocked(resolveAuthorizedWorkspaceProject).mockReturnValueOnce({
+    authorized: true, project: { projectRoot: "/new", projectName: "Reports" },
+  });
+  expect(await confirmTemplateWithGesture(event, "t", { expectedGraphHash: "a".repeat(64), expectedDraftRevision: "revision" }))
+    .toEqual({ ok: false, error: "scope-not-authorised" });
+  expect(store.confirmDraft).not.toHaveBeenCalled();
+});
+
+it("keeps a changed proposal as a draft if the selected project disappears before publication", async () => {
+  await withTemplateProposal(async ({ event, store, propose }) => {
+    const { proposalId } = JSON.parse((await propose(reportWithEnvelope)).output);
+    const proposal = store.getProposal(proposalId);
+    const scope = { kind: "project", projectRoot: "/selected" } as const;
+    const resolve = vi.mocked(resolveAuthorizedWorkspaceProject);
+    const approved = { authorized: true, project: { projectRoot: scope.projectRoot, projectName: "Reports" } };
+    resolve.mockReturnValue(approved);
+    try {
+      const response = await handler(WORK_BOARD.templateDraft)(event, null, { ...proposal.draft, scope });
+      expect(response).toMatchObject({ ok: true, value: { draft: { scope } } });
+      const [template] = await store.list();
+      const { draft } = await store.get(template.id);
+      if (!draft) throw new Error("Missing reviewed draft");
+      const input = { expectedGraphHash: draft.graphHash, expectedDraftRevision: draft.revision };
+      const confirm = store.confirmDraft.bind(store);
+      vi.spyOn(store, "confirmDraft").mockImplementationOnce((...args) => {
+        resolve.mockReturnValue({ authorized: false, project: null });
+        return confirm(...args);
+      });
+      expect(await confirmTemplateWithGesture(event, template.id, input)).toEqual({ ok: false, error: "scope-not-authorised" });
+      expect(await store.get(template.id)).toMatchObject({ draft: { scope }, versions: [] });
+      resolve.mockReturnValue(approved);
+      expect(await handler(WORK_BOARD.templateConfirm)(event, template.id, input)).toEqual({ ok: false, error: "user-gesture-required" });
+      expect(await confirmTemplateWithGesture(event, template.id, input)).toMatchObject({ ok: true });
+      expect((await store.get(template.id)).template).toMatchObject({ scope, currentVersion: 1 });
+    } finally {
+      resolve.mockReturnValue({ authorized: false, project: null });
+    }
+  });
+});
+
 it("requires a local keyboard gesture and owner frame for schedule attachments and rejects remote origin", async () => {
   const { event, store } = setup(); const request = { templateId: "t", version: 1, graphHash: "a".repeat(64), scheduleId: "daily", expectedScope: allScope };
   expect(await handler(WORK_BOARD.templateAttachSchedule)(event, request)).toEqual({ ok: false, error: "user-keyboard-required" });
@@ -761,5 +804,6 @@ it("takes a field that the schema leaves out through call_tool as on a direct ca
   });
   const direct = await answer(false);
   expect(direct).toMatchObject({ failed: false, content: expect.stringContaining("pending-confirmation"), drafts: [{ scope: draft.scope }] });
+  expect(direct.content).not.toContain(draft.scope.projectRoot);
   expect(await answer(true)).toEqual(direct);
 });

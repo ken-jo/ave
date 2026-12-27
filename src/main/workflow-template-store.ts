@@ -104,14 +104,14 @@ export class WorkflowTemplateStore {
     try { raw = JSON.parse(input.bytes.toString("utf8")); } catch { throw new WorkflowTemplateError("invalid-template-file"); }
     return validateFile(raw);
   }
-  private async commit(file: TemplatesFile, proof?: HostDecisionProof): Promise<void> {
+  private async commit(file: TemplatesFile, proof?: HostDecisionProof, validate?: () => void): Promise<void> {
     validateFile(file);
     const body = `${JSON.stringify(file, null, 2)}\n`;
     if (proof?.origin === "tailnet-surface") {
       const { authority } = proof.remote;
       if (!await authority.refreshCurrent() || !await writeAuthorityFileAtomicAtPathIf(this.filePath, body, authority.isCurrent)) throw new WorkDecisionAuthorityError();
     } else {
-      await writeAuthorityFileAtomicAtPath(this.filePath, body);
+      await writeAuthorityFileAtomicAtPath(this.filePath, body, validate && { validate, publish() {} });
     }
     this.changed.emit();
   }
@@ -207,7 +207,12 @@ export class WorkflowTemplateStore {
       await this.commit(file); return structuredClone(record);
     });
   }
-  async confirmDraft(id: string, input: WorkflowTemplateConfirmInput, actor: { who: string; origin: TemplateConfirmationOrigin; proof?: HostDecisionProof }, effects: ToolEffectResolver): Promise<WorkflowTemplateConfirmResult> {
+  async confirmDraft(id: string, input: WorkflowTemplateConfirmInput, actor: {
+    who: string;
+    origin: TemplateConfirmationOrigin;
+    proof?: HostDecisionProof;
+    checkReviewedScope?: (scope: TemplateScope) => void;
+  }, effects: ToolEffectResolver): Promise<WorkflowTemplateConfirmResult> {
     const binding = parseTemplateConfirmInput(input);
     requireTemplate(binding);
     requireTemplate(isDecisionOrigin(actor?.origin) && typeof actor.who === "string" && actor.who.length > 0 && actor.who.length <= maxActorLength(actor.origin));
@@ -236,7 +241,9 @@ export class WorkflowTemplateStore {
       if (draft.description === undefined) delete record.template.description; else record.template.description = draft.description;
       delete record.draft;
       if (proposal) file.templates.push(record);
-      await this.commit(file, proof);
+      // The local project registry can change during queueing and staging. Recheck immediately before publication.
+      const { checkReviewedScope } = actor;
+      await this.commit(file, proof, checkReviewedScope && draft.scope.kind === "project" ? () => checkReviewedScope(draft.scope) : undefined);
       if (proposal) this.removeProposal(id);
       return { version: structuredClone(confirmed), unattended: qualifyUnattended(confirmed, effects) };
     });

@@ -3,6 +3,7 @@ import { workBoardDecisionProps } from "../../../../shared/work-board-decision-i
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
+import { workflowProject } from "./workflow-projects.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import type { TemplateVersion, WorkflowTemplateConfirmResult, WorkflowTemplateDraftInput, WorkflowTemplateRecord } from "../../../../shared/workflow-template-types.js";
 import type { AveApi } from "../../types.js";
@@ -102,8 +103,10 @@ export function WorkflowDraftReview({ api, templateId, initialDraft, projects, o
     }
   }
 
+  const reviewed = review?.draft;
+  const missing = reviewed?.scope.kind === "project" && !workflowProject(reviewed.scope, projects);
   async function handleConfirm() {
-    if (!review?.draft || busyRef.current || conflict) return;
+    if (!review?.draft || busyRef.current || conflict || missing) return;
     changeBusy(true);
     setError(undefined);
     try {
@@ -126,7 +129,6 @@ export function WorkflowDraftReview({ api, templateId, initialDraft, projects, o
     }
   }
 
-  const reviewed = review?.draft;
   const previous = review?.versions.find(version => version.version === reviewed?.basedOn);
   return (
     <div className="min-w-0 space-y-3">
@@ -135,12 +137,12 @@ export function WorkflowDraftReview({ api, templateId, initialDraft, projects, o
           <h2 className="text-body font-semibold" tabIndex={-1} ref={reviewHeading}>{t("workflowTemplates.reviewVersion")}</h2>
           <p className="text-body-sm text-muted-foreground">{t("workflowTemplates.confirmationDescription")}</p>
           {previous && <VersionChanges previous={previous} draft={reviewed} />}
-          <WorkflowTemplateDetails draft={reviewed} graphHash={reviewed.graphHash} />
+          <WorkflowTemplateDetails projects={projects} draft={reviewed} graphHash={reviewed.graphHash} />
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" disabled={busy || conflict} onClick={() => { setReview(undefined); setError(undefined); }}>
               {t("workflowTemplates.backToEditing")}
             </Button>
-            <Button type="button" {...workBoardDecisionProps(WORK_BOARD.templateConfirm, review.template.id, { expectedGraphHash: reviewed.graphHash, expectedDraftRevision: reviewed.revision })} disabled={busy || conflict} onClick={() => void handleConfirm()}>
+            <Button type="button" {...workBoardDecisionProps(WORK_BOARD.templateConfirm, review.template.id, { expectedGraphHash: reviewed.graphHash, expectedDraftRevision: reviewed.revision })} disabled={busy || conflict || missing} onClick={() => void handleConfirm()}>
               {t("workflowTemplates.confirmVersion", { version: review.template.currentVersion + 1 })}
             </Button>
           </div>

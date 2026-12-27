@@ -6,6 +6,7 @@ import { Textarea } from "../../../../components/ui/textarea.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import type { TemplateStage, WorkflowTemplateDraftInput } from "../../../../shared/workflow-template-types.js";
+import { projectLabel, workflowProject } from "./workflow-projects.js";
 import { stageAncestors, stageDisplayName, WorkflowStageGraph } from "./workflow-template-graph.js";
 
 const SELECT_CLASS = "w-full rounded-md border border-input bg-background px-3 py-2 text-body-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring";
@@ -35,10 +36,9 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
   const stage = draft.stages.find(candidate => candidate.id === selectedId) ?? draft.stages[0];
   const ancestors = stageAncestors(draft, stage.id);
   const canDependOn = draft.stages.filter(candidate => candidate.id !== stage.id && !stageAncestors(draft, candidate.id).has(stage.id));
-  const currentRoot = draft.scope.kind === "project" ? draft.scope.projectRoot : "";
-  const scopeOptions = new Map<string, string>();
-  if (currentRoot) scopeOptions.set(currentRoot, currentRoot);
-  for (const project of projects) scopeOptions.set(project.projectRoot, project.projectName);
+  const project = workflowProject(draft.scope, projects);
+  const missing = draft.scope.kind === "project" && !project;
+  const currentRoot = draft.scope.kind === "project" ? project?.projectRoot ?? draft.scope.projectRoot : "";
 
   function patchStage(patch: Partial<TemplateStage>) {
     onChange({ ...draft, stages: draft.stages.map(candidate => candidate.id === stage.id ? { ...candidate, ...patch } : candidate) });
@@ -77,6 +77,7 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
 
   function handleReview(event: FormEvent) {
     event.preventDefault();
+    if (missing) return;
     const valid = draft.name.trim() && draft.stages.every(candidate => {
       const upstream = stageAncestors(draft, candidate.id);
       return candidate.name.trim() && candidate.goal.trim() && candidate.inputs.every(id => upstream.has(id))
@@ -103,9 +104,15 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
               ...draft, scope: event.target.value ? { kind: "project", projectRoot: event.target.value } : { kind: "all" },
             })}>
               <option value="">{t("workflowTemplates.allProjects")}</option>
-              {[...scopeOptions].map(([root, label]) => <option key={root} value={root}>{t("workflowTemplates.projectScope", { project: stageDisplayName(label) })}</option>)}
+              {missing && <option disabled value={currentRoot}>{t("workflowTemplates.projectUnavailable")}</option>}
+              {projects.map(entry => <option key={entry.projectRoot} value={entry.projectRoot}>
+                {t("workflowTemplates.projectScope", { project: projectLabel(entry, t) })}
+              </option>)}
             </select>
           </Label>
+          <p role="status" className="text-body-sm text-muted-foreground sm:col-span-2">
+            {t(missing ? "workflowTemplates.projectUnavailable" : "workflowTemplates.scopeHint")}
+          </p>
           <Label className="grid gap-1 sm:col-span-2">{t("workflowTemplates.templateDescription")}
             <Textarea rows={2} value={draft.description ?? ""} maxLength={8192} onChange={event => onChange({ ...draft, description: event.target.value })} />
           </Label>
@@ -174,7 +181,7 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
         </div>
         {invalid && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.invalidGraph")}</p>}
         <div className="flex justify-end">
-          <Button type="submit">{t("workflowTemplates.reviewVersion")}</Button>
+          <Button type="submit" disabled={missing}>{t("workflowTemplates.reviewVersion")}</Button>
         </div>
       </fieldset>
     </form>

@@ -50,7 +50,7 @@ const draft = (scope: object) => ({
 async function propose(scope: object, cwd: string) {
   const { isError, output } = await createWorkflowTemplateProposeTool(store)
     .execute(draft(scope), { cwd, extraAllowedDirectories: [], metadata: { sessionId: "s" }, headless: false });
-  return { isError, result: JSON.parse(output) as { scope?: { kind: string; projectRoot?: string }; proposalId: string } };
+  return { isError, result: JSON.parse(output) as { scope?: { kind: string }; proposalId: string } };
 }
 
 it("asks the model for the kind of scope only", () => {
@@ -63,11 +63,13 @@ it.each([
   ["the conversation's project", () => folder("this-project"), undefined],
   ["the default workspace in a conversation without a project", () => defaultWorkspaceProject().projectRoot, undefined],
   ["another granted folder that was given", () => folder("this-project"), () => folder("other-project")],
-])("takes %s and names it in the result", async (_case, cwd, given) => {
+])("keeps %s on the host without returning a root or project name to the model", async (_case, cwd, given) => {
   const { isError, result } = await propose({ kind: "project", projectRoot: given?.() }, cwd());
-  expect([isError, result.scope?.kind]).toEqual([false, "project"]);
-  expect(result.scope?.projectRoot).toSatisfy((taken: unknown) => projectRootEquals(taken, (given ?? cwd)()));
-  expect(store.getProposal(result.proposalId).draft.scope).toEqual(result.scope);
+  expect(isError).toBe(false);
+  const proposal = store.getProposal(result.proposalId);
+  expect(result).toEqual({ status: "pending-confirmation", proposalId: proposal.id, graphHash: proposal.graphHash, scope: { kind: "project" } });
+  const scope = proposal.draft.scope;
+  expect(scope.kind === "project" && projectRootEquals(scope.projectRoot, (given ?? cwd)())).toBe(true);
 });
 
 it("names the scope of a draft for all projects", async () => {

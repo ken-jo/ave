@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { deferred } from "../../../../__tests__/support/deferred.js";
+import { WorkflowProjects } from "../work-board/workflow-projects.js";
 import { Composer } from "../Composer.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { t } from "../../../../i18n/runtime.js";
@@ -35,10 +36,10 @@ const tool: ToolEntryItem = {
   result: JSON.stringify({ status: "pending-confirmation", proposalId: proposal.id, graphHash: "b".repeat(64) }),
 };
 
-function showToolResult(entry: ToolEntryItem) {
-  render(<TooltipProvider><ToolGroupCard group={{
+function showToolResult(entry: ToolEntryItem, projects: { projectRoot: string; projectName: string }[] = []) {
+  render(<WorkflowProjects.Provider value={projects}><TooltipProvider><ToolGroupCard group={{
     kind: "tool_group", groupId: "proposals", groupIds: ["proposals"], status: "done", tools: [entry],
-  }} /></TooltipProvider>);
+  }} /></TooltipProvider></WorkflowProjects.Provider>);
 }
 
 async function reviewStage(stage: TemplateStage) {
@@ -230,4 +231,44 @@ it("shows the data-sending flag per tool and names the sending service", async (
   expect(dialog.getByText(`read_file · ${t("workflowTemplates.noDataSentFlag")}`)).toBeVisible();
   expect(dialog.getByText(`sources.read · ${t("workflowTemplates.noDataSentFlag")}`)).toBeVisible();
   expect(dialog.getByText("reports.example:8443")).toBeVisible();
+});
+
+it("edits a missing proposal project explicitly and reviews the new project by name only", async () => {
+  const gone = "/private/obsolete";
+  const project = { projectName: "Product", projectRoot: "/private/client/product" };
+  const original = { ...proposal, draft: { ...proposal.draft, scope: { kind: "project", projectRoot: gone } } };
+  const draftWorkflowTemplate = vi.fn(async (_id, input) => ({
+    ok: true,
+    value: { template: { id: "edited", currentVersion: 0 }, versions: [], draft: { ...input, graphHash: "d".repeat(64), revision: "fresh" } },
+  }));
+  const confirmWorkflowTemplate = vi.fn(async () => ({ ok: true, value: { unattended: { ok: true } } }));
+  vi.stubGlobal("aveApi", {
+    getWorkflowTemplateProposal: async () => ({ ok: true, value: original }),
+    listAgentProfiles: async () => ({ agents: [] }),
+    draftWorkflowTemplate, confirmWorkflowTemplate,
+  });
+  showToolResult(tool, [project]);
+  fireEvent.click(screen.getByRole("button", { name: t("workflowTemplates.review") }));
+  const element = await screen.findByRole("dialog", { name: proposal.draft.name });
+  const dialog = within(element);
+  expect(element.textContent).not.toContain(gone);
+  expect(dialog.getByRole("button", { name: t("workflowTemplates.confirmSave") })).toBeDisabled();
+  fireEvent.click(dialog.getByRole("button", { name: t("workflowTemplates.editProposal") }));
+  const scope = dialog.getByLabelText(t("workflowTemplates.scope"));
+  const review = dialog.getByRole("button", { name: t("workflowTemplates.reviewVersion") });
+  expect(review).toBeDisabled();
+  expect(scope).not.toHaveValue("");
+  expect(draftWorkflowTemplate).not.toHaveBeenCalled();
+  fireEvent.change(scope, { target: { value: project.projectRoot } });
+  fireEvent.click(review);
+  expect(await dialog.findByText(t("workflowTemplates.projectScope", { project: project.projectName }), { selector: "p" })).toBeVisible();
+  expect(element.textContent).not.toContain("/private/");
+  expect(draftWorkflowTemplate).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({
+    scope: { kind: "project", projectRoot: project.projectRoot },
+  }));
+  expect(confirmWorkflowTemplate).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: t("workflowTemplates.confirmVersion", { version: 1 }) }));
+  expect(confirmWorkflowTemplate).toHaveBeenCalledExactlyOnceWith("edited", {
+    expectedGraphHash: "d".repeat(64), expectedDraftRevision: "fresh",
+  });
 });
