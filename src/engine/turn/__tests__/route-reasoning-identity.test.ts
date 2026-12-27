@@ -12,6 +12,11 @@ import { noRetirementEvidence } from "../../llm/model-wire-gate.js";
 
 const state = vi.hoisted(() => ({ bodies: [] as Record<string, unknown>[] }));
 
+// The address check resolves names; a test must not ask the real resolver.
+vi.mock("node:dns", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:dns")>(),
+  promises: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
+}));
 vi.mock("../../llm/provider-factory.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../llm/provider-factory.js")>(),
   createProvider: (config: ProviderConfig) => new VercelUnifiedProvider(

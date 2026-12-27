@@ -34,7 +34,7 @@ import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } f
 import { isUnattendedReadTool } from "../tools/base.js";
 import type { Tool } from "../tools/base.js";
 import type { ConversationAnswers } from "../tools/executor-contract.js";
-import { TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../tools/registry.js";
+import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../tools/registry.js";
 import { type MemoryManager } from "../memory/memory-manager.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -710,7 +710,7 @@ const SUB_AGENT_TOOL_BLOCKLIST = new Set<string>([
 const OWN_COMPUTER_JOB_TOOLS = new Set<string>([
   "read_file", "read_document", "view_image", "list_files", "glob_files", "grep_files",
   "write_file", "edit_file", "multi_edit", "apply_patch", "copy_path", "move_file", "delete_file", "extract_archive",
-  "bash", "powershell", "bash_output", "bash_kill", "web_search", "web_fetch", "session_tasks", TOOL_SEARCH_TOOL_NAME,
+  "bash", "powershell", "bash_output", "bash_kill", "web_search", "web_fetch", "session_tasks", TOOL_SEARCH_TOOL_NAME, CALL_TOOL_NAME,
 ]);
 
 /** Refuse before running a turn when resume count or cumulative rounds reach their ceiling; repeated resumes must not bypass the per-turn budget. */

@@ -1029,6 +1029,10 @@ export class ReadDocumentTool extends FileTool<typeof ReadDocumentInputSchema> {
 
 export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
   readonly name = "open_document";
+  readonly onDemand = {
+    when: t("be_onDemand.open_document"),
+    searchWords: "open show view preview pdf excel xlsx xls csv word docx powerpoint pptx hwp spreadsheet document file slides 열어 열기 미리보기 엑셀 워드 파워포인트 한글 문서 파일 스프레드시트 발표자료 슬라이드",
+  };
   readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly requiresAttendedStage = true;
@@ -1914,6 +1918,10 @@ export class CopyPathTool extends FileTool<typeof CopyPathInputSchema> {
 
 export class ExtractArchiveTool extends FileTool<typeof ExtractArchiveInputSchema> {
   readonly name = "extract_archive";
+  readonly onDemand = {
+    when: t("be_onDemand.extract_archive"),
+    searchWords: "unpack extract decompress uncompress tar tgz gz archive compressed 압축 압축파일 풀어 풀기 해제",
+  };
   readonly unattendedEffect = "safe";
   readonly description =
     "Extract a tar or gzip-compressed tar archive to a new directory within admitted workspace roots. The destination parent must exist. Rejects existing destinations, unsafe paths, links, unsupported entries and malformed archives. ZIP and archive creation are unsupported. Uses owner-only POSIX mode bits where supported and preserves only each file member's owner executable bit; does not copy ACLs. Success means the complete archive was processed without skipped members.";

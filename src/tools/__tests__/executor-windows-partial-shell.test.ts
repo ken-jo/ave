@@ -234,7 +234,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       const registry = new ToolRegistry();
       registry.registerBatch([new BashTool(), new PowerShellTool()]);
       const schemas = rebuildToolSchemas(registry, {
-        activePluginIds: new Set(), activeToolNames: new Set(), forcedToolNames: new Set(),
+        activePluginIds: new Set(), holdBuiltins: false,
         includeBuiltins: true, includeMcp: false, includeEgress: false, deferral: false,
       });
       const bash = schemas.find((tool) => tool.name === "bash");
@@ -1381,6 +1381,22 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     return { project, permissionsFile, manager, execute, launches, cards, saves, run, setAnswer: (next: typeof answer) => { answer = next; },
       dispose: () => { shell.mockRestore(); gate.disposeAll(); } };
   }
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("grades the Git Bash card of a hidden protected-path floor high and leaves its choices alone", async () => {
+    const harness = gitBashHarness();
+    try {
+      const check = vi.spyOn(harness.manager, "checkDetailed");
+      await harness.run("graded", "rm .git/hooks/*");
+    expect(check).toHaveReturnedWith(expect.objectContaining({ decision: "ask", forceModal: true, reasonCode: "sandbox-unavailable",
+        pipelineRequest: expect.objectContaining({ competingFloor: expect.objectContaining({ code: "protected-path" }) }) }));
+      expect(harness.cards).toHaveLength(1);
+      expect.soft(harness.cards[0]?.ruleVerdict?.level).toBe("high");
+      expect(harness.cards[0]).toMatchObject({ allowedChoices: ["allow-once", "deny-once"], requireExplicit: true, exactRecordAllowed: false,
+        shellRule: { exactRule: null, gitBashPrefixRule: null, denyAllowed: false, sessionAllowed: false, persistentAllowed: false } });
+    } finally {
+      harness.dispose();
+    }
+  });
 
   it.skipIf(ORIGINAL_PLATFORM !== "win32")("runs a literal pwd or echo in the project without a card, and asks for every lookalike", async () => {
     const harness = gitBashHarness();
