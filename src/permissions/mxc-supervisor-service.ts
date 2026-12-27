@@ -147,7 +147,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             if (wrapped?.ownerApprovedMcp && (frame.sealedDependency || frame.managedPythonImage)) {
               throw new MxcProcessContractError("Invalid MCP holder image authorization");
             }
-            if (wrapped !== undefined && !wrapped.ownerApprovedMcp) {
+            if (wrapped !== undefined && !wrapped.ownerApprovedMcp && frame.pathRuntimeImage === undefined) {
               try {
                 if (frame.sealedDependency !== undefined) {
                   dependency = runtime.inspectDependency(frame.sealedDependency);

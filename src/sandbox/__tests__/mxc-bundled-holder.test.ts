@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   plan: undefined as unknown,
   live: [] as string[],
   workspaces: [] as string[],
+  registered: [] as string[],
   spawn: vi.fn(),
   files: new Set<string>(),
   dirs: new Set<string>(),
@@ -51,7 +52,9 @@ vi.mock("../../permissions/sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../../permissions/sandbox-capability.js")>(),
   getExtensionBackendPlan: () => state.plan,
 }));
-vi.mock("../../permissions/workspace-authorized-roots.js", () => ({ listAuthorizedWorkspaceRoots: () => state.workspaces }));
+vi.mock("../../permissions/workspace-authorized-roots.js", () => ({
+  listAuthorizedWorkspaceRoots: () => state.workspaces, registeredWorkspaceRoots: () => state.registered.map(path => ({ path })),
+}));
 vi.mock("../../permissions/admitted-obligation.js", async original => ({
   ...await original<typeof import("../../permissions/admitted-obligation.js")>(),
   admitWindowsLookupPaths: (paths: readonly string[]) => new Map(paths.flatMap(path => {
@@ -226,6 +229,10 @@ const { WorkerTransportUnsupportedError, MxcNativeEntryRequiredError, MxcExtensi
 const { PluginChildTerminationUnverifiedError } = await import("../../plugins/isolation/plugin-child-transport.js");
 const { ConfinementStateWriteGrantError } = await import("../../permissions/confinement-state-paths.js");
 const { getLocale, setLocale, t } = await import("../../i18n/runtime.js");
+
+const { resolveContainedPathRuntime } = await import("../contained-path-runtime.js");
+const { registerSavedWriteFolderSource } = await import("../../permissions/saved-write-folders.js");
+const { setWindowsDriveTypeForTest } = await import("../../shared/windows-drive-type.js");
 
 const READY = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
 const UNAVAILABLE = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "runtime-unavailable" } });
@@ -430,6 +437,126 @@ describe("executable rule", () => {
     state.files.add("E:\\proj\\run.exe");
     await expect(spawnMxcBundledHolder(input({ command: "E:\\proj\\run.exe", workspaceRoots: ["E:\\proj"] })))
       .rejects.toBeInstanceOf(MxcExecutableNotAdmissibleError);
+  });
+});
+
+describe("node or bun from PATH for an approved local extension", () => {
+  withSourceHostResources();
+  const TOOLS = "E:\\tools\\nodejs";
+  const IMAGE = `${TOOLS}\\node.exe`;
+  const local = (overrides: Parameters<typeof input>[0] = {}) => input({ localPackage: true,
+    allowProtectedNameLimitation: true, allowExternalImageLimitation: true,
+    baseEnv: { PATH: TOOLS, SystemRoot: "C:\\Windows" }, ...overrides });
+  const hook = { kind: "worker", role: "hook", pluginId: "sample" } as const;
+
+  beforeEach(() => {
+    vi.stubEnv("PATH", TOOLS);
+    state.registered = [];
+    state.dirs.add("E:\\").add(TOOLS);
+    state.files.add(IMAGE);
+    setWindowsDriveTypeForTest(() => 3);
+    registerSavedWriteFolderSource(async () => []);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    setWindowsDriveTypeForTest();
+    registerSavedWriteFolderSource(async () => { throw new Error("No source"); });
+  });
+
+  // An attended start brings both admissions, a start outside a chat only the first, an unattended one neither.
+  it.each([
+    ["a server started outside a chat", { allowExternalImageLimitation: undefined }],
+    ["an unattended hook", { egressOwner: hook, allowProtectedNameLimitation: undefined, allowExternalImageLimitation: undefined }],
+    ["an unattended server", { allowProtectedNameLimitation: undefined, allowExternalImageLimitation: undefined }],
+  ] as const)("contains %s with the program's folder read-only and no host route", async (_case, overrides) => {
+    await spawnMxcBundledHolder(local(overrides));
+    const spec = lastSpec();
+    expect(spec).toMatchObject({ command: IMAGE, pathRuntime: { image: IMAGE, denyRead: [] } });
+    expect(spec.allowRead).toEqual(["C:\\ave\\plugins\\fs\\gen", TOOLS]);
+    expect(spec.allowWrite).not.toContain(TOOLS);
+    expect(spec).not.toHaveProperty("allowProtectedNameLimitation");
+    expect(spec).not.toHaveProperty("allowExternalImageLimitation");
+  });
+
+  it.each([["hook", { egressOwner: hook }], ["server", {}]] as const)(
+    "keeps both admissions of an attended %s, so the earlier card rule decides", async (_case, overrides) => {
+      await spawnMxcBundledHolder(local(overrides));
+      expect(lastSpec()).toMatchObject({ command: IMAGE, pathRuntime: { image: IMAGE },
+        allowProtectedNameLimitation: true, allowExternalImageLimitation: true });
+    });
+
+  it.each([["an empty", ""], ["a relative", "bin"], ["a parent", "E:\\tools\\other\\.."]])(
+    "contains an attended start without the protected-name card when PATH has %s entry", async (_case, entry) => {
+      const PATH = `${TOOLS};${entry}`;
+      vi.stubEnv("PATH", PATH);
+      await spawnMxcBundledHolder(local({ baseEnv: { PATH, SystemRoot: "C:\\Windows" } }));
+      expect(lastSpec()).toMatchObject({ command: IMAGE, pathRuntime: { image: IMAGE } });
+      expect(lastSpec()).not.toHaveProperty("allowProtectedNameLimitation");
+    });
+
+  it("follows a version junction, denies both npm configuration files and ignores the package's PATH", async () => {
+    state.dirs.add("E:\\versions\\v22").add("E:\\package");
+    state.links.set("E:\\current", "E:\\versions\\v22");
+    for (const file of ["E:\\versions\\v22\\node.exe", "E:\\versions\\v22\\.npmrc", "E:\\versions\\v22\\etc\\npmrc",
+      "E:\\current\\node.exe", "E:\\package\\node.exe"]) state.files.add(file);
+    vi.stubEnv("PATH", "E:\\current");
+    await spawnMxcBundledHolder(local({ baseEnv: { PATH: "E:\\package", SystemRoot: "C:\\Windows" } }));
+    expect(lastSpec().pathRuntime).toEqual({ image: "E:\\versions\\v22\\node.exe",
+      denyRead: ["E:\\versions\\v22\\.npmrc", "E:\\versions\\v22\\etc\\npmrc"] });
+    expect(lastSpec().allowRead).toContain("E:\\versions\\v22");
+  });
+
+  it("contains bun", async () => {
+    state.files.add(`${TOOLS}\\bun.exe`);
+    const root = "C:\\ave\\plugins\\fs\\gen";
+    const componentFiles = [`${root}\\server.js`];
+    await spawnMxcBundledHolder(local({ command: "bun", componentFiles }));
+    expect(lastSpec().bunComponent).toEqual({ root, files: componentFiles });
+    expect(lastSpec().pathRuntime).toEqual({ image: `${TOOLS}\\bun.exe`, denyRead: [] });
+  });
+
+  it("passes a failed contained start on as it is", async () => {
+    const failure = new Error("container start failed");
+    state.spawn.mockRejectedValueOnce(failure);
+    await expect(spawnMxcBundledHolder(local())).rejects.toBe(failure);
+    expect(state.spawn).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, () => unknown]>([
+    ["a package that is not local", () => ({ localPackage: undefined })],
+    ["a server approved to run its own program", () => ({ ownerApprovedMcp: true })],
+    ["another program", () => { state.files.add(`${TOOLS}\\python.exe`); return { command: "python" }; }],
+    ["another spelling of the name", () => ({ command: "node.exe" })],
+    ["an absolute path", () => ({ command: IMAGE })],
+    ["a removable or network drive", () => { setWindowsDriveTypeForTest(root => root === "E:\\" ? 4 : 3); }],
+    ["a link to a program with another name", () => { state.files.add("E:\\shims\\shim.exe"); state.links.set(IMAGE, "E:\\shims\\shim.exe"); }],
+    ["a program at a drive root", () => { state.files.add("E:\\node.exe"); vi.stubEnv("PATH", "E:\\");
+      return { baseEnv: { PATH: "E:\\", SystemRoot: "C:\\Windows" } }; }],
+    ["a project that holds the folder", () => { state.registered = ["E:\\tools"]; }],
+    ["an authorized folder inside it", () => { state.workspaces = [`${TOOLS}\\lib`]; }],
+    ["a project reached through a link", () => { state.links.set("F:\\project", "E:\\tools"); state.registered = ["F:\\project"]; }],
+    ["a folder saved for a server", () => { registerSavedWriteFolderSource(async () => ["E:\\tools"]); }],
+    ["saved folders that cannot be read", () => { registerSavedWriteFolderSource(async () => { throw new Error("unreadable"); }); }],
+    ["the user's application data folder", () => { vi.stubEnv("LOCALAPPDATA", TOOLS); }],
+    ["a PATH link inside a project", () => { state.links.set("F:\\project\\bin", TOOLS); state.registered = ["F:\\project"];
+      state.files.add("F:\\project\\bin\\node.exe"); vi.stubEnv("PATH", "F:\\project\\bin"); }],
+  ])("leaves %s on its earlier route", async (_case, arrange) => {
+    // A refusal that comes later, such as a program inside a project, is that earlier route too.
+    await spawnMxcBundledHolder(local((arrange() ?? {}) as Parameters<typeof input>[0])).catch((error: unknown) => {
+      expect(error).toBeInstanceOf(MxcExecutableNotAdmissibleError);
+    });
+    if (state.spawn.mock.calls.length > 0) expect(lastSpec()).not.toHaveProperty("pathRuntime");
+  });
+
+  it("leaves a program inside the start's own write root or the Ave home on its earlier route", async () => {
+    for (const folder of ["C:\\ave\\bin", "C:\\ave\\mcp\\fs\\sandbox"]) {
+      state.files.add(`${folder}\\node.exe`);
+      vi.stubEnv("PATH", folder);
+      expect(await resolveContainedPathRuntime("node", ["C:\\ave\\mcp\\fs\\sandbox"])).toBeUndefined();
+    }
+    vi.stubEnv("PATH", TOOLS);
+    expect(await resolveContainedPathRuntime("node", [TOOLS])).toBeUndefined();
+    expect(await resolveContainedPathRuntime("node", [])).toMatchObject({ image: IMAGE });
   });
 });
 

@@ -15,6 +15,7 @@ import { openMcpAccess, prepareMcpAccess, readMcpAccess } from "../stdio-access.
 import { userServerApproval, userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
 import { bundledCredentialKey } from "../bundled-credential.js";
 import type { McpServerConfig } from "../types.js";
+import { agentPluginContributionTrustFile, PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
 
 const { connect, disconnect, constructed } = vi.hoisted(() => ({ connect: vi.fn(async () => undefined),
   disconnect: vi.fn(async (_wait?: boolean) => undefined), constructed: [] as McpServerConfig[] }));
@@ -675,9 +676,34 @@ it("keeps one reviewed filesystem folder and rejects an older access review for 
   const reviewed = (await manager().getManagementState()).servers[server.id];
   expect(reviewed.access).toEqual({ sites: ["registry.npmjs.org"], deniedSites: [], folders: [folder] });
   expect(await hasMcpHolderDemand(secrets.getSecret, configPath)).toBe(true);
+  expect(await manager().savedWriteFolders()).toEqual([folder]);
   await owner.startServer(server.id, reviewed.fingerprint, { mode: "on", access: { ...access, folders: [] }, accessRevision: reviewed.accessRevision }, () => true);
   await expect(owner.startServer(server.id, reviewed.fingerprint, { mode: "on", access, accessRevision: reviewed.accessRevision }, () => true))
     .rejects.toThrow("mcp-trust-stale");
+});
+
+it("lists the saved folders of a contributed server and fails when the server configuration cannot be read", async () => {
+  await manager().addConfig({ ...config, command: process.execPath });
+  const { servers } = await manager().getManagementState();
+  const folder = join(realpathSync.native(root), "shared");
+  await mkdir(folder);
+  const review = servers[config.id];
+  await manager().startServer(config.id, review.fingerprint, { mode: "on", accessRevision: review.accessRevision,
+    access: { sites: [], deniedSites: [], folders: [folder] } }, () => true);
+  const receipt = stored.get(userServerTrustSecretId(config.id));
+  if (!receipt) throw new Error("Expected a saved receipt");
+  await writeFile(configPath, JSON.stringify({ servers: [] }));
+  expect(await manager().savedWriteFolders()).toEqual([]);
+  const file = agentPluginContributionTrustFile("mcpServer");
+  const owner = { pluginId: "sample", pluginVersion: "1.0.0", generationId: "a".repeat(64), localId: "server", fingerprint: "b".repeat(64) };
+  try {
+    const store = new PluginContributionTrustStore("mcpServer", file);
+    store.approve(owner, "c".repeat(64));
+    store.setMcpAccess(owner, receipt);
+    expect(await manager().savedWriteFolders()).toEqual([folder]);
+  } finally { await rm(file, { force: true }); }
+  await writeFile(configPath, "{ broken");
+  await expect(manager().savedWriteFolders()).rejects.toThrow("cannot be read");
 });
 
 it("keeps a private profile through a host-route change and removal while pinning the approved folder", async () => {

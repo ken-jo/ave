@@ -91,7 +91,7 @@ export interface WindowsExtensionDefinition {
 
 export type WindowsExtensionLocalEvidence = Required<Pick<WindowsExtensionDefinition,
   "generation" | "commandDefinition" | "packageHash" | "assertPackageCurrent"
->>;
+>> & { readonly componentFiles?: readonly string[] };
 
 export interface WindowsExtensionRequest {
   readonly kind: ExactLaunchDefinition["kind"];

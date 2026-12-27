@@ -8,12 +8,17 @@ import { normalizedServers } from "./server-config.js";
 import { userServerFingerprint, userServerTrustSecretId } from "./user-server-trust.js";
 import { mcpSelectedCredentialKey, mcpSelectionPath, parseMcpSelection, selectedMcpPackageMatchesLaunch, usesWindowsMcpSelection } from "./windows-mcp-selection.js";
 
+/** The access receipts saved for servers that packages and local extensions contribute. */
+export function contributedMcpAccess(): string[] {
+  return [pluginMcpContributionTrustFile(resolvePluginPaths().cacheRoot),
+    agentPluginContributionTrustFile("mcpServer"), agentPluginContributionTrustFile("mcpServer", true)]
+    .flatMap(file => new PluginContributionTrustStore("mcpServer", file).mcpAccessReceipts());
+}
+
 /** Boot reads demand only. Migration, secret updates and server registration belong to the manager. */
 export async function hasMcpHolderDemand(readSecret: (key: string) => Promise<string | null>, path = mcpSelectionPath(aveHome())): Promise<boolean> {
   // A stored contribution scope requests backend detection only; projection admission still checks the current generation.
-  if ([pluginMcpContributionTrustFile(resolvePluginPaths().cacheRoot),
-    agentPluginContributionTrustFile("mcpServer"), agentPluginContributionTrustFile("mcpServer", true)]
-    .some(file => new PluginContributionTrustStore("mcpServer", file).hasMcpAccess())) return true;
+  if (contributedMcpAccess().length > 0) return true;
   const input = await readAveHomeInput(path);
   if (input.status !== "trusted") return false;
   const document = JSON.parse(input.bytes.toString("utf8"));

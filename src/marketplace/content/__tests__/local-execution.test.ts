@@ -13,6 +13,7 @@ import { type PendingExtensionStart, ExtensionStartConsentRequiredError, listPen
 import * as sandbox from "../../../permissions/os-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import type { LocalExecutionCandidate } from "../local-execution.js";
+import { stageLocalGeneration } from "../local-generation.js";
 import { LocalContent } from "../local-content.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
@@ -190,6 +191,26 @@ it("cancels a running local hook when its source is revoked", async () => {
   expect((await runHook(env.workspace)).results).toHaveLength(0);
 });
 
+it("lists sealed files only for the selected component, including shared and whole-package roots", async () => {
+  const files = Array.from({ length: 11 }, (_, i) => ({ path: `scripts/entry-${i}.cjs`, data: Buffer.from("fixture") }));
+  const components = new Map<string, typeof files | null>();
+  for (const [i, file] of files.entries()) components.set(`hook:${i}`, [file]);
+  components.set("mcp:shared", files.slice(0, 1));
+  components.set("mcp:dynamic", null);
+  const generation = await stageLocalGeneration(files, components);
+  try {
+    const first = generation.componentFiles("hook:0");
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(first).toEqual([join(generation.componentDir("hook:0"), "scripts", "entry-0.cjs")]);
+    expect(generation.componentFiles("mcp:shared")).toEqual(first);
+    expect(generation.componentFiles("hook:1")).toEqual([join(generation.componentDir("hook:1"), "scripts", "entry-1.cjs")]);
+    expect(generation.componentFiles("mcp:dynamic")).toEqual(files.map(file => join(generation.dir, file.path)));
+    expect(() => generation.componentFiles("hook:unknown")).toThrow(/absent/u);
+  } finally {
+    await generation.discard(() => true);
+  }
+});
+
 it("restages verified source bytes when the retained generation is invalid", async () => {
   const original = 'process.stdout.write(JSON.stringify({action:"allow", reason:"original"}));';
   const item = candidate(original);
@@ -200,9 +221,12 @@ it("restages verified source bytes when the retained generation is invalid", asy
   if (!owner?.localExecution) throw new Error("Expected an admitted hook generation");
   const prior = owner.localExecution;
   const staged = join(prior.componentDir("hook", "0"), "scripts", "check.cjs");
+  const evidence = prior.componentLaunchEvidence("hook", "0");
+  expect(evidence.componentFiles).toEqual([staged]);
   await chmod(staged, 0o600);
   await writeFile(staged, original.replace("original", "modified"));
   expect(prior.assertStart).toThrow("Local generation bytes changed");
+  expect(evidence.assertPackageCurrent).toThrow("Local generation bytes changed");
 
   await env.runtime.replace(item, reloadSignal);
 
@@ -501,6 +525,9 @@ it.runIf(process.platform === "win32")("passes the project identity and the exac
   const evidence = calls.windowsEvidence.mock.lastCall?.[0];
   const packageHash = agentPluginComponentDigests(item.content.components, item.content.files, true).mcpServers.review;
   expect(evidence).toMatchObject({ commandDefinition: "node", packageHash });
+  const config = calls.connect.mock.lastCall?.[0];
+  if (config?.transport !== "stdio" || !config.bundledPayloadRoot) throw new Error("Expected sealed stdio root");
+  expect(evidence?.componentFiles).toEqual([join(config.bundledPayloadRoot, "scripts", "check.cjs")]);
   expect(evidence?.assertPackageCurrent).toBeTypeOf("function");
   evidence?.assertPackageCurrent();
   await env.runtime.withdraw("source");

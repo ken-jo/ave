@@ -47,6 +47,7 @@ import { requireExtensionStagingParent } from "../permissions/windows-extension-
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
 import { renameDirectory, renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
+import { resolveContainedPathRuntime } from "./contained-path-runtime.js";
 
 const log = createLogger("wrap-bundled-command");
 
@@ -311,6 +312,16 @@ function resolveHolderExecutable(command: string, env: NodeJS.ProcessEnv): strin
     throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotExe", { path: canonical }));
   }
   return canonical;
+}
+
+/** Whether the ordinary program search, stricter than the one for a contained path runtime, also finds the command. */
+function ordinarySearchFinds(command: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    withWindowsRuntimePathFacts(() => resolveHolderExecutable(command, env));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** macOS: an absolute path, or a bare name found on an all-absolute PATH, resolved to the regular executable file it
@@ -687,6 +698,10 @@ export interface MxcBundledHolderInput {
   readonly allowProtectedNameLimitation?: MxcConfinedChildSpec["allowProtectedNameLimitation"];
   readonly allowExternalImageLimitation?: boolean;
   readonly ownerApprovedMcp?: true;
+  /** The host's own record says this is an approved local package: its bare `node` or `bun` may run in the container. */
+  readonly localPackage?: true;
+  /** Files of the staged component, from the host's sealed generation. */
+  readonly componentFiles?: readonly string[];
   readonly profileHome?: string;
   readonly approvedWrites?: readonly string[];
   readonly interpretedFiles?: readonly string[];
@@ -762,9 +777,16 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   input.managedPython?.assertCurrent();
   // A Windows holder runs the holder image (a development build's staged copy) in place of this process's own image.
   input.dependency?.assertBound(input.egressOwner.pluginId, input.command);
-  const executable = input.dependency?.pin.image ?? sealed?.pin.image ?? input.managedPython?.image ?? posixLaunch?.command
+  const pathRuntime = input.localPackage && !input.ownerApprovedMcp && !input.parent && !input.dependency && !input.managedPython
+    ? await resolveContainedPathRuntime(input.command, [...input.allowRead, ...input.allowWrite, ...(input.workspaceRoots ?? [])]) : undefined;
+  input.signal?.throwIfAborted();
+  const executable = pathRuntime?.image ?? input.dependency?.pin.image ?? sealed?.pin.image ?? input.managedPython?.image ?? posixLaunch?.command
     ?? mxcHolderWorkloadCommand(withWindowsRuntimePathFacts(() => resolveHolderExecutable(input.command, input.baseEnv)));
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
+  // Only an attended desktop start brings the external-image admission. A contained path runtime gets the card only there,
+  // and only where the start could reach it without the container.
+  const allowProtectedNameLimitation = input.allowProtectedNameLimitation
+    && (!pathRuntime || (input.allowExternalImageLimitation && ordinarySearchFinds(input.command, input.baseEnv)));
   const workspaceRoots = input.workspaceRoots ?? [];
   withWindowsRuntimePathFacts(() => {
     for (const file of [...(posixLaunch?.files ?? [executable]), ...(input.interpretedFiles ?? [])]) {
@@ -827,6 +849,9 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.managedPython !== undefined ? { managedPython: input.managedPython } : {}),
       ...(input.dependency === undefined ? {} : { dependency: input.dependency }),
       ...(sealed ? { posixDependency: sealed } : {}),
+      ...(pathRuntime === undefined ? {} : { pathRuntime }),
+      ...(pathRuntime && input.command === "bun" && input.ownedReadRoots.length === 1 && input.componentFiles
+        ? { bunComponent: { root: input.ownedReadRoots[0], files: input.componentFiles } } : {}),
       holder: Object.freeze({ label: input.label }),
       ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
       ...(input.replacementScope === undefined ? {} : {
@@ -838,7 +863,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
       ...(input.windowsAttempt ? { windowsAttempt: input.windowsAttempt } : {}),
       ...(input.assertDefinitionCurrent ? { assertDefinitionCurrent: input.assertDefinitionCurrent } : {}),
-      ...(input.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
+      ...(allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
       ...(input.allowExternalImageLimitation && !/[\\/:]/u.test(input.command) ? { allowExternalImageLimitation: true } : {}),
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),

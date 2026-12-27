@@ -44,13 +44,25 @@ export function assertMxcExtensionRequest(value: unknown): asserts value is Vali
   const config = request.containment?.type === "processcontainer" ? request.containment.config : undefined;
   if (!config || Object.keys(config).some((key) => key !== "filesystem")
     || !config.filesystem || Object.keys(config.filesystem).some((key) => key !== "enumeratePaths")
-    || !Array.isArray(config.filesystem.enumeratePaths) || config.filesystem.enumeratePaths.length !== 0) fail();
+    || !Array.isArray(config.filesystem.enumeratePaths) || config.filesystem.enumeratePaths.length > 1) return fail();
   const filesystem = request.filesystem!;
   if (Object.keys(filesystem).some((key) => !["readwritePaths", "readonlyPaths", "deniedPaths", "clearPolicyOnExit"].includes(key))) fail();
   for (const paths of [filesystem.readwritePaths, filesystem.readonlyPaths, filesystem.deniedPaths]) {
     if (!Array.isArray(paths) || paths.some((entry) => typeof entry !== "string" || !/^[a-z]:\\/i.test(entry) || entry.includes("\0"))) fail();
   }
-  const roots = [...filesystem.readwritePaths!, ...filesystem.readonlyPaths!];
+  const { readwritePaths, readonlyPaths, deniedPaths } = filesystem as ValidatedMxcExtensionRequest["filesystem"];
+  const roots = [...readwritePaths, ...readonlyPaths];
+  const enumeration = config.filesystem.enumeratePaths;
+  if (enumeration.length) {
+    const [component] = enumeration;
+    const image = parseMxcHolderCommand(request.command)?.originalImage;
+    if (typeof component !== "string" || !image || !/\\bun\.exe$/iu.test(image)
+      || !/\\runtime\\local-generations\\[a-f0-9]{64}\\(?:package|component-\d+)$/u.test(component)
+      || winPath.normalize(component) !== component || !readonlyPaths.includes(component)
+      || !readonlyPaths.some(file => file.startsWith(`${component}\\`))
+      || [...readwritePaths, ...deniedPaths].some(path =>
+        isWindowsPathAtOrUnder(path, component) || isWindowsPathAtOrUnder(component, path))) fail();
+  }
   if (roots.some((root) => winPath.normalize(root).toLowerCase() === winPath.parse(root).root.toLowerCase())) fail();
   if (!roots.some((root) => {
     const relative = winPath.relative(root, request.workingDirectory!);

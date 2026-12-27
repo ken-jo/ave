@@ -9,6 +9,7 @@ vi.mock("../../mcp/mcp-manager.js", () => ({
     async connectAll() { await capture.connect(); }
     async disconnectAll() { await capture.disconnect(); }
     async handlePolicyWithdrawal() {}
+    async savedWriteFolders() { return ["E:\\shared"]; }
   },
 }));
 vi.mock("../../mcp/mcp-governance.js", () => ({ McpGovernance: class { startPolicyRefresh() {} } }));
@@ -17,6 +18,7 @@ import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect
 
 import { setupMcp } from "../steps/mcp-setup.js";
 import type { BootContext } from "../context.js";
+import { savedWriteFolders } from "../../permissions/saved-write-folders.js";
 
 beforeEach(() => { capture.args = []; });
 
@@ -52,6 +54,11 @@ describe("remote authorization boot boundaries", () => {
     });
     await wiring(true, register);
     expect(capture.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("connects the saved write folders to the MCP manager", async () => {
+    await wiring();
+    await expect(savedWriteFolders()).resolves.toEqual(["E:\\shared"]);
   });
 
   it("resolves disconnect recipients through live app ownership", async () => {

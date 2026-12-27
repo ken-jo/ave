@@ -337,6 +337,7 @@ function workerImagePin(source?: MxcWorkerImagePin): MxcWorkerImagePin {
     ...(source?.managedPythonImage === undefined ? {} : {
       managedPythonImage: source.managedPythonImage, managedPythonImageSha256: source.managedPythonImageSha256,
     }),
+    ...(source?.pathRuntimeImage === undefined ? {} : { pathRuntimeImage: source.pathRuntimeImage }),
   };
 }
 
@@ -602,6 +603,9 @@ export async function spawnMxcExtensionProcess(request: ContainerRequest, option
   const holder = requireMxcHolderRequest(request);
   if (options.managedPythonImage !== undefined && options.managedPythonImage !== holder.originalImage) {
     throw new ManagedPythonUnverifiedError();
+  }
+  if (options.pathRuntimeImage !== undefined && options.pathRuntimeImage !== holder.originalImage) {
+    throw new MxcImagePathUnverifiedError();
   }
   return spawnPackaged(request, options, options);
 }

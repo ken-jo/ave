@@ -451,6 +451,9 @@ export async function runOneHookScript(
               egressOwner: hookEgressOwner,
               replacementScope: JSON.stringify(["hook", confinement?.pluginId, runnable.id,
                 process.platform === "win32" ? projectDir.toLowerCase() : projectDir]),
+              ...(local ? { localPackage: true } : {}),
+              ...(process.platform === "win32" && local && spawnCmd === "bun" && runnable.pluginOwner
+                ? { componentFiles: local.componentLaunchEvidence("hook", runnable.pluginOwner.localId).componentFiles } : {}),
               ...(admission.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
               ...(admission.allowExternalImageLimitation ? { allowExternalImageLimitation: true } : {}),
               workspaceRoots: confinement ? [] : [projectDir],

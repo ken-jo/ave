@@ -667,6 +667,25 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await expect(child.completion).resolves.toEqual({ exitCode: 0, timedOut: false });
   });
 
+  it("leaves the image of a PATH program to the identity check inside the container", async () => {
+    const image = "C:\\tools\\nodejs\\node.exe";
+    const base = createMxcHolderRequest(image);
+    const f = transportFixture({ ...base, filesystem: { ...base.filesystem,
+      readonlyPaths: [...base.filesystem?.readonlyPaths ?? [], win32.dirname(image)] } });
+    f.runtime.holdExecutable = vi.fn(command => {
+      if (command.includes("ave-job.exe")) return { command, chain: IMAGE_CHAIN, release: vi.fn() };
+      throw new MxcImagePathUnverifiedError();
+    });
+    const receipt = Buffer.alloc(12);
+    receipt.write("AVEMXC01");
+    f.fixture.stderr.end(receipt);
+    f.fixture.stdout.end();
+    const child = await f.launch(undefined, undefined, undefined, undefined, { pathRuntimeImage: image });
+    expect(f.runtime.holdExecutable).toHaveBeenCalledOnce();
+    f.fixture.resolve({ exitCode: 0, timedOut: false });
+    await expect(child.completion).resolves.toEqual({ exitCode: 0, timedOut: false });
+  });
+
   it.each(["valid", "mismatch", "unreadable", "wrong identity", "weak initial ACL", "weak final ACL"])("checks dependency launch with %s evidence", async scenario => {
     const root = `C:\\home\\runtime\\plugin-deps\\sample\\tool\\${"a".repeat(64)}`;
     const image = win32.join(root, "tool.exe");

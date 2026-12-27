@@ -7,6 +7,7 @@ import { requireDesktopHost } from "../host-runtime.js";
 import { createElicitationResolverFactory } from "../../mcp/mcp-elicitation-resolver.js";
 // External and loopback servers share the disconnect sink and event shape.
 import { createLogger } from "../../lib/logger.js";
+import { registerSavedWriteFolderSource } from "../../permissions/saved-write-folders.js";
 import type { BootContext } from "../context.js";
 
 const log = createLogger("ave");
@@ -47,6 +48,7 @@ export async function setupMcp(ctx: BootContext, registerDisconnect: (disconnect
       },
     },
   );
+  registerSavedWriteFolderSource(() => mcpManager.savedWriteFolders());
   // An interrupted boot can own a process before discovery publishes any tools.
   let stopped = false;
   registerDisconnect(() => {

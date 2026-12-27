@@ -67,6 +67,8 @@ export interface MxcWorkerImagePin {
   sealedDependency?: MxcSealedDependencyPin;
   managedPythonImage?: string;
   managedPythonImageSha256?: string;
+  /** `node` or `bun` from the host's PATH. It has no protected install; the mapped image ID is still checked. */
+  pathRuntimeImage?: string;
 }
 type StartFrame = { type: "start"; request: ContainerRequest } & MxcWorkerImagePin;
 /** The staged cwd's realpath and its stat dev and inode, as decimal strings: the bigints a JSON frame can carry. */
@@ -152,6 +154,8 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       break;
     case "start":
       assertMxcExtensionRequest(frame.request);
+      if (frame.request.containment?.type === "processcontainer" && frame.request.containment.config?.filesystem?.enumeratePaths?.length
+        && !Object.hasOwn(frame, "pathRuntimeImage")) fail();
       fields = ["request"];
       if (Object.hasOwn(frame, "sealedDependency")) {
         const pin = frame.sealedDependency;
@@ -166,6 +170,16 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
         if (protocol !== "windows-extension" || inner === undefined || frame.managedPythonImage !== inner
           || typeof frame.managedPythonImageSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(frame.managedPythonImageSha256)) fail();
         fields.push("managedPythonImage", "managedPythonImageSha256");
+      }
+      if (Object.hasOwn(frame, "pathRuntimeImage")) {
+        const holder = parseMxcHolderCommand(frame.request.command);
+        const image = holder?.originalImage;
+        if (protocol !== "windows-extension" || image === undefined || frame.pathRuntimeImage !== image || holder?.ownerApprovedMcp
+          || !/\\(?:node|bun)\.exe$/iu.test(image)
+          || Object.hasOwn(frame, "sealedDependency") || Object.hasOwn(frame, "managedPythonImage")
+          || !frame.request.filesystem.readonlyPaths.some(path => winPath.relative(path, winPath.dirname(image)) === "")
+          || frame.request.filesystem.readwritePaths.some(path => overlapsDependency(path, winPath.dirname(image)))) fail();
+        fields.push("pathRuntimeImage");
       }
       break;
     case "shell-start":

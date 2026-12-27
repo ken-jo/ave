@@ -165,12 +165,20 @@ export function assertPluginDirectoryReadBoundary(
   write: readonly string[] = [],
   hostStorage: readonly string[] = [],
 ): void {
+  assertReadFolderBoundary(path, [...hostStorage, ...write], getProtectedReadDenyFloor());
+}
+
+/** The folder of a program from the host's PATH. A user deny inside it stays a deny row; one that covers it refuses. */
+export function assertPathRuntimeFolderBoundary(path: string, writable: readonly string[]): void {
+  assertReadFolderBoundary(path, writable, getProtectedReadDenyPaths(undefined, []));
+}
+
+function assertReadFolderBoundary(path: string, reserved: readonly string[], floor: readonly string[]): void {
   const intersects = (root: string) => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path);
   const privateRoots = [
     aveHome(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots(),
-    ...pluginOwnedReadRoots(), resolvePluginPaths().cacheRoot, mxcRuntimeRootFloorPath(), ...hostStorage, ...write,
+    ...pluginOwnedReadRoots(), resolvePluginPaths().cacheRoot, mxcRuntimeRootFloorPath(), ...reserved,
   ];
-  const floor = getProtectedReadDenyFloor();
   if (privateRoots.some(intersects) || protectedReadDenyCovering(path, floor) !== undefined
     || userReadDenyCovering(getUserReadDenies())(canonicalizePathForMatch(path)) !== undefined
     || floor.some(root => win32.isAbsolute(root) && !isMxcReadPattern(root) && intersects(root))) {
