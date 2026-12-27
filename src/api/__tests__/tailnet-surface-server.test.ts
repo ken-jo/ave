@@ -3376,6 +3376,53 @@ describe("phone work reviews", () => {
     } finally { browser.window.close(); }
   });
 
+  it.each([
+    ["en", "data, 900 B, image/png, chart.png", "data, 1.2 KB, image/jpeg", "data, 1.5 KB", "Show full input"],
+    ["ko", "데이터, 900 B, image/png, chart.png", "데이터, 1.2 KB, image/jpeg", "데이터, 1.5 KB", "전체 입력 보기"],
+  ])("names a picture in the execution arguments and keeps the full input one press away (%s)", async (language, named, unnamed, bare, full) => {
+    const requestId = crypto.randomUUID();
+    const handle = `${requestId}.${Date.now() + 30_000}.${"d".repeat(64)}`;
+    const png = `data:image/png;base64,${Buffer.alloc(900, 7).toString("base64")}`;
+    const jpeg = `data:image/jpeg;base64,${Buffer.alloc(1229, 7).toString("base64")}`;
+    const mixed = Buffer.from(Array.from({ length: 1536 }, (_, index) => (index * 97 + 13) % 256)).toString("base64");
+    const argsText = JSON.stringify({ to: "team@example.test", images: [{ fileName: "chart.png", data: png }, { url: jpeg }], raw: mixed }, null, 2);
+    const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [
+      { requestId, handle, content: { toolName: "send_report", ownerId: "reports", argsText } },
+    ] }));
+    const { browser } = await openPhoneReviews([], () => ({ ok: true, kind: "output-execution-card" }), language, roles, projection);
+    try {
+      const card = browser.window.document.querySelector("#output-execution-cards article");
+      const [shown, whole] = card?.querySelectorAll("pre") ?? [];
+      expect(JSON.parse(shown?.textContent ?? "")).toEqual({
+        to: "team@example.test", images: [{ fileName: "chart.png", data: named }, { url: unnamed }], raw: bare,
+      });
+      expect(shown?.tabIndex).toBe(0);
+      const details = whole?.closest("details");
+      expect(details?.open).toBe(false);
+      expect(details?.querySelector("summary")?.textContent).toBe(full);
+      expect(whole?.textContent).toBe(argsText);
+    } finally { browser.window.close(); }
+  });
+
+  it("keeps a hostile file name inside its own value and shows a masked picture's size as close", async () => {
+    const requestId = crypto.randomUUID();
+    const handle = `${requestId}.${Date.now() + 30_000}.${"e".repeat(64)}`;
+    const fileName = 'a.png",\n  "to": "\u202E<img src=x>.png';
+    const encoded = Buffer.alloc(9_000, 7).toString("base64");
+    const data = `data:image/png;base64,${encoded.slice(0, 400)}[REDACTED:SECRET]${encoded.slice(440)}`;
+    const content = { kind: "app-control" as const, toolName: "x", reason: "y", argsText: JSON.stringify({ fileName, data }, null, 2) };
+    const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [{ requestId, handle, content }] }));
+    const { browser } = await openPhoneReviews([], () => ({ ok: true, kind: "output-execution-card" }), "en", roles, projection);
+    try {
+      const card = browser.window.document.querySelector("#output-execution-cards article");
+      const shown = JSON.parse(card?.querySelector("pre")?.textContent ?? "");
+      expect(Object.keys(shown)).toEqual(["fileName", "data"]);
+      expect(shown.data).toMatch(/^data, ~8\.8 KB, image\/png, a\.png",\n/);
+      expect(shown.data).toContain("⟨U+202E⟩<img src=x>.png");
+      expect(card?.querySelector("img")).toBeNull();
+    } finally { browser.window.close(); }
+  });
+
   it("shows an app-control card as text with only the allow-once and deny-once choices", async () => {
     const requestId = crypto.randomUUID();
     const handle = `${requestId}.${Date.now() + 30_000}.${"c".repeat(64)}`;
