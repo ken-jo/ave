@@ -25,7 +25,7 @@ describe("renderTurnContext", () => {
     expect(original.emitted).toEqual({ [first.key]: first.text });
     expect(original.text).toContain(first.text);
     expect(renderTurnContext([list(a, b)], original.emitted)).toEqual({ text: undefined, emitted: {} });
-    for (const changed of [list(a, b + "2"), list(a, b.replace("b", "c")), list(b), list(a, a), list(b, a, a)]) {
+    for (const changed of [list(a, `${b}2`), list(a, b.replace("b", "c")), list(b), list(a, a), list(b, a, a)]) {
       expect(renderTurnContext([changed], original.emitted).emitted).toEqual({ [changed.key]: changed.text });
     }
     expect(renderTurnContext([{ ...list(a, b), perTurn: true }], original.emitted).text).toContain(list(a, b).text);
