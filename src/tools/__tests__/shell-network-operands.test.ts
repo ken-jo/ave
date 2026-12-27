@@ -125,17 +125,22 @@ describe("git and docker colon operands", () => {
     return findPowerShellAstPathViolation(summary, root, root, [], true)?.kind ?? null;
   };
 
-  const passing = [
+  // Only Windows classifies these as Git operands before the PowerShell provider-path check.
+  // POSIX still refuses the same drive-like prefixes, even when Git Bash accepts them.
+  const providerPathDecision = process.platform === "win32" ? null : "dynamic-path";
+  const providerLike = [
     "git push origin main:main",
     "git push origin HEAD:refs/heads/x",
-    "git push origin @:refs/heads/main",
-    "git push origin :old",
     "git push -u origin main:main",
     "git fetch origin a:b",
     "git show HEAD:src/a.ts",
     "git show HEAD:.env",
     "git cat-file -p HEAD:src/a.ts",
     "git diff HEAD:a.ts HEAD:b.ts",
+  ];
+  const passing = [
+    "git push origin @:refs/heads/main",
+    "git push origin :old",
     "git log --format=%h:%s",
     "git log --pretty=%h:%s",
     "git log --pretty=format:%h:%s",
@@ -145,11 +150,18 @@ describe("git and docker colon operands", () => {
     "docker pull a/b:tag",
     "docker run -p 80:80 a/b:tag",
   ];
-  it.each(passing)("lets git bash run %s", (command) => expect(bash(command)).toBeNull());
+  it.each([...providerLike, ...passing])("lets git bash run %s", (command) => expect(bash(command)).toBeNull());
   it.each(passing)("lets PowerShell run %s", (command) => expect(powershell(command)).toBeNull());
 
-  it("lets PowerShell run parameter-typed -p flags for cat-file and docker run", () => {
-    expect(powershell("git cat-file -p HEAD:src/a.ts", { parameters: new Set(["-p"]) })).toBeNull();
+  it.each(providerLike)("keeps PowerShell's platform decision for %s", (command) => {
+    expect(powershell(command)).toBe(providerPathDecision);
+  });
+
+  it("keeps PowerShell's platform decision for a parameter-typed cat-file -p", () => {
+    expect(powershell("git cat-file -p HEAD:src/a.ts", { parameters: new Set(["-p"]) })).toBe(providerPathDecision);
+  });
+
+  it("lets PowerShell run docker with a parameter-typed -p", () => {
     expect(powershell("docker run -p 80:80 img", { parameters: new Set(["-p"]) })).toBeNull();
   });
 
@@ -204,7 +216,7 @@ describe("git and docker colon operands", () => {
   });
 
   it("reads HEAD:a/..b, which has no parent segment, as a revision operand", () => {
-    expect([bash("git show HEAD:a/..b"), powershell("git show HEAD:a/..b"), isNonPathColonOperand(["git", "show", "HEAD:a/..b"], 2)]).toEqual([null, null, true]);
+    expect([bash("git show HEAD:a/..b"), powershell("git show HEAD:a/..b"), isNonPathColonOperand(["git", "show", "HEAD:a/..b"], 2)]).toEqual([null, providerPathDecision, true]);
   });
 
   it("still judges an outside folder with -C or cd", () => {
