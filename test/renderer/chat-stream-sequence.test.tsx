@@ -3,10 +3,36 @@ import "./setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, waitFor, fireEvent } from "@testing-library/react";
 import { renderApp } from "./render-app.js";
-import { submitChatMessage } from "./helpers.js";
+import { deferred, submitChatMessage } from "./helpers.js";
 
 
 describe("Chat stream sequencing (Phase 3.2 regression net)", () => {
+  it("keeps a single resume status outside the transcript until the answer begins", async () => {
+    const { container, api, emitChatStream } = await renderApp();
+    const pending = deferred<{ ok: true }>();
+    api.chatSend.mockImplementationOnce(() => pending.promise);
+    await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    await submitChatMessage(container, "resume this conversation");
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
+    const progress = () => container.querySelector('[data-testid="chat-resume-progress"]');
+    try {
+      await act(async () => emitChatStream({ type: "resume_progress", streamId: 5, stage: "summarizing", current: 2, total: 3 }));
+      expect(progress()).toHaveTextContent("최근 대화 요약 중 (2/3)");
+      expect(progress()?.closest('[role="log"]')).toBeNull();
+      expect(container.textContent).not.toContain("생각 중...");
+      await act(async () => emitChatStream({ type: "resume_progress", streamId: 5, stage: "ready" }));
+      expect(progress()).toHaveTextContent("이어서 답변을 준비하는 중…");
+      await act(async () => emitChatStream({ type: "text_delta", streamId: 5, text: "Back to work" }));
+      expect(progress()).toBeNull();
+      await waitFor(() => expect(container.textContent).toContain("Back to work"));
+    } finally {
+      await act(async () => {
+        emitChatStream({ type: "done", streamId: 5 });
+        pending.resolve({ ok: true });
+      });
+    }
+  });
+
   it("text_delta events accumulate into the streaming assistant entry", async () => {
     const { container, api, emitChatStream } = await renderApp();
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
