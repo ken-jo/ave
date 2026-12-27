@@ -893,26 +893,31 @@ export class MemoryManager implements PromptMemorySource {
     }
 
     const selected: NoteEntry[] = [];
-    const sections: string[] = [];
+    const separator = "\n\n---\n\n";
+    let context = "";
+    let usedTokens = 0;
+    // Preserve the empty context and empty separator charges on the first note.
+    let remaining = tokenBudget - budgetTokens("") - budgetTokens("");
+    if (remaining < 16) return { entries: selected, context, usedTokens };
     for (const entry of ranked) {
-      if (selected.length >= maxEntries) break;
-      const separator = sections.length > 0 ? "\n\n---\n\n" : "";
-      const existing = sections.join("\n\n---\n\n");
-      const remaining = tokenBudget - budgetTokens(existing) - budgetTokens(separator);
-      if (remaining < 16) break;
       const heading = `### ${entry.title}\n`;
-      const fullSection = `${heading}${this.memoryBodyForPrompt(entry)}`;
+      const body = this.memoryBodyForPrompt(entry);
+      const fullSection = `${heading}${body}`;
       const sectionBudget = Math.min(MAX_MEMORY_SELECTION_ENTRY_TOKENS, remaining);
       const section = budgetTokens(fullSection) <= sectionBudget
         ? fullSection
-        : `${heading}${truncateTextToTokenBudget(this.memoryBodyForPrompt(entry), sectionBudget - budgetTokens(heading))}`;
+        : `${heading}${truncateTextToTokenBudget(body, sectionBudget - budgetTokens(heading))}`;
       if (section.trim() === "" || budgetTokens(section) > remaining) continue;
       selected.push(entry);
-      sections.push(section);
+      context += (context ? separator : "") + section;
+      // Recount the whole context: script mix and rounding are not additive.
+      usedTokens = budgetTokens(context);
+      remaining = tokenBudget - usedTokens - budgetTokens(separator);
+      // Advancing the ranked iterator opens and verifies another note.
+      if (selected.length >= maxEntries || remaining < 16) break;
     }
 
-    const context = sections.join("\n\n---\n\n");
-    return { entries: selected, context, usedTokens: context ? budgetTokens(context) : 0 };
+    return { entries: selected, context, usedTokens };
   }
 
   async prepareMemoryQuery(query: string, options: Pick<MemorySelectionOptions, "previousTurns"> = {}, signal?: AbortSignal): Promise<void> {
@@ -1027,6 +1032,7 @@ export class MemoryManager implements PromptMemorySource {
     options: MemorySaveOptions,
     actor: MemoryHistoryActor,
     requestedIn?: { sessionId?: string },
+    mode: "upsert" | "create" = "upsert",
   ): Promise<MemorySaveResult> {
     const input = this.assertManagedMemoryInput(title, content);
     let metadata = this.createMemoryMetadata(options);
@@ -1042,6 +1048,9 @@ export class MemoryManager implements PromptMemorySource {
       // share the title, only the newest is updated; the others stay as they are for the user to view or delete.
       const existing = this.findExistingManagedMemory(input.title, metadata.scope);
       if (existing) {
+        // A manager ADD must never turn into a rewrite, even if a previously
+        // unseen title was taken while the reviewer or lock was pending.
+        if (mode === "create") throw new Error("saveMemory: title-conflict");
         filename = existing.filename;
         metadata = this.mergeExistingMemoryMetadata(existing.metadata, metadata, options);
         const previous = readUtf8FileSnapshotIfPresent(join(this.memoryDir, filename), MAX_MANAGED_MEMORY_FILE_BYTES);
@@ -1141,6 +1150,9 @@ export class MemoryManager implements PromptMemorySource {
       }
       if (options.managed) {
         // Checked under the lock, at write time: the decision was made on a snapshot taken before the model call.
+        if (!this.memoryScopesEqual(found.metadata.scope, this.consolidationScopeFromOptions(options))) {
+          throw new Error("updateMemoryById: memory changed since the decision");
+        }
         if (found.metadata.pinned) throw new Error("updateMemoryById: pinned memory");
         if (found.content !== options.managed.expectedContent) throw new Error("updateMemoryById: memory changed since the decision");
       }
