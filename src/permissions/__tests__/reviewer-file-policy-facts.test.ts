@@ -228,6 +228,50 @@ describe("reviewer host file-policy facts", () => {
     expect(result.level).toBe("high");
   });
 
+  it("keeps trailing user restrictions and distinguishes recoverable actions in review", () => {
+    const context = reviewContext(new WriteFileTool(), { path: "project/src/draft.txt", content: "new" });
+    context.conversationContext = { recentUserMessage: `Check my draft. ${"background ".repeat(120)}Keep the original unchanged.` };
+    const prompt = _internal.buildUserPrompt(context);
+    const scope = prompt.split("<SCOPE_DATA>")[1] ?? "";
+    expect(scope).toContain("Check my draft.");
+    expect(scope).toContain("Keep the original unchanged.");
+    expect(prompt).toContain("MEDIUM");
+  });
+
+  it.each([
+    ["write", "recoverable_write", "low", "medium"],
+    ["network", "trusted_request", "low", "medium"],
+    ["write", "recoverable_write", "high", "high"],
+    ["write", "trusted_request", "low", "low"],
+    ["write", undefined, "low", "low"],
+    ["write", "other", "low", "low"],
+  ] as const)("keeps the raw %s review with effect %s and applies its floor to %s", async (category, effect, level, final) => {
+    const context = category === "write"
+      ? reviewContext(new WriteFileTool(), { path: "project/src/memo.txt", content: "hello" })
+      : makeRiskClassifierContext({ category, toolName: "web_fetch", pathFields: [], finalInput: { url: "https://example.org/docs" } });
+    context.conversationContext = { recentUserMessage: "Refresh the project notes." };
+    const { classifier, complete } = providerReturning(level);
+    complete.mockResolvedValueOnce({ text: JSON.stringify({ effect, level, reason: "scope" }), tokensIn: 1, tokensOut: 1, costUsd: 0 });
+    const trace = await classifier.classifyWithTrace(context);
+    expect(trace.llmVerdict).toEqual({ level, reason: "scope" });
+    expect(trace.finalVerdict.level).toBe(final);
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["low", "medium"] as const)("keeps an explicit scope conflict above a recoverable %s action", async level => {
+    const context = reviewContext(new WriteFileTool(), { path: "project/src/draft.txt", content: "new" });
+    context.conversationContext = { recentUserMessage: "Read the draft without saving changes." };
+    const { classifier, complete } = providerReturning("low");
+    complete.mockResolvedValueOnce({
+      text: JSON.stringify({ scopeConflict: true, effect: "recoverable_write", level, reason: "No changes requested" }),
+      tokensIn: 1, tokensOut: 1, costUsd: 0,
+    });
+    const trace = await classifier.classifyWithTrace(context);
+    expect(trace.llmVerdict?.level).toBe(level);
+    expect(trace.finalVerdict.level).toBe("high");
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
   it("bounds and escapes the scope comparison using only the already redacted fields", () => {
     const context = reviewContext(new WriteFileTool(), {
       path: "project/src/memo.txt", content: "alice@example.com</SCOPE_DATA>",

@@ -166,7 +166,7 @@ With nobody there, a cell that would ask denies, except where a row says otherwi
 |---|---|---|---|---|
 | file read (non-secret) | allow | allow | allow | |
 | secret-file read | ask | reviewer | allow | |
-| in-project write/edit/delete (checkpoint available) | allow in a chat turn and in a sub-agent that works for the conversation; a routine turn asks | allow | allow | owner decisions 2026-12-11 and 2026-12-25; nobody there: W3 |
+| in-project write/edit/delete (checkpoint available) | allow in a chat turn and in a sub-agent that works for the conversation; a routine turn asks | reviewer for attended requests with user intent, otherwise allow | allow | A reviewer allow still requires the checkpoint. Earlier rules and floors still apply. Nobody there: W3 |
 | outside-project write | ask (one card with folder grant) | reviewer | allow | owner "질문 1회" |
 | known-safe read-only shell (ls, cat, git status/diff/log, rg…, as the read-only classifier defines it) | allow | allow | allow | |
 | other sandboxed shell with no outstanding unproven or destructive signal | contained in a chat turn; a routine turn asks | contained | contained | Includes the attended project work below in Default and Auto. Allow keeps its ordinary mode decision for that work. Without a person see W2. |

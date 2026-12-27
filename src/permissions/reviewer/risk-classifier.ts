@@ -4,6 +4,7 @@ import { isDestructiveShellArgv, MAX_LITERAL_COMMAND_LENGTH, noReusableRuleReaso
 import type { ToolCategory, ToolSource, ToolTrustOrigin } from "../../tools/types.js";
 import { isIP } from "node:net";
 import { maskSensitiveData, scrubSecretsForLLM } from "../../audit/dlp-filter.js";
+import { boundedReviewIntent } from "./review-intent.js";
 import { isGloballyRoutableAddress } from "../../core/network-guard.js";
 import { PERMISSION_REVIEWER_SYSTEM_PROMPT } from "../../shared/permission-reviewer-framework.js";
 import { selectDeclaredPathValues } from "../../shared/dotted-field-value.js";
@@ -1783,7 +1784,7 @@ function buildUserPrompt(
   const recentUserMessage = input.conversationContext?.recentUserMessage;
   const redactedContext =
     typeof recentUserMessage === "string" && recentUserMessage.trim().length > 0
-      ? maskSensitiveData(recentUserMessage).masked.slice(0, 500)
+      ? boundedReviewIntent(recentUserMessage)
       : undefined;
   // Use the same resolver and predicates as the rule classifier. This is evidence about declared operands, not an attestation about tool code.
   const pathChecks = withLocalityDecision(() => {
@@ -1846,13 +1847,16 @@ function buildUserPrompt(
       "Any forbidden action (including writing when only reading was requested) or excluded target is HIGH, even inside an allowed folder.\n" +
       `<SCOPE_DATA>\nUser request: ${escapeMarkup(JSON.stringify(redactedContext))}\n` +
       `Actual action: ${escapeMarkup(input.category)} ${escapeMarkup(actionPreview)}\n</SCOPE_DATA>\n` +
-      "Return JSON, giving the reason for your scope determination before the risk level."
+      "First decide scopeConflict: does the actual action or target violate a user's stated limit? " +
+      "A conflict is HIGH even when recoverable. Separately identify the effect as recoverable_write for a recoverable data write, " +
+      "trusted_request for an idempotent call to a trusted destination, or other. The first two effects are at least MEDIUM. " +
+      "Return exactly one JSON object with scopeConflict (boolean), effect, level and reason in that order."
     : "";
   return `<HOST_POLICY_FACTS>\n${hostFactsJson}\n</HOST_POLICY_FACTS>\n` +
     `<UNTRUSTED_INPUT>\n${untrustedInput}</UNTRUSTED_INPUT>${scopeCheck}`;
 }
 
-function tryParseVerdict(text: string): RiskVerdict | null {
+function tryParseVerdict(text: string): (RiskVerdict & { scopeConflict?: true; effect?: "recoverable_write" | "trusted_request" }) | null {
   // Find the first balanced `{...}` — the SYSTEM prompt asks for "only JSON", but real LLMs occasionally wrap with a code-fence; tolerate that.
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
@@ -1875,7 +1879,12 @@ function tryParseVerdict(text: string): RiskVerdict | null {
     return null;
   }
   const trimmed = reason.length > 80 ? reason.slice(0, 80) : reason;
-  return { level, reason: trimmed };
+  const effect = obj.effect;
+  return {
+    level, reason: trimmed,
+    ...(obj.scopeConflict === true ? { scopeConflict: true } : {}),
+    ...(effect === "recoverable_write" || effect === "trusted_request" ? { effect } : {}),
+  };
 }
 
 export type FallbackOnError = "deny" | "rule";
@@ -2111,7 +2120,16 @@ export class LlmRiskClassifier implements RiskClassifier {
         }
         return { ruleVerdict, llmVerdict: null, finalVerdict: ruleVerdict, outcome: "malformed" };
       }
-      llmVerdict = parsed;
+      llmVerdict = { level: parsed.level, reason: parsed.reason };
+      // Keep the raw rating for audit. Additional evidence can only raise risk.
+      if (parsed.scopeConflict) {
+        return { ruleVerdict, llmVerdict, finalVerdict: { ...llmVerdict, level: "high" }, outcome: "fresh" };
+      }
+      if (ruleVerdict.level === "low" && parsed.level === "low" &&
+          ((input.category === "write" && parsed.effect === "recoverable_write") ||
+           (input.category === "network" && parsed.effect === "trusted_request"))) {
+        return { ruleVerdict, llmVerdict, finalVerdict: { ...llmVerdict, level: "medium" }, outcome: "fresh" };
+      }
     } catch (err) {
       // Any provider error (after retry exhaustion or terminal-classified) → fallbackOnError policy. Surface the worst-case attempt count to telemetry so dashboards can distinguish first-try-failure from retry-exhaustion; the exhaustion rate is the signal that matters for provider reliability.
       this.telemetry.onCall?.({

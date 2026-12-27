@@ -8,7 +8,7 @@ const lines = tree.split("\n");
 const ANSWERS = [
   ["file read (non-secret)", "allow", "allow", "allow"],
   ["secret-file read", "ask", "reviewer", "allow"],
-  ["in-project write/edit/delete (checkpoint available)", "allow in a chat turn and in a sub-agent that works for the conversation; a routine turn asks", "allow", "allow"],
+  ["in-project write/edit/delete (checkpoint available)", "allow in a chat turn and in a sub-agent that works for the conversation; a routine turn asks", "reviewer for attended requests with user intent, otherwise allow", "allow"],
   ["outside-project write", "ask (one card with folder grant)", "reviewer", "allow"],
   ["known-safe read-only shell (ls, cat, git status/diff/log, rg…, as the read-only classifier defines it)", "allow", "allow", "allow"],
   ["other sandboxed shell with no outstanding unproven or destructive signal", "contained in a chat turn; a routine turn asks", "contained", "contained"],

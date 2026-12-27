@@ -72,7 +72,7 @@ export interface PermissionDecisionRequest {
   secretRead?: boolean;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
-  fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean; headlessEdit?: { targetEligible: boolean; projectGrant?: string; approvalGeneration?: string } };
+  fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; hasUserIntent?: boolean; directoryApproved?: boolean; headlessEdit?: { targetEligible: boolean; projectGrant?: string; approvalGeneration?: string } };
   shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; /** A path the command uses could not be read from its text. */ unresolvedPath?: true; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true; /** Allow mode: nothing but everyday git work and new repositories. */ gitWorkOnly?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
@@ -268,7 +268,11 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   }
   if (request.tool.kind === "read") return { outcome: "allow", reasonCode: "ordinary-read", reason: "Ordinary reads are allowed." };
   if (request.tool.kind === "file-write" || request.tool.kind === "write") {
-    return decideCheckpointedProjectWrite(request) ?? applyMode(request, "file-write", "This write requires approval.");
+    const checkpoint = decideCheckpointedProjectWrite(request);
+    // Recovery covers the effect on disk. Attended Auto also checks the requested scope.
+    if (checkpoint && (request.mode !== "auto" || request.headless || !request.fileWrite?.hasUserIntent)) return checkpoint;
+    const decision = applyMode(request, "file-write", "This write requires approval.");
+    return checkpoint ? { ...decision, requiresCodeCheckpoint: true } : decision;
   }
   if (request.tool.kind === "shell") {
     const shell = request.shell;
