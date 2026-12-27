@@ -24,9 +24,9 @@ test("Modified settings hide unchanged controls inside a mixed section", async (
     await window.aveApi.updateSettings({ features: { idlePreferenceRefresh: defaults.idlePreferenceRefresh, idleMemoryConsolidation: defaults.idleMemoryConsolidation, subAgentAutonomousWake: defaults.subAgentAutonomousWake } });
   });
   const refresh = mainWindow.getByRole("switch", { name: t("chatTab.idleRefreshLabel"), exact: true });
-  await expect(refresh).toHaveAttribute("aria-checked", "false");
+  await expect(refresh).toHaveAttribute("aria-checked", "true");
   await refresh.click();
-  await expect.poll(() => mainWindow.evaluate(() => window.aveApi.getSettings().then((settings) => settings.features?.idlePreferenceRefresh))).toBe(true);
+  await expect.poll(() => mainWindow.evaluate(() => window.aveApi.getSettings().then((settings) => settings.features?.idlePreferenceRefresh))).toBe(false);
   await mainWindow.getByRole("button", { name: t("settingsEditor.modifiedOnly"), exact: true }).click();
   await expect(mainWindow.locator('[data-setting-row="features.idlePreferenceRefresh"]')).toBeVisible();
   await expect(mainWindow.locator('[data-setting-row="features.idleMemoryConsolidation"]')).toBeHidden();

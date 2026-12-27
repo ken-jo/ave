@@ -175,7 +175,7 @@ describe("loopback tool-call source — plugin methods through callFromApp", () 
     const source = createLoopbackToolCallSource({ runtime, findTool: () => undefined });
 
     await expect(source.callTool("acme-cards", "acme_open", { id: 7 }, INVOCATION)).resolves.toBe("plugin-result");
-    expect(runtime.callFromApp).toHaveBeenCalledWith("acme_open", { id: 7 }, INVOCATION);
+    expect(runtime.callFromApp).toHaveBeenCalledWith("acme_open", { id: 7 }, { ...INVOCATION, pagePluginId: "acme-cards" });
     expect(callFromUi).not.toHaveBeenCalled();
   });
 
@@ -203,7 +203,7 @@ describe("loopback tool-call source — plugin methods through callFromApp", () 
     await expect(source.callTool("acme-cards", "acme_auth_status", { q: 1 }, INVOCATION)).resolves.toBe(
       "governed-result",
     );
-    expect(runtime.callFromApp).toHaveBeenCalledWith("acme_auth_status", { q: 1 }, INVOCATION);
+    expect(runtime.callFromApp).toHaveBeenCalledWith("acme_auth_status", { q: 1 }, { ...INVOCATION, pagePluginId: "acme-cards" });
   });
 
   it("identifies every write from the Host registry as a grant target", () => {

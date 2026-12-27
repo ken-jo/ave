@@ -16,6 +16,7 @@ import { ApprovalGate, type ApprovalChoice, type ApprovalDecision, type Approval
 import {
   enforceMutatingEffects,
   gateMutatingEffect,
+  assertSnapshotableRequestBody,
   snapshotEffectArguments,
   runWithEffectGateContext,
   currentEffectGateContext,
@@ -286,7 +287,7 @@ describe("standalone frames run only the approved background scope", () => {
   });
 });
 
-describe("standalone frames take only the asks the enable card answers", () => {
+describe("standalone frames take only the asks an approved background scope answers", () => {
   const standalone = (toolName: string) => ({ headless: false, standalone: true, toolName }) as const;
   const asking = (result: Record<string, unknown>) => {
     const real = permissionManager.checkDetailed.bind(permissionManager);
@@ -690,6 +691,59 @@ describe("enforceMutatingEffects — dedup (one grant ends repeats, never widene
   });
 });
 
+describe("an alert the extension declared and the person allowed, raised inside a tool call (owner decision 2026-12-25)", () => {
+  const allowed = async (path: string, target: string | undefined) => path === "raiseAlert" && target === "reply";
+  const open = (standaloneScope?: typeof allowed) => {
+    const log: string[] = [];
+    const { gate, requests } = makeGate("deny-once");
+    const api = enforceMutatingEffects({ ...makeApi(log), raiseAlert: async (input: { kind: string }) => { log.push(`alert:${input.kind}`); } },
+      { ...deps(gate), ...(standaloneScope && { standaloneScope }) });
+    const inTool = <T>(work: () => Promise<T>, context: Partial<EffectGateContext> = {}) => runWithEffectGateContext({ headless: false, toolName: "t", sessionId: "s", ...context }, work);
+    return { api, log, requests, inTool };
+  };
+
+  it.each(["strict", "auto", "allow"] as const)("asks nobody in %s mode, with and without a person", async (mode) => {
+    permissionManager.setMode(mode);
+    const review = vi.spyOn(permissionManager, "dispatchReviewer");
+    const { api, log, requests, inTool } = open(allowed);
+    await inTool(() => api.raiseAlert({ kind: "reply" }));
+    await inTool(() => api.raiseAlert({ kind: "reply" }), { headless: true });
+    expect(log).toEqual(["alert:reply", "alert:reply"]);
+    expect(requests).toHaveLength(0);
+    expect(review).not.toHaveBeenCalled();
+  });
+
+  it("still asks for another kind, for an alert nobody allowed and for every other effect of the call", async () => {
+    const { api, log, requests, inTool } = open(async (path, target) => path !== "raiseAlert" || target === "reply");
+    await expect(inTool(() => api.raiseAlert({ kind: "advert" }))).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    await expect(inTool(() => api.storage.write("a.txt", "1"))).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    await expect(inTool(() => api.spawnWorker({ command: "x" }))).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    const undeclared = open();
+    await expect(undeclared.inTool(() => undeclared.api.raiseAlert({ kind: "reply" }))).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    expect(requests).toHaveLength(3);
+    expect(undeclared.requests).toHaveLength(1);
+    expect([...log, ...undeclared.log]).toEqual([]);
+  });
+
+  it("comes after a deny rule, an ask rule, a forced floor and the end of the call", async () => {
+    const { api, log, requests, inTool } = open(allowed);
+    const raise = () => api.raiseAlert({ kind: "reply" });
+    const floor = { code: "other-principal" as const, reason: "x" };
+    await expect(inTool(raise, { permissionContext: { floor } })).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    expect(requests).toHaveLength(1);
+    await expect(inTool(raise, { headless: true, permissionContext: { floor } })).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    permissionManager.setRules([{ pattern: "effect_raiseAlert", action: "ask" }]);
+    await expect(inTool(raise)).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    expect(requests).toHaveLength(2);
+    permissionManager.setRules([{ pattern: "effect_raiseAlert", action: "deny" }]);
+    await expect(inTool(raise)).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    permissionManager.setRules([]);
+    await expect(inTool(raise, { abortSignal: AbortSignal.abort(new Error("over")) })).rejects.toThrow("over");
+    expect(requests).toHaveLength(2);
+    expect(log).toEqual([]);
+  });
+});
+
 describe("invalid effect arguments fail before mutation", () => {
   it("a throwing getter cannot gain a broader descriptor grant", async () => {
     const log: string[] = [];
@@ -749,7 +803,7 @@ describe("gateMutatingEffect — direct unit behaviour", () => {
 
   it("keeps unavailable routine execution on the existing headless denial lane", async () => {
     const { gate, requests } = makeGate("allow-once");
-    const onAuthorizationRequired = vi.fn();
+    const onNoApprover = vi.fn();
     let caught: unknown;
 
     await runWithEffectGateContext(
@@ -775,18 +829,18 @@ describe("gateMutatingEffect — direct unit behaviour", () => {
           caught = error;
         }
       },
-      onAuthorizationRequired,
+      onNoApprover,
     );
 
     expect(caught).toBeInstanceOf(EffectBoundaryDeniedError);
     expect((caught as EffectBoundaryDeniedError).reason).toBe("headless");
-    expect(onAuthorizationRequired).not.toHaveBeenCalled();
+    expect(onNoApprover).toHaveBeenCalledOnce();
     expect(requests).toHaveLength(0);
   });
 
-  it("keeps the windowless terminal latch private until a write chokepoint trips it", async () => {
+  it("keeps the no-approver latch private until a write chokepoint trips it", async () => {
     const { gate, requests } = makeGate("allow-once");
-    const onAuthorizationRequired = vi.fn();
+    const onNoApprover = vi.fn();
     let caught: unknown;
 
     await runWithEffectGateContext(
@@ -797,10 +851,10 @@ describe("gateMutatingEffect — direct unit behaviour", () => {
       },
       async () => {
         const ambient = currentEffectGateContext() as
-          | (EffectGateContext & { onAuthorizationRequired?: unknown })
+          | (EffectGateContext & { onNoApprover?: unknown })
           | undefined;
         expect(ambient).toBeDefined();
-        expect(ambient).not.toHaveProperty("onAuthorizationRequired");
+        expect(ambient).not.toHaveProperty("onNoApprover");
         try {
           await gateMutatingEffect({
             pluginId: "windowless-plugin",
@@ -817,12 +871,12 @@ describe("gateMutatingEffect — direct unit behaviour", () => {
           caught = error;
         }
       },
-      onAuthorizationRequired,
+      onNoApprover,
     );
 
     expect(caught).toBeInstanceOf(EffectBoundaryDeniedError);
     expect((caught as EffectBoundaryDeniedError).reason).toBe("approval-unavailable");
-    expect(onAuthorizationRequired).toHaveBeenCalledOnce();
+    expect(onNoApprover).toHaveBeenCalledOnce();
     expect(requests).toHaveLength(0);
   });
 });
@@ -1639,6 +1693,56 @@ describe("materialized data and admission evidence", () => {
     const date = new Date("2026-01-01T00:00:00.000Z");
     expect(snapshotEffectArguments([date]).identity).not.toEqual(snapshotEffectArguments([{ date: date.toISOString() }]).identity);
     expect(snapshotEffectArguments([undefined]).identity).not.toEqual(snapshotEffectArguments([null]).identity);
+  });
+
+  // A remembered approval is found again by this identity, so content the host cannot compare must never have a reusable one.
+  it.each([
+    ["a function", () => () => "x"],
+    ["a class instance", () => new (class Upload { readonly path = "x"; })()],
+    ["a blob", () => new Blob(["x"])],
+    ["a form with a file", () => { const form = new FormData(); form.append("file", new Blob(["x"]), "a.txt"); return form; }],
+  ])("%s makes the approval valid for this call only", (_label, make) => {
+    const value = make();
+    const first = snapshotEffectArguments([{ body: value }]);
+    const second = snapshotEffectArguments([{ body: value }]);
+    expect([first.reusable, second.reusable]).toEqual([false, false]);
+    expect(first.identity).not.toEqual(second.identity);
+  });
+
+  it("compares addresses, parameters and text forms by their content and copies them", () => {
+    const form = (value: string) => { const data = new FormData(); data.append("a", value); return data; };
+    for (const [make, other] of [
+      [() => new URL("https://a.example/x"), new URL("https://a.example/y")],
+      [() => new URLSearchParams("a=1"), new URLSearchParams("a=2")],
+      [() => form("1"), form("2")],
+    ] as const) {
+      const original = make();
+      const snapshot = snapshotEffectArguments([original]);
+      expect(snapshot.reusable).toBe(true);
+      expect(snapshot.args[0]).not.toBe(original);
+      expect(snapshot.identity).toEqual(snapshotEffectArguments([make()]).identity);
+      expect(snapshot.identity).not.toEqual(snapshotEffectArguments([other]).identity);
+    }
+  });
+
+  it("refuses arguments it cannot copy whole", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = { cyclic };
+    expect(() => snapshotEffectArguments([cyclic])).toThrow("Effect input cannot contain cycles");
+    let deep: unknown = "x";
+    for (let level = 0; level < 101; level += 1) deep = [deep];
+    expect(() => snapshotEffectArguments([deep])).toThrow("Effect input exceeds the supported depth");
+  });
+
+  it("refuses a network body whose content is not known yet, but only inside a tool call", async () => {
+    const stream = new ReadableStream();
+    expect(() => assertSnapshotableRequestBody(stream)).not.toThrow();
+    await runWithEffectGateContext({ headless: false, toolName: "t" }, async () => {
+      expect(() => assertSnapshotableRequestBody(stream)).toThrow("snapshotable request body");
+      for (const body of [undefined, null, "text", Uint8Array.of(1), new URLSearchParams("a=1"), new Blob(["x"]), new FormData()]) {
+        expect(() => assertSnapshotableRequestBody(body)).not.toThrow();
+      }
+    });
   });
 
   it("shared byte storage cannot change the copied payload", () => {

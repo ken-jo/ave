@@ -80,7 +80,7 @@ describe("ToolExecutor — shell path containment runs for read-classified comma
 
     const result = await runPluginCommand({ command });
     expect(result.isError).toBe(true);
-    expect(result.content).toBe(NO_APPROVER_MESSAGE);
+    expect(result.content).toContain(NO_APPROVER_MESSAGE);
     expect(result.ran).toBe(false);
   });
 
@@ -90,7 +90,7 @@ describe("ToolExecutor — shell path containment runs for read-classified comma
       script: `cat ${shellQuote(join(homedir(), ".ssh", "id_rsa"))}`,
     });
     expect(result.isError).toBe(true);
-    expect(result.content).toBe(NO_APPROVER_MESSAGE);
+    expect(result.content).toContain(NO_APPROVER_MESSAGE);
     expect(result.ran).toBe(false);
   });
 

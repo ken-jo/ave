@@ -79,7 +79,7 @@ describe("SystemPromptBuilder — getSourceSizeBreakdown", () => {
     const builder = makeBuilderWithMemory();
     const labels = builder.getSourceSizeBreakdown().sources.map((s) => s.label);
     expect(labels).toContain("Secret Exposure Guidance");
-    expect(labels).toContain("Tool Schemas");
+    expect(labels).toContain("Tool Use Strategy");
     // Memory changes between turns, so it is turn context, not a system prompt source.
     expect(labels).not.toContain("Memory & Knowledge");
   });

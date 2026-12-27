@@ -155,6 +155,8 @@ describe("Electron Node-mode Vitest runner", () => {
           ELECTRON_RUN_AS_NODE: "0",
           KEEP: "yes",
           NODE_OPTIONS: "--trace-warnings",
+          // The proxy of the calling shell stays out of the tests, in either spelling.
+          HTTPS_PROXY: "http://127.0.0.1:1", http_proxy: "http://127.0.0.1:1", ALL_PROXY: "http://127.0.0.1:1", NODE_USE_ENV_PROXY: "1",
         },
         nodeExecPath: "C:/runtime/node.exe",
         platform: "win32",

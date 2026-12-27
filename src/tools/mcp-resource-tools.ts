@@ -6,7 +6,7 @@ import { scrubShortError } from "../shared/dlp.js";
 import { t } from "../i18n/index.js";
 import { isUsableResourceUri, MCP_RESOURCE_URI_MAX_CHARS } from "../shared/mcp-resource-bounds.js";
 import { MIN_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import type { McpResourceSummary } from "../mcp/types.js";
 import { errorMessage } from "../shared/error-message.js";
 
@@ -25,7 +25,7 @@ export function normalizeMcpResourceReadInput(tool: Tool, input: Record<string, 
   };
 }
 
-// Match estimateTokens' four-character estimate.
+// Match budgetTokens' four-character estimate.
 const APPROX_CHARS_PER_TOKEN = 4;
 
 // Cap named server omissions so IDs alone cannot overflow the response budget.
@@ -54,6 +54,10 @@ export type McpResourceAccessResolver = () => McpResourceToolDeps | undefined;
 export function createMcpResourceListTool(getAccess: McpResourceAccessResolver): Tool {
   return createDynamicTool({
     name: "mcp_resource_list",
+    onDemand: {
+      when: t("be_onDemand.mcp_resource_list"),
+      searchWords: "resource document record list connected server available offer 리소스 자료 문서 목록 연결된 서버 노션 드라이브",
+    },
     description: t("be_mcpResourceTools.listDescription"),
     source: "builtin",
     // includeMcp controls model exposure for these server-data builtins; execution still requires normal permission gates.
@@ -185,7 +189,7 @@ export function createMcpResourceListTool(getAccess: McpResourceAccessResolver):
       // Enforce character and token limits unconditionally; stop trimming if payload size cannot shrink.
       const overBudget = (): boolean => {
         const text = JSON.stringify(payload());
-        return text.length > budget || estimateTokens(text) > MIN_TOOL_RESULT_TOKENS;
+        return text.length > budget || budgetTokens(text) > MIN_TOOL_RESULT_TOKENS;
       };
       while (kept.length > 0 && overBudget()) {
         const before = serialize(payload());
@@ -213,6 +217,10 @@ export function createMcpResourceListTool(getAccess: McpResourceAccessResolver):
 export function createMcpResourceReadTool(getAccess: McpResourceAccessResolver): Tool {
   const tool = createDynamicTool({
     name: "mcp_resource_read",
+    onDemand: {
+      when: t("be_onDemand.mcp_resource_read"),
+      searchWords: "resource document record read connected server uri 리소스 자료 문서 내용 읽어 연결된 서버",
+    },
     description: t("be_mcpResourceTools.readDescription"),
     source: "builtin",
     // Server content must honor includeMcp restrictions in headless loops.

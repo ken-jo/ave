@@ -560,6 +560,52 @@ it.skipIf(process.platform === "win32")("keeps a scheduled text read bound to it
   }
 });
 
+it("lets a scheduled stage edit files without a saved grant in Allow mode only, by the mode at the time of the call", async () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-scheduled-edit-")));
+  const workspaceRoot = join(root, "workspace");
+  const sessionId = "scheduled-allow-edit";
+  mkdirSync(join(workspaceRoot, ".git", "hooks"), { recursive: true });
+  const registry = new ToolRegistry();
+  registry.register(new WriteFileTool());
+  const manager = new PermissionManager(join(root, "permissions.json"));
+  manager.setMode("strict");
+  manager.setUnattendedToolEffectResolver(createToolEffectResolver(registry));
+  const executor = new ToolExecutor(registry, undefined, manager);
+  if (process.platform === "win32") {
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    setWindowsDriveQueryForTest(() => LOCAL_DRIVE);
+  }
+  // Registered while another mode is on.
+  registerUnattendedStage(sessionId, {
+    runKey: "run", stageId: "stage", workspaceRoot, isolation: { proven: true },
+    envelope: { ...emptyStageEnvelope(), tools: ["write_file"], writePaths: ["notes.txt", ".env", ".git/**", "AGENTS.md"] },
+  });
+  const written = async (path: string) => {
+    const [result] = await withCodeCheckpoint({ sessionId, messageId: "write" }, () => executor.executeAll([
+      { id: "write", name: "write_file", input: { path, content: "scheduled" } },
+    ], { executionCwd: workspaceRoot, sessionId, permissionContext: { headless: true, trustOrigin: "llm-tool-arg" } }));
+    const there = existsSync(path);
+    expect(result?.is_error !== true, result?.content).toBe(there);
+    if (there) unlinkSync(path);
+    return there;
+  };
+  const notes = join(workspaceRoot, "notes.txt");
+  try {
+    for (const [mode, expected] of [["strict", false], ["auto", false], ["allow", true], ["strict", false]] as const) {
+      manager.setMode(mode);
+      expect([mode, await written(notes)]).toEqual([mode, expected]);
+    }
+    manager.setMode("allow");
+    for (const kept of [".env", join(".git", "hooks", "pre-commit"), "AGENTS.md", "undeclared.txt", join("..", "outside.txt")]) {
+      expect([kept, await written(join(workspaceRoot, kept))]).toEqual([kept, false]);
+    }
+  } finally {
+    if (process.platform === "win32") setWindowsDriveQueryForTest();
+    endUnattendedStage(sessionId);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("reads scheduled grep candidates only after checking the opened identity", async () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-scheduled-grep-")));
   const workspaceRoot = join(root, "workspace");

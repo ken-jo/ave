@@ -33,6 +33,7 @@ export const SCHEMES: readonly ColorScheme[] = [
     "id": "gruvbox-dark",
     "name": "Gruvbox Dark",
     "shell": "dark",
+    "selection": "blue",
     "terminal": {
       "background": "#282828",
       "foreground": "#ebdbb2",
@@ -87,6 +88,7 @@ export const SCHEMES: readonly ColorScheme[] = [
     "id": "tokyo-night",
     "name": "Tokyo Night",
     "shell": "dark",
+    "selection": "blue",
     "terminal": {
       "background": "#1a1b26",
       "foreground": "#c0caf5",
@@ -168,6 +170,7 @@ export const SCHEMES: readonly ColorScheme[] = [
     "id": "catppuccin-latte",
     "name": "Catppuccin Latte",
     "shell": "light",
+    "selection": "blue",
     "terminal": {
       "background": "#eff1f5",
       "foreground": "#4c4f69",
@@ -195,6 +198,7 @@ export const SCHEMES: readonly ColorScheme[] = [
     "id": "one-light",
     "name": "One Light",
     "shell": "light",
+    "selection": "blue",
     "terminal": {
       "background": "#f9f9f9",
       "foreground": "#2a2c33",
@@ -222,6 +226,7 @@ export const SCHEMES: readonly ColorScheme[] = [
     "id": "solarized-light",
     "name": "Solarized Light",
     "shell": "light",
+    "selection": "blue",
     "terminal": {
       "background": "#fdf6e3",
       "foreground": "#657b83",
@@ -249,6 +254,7 @@ export const SCHEMES: readonly ColorScheme[] = [
     "id": "tokyo-night-day",
     "name": "Tokyo Night Day",
     "shell": "light",
+    "selection": "blue",
     "terminal": {
       "background": "#e1e2e7",
       "foreground": "#3760bf",

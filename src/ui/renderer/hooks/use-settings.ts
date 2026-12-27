@@ -1,34 +1,26 @@
+import { DUE_SOON_KIND_KEY } from "../../../shared/alerts-types.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getVendorOption } from "../constants.js";
-import { llmRouteModel } from "../../../shared/llm-vendor-defaults.js";
-import { isIpcErrorResult, type AppSettings, type AveApi } from "../types.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { projectChatModel } from "../../../shared/chat-model-projection.js";
+import { isIpcErrorResult, type AveApi } from "../types.js";
 import {
   canUseLlmVendorWithoutApiKey,
   DEFAULT_LLM_VENDOR,
   getLlmVendorSettings,
   narrowLlmVendor,
-  isLLMVendor,
   isLlmRouteRetirement,
-  isRetiredLlmModelMarker,
   type LLMVendor,
   type LlmRouteRetirement,
 } from "../../../shared/llm-vendor-defaults.js";
 import {
-  DEFAULT_SUBSCRIPTION_RUNTIME_CAPABILITIES,
   isSubscriptionRuntimeId,
-  subscriptionRuntimeDescriptor,
   type SubscriptionChatRuntimeSelection,
-  type SubscriptionRuntimeCapabilities,
-  type SubscriptionRuntimeId,
 } from "../../../shared/subscription-runtime.js";
-import { selectSubscriptionRuntimeUiPolicy, type SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
-import {
-  resolveContextWindowForRoute,
-  resolveRouteModelRetirement,
-  resolveSubscriptionImageTokenRoute,
-  type ResolvedOutputTokenLimit,
-  type RouteInputModalities,
+import { useSubscriptionRuntimePolicy } from "./use-subscription-runtime-policy.js";
+import type { SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
+import type {
+  ResolvedOutputTokenLimit,
+  RouteInputModalities,
 } from "../../../shared/context-budget.js";
 import { modelDeprecationForRoute, modelDeprecationKey, type ModelDeprecation } from "../../../shared/model-deprecation.js";
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
@@ -141,6 +133,13 @@ export interface UseSettingsResult {
   retiredLlmProvider: LlmRouteRetirement | null;
   /** The current, undismissed catalog deprecation for the saved API model. */
   deprecatedLlmModel: ModelDeprecation | null;
+  /** The person has not yet opened or cleared the notice about idle memory upkeep, and it is on. */
+  idleMemoryNoticeVisible: boolean;
+  /** The due-date reminder is on, so the same notice names it. */
+  dueSoonReminderOn: boolean;
+  /** The person has not used Ave yet while that notice was in the inbox. */
+  idleMemoryNoticeUndelivered: boolean;
+  markIdleMemoryNotice: (state: "delivered" | "seen") => Promise<void>;
   dismissDeprecatedLlmModel: () => Promise<void>;
   /** Single source of truth for selected subscription chat and attachment UX. */
   subscriptionRuntimePolicy: SubscriptionRuntimeUiPolicy;
@@ -175,7 +174,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean | undefined>(undefined);
   const [llmRoutePricing, setLlmRoutePricing] = useState<ModelPricingRoute>({});
   const [llmRouteModalities, setLlmRouteModalities] = useState<UseSettingsResult["llmRouteModalities"]>(undefined);
-  const [apiImageTokenRoute, setApiImageTokenRoute] = useState<ImageTokenRoute>({ kind: "conservative" });
+  const [llmImageTokenRoute, setLlmImageTokenRoute] = useState<ImageTokenRoute>({ kind: "conservative" });
   const [enableThinkingChat, setEnableThinkingChat] = useState<boolean>(true);
   const [busyEnterMode, setBusyEnterMode] = useState<"steer" | "queue">("steer");
   const [processingDisplayLevel, setProcessingDisplayLevel] = useState<ProcessingDisplayLevel>(
@@ -183,13 +182,12 @@ export function useSettings(api: AveApi): UseSettingsResult {
   );
   const [llmReadyWithoutApiKey, setLlmReadyWithoutApiKey] = useState(false);
   const [retiredLlmProvider, setRetiredLlmProvider] = useState<LlmRouteRetirement | null>(null);
+  const [idleMemoryNoticeVisible, setIdleMemoryNoticeVisible] = useState(false);
+  const [dueSoonReminderOn, setDueSoonReminderOn] = useState(false);
+  const [idleMemoryNoticeUndelivered, setIdleMemoryNoticeUndelivered] = useState(false);
   const [deprecatedLlmModel, setDeprecatedLlmModel] = useState<ModelDeprecation | null>(null);
   const [activeSubscriptionRuntime, setActiveSubscriptionRuntime] =
     useState<SubscriptionChatRuntimeSelection | null>(null);
-  const [subscriptionRuntimeCapabilities, setSubscriptionRuntimeCapabilities] =
-    useState<SubscriptionRuntimeCapabilities | null>(null);
-  const [subscriptionRuntimeProvableOnUse, setSubscriptionRuntimeProvableOnUse] = useState(false);
-  const [subscriptionStatusRevision, setSubscriptionStatusRevision] = useState(0);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [activeChatModel, setActiveChatModel] = useState<ActiveChatModel | null>(null);
   // Guard late callbacks firing after unmount (matches pattern in renderer.tsx where this state lived before the hook
@@ -197,8 +195,6 @@ export function useSettings(api: AveApi): UseSettingsResult {
   const isMountedRef = useRef(true);
   const snapshotRevisionRef = useRef(0);
   const activeSubscriptionRuntimeRef = useRef<SubscriptionChatRuntimeSelection | null>(null);
-  const subscriptionStatusRequestRef = useRef(0);
-  const subscriptionStatusRevisionByProviderRef = useRef(new Map<string, number>());
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -214,15 +210,8 @@ export function useSettings(api: AveApi): UseSettingsResult {
       setLlmVendor(provider);
       setActiveChatModel((current) =>
         JSON.stringify(current) === JSON.stringify(settings.activeChatModel) ? current : settings.activeChatModel);
-      const routeModel = llmRouteModel(
-        block,
-        provider === "openai-compatible" ? settings.llm.marketplaceProviderPresetId : undefined,
-      );
-      setLlmModel(routeModel);
-      const route = resolveContextWindowForRoute(
-        { ...settings.llm, provider },
-        settings.marketplace?.installedProviderPresets,
-      );
+      const route = projectChatModel(settings.llm, settings.marketplace?.installedProviderPresets);
+      setLlmModel(route.model);
       // A saved price correction arrives as a settings snapshot; the list in force is main's answer, which the environment can
       // override.
       void syncPricingOverrides(api).catch((error: unknown) => {
@@ -231,18 +220,13 @@ export function useSettings(api: AveApi): UseSettingsResult {
       setLlmContextWindow(route.contextWindow);
       setLlmOutputTokenLimit(route.output);
       setLlmInputLimit(route.inputLimit);
-      const nextRoutePricing: ModelPricingRoute = {
-        ...(route.baseUrl !== undefined ? { baseUrl: route.baseUrl } : {}),
-        ...(route.reportedPricing !== undefined ? { reported: route.reportedPricing } : {}),
-        ...(route.reportedPricingEndpoint !== undefined ? { reportedAt: route.reportedPricingEndpoint } : {}),
-      };
       // Content-compared: every settings broadcast resolves a fresh object, and a new identity would re-render every chat tile
       // for the same route.
       setLlmRoutePricing((current) =>
-        JSON.stringify(current) === JSON.stringify(nextRoutePricing) ? current : nextRoutePricing);
-      setLlmRouteModalities(route.inputModalities !== undefined ? { inputModalities: route.inputModalities } : {});
+        JSON.stringify(current) === JSON.stringify(route.pricing) ? current : route.pricing);
+      setLlmRouteModalities(route.modalities);
       // Content-compared for the same reason as the pricing route.
-      setApiImageTokenRoute((current) =>
+      setLlmImageTokenRoute((current) =>
         JSON.stringify(current) === JSON.stringify(route.imageTokenRoute) ? current : route.imageTokenRoute);
       setEnableThinkingChat(block.enableThinking);
       setProcessingDisplayLevel(
@@ -262,20 +246,15 @@ export function useSettings(api: AveApi): UseSettingsResult {
       const nextNotice = deprecation && !settings.llm.dismissedModelDeprecations?.some((entry) => modelDeprecationKey(entry) === key)
         ? deprecation : null;
       setDeprecatedLlmModel((current) => current && nextNotice && modelDeprecationKey(current) === key ? current : nextNotice);
+      setDueSoonReminderOn(settings.alerts?.kinds[DUE_SOON_KIND_KEY]?.enabled === true);
+      setIdleMemoryNoticeUndelivered(settings.system?.idleMemoryNoticeSeen === undefined);
+      setIdleMemoryNoticeVisible(settings.system?.idleMemoryNoticeSeen !== true
+        && (settings.features?.idlePreferenceRefresh === true || settings.features?.idleMemoryConsolidation === true));
       const nextSubscriptionRuntime = activeSubscriptionRuntimeFromSettings(settings);
-      const runtimeChanged = !sameSubscriptionRuntime(
-        activeSubscriptionRuntimeRef.current,
-        nextSubscriptionRuntime,
-      );
       activeSubscriptionRuntimeRef.current = nextSubscriptionRuntime;
       setActiveSubscriptionRuntime((current) =>
         sameSubscriptionRuntime(current, nextSubscriptionRuntime) ? current : nextSubscriptionRuntime,
       );
-      if (runtimeChanged) {
-        subscriptionStatusRequestRef.current += 1;
-        setSubscriptionRuntimeCapabilities(null);
-        setSubscriptionRuntimeProvableOnUse(false);
-      }
       setSettingsLoaded(true);
     },
     [api],
@@ -299,6 +278,12 @@ export function useSettings(api: AveApi): UseSettingsResult {
     await refresh();
   }, [api, deprecatedLlmModel, refresh]);
 
+  const markIdleMemoryNotice = useCallback(async (state: "delivered" | "seen") => {
+    const result = await api.updateSettings({ system: { idleMemoryNoticeSeen: state === "seen" } });
+    if (isIpcErrorResult(result)) throw new Error(result.error);
+    await refresh();
+  }, [api, refresh]);
+
   // Subscribe before the initial read so a cross-window update cannot be missed between getSettings() and listener
   // registration. The revision guard prevents a slow initial read from overwriting a newer broadcast snapshot.
   useEffect(() => {
@@ -316,59 +301,6 @@ export function useSettings(api: AveApi): UseSettingsResult {
       .catch(() => {});
     return unsubscribe;
   }, [api, applySettingsSnapshot]);
-
-  useEffect(() => {
-    return api.onSubscriptionRuntimeStatusUpdated((event) => {
-      const activeRuntime = activeSubscriptionRuntimeRef.current;
-      if (!activeRuntime || activeRuntime.provider !== event.provider) return;
-      const previousRevision =
-        subscriptionStatusRevisionByProviderRef.current.get(event.provider) ?? 0;
-      if (event.revision <= previousRevision) return;
-      subscriptionStatusRevisionByProviderRef.current.set(event.provider, event.revision);
-      // Invalidate synchronously before React schedules the re-probe. A status response that was already in flight must not put
-      // stale capabilities back after logout, login, verification, or a runtime reconfiguration.
-      subscriptionStatusRequestRef.current += 1;
-      setSubscriptionRuntimeCapabilities(null);
-      setSubscriptionRuntimeProvableOnUse(false);
-      setSubscriptionStatusRevision(event.revision);
-    });
-  }, [api]);
-
-  useEffect(() => {
-    if (!activeSubscriptionRuntime) {
-      subscriptionStatusRequestRef.current += 1;
-      setSubscriptionRuntimeCapabilities(null);
-      setSubscriptionRuntimeProvableOnUse(false);
-      return;
-    }
-
-    const provider = activeSubscriptionRuntime.provider;
-    setSubscriptionRuntimeCapabilities(null);
-    setSubscriptionRuntimeProvableOnUse(false);
-    let poll: number | undefined;
-    const readStatus = async (refresh = false): Promise<void> => {
-      window.clearTimeout(poll);
-      const request = ++subscriptionStatusRequestRef.current;
-      const result = await (refresh
-        ? api.subscriptionRuntimeStatus(provider, { refresh: true })
-        : api.subscriptionRuntimeStatus(provider)).catch(() => null);
-      if (!isMountedRef.current || request !== subscriptionStatusRequestRef.current) return;
-      const status = result?.ok && result.status.provider === provider ? result.status : null;
-      if (status?.connection === "pending" || status?.pendingLogin != null) {
-        poll = window.setTimeout(() => void readStatus(), 3_000);
-      }
-      setSubscriptionRuntimeProvableOnUse(status?.runtime === "ready" && status.connection === "connected");
-      setSubscriptionRuntimeCapabilities(status?.capabilities ?? DEFAULT_SUBSCRIPTION_RUNTIME_CAPABILITIES);
-    };
-    const handleFocus = () => void readStatus(true);
-    void readStatus();
-    window.addEventListener("focus", handleFocus);
-    return () => {
-      window.clearTimeout(poll);
-      window.removeEventListener("focus", handleFocus);
-      subscriptionStatusRequestRef.current += 1;
-    };
-  }, [api, activeSubscriptionRuntime, subscriptionStatusRevision]);
 
   const toggleThinking = useCallback(
     async (next: boolean) => {
@@ -406,20 +338,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
     [api, settingsLoaded],
   );
 
-  const subscriptionRuntimePolicy = useMemo(
-    () => selectSubscriptionRuntimeUiPolicy({
-      activeSubscriptionRuntime,
-      settingsLoaded,
-      capabilities: subscriptionRuntimeCapabilities,
-      provableOnUse: subscriptionRuntimeProvableOnUse,
-    }),
-    [activeSubscriptionRuntime, settingsLoaded, subscriptionRuntimeCapabilities, subscriptionRuntimeProvableOnUse],
-  );
-
-  const llmImageTokenRoute = useMemo(
-    () => activeSubscriptionRuntime ? resolveSubscriptionImageTokenRoute(activeSubscriptionRuntime) : apiImageTokenRoute,
-    [activeSubscriptionRuntime, apiImageTokenRoute],
-  );
+  const subscriptionRuntimePolicy = useSubscriptionRuntimePolicy(api, activeSubscriptionRuntime, settingsLoaded);
 
   return {
     llmVendor,
@@ -437,6 +356,10 @@ export function useSettings(api: AveApi): UseSettingsResult {
     llmReadyWithoutApiKey,
     retiredLlmProvider,
     deprecatedLlmModel,
+    idleMemoryNoticeVisible,
+    idleMemoryNoticeUndelivered,
+    dueSoonReminderOn,
+    markIdleMemoryNotice,
     dismissDeprecatedLlmModel,
     subscriptionRuntimePolicy,
     activeSubscriptionRuntime: subscriptionRuntimePolicy.activeSubscriptionRuntime,
@@ -448,103 +371,4 @@ export function useSettings(api: AveApi): UseSettingsResult {
     settingsLoaded,
     activeChatModel,
   };
-}
-
-interface ApiModelCardChoice {
-  kind: "api";
-  vendor: LLMVendor;
-  vendorLabel: string;
-  modelId: string;
-  /** The model the chat is on right now. */
-  current: boolean;
-}
-
-/**
- * The card's row for an active subscription runtime. A subscription session
- * has exactly one active route, and this is it — it is never one of several
- * candidates, so `current` is always `true` and it is never clickable.
- * `modelId` is null when the runtime has no model of its own to name (see
- * `SubscriptionRuntimeDescriptor.supportsModelSelection`).
- */
-interface SubscriptionModelCardChoice {
-  kind: "subscription";
-  provider: SubscriptionRuntimeId;
-  vendorLabel: string;
-  modelId: string | null;
-  current: true;
-}
-
-export type ModelCardChoice = ApiModelCardChoice | SubscriptionModelCardChoice;
-
-/** Show the active runtime as checked and API pins as alternatives; resolve pins against offered models and retain user
- * order. */
-export function modelCardChoices(llm: AppSettings["llm"], activeChatModel: ActiveChatModel): ModelCardChoice[] {
-  const pinned = llm.pinnedModels ?? [];
-  const offered = new Map<string, Set<LLMVendor>>();
-  const active = llm.provider;
-  const marker = isRetiredLlmModelMarker(llm.retiredProvider) ? llm.retiredProvider : null;
-  // A pin saves the vendor and model on its configured route, independently of which cached endpoint offered it.
-  const retired = (vendor: LLMVendor, modelId: string) =>
-    (marker !== null && marker.vendor === vendor && marker.model === modelId) ||
-    resolveRouteModelRetirement({ ...llm, provider: vendor }, undefined, modelId) !== undefined;
-  const activeBlock = llm.vendors[active];
-  const currentModel = activeBlock && llmRouteModel(
-    activeBlock,
-    active === "openai-compatible" ? llm.marketplaceProviderPresetId : undefined,
-  );
-  const offer = (vendor: LLMVendor, modelId: string) => {
-    let models = offered.get(modelId);
-    if (!models) {
-      models = new Set();
-      offered.set(modelId, models);
-    }
-    models.add(vendor);
-  };
-  // Synced catalogues first: a model a provider actually answered with belongs
-  // to THAT provider, and `offered` keeps insertion order — offering the active
-  // vendor's bundled line first made a pin resolve to whichever vendor happens
-  // to be active rather than to the one serving it.
-  for (const entry of Object.values(llm.modelListCache ?? {})) {
-    // The cache is persisted host data keyed by vendor string; only entries naming a known vendor can be offered as a pick.
-    if (!isLLMVendor(entry.vendor)) continue;
-    for (const modelId of entry.models) offer(entry.vendor, modelId);
-  }
-  for (const modelId of getVendorOption(active).modelOptions) {
-    offer(active, modelId);
-  }
-  // A saved subscription keeps the stored API choice unchecked, even when the subscription is disconnected.
-  const activeRuntime = llm.activeChatRuntime;
-  const subscription = activeRuntime?.kind === "subscription" ? activeRuntime : null;
-  const choices: ModelCardChoice[] = [];
-  for (const modelId of pinned) {
-    for (const vendor of offered.get(modelId) ?? []) {
-      if (retired(vendor, modelId)) continue;
-      choices.push({
-        kind: "api",
-        vendor,
-        vendorLabel: getVendorOption(vendor).label,
-        modelId,
-        // A pinned API model can equal the vendor/model the settings still hold for the API path even while a subscription runtime
-        // is what the chat is actually on — that stale match is not "current".
-        current: subscription === null && !llm.retiredProvider && vendor === active && modelId === currentModel,
-      });
-    }
-  }
-  // A retired vendor leaves its configured model as an unselected candidate; a retired model is not offered at all.
-  if (subscription === null && currentModel && !retired(active, currentModel) && !choices.some((choice) =>
-    choice.kind === "api" && choice.vendor === active && choice.modelId === currentModel
-  )) {
-    choices.unshift({ kind: "api", vendor: active, vendorLabel: getVendorOption(active).label, modelId: currentModel, current: !llm.retiredProvider });
-  }
-  if (activeChatModel?.kind === "subscription" && activeChatModel.provider === subscription?.provider
-    && isSubscriptionRuntimeId(activeChatModel.provider)) {
-    choices.unshift({
-      kind: "subscription",
-      provider: activeChatModel.provider,
-      vendorLabel: subscriptionRuntimeDescriptor(activeChatModel.provider).planName,
-      modelId: activeChatModel.model,
-      current: true,
-    });
-  }
-  return choices;
 }

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger } from "../lib/logger.js";
 import { TailnetOwnerIdentityError } from "./tailnet-owner-identity.js";
-import type { TailnetOwnerIdentityErrorCode } from "../shared/tailnet-sharing.js";
+import { isTailnetShareOver, type TailnetOwnerIdentityErrorCode } from "../shared/tailnet-sharing.js";
 // Pairing identifies an account without granting transcript or control access; an exact current conversation needs a separate bounded share. Never
 // persist raw logins, invite codes, or conversation IDs.
 import { randomBytes as nodeRandomBytes, randomUUID as nodeRandomUuid } from "node:crypto";
@@ -25,7 +25,6 @@ const DEFAULT_INVITE_TTL_MS = 10 * 60 * 1_000;
 const DEFAULT_PENDING_TTL_MS = 10 * 60 * 1_000;
 const DEFAULT_SHARE_TTL_MS = 8 * 60 * 60 * 1_000;
 const MAX_INVITE_TTL_MS = 24 * 60 * 60 * 1_000;
-const MAX_SHARE_TTL_MS = 24 * 60 * 60 * 1_000;
 const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 const MAX_INVITATIONS = 64;
 const MAX_PAIRINGS = 128;
@@ -50,7 +49,8 @@ export interface TailnetPairingClaim {
 }
 
 export interface TailnetPairingShareAuthority {
-  readonly expiresAt: number;
+  /** Null: until the owner ends it. */
+  readonly expiresAt: number | null;
   readonly actorId: TailnetShareActorId;
   readonly pairing: TailnetPairingShareBinding;
   readonly permission: TailnetSharePermission;
@@ -71,7 +71,7 @@ interface TailnetOwnerShareSummary {
   readonly pairingId: string;
   readonly actorFingerprint: string;
   readonly permission: TailnetSharePermission;
-  readonly expiresAt: number;
+  readonly expiresAt: number | null;
 }
 
 export interface TailnetOwnerSharingSnapshot {
@@ -122,7 +122,7 @@ interface StoredShare {
   readonly scope: string;
   readonly permission: TailnetSharePermission;
   readonly createdAt: number;
-  readonly expiresAt: number;
+  readonly expiresAt: number | null;
   readonly state: "active" | "revoked" | "expired";
   readonly epoch: number;
   readonly terminalAt: number | null;
@@ -216,8 +216,7 @@ function validShare(value: unknown): value is StoredShare {
     || !isUuid(value.scope)
     || (value.permission !== "observe" && value.permission !== "control")
     || !isNonNegativeSafeInteger(value.createdAt)
-    || !isNonNegativeSafeInteger(value.expiresAt)
-    || value.expiresAt <= value.createdAt
+    || !(value.expiresAt === null || (isNonNegativeSafeInteger(value.expiresAt) && value.expiresAt > value.createdAt))
     || !["active", "revoked", "expired"].includes(String(value.state))
     || !isPositiveSafeInteger(value.epoch)
     || !(value.terminalAt === null || isNonNegativeSafeInteger(value.terminalAt))
@@ -365,7 +364,7 @@ function prune(state: StoreState, now: number): { readonly state: StoreState; re
     const pairing = pairsById.get(entry.pairingId);
     if (
       entry.state !== "active"
-      || (entry.expiresAt > now
+      || (!isTailnetShareOver(entry.expiresAt, now)
         && pairing?.state === "active"
         && pairing.epoch === entry.pairingEpoch)
     ) {
@@ -466,7 +465,7 @@ export class TailnetPairingShareStore {
     if (
       !/^[a-z0-9][a-z0-9._-]{0,127}\.json$/i.test(this.fileName)
       || !validDuration(this.invitationTtlMs, MAX_INVITE_TTL_MS)
-      || !validDuration(this.shareTtlMs, MAX_SHARE_TTL_MS)
+      || !isPositiveSafeInteger(this.shareTtlMs)
     ) {
       throw fail();
     }
@@ -647,15 +646,16 @@ export class TailnetPairingShareStore {
     pairingId: string;
     conversationId: string;
     permission?: TailnetSharePermission;
-    ttlMs?: number;
+    /** Null: until the owner ends it. */
+    ttlMs?: number | null;
   }>): Promise<TailnetPairingShareAuthority | null> {
     const permission = input.permission ?? "observe";
-    const ttlMs = input.ttlMs ?? this.shareTtlMs;
+    const ttlMs = input.ttlMs === undefined ? this.shareTtlMs : input.ttlMs;
     if (
       !isUuid(input.pairingId)
       || !conversationId(input.conversationId)
       || (permission !== "observe" && permission !== "control")
-      || !validDuration(ttlMs, MAX_SHARE_TTL_MS)
+      || !(ttlMs === null || isPositiveSafeInteger(ttlMs))
     ) {
       return null;
     }
@@ -688,7 +688,7 @@ export class TailnetPairingShareStore {
         scope: this.nextUuid(),
         permission,
         createdAt: now,
-        expiresAt: addDuration(now, ttlMs),
+        expiresAt: ttlMs === null ? null : addDuration(now, ttlMs),
         state: "active",
         epoch: 1,
         terminalAt: null,
@@ -773,7 +773,7 @@ export class TailnetPairingShareStore {
       && entry.pairingEpoch === pairing.epoch
       && entry.actorId === resolvedActorId
       && entry.conversationDigest === targetDigest
-      && entry.expiresAt > now
+      && !isTailnetShareOver(entry.expiresAt, now)
       && permits(entry.permission, required)
     ));
     return share
@@ -823,7 +823,7 @@ export class TailnetPairingShareStore {
           claimedAt: entry.createdAt,
         })),
       shares: state.shares
-        .filter((entry) => entry.state === "active" && entry.expiresAt > now)
+        .filter((entry) => entry.state === "active" && !isTailnetShareOver(entry.expiresAt, now))
         .map((entry) => Object.freeze({
           id: entry.id,
           pairingId: entry.pairingId,

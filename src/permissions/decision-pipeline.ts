@@ -12,6 +12,11 @@ export type PermissionPipelineOutcome = "allow" | "sandbox-auto" | "ask" | "ask-
 const PERMISSION_FLOOR_CODES = ["protected-path", "critical-delete", "project-escape", "other-principal", "sandbox-unavailable", "shell-analysis-limit"] as const;
 export type PermissionFloorCode = typeof PERMISSION_FLOOR_CODES[number];
 
+/** The floor of a turn that holds another principal's content; `fromFileReads` when that is only what its own file reads returned. */
+export function otherPrincipalFloor(reason: string, fromFileReads: boolean | undefined): NonNullable<PermissionDecisionRequest["floor"]> {
+  return { code: "other-principal", reason, ...(fromFileReads ? { fromFileReads: true as const } : {}) };
+}
+
 /** A result's reason code when it names a floor; other reason codes (rule asks, file-write …) are not floors. */
 /** The no-sandbox floor's generic English reason; a specific cause carries its own localized sentence instead. */
 export const SANDBOX_UNAVAILABLE_REASON = "The OS sandbox is unavailable, so this shell command would run without isolation; it needs your approval once or for this session.";
@@ -24,6 +29,8 @@ export interface PermissionDecisionRequest {
   tool: { name: string; source: ToolSource; kind: ToolCategory | "mcp" | "file-write"; readOnlyHint?: boolean };
   mode: ExecutionMode;
   headless: boolean;
+  /** A page of an installed extension calls that extension's own tool, which is not declared irreversible (owner decision 2026-12-24). */
+  ownExtensionPage?: true;
   // A headless Git Bash route with verified home privacy can report a missing saved rule.
   headlessGitBashHost?: true;
   unattended?: UnattendedStageEntry;
@@ -41,10 +48,12 @@ export interface PermissionDecisionRequest {
   paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write" }[];
   admissionDenial?: { code: string; reason: string };
   /** A critical-delete floor names the root it deletes in target; its reason may be a sentence. */
-  floor?: { code: PermissionFloorCode; reason: string; target?: string };
+  floor?: { code: PermissionFloorCode; reason: string; target?: string; /** Set on an other-principal floor that only the turn's own file reads raised. */ fromFileReads?: true };
   shellAnalysisLimited?: true;
   // The floor is sandbox-unavailable with no other floor behind it, so its card may offer "This session".
   floorSessionEligible?: true;
+  // Only the turn's own file reads raised the floor of this write outside the project, so its card may offer "This conversation".
+  conversationOffered?: true;
   // The floor the sandbox-unavailable floor stands in front of; it keeps the card from offering "This session".
   competingFloor?: { code: PermissionFloorCode; reason: string };
   exfiltration?: { reason: string };
@@ -64,7 +73,7 @@ export interface PermissionDecisionRequest {
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
   fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean; headlessEdit?: { targetEligible: boolean; projectGrant?: string; approvalGeneration?: string } };
-  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true };
+  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; /** A path the command uses could not be read from its text. */ unresolvedPath?: true; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true; /** Allow mode: nothing but everyday git work and new repositories. */ gitWorkOnly?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
   agentBrowser?: true;
@@ -209,6 +218,10 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     return { outcome: "ask", reasonCode: "rule-ask", reason: request.rules.ask };
   }
   if (request.headless && request.shell?.ordinaryHost && !request.userOwnedSurface && !request.agentBrowser) {
+    // Owner decision 2026-12-25: everyday git work and a new repository in Allow mode need no saved rule.
+    if (request.mode === "allow" && request.shell.gitWorkOnly && request.ruleAnalysisAsk === undefined && !request.exfiltration && !request.secretRead) {
+      return applyMode(request, "shell-approval", "This shell action requires approval.");
+    }
     return request.ruleAnalysisAsk !== undefined || request.rules?.savedHostAllow === undefined
       ? { outcome: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }
       : { outcome: "allow", reasonCode: HEADLESS_HOST_RULE_REASON_CODE, reason: "A current saved allow rule matches the host command." };
@@ -245,6 +258,9 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   }
   if (request.exfiltration) return applyMode(request, "exfiltration-guardrail", request.exfiltration.reason);
   if (request.secretRead) return applyMode(request, "secret-read", "Reading this secret file requires approval.");
+  if (request.ownExtensionPage && request.tool.source === "plugin") {
+    return { outcome: "allow", reasonCode: "own-extension-page", reason: "The installed extension's own page calls its own tool." };
+  }
   if (request.tool.kind === "mcp" || request.tool.source === "mcp") {
     return request.tool.readOnlyHint === true
       ? { outcome: "allow", reasonCode: "read-only-tool", reason: "The tool declares a read-only action." }

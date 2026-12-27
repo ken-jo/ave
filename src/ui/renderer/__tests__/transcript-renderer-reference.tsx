@@ -107,7 +107,6 @@ interface TranscriptActionProps {
   onReturnHere?: (idx: number) => void | Promise<{ ok: boolean }>;
   onToggleStar?: (idx: number) => void | Promise<void>;
   onRetryEffort?: () => void | Promise<void>;
-  onFeedback?: (messageIdx: number, rating: "up" | "down", reason?: string) => void | Promise<void>;
   handleEnterView?: (compactNum: number) => Promise<void> | void;
   handleBranchFrom?: (compactNum: number) => Promise<void> | void;
 }
@@ -274,7 +273,6 @@ export function TranscriptRenderer({
   const onReturnHere = actions?.onReturnHere;
   const onToggleStar = actions?.onToggleStar;
   const onRetryEffort = actions?.onRetryEffort;
-  const onFeedback = actions?.onFeedback;
   const handleEnterView = actions?.handleEnterView;
   const handleBranchFrom = actions?.handleBranchFrom;
 
@@ -980,7 +978,6 @@ export function TranscriptRenderer({
             isStarred={!!isEntryStarred(idx)}
             copyText={assistantCopyText(entry)}
             actions={barActions}
-            onFeedback={canMutate && onFeedback ? (rating, reason) => void onFeedback(idx, rating, reason) : undefined}
           />
         </div>
       );
@@ -1014,7 +1011,6 @@ export function TranscriptRenderer({
     handleEnterView,
     isEntryStarred,
     onEditSave,
-    onFeedback,
     onFork,
     onRetryEffort,
     onReturnHere,

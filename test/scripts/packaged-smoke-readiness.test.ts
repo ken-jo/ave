@@ -10,12 +10,14 @@ const {
   readProductionLogsSince,
   reachedBootReadiness,
   snapshotProductionLogs,
+  undrawnInterfaceFailure,
 } = require("../../scripts/lib/packaged-smoke-readiness.mjs") as {
   bootReadinessTimestamp: (logText: string) => number | null;
   launchSucceeded: (outcome: { ready: boolean; timedOut: boolean; code: number | null; signal: string | null }) => boolean;
   readProductionLogsSince: (home: string, snapshot: Map<string, number>) => string;
   reachedBootReadiness: (logText: string) => boolean;
   snapshotProductionLogs: (home: string) => Map<string, number>;
+  undrawnInterfaceFailure: (logText: string) => string | null;
 };
 
 const homes: string[] = [];
@@ -42,6 +44,17 @@ describe("packaged launch readiness", () => {
     ["boot then exit non-zero", { ready: true, timedOut: false, code: 1, signal: null }, false],
   ] as const)("%s", (_name, outcome, accepted) => {
     expect(launchSucceeded(outcome)).toBe(accepted);
+  });
+
+  it("refuses a ready app whose window drew nothing", () => {
+    // The records CI logged for a build whose window stayed empty.
+    const ready = '{"level":30,"time":1798097012194,"pid":4527,"module":"ave","msg":"boot: ready (53 tools, 0 plugins, 0 mcp)"}\n';
+    const loaded = `${ready}{"level":30,"time":1798097012890,"pid":4527,"module":"ave","reason":"bootstrap-complete","msg":"main interface loaded"}\n`;
+    const drawn = `${loaded}{"level":30,"time":1798097013300,"pid":4527,"module":"ave","reason":"bootstrap-complete","msg":"main interface drawn"}\n`;
+    expect(reachedBootReadiness(loaded)).toBe(true);
+    expect(undrawnInterfaceFailure(ready)).toBe("the main window never loaded its page");
+    expect(undrawnInterfaceFailure(loaded)).toBe("the main window loaded its page but drew nothing: the app shell never appeared in it");
+    expect(undrawnInterfaceFailure(drawn)).toBeNull();
   });
 
   it("requires a fresh readiness line for the upgrade launch", () => {

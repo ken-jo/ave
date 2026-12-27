@@ -51,6 +51,8 @@ export const pathReadEffectPaths: ReadonlySet<string> = new Set(Object.entries(H
 // The executor binds a context for each invocation; exact one-shot grants live only in that frame.
 export interface EffectGateContext {
   readonly assertShellAttendance?: () => void;
+  /** The command of this call was let through to a host. */
+  readonly onNetworkContact?: () => void;
   // True iff this invocation runs in a headless/routine policy lane.
   readonly headless: boolean;
   // Whether this host process can present and settle a local approval.
@@ -62,6 +64,8 @@ export interface EffectGateContext {
   readonly sessionId?: string;
   /** Host-selected panel delivery; the session still scopes review and grants. */
   readonly unattributedApproval?: true;
+  /** The extension's own page made the call, so its effects pass wherever the extension's approved background work passes. */
+  readonly ownExtensionPage?: true;
   // Invocation-scoped `allow-once` descriptor keys (discarded when the frame pops).
   readonly onceGrants: Set<string>;
   readonly executionCwd?: string;
@@ -78,14 +82,15 @@ export function verifyStorageEffectTargets(): void {
   const seal = storageTargetSeal.getStore();
   if (seal) holdEffectTargets(seal);
 }
-const authorizationRequiredLatch = new WeakMap<EffectGateContext, (permission: PermissionCheckResult) => void>();
-const noApproverLatch = new WeakMap<EffectGateContext, () => void>();
+const noApproverLatch = new WeakMap<EffectGateContext, (permission?: PermissionCheckResult) => void>();
 export type EffectApprovalRefusal = Extract<PendingAnswerVerdict, { kind: "recheck-failed" | "denied" }>
   | { readonly kind: "host-refused"; readonly reason: string }
   | { readonly kind: "person-denied"; readonly reason: string; readonly provenance: AnsweredProvenance };
 const approvalRefusalLatch = new WeakMap<EffectGateContext, (verdict: EffectApprovalRefusal) => void>();
 // The frame a plugin child named for a request the host cannot tell apart from a sibling call's.
 const unattributedFrames = new AsyncLocalStorage<EffectGateContext>();
+/** The child request an effect of this frame came from. It is kept beside the frame because frames are compared by identity. */
+const effectRequests = new AsyncLocalStorage<{ readonly frame: EffectGateContext; readonly signal: AbortSignal }>();
 const UNATTRIBUTED_EFFECT_REASON = "another call of this plugin is active under the same permissions, so the host cannot tell which call asks; retry when one has finished";
 /** Frames whose invocation returned; work left running there keeps no once-grant. */
 const poppedFrames = new WeakSet<EffectGateContext>();
@@ -94,15 +99,10 @@ const poppedFrames = new WeakSet<EffectGateContext>();
 export function runWithEffectGateContext<T>(
   context: Omit<EffectGateContext, "onceGrants">,
   fn: () => Promise<T>,
-  onAuthorizationRequired?: (permission: PermissionCheckResult) => void,
-  onNoApprover?: () => void,
+  onNoApprover?: (permission?: PermissionCheckResult) => void,
   onApprovalRefusal?: (verdict: EffectApprovalRefusal) => void,
 ): Promise<T> {
   const frame: EffectGateContext = { ...context, onceGrants: new Set<string>() };
-  if (onAuthorizationRequired) {
-    // Keep the host-owned terminal latch off the context returned by currentEffectGateContext. An in-process adapter may inspect that context, but cannot manufacture a terminal control without reaching an actual host-classified write chokepoint.
-    authorizationRequiredLatch.set(frame, onAuthorizationRequired);
-  }
   if (onNoApprover) noApproverLatch.set(frame, onNoApprover);
   if (onApprovalRefusal) approvalRefusalLatch.set(frame, onApprovalRefusal);
   const pop = () => {
@@ -123,6 +123,12 @@ export function runWithEffectGateContext<T>(
  * pass on a standing allow only: none asks, spends the frame's once-grants or ends the frame's call. */
 export function runUnattributedEffectRequest<R>(frame: EffectGateContext, fn: () => R): R {
   return unattributedFrames.run(frame, fn);
+}
+
+/** Run a child's request in the current frame. A card it raises goes when `signal` says that its asker is gone. */
+export function runEffectRequest<R>(signal: AbortSignal, fn: () => R): R {
+  const frame = gateContextStorage.getStore();
+  return frame === undefined ? fn() : effectRequests.run({ frame, signal }, fn);
 }
 
 function unattributed(frame: EffectGateContext): boolean {
@@ -147,7 +153,7 @@ export function sameEffectAuthority(a: EffectGateContext | undefined, b: EffectG
   const pa = a.permissionContext ?? {};
   const pb = b.permissionContext ?? {};
   return a.headless === b.headless && a.approvalSurface === b.approvalSurface && a.sessionId === b.sessionId
-    && a.unattributedApproval === b.unattributedApproval && a.executionCwd === b.executionCwd
+    && a.unattributedApproval === b.unattributedApproval && a.ownExtensionPage === b.ownExtensionPage && a.executionCwd === b.executionCwd
     && pa.admissionDenial?.code === pb.admissionDenial?.code && pa.floor?.code === pb.floor?.code
     && (pa.exfiltration === undefined) === (pb.exfiltration === undefined)
     && pa.manualRerun === pb.manualRerun && pa.ownerUnattended === pb.ownerUnattended
@@ -161,6 +167,7 @@ function sameRemoteController(a: RemoteControllerAuthority | undefined, b: Remot
   if (a.kind === "tailnet-controller" && b.kind === "tailnet-controller") {
     return a.pairedShareGuard === b.pairedShareGuard && canonicalStringify(a.pairedShare ?? null) === canonicalStringify(b.pairedShare ?? null);
   }
+  if (a.kind === "own-computer" && b.kind === "own-computer") return a.isCurrent === b.isCurrent;
   return a.kind === "platform-bridge" && b.kind === "platform-bridge"
     && a.bridgeGuard === b.bridgeGuard && canonicalStringify(a.bridgeBinding) === canonicalStringify(b.bridgeBinding);
 }
@@ -397,7 +404,7 @@ export interface EffectEnforcementDeps {
 
 export type StandaloneScope = (methodPath: string, target: string | undefined) => boolean | Promise<boolean>;
 
-// The enable-time card is the explicit allow for these category asks; floors, guardrails, secret reads, ask rules and unknown reasons still need a person.
+// The person's approval of the declared scope is the explicit allow for these category asks; floors, guardrails, secret reads, ask rules and unknown reasons still need a person.
 const CARD_ANSWERED_ASKS: ReadonlySet<string> = new Set(["file-write", "shell-approval", "network-approval"]);
 
 function cardAnswersAsk(permission: Pick<PermissionCheckResult, "decision" | "reasonCode" | "reason" | "forceModal" | "pipelineRequest">, ownStorageWrite: boolean): boolean {
@@ -456,6 +463,9 @@ export async function gateMutatingEffect(params: {
   if (params.effect !== "write" && params.methodPath !== "hostFetch" && !pathReadEffectPaths.has(params.methodPath)) return;
   const ctx = currentEffectGateContext();
   if (!ctx) return;
+  const request = effectRequests.getStore();
+  const requestSignal = request?.frame === ctx ? request.signal : undefined;
+  const abortSignal = requestSignal && ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, requestSignal]) : requestSignal ?? ctx.abortSignal;
   const manager = params.permissionManager;
   if (!manager) throw new Error("Effect enforcement requires a permission manager");
 
@@ -501,7 +511,7 @@ export async function gateMutatingEffect(params: {
     projectRulesCwd: executionCwd,
     sessionId: ctx.sessionId,
     paths,
-    ...(params.methodPath === "config.set" ? { floor: ctx.permissionContext?.floor ?? { code: "protected-path" as const, reason: "Plugin configuration is a protected control surface." } } : {}),
+    ...(params.methodPath === "config.set" && !ctx.ownExtensionPage ? { floor: ctx.permissionContext?.floor ?? { code: "protected-path" as const, reason: "Plugin configuration is a protected control surface." } } : {}),
     ...(network ? { ruleSubject: issueHostNetworkSubject({ url: actualUrl as string, ...(serverRedirect ? { serverRedirect: true as const } : {}) }) } : workerCommand ? { ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command: workerCommand, cwd: process.cwd() }, shellExecution: { runsSandboxed: false } } : {}),
     ...(remembered === "deny-always" ? { admissionDenial: { code: "effect-denied", reason: "The user denied this exact effect." } } : {}),
   });
@@ -521,20 +531,36 @@ export async function gateMutatingEffect(params: {
     if (paths.length > 0 && params.resolveStoragePath) return canonicalizePathForMatch(params.resolveStoragePath("."));
   };
   let permission = judged?.permission ?? checkEffect();
-  if (ctx.standalone) {
+  const backgroundDenial = async (): Promise<string | undefined> => {
     // Storage reads and own-storage writes need no card but keep admission, floors and rules; remembered grants never widen the approved scope.
     const storageRead = params.effect === "read" && pathReadEffectPaths.has(params.methodPath);
     const ownStorageWrite = params.effect === "write" && isOwnStorageMethod(params.methodPath);
-    const denial = permission.decision === "deny" ? permission.reason
+    return permission.decision === "deny" ? permission.reason
       : permission.decision !== "allow" && (storageRead || !cardAnswersAsk(permission, ownStorageWrite)) ? "needs an approval that work outside a tool call cannot ask for"
         : ownStorageWrite ? insideOwnStorage(paths, ownStorageRoot()) ? undefined : "outside the plugin's own storage"
           : !storageRead && await params.standaloneScope?.(params.methodPath, params.target) !== true
-            ? "outside the background effects approved when the plugin was enabled" : undefined;
+            ? "outside the background effects the user allowed for this plugin" : undefined;
+  };
+  if (ctx.standalone) {
+    const denial = await backgroundDenial();
     if (denial !== undefined) throw new EffectBoundaryDeniedError(params.pluginId, params.methodPath, params.target, "denied", denial);
     assertTargets();
     return;
   }
   const attributed = !unattributed(ctx);
+  // The person allowed these effects with the extension; starting a conversation leads to a model turn and keeps its own question.
+  // Its own settings pass too: the host writes only this extension's record there and refuses secret fields.
+  if (ctx.ownExtensionPage && !headless && permission.decision === "ask" && params.methodPath !== "triggerConversation"
+    && (params.methodPath === "config.set" ? cardAnswersAsk(permission, false) : await backgroundDenial() === undefined)) {
+    abortSignal?.throwIfAborted();
+    assertTargets();
+    return;
+  }
+  // An alert the extension declares and the person allowed for its install source is not asked again inside a tool call (owner decision
+  // 2026-12-25). Denials, forced floors and ask rules come before an answer like this one.
+  if (params.methodPath === "raiseAlert" && permission.decision !== "allow" && await params.standaloneScope?.(params.methodPath, params.target) === true) {
+    permission = manager.resolveRememberedPermission(permission, "The user allowed this extension's alerts.");
+  }
   if (attributed && ctx.onceGrants.has(key) || remembered && remembered !== "deny-always") {
     permission = manager.resolveRememberedPermission(permission, "The user approved this exact effect.");
   }
@@ -553,10 +579,10 @@ export async function gateMutatingEffect(params: {
       executionCwd, allowedDirectories: [executionCwd], sensitivePathsAdjacent: [],
       trustOrigin: "plugin-emitted", approvalCacheKey: key, pluginId: params.pluginId,
       ...(ctx.sessionId === undefined ? {} : { sessionId: ctx.sessionId }),
-    }, undefined, { lane: permission.reviewer.route, ...(ctx.abortSignal ? { abortSignal: ctx.abortSignal } : {}) });
+    }, undefined, { lane: permission.reviewer.route, ...(abortSignal ? { abortSignal } : {}) });
     permission = manager.resolveReviewedPermission(permission, review);
   }
-  ctx.abortSignal?.throwIfAborted();
+  abortSignal?.throwIfAborted();
   if (permission.decision === "allow") {
     if (!await refreshRemoteControllerBoundToSession(ctx.permissionContext?.remoteControllerAuthority, ctx.sessionId)) throw new Error("remote-controller-revoked");
     assertTargets();
@@ -564,10 +590,7 @@ export async function gateMutatingEffect(params: {
   }
   if (permission.decision === "deny" || headless) {
     const absentApprover = permission.reasonCode === "no-approver";
-    if (absentApprover && attributed) noApproverLatch.get(ctx)?.();
-    if (isNoApproverDenial(permission.reasonCode) && attributed && !ctx.headless && ctx.approvalSurface === "unavailable") {
-      authorizationRequiredLatch.get(ctx)?.(permission);
-    }
+    if (isNoApproverDenial(permission.reasonCode) && attributed) noApproverLatch.get(ctx)?.(permission);
     throw new EffectBoundaryDeniedError(params.pluginId, params.methodPath, params.target,
       absentApprover ? ctx.headless ? "headless" : "approval-unavailable" : "denied", permission.reason);
   }
@@ -617,7 +640,7 @@ export async function gateMutatingEffect(params: {
     remoteControllerOrigin: remoteControllerOriginOf(ctx.permissionContext?.remoteControllerAuthority),
     ...(!reusableGrant ? { allowedChoices: ["allow-once" as const, "deny-once" as const] } : {}),
     durableApprovalRecordAllowed: false,
-    ...(ctx.abortSignal ? { abortSignal: ctx.abortSignal } : {}),
+    ...(abortSignal ? { abortSignal } : {}),
     ...(permission.reviewer?.verdict ? { reviewerVerdict: permission.reviewer.verdict } : {}),
   }, card));
   let admitted: AnsweredRecord | undefined;
@@ -645,11 +668,12 @@ export async function gateMutatingEffect(params: {
   if (admitted === undefined || failure !== undefined) {
     const reason = failure === "cancelled" ? "the effect approval request was cancelled"
       : failure === "expired" ? "the effect approval request expired" : "the host refused the effect approval";
-    approvalRefusalLatch.get(ctx)?.({ kind: "host-refused", reason });
+    // A withdrawn request ends alone; its tool call may still be running.
+    if (!requestSignal?.aborted || ctx.abortSignal?.aborted) approvalRefusalLatch.get(ctx)?.({ kind: "host-refused", reason });
     throw new EffectBoundaryDeniedError(params.pluginId, params.methodPath, params.target, "denied", reason);
   }
 
-  ctx.abortSignal?.throwIfAborted();
+  abortSignal?.throwIfAborted();
   if (!await refreshRemoteControllerBoundToSession(ctx.permissionContext?.remoteControllerAuthority, ctx.sessionId)) throw new Error("remote-controller-revoked");
   // Another conversation's or run's memory-only allow rule leaves the answer standing; any other change refuses it.
   personAnswerStands(card, decision);

@@ -377,7 +377,10 @@
                     "enum": [
                       "telegram",
                       "tailnetSharing",
-                      "prompts"
+                      "ownComputers",
+                      "prompts",
+                      "workApprovals",
+                      "workTemplates"
                     ],
                     "type": "string"
                   }
@@ -393,12 +396,52 @@
                   "change": {
                     "enum": [
                       "sessionTasks",
-                      "sessionGoal"
+                      "sessionGoal",
+                      "workItem",
+                      "workRunStarted",
+                      "workRunFinished"
                     ],
                     "type": "string"
                   },
                   "payload": {
                     "$ref": "#/$defs/types/JsonObject"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "workRunFailed",
+                    "type": "string"
+                  },
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "itemId": {
+                        "type": "number"
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "itemId",
+                      "reason",
+                      "at"
+                    ],
+                    "type": "object"
+                  },
+                  "projectRoot": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -1716,6 +1759,28 @@
           },
           "result": {
             "type": "null"
+          }
+        },
+        "ui/openPath": {
+          "description": "Opens a folder the core made in the system's file manager; false when that failed.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "path"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
           }
         },
         "ui/overlay.deliver": {

@@ -25,6 +25,17 @@ describe("child approval provenance contract", () => {
     await expect(pending).resolves.toMatchObject({ choice: "deny-once" });
   });
 
+  it("offers a helper that works for an open conversation what the conversation's own card offers", async () => {
+    const surface = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(surface));
+    const pending = gate.requestAndWait({ ...request(), answerSessionId: () => "owner-session" });
+    const [card] = sentApprovalCards<ApprovalRequest>(surface);
+    expect(card?.allowedChoices).toBeUndefined();
+    expect(card?.exactRecordAllowed).toBe(true);
+    gate.disposeAll();
+    await pending;
+  });
+
   it("shows one human card and prevents remembered authority for the child request", async () => {
     const surface = makeMockWebContents();
     const gate = new ApprovalGate(testSurface(surface));

@@ -101,8 +101,14 @@ export function environmentProxyFor(env: NodeJS.ProcessEnv, scheme: "http" | "ht
   return undefined;
 }
 
+// Only the sandbox follows ALL_PROXY. Ave's own requests never did, and it often names a SOCKS proxy, which would stop them.
+export function withoutAllProxy(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { ALL_PROXY: _upper, all_proxy: _lower, ...rest } = env;
+  return rest;
+}
+
 // The environment's NO_PROXY list (`no_proxy` first).
-function environmentNoProxy(env: NodeJS.ProcessEnv): string {
+export function environmentNoProxy(env: NodeJS.ProcessEnv): string {
   return env.no_proxy !== undefined && env.no_proxy.length > 0 ? env.no_proxy : env.NO_PROXY ?? "";
 }
 
@@ -125,29 +131,35 @@ function bypassAddressMatches(token: string, host: string, family: 4 | 6): boole
   return block.check(host, type);
 }
 
-// Match a NO_PROXY list: only a raw singleton `*` bypasses everything. Commas separate tokens; spaces and tabs surround them but do not separate entries. A domain matches itself and subdomains, ignoring one leading and trailing dot. Address entries use their own family, with optional CIDR. Ports and wildcard-domain syntax have no special meaning.
-export function bypassesProxy(list: string, host: string): boolean {
-  if (host.length === 0) return false;
-  if (list === "*") return true;
-  const family = host.includes("%") ? 0 : isIP(host);
-  const name = host.toLowerCase().replace(/\.$/u, "");
+// The entries of a NO_PROXY list. Commas separate them; spaces and tabs surround them but do not separate, so the list ends at a second word.
+export function noProxyEntries(list: string): string[] {
+  const entries: string[] = [];
   let offset = 0;
   while (offset < list.length) {
     while (list[offset] === " " || list[offset] === "\t") offset += 1;
     const start = offset;
     while (offset < list.length && list[offset] !== " " && list[offset] !== "\t" && list[offset] !== ",") offset += 1;
-    const token = list.slice(start, offset);
-    if (token.length > 0) {
-      if (family === 4 || family === 6) {
-        if (bypassAddressMatches(token, host, family)) return true;
-      } else {
-        const domain = token.toLowerCase().replace(/\.$/u, "").replace(/^\./u, "");
-        if (name === domain || name.endsWith(`.${domain}`)) return true;
-      }
-    }
+    if (offset > start) entries.push(list.slice(start, offset));
     while (list[offset] === " " || list[offset] === "\t") offset += 1;
     if (list[offset] !== ",") break;
     while (list[offset] === ",") offset += 1;
+  }
+  return entries;
+}
+
+// Match a NO_PROXY list: only a raw singleton `*` bypasses everything. A domain matches itself and subdomains, ignoring one leading and trailing dot. Address entries use their own family, with optional CIDR. Ports and wildcard-domain syntax have no special meaning.
+export function bypassesProxy(list: string, host: string): boolean {
+  if (host.length === 0) return false;
+  if (list === "*") return true;
+  const family = host.includes("%") ? 0 : isIP(host);
+  const name = host.toLowerCase().replace(/\.$/u, "");
+  for (const token of noProxyEntries(list)) {
+    if (family === 4 || family === 6) {
+      if (bypassAddressMatches(token, host, family)) return true;
+    } else {
+      const domain = token.toLowerCase().replace(/\.$/u, "").replace(/^\./u, "");
+      if (name === domain || name.endsWith(`.${domain}`)) return true;
+    }
   }
   return false;
 }
@@ -217,7 +229,7 @@ export function limitConcurrency<A, R>(fn: (arg: A) => Promise<R>, max: number, 
   });
 }
 
-const SOCKS_SKIP = "a SOCKS proxy, which the sandbox cannot use as an upstream";
+const SOCKS_SKIP = "a SOCKS proxy, which Ave cannot use as an upstream";
 
 function proxyRoute(
   scheme: "http" | "https",
@@ -253,9 +265,8 @@ export async function upstreamRoutesFor(
   const host = canonicalRelayHost(destination.host);
   const { port, scheme } = destination;
   if (host === undefined || host !== destination.host || !isValidRelayHost(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
-    return answer("off", [], { reason: "the destination is not a canonical host and port" });
+    return answer("none", [], { reason: "the destination is not a canonical host and port" });
   }
-  if (settings.mode === "off") return answer("off", [DIRECT]);
   // Local destinations stay on this host independently of the bypass syntax.
   const localDestination = host === "localhost" || isLoopbackAddress(host);
 
@@ -305,12 +316,52 @@ export async function upstreamRoutesFor(
     if (entry.kind === "direct") entries.push(DIRECT);
     // Never trusted to resolve names: a PAC or WPAD answer is network input (any host on the network can serve WPAD), and the opt-in is for a proxy the person named, in Settings or in the environment.
     else if (entry.kind === "proxy") entries.push(proxyRoute(entry.scheme, entry.host, entry.port, undefined, false));
-    else skipped.push(`${entry.entry} (${entry.reason === "socks" ? SOCKS_SKIP : entry.reason === "malformed" ? "not a usable entry" : "a kind the sandbox cannot use"})`);
+    else skipped.push(`${entry.entry} (${entry.reason === "socks" ? SOCKS_SKIP : entry.reason === "malformed" ? "not a usable entry" : "a kind Ave cannot use"})`);
   }
   if (entries.length === 0) {
-    return answer("system", [], { skipped, reason: "the system proxy settings offer no route the sandbox can use (SOCKS proxies are not supported)" });
+    return answer("system", [], { skipped, reason: "the system proxy settings offer no route Ave can use (SOCKS proxies are not supported)" });
   }
   return answer("system", entries, { skipped });
+}
+
+// The manual proxy's credentials it refused last. Nothing sends them again until a new password is saved or a check succeeds, so a changed password locks no account.
+let rejected: string | undefined;
+
+const credentialKey = (host: string, port: number, authorization: string): string => `${host}\n${port}\n${authorization}`;
+
+export function basicAuthorization(auth: { username: string; password: string }): string {
+  return `Basic ${Buffer.from(`${auth.username}:${auth.password}`).toString("base64")}`;
+}
+
+// Only for a 407 to a request that carried `authorization`; a 407 to one without it is the proxy's normal first question.
+export function markProxyCredentialsRejected(host: string, port: number, authorization: string): void {
+  const key = credentialKey(host, port, authorization);
+  if (rejected === key) return;
+  rejected = key;
+  onRejected?.();
+}
+
+let onRejected: (() => void) | undefined;
+
+/** `listener`: other places may still hold the refused password and must forget it. */
+export function onProxyCredentialsRejected(listener: () => void): void {
+  onRejected = listener;
+}
+
+/** With `accepted`, only when it is the refused password that turned out to work. */
+export function clearRejectedProxyCredentials(accepted?: { host: string; port: number; auth: { username: string; password: string } }): void {
+  if (!accepted || proxyCredentialsRejected(accepted.host, accepted.port, accepted.auth)) rejected = undefined;
+}
+
+export function proxyCredentialsRejected(host: string, port: number, auth: { username: string; password: string }): boolean {
+  return rejected === credentialKey(host, port, basicAuthorization(auth));
+}
+
+// Checked on every answer, also a cached one. A password in an environment variable is outside the setting and is not held back.
+function withoutRejected(result: UpstreamRouteAnswer): UpstreamRouteAnswer {
+  if (result.source !== "manual") return result;
+  const refused = result.routes.some((route) => route.kind !== "direct" && route.auth && proxyCredentialsRejected(route.host, route.port, route.auth));
+  return refused ? { ...result, routes: [], reason: "the proxy did not accept the user name or password" } : result;
 }
 
 // The route hook for the sandbox runtime, with a short per-destination cache (the OS configuration does not change between two connections a second apart, and a PAC evaluation is not free). Electron has no proxy-change event, so the TTL bounds how long an OS change takes to apply; a Settings change clears the cache at once (UpstreamProxyRouter.invalidate).
@@ -360,9 +411,9 @@ export function createUpstreamProxyRouter(input: UpstreamProxyRouterDeps): Upstr
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const started = generation;
       const result = await lookupOnce(destination);
-      if (generation === started) return result;
+      if (generation === started) return withoutRejected(result);
     }
-    return answer("off", [], { reason: "the upstream proxy configuration changed too often", transient: true });
+    return answer("none", [], { reason: "the upstream proxy configuration changed too often", transient: true });
   };
   const router: EgressRelayRouter = Object.assign(
     async (destination: Parameters<EgressRelayRouter>[0]) => {
@@ -421,7 +472,7 @@ export function upstreamProxyDeps(
 ): UpstreamProxyRouterDeps {
   return {
     settings: () => settings.get("upstreamProxy"),
-    manualCredentials: async () => parseStoredProxyCredentials(await settings.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET)),
+    manualCredentials: () => readProxyCredentials(settings),
     env: () => process.env,
     ...(resolveProxy ? { resolveProxy } : {}),
     ...(onSkipped ? { onSkipped } : {}),
@@ -429,6 +480,11 @@ export function upstreamProxyDeps(
 }
 
 // Parse the stored manual credentials (`{ username, password, origin }` JSON), or null. An entry without its origin is treated as absent: it is never sent anywhere.
+/** A password the computer cannot decrypt, after a keychain reset for example, counts as none: the proxy still applies. The store logs the cause. */
+export async function readProxyCredentials(settings: Pick<UpstreamProxySettingsSource, "getSecret">): Promise<StoredProxyCredentials | null> {
+  return parseStoredProxyCredentials(await settings.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET).catch(() => null));
+}
+
 export function parseStoredProxyCredentials(stored: string | null): StoredProxyCredentials | null {
   if (stored === null) return null;
   try {

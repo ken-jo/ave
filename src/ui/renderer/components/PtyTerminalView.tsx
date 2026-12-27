@@ -19,6 +19,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { useSurfaceMount } from "../preview/surface-mounts.js";
 import type { TerminalControlAction, TerminalPurpose } from "../../../shared/terminal-session.js";
 import type { AttachTextResult } from "../preview/composer-targets.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 
 const NO_LIVE_STATE: LiveTerminalState = { session: null, control: null, blockRevision: 0, ended: null, inputNotice: null, sticky: null };
 const noLiveState = (): LiveTerminalState => NO_LIVE_STATE;
@@ -159,16 +160,17 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
     setControlNotice(null);
   }, [control]);
 
-  // Only a workspace mount of a shell that takes agent typing can receive approved commands; every other mount says it has no agent access.
-  const workspaceTyping = purpose === "workspace" && (control === null || control.agentInput === "supported");
+  // Only a workspace mount at the computer itself of a shell that takes agent typing can receive approved commands; every other mount says it has no agent access.
+  const reachable = purpose === "workspace" && !isRemoteMainWindow();
+  const workspaceTyping = reachable && (control === null || control.agentInput === "supported");
   // The header chip names that exposure in a word; its tooltip carries the full statement, what stays private, and why a shell takes no input.
   const access: TerminalPaneAccess = {
     chip: t("ptyTerminal.hostChip"),
-    detail: t(purpose !== "workspace" ? "ptyTerminal.hostChipAgentless" : workspaceTyping ? "ptyTerminal.hostChipApproval" : "ptyTerminal.hostChipNoAgentInput"),
+    detail: t(!reachable ? "ptyTerminal.hostChipAgentless" : workspaceTyping ? "ptyTerminal.hostChipApproval" : "ptyTerminal.hostChipNoAgentInput"),
     about: [
-      t(purpose !== "workspace" ? "ptyTerminal.hostBadge" : workspaceTyping ? "ptyTerminal.hostBadgeWorkspace" : "ptyTerminal.hostBadgeNoAgentInput"),
+      t(!reachable ? "ptyTerminal.hostBadge" : workspaceTyping ? "ptyTerminal.hostBadgeWorkspace" : "ptyTerminal.hostBadgeNoAgentInput"),
       t(workspaceTyping ? "ptyTerminal.workspaceEnvironment" : "ptyTerminal.manualEnvironment"),
-      ...(purpose === "workspace" && control !== null && control.agentInput !== "supported"
+      ...(reachable && control !== null && control.agentInput !== "supported"
         ? [t(control.agentInput === "powershell" ? "ptyTerminal.agentInputPowerShell" : "ptyTerminal.agentInputUnsupported")] : []),
     ],
   };

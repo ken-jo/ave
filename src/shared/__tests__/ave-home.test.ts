@@ -44,6 +44,7 @@ function nativeDescriptor(path: string, owner = OWNER_SID): windowsPathFacts.Win
       aces: [{ type: 0, flags: 3, mask: 0x1f01ff, sid: OWNER_SID }] } };
 }
 
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, execFileSync: vi.fn(actual.execFileSync), spawnSync: vi.fn(actual.spawnSync) };

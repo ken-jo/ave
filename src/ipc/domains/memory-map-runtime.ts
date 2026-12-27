@@ -25,22 +25,13 @@ const RETRIEVAL_SESSION_REQUEST_TIMEOUT_MS = 120_000;
 import { MemoryMapHost, MemoryMapHostError } from '../../main/memory-map/host.js';
 import { readGraphCatalog, memoryFacets, graphMemoryRevision, isGraphMemory, matchesGraphRecord, memoryMapScopeId, type ReadMemoryMapCatalog } from '../../main/memory-map/catalog.js';
 import { ProviderEmbeddings } from '../../main/memory-map/provider-embeddings.js';
-import { createMemoryProviderEgress } from '../../main/memory-map/provider-egress.js';
-import { getLlmVendorSettings, LLM_VENDORS } from '../../shared/llm-vendor-defaults.js';
+import { modelFileUrl } from '../../main/memory-map/model-manifest.js';
+import { createMemoryProviderEgress, MEMORY_EMBEDDING_ALLOWED_DOMAINS } from '../../main/memory-map/provider-egress.js';
 import { defaultWorkspaceProject } from '../../main/project-root-authorization.js';
 import type { NoteEntry } from '../../memory/memory-manager.js';
 import type { MemoryMapScopeResolver } from './memory-map-entry.js';
 
 // Loaded on the first memory-map request so the host, model manager and provider stay out of the main entry.
-const MEMORY_EMBEDDING_ALLOWED_DOMAINS = [
-  'api.openai.com',
-  'generativelanguage.googleapis.com',
-  ...LLM_VENDORS.flatMap(vendor => {
-    const url = getLlmVendorSettings(undefined, vendor).baseUrl;
-    return url?.startsWith('https:') ? [new URL(url).hostname] : [];
-  }),
-];
-
 type MemoryRetrievalRequest = z.infer<typeof MemoryRetrievalSchema>;
 type MemoryEmbeddingSettingsInput = z.infer<typeof MemoryEmbeddingSettingsSchema>;
 
@@ -66,7 +57,7 @@ export interface MemoryMapRuntime {
 
 /** `announce` tells the page behind a request how far its work is. */
 export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapScopeResolver, announce: (progress: MemoryProgressParams) => void): MemoryMapRuntime {
-  const send = createMemoryProviderEgress(deps.singleHopNetworkFetch, MEMORY_EMBEDDING_ALLOWED_DOMAINS, entry => {
+  const send = createMemoryProviderEgress(deps.providerFetch("vendor"), MEMORY_EMBEDDING_ALLOWED_DOMAINS, entry => {
     logPermissionEvent("memory_embeddings_network_decision", {
       sessionId: permissionLogId('memory-embeddings'),
       decision: entry.allowed ? 'allow' : 'deny',
@@ -78,6 +69,8 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
   let settingsWrite: Promise<unknown> = Promise.resolve();
   let buildRequest: number | undefined; let modelRequest: number | undefined;
   const model = new LocalModelManager({
+    // The host transport follows the configured proxy.
+    downloadFile: (name, signal) => deps.providerFetch("vendor")(modelFileUrl(name), { signal, redirect: 'follow' }),
     readPath: () => deps.settingsService.get('memoryEmbedding')?.localModelPath,
     savePath: path => deps.settingsService.set('memoryEmbedding', { ...deps.settingsService.get('memoryEmbedding'), localModelPath: path }),
     onProgress: status => { if (modelRequest !== undefined) announce({ request: modelRequest, of: 'model', progress: wireObject(status) }); },
@@ -144,7 +137,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
     const providers = await provider.providers();
     const namespace = provider.namespace();
     const consent = provider.currentConsent();
-    return { source: namespace.source, namespace, providers, providerAvailable: providers.some(value => value.models.length > 0), ...(consent ? { consent } : {}) };
+    return { source: namespace.source, namespace, providers, providerAvailable: providers.some(value => value.models.length > 0 || value.otherModels !== undefined), ...(consent ? { consent } : {}) };
   };
   return {
     get: scope => host.get(catalog(scope)),
@@ -197,7 +190,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
         await host.invalidate();
         if (generation !== settingsGeneration) throw new MemoryMapHostError('request-stale');
         provider.resume(); return settings();
-      });
+      }).finally(() => { if (generation === settingsGeneration) provider.resume(); });
       settingsWrite = pending;
       return pending;
     },

@@ -66,7 +66,7 @@ const ROLE_FLOOR = { text: 4.5, graphic: 3 } as const;
 /** Text on one specific fill: [ink, fill]. */
 const INK_PAIRS = [
   ["primary-foreground", "primary"], ["destructive-foreground", "destructive"], ["warning-foreground", "warning"],
-  ["success-foreground", "success"], ["info-foreground", "info"], ["selection-fg", "selection-bg"],
+  ["success-foreground", "success"], ["info-foreground", "info"],
   ["foreground", "kbd-bg"], ["muted-foreground", "kbd-bg"], ["foreground", "file-selection-bg"],
   ["file-add-fg", "file-add-bg"], ["file-delete-fg", "file-delete-bg"], ["file-modify-fg", "file-modify-bg"],
   ["file-session-fg", "file-session-bg"], ["file-reference-fg", "file-reference-bg"],
@@ -85,6 +85,14 @@ const SCROLLBAR_THUMB_ALPHA = (() => {
   return Number(match[1]);
 })();
 const SCROLLBAR_THUMB_FLOOR = 1.6;
+/** The alpha `::selection` draws selection-bg at: the rule must take it from the token the solver uses. */
+const SELECTION_WASH_ALPHA = (() => {
+  const token = /::selection\s*\{\s*background-color: hsl\(var\(--selection-bg\) \/ var\((--[a-z-]+)\)\);/.exec(readRepoFile("src/styles.css"))?.[1];
+  const alpha = Number(STATIC_DESIGN_TOKENS[token as keyof typeof STATIC_DESIGN_TOKENS]);
+  if (!(alpha > 0 && alpha <= 1)) throw new Error("styles.css must draw ::selection as selection-bg at a static design token's alpha");
+  return alpha;
+})();
+const SELECTION_WASH_FLOOR = 1.4;
 /**
  * Neighbouring depth grounds must stay apart, or the steps collapse into one flat colour in some scheme. A measured
  * minimum for a visible step, not a WCAG figure.
@@ -316,7 +324,7 @@ describe("curated color schemes", () => {
       for (const bg of backgrounds) expect(contrastRatio(rgbHex(tokens["ui-line"]), bg), `ui-line on ${bg}`).toBeGreaterThanOrEqual(3);
       for (const [bg, fg, minimum] of [
         ["background", "foreground", 4.5], ["card", "card-foreground", 4.5], ["popover", "popover-foreground", 4.5],
-        ["muted", "muted-foreground", 4.5], ["message-user-bg", "message-user-fg", 4.5], ["selection-bg", "selection-fg", 4.5],
+        ["muted", "muted-foreground", 4.5], ["message-user-bg", "message-user-fg", 4.5],
         ["primary", "primary-foreground", 3], ["secondary", "secondary-foreground", 3], ["accent", "accent-foreground", 3],
         ["destructive", "destructive-foreground", 3], ["warning", "warning-foreground", 3], ["success", "success-foreground", 3],
         ["info", "info-foreground", 3],
@@ -354,6 +362,21 @@ describe("curated color schemes", () => {
       }
       for (const [line, ground] of DECORATIVE_PAIRS) {
         expect(contrastRatio(rgbHex(all[line]), rgbHex(all[ground])), `${line} apart from ${ground}`).toBeGreaterThanOrEqual(1.1);
+      }
+    });
+    it(`${scheme.id} keeps a selection visible, and its text readable, on every ground it is drawn on`, () => {
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      const hex = (role: RoleName) => rgbHex(all[role]);
+      for (const ground of ["background", "card", "message-user-bg", "code-bg"] as const) {
+        expect(contrastRatio(over(hex("selection-bg"), hex(ground), SELECTION_WASH_ALPHA), hex(ground)), `wash on ${ground}`).toBeGreaterThanOrEqual(SELECTION_WASH_FLOOR);
+      }
+      for (const ground of (Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] === "ground")) {
+        const drawn = [[ground, hex(ground)], ...(["success", "destructive"] as const)
+          .map((state) => [`${state} line on ${ground}`, over(hex(state), hex(ground), 0.15)])] as [string, string][];
+        for (const [name, under] of drawn) {
+          expect(contrastRatio(hex("selection-fg"), over(hex("selection-bg"), under, SELECTION_WASH_ALPHA)), name).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+        }
       }
     });
     it(`${scheme.id} keeps every pair of chart marks apart`, () => {

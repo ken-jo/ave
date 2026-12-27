@@ -3,7 +3,7 @@ import AdmZip from "adm-zip";
 import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nodeFolders, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
 import { sha256Hex as sha } from "../../__tests__/fixtures/package-files.js";
@@ -110,17 +110,15 @@ describe("the folder rung refuses", () => {
   it("a process entry: it requires a pinned artifact", async () => {
     // Folder admission rejects process entries before manifest validation.
     writeFolderFiles(folder, { "plugins/alpha/plugin.json": pluginJson({ process: { command: "./dist/plugin" }, tools: [] }) });
-    const plan = await harness.service.planInstall({ sourceId: "team", kind: "plugin", name: "alpha" });
-    await expect(harness.service.executeInstall(plan.planId)).rejects.toMatchObject({ code: "process-entry-requires-pinned-artifact" });
+    await expect(harness.service.planInstall({ sourceId: "team", kind: "plugin", name: "alpha" })).rejects.toMatchObject({ code: "process-entry-requires-pinned-artifact" });
     expect(harness.plugins).toEqual([]);
     expect(harness.fetches).toEqual([]);
-    expect(captures()).toEqual([]);
+    await vi.waitFor(() => expect(captures()).toEqual([]));
   });
 
   it("a folder with no plugin.json, as folder-has-no-build", async () => {
     rmSync(join(folder, "plugins/alpha/plugin.json"));
-    const plan = await harness.service.planInstall({ sourceId: "team", kind: "plugin", name: "alpha" });
-    await expect(harness.service.executeInstall(plan.planId)).rejects.toMatchObject({
+    await expect(harness.service.planInstall({ sourceId: "team", kind: "plugin", name: "alpha" })).rejects.toMatchObject({
       code: "NO_INSTALLABLE_ARTIFACT",
       detail: { reason: "folder-has-no-build", name: "alpha" },
       rungs: [{ rung: "folder", outcome: "failed", code: "NO_INSTALLABLE_ARTIFACT" }],

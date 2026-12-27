@@ -424,6 +424,8 @@ describe("deny floor spellings", () => {
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "ave-deny-spellings-"));
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("USERPROFILE", root);
   });
 
   afterEach(() => {

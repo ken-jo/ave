@@ -50,6 +50,8 @@ interface PolicyRowPath {
 export interface PolicyFloorRow extends PolicyRowPath {
   readonly access: Extract<PolicyAccess, "ro" | "denied">;
   readonly reason: PolicyFloorReason;
+  /** A write floor row on the `config.worktree` of the launch's own Git directory: git reads it, so it must read as missing while absent. */
+  readonly ownWorktreeConfig?: true;
 }
 
 export function requiredWriteDenyRow(path: string): PolicyFloorRow {
@@ -146,6 +148,7 @@ function checkFloor(row: PolicyFloorRow): PolicyFloorRow {
   // The write floor is the only floor a launch may still read.
   if ((row.access === "ro") !== (row.reason === "protected-name" || row.reason === "required-write-deny")) refuse(row, "floor access");
   if (row.reason === "required-write-deny" && !row.literal) refuse(row, "required write deny must be literal");
+  if (row.ownWorktreeConfig !== undefined && row.access !== "ro") refuse(row, "own worktree configuration");
   return Object.freeze({ ...row });
 }
 

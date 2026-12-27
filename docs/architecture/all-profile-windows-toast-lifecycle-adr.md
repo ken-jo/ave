@@ -33,6 +33,11 @@ under Program Files, while toast notification artifacts belong to each user:
   the hijack. Before setting the dev CLSID, a development run removes that
   shortcut only when it carries the product CLSID, and stops with an error when
   it cannot read or remove it rather than adopting the product CLSID.
+- A packaged copy other than the installed one, started with another `AVE_HOME`
+  or `--user-data-dir`, never creates the notification presenter
+  (`src/main/isolated-start.ts`), so it provisions neither artifact. A
+  separate CLSID would not help: Electron reuses the CLSID stored in
+  `Programs\Ave.lnk` and rewrites that shortcut to the running executable.
 - The unpackaged runtime provisions two per-user artifacts the first time a
   notification presenter initializes, for EACH Windows user who runs the app:
   1. a Start Menu shortcut in that user's Programs known folder

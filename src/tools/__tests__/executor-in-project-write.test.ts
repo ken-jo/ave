@@ -325,7 +325,7 @@ describe("checkpointed project file writes", () => {
       expect(await apply(approved)).toMatchObject({ is_error: true, hostRefused: true });
     });
 
-    it.each(["strict", "auto", "allow"] as const)("%s requires a grant for checkpointed headless writes and edits", async (mode) => {
+    it.each(["strict", "auto"] as const)("%s requires a grant for checkpointed headless writes and edits", async (mode) => {
       manager.setMode(mode);
       const path = join(project, "notes.txt");
       const review = vi.spyOn(manager, "dispatchReviewer");
@@ -343,6 +343,22 @@ describe("checkpointed project file writes", () => {
       await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
       expect(requestAndWait).not.toHaveBeenCalled();
       expect(review).not.toHaveBeenCalled();
+    });
+
+    it("allow edits the working and allowed folders without a grant, and still refuses protected, secret and outside targets", async () => {
+      manager.setMode("allow");
+      const extra = join(root, "extra"); await mkdir(extra);
+      const permissionContext = { ...context, additionalDirectories: [root], projectDirectories: [extra] };
+      const attempt = async (path: string) => (await turn(() => run("write_file", { path, content: "headless write" }, { permissionContext })))[0];
+      for (const path of [join(project, "notes.txt"), join(extra, "file.txt")]) {
+        expect((await attempt(path)).is_error, path).toBeFalsy();
+        expect(await readFile(path, "utf8")).toBe("headless write");
+      }
+      for (const path of [join(project, ".env"), join(project, "AGENTS.md"), join(project, ".git", "config"), join(root, "outside.txt")]) {
+        expect(await attempt(path), path).toMatchObject({ is_error: true, content: expect.stringContaining("do not retry") });
+        await expect(readFile(path), path).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      expect(requestAndWait).not.toHaveBeenCalled();
     });
 
     it("reports that an explicit ask needs a person even when a saved Edit rule matches", async () => {

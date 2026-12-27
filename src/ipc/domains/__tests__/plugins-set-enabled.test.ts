@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTmpDirTracker } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
-import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
-import { invokeAppIpcHandlerFromFrame, makeAppIpcInvoker } from "./test-helpers.js";
+import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
+import { makeAppIpcInvoker } from "./test-helpers.js";
+import { t } from "../../../i18n/index.js";
 import type { ApprovalGate } from "../../../permissions/approval-gate.js";
 import { EffectBoundaryDeniedError, gateMutatingEffect, runWithEffectGateContext } from "../../../permissions/effect-enforcement.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
@@ -334,9 +335,8 @@ describe("plugin background effects IPC", () => {
     const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
     expect(shown).toEqual({
       ok: true, pluginId: "plugin-config", name: "Config", reviewSha256: expect.stringMatching(/^[a-f0-9]{64}$/u), declared: true, approved: false,
-      effects: {
-        ownStorage: true, networkDestinations: ["api.example.test"], alertKinds: [], suggestionSources: [], llm: false, workers: false,
-      },
+      work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [], suggestions: [], llm: false, workers: false },
+      allowedWork: null,
     });
     state.manifest = manifestWith(["api.example.test", "upload.example.test"]);
     expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
@@ -351,7 +351,7 @@ describe("plugin background effects IPC", () => {
     expect(await invoke("ave:plugins:background-effects:get", "plugin-config")).toMatchObject({ ok: true, approved: true });
   });
 
-  it("restarts the running plugin once its scope is approved, so startup work denied before the card runs inside it", async () => {
+  it("restarts the running plugin once its scope is approved, so startup work refused before then runs inside it", async () => {
     const { deps, state, restartPlugin } = await running(["api.example.test"]);
     const reviewed = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
     state.manifest = manifestWith(["api.example.test", "upload.example.test"]);
@@ -364,7 +364,7 @@ describe("plugin background effects IPC", () => {
       .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: shown.reviewSha256 });
     await vi.waitFor(() => expect(restartPlugin).toHaveBeenCalledWith("plugin-config", { skipPreparation: true }));
     expect(restartPlugin).toHaveBeenCalledTimes(1);
-    // A second Allow from another window or the Review row restarts nothing.
+    // A second Allow from another window restarts nothing.
     expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
       .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: shown.reviewSha256 });
     await new Promise((resolve) => setImmediate(resolve));
@@ -432,20 +432,6 @@ describe("plugin background effects IPC", () => {
       .toEqual({ ok: false, error: "background-effects-review-stale" });
   });
 
-  it("names a new review after any uninstall, so a reinstall from the same source is asked again even if its card was dismissed", async () => {
-    const { deps } = await running(["api.example.test"]);
-    const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
-    deps.pluginBackgroundEffects.revoke("plugin-config");
-    const reinstalled = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
-    expect(reinstalled).toMatchObject({ ok: true, declared: true, approved: false, reviewSha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });
-    expect(reinstalled.reviewSha256).not.toBe(shown.reviewSha256);
-    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
-      .toEqual({ ok: false, error: "background-effects-review-stale" });
-    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: reinstalled.reviewSha256 }))
-      .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: reinstalled.reviewSha256 });
-    expect(await invoke("ave:plugins:background-effects:get", "plugin-config")).toMatchObject({ ok: true, approved: true, reviewSha256: reinstalled.reviewSha256 });
-  });
-
   it("offers no review for an empty scope or an unpinned source", async () => {
     const empty = await running([]);
     expect(await invoke("ave:plugins:background-effects:get", "plugin-config")).toMatchObject({ ok: true, reviewSha256: null, declared: false, approved: false });
@@ -467,134 +453,45 @@ describe("plugin background effects IPC", () => {
   });
 });
 
-describe("plugin background effects first-launch card IPC", () => {
+describe("background work refused until it is allowed in settings", () => {
   const tmpDirs = createTmpDirTracker();
   afterEach(() => tmpDirs.cleanup());
-  const GET = "ave:plugins:background-effects:upgrade-get";
-  const DONE = "ave:plugins:background-effects:upgrade-done";
-  const pinned = (packagePath: string): PluginRegistryTrust => ({
-    installSource: "user",
-    origin: {
-      sourceId: "example-source", sourceOrigin: "custom", commit: "a".repeat(40), packagePath, version: "1.0.0",
-      rung: "release", artifactSha256: "b".repeat(64), installedAt: "2026-11-01T00:00:00.000Z",
-    },
-  });
-  const manifestOf = (id: string, capabilities: string[]) =>
-    ({ id, name: `Plugin ${id}`, version: "1.0.0", entry: "plugin.mjs", tools: [], capabilities }) as unknown as PluginManifest;
-  const llm = { manifest: manifestOf("llm", ["background:call-llm"]), source: pinned("plugins/llm") };
-  const installed = new Map<string, { manifest: PluginManifest; source: PluginRegistryTrust }>([
-    ["llm", llm],
-    ["unpinned", { manifest: manifestOf("unpinned", ["background:call-llm"]), source: { installSource: "user" } }],
-    ["quiet", { manifest: manifestOf("quiet", []), source: pinned("plugins/quiet") }],
-    ["off", { manifest: manifestOf("off", ["background:call-llm"]), source: pinned("plugins/off") }],
-  ]);
-  const cardPath = (prefix: string) => join(tmpDirs.track(mkdtempSync(join(tmpdir(), prefix))), "background-effects.json");
 
-  /** A launch over plugins already installed: boot started and bound every enabled one, and no enable or update event fired. */
-  async function launch(path: string) {
-    const context = await setup();
-    const store = new PluginBackgroundEffectApprovals(path);
-    context.deps.pluginBackgroundEffects = store;
-    context.deps.pluginRuntime.listPluginIds.mockReturnValue([...installed.keys()]);
-    context.deps.pluginRuntime.isPluginEnabled.mockImplementation(((pluginId: string) => pluginId !== "off") as never);
-    context.deps.pluginRuntime.getPluginManifest.mockImplementation(((pluginId: string) => installed.get(pluginId)?.manifest) as never);
-    for (const [pluginId, { manifest, source }] of installed) store.bindSubject(pluginId, async () => backgroundEffectSubject(manifest, source));
-    return { ...context, store };
-  }
-
-  const asked = vi.fn();
-  const permissionManager = () => new PermissionManager(cardPath("ave-upgrade-policy-").replace(/background-effects\.json$/u, "permissions.json"));
-  /** A background callLlm through the standalone gate, with the scope check the HostApi factory wires to the same store. */
-  const backgroundLlm = (store: PluginBackgroundEffectApprovals, manager: PermissionManager) =>
-    runWithEffectGateContext({ headless: false, standalone: true, toolName: "background" }, () => gateMutatingEffect({
-      pluginId: "llm", methodPath: "callLlm", effect: "write", target: undefined, input: [{ prompt: "hello" }],
-      approvalGate: { requestAndWait: asked } as unknown as ApprovalGate, permissionManager: manager,
-      standaloneScope: async (methodPath, target) => {
-        const subject = backgroundEffectSubject(llm.manifest, llm.source);
-        return withinBackgroundScope(subject.effects, methodPath, target) && store.isApproved(subject);
+  it("runs the plugin's declared work only after the settings button allows it, and still at the next launch", async () => {
+    const manifest = { id: "llm", name: "Plugin llm", version: "1.0.0", entry: "plugin.mjs", tools: [], capabilities: ["background:call-llm"] } as unknown as PluginManifest;
+    const source: PluginRegistryTrust = {
+      installSource: "user",
+      origin: {
+        sourceId: "example-source", sourceOrigin: "custom", commit: "a".repeat(40), packagePath: "plugins/llm", version: "1.0.0",
+        rung: "release", artifactSha256: "b".repeat(64), installedAt: "2026-11-01T00:00:00.000Z",
       },
-    }));
-
-  it("lists every enabled plugin with an unapproved declared scope once, and an allowed one resumes background effects", async () => {
-    const path = cardPath("ave-upgrade-card-");
-    const manager = permissionManager();
-    const { store } = await launch(path);
-    await expect(backgroundLlm(store, manager)).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
-    const card = await invoke(GET) as { ok: true; reviews: Array<{ pluginId: string; reviewSha256: string | null }> };
-    expect(card).toEqual({ ok: true, reviews: [
-      { pluginId: "llm", name: "Plugin llm", reviewSha256: expect.stringMatching(/^[a-f0-9]{64}$/u), effects: expect.objectContaining({ llm: true }) },
-      { pluginId: "unpinned", name: "Plugin unpinned", reviewSha256: null, effects: expect.objectContaining({ llm: true }) },
-    ] });
-    expect(await invoke(GET)).toEqual(card);
-    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "llm", reviewSha256: card.reviews[0]?.reviewSha256 }))
-      .toMatchObject({ ok: true, pluginId: "llm" });
-    await expect(backgroundLlm(store, manager)).resolves.toBeUndefined();
-    expect(await invoke(DONE)).toEqual({ ok: true });
-    expect(await invoke(GET)).toEqual({ ok: true, reviews: [] });
-
-    const next = await launch(path);
-    expect(await invoke(GET)).toEqual({ ok: true, reviews: [] });
-    await expect(backgroundLlm(next.store, manager)).resolves.toBeUndefined();
-    expect(asked).not.toHaveBeenCalled();
-  });
-
-  it("leaves the Review badge after Later, and shows no card at the next launch", async () => {
-    const path = cardPath("ave-upgrade-later-");
-    const manager = permissionManager();
-    const { store } = await launch(path);
-    const card = await invoke(GET) as { reviews: Array<{ pluginId: string; reviewSha256: string | null }> };
-    expect(card.reviews.map(({ pluginId }) => pluginId)).toEqual(["llm", "unpinned"]);
-    expect(await invoke(DONE)).toEqual({ ok: true });
-    expect(await invoke(GET)).toEqual({ ok: true, reviews: [] });
-    expect(await invoke("ave:plugins:background-effects:get", "llm"))
-      .toMatchObject({ ok: true, declared: true, approved: false, reviewSha256: card.reviews[0]?.reviewSha256 });
-    await expect(backgroundLlm(store, manager)).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
-    await launch(path);
-    expect(await invoke(GET)).toEqual({ ok: true, reviews: [] });
-    expect(await invoke("ave:plugins:background-effects:get", "llm")).toMatchObject({ ok: true, approved: false });
-  });
-
-  it.each([
-    ["cannot be read", (context: Awaited<ReturnType<typeof launch>>) => {
-      context.store.bindSubject("quiet", async () => { throw new Error("registry unreadable"); });
-    }],
-    ["is not bound", (context: Awaited<ReturnType<typeof launch>>) => {
-      context.deps.pluginRuntime.listPluginIds.mockReturnValue([...installed.keys(), "unbound"]);
-      context.deps.pluginRuntime.getPluginManifest.mockImplementation(((pluginId: string) =>
-        pluginId === "unbound" ? manifestOf("unbound", ["background:call-llm"]) : installed.get(pluginId)?.manifest) as never);
-    }],
-  ] as const)("says the list is incomplete when an enabled plugin's subject %s, and still lists the rest", async (_label, arrange) => {
-    const context = await launch(cardPath("ave-upgrade-incomplete-"));
-    arrange(context);
-    expect(await invoke(GET)).toEqual({ ok: true, incomplete: true, reviews: [
-      expect.objectContaining({ pluginId: "llm" }), expect.objectContaining({ pluginId: "unpinned" }),
-    ] });
-    expect(context.store.upgradeReviewOwed()).toBe(true);
-  });
-
-  it("answers neither channel to a frame that is not the host renderer", async () => {
-    const { store } = await launch(cardPath("ave-upgrade-sender-"));
-    for (const channel of [GET, DONE]) {
-      expect(await invokeAppIpcHandlerFromFrame(handlers, channel, "ave-mcp-app://s-66697874757265/proxy.html?t=fixture"))
-        .toEqual({ ok: false, error: "unauthorized-frame" });
-    }
-    expect(store.upgradeReviewOwed()).toBe(true);
-  });
-
-  it("shows the card in the first window that lists it until that window goes away", async () => {
-    await launch(cardPath("ave-upgrade-window-"));
-    const windowOf = (id: number) => {
-      const window = { id, destroyed: false, isDestroyed: () => window.destroyed };
-      return window;
     };
-    const [first, second] = [windowOf(1), windowOf(2)];
-    const list = (sender: ReturnType<typeof windowOf>) =>
-      handlers.get(GET)?.({ ...hostFrameEvent(), sender }) as Promise<{ ok: boolean; reviews?: unknown[]; error?: string }>;
-    expect(await list(first)).toMatchObject({ ok: true, reviews: [expect.anything(), expect.anything()] });
-    expect(await list(second)).toEqual({ ok: false, error: "background-effects-upgrade-elsewhere" });
-    expect(await list(first)).toMatchObject({ ok: true, reviews: [expect.anything(), expect.anything()] });
-    first.destroyed = true;
-    expect(await list(second)).toMatchObject({ ok: true, reviews: [expect.anything(), expect.anything()] });
+    const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-background-work-")));
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    const asked = vi.fn();
+    const path = join(root, "background-effects.json");
+    const store = new PluginBackgroundEffectApprovals(path);
+    const { deps } = await setup();
+    deps.pluginBackgroundEffects = store;
+    deps.pluginRuntime.getPluginManifest.mockReturnValue(manifest as never);
+    store.bindSubject("llm", async () => backgroundEffectSubject(manifest, source));
+    /** A background callLlm through the standalone gate, with the scope check the HostApi factory wires to the same store. */
+    const backgroundLlm = (approvals: PluginBackgroundEffectApprovals) =>
+      runWithEffectGateContext({ headless: false, standalone: true, toolName: "background" }, () => gateMutatingEffect({
+        pluginId: "llm", methodPath: "callLlm", effect: "write", target: undefined, input: [{ prompt: "hello" }],
+        approvalGate: { requestAndWait: asked } as unknown as ApprovalGate, permissionManager: manager,
+        standaloneScope: async (methodPath, target) => {
+          const subject = backgroundEffectSubject(manifest, source);
+          return withinBackgroundScope(subject.effects, methodPath, target) && approvals.isApproved(subject);
+        },
+      }));
+    await expect(backgroundLlm(store)).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    const shown = await invoke("ave:plugins:background-effects:get", "llm") as { reviewSha256: string };
+    expect(shown).toMatchObject({ ok: true, declared: true, approved: false, work: { llm: true } });
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "llm", reviewSha256: shown.reviewSha256 })).toMatchObject({ ok: true });
+    await expect(backgroundLlm(store)).resolves.toBeUndefined();
+    await expect(backgroundLlm(new PluginBackgroundEffectApprovals(path))).resolves.toBeUndefined();
+    expect(asked).not.toHaveBeenCalled();
   });
 });
 
@@ -778,12 +675,20 @@ describe("ave:plugins:set-enabled", () => {
     }
   });
 
+  it("says that a switch-on waits for the previous process", async () => {
+    const { setPluginEnabled } = await setup();
+    setPluginEnabled.mockRejectedValueOnce(Object.assign(new Error("waits"), { code: "plugin-enable-deferred" }));
+    await expect(invoke("ave:plugins:set-enabled", "com.example.meeting", true)).resolves.toEqual({
+      ok: false, error: "enable-deferred", message: t("mainDialog.pluginEnableDeferred"),
+    });
+  });
+
   it("broadcasts confirmed cleanup while preserving the refused enable result", async () => {
     const { deps, setPluginEnabled, appWindows, notifyStateChange } = await setup();
     deps.pluginRuntime.isPluginEnabled.mockReturnValue(false);
     setPluginEnabled.mockImplementationOnce(async () => {
       notifyStateChange("com.example.meeting", false);
-      throw new Error("previous plugin shutdown is now confirmed for com.example.meeting; enable again");
+      throw new Error("plugin re-enable receipt verification failed: com.example.meeting");
     });
     const result = await invoke("ave:plugins:set-enabled", "com.example.meeting", true);
     expect(result).toMatchObject({ ok: false, error: "toggle-failed" });
@@ -935,6 +840,39 @@ describe("ave:plugins:config:set", () => {
     }
   });
 
+  it("saves one option beside an optional default that lacks its own format, and names an option entered wrongly", async () => {
+    const { deps, setPluginConfig } = await setup();
+    const properties = { every: { type: "integer", default: 6 }, baseUrl: { type: "string", format: "uri", default: "" } };
+    deps.pluginRuntime.getPluginManifest.mockReturnValue({ id: "plugin-config", name: "Config", configSchema: { properties } } as never);
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", { every: 7 })).toEqual({ ok: true, config: { every: 7 } });
+    setPluginConfig.mockClear();
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", { every: 7, baseUrl: "nowhere" })).toMatchObject({
+      ok: false, error: "plugin-config-save-failed", invalidOption: { key: "baseUrl", format: "uri" },
+    });
+    expect(setPluginConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["options", ["ave:plugins:config:set", "plugin-config", "installed", { kept: "new" }]],
+    ["a secret that had a plain copy", ["ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "secret"]],
+  ] as const)("the restarted plugin still has what the host prepared after saving %s", async (_what, [channel, ...args]) => {
+    const { deps, setPluginConfig, restartPlugin, seedPluginConfig } = await setup();
+    const { runtime, config, stop } = await startPreparedRuntime("plugin-config");
+    try {
+      seedPluginConfig({ kept: "new", apiKey: "plain" });
+      deps.pluginRuntime.setConfigOverride.mockImplementation((id: string, next: Record<string, unknown>) => runtime.setConfigOverride(id, next));
+      restartPlugin.mockImplementation((async (id: string, options: { skipPreparation?: boolean }) => runtime.restartPlugin(id, options)) as never);
+      const result = await invoke(channel, ...args);
+      expect(result).toMatchObject({ ok: true });
+      await expect(config()).resolves.toEqual({ kept: "new", preparedTool: "/prepared/tool" });
+      // Neither the settings file nor the settings page gets the prepared value.
+      expect(setPluginConfig).toHaveBeenCalledExactlyOnceWith("plugin-config", { kept: "new" });
+      expect(JSON.stringify([result, await invoke("ave:plugins:config:get", "plugin-config")])).not.toContain("preparedTool");
+    } finally {
+      await stop();
+    }
+  });
+
   it("waits for the shared plugin lifecycle lock before saving or restarting", async () => {
     const { withPluginInstallLock } = await import("../../../plugins/install-lifecycle.js");
     const { setPluginConfig, restartPlugin } = await setup();
@@ -988,15 +926,30 @@ describe("ave:plugins:config:set", () => {
     expect(restartPlugin).not.toHaveBeenCalled();
   });
 
-  it("reports a saved config whose targeted runtime reload failed", async () => {
+  it.each([
+    ["returned failed", (restart: ReturnType<typeof vi.fn>) => restart.mockResolvedValueOnce("failed"), "runtime reload returned failed"],
+    ["threw", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("text of the extension")), "runtime reload ended with an error"],
+  ])("answers a stored config with its values when the restart %s", async (_name, fail, restartError) => {
     const { restartPlugin, setPluginConfig } = await setup();
-    restartPlugin.mockResolvedValueOnce("failed");
+    fail(restartPlugin);
+
+    const warned = vi.spyOn(console, "warn");
 
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
-    expect(result).toMatchObject({ ok: false, error: "plugin-config-save-failed" });
-    expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
+    expect(result).toEqual({ ok: true, config: { kept: "new" }, restartError: `Plugin config saved but ${restartError}` });
+    expect(warned.mock.calls).toEqual([[expect.stringContaining("did not restart after its config save"), `Plugin config saved but ${restartError}`]]);
     expect(setPluginConfig).toHaveBeenCalledOnce();
+  });
+
+  it("answers a config that was not stored as failed", async () => {
+    const { restartPlugin, setPluginConfig } = await setup();
+    setPluginConfig.mockRejectedValueOnce(new Error("disk full"));
+
+    const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
+
+    expect(result).toEqual({ ok: false, error: "plugin-config-save-failed", message: "disk full" });
+    expect(restartPlugin).not.toHaveBeenCalled();
   });
 });
 
@@ -1126,9 +1079,8 @@ describe("config and secret saves whose restart the child factory refused", () =
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({
-      ok: false,
-      error: "plugin-config-save-failed",
-      message: `Plugin config saved but runtime reload refused: ${REFUSAL_MESSAGE}`,
+      ok: true,
+      restartError: "Plugin config saved but runtime reload refused: incompatible-host-protocol",
     });
     expect(harness.setPluginConfig).toHaveBeenCalledOnce();
   });
@@ -1141,9 +1093,8 @@ describe("config and secret saves whose restart the child factory refused", () =
     const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
 
     expect(result).toMatchObject({
-      ok: false,
-      error: "plugin-config-secret-save-failed",
-      message: `Plugin secret saved but runtime reload refused: ${REFUSAL_MESSAGE}`,
+      ok: true,
+      restartError: "Plugin secret saved but runtime reload refused: incompatible-host-protocol",
     });
   });
 
@@ -1154,9 +1105,8 @@ describe("config and secret saves whose restart the child factory refused", () =
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({
-      ok: false,
-      error: "plugin-config-save-failed",
-      message: expect.stringContaining("runtime reload returned failed"),
+      ok: true,
+      restartError: expect.stringContaining("runtime reload returned failed"),
     });
   });
 
@@ -1166,7 +1116,7 @@ describe("config and secret saves whose restart the child factory refused", () =
 
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
-    expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
+    expect(result).toMatchObject({ restartError: expect.stringContaining("runtime reload returned failed") });
   });
 });
 
@@ -1224,16 +1174,30 @@ describe("ave:plugins:config:secret:set — restart policy", () => {
     expect(restartPlugin).toHaveBeenCalledOnce();
   });
 
-  it("reports a saved secret whose targeted runtime reload failed", async () => {
+  it.each([
+    ["returned failed", (restart: ReturnType<typeof vi.fn>) => restart.mockResolvedValueOnce("failed"), "runtime reload returned failed"],
+    ["threw", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("bad key sk-live-000")), "runtime reload ended with an error"],
+  ])("answers a stored secret as stored when the restart %s, without the secret", async (_name, fail, restartError) => {
     const { restartPlugin, setSecret, seedPluginConfig } = await setup();
     seedPluginConfig({ apiKey: "sk-OLD-plaintext" });
-    restartPlugin.mockResolvedValueOnce("failed");
+    fail(restartPlugin);
 
     const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
 
-    expect(result).toMatchObject({ ok: false, error: "plugin-config-secret-save-failed" });
-    expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
+    expect(result).toEqual({ ok: true, restartError: `Plugin secret saved but ${restartError}` });
     expect(setSecret).toHaveBeenCalledOnce();
+  });
+
+  it("answers a secret that was not stored as failed", async () => {
+    const { restartPlugin, setPluginConfig, setSecret, seedPluginConfig } = await setup();
+    seedPluginConfig({ apiKey: "sk-OLD-plaintext" });
+    setSecret.mockRejectedValueOnce(new Error("disk full"));
+
+    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
+
+    expect(result).toEqual({ ok: false, error: "plugin-config-secret-save-failed", message: "disk full" });
+    expect(setPluginConfig).not.toHaveBeenCalled();
+    expect(restartPlugin).not.toHaveBeenCalled();
   });
 
   it("rejects a key the manifest does not declare secret, without touching anything", async () => {

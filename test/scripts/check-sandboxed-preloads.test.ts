@@ -57,7 +57,7 @@ describe("check-sandboxed-preloads", () => {
     const result = runGateScript(SCRIPT, root);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("[sandboxed-preloads] OK (4 preloads)");
+    expect(result.stdout).toContain("[sandboxed-preloads] OK (5 preloads)");
   });
 
   it("refuses node:path in the dock's preload, naming the window that would lose its bridge", () => {

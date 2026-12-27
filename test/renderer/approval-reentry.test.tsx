@@ -50,6 +50,21 @@ function installMockNs() {
 }
 
 describe("useApproval — Copilot HIGH #2 re-entrancy", () => {
+  it("does not count an answer that is still under way as unanswered when the turn ends", async () => {
+    const { emit, drainAll } = installMockNs();
+    const { result } = renderHook(() => useApproval());
+    act(() => {
+      for (const id of ["answered", "left"]) emit({ id, category: "tool", toolName: "write_file", args: {}, reason: "r", nonce: "n", hmac: "h" });
+    });
+    act(() => { void result.current.decide("answered", "allow-once"); });
+    let dropped: readonly string[] = [];
+    act(() => { dropped = result.current.dropSettled(["answered", "left"]); });
+    expect(dropped).toEqual(["left"]);
+    expect(result.current.queue.map(({ id }) => id)).toEqual(["answered"]);
+    await act(async () => { drainAll(); });
+    expect(result.current.queue).toEqual([]);
+  });
+
   it("responds to a request that becomes interactive before passive effects", async () => {
     const { emit, respond, drainAll } = installMockNs();
 

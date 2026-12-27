@@ -37,6 +37,7 @@ import { assertGitInstallManifest, expectedPluginOf, manifestAuthority } from ".
 import { classifyInstall, type InstallAction } from "../marketplace/resolve/identity.js";
 import { MarketplaceError } from "../marketplace/errors.js";
 import { IncompatibleHostProtocolError } from "./isolation/host-api-wire.js";
+import { PluginUpdateHeldError } from "./plugin-update-held-error.js";
 import { pluginConsent, unknownConsent, UpdateNeedsReviewError, type ConsentFingerprint } from "../marketplace/updates/consent.js";
 import { readPayloadFiles, type PayloadFile } from "./contribution-approval-digest.js";
 import type { PluginAuthority } from "../marketplace/catalog/types.js";
@@ -77,6 +78,7 @@ interface PreparedMarketplacePluginArtifact {
     PluginRegistryTrust
   >;
   readonly approvedPluginAccess?: PluginAccessSpec;
+  readonly switchedOff?: boolean;
   durableCommit(): Promise<string>;
 }
 
@@ -551,6 +553,8 @@ export class PluginMarketplaceService {
       /** An automatic or required update applied without the user: a changed dependency download host waits for review. */
       unattended?: boolean;
       reviewedDependencies?: string;
+      /** Policy requires this plugin: the install switches it on. Any other update leaves the person's switch as it is. */
+      requiredByPolicy?: boolean;
     },
   ): Promise<{ pluginId: string; installed: true; version: string; action: InstallAction; staged: StagedPluginArtifact; consent: ConsentFingerprint }> {
     assertAveHomeAcceptsInstalls();
@@ -629,6 +633,7 @@ export class PluginMarketplaceService {
         },
         approvedPluginAccess: plan.authority.pluginAccess as PluginAccessSpec | undefined,
         activatePreparedArtifact,
+        switchedOff: existingEntry?.enabled === false && !options.requiredByPolicy,
         registryInstallSource: "user",
         registryOrigin: origin,
         signal: options.signal,
@@ -639,7 +644,7 @@ export class PluginMarketplaceService {
         commit: async (manifestPath, manifestAbsPath) => {
           const manifestSha256 = await this.readManifestSha256(manifestAbsPath);
           if (manifestSha256 !== targetDigest) throw new Error("Prepared plugin manifest changed before commit");
-          await this.commitGitRegistryEntry(staged, origin, manifestPath, manifestSha256, existingEntry);
+          await this.commitGitRegistryEntry(staged, origin, manifestPath, manifestSha256, existingEntry, options.requiredByPolicy === true);
         },
       });
       const installOutcome = await installTransaction
@@ -747,6 +752,7 @@ export class PluginMarketplaceService {
     manifestPath: string,
     manifestSha256: string,
     previousEntry: PluginRegistryEntry | null,
+    switchOn: boolean,
   ): Promise<void> {
     const { plan } = staged;
     const approvedPluginAccess = plan.authority.pluginAccess as PluginAccessSpec | undefined;
@@ -756,7 +762,7 @@ export class PluginMarketplaceService {
         const pendingCleanup = cleanupJournalAfterCommit(existing);
         existing.manifestPath = manifestPath;
         existing.manifestSha256 = manifestSha256;
-        existing.enabled = true;
+        if (switchOn) existing.enabled = true;
         existing.installSource = "user";
         existing.bundleRefs = this.mergeBundleRefs(existing.bundleRefs, null, plan.name);
         existing.approvedPluginAccess = approvedPluginAccess;
@@ -791,6 +797,7 @@ export class PluginMarketplaceService {
       beforePromote?: (recoveryBackupDir: string) => Promise<void>;
       commit?: (manifestPath: string, manifestAbsPath: string) => Promise<void>;
       activatePreparedArtifact: PreparedMarketplacePluginActivation;
+      switchedOff: boolean;
       registryInstallSource: PluginRegistryEntryInstallSource;
       /** Record origin before the candidate first uses its HostApi. */
       registryOrigin?: PluginRegistryEntryOrigin;
@@ -870,6 +877,7 @@ export class PluginMarketplaceService {
                   manifestSha256: shaOfManifest(preparedDocument),
                 },
                 ...(opts.approvedPluginAccess ? { approvedPluginAccess: opts.approvedPluginAccess } : {}),
+                ...(opts.switchedOff ? { switchedOff: true } : {}),
                 durableCommit,
               });
             } catch (error) {
@@ -878,6 +886,12 @@ export class PluginMarketplaceService {
                 throw new MarketplaceError("PACKAGE_INCOMPATIBLE", error.message, {
                   cause: error,
                   detail: { reason: "host_protocol", name: pluginId },
+                });
+              }
+              if (error instanceof PluginUpdateHeldError) {
+                throw new MarketplaceError("PACKAGE_IN_USE", error.message, {
+                  cause: error,
+                  detail: { reason: error.reason, name: preparedManifest.name ?? pluginId },
                 });
               }
               throw error;

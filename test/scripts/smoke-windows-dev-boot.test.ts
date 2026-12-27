@@ -7,7 +7,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { checkDevBoot, createDevBootDirectories } from "../../scripts/smoke-windows-dev-boot.mjs";
 
 const INSPECTOR_URL = "ws://127.0.0.1:49152/01234567-89ab-cdef-0123-456789abcdef";
-const READY = JSON.stringify({ msg: "main interface loaded", reason: "bootstrap-complete" });
+const LOADED = JSON.stringify({ msg: "main interface loaded", reason: "bootstrap-complete" });
+const READY = JSON.stringify({ msg: "main interface drawn", reason: "bootstrap-complete" });
 
 function fixture(bootTimeoutMs = 5_000, quitTimeoutMs = 5_000) {
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
@@ -22,7 +23,7 @@ function fixture(bootTimeoutMs = 5_000, quitTimeoutMs = 5_000) {
     },
     ready() {
       child.stderr.write(`Debugger listening on ${INSPECTOR_URL}\r\n`);
-      child.stdout.write(`${READY}\r\n`);
+      child.stdout.write(`${LOADED}\r\n${READY}\r\n`);
     },
     exit(code: number) {
       child.emit("exit", code, null);
@@ -53,7 +54,7 @@ it("places the profile and Ave home under the isolated job temp", () => {
 
 it("requires the complete interface log and a per-launch loopback inspector before quitting", async () => {
   const { child, requestQuit, onLine, result, exit } = fixture();
-  child.stdout.write(`noise ${READY}\r\n${JSON.stringify({ msg: "main interface loaded", reason: "renderer-reload" })}\r\n`);
+  child.stdout.write(`noise ${READY}\r\n${JSON.stringify({ msg: "main interface drawn", reason: "renderer-reload" })}\r\n`);
   child.stderr.write(`Debugger listening on ${INSPECTOR_URL.replace("49152", "9222")}\r\n`);
   child.stderr.write(`Debugger listening on ${INSPECTOR_URL.replace("127.0.0.1", "0.0.0.0")}\r\n`);
   await Promise.resolve();
@@ -125,6 +126,7 @@ it("keeps diagnostics from both app streams in the isolated local log", async ()
   }
   expect(onLine.mock.calls).toEqual([
     ["main interface loaded (bootstrap-complete)"],
+    ["main interface drawn (bootstrap-complete)"],
     ["mxc-runtime-root: unavailable (runtime-root-unproved)"],
   ]);
 });
@@ -165,6 +167,17 @@ it("bounds boot when the readiness log never appears", async () => {
   vi.useFakeTimers();
   const { requestQuit, result } = fixture(100);
   const rejection = expect(result).rejects.toThrow("Timed out waiting for development desktop boot");
+  await vi.advanceTimersByTimeAsync(100);
+  await rejection;
+  expect(requestQuit).not.toHaveBeenCalled();
+});
+
+it("refuses a window that loaded its page but drew nothing", async () => {
+  vi.useFakeTimers();
+  const { child, requestQuit, result } = fixture(100);
+  const rejection = expect(result).rejects.toThrow("the main window loaded its page but drew nothing");
+  child.stderr.write(`Debugger listening on ${INSPECTOR_URL}\n`);
+  child.stdout.write(`${LOADED}\n`);
   await vi.advanceTimersByTimeAsync(100);
   await rejection;
   expect(requestQuit).not.toHaveBeenCalled();

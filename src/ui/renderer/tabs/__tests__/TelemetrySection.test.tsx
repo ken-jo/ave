@@ -107,4 +107,16 @@ describe("TelemetrySection", () => {
     expect((await within(pending).findByRole("alert")).textContent).toBe(ko["permissionsTab.sandboxRestartPluginBusy"]);
   });
 
+  it("offers only the extension reports where no host can receive usage events or crash dumps", async () => {
+    const api = installMockAveApi({ telemetryAllowedHosts: [], settings: { ...BASE_SETTINGS, telemetry: { ...BASE_SETTINGS.telemetry, level: "crash", crashReportingEnabled: true } } });
+    const { findByTestId, queryByTestId } = render(<TelemetrySection />);
+    const select = await findByTestId("telemetry-level") as HTMLSelectElement;
+    await waitFor(() => expect(select.disabled).toBe(false));
+    expect(select.value).toBe("off");
+    expect([...select.options].map((option) => option.value)).toEqual(["off", "error", "all"]);
+    expect(queryByTestId("telemetry-endpoint")).toBeNull();
+    expect(queryByTestId("telemetry-crash-endpoint")).toBeNull();
+    expect((await findByTestId("telemetry-level-help")).textContent).toBe(ko["diagnosticsTab.telemetryExtensionsLevel.off"]);
+    expect(api.updateSettings).not.toHaveBeenCalled();
+  });
 });

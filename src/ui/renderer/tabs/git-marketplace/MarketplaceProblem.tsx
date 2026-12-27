@@ -1,5 +1,7 @@
 /** Policy refusals offer no bypass; warnings require confirmation. Localize failure text and scrub credentials before
  * exposing raw host messages through Copy details. */
+import { REPORTABLE_EXTENSION_CODES } from "../../../../shared/error-report.js";
+import { ReportProblemButton } from "../../components/ReportProblem.js";
 import { AlertCircle, AlertTriangle, Lock } from "lucide-react";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -140,6 +142,9 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
         <Button size="sm" variant="outline" onClick={() => void navigator.clipboard?.writeText(details)}>
           {t("gitMarketplace.action.copyDetails")}
         </Button>
+        {props.tone !== "error" && REPORTABLE_EXTENSION_CODES.has(props.failure.code) && (
+          <ReportProblemButton problem={{ kind: "extension", code: props.failure.code }} />
+        )}
       </div>
     </div>
   );

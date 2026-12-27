@@ -9,7 +9,7 @@ import { createBrowserToolSurface } from "../../tools/browser-tools.js";
 import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { BROWSER_READ_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
-import { createConversationLoop, createSideChatConversationLoop, createSystemPromptBuilder } from "../conversation.js";
+import { browserCodeIsolationGuidance, createConversationLoop, createSideChatConversationLoop, createSystemPromptBuilder } from "../conversation.js";
 
 const holder = vi.hoisted(() => ({ reason: undefined as string | undefined }));
 vi.mock("../../main/browser/browser-code-holder-admission.js", () => ({ browserCodeHolderUnavailableReason: () => holder.reason }));
@@ -20,7 +20,7 @@ const OTHER = { kind: "browser", tabId: "browser:other" } as const;
 const BOUND_URL = "https://bound.example/page";
 const OTHER_URL = "https://other.example/page";
 const SCOPE: ToolScope = {
-  activePluginIds: new Set(), activeToolNames: new Set(), forcedToolNames: new Set(),
+  activePluginIds: new Set(), holdBuiltins: false,
   includeBuiltins: true, includeEgress: true, includeMcp: true, deferral: false,
 };
 
@@ -44,6 +44,7 @@ function createLoop(windowId?: number, onNavigate?: (tool: NonNullable<ReturnTyp
     windowIdForHostedSession: () => WINDOW_ID,
     liveOriginSessionId: () => undefined,
     opensAgentTabs: () => false,
+    isolationGuidance: browserCodeIsolationGuidance,
     requestTabOp: async () => ({ ok: false, error: "aborted" }),
     loadActions: async () => ({ prepare: async () => {} }) as never,
   });
@@ -94,18 +95,16 @@ describe("browser pane turn guidance", () => {
     expect(loop.buildSystemPromptForScope(SCOPE).match(/<available-tools>[\s\S]*?<\/available-tools>/)?.[0]).toContain(rule);
     expect(loop.buildSystemPromptForScope({ ...SCOPE, includeEgress: false })).not.toContain(rule);
     const full = loop.buildSystemPromptForScope(SCOPE);
-    expect(full).toContain(`**${BROWSER_TOOL.execute}**`);
-    expect(full).not.toContain(`**${BROWSER_TOOL.click}**`);
+    expect(full).not.toContain(BROWSER_TOOL.click);
     // The workflow guidance teaches scripts, with the limits read from their single sources.
     expect(full).toContain("browser_execute is the only tool that acts on pages");
     expect(full).toContain(`at most ${BROWSER_CODE_LIMITS.maxBrowserCalls} browser calls and run for ${TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000} seconds`);
     expect(full).toContain(`cut at about ${BROWSER_READ_RESULT_TOKENS} tokens`);
     expect(full).toContain("Return a short summary");
     expect(full).not.toMatch(/browser_(batch|snapshot|click|navigate|tab_new)\b/);
-    const limited = createLoop(windowId, undefined, true).buildSystemPromptForScope(SCOPE);
-    expect(limited).not.toContain(`**${BROWSER_TOOL.execute}**`);
-    expect(limited).toContain(`**${BROWSER_TOOL.search}**`);
-    expect(limited).toContain(rule);
+    const limited = createLoop(windowId, undefined, true);
+    expect(limited.deps.toolRegistry.getToolSchemasForScope(SCOPE).map((tool) => tool.name)).toEqual([BROWSER_TOOL.search]);
+    expect(limited.buildSystemPromptForScope(SCOPE)).toContain(rule);
   });
 
   it("withholds the bound tab while another conversation holds its lease", () => {

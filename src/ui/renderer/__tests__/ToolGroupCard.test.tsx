@@ -1,10 +1,11 @@
 import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, fireEvent, waitFor } from "@testing-library/react";
+import { render, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { ToolGroupWithView as ToolGroupCard } from "../../../__tests__/support/transcript-controls.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { t } from "../../../i18n/runtime.js";
+import { PageOpenerContext } from "../preview/open-page.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { getToolDisplayName } from "../utils/tool-display.js";
 
@@ -58,20 +59,9 @@ function makeMultiGroup(overrides: Partial<ToolGroupEntry> = {}): ToolGroupEntry
   };
 }
 
-function installHtmlPreviewWindowMock() {
-  const openHtmlPreview = vi.fn(async () => ({ ok: true as const, windowId: 2 }));
-  Object.defineProperty(window, "aveApi", {
-    configurable: true,
-    value: {
-      ...(window.aveApi ?? {}),
-      window: {
-        ...(window.aveApi?.window ?? {}),
-        openHtmlPreview,
-      },
-    },
-  });
-  return openHtmlPreview;
-}
+const pageResult = (title: string, warnings: string[] = []) => JSON.stringify({ kind: "ave.render_html", title, html: "<script>1</script>", warnings });
+const pageOpener = { open: vi.fn(), openFinished: vi.fn() };
+const inChat = (group: ToolGroupEntry) => <PageOpenerContext.Provider value={pageOpener}><ToolGroupCard group={group} sessionId="session-1" /></PageOpenerContext.Provider>;
 
 describe("ToolGroupCard", () => {
   it.each([false, true])("shows the local push refusal on the intake card with grouped=%s", grouped => {
@@ -462,115 +452,27 @@ describe("ToolGroupCard", () => {
     expect(container.textContent).not.toContain("[펼치기]");
   });
 
-  // Single-tool render_html results must retain the dedicated preview launcher.
-  it("single render_html: renders an HTML window launcher", async () => {
-    const openHtmlPreview = installHtmlPreviewWindowMock();
-    const group = makeGroup({
-      tools: [
-        makeTool({
-          toolUseId: "tu-html-1",
-          name: "render_html",
-          input: { html: "<p>hi</p>" },
-          result: JSON.stringify({
-            kind: "ave.render_html",
-            title: "차트 미리보기",
-            height: 320,
-            html: "<p>hi</p>",
-            warnings: [],
-          }),
-        }),
-      ],
-    });
-    const { container } = render(<ToolGroupCard group={group} />);
-    expect(container.textContent).toContain("차트 미리보기");
-    expect(container.querySelector("webview")).toBeNull();
-    expect(openHtmlPreview).not.toHaveBeenCalled();
-
-    const openButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("창 열기"));
-    expect(openButton).toBeTruthy();
-    fireEvent.click(openButton as HTMLButtonElement);
-
-    await waitFor(() => expect(openHtmlPreview).toHaveBeenCalledOnce());
-    expect(openHtmlPreview).toHaveBeenCalledWith(expect.objectContaining({
-      html: "<p>hi</p>",
-      title: "차트 미리보기",
-      allowScripts: false,
-    }));
+  it("render_html: the card names the page and what was removed, and has one button, which opens it in the panel", () => {
+    const { container } = render(inChat(makeGroup({ tools: [makeTool({ toolUseId: "tu-page", name: "render_html", result: pageResult("매출 보고서", ["removed <iframe>"]) })] })));
+    expect(container.textContent).toContain("매출 보고서");
+    expect(container.textContent).toContain("removed <iframe>");
+    expect(within(screen.getByTestId("html-preview-card")).getAllByRole("button").map((button) => button.textContent)).toEqual([t("htmlPreview.openButton")]);
+    // A page of the history waits for the click.
+    expect(pageOpener.openFinished).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("html-preview-open"));
+    expect(pageOpener.open).toHaveBeenCalledExactlyOnceWith("tu-page", expect.objectContaining({ html: "<script>1</script>", title: "매출 보고서" }));
   });
 
-  it("single render_html running → done: auto-opens the HTML window once", async () => {
-    const openHtmlPreview = installHtmlPreviewWindowMock();
-    const running = makeGroup({
-      status: "running",
-      tools: [
-        makeTool({
-          toolUseId: "tu-html-auto",
-          name: "render_html",
-          input: { html: "<p>live</p>" },
-          status: "running",
-        }),
-      ],
-    });
-    const done = makeGroup({
-      status: "done",
-      tools: [
-        makeTool({
-          toolUseId: "tu-html-auto",
-          name: "render_html",
-          input: { html: "<p>live</p>" },
-          result: JSON.stringify({
-            kind: "ave.render_html",
-            title: "자동 미리보기",
-            height: 320,
-            html: "<p>live</p>",
-            warnings: [],
-          }),
-        }),
-      ],
-    });
-    const { rerender } = render(<ToolGroupCard group={running} />);
-
-    expect(openHtmlPreview).not.toHaveBeenCalled();
-    rerender(<ToolGroupCard group={done} />);
-
-    await waitFor(() => expect(openHtmlPreview).toHaveBeenCalledOnce());
-    expect(openHtmlPreview).toHaveBeenCalledWith(expect.objectContaining({
-      html: "<p>live</p>",
-      title: "자동 미리보기",
-      allowScripts: false,
-    }));
-  });
-
-  it("single render_html with <script>: sends JavaScript permission to the preview window", async () => {
-    const openHtmlPreview = installHtmlPreviewWindowMock();
-    const group = makeGroup({
-      tools: [
-        makeTool({
-          toolUseId: "tu-html-2",
-          name: "render_html",
-          result: JSON.stringify({
-            kind: "ave.render_html",
-            height: 200,
-            html: "<script>console.log('hi')</script>",
-            warnings: [],
-          }),
-        }),
-      ],
-    });
-    const { container } = render(<ToolGroupCard group={group} />);
-    expect(container.textContent).not.toContain("JavaScript 허용");
-    expect(container.textContent).toContain("JS 창에서 설정");
-
-    const openButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("창 열기"));
-    fireEvent.click(openButton as HTMLButtonElement);
-
-    await waitFor(() => expect(openHtmlPreview).toHaveBeenCalledOnce());
-    expect(openHtmlPreview).toHaveBeenCalledWith(expect.objectContaining({
-      allowScripts: false,
-      requiresScripts: true,
-    }));
+  it.each([["alone", 0], ["among other calls", 1]])("render_html %s: opens by itself once, when it finishes", (_where, others) => {
+    const group = (done: boolean) => makeGroup({ tools: [
+      makeTool({ toolUseId: "tu-page", name: "render_html", ...(done ? { result: pageResult("보고서") } : { status: "running" as const }) }),
+      ...Array.from({ length: others }, () => makeTool({ toolUseId: "tu-other", displayOrder: 1 })),
+    ] });
+    const { rerender } = render(inChat(group(false)));
+    expect(pageOpener.openFinished).not.toHaveBeenCalled();
+    rerender(inChat(group(true)));
+    rerender(inChat(group(true)));
+    expect(pageOpener.openFinished).toHaveBeenCalledExactlyOnceWith("tu-page", expect.objectContaining({ title: "보고서" }), "session-1");
   });
 
   // File edit diff UI — edit_file / multi_edit / write_file render an inline
@@ -729,6 +631,7 @@ describe("ToolGroupCard — failure badges", () => {
 });
 
 afterEach(() => {
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 

@@ -1,5 +1,5 @@
 // A requested OS sandbox that could not start leaves host shells to a human ask on every platform: once, or for this session; never saved.
-// One saved rule passes that ask: a rule that is exactly the command, while boot verified Ave home privacy (tree T:151, T:232).
+// One saved rule passes that ask: a rule that is exactly the command, while boot verified Ave home privacy (decision tree, "No-confinement floor").
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
@@ -14,6 +14,7 @@ const childProcessMock = vi.hoisted(() => ({
   execFileSync: vi.fn(),
   actualExecFileSync: undefined as unknown as typeof import("node:child_process").execFileSync,
 }));
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   childProcessMock.actualExecFileSync = actual.execFileSync;
@@ -163,6 +164,24 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
       expect(execute).not.toHaveBeenCalled();
       expect(result[0]?.is_error).toBe(true);
     });
+
+  // Simulated Windows needs real Windows paths here: a target outside the project gets the folder card there.
+  it.skipIf(platform === "win32" && ORIGINAL_PLATFORM !== "win32").each([
+    { command: "Remove-Item .git/hooks/pre-commit", hidden: "protected-path", level: "high" },
+    { command: "Remove-Item ..", hidden: "critical-delete", level: "high" },
+    { command: "Remove-Item ../outside.txt", hidden: "project-escape", level: "medium" },
+  ])("grades the PowerShell card of $command by its hidden $hidden floor and leaves its choices alone", async ({ command, hidden, level }) => {
+    const pm = manager("auto", []);
+    const check = vi.spyOn(pm, "checkDetailed");
+    const { gate, cards } = cardGate("deny-once");
+    await run(DIALECTS[1], "graded", command)(pm, gate, probe(DIALECTS[1].create, vi.fn()));
+    expect(check).toHaveReturnedWith(expect.objectContaining({ decision: "ask", forceModal: true, reasonCode: "sandbox-unavailable",
+      pipelineRequest: expect.objectContaining({ competingFloor: expect.objectContaining({ code: hidden }) }) }));
+    expect(cards()).toHaveLength(1);
+    expect.soft(cards()[0]?.ruleVerdict?.level).toBe(level);
+    expect.soft(cards()[0]?.shellReasons).toEqual([{ code: hidden, ...(hidden === "project-escape" ? {} : { names: [expect.stringMatching(/\S/u)] }) }]);
+    expect(cards()[0]).toMatchObject({ allowedChoices: ["allow-once", "deny-once"], requireExplicit: true, exactRecordAllowed: false });
+  });
 
   it.each(bypasses)("a headless $dialect.toolName with $label is denied with no approver", async ({ dialect, mode, rules }) => {
     const execute = vi.fn();

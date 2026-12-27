@@ -39,14 +39,14 @@ function fakeWindow() {
 }
 
 function fakeUpdater() {
-  const listeners: Record<string, Array<(p: unknown) => void>> = {};
+  const listeners: Record<string, Array<(...p: unknown[]) => void>> = {};
   const u = {
     checks: 0,
     downloads: 0,
     installs: 0,
     autoDownload: undefined as boolean | undefined,
     autoInstallOnAppQuit: true,
-    on(event: string, cb: (p: unknown) => void) {
+    on(event: string, cb: (...p: unknown[]) => void) {
       (listeners[event] ??= []).push(cb);
     },
     async checkForUpdates() {
@@ -58,8 +58,8 @@ function fakeUpdater() {
     quitAndInstall() {
       u.installs += 1;
     },
-    emit(e: string, p: unknown) {
-      (listeners[e] ?? []).forEach((cb) => cb(p));
+    emit(e: string, ...p: unknown[]) {
+      (listeners[e] ?? []).forEach((cb) => cb(...p));
     }
   };
   return u as unknown as UpdaterLike & {
@@ -696,6 +696,35 @@ describe("auto-updater", () => {
     await service.triggerCheck();
     updater.emit("update-available", { version });
     expect(service._testOnly.getState()).toEqual(state);
+  });
+
+  it("answers a proxy question, so a check cannot wait for ever", async () => {
+    const updater = fakeUpdater();
+    const service = createTestAutoUpdater(fakeWindow().win, updater);
+    onTestFinished(service.stop);
+    await service.triggerCheck();
+    const answer = vi.fn();
+    const { emit } = updater as unknown as { emit: (event: string, auth: unknown, respond: () => void) => void };
+    emit("login", {}, answer);
+    expect(answer).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("signs its own session in to the proxy before a check and before a download, and asks nothing when that fails", async () => {
+    const calls: string[] = [];
+    const netSession = {} as Electron.Session;
+    const updater = Object.assign(fakeUpdater(), { netSession,
+      checkForUpdates: async () => { calls.push("check"); updater.emit("update-available", { version: "9.0.0", files: [] }); },
+      downloadUpdate: async () => { calls.push("download"); } });
+    const signInToProxy = vi.fn(async (session: Electron.Session) => { expect(session).toBe(netSession); calls.push("sign in"); });
+    const service = createTestAutoUpdater(fakeWindow().win, updater, { signInToProxy });
+    onTestFinished(service.stop);
+    await service.triggerCheck();
+    await service._testOnly.downloadNow();
+    expect(calls).toEqual(["sign in", "check", "sign in", "download"]);
+    signInToProxy.mockRejectedValue(new Error("refused"));
+    expect(await service._testOnly.downloadNow()).toMatchObject({ ok: false });
+    await service.triggerCheck();
+    expect(calls).toHaveLength(4);
   });
 
   it("retries only the stable candidate when its download fails after a concurrent prerelease offer", async () => {

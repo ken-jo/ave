@@ -2,7 +2,7 @@
 import "../../../../../test/renderer/setup.ts";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { RemoteA2AActionButton } from "../RemoteA2AActionButton.js";
+import { RemoteA2AActionButton, useRemoteA2ATargets } from "../RemoteA2AActionButton.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { t } from "../../../../i18n/runtime.js";
 
@@ -29,8 +29,10 @@ beforeEach(() => {
   document.body.innerHTML = "";
 });
 
+function ActionButton() { return <RemoteA2AActionButton targets={useRemoteA2ATargets().targets} />; }
+
 async function openPanel() {
-  await act(async () => { render(<TooltipProvider><RemoteA2AActionButton /></TooltipProvider>); });
+  await act(async () => { render(<TooltipProvider><ActionButton /></TooltipProvider>); });
   fireEvent.click(await screen.findByTestId("remote-a2a-trigger"));
   return await screen.findByTestId("remote-a2a-panel");
 }

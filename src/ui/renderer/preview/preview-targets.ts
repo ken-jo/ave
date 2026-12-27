@@ -105,7 +105,16 @@ interface PastePreviewTarget extends ChatPreviewTargetBase {
   chars: number;
 }
 
-interface HtmlPreviewTarget extends ChatPreviewTargetBase {
+function htmlTargetId(toolUseId: string): string {
+  return `html:${toolUseId}`;
+}
+
+/** A page opened from its card, wherever the conversation it is in is drawn. */
+export function htmlPageTarget(toolUseId: string, payload: RenderHtmlPayload): HtmlPreviewTarget {
+  return { id: htmlTargetId(toolUseId), kind: "html", title: payload.title ?? getToolDisplayName("render_html"), sourceLabel: "render_html", createdOrder: 0, toolUseId, payload };
+}
+
+export interface HtmlPreviewTarget extends ChatPreviewTargetBase {
   kind: "html";
   payload: RenderHtmlPayload;
 }
@@ -538,7 +547,7 @@ export function collectChatPreviewModel({
           : null;
       if (htmlPayload) {
         addUnique(targets, {
-          id: `html:${tool.toolUseId}`,
+          id: htmlTargetId(tool.toolUseId),
           kind: "html",
           title: htmlPayload.title ?? displayName,
           subtitle: sourceLabel,

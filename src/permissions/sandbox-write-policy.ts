@@ -866,6 +866,8 @@ export function buildMandatorySandboxWritePolicy(
   denyWrite: FilesystemPathEntry[];
   windowsRequiredWriteDenies: readonly string[];
   windowsVacantGitMarkers: readonly string[];
+  /** `config.worktree` in the Git directory and the common directory each kept write root's own marker names, not in any other store. */
+  windowsOwnWorktreeConfigs: readonly string[];
   routingPins: readonly string[];
   /** `link`: for `routing-link`, the protected name that is a symbolic link the container cannot mask. */
   narrowedWriteRoots: readonly { root: string; reason: "filesystem-access" | "routing-link" | "git-stores"; link?: string }[];
@@ -994,6 +996,9 @@ export function buildMandatorySandboxWritePolicy(
   }
   // Preserve both the directory entry and its target when a setting is a link.
   const windowsRequiredWriteDenies = new Set<string>();
+  const ownWorktreeConfigs = new Set(process.platform === "win32"
+    ? retained.flatMap(root => markerStores.get(join(root, ".git")) ?? []).map(store => join(store, "config.worktree")) : []);
+  const windowsOwnWorktreeConfigs = new Set<string>();
   const resolvedDenyPaths = [...new Set([...paths].flatMap((path) => {
     const physical = resolvePolicyDenyPath(path);
     const name = windowsNamedEntries.get(path);
@@ -1006,6 +1011,7 @@ export function buildMandatorySandboxWritePolicy(
       windowsRequiredWriteDenies.add(physical);
     }
     if (mandatoryPaths.has(path)) mandatoryPaths.add(physical);
+    if (ownWorktreeConfigs.has(path)) windowsOwnWorktreeConfigs.add(nativeWriteDenyPath(path)).add(nativeWriteDenyPath(physical));
     return [path, physical];
   }))];
   // Resolve every child first so a linked loader keeps its physical deny even
@@ -1029,6 +1035,7 @@ export function buildMandatorySandboxWritePolicy(
     allowWrite: retained, denyWrite: backendEntries,
     windowsRequiredWriteDenies: [...windowsRequiredWriteDenies].map(nativeWriteDenyPath),
     windowsVacantGitMarkers,
+    windowsOwnWorktreeConfigs: [...windowsOwnWorktreeConfigs],
     routingPins: [...routingPins],
     narrowedWriteRoots: [...narrowed].map(([root, entry]) => ({ root, ...entry })),
     closedGitContainers,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { A2ATaskState } from "../../../shared/a2a.js";
+import type { SubAgentModel } from "../../../shared/subagent-events.js";
 
 /** A sub-agent row rebuilt from disk, as sent by `chat:session-history`. */
 export interface RestoredSubAgentRow {
@@ -10,6 +11,7 @@ export interface RestoredSubAgentRow {
   /** Last durable A2A projection the child recorded, when it recorded one. */
   taskState?: string;
   toolUseId?: string;
+  model?: SubAgentModel;
 }
 
 /** Restored sub-agent rows can never be running; working, submitted or absent durable state means interrupted, not
@@ -153,6 +155,7 @@ export function useWorkflowTools(api: AveApi, options: WorkflowToolsOptions = {}
             ...(event.instructions ? { instructions: event.instructions } : {}),
             entries: event.entries ?? [],
             toolCallCount: event.toolCallCount ?? 0,
+            model: event.model,
             summary: event.summary,
             errorMessage: event.message,
             toolUseId: event.toolUseId,
@@ -171,6 +174,7 @@ export function useWorkflowTools(api: AveApi, options: WorkflowToolsOptions = {}
         const childSessionIdPatch = event.childSessionId
           ? { childSessionId: event.childSessionId }
           : {};
+        const modelPatch = event.model ? { model: event.model } : {};
         const instructionsPatch = event.instructions
           ? { instructions: event.instructions }
           : {};
@@ -182,6 +186,7 @@ export function useWorkflowTools(api: AveApi, options: WorkflowToolsOptions = {}
             ...(event.entries ? { entries: event.entries } : {}),
             toolCallCount: event.toolCallCount ?? existing.toolCallCount,
             ...instructionsPatch,
+            ...modelPatch,
             ...childSessionIdPatch,
           };
         } else if (event.type === "done") {
@@ -264,6 +269,7 @@ export function useWorkflowTools(api: AveApi, options: WorkflowToolsOptions = {}
           toolCallCount: 0,
           childSessionId: row.childSessionId,
           ...(row.toolUseId ? { toolUseId: row.toolUseId } : {}),
+          ...(row.model ? { model: row.model } : {}),
         }));
       return rows.length > 0 ? [...prev, ...rows] : prev;
     });

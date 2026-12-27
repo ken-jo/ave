@@ -72,7 +72,7 @@ describe("banner notification history", () => {
     </NotificationHistoryContext.Provider>);
     expect(history.getSnapshot()).toHaveLength(1);
     expect(history.getSnapshot()[0]).toMatchObject({ id: record.id, createdAt: record.createdAt, read: true });
-    expect(notificationCounts(history.getSnapshot(), 0).total).toBe(0);
+    expect(notificationCounts(history.getSnapshot()).unread).toBe(0);
     act(() => required(record.actions?.[0]).run());
     expect(firstChoice).not.toHaveBeenCalled();
     expect(nextChoice).toHaveBeenCalledOnce();
@@ -161,7 +161,7 @@ describe("banner notification history", () => {
     expect(history.getSnapshot()).toHaveLength(1);
     const record = required(history.getSnapshot()[0]);
     expect(record).toMatchObject({ message: "Maintenance A restart is required", severity: "error", source: "banner" });
-    expect(notificationCounts(history.getSnapshot(), 0)).toMatchObject({ unread: 1, error: true });
+    expect(notificationCounts(history.getSnapshot())).toMatchObject({ unread: 1, error: true });
     expect(record.actions).toHaveLength(2);
     for (const [index, action] of required(record.actions).entries()) {
       expect(action.label).toBe(screen.getByTestId(`marketplace-announcement-action-${index}`).textContent);

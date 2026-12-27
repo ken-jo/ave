@@ -16,6 +16,7 @@ import {
   addAllowedDirectoryPersist,
   beginWorkspaceRootRemovalPersist,
   completeWorkspaceRootRemovalPersist,
+  onWorkspaceRootRemoved,
   readPermissionSettings,
   removeAllowedDirectoryPersist,
   writePermissionSettings,
@@ -148,6 +149,24 @@ describe("workspace-root settings mutations", () => {
 
     await removeAllowedDirectoryPersist(stored, settings);
     expect(readPermissionSettings(settings).permissions.additionalDirectories).toEqual([]);
+  });
+
+  it("finishes a removal whose listener fails, and still tells the next listener", async () => {
+    const { dir: root, path: settings } = fixture();
+    const project = join(root, "project");
+    mkdirSync(project);
+    await addAllowedDirectoryPersist(project, settings);
+    const roots: string[][] = [];
+    const unsubscribe = [
+      onWorkspaceRootRemoved(() => { throw new Error("listener failed"); }),
+      onWorkspaceRootRemoved(() => { roots.push(readPermissionSettings(settings).permissions.additionalDirectories); }),
+    ];
+    try {
+      await expect(beginWorkspaceRootRemovalPersist(project, "workspace-remove-root", settings)).resolves.toMatchObject({ created: true });
+    } finally {
+      for (const stop of unsubscribe) stop();
+    }
+    expect(roots).toEqual([[]]);
   });
 
   it("atomically cuts an active root over to a durable pending intent", async () => {

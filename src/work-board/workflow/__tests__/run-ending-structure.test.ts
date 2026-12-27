@@ -7,7 +7,7 @@ import { WorkflowRunStore } from "../../../main/workflow-run-store.js";
 import { WorkBoardStore } from "../../../main/work-board-store.js";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { expect, it, vi } from "vitest";
 import { boardRunState, type RunRecord } from "../run-state.js";
 import type { RunClass } from "../../../main/run-classification.js";

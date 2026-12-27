@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { isOfflineHolderConfinementActive } from '../../permissions/os-sandbox.js';
 import { raceWithAbort } from '../../shared/abortable-deadline.js';
+import { posixExecutableReadRoot } from '../../shared/posix-executable-read-root.js';
 import type { MemoryMapProgress } from '../../shared/memory-map.js';
 import { buildSafeChildEnv } from '../../tools/safe-env.js';
 import { spawnLinuxOfflineHolder, spawnSeatbeltOfflineHolder } from '../../sandbox/wrap-bundled-command.js';
@@ -79,8 +80,11 @@ interface InferenceChild { readonly input: Readable; readonly output: Writable; 
 async function spawnInferenceChild(signal: AbortSignal, extraArgs: readonly string[] = []): Promise<InferenceChild> {
   const linux = process.platform === 'linux';
   if (linux || isOfflineHolderConfinementActive()) {
+    const command = hostExecutable();
     const launch = {
-      label: 'memory-map-inference', command: hostExecutable(), args: [join(mainDir, 'memory-map-child.js'), ...extraArgs],
+      // The app's own runtime is granted, never left to the read carve: a crowded folder around the app would close it.
+      readRoots: [posixExecutableReadRoot(command)],
+      label: 'memory-map-inference', command, args: [join(mainDir, 'memory-map-child.js'), ...extraArgs],
       baseEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT }), holderEnv: { ...TELEMETRY_OPT_OUT },
     };
     const holder = await (linux ? spawnLinuxOfflineHolder({ ...launch, signal }) : spawnSeatbeltOfflineHolder(launch));

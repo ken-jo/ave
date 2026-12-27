@@ -17,32 +17,22 @@ import type { MemoryEmbeddingPurpose } from '../../memory/retrieval/embedding-pr
 import { runMemoryWorker, type OnInferenceAdmission } from '../../main/memory-map/worker-client-win32.js';
 import { BuildRegistry } from '../../main/memory-map/build-registry-win32.js';
 import { LocalModelManager, MemoryModelError, registerModelBuild } from '../../main/memory-map/model-manager-win32.js';
-import { downloadModelFile } from '../../main/memory-map/model-download-win32.js';
+import { createModelDownload } from '../../main/memory-map/model-download-win32.js';
 import { ManagedExitUnconfirmedError } from '../../main/managed-child-processes.js';
 import { MxcProcessCleanupError } from '../../permissions/mxc-extension-errors.js';
 import { MemoryMapHost, MemoryMapHostError } from '../../main/memory-map/host-win32.js';
 import { readGraphCatalog, memoryFacets, graphMemoryRevision, isGraphMemory, matchesGraphRecord, memoryMapScopeId, type ReadMemoryMapCatalog } from '../../main/memory-map/catalog.js';
 import { ProviderEmbeddings } from '../../main/memory-map/provider-embeddings-win32.js';
-import { createMemoryProviderEgress } from '../../main/memory-map/provider-egress.js';
+import { createMemoryProviderEgress, MEMORY_EMBEDDING_ALLOWED_DOMAINS } from '../../main/memory-map/provider-egress.js';
 import { logPermissionEvent, permissionLogId } from '../../lib/permission-log.js';
 import { DEFAULT_LOCAL_INFERENCE_WITHOUT_SANDBOX } from '../../shared/memory-embedding-config.js';
 import { SettingsWriteRefusedError } from '../../data/settings-store.js';
-import { getLlmVendorSettings, LLM_VENDORS } from '../../shared/llm-vendor-defaults.js';
 import { defaultWorkspaceProject } from '../../main/project-root-authorization.js';
 import { sendToWebContents } from '../safe-send.js';
 import type { NoteEntry, ProjectScopedMemoryOptions } from '../../memory/memory-manager.js';
 import type { MemoryMapScopeResolver } from './memory-map-entry.js';
 
 // Loaded on the first memory-map request so the host, model manager and provider stay out of the main entry.
-const MEMORY_EMBEDDING_ALLOWED_DOMAINS = [
-  'api.openai.com',
-  'generativelanguage.googleapis.com',
-  ...LLM_VENDORS.flatMap(vendor => {
-    const url = getLlmVendorSettings(undefined, vendor).baseUrl;
-    return url?.startsWith('https:') ? [new URL(url).hostname] : [];
-  }),
-];
-
 type MemoryRetrievalRequest = z.infer<typeof MemoryRetrievalSchema>;
 type MemoryEmbeddingSettingsInput = z.infer<typeof WindowsMemoryEmbeddingSettingsSchema>;
 type OnReplyAdmission = (assertLive: () => void) => void;
@@ -70,7 +60,7 @@ export interface MemoryMapRuntime {
 }
 
 export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapScopeResolver): MemoryMapRuntime {
-  const send = createMemoryProviderEgress(deps.singleHopNetworkFetch, MEMORY_EMBEDDING_ALLOWED_DOMAINS, entry => {
+  const send = createMemoryProviderEgress(deps.providerFetch("vendor"), MEMORY_EMBEDDING_ALLOWED_DOMAINS, entry => {
     logPermissionEvent('memory_provider_egress', entry.allowed
       ? { decision: 'allow', origin: entry.origin, method: permissionLogId(entry.method) }
       : { decision: 'deny', reasonCode: entry.reason }, entry.allowed ? 'info' : 'warn');
@@ -91,7 +81,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
   let settingsWrite: Promise<unknown> = Promise.resolve();
   const model = new LocalModelManager({
     refreshAdmission: refreshLocalAdmission,
-    downloadFile: downloadModelFile,
+    downloadFile: createModelDownload(deps.providerFetch("vendor")),
     readPath: () => deps.settingsService.get('memoryEmbedding')?.localModelPath,
     savePath: async (path, assertStillValid) => {
       try {
@@ -180,7 +170,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
     const namespace = provider.namespace();
     const consent = provider.currentConsent();
     return {
-      source: namespace.source, namespace, providers, providerAvailable: providers.some(value => value.models.length > 0),
+      source: namespace.source, namespace, providers, providerAvailable: providers.some(value => value.models.length > 0 || value.otherModels !== undefined),
       ...(consent ? { consent } : {}),
       ...((await refreshLocalInferenceAdmission("switches")).areSwitchesAvailable() ? { localInferenceWithoutSandbox: storedLocalInferencePreference() } : {}),
     };

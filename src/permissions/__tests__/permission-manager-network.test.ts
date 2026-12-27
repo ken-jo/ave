@@ -216,6 +216,40 @@ describe("user rules at the resolved connection", () => {
     }
   });
 
+  it("denies a connection it allowed before once the rules file is damaged, until the file is repaired", async () => {
+    await manager.addRulePersist({ pattern: "Network(api.example.com:443)", action: "allow" }, { kind: "user" });
+    const running = await booted();
+    expect((await decide(running, DESTINATION)).local[0]).toBe("allow");
+    const intact = readFileSync(userFile(), "utf8");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      writeFileSync(userFile(), "{ not json");
+      const damaged = await running.checkNetworkPermission(DESTINATION, headless);
+      expect(damaged.permission.decision).toBe("deny");
+      expect(running.checkLoadedNetworkPermission(DESTINATION, headless).permission.decision).toBe("deny");
+      expect(running.checkDetailed("write_file", "builtin", "write").decision).not.toBe("allow");
+    } finally {
+      errors.mockRestore();
+    }
+    writeFileSync(userFile(), `${intact}\n`);
+    expect((await decide(running, DESTINATION)).local[0]).toBe("allow");
+  });
+
+  it("denies a project's connections while that project's rules file is damaged", async () => {
+    const projectCwd = join(directory, "project");
+    mkdirSync(projectCwd);
+    manager.setRules([{ pattern: "Network(api.example.com:443)", action: "allow" }]);
+    await manager.addRulePersist({ pattern: "Network(other.example.com:443)", action: "deny" }, { kind: "project", projectCwd });
+    const file = projectRulesLocation(directory, projectCwd).filePath;
+    const running = await booted();
+    running.setRules([{ pattern: "Network(api.example.com:443)", action: "allow" }]);
+    writeFileSync(file, "{ not json");
+    const context = { headless: true, projectRulesCwd: projectCwd };
+    expect((await running.checkNetworkPermission(DESTINATION, context)).permission).toMatchObject({ decision: "deny", reasonCode: "policy-unreadable" });
+    expect(running.checkLoadedNetworkPermission(DESTINATION, context).permission.decision).toBe("deny");
+    expect((await running.checkNetworkPermission(DESTINATION, headless)).permission.decision).toBe("allow");
+  });
+
   it("still denies the remote connection when the file changes after the asynchronous phase", async () => {
     await manager.addRulePersist({ pattern: "Network(api.example.com:443)", action: "allow" }, { kind: "user" });
     const running = await booted();

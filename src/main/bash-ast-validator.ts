@@ -18,11 +18,24 @@ export interface BashAstValidationResult {
   reason?: string;
   patternId?: string;
   operand?: string;
+  /** In words, the shell form that the reader does not know. Only set when that is the reason. */
+  unknownForm?: string;
 }
 export interface BashAstValidatorOptions { mode?: "warn" | "deny" }
 class StructuralShellError extends Error {
   constructor(readonly patternId: string, message: string, readonly operand?: string) { super(message); }
 }
+
+// By the name that the reader gives the form.
+const UNKNOWN_FORMS: Readonly<Partial<Record<string, Parameters<typeof t>[0]>>> = {
+  CaseClause: "be_bashAstValidator.formCase",
+  ForClause: "be_bashAstValidator.formCountingFor",
+  SelectClause: "be_bashAstValidator.formSelect",
+  DeclClause: "be_bashAstValidator.formDeclaration",
+  ArithmCmd: "be_bashAstValidator.formArithmetic",
+  LetClause: "be_bashAstValidator.formArithmetic",
+  CompoundInput: "be_bashAstValidator.formCompoundInput",
+};
 
 // Structural rules consume the same executed-command and word facts as paths.
 export class BashAstValidator {
@@ -126,7 +139,9 @@ export class BashAstValidator {
     } catch (error) {
       if (!(error instanceof StructuralShellError) && !(error instanceof ShellExecutionError)) throw error;
       return { decision: this.opts.mode === "warn" ? "warn" : "deny", reason: error.message,
-        patternId: error instanceof StructuralShellError ? error.patternId : "shell-analysis", ...(error.operand ? { operand: error.operand } : {}) };
+        patternId: error instanceof StructuralShellError ? error.patternId : "shell-analysis", ...(error.operand ? { operand: error.operand } : {}),
+        ...(error instanceof ShellExecutionError && error.form !== undefined
+          ? { unknownForm: t(UNKNOWN_FORMS[error.form] ?? "be_bashAstValidator.formOther", { type: error.form }) } : {}) };
     }
   }
 }

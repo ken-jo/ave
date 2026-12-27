@@ -4,6 +4,7 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
 import { WindowsSessionRepository } from "../../memory/session-repository-win32.js";
 import { commitUnderAdmission } from "../../shared/admission-commit.js";
+import type { SessionSearchUnanswered } from "../../shared/session-search.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { MemoryMapScopeResolver } from "./memory-map-entry.js";
 
@@ -16,7 +17,10 @@ export function createWindowsSessionsSearchHandler(sessions: SessionRepository, 
     const matches = await sessions.searchSessionsWithCurrentPolicy(query, project.options, assertLive => { assertReply = assertLive; });
     if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
     const latest = parseMemoryProjectOptions(opts);
-    if (!latest.ok || !isDeepStrictEqual(latest.options, project.options) || !assertReply) return [];
-    try { return commitUnderAdmission(assertReply, () => matches); } catch { return []; }
+    const changed: SessionSearchUnanswered = { unanswered: "busy" };
+    if (!latest.ok) return [];
+    if (!isDeepStrictEqual(latest.options, project.options)) return changed;
+    if (!assertReply) return "unanswered" in matches ? matches : [];
+    try { return commitUnderAdmission(assertReply, () => matches); } catch { return changed; }
   };
 }

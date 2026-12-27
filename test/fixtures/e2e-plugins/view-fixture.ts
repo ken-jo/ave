@@ -24,6 +24,10 @@ const VIEW_FIXTURE_MANIFEST = {
     name: "viewfixture_read", description: "Read passive fixture state",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true }, _meta: { ui: { visibility: ["app"] } },
+  }, {
+    name: "viewfixture_erase", description: "Erase the fixture state for good",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { destructiveHint: true }, _meta: { ui: { visibility: ["app"] } },
   }, ...["viewfixture_status", "viewfixture_login", "viewfixture_set_auth", "viewfixture_open_dock"].map((name) => ({
     name, description: "Fixture authentication and dock controls", inputSchema: { type: "object", properties: { authenticated: { type: "boolean" } }, additionalProperties: false },
     _meta: { ui: { visibility: ["app"] } },
@@ -70,7 +74,8 @@ const result = await request('ui/initialize', {protocolVersion:'2026-01-26', app
 applyHostContext(result.hostContext);
 parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized',params:{}}, '*');
 document.getElementById('status').textContent = 'Standard app ready';
-window.fixtureRead = () => request('tools/call', {name:'viewfixture_read', arguments:{}});
+window.fixtureCall = (name) => request('tools/call', {name, arguments:{}});
+window.fixtureRead = () => window.fixtureCall('viewfixture_read');
 document.getElementById('draft').onclick = async () => {
   await request('ui/message', {role:'user', content:[{type:'text',text:'Review the selected fixture item'}]});
   document.getElementById('status').textContent = 'Draft staged';
@@ -83,6 +88,7 @@ const VIEW_FIXTURE_FILES: Readonly<Record<string, string>> = {
   return {
     handlers: {
       viewfixture_read: async () => ({ state: "passive-read-completed" }),
+      viewfixture_erase: async () => ({ state: "erased" }),
       viewfixture_status: async () => ({ authenticated, account: "fixture-account" }),
       viewfixture_login: async () => ({ authenticated: (authenticated = true) }),
       viewfixture_set_auth: async ({ authenticated: next }) => ({ authenticated: (authenticated = next) }),

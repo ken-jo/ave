@@ -90,7 +90,7 @@ import {
   type ResolveApiKeyPurpose,
   type ResolveApiKeyVendor,
 } from "../../../main/host-api/resolve-api-key.js";
-import { spawnWorker, withWorkerCommand } from "../../../permissions/worker-spawn.js";
+import { spawnWorker, withWorkerCommand, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
 import { pluginStartLabel, runExtensionStart, turnExtensionStartSession, workerStartKey } from "../../../permissions/extension-start-consent.js";
 import { probeExtensionStart } from "../../../permissions/os-sandbox.js";
 import { declaredHostDirectoryFloorPierces } from "../../../plugins/sandbox-authority.js";
@@ -113,6 +113,7 @@ import type { LateBindingRefs } from "../plugin-runtime.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { raceWithAbort } from "../../../shared/abortable-deadline.js";
 import { resolvePluginDisplayName } from "../../../shared/plugin-provenance.js";
+import { getActivePluginSurfacePermissionScope } from "../../plugin-surface-permissions.js";
 
 const log = createLogger("ave");
 const triggerDelivery = new KeyedMutex();
@@ -216,7 +217,7 @@ export interface CreateHostApiFactoryDeps {
   /** Host-secret evidence contract: marketplace design, host-secret grant conditions. */
   grantEvidence: GrantEvidenceReader;
   /** Absent approvals deny every standalone effect. */
-  backgroundEffectApprovals?: Pick<PluginBackgroundEffectApprovals, "isApproved" | "bindSubject" | "followInstall">;
+  backgroundEffectApprovals?: Pick<PluginBackgroundEffectApprovals, "allows" | "bindSubject" | "followInstall">;
 }
 
 /** Invoked once per plugin during startAll. */
@@ -474,7 +475,7 @@ export function createHostApiFactory(
       // Compare the parsed manifest document digest to the install pin; projections and unparsed manifests cannot match.
       const manifestSha256 = manifestDocumentSha256(manifest);
       const backgroundEffects = declaredBackgroundEffects(manifest);
-      // The card review reads this same subject, so an approval given, replaced or revoked while the plugin runs applies at once.
+      // The settings review reads this same subject, so an approval given, replaced or revoked while the plugin runs applies at once.
       const backgroundSubject = async () => {
         const { entry, committed } = await readRegistryEvidence();
         return backgroundEffectSubject(manifest, entry, committed);
@@ -488,7 +489,7 @@ export function createHostApiFactory(
       }
       const standaloneScope = async (methodPath: string, target: string | undefined): Promise<boolean> => {
         if (!withinBackgroundScope(backgroundEffects, methodPath, target)) return false;
-        return deps.backgroundEffectApprovals?.isApproved(await backgroundSubject()) === true;
+        return deps.backgroundEffectApprovals?.allows(await backgroundSubject(), methodPath, target) === true;
       };
       let boundApi: PluginHostApi;
       const credentialPayloadInits = new WeakSet<HostFetchInit>();
@@ -933,14 +934,17 @@ export function createHostApiFactory(
           { key: workerStartKey(pluginId, workerSpec.workerId), kind: "worker", label: `${pluginStartLabel(pluginId, manifest.name)} / ${workerSpec.workerId}`,
             recheck: () => probeExtensionStart("worker") },
           session,
-          (extensionStart) => spawnWorker({
-            ...workerSpec,
-            command,
-            pluginId,
-            // Only reviewed host declarations may allow worker reads inside the protected floor.
-            floorPierces: declaredHostDirectoryFloorPierces(manifest.sandbox),
-            extensionStart,
-          }));
+          (extensionStart) => {
+            const start = () => spawnWorker({
+              ...workerSpec,
+              command,
+              pluginId,
+              // Only reviewed host declarations may allow worker reads inside the protected floor.
+              floorPierces: declaredHostDirectoryFloorPierces(manifest.sandbox),
+              extensionStart,
+            });
+            return hostIncarnation.runWorkerStart?.(start) ?? start();
+          });
         if (!hostIncarnation.isActive()) {
           worker.stop();
           throw new Error(
@@ -991,7 +995,11 @@ export function createHostApiFactory(
         clear: options => deviceAuth.clear(options),
       },
       /** Bind chooser identity host-side; prefer the focused window and allow an unparented chooser when none exists. */
-      pickFolders: () => sendWindow((signal, admit) => pluginWindows().pick(pluginId, signal, admit)),
+      pickFolders: async () => {
+        const picked = await sendWindow((signal, admit) => pluginWindows().pick(pluginId, signal, admit));
+        getActivePluginSurfacePermissionScope()?.addPickedFolders(pluginId, picked.folders);
+        return picked;
+      },
       /** Validate the drive letter in the resolver that constructs the host-owned command. */
       resolveMappedDriveRoot: async (drive: string) => resolveMappedDriveRoot(drive),
       /** One host capture service owns the physical devices; plugins supply only bounded capture settings. */
@@ -1272,7 +1280,15 @@ export function createHostApiFactory(
       if (!launchWorker) throw new Error("Worker launcher unavailable");
       boundApi = enforceActiveHostApi(pluginId, hostIncarnation, {
         ...gatedApi,
-        spawnWorker: spec => withWorkerCommand(pluginId, manifest, spec, launchWorker),
+        spawnWorker: async spec => {
+          try {
+            return await withWorkerCommand(pluginId, manifest, spec, launchWorker);
+          } catch (error) {
+            if (!(error instanceof WorkerNotLaunchableError)) throw error;
+            throw new WorkerNotLaunchableError(error.reason, t("be_mxcExtensionErrors.workerNotLaunchable",
+              { name: resolvePluginDisplayName(pluginId, manifest.name) }));
+          }
+        },
       }, async (key, nestedLifecycleMutation) => {
         if (!shouldRestartAfterPluginConfigWrite({
           mutatedCleartextConfig: true,

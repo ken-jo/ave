@@ -1,4 +1,4 @@
-/** Host declarations share the plugin alert pipeline and its opt-in rules. */
+/** Host declarations share the plugin alert pipeline and its consent rules. */
 import type { AlertKindDeclaration } from "../plugins/public-contract.js";
 import { en } from "../i18n/messages/en.js";
 
@@ -13,9 +13,10 @@ export async function hostAlertKinds(): Promise<AlertKindDeclaration[]> {
     id: DUE_SOON_ALERT_KIND,
     label: text("be_alerts.dueSoonLabel"),
     description: text("be_alerts.dueSoonBody"),
-    defaultEnabled: false,
+    // On from the start: the person set the due date themselves (docs/design/plugin-alerts.md, "Opt-in is the rule").
+    defaultEnabled: true,
     visibility: "user-visible",
-    osNotification: { defaultEnabled: false, body: text("be_alerts.dueSoonBody") },
+    osNotification: { defaultEnabled: true, body: text("be_alerts.dueSoonBody") },
     actionLabel: text("be_alerts.dueSoonAction"),
     slots: {
       title: { kind: "text", maxLength: DUE_SOON_TITLE_MAX_LENGTH },

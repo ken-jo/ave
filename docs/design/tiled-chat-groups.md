@@ -573,9 +573,10 @@ The card names the conversation by the surface's own label — the tile's title,
 open in any tile" — and keeps the raw session id in the review details, where
 an identifier is useful.
 
-While a tile's turn is parked on an approval, a band above its composer says
-which tools are waiting, and its message queue says it is held by the
-approval. If the host settles the ask without an answer (timeout, cancel),
+While a tile's turn is parked on an approval, the card stands over that tile's
+composer, which is hidden and disabled until the last queued card is answered.
+Its draft stays; its menus close, dropped files are refused, and its notices
+and any question wait behind the card. If the host settles the ask without an answer (timeout, cancel),
 the turn's `done` puts a system entry in that tile naming what was blocked and
 drops the dead card. A renderer reloaded mid-approval reads the parked
 requests back (`ave:approval:pending`) and the card reappears in the tile
@@ -627,8 +628,9 @@ the card starts the turn where the user is.
 
 The lane a card floats in is the PANE FRAME's, not the conversation's
 (`PaneFrame`'s `lane`, rendered as `FloatingRightLane` at the top-right of the
-frame body). A card is therefore drawn in its pane whatever the pane shows —
-its conversation, Settings, the work board, a plugin view. The routing asks
+frame body). A card is therefore drawn in its pane whatever the pane shows,
+except an onboarding proposal, which waits while Settings or an open decision
+is visible (`useOnboardingBlocked`) and then comes back as it was. The routing asks
 whether the pane is DRAWN (`paneHidden`, the tree's answer), not whether its
 conversation is visible (`hidden`, the tree's or the route's): a routed pane
 draws its lane, and its approval and question cards go into the same frame's

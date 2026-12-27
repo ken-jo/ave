@@ -59,6 +59,8 @@ export interface ProviderErrorDiagnostics {
   rateLimit?: ProviderRateLimitDiagnostics;
   transport?: ProviderTransportDiagnostics;
   providerReason?: ProviderErrorReason;
+  /** The tool whose input schema the provider refused by its position in the request, read from that request's body. */
+  refusedToolName?: string;
 }
 
 interface ApiCallErrorLike {
@@ -69,7 +71,11 @@ interface ApiCallErrorLike {
   isRetryable?: unknown;
   url?: unknown;
   data?: unknown;
+  requestBodyValues?: unknown;
 }
+
+// `tools.<n>.custom.input_schema…`; other fields (a cache mark, a message path) are not the tool author's definition.
+const REFUSED_TOOL_SCHEMA_INDEX_RE = /^tools\.(\d+)\.(?:custom\.)?input_schema(?=[.:\s]|$)/;
 
 const ORG_ID_RE = /\borg-[A-Za-z0-9_-]+\b/g;
 const LONG_SECRETISH_TOKEN_RE = /\b[A-Za-z0-9_-]{48,}\b/g;
@@ -114,6 +120,7 @@ export function extractProviderErrorDiagnostics(
   const isRetryable =
     typeof apiError?.isRetryable === "boolean" ? apiError.isRetryable : undefined;
   const providerReason = providerReasonOf(error);
+  const refusedToolName = statusCode === 400 ? refusedToolNameByIndex(rawMessage, apiError?.requestBodyValues) : undefined;
 
   return {
     origin: apiError ? "provider" : providerError ? "provider" : "unknown",
@@ -126,7 +133,16 @@ export function extractProviderErrorDiagnostics(
     messagePreview: sanitizeMessage(rawMessage),
     ...(rateLimit ? { rateLimit } : {}),
     ...(providerReason ? { providerReason } : {}),
+    ...(refusedToolName ? { refusedToolName } : {}),
   };
+}
+
+/** The refused request's own body gives the position its meaning, provider-side tools included. */
+function refusedToolNameByIndex(message: string, requestBody: unknown): string | undefined {
+  const index = REFUSED_TOOL_SCHEMA_INDEX_RE.exec(message)?.[1];
+  const tools = recordValue(requestBody)?.tools;
+  if (index === undefined || !Array.isArray(tools)) return undefined;
+  return stringValue(recordValue(tools[Number(index)])?.name);
 }
 
 /**

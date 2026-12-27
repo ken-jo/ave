@@ -1,6 +1,6 @@
 import type { GenericMessage, LLMVendor, UserContentPart } from "./llm/types.js";
 import { serializeMessageForEstimation } from "./llm/types.js";
-import { selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
+import { replayedReasoningContent, selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
 import { hostTpmDefault } from "../shared/model-host-policy.js";
 import {
   getUsableContext,
@@ -199,7 +199,7 @@ function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVe
   if (message.role === "assistant") {
     return serializeMessageForEstimation({
       ...message,
-      thought: undefined,
+      thought: replayedReasoningContent(message, vendor),
       thinkingBlocks: message.meta?.replayedThinkingWithheld === true ? [] : selectAssistantWireThinkingBlocks(message.thinkingBlocks, vendor),
     });
   }
@@ -328,8 +328,9 @@ export function withholdOldestImages(
 
 /** Apply the request image bound to a live history. A user row records its withheld count in place, as a metadata-only
  * patch, so it keeps its identity and with it any user quotation evidence; only tool results are rewritten, through the
- * declared `image-placeholder` restore. Returns how many images are withheld. */
-export function applyRequestImageBound(history: ConversationHistory, excess: number): number {
+ * declared `image-placeholder` restore. Signed thinking after the first rewritten row no longer matches what came before
+ * it and stops being sent. Returns how many images are withheld. */
+export function applyRequestImageBound(history: ConversationHistory, excess: number, thinking: { keepOpenToolRound: boolean }): number {
   const rows = history.getMessages();
   const { messages, withheld } = withholdOldestImages(rows, excess);
   const next = messages.map((row, index) => {
@@ -342,6 +343,8 @@ export function applyRequestImageBound(history: ConversationHistory, excess: num
     history.clear();
     history.restore(next, "image-placeholder");
   }
+  const firstChanged = history.getMessages()[messages.findIndex((row, index) => row !== rows[index])];
+  if (firstChanged) history.withholdReplayedThinkingAfter(firstChanged, thinking);
   return withheld;
 }
 
@@ -402,6 +405,12 @@ export function isContextLengthError(err: unknown): boolean {
   if (msg.includes("prompt is too long")) return true;
 
   if (msg.includes("maximum context length")) return true;
+
+  // llama.cpp's server: "request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it".
+  if (msg.includes("exceeds the available context size")) return true;
+
+  // LM Studio: "The number of tokens to keep from the initial prompt is greater than the context length".
+  if (msg.includes("tokens to keep") && msg.includes("greater than the context length")) return true;
 
   if ((msg.includes("exceeds the maximum") && msg.includes("token")) ||
       msg.includes("input token count") ||

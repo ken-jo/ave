@@ -637,7 +637,7 @@ describe("tour IPC handlers", () => {
   });
 
   it("rejects unknown release IDs and broadcasts only saved release history", async () => {
-    for (const scenarioId of ["release-0.15.0", "release-0.17.0", "release-"]) {
+    for (const scenarioId of ["release-0.15.0", "release-0.18.0", "release-"]) {
       expect(await invoke(channels.markSeen, { scenarioId })).toMatchObject({ ok: false, error: "invalid-scenario-id" });
     }
     mkdirSync(v2Path, { recursive: true });

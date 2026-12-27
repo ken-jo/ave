@@ -41,6 +41,7 @@ function invoke(channel: string, event: unknown, ...args: unknown[]): unknown {
 }
 
 const mockSessions = { listSessions: vi.fn(), loadSession: vi.fn() };
+const mockBackground = { calls: { read: async () => [] } };
 const mockGenerateText = vi.fn(async () => "AI daily summary");
 const noCorrections = (key: string) => (key === "llm" ? {} : undefined);
 const mockSettingsGet = vi.fn(noCorrections);
@@ -48,6 +49,7 @@ const mockSettingsGet = vi.fn(noCorrections);
 function makeMinimalDeps() {
   return {
     memoryManager: { sessions: mockSessions },
+    backgroundUsage: mockBackground,
     conversationLoop: { generateText: mockGenerateText },
     getMainWindow: () => null,
     settingsService: { get: mockSettingsGet },
@@ -66,15 +68,15 @@ beforeEach(async () => {
 describe("usage summary (Local API)", () => {
   it("calls getUsageSummary with provided days", async () => {
     const { getUsageSummary } = await import("../../engine/usage-stats.js");
-    const result = await handleUsageSummary(mockSessions as never, 30);
-    expect(getUsageSummary).toHaveBeenCalledWith(mockSessions, 30);
+    const result = await handleUsageSummary(mockSessions as never, 30, mockBackground);
+    expect(getUsageSummary).toHaveBeenCalledWith(mockSessions, 30, undefined, mockBackground);
     expect(result).toMatchObject({ days: 30 });
   });
 
   it("defaults to 60 days when no argument", async () => {
     const { getUsageSummary } = await import("../../engine/usage-stats.js");
-    await handleUsageSummary(mockSessions as never, undefined);
-    expect(getUsageSummary).toHaveBeenCalledWith(mockSessions, 60);
+    await handleUsageSummary(mockSessions as never, undefined, mockBackground);
+    expect(getUsageSummary).toHaveBeenCalledWith(mockSessions, 60, undefined, mockBackground);
   });
 
 });
@@ -93,7 +95,7 @@ describe("ave:usage:range", () => {
     const { getUsageRange } = await import("../../engine/usage-stats.js");
     const opts = { dateFrom: "2026-01-01", dateTo: "2026-01-31" };
     await invoke("ave:usage:range", hostFrameEvent(), opts);
-    expect(getUsageRange).toHaveBeenCalledWith(mockSessions, opts);
+    expect(getUsageRange).toHaveBeenCalledWith(mockSessions, opts, undefined, mockBackground);
   });
 });
 

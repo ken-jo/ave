@@ -26,7 +26,9 @@ test.describe('a profile that also saved a model for the fallback vendor', () =>
     expect(model).toBeTruthy();
 
     await mainWindow.getByTestId('iab-status-model').click();
-    await mainWindow.getByTestId(`model-quick-picker-option:${before.llm.provider}:${model}`).click();
+    // The list may open on another provider or on the favorites; the model is in its provider's tab.
+    await mainWindow.getByTestId(`model-picker-tab:api:${before.llm.provider}`).click();
+    await mainWindow.locator(`[data-model-value="api:${before.llm.provider}::${model}"]`).click();
     await expect.poll(async () => {
       const settings = await mainWindow.evaluate(() => (window as unknown as { aveApi: AveApi }).aveApi.getSettings());
       return settings.llm.retiredProvider ?? null;
@@ -74,6 +76,7 @@ test('a retired profile stays blocked until an explicit model choice', async ({ 
   const chooser = mainWindow.getByTestId(TEST_IDS.llmModelSelect);
   await expect(chooser).toBeVisible();
   await chooser.click();
+  await mainWindow.getByTestId('model-picker-tab:api:openai').click();
   const model = mainWindow.getByRole('option', { name: /gpt-5\.4-mini/ }).first();
   await expect(model).toBeVisible();
   await model.click();

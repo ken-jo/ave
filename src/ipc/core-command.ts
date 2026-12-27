@@ -2,7 +2,7 @@ import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { desktopCalls, wireObject } from "../boot/desktop-loopback.js";
 import type { JsonObject } from "../core-protocol/json.js";
 import type { CoreKeyboardProof } from "../core-protocol/messages.js";
-import { captureKeyboardSurface } from "../main/approval-surfaces.js";
+import { captureAnsweringSurface, captureKeyboardSurface } from "../main/approval-surfaces.js";
 import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import { hasUserKeyboardIntent, InputAttestationError } from "../shared/chat-origin.js";
 import { receiveUserKeyboardIntent, sendWithKeyboardProof } from "../shared/keyboard-intent.js";
@@ -45,13 +45,13 @@ export function createCoreCommands(request = desktopCalls.request) {
       return (args: A) => send(commandId, wireObject(args)) as Promise<Awaited<R>>;
     },
     /** A command only the user may give. The core spends main's record for it before `run`, which learns the window it came from. */
-    gestureCommand<A extends object, R>(commandId: string, run: (args: A, surface: SurfaceRef) => R) {
+    gestureCommand<A extends object, R>(commandId: string, run: (args: A, surface: SurfaceRef) => R, surfaceOf = captureKeyboardSurface) {
       commands.set(commandId, (args, keyboard) => {
         const surface = spendGesture(keyboard, gestureText(commandId, args));
         return surface ? run(args as A, surface) : GESTURE_REFUSED;
       });
       return async (sender: WebContents, gesture: unknown, args: A): Promise<Awaited<R> | typeof GESTURE_REFUSED> => {
-        const surface = hasUserKeyboardIntent(gesture) ? captureKeyboardSurface(sender) : null;
+        const surface = hasUserKeyboardIntent(gesture) ? surfaceOf(sender) : null;
         if (!surface) return GESTURE_REFUSED;
         const sent = wireObject(args);
         return sendWithKeyboardProof({ gesture, surface }, gestureText(commandId, sent), keyboard => send(commandId, sent, keyboard)) as Promise<Awaited<R>>;
@@ -83,6 +83,15 @@ export function createCoreChannels({ command, gestureCommand } = createCoreComma
         if (!admitHostRendererSender(event, channel) || !narrow(event, channel)) return UNAUTHORIZED_FRAME;
         const refusal = refuse?.(payload);
         if (refusal) return refusal;
+        const { intent, ...body } = bodyOf(payload);
+        return change(event.sender, intent, body);
+      });
+    },
+    /** A change that is part of answering a card, so it is also taken from the paired computer that shows the card. `run` checks that the window owns it. */
+    handleAnswer<R>(channel: string, run: (body: CommandBody, surface: SurfaceRef) => R, narrow = admitAny) {
+      const change = gestureCommand(channel, run, captureAnsweringSurface);
+      ipcMain.handle(channel, (event, payload: unknown) => {
+        if (!admitHostRendererSender(event, channel) || !narrow(event, channel)) return UNAUTHORIZED_FRAME;
         const { intent, ...body } = bodyOf(payload);
         return change(event.sender, intent, body);
       });

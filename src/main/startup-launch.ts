@@ -2,6 +2,7 @@
 import { app } from "electron";
 import { createLogger } from "../lib/logger.js";
 import { getServices } from "./app-state.js";
+import { isIsolatedCopyStart } from "./isolated-start.js";
 import { readPersistedSystemBooleanSync } from "./persisted-settings-sync.js";
 import { t } from "../i18n/index.js";
 import { HIDDEN_LAUNCH_ARG } from "../shared/startup-launch-args.js";
@@ -23,12 +24,13 @@ export interface StartupLaunchState {
   // `true` when the setting was actually applied to the OS this platform/mode.
   applied: boolean;
   // Why `applied` is false, if it is.
-  reason?: "dev-unpackaged" | "platform-unsupported";
+  reason?: "dev-unpackaged" | "isolated-start" | "platform-unsupported";
 }
 
 // Injectable Electron surface so the platform semantics can be unit-tested without spinning Electron. Defaults bind to the real `app` + `process`.
 export interface StartupLaunchDeps {
   isPackaged: () => boolean;
+  isIsolatedStart: () => boolean;
   platform: () => NodeJS.Platform;
   setLoginItemSettings: (settings: Electron.Settings) => void;
   getLoginItemSettings: () => Electron.LoginItemSettings;
@@ -40,6 +42,7 @@ export interface StartupLaunchDeps {
 function defaultDeps(): StartupLaunchDeps {
   return {
     isPackaged: () => app.isPackaged,
+    isIsolatedStart: isIsolatedCopyStart,
     platform: () => process.platform,
     setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),
     getLoginItemSettings: () => app.getLoginItemSettings(),
@@ -74,6 +77,18 @@ export function reconcileStartupLaunch(
       wasOpenedAsHidden: false,
       applied: false,
       reason: "dev-unpackaged",
+    };
+  }
+
+  // Windows keeps one login item per user: writing it here, on or off, would replace the installed app's.
+  if (deps.isIsolatedStart()) {
+    log.info("startup-launch: skipped in an isolated start — launchAtStartup=%s", input.launchAtStartup);
+    return {
+      openAtLogin: false,
+      openAsHidden: false,
+      wasOpenedAsHidden: false,
+      applied: false,
+      reason: "isolated-start",
     };
   }
 

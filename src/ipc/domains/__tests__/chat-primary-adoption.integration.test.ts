@@ -119,7 +119,7 @@ describe("cached primary conversation adoption", () => {
     const deps = makeSubagentLoopDeps(registry, {
       memoryManager: memory, permissionManager: manager, approvalGate: gate, approvalSurface: "interactive", getAdditionalDirectories: () => [root],
       getDefaultProject: () => ({ projectRoot: root }), authorizeProject: (projectRoot) => ({ projectRoot }),
-      llmFetch: unavailableFetch, networkFetch: unavailableFetch,
+      providerFetch: () => unavailableFetch, networkFetch: unavailableFetch,
     });
     const loop = createConversationLoop(deps as unknown as Parameters<typeof createConversationLoop>[0]);
     const sessionId = loop.getSessionId();

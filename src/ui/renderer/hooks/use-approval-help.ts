@@ -3,6 +3,7 @@ import {
   ownsOnlyOnboardingBlocker,
   subscribeOnboardingBlockers,
 } from "../../../components/ui/modal-presence.js";
+import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 import { APPROVAL_HELP_SCENARIO_ID } from "../../../shared/tour-contract.js";
 import { ApprovalHelpContext } from "../onboarding/approval-help-context.js";
 import { useAutoTip, useFirstVisibleFrame, type AutoTipControls } from "../onboarding/auto-tip.js";
@@ -118,7 +119,7 @@ export function useApprovalHelp(
     if (observedRequestId === null || !body || !reason) return;
 
     const card = cardScrollRef?.current;
-    const dock = body.closest<HTMLElement>("[data-approval-dock-placement]");
+    const dock = body.closest<HTMLElement>(testIdSelector(TEST_IDS.approvalDock));
     const stickyFooter = scrollDock ? footerRef.current : null;
     const approvalSurface = card ?? dock ?? body;
     const threshold = 0.5;

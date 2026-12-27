@@ -27,6 +27,7 @@
     ],
     "security": [
       "src/tools/__tests__/bash-background-home.native.test.ts",
+      "src/tools/__tests__/deleted-allowed-folder.native.test.ts",
       "src/tools/__tests__/executor-permission-logging.test.ts",
       "src/tools/__tests__/executor-rationale-resume.test.ts",
       "src/audit/__tests__/dlp-mask-sensitive.test.ts",
@@ -82,6 +83,7 @@
       "src/ipc/domains/__tests__/cli-command.test.ts",
       "src/ipc/domains/__tests__/preview-document.test.ts",
       "src/main/__tests__/codex-conversation-runtime.test.ts",
+      "src/main/__tests__/ngrok-tunnel.test.ts",
       "src/main/__tests__/process-group-reaper.test.ts",
       "src/main/__tests__/windows-program-lookup.test.ts",
       "src/main/browser/__tests__/browser-actions.test.ts",
@@ -90,6 +92,7 @@
       "src/main/browser/__tests__/browser-code-standby.test.ts",
       "src/main/browser/__tests__/code-sandbox-api.test.ts",
       "src/main/memory-map/__tests__/inference-child-native.test.ts",
+      "src/mcp/__tests__/mcp-stdio-server-tree.test.ts",
       "src/mcp/__tests__/tasks-extension.test.ts",
       "src/plugins/__tests__/registry-atomicity.test.ts",
       "src/plugins/isolation/__tests__/host-protocol-schema-parity.test.ts",

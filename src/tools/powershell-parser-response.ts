@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import type { SandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import { PARSER_TEXT_FILE } from "./powershell-ast.js";
 
 export const MAX_POWERSHELL_PARSER_RESPONSE_BYTES = 1024 * 1024;
@@ -8,6 +9,8 @@ export const MAX_POWERSHELL_PARSER_RESPONSE_BYTES = 1024 * 1024;
 export interface PowerShellParserResponse {
   collect(chunk: Buffer): void;
   read(): string;
+  /** The HOME its container gets, when the caller made it to start the parser in it. */
+  readonly home?: SandboxProcessHome;
   /** Told the parser's own HOME before its container starts. */
   homeReady?(home: string): void;
 }

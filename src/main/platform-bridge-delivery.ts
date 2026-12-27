@@ -711,6 +711,12 @@ function toEventMessage(
       const text = safeText(event.event.text, maxTextChars);
       return text.length === 0 ? undefined : { kind: "text", cursor: event.cursor, text };
     }
+    case "assistant.text.replaced": {
+      // Sent text cannot be taken back, so the answer starts again below a notice, even when it is still empty.
+      const notice = `\n\n${t("be_platformBridge.answerRestarted")}\n\n`;
+      const text = safeTrailingText(event.event.text, Math.max(0, maxTextChars - notice.length));
+      return { kind: "text", cursor: event.cursor, text: safeText(notice + text, maxTextChars) };
+    }
     case "turn.started":
       return statusMessage(event.cursor, "turn-started");
     case "tool.state":

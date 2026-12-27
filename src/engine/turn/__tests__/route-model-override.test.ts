@@ -33,6 +33,7 @@ async function childLoop(catalogModel?: string) {
   if (catalogModel) llm.vendors.openai.catalogModel = catalogModel;
   const loop = new ConversationLoop({
     modelOverride: "  gpt-5.4-mini  ",
+    providerFetch: () => fetch,
     settingsService: { get: () => llm, getSecret: () => "test-key" },
     systemPromptBuilder: { build: () => "system", setToolScope: vi.fn() },
     toolRegistry: new ToolRegistry(),

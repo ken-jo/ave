@@ -12,6 +12,8 @@ import { ensureGeneratedAssets } from "./lib/generated-assets.mjs";
 export { ensureGeneratedAssets, missingGeneratedAssets } from "./lib/generated-assets.mjs";
 
 const require = createRequire(import.meta.url);
+// Unit tests reach nothing outside: a proxy of the calling shell would carry a request out through this computer.
+const PROXY_VARIABLES = new Set(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NODE_USE_ENV_PROXY"]);
 const FORWARDED_SIGNALS = Object.freeze(["SIGINT", "SIGTERM"]);
 const DEFAULT_NORMALIZER_PATH = fileURLToPath(
   new URL("./normalize-electron-node-runtime.mjs", import.meta.url),
@@ -82,7 +84,7 @@ export function createElectronVitestInvocation(
     options: {
       cwd,
       env: {
-        ...env,
+        ...Object.fromEntries(Object.entries(env).filter(([name]) => !PROXY_VARIABLES.has(name.toUpperCase()))),
         // Child test processes inherit the initializer so their console children remain hidden.
         ...(platform === "win32" ? {
           NODE_OPTIONS: guardedNodeOptions(guardedNodeOptions(env.NODE_OPTIONS), normalizerPath),
@@ -237,7 +239,8 @@ if (isMainModule()) {
         env: {
           ...process.env,
           // Raw filesystem fixtures and their subprocesses also resolve the macOS cache from HOME.
-          ...(process.platform === "darwin" ? { HOME: scratch } : {}),
+          // The default TMPDIR runs through the /var link; git and native reads name the real path, and tests compare the two.
+          ...(process.platform === "darwin" ? { HOME: realpathSync.native(scratch) } : {}),
           AVE_TEST_SKILL_SCRIPTS_DIR: directory,
         },
       });

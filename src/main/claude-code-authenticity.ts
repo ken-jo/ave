@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
-import { dirname, join, posix, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { CLAUDE_CODE_CLI_MINIMUM_VERSION } from "../shared/claude-code-subscription.js";
 import { isRecord } from "../shared/is-record.js";
 import { meetsMinimumCliVersion } from "../shared/subscription-runtime.js";
@@ -101,11 +101,7 @@ async function executeVerifier(command: string, args: readonly string[], env: No
   });
 }
 
-async function sealedHash(executable: string): Promise<string> {
-  const file = await openExecutableFile(executable);
-  try { return await hashExecutableFile(file); } finally { await file.close(); }
-}
-
+// Given the main executable of an app bundle, codesign verifies the whole bundle around it.
 async function authenticateDarwin(executable: string): Promise<void> {
   const identity = PUBLISHER_IDENTITIES.darwin;
   const requirement = [
@@ -271,40 +267,39 @@ export async function verifyClaudeCodeReleaseManifest(
 
 async function authenticateLinux(
   executable: string,
-  source: string,
-  contentHash: string,
+  tempDir: string,
   arch: NodeJS.Architecture,
   releaseFetch: typeof fetch,
 ): Promise<void> {
-  const version = await linuxReleaseVersion(source);
+  const version = await linuxReleaseVersion(executable);
   const [key, manifest, signature] = await Promise.all([
     downloadMetadata(releaseFetch, "/keys/claude-code.asc"),
     downloadMetadata(releaseFetch, `/claude-code-releases/${version}/manifest.json`),
     downloadMetadata(releaseFetch, `/claude-code-releases/${version}/manifest.json.sig`),
   ]);
-  await verifyClaudeCodeReleaseManifest(dirname(executable), key, manifest, signature);
-  manifestChecksum(manifest, version, arch, contentHash);
+  await verifyClaudeCodeReleaseManifest(tempDir, key, manifest, signature);
+  const file = await openExecutableFile(executable);
+  try {
+    manifestChecksum(manifest, version, arch, await hashExecutableFile(file));
+  } finally { await file.close(); }
 }
 
-// Authentication examines the sealed bytes. No command here executes the candidate or learns its identity from its own output. `releaseFetch` is the
-// host network stack behind the release allowlist ({@link createClaudeCodeReleaseFetch}); only Linux uses it.
+// Authentication examines the installed file. No command here executes the candidate or learns its identity from its own output. `releaseFetch` is the
+// host network stack behind the release allowlist ({@link createClaudeCodeReleaseFetch}); only Linux uses it, and the private `tempDir`.
 export async function authenticateClaudeCodeExecutable(
   executable: string,
-  source: string,
-  contentHash: string,
+  tempDir: string,
   platform: NodeJS.Platform,
   arch: NodeJS.Architecture,
   releaseFetch: typeof fetch,
 ): Promise<void> {
   try {
-    if (await sealedHash(executable) !== contentHash) throw new ClaudeCodeAuthenticityError();
     switch (platform) {
       case "darwin": await authenticateDarwin(executable); break;
       case "win32": await authenticateWindows(executable); break;
-      case "linux": await authenticateLinux(executable, source, contentHash, arch, releaseFetch); break;
+      case "linux": await authenticateLinux(executable, tempDir, arch, releaseFetch); break;
       default: throw new ClaudeCodeAuthenticityError();
     }
-    if (await sealedHash(executable) !== contentHash) throw new ClaudeCodeAuthenticityError();
   } catch (error) {
     if (error instanceof ClaudeCodeAuthenticityError || error instanceof ClaudeCodeVersionUnsupportedError) throw error;
     throw new ClaudeCodeAuthenticityError();

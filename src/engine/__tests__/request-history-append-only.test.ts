@@ -4,6 +4,8 @@
 // sequence with cache markers removed: markers are not content and move every request, and the SDK may join adjacent user
 // rows into one provider message. The only allowed breaks are compaction and the turn boundary after a request that carried an
 // image; the test asserts that every other pair holds.
+import { A2A_INPUT_REQUIRED_CONTROL_KIND, A2A_INPUT_REQUIRED_CONTROL_VERSION } from "../../tools/agent-send.js";
+import { estimateRequestInputProjection } from "../request-input-projection.js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -78,7 +80,7 @@ class RecordingProvider implements LLMProvider {
     if (next === "fail") throw new Error("provider connection reset");
     for (const event of next) {
       yield this.reportCache && event.type === "message_complete"
-        ? { ...event, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 50, ...(this.cacheWrite1h ? { cacheWrite1hTokens: 30 } : {}) } }
+        ? { ...event, usage: { inputTokens: estimateRequestInputProjection({ systemPrompt: input.systemPrompt, messages: input.messages, toolSchemas: input.tools ?? [], imageTokenRoute: { kind: "conservative" } }).totalTokens, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 50, ...(this.cacheWrite1h ? { cacheWrite1hTokens: 30 } : {}) } }
         : event;
     }
   }
@@ -135,8 +137,8 @@ interface LoopOptions {
   promptCacheExtendedTtl?: boolean;
   headless?: boolean;
   approvalSurface?: "unavailable";
-  /** A write tool strict mode stops on, for the authorization-required exit. */
-  writeProbe?: boolean;
+  /** A tool that ends the turn with a question to the parent. */
+  asksParent?: boolean;
 }
 
 function makeLoop(repository: SessionRepository, provider: RecordingProvider, autoCompact = true, options: LoopOptions = {}): ConversationLoop {
@@ -154,10 +156,12 @@ function makeLoop(repository: SessionRepository, provider: RecordingProvider, au
     getMemoryContext: () => "",
   };
   const tools = registry();
-  if (options.writeProbe) {
+  if (options.asksParent) {
     tools.register(createDynamicTool({
-      name: "write_probe", description: "Write probe", source: "builtin", category: "write",
-      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "should not execute", isError: false }),
+      name: "agent_send", description: "Send", source: "builtin", category: "meta", decisionOverride: "always-allow-with-audit",
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "sent", isError: false, metadata: { rawResult: {
+        kind: A2A_INPUT_REQUIRED_CONTROL_KIND, version: A2A_INPUT_REQUIRED_CONTROL_VERSION, reason: "question", prompt: "Which option?",
+      } } }),
     }));
   }
   if (host.pane) {
@@ -177,11 +181,7 @@ function makeLoop(repository: SessionRepository, provider: RecordingProvider, au
     memoryManager: memory as never,
     memoryReviewer: makeConversationLoopMemoryReviewer(),
     toolRegistry: tools,
-    permissionManager: (() => {
-      const manager = new PermissionManager();
-      if (options.writeProbe) manager.setMode("strict");
-      return manager;
-    })(),
+    permissionManager: new PermissionManager(),
     skillMemory: { trackTurn: () => undefined, recallForCurrentTurn: () => skillRecall } as never,
     ...(options.headless ? { headless: true } : {}),
     ...(options.approvalSurface ? { approvalSurface: options.approvalSurface } : {}),
@@ -523,6 +523,86 @@ describe("request history is append-only", () => {
     expect(before.messages.some((row) => row.role === "assistant" && row.thinkingBlocks?.some((block) => block.signature === "sig-after"))).toBe(true);
   });
 
+  it.each([
+    ["after the turn's final save", false],
+    // A host exit in the middle of the turn leaves only the rows progress saves appended one by one.
+    ["when only progress saves ran", true],
+  ])("stops replaying signed thinking after a tool image the saved session no longer has, %s", async (_label, progressOnly) => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    let loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const signed = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    const signatures = (index: number) => provider.requests.at(index)?.messages.flatMap((row) =>
+      row.role === "assistant" ? (row.thinkingBlocks ?? []).map((block) => block.signature) : []);
+    provider.script.push(signed(toolCall("toolu_shot", "shot"), "shot"), signed(toolCall("toolu_after", "small"), "after"), answer("seen"));
+    await loop.runTurn("take a screenshot", undefined, undefined, { ...userKeyboardTurn() });
+    expect(signatures(-1)).toEqual(["sig-shot", "sig-after"]);
+
+    let sessionId = loop.sessionId;
+    if (progressOnly) {
+      const rows = loop.getHistory().getMessages();
+      sessionId = "7c0b9a52-1d3e-4f60-8a7b-2c4d6e8f0a1b";
+      await repository.saveSession(sessionId, rows.slice(0, 1));
+      for (let end = 2; end <= rows.length; end++) await repository.appendSessionProgress(sessionId, rows.slice(0, end));
+    }
+    const reopen = async () => {
+      loop = makeLoop(repository, provider);
+      await loop.resetAndResume(sessionId);
+    };
+    await reopen();
+    provider.script.push(signed(toolCall("toolu_next", "small"), "next"), answer("ok"));
+    await loop.runTurn("thanks", undefined, undefined, { ...userKeyboardTurn() });
+    expect(signatures(-2)).toEqual(["sig-shot"]);
+    // Produced after the image was gone, so it stays valid through the next reopen.
+    await reopen();
+    provider.script.push(answer("bye"));
+    await loop.runTurn("bye", undefined, undefined, { ...userKeyboardTurn() });
+    expect(signatures(-1)).toEqual(["sig-shot", "sig-next"]);
+  });
+
+  it("repeats attached images and files byte for byte after a reload and after a rewind, so signed thinking stays valid", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    let loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const signed = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    const attachments = [
+      { type: "image" as const, image: `data:image/png;base64,${pixel}`, mimeType: "image/png" },
+      { type: "file" as const, data: `data:application/pdf;base64,${Buffer.from("%PDF-1.4\n%%EOF").toString("base64")}`, mimeType: "application/pdf" },
+    ];
+    provider.script.push(signed(toolCall("toolu_a", "small"), "a"), signed(toolCall("toolu_b", "medium"), "b"), answer("seen"));
+    await loop.runTurn("look at these", undefined, undefined, { ...userKeyboardTurn(), attachments });
+    const sent = await wireBlocks("claude", provider.requests.at(-1) as Recorded);
+    expect(sent.join()).toContain(pixel);
+    expect(sent.join()).toContain("application/pdf");
+    expect(sent.join()).toContain("sig-b");
+
+    const sessionId = loop.sessionId;
+    loop = makeLoop(repository, provider);
+    await loop.resetAndResume(sessionId);
+    provider.script.push(answer("yes"));
+    await loop.runTurn("again", undefined, undefined, { ...userKeyboardTurn() });
+    expect(firstBreak(sent, await wireBlocks("claude", provider.requests.at(-1) as Recorded))).toBe(-1);
+
+    // Editing a message truncates the history before it (chat rewind) and sends the new text.
+    const rows = loop.getHistory().getMessages();
+    loop.getHistory().truncate(rows.findLastIndex((row) => row.role === "user"));
+    await repository.saveSession(sessionId, loop.getHistory().getMessages());
+    for (const reopened of [false, true]) {
+      if (reopened) {
+        loop = makeLoop(repository, provider);
+        await loop.resetAndResume(sessionId);
+      }
+      provider.script.push(answer("edited"));
+      await loop.runTurn("edited question", undefined, undefined, { ...userKeyboardTurn() });
+      expect(firstBreak(sent, await wireBlocks("claude", provider.requests.at(-1) as Recorded))).toBe(-1);
+    }
+  });
+
   it("compacts a turn whose images reach the per-request bound, below the token threshold", async () => {
     const repository = new SessionRepository({ aveDir: dir });
     const provider = new RecordingProvider();
@@ -831,19 +911,19 @@ describe("the system prompt is frozen per conversation, and the cache lifetime f
     expect(decisions.some((event) => event.kind === "system_prompt.changed" && event.branch === "turn-start")).toBe(withholds);
   });
 
-  it("keeps the open tool round's thinking when a system change follows a turn the authorization-required exit ended", async () => {
+  it("keeps the open tool round's thinking when a system change follows a turn that ended with a question", async () => {
     let agents = "# Agents\nfirst rules";
     const provider = new RecordingProvider();
     const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, false, {
-      host: { agentsMd: () => agents }, writeProbe: true, approvalSurface: "unavailable",
+      host: { agentsMd: () => agents }, asksParent: true,
     });
     await loop.resetAndResume(SESSION_ID);
     const thinking = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
       event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
-    provider.script.push(thinking(toolCall("toolu_small", "small"), "closed"), thinking(toolCall("toolu_write", "write_probe"), "open"));
-    const stopped = await loop.runTurn("write it", undefined, undefined, { ...userKeyboardTurn() });
-    expect(stopped.stopReason).toBe("authorization-required");
-    // No assistant row follows the blocked call's result: the round is still open when the next turn starts.
+    provider.script.push(thinking(toolCall("toolu_small", "small"), "closed"), thinking(toolCall("toolu_ask", "agent_send"), "open"));
+    const stopped = await loop.runTurn("ask it", undefined, undefined, { ...userKeyboardTurn() });
+    expect(stopped.stopReason).toBe("input-required");
+    // No assistant row follows the last call's result: the round is still open when the next turn starts.
     expect(loop.getHistory().getMessages().at(-1)?.role).toBe("tool_result");
 
     agents = "# Agents\nedited rules";
@@ -855,7 +935,7 @@ describe("the system prompt is frozen per conversation, and the cache lifetime f
     const callRow = (callId: string) => provider.requests.at(-1)?.messages
       .find((row): row is AssistantRow => row.role === "assistant" && (row.toolCalls?.some((call) => call.id === callId) ?? false));
     expect(callRow("toolu_small")?.thinkingBlocks ?? []).toEqual([]);
-    expect(callRow("toolu_write")?.thinkingBlocks).toEqual([{ thinking: "reasoning open", signature: "sig-open" }]);
+    expect(callRow("toolu_ask")?.thinkingBlocks).toEqual([{ thinking: "reasoning open", signature: "sig-open" }]);
   });
 
   it("asks an interactive turn for the one-hour cache on every request, and keeps the prefix warm for the hour the provider wrote", async () => {

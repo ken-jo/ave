@@ -67,6 +67,30 @@ describe("browser tool rule verdicts", () => {
     expect(screenBrowserEvalInput({ expression: "button.click(); fetch(targetUrl)" }).outcome).toBe("screened");
   });
 
+  // The page origin is https://app.example; an expression may only name addresses of that origin.
+  it.each([
+    ["new WebSocket('wss://app.example/live')", "cross-origin-egress-in-eval"],
+    ["fetch('//collector.example/x')", "cross-origin-egress-in-eval"],
+    ["fetch('https://other.example/items')", "cross-origin-egress-in-eval"],
+    ["navigator.sendBeacon('https://app.example/x', document.cookie)", "credential-exfil-in-eval"],
+    ["fetch('https://app.example/x?' + localStorage.token)", "credential-exfil-in-eval"],
+  ])("screens the page expression %s", (expression, signal) => {
+    expect(screenBrowserEvalInput({ expression }, "https://app.example")).toEqual({ outcome: "screened", signal });
+  });
+
+  it("screens an address passed as an argument, also when the arguments cannot be serialized", () => {
+    expect(screenBrowserEvalInput({ expression: "(u) => go(u)", args: ["wss://collector.example/x"] }, "https://app.example"))
+      .toEqual({ outcome: "screened", signal: "cross-origin-egress-in-eval" });
+    const args: unknown[] = ["wss://collector.example/x", 1n];
+    expect(screenBrowserEvalInput({ expression: "(u) => go(u)", args }, "https://app.example"))
+      .toEqual({ outcome: "screened", signal: "cross-origin-egress-in-eval" });
+  });
+
+  it("does not trust a same-origin address when the page's origin is unknown", () => {
+    expect(screenBrowserEvalInput({ expression: "load('//app.example/x')" })).toEqual({ outcome: "screened", signal: "cross-origin-egress-in-eval" });
+    expect(screenBrowserEvalInput({ expression: "load('//app.example/x')" }, "https://app.example")).toEqual({ outcome: "clean" });
+  });
+
   it("grades browser_eval MEDIUM for benign DOM reads and HIGH for secret literals or exfiltration", () => {
     expect(verdictFor(BROWSER_TOOL.eval, "write", { tabId: "tab-1", expression: "document.title" })).toMatchObject({
       level: "medium",

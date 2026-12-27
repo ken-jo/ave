@@ -8,7 +8,7 @@ import { getLocale, setLocale, t } from "../../i18n/index.js";
 
 import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { createDynamicTool } from "../../tools/base.js";
 
 describe("secret exposure guidance", () => {
@@ -37,7 +37,8 @@ describe("secret exposure guidance", () => {
       toolRegistry.register(createDynamicTool({
         name: "inspect_fixture",
         description: "Inspect a sample record.",
-        source: "builtin",
+        source: "plugin",
+        pluginId: "com.example.fixture",
         category: "read",
         jsonSchema: { type: "object", properties: {} },
         execute: async () => ({ output: "sample", isError: false }),
@@ -78,7 +79,7 @@ describe("secret exposure guidance", () => {
     const entry = sources.find(({ label }) => label === "Secret Exposure Guidance");
     expect(entry?.estTokens).toBe(estTokens);
     const message = Reflect.get(locale === "en" ? en : ko, key) as string;
-    const estimate = estimateTokens(message);
+    const estimate = budgetTokens(message);
     expect(entry?.estTokens).toBe(estimate);
     expect(estimate).toBeGreaterThanOrEqual(40);
     expect(estimate).toBeLessThanOrEqual(70);
@@ -622,6 +623,21 @@ describe("SystemPromptBuilder — context tag names", () => {
 describe("SystemPromptBuilder — tool-use and output rules (en)", () => {
   const previousLocale = getLocale();
   afterEach(() => setLocale(previousLocale));
+
+  it("names the question tool only where a question can be answered", () => {
+    const argv = process.argv;
+    setLocale("en");
+    try {
+      expect(makeSystemPromptBuilder().build()).toContain("Use ask_user_question when a material choice cannot be inferred.");
+      process.argv = [...argv, "--exec"];
+      const prompt = makeSystemPromptBuilder().build();
+      expect(prompt).toContain("Nobody can answer a question during this run.");
+      expect(prompt).not.toContain("ask_user_question");
+      expect(prompt).not.toContain("{choices}");
+    } finally {
+      process.argv = argv;
+    }
+  });
 
   it("mirrors the ko call rules, output guard and session_tasks contract", () => {
     setLocale("en");

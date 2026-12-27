@@ -3,6 +3,7 @@
 import { isDevModeUnlocked } from "../../boot/dev-flags.js";
 import { createLogger } from "../../lib/logger.js";
 import { FilePolicySource } from "../sources/policy.js";
+import { enteredProxyRoutes } from "../../main/proxy-door.js";
 import { NetworkGate } from "./network-gate.js";
 import { createPinnedFetch } from "./pinned-fetch.js";
 
@@ -12,7 +13,7 @@ type ProxyResolver = (url: string) => Promise<string>;
 
 let hostProxyResolver: ProxyResolver | undefined;
 
-/** Boot records the host's OS proxy route; a host without one (headless) connects directly, as the managed Python download does. */
+/** Boot records the host's OS proxy route; a host without one (headless) connects directly unless a proxy is entered in Ave. */
 export function configureMarketplaceProxyResolver(resolver: ProxyResolver | undefined): void {
   hostProxyResolver = resolver;
 }
@@ -22,7 +23,7 @@ export async function openMarketplaceNetworkGate(resolveProxy: ProxyResolver | u
   const policy = await FilePolicySource.open();
   if (!policy.load.ok) log.warn({ err: policy.load.error }, "marketplace policy unreadable; only the official source is reachable");
   // Resolve once per download hop and connect only to the checked address.
-  const transport = createPinnedFetch({ resolveProxy: resolveProxy ?? (async () => "DIRECT") });
+  const transport = createPinnedFetch({ enteredRoutes: enteredProxyRoutes, resolveProxy: resolveProxy ?? (async () => "DIRECT") });
   // Unpackaged AVE_DEV=1 builds may use a local marketplace without confirmation.
   const gate = new NetworkGate({ policy, allowLoopback: isDevModeUnlocked(), transport });
   return { gate, policy };

@@ -161,6 +161,8 @@ export interface CoreToMainRequests {
   "ui/deviceCode.available": { params: M.CoreRequestParams; result: boolean };
   /** Opens a URL in the OS browser. */
   "ui/openExternal": { params: M.UiOpenExternalParams; result: null };
+  /** Opens a folder the core made in the system's file manager; false when that failed. */
+  "ui/openPath": { params: M.UiOpenPathParams; result: boolean };
   /** Types a command into a terminal session main owns. */
   "terminal/type": { params: M.TerminalTypeParams; result: JsonValue };
   /** Waits for a terminal disclosure. */
@@ -290,6 +292,7 @@ const CORE_TO_MAIN_REQUESTS = {
   "ui/deviceCode.show": true,
   "ui/deviceCode.available": true,
   "ui/openExternal": true,
+  "ui/openPath": true,
   "terminal/type": true,
   "terminal/disclosure.wait": true,
   "app/relaunch": true,

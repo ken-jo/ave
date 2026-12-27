@@ -5,19 +5,20 @@ import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
-import { isAbsolute, join, posix, win32 } from "node:path";
-import { gitRevisionOperandIndices } from "../permissions/rules/git-readonly-argv.js";
+import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
+import { gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
+import { isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
 import { commandLeaf, effectiveShellWords, namesCommandPath, stripCommandPath } from "../shared/shell-effective-command.js";
-import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, ShellExecutionError, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
+import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, ShellExecutionError, type EverydayGitFacts, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
 import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "../sandbox/path-validator.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
-import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
-import { isReadOnlyShellLeaf } from "../permissions/reviewer/host-risk-inspector.js";
+import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
 import { RECURSIVE_TRAVERSAL_COMMANDS, recursiveTraversalFlag } from "../shared/shell-recursive-traversal.js";
@@ -103,6 +104,13 @@ function isMissingWindowsRevisionPath(cwd: string, revision: string): boolean {
     return false;
   }
 }
+
+// How a protected-write reason starts; the approval card tells the reasons apart by these.
+export const POSSIBLY_PROTECTED_WRITE = "The write target may be protected: ";
+export const UNRESOLVED_WRITE = "The write target's identity is unresolved: ";
+export const CLONES_REPOSITORY = "Clones ";
+export const CREATES_REPOSITORY = "Creates a git repository (.git) at ";
+export const MUTATES_REPOSITORY_SETTINGS = "The command mutates protected ";
 
 export function validateShellWorkingDirectory(
   cwd: string,
@@ -378,6 +386,8 @@ interface OperandSlotClassification {
   // Refuse operands that execute text unavailable to static inspection.
   dynamicExecution: string | null;
   unknownWriteTarget?: string;
+  /** Like unknownWriteTarget, for a script that is outside the grammar. It applies only when every word of the script is known. */
+  unreadProgram?: string;
 }
 
 const COMPILER_COMMANDS = new Set(["cc", "c++", "gcc", "g++", "clang", "clang++"]);
@@ -629,6 +639,40 @@ const FIND_PRIMARY_OPERANDS: ReadonlyMap<string, readonly FindOperandRole[]> = n
   ].map((primary): [string, readonly FindOperandRole[]] => [primary, []]),
 ]);
 
+/** `file -C` compiles each magic source into a `.mgc` file: older versions write it beside the source, newer ones in the working directory. */
+function classifyFileOperandSlots(argv: readonly string[]): OperandSlotClassification {
+  const extraCandidates: ShellPathCandidate[] = [];
+  for (let index = 1; index < argv.length; index += 1) {
+    const token = argv[index] ?? "";
+    if (token === "--") break;
+    const equals = token.indexOf("=");
+    let attached: string | undefined;
+    if (longOptionAbbreviates(token, ["--magic-file"])) attached = equals < 0 ? undefined : token.slice(equals + 1);
+    else if (shortClusterHas(token, "m")) attached = token.slice(token.indexOf("m") + 1) || undefined;
+    else continue;
+    const at = attached === undefined ? index + 1 : index;
+    for (const source of (attached ?? argv[at] ?? "").split(":").filter(Boolean)) {
+      for (const value of new Set([`${source}.mgc`, `${source.replace(/^.*[\\/]/u, "")}.mgc`])) extraCandidates.push({ value, index: at, effect: "write" });
+    }
+  }
+  if (extraCandidates.length === 0) extraCandidates.push({ value: "magic.mgc", index: 0, effect: "write" });
+  return { nonPathIndices: new Set(), extraCandidates, nestedCommands: [], dynamicExecution: null };
+}
+
+/** `tree -R` writes one listing into each folder that it prints. With `o` in a cluster, any later word can be the output file. */
+function classifyTreeOutputs(argv: readonly string[]): OperandSlotClassification {
+  const outputOption = argv.findIndex((arg) => shortClusterHas(arg, "o"));
+  const perFolder = argv.some((arg) => shortClusterHas(arg, "R"));
+  const extraCandidates: ShellPathCandidate[] = [];
+  for (let index = 1; index < argv.length; index += 1) {
+    const value = argv[index] ?? "";
+    if (value.startsWith("-")) continue;
+    if (outputOption >= 0 && index > outputOption) extraCandidates.push({ value, index, effect: "write" });
+    if (perFolder) extraCandidates.push({ value: `${value}/00Tree.html`, index, effect: "write" });
+  }
+  return { nonPathIndices: new Set(), extraCandidates, nestedCommands: [], dynamicExecution: null };
+}
+
 function classifyFindOperandSlots(argv: readonly string[], verbIndex: number): OperandSlotClassification {
   const nonPathIndices = new Set<number>();
   const extraCandidates: ShellPathCandidate[] = [];
@@ -754,6 +798,7 @@ function classifyUvRunOperandSlots(argv: readonly string[]): OperandSlotClassifi
     nestedCommands,
     dynamicExecution: childSlots.dynamicExecution,
     ...(childSlots.unknownWriteTarget ? { unknownWriteTarget: childSlots.unknownWriteTarget } : {}),
+    ...(childSlots.unreadProgram ? { unreadProgram: childSlots.unreadProgram } : {}),
   };
 }
 
@@ -1122,6 +1167,8 @@ function classifyCommandOperandSlots(argv: readonly string[]): OperandSlotClassi
   if (verb === "sqlite3") return classifySqliteArgumentSlots(argv);
   if (verb === "sed") return classifySedArgumentSlots(argv);
   if (verb === "find") return classifyFindOperandSlots(argv, verbIndex);
+  if (verb === "file" && fileCompilesMagic(argv)) return classifyFileOperandSlots(argv);
+  if (verb === "tree" && argv.some((arg) => shortClusterHas(arg, "oR"))) return classifyTreeOutputs(argv);
   if (verb === "findstr" || verb === "findstr.exe") return classifyFindstrOperandSlots(argv, verbIndex);
   if (["grep", "egrep", "fgrep"].includes(verb)) return classifyGrepOperandSlots(argv, verbIndex);
   if (verb === "pgrep") return classifyProcessPatternOperandSlots(argv, verbIndex);
@@ -1468,6 +1515,89 @@ const GIT_INIT_OPTIONS: GitOptionTable = {
   short: { q: "quiet", b: "initial-branch" },
 };
 
+// Everyday work in a repository that exists. The tables are closed: an option missing here deletes or overwrites history, throws
+// changes away, or names a program, and the command keeps its floor. `settings` are the options that write the repository's configuration.
+const EVERYDAY_GIT: Readonly<Record<string, GitOptionTable & { settings?: readonly string[] }>> = {
+  add: {
+    values: ["chmod"], flags: ["all", "update", "force", "verbose", "dry-run", "intent-to-add", "renormalize", "ignore-errors", "sparse"],
+    short: { A: "all", u: "update", f: "force", v: "verbose", n: "dry-run", N: "intent-to-add" },
+  },
+  commit: {
+    values: ["message", "file", "author", "date", "trailer", "reuse-message", "cleanup", "fixup", "squash"],
+    flags: ["all", "quiet", "verbose", "no-verify", "allow-empty", "allow-empty-message", "signoff", "no-gpg-sign", "only", "include", "no-edit", "dry-run"],
+    short: { m: "message", F: "file", C: "reuse-message", a: "all", q: "quiet", v: "verbose", n: "no-verify", s: "signoff", o: "only", i: "include" },
+  },
+  branch: {
+    values: ["set-upstream-to"], flags: ["quiet", "track", "no-track", "move", "unset-upstream"],
+    short: { u: "set-upstream-to", t: "track", m: "move", q: "quiet" }, settings: ["set-upstream-to", "track", "move", "unset-upstream"],
+  },
+  checkout: { values: ["new-branch"], flags: ["quiet", "track", "no-track", "detach", "progress"], short: { b: "new-branch", q: "quiet", t: "track", d: "detach" }, settings: ["track"] },
+  switch: { values: ["create"], flags: ["quiet", "track", "no-track", "detach", "progress"], short: { c: "create", q: "quiet", t: "track", d: "detach" }, settings: ["track"] },
+  merge: {
+    values: ["message", "file", "into-name"],
+    flags: ["ff", "no-ff", "ff-only", "squash", "no-squash", "commit", "no-commit", "no-edit", "quiet", "verbose", "stat", "no-stat", "signoff", "allow-unrelated-histories", "continue"],
+    short: { m: "message", F: "file", q: "quiet", v: "verbose", n: "no-stat" },
+  },
+  fetch: {
+    values: ["depth", "deepen", "shallow-since", "jobs"], flags: ["all", "tags", "no-tags", "quiet", "verbose", "unshallow", "multiple", "progress", "dry-run"],
+    short: { t: "tags", n: "no-tags", q: "quiet", v: "verbose", m: "multiple", j: "jobs" },
+  },
+  pull: {
+    values: ["depth", "jobs"], flags: ["all", "tags", "no-tags", "ff", "no-ff", "ff-only", "no-rebase", "no-edit", "squash", "quiet", "verbose", "progress"],
+    short: { q: "quiet", v: "verbose", t: "tags", j: "jobs" },
+  },
+  push: {
+    values: ["push-option", "repo"], flags: ["all", "tags", "follow-tags", "set-upstream", "atomic", "no-verify", "quiet", "verbose", "progress", "porcelain", "dry-run"],
+    short: { u: "set-upstream", q: "quiet", v: "verbose", n: "dry-run", o: "push-option" }, settings: ["set-upstream"],
+  },
+};
+// Settings given for one command that name no program.
+const HARMLESS_GIT_SETTING = /^(?:(?:user\.(?:name|email)|init\.defaultbranch|core\.quotepath|color\.[a-z.]+|advice\.[a-z.]+)(?:=|$)|(?:commit|tag)\.gpgsign=(?:false|no|off|0)$)/iu;
+const HARMLESS_GIT_OPTIONS = new Set(["--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"]);
+// Variables through which git runs a program or reads other settings. The author's are none.
+const GIT_PROGRAM_VARIABLE = /^(?:GIT_(?!(?:(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)|TERMINAL_PROMPT|MERGE_AUTOEDIT)$)\w+|EDITOR|VISUAL|PAGER|SSH_ASKPASS|HOME|XDG_CONFIG_HOME)$/u;
+
+/** Whether the command gave such a variable another value than the one it started with. */
+function setsGitProgramVariable(environment: EverydayGitFacts["environment"], started: EverydayGitFacts["environment"]): boolean {
+  const nameOf = (name: string): string => process.platform === "win32" ? name.toUpperCase() : name;
+  return Object.entries(environment).some(([name, value]) => GIT_PROGRAM_VARIABLE.test(nameOf(name))
+    && (value === undefined || value !== Object.entries(started).find(([key]) => nameOf(key) === nameOf(name))?.[1]));
+}
+// Operands known only when the command runs that are still harmless: a file pattern gives add and commit file names, and these two give push the current branch.
+const FILE_PATTERN = /^(?!-)(?=.*[*?[])[\w.@%+=,:~/\\*?[\]!^-]+$/u;
+export const CURRENT_BRANCH = /^("?)\$\((?:git branch --show-current|git rev-parse --abbrev-ref HEAD)\)\1$/u;
+
+/** The arguments are a git read by one of Ave's two checks; the two reads that name the current branch belong to a push. */
+export function isProvenGitRead(argv: readonly (string | undefined)[]): boolean {
+  return argv[0] === "git" && argv.every((word) => word !== undefined)
+    && (readOnlyGitArguments(argv, true) !== null || isReadOnlyGitLeaf(argv) || CURRENT_BRANCH.test(`$(${argv.join(" ")})`));
+}
+
+/** Whether these arguments are everyday work of `verb`: nothing is deleted, overwritten or thrown away, and no program is named. "settings" when it also writes the repository's settings. */
+function isEverydayGit(verb: string, args: readonly (string | undefined)[], written: readonly (string | undefined)[], facts: EverydayGitFacts, pathOf: (operand: string) => string): boolean | "settings" {
+  const table = EVERYDAY_GIT[verb];
+  // A message made at run time is still only a message.
+  const harmless = verb === "push" ? CURRENT_BRANCH : verb === "add" || verb === "commit" ? FILE_PATTERN : undefined;
+  const known = args.map((arg, index) => arg ?? (/^(?:-[a-zA-Z]*m|--message)$/u.test(args[index - 1] ?? "") || harmless?.test(written[index] ?? "") ? "operand" : undefined));
+  const parsed = table && parseGitOptions(known, table);
+  if (table === undefined || parsed === undefined) return false;
+  const { options, operands } = parsed;
+  if (verb === "checkout" && !options.has("new-branch")) {
+    const [name, ...others] = operands;
+    return !args.includes("--") && name !== undefined && others.length === 0 && /^(?![./])[\w@{}~^/.-]+$/u.test(name) && facts.absent(pathOf(name));
+  }
+  // `+a:b` overwrites and `:b` deletes.
+  if (["push", "fetch", "pull"].includes(verb) && operands.some((operand) => /^[+:]/u.test(operand))) return false;
+  return table.settings?.some((name) => options.has(name)) ? "settings" : true;
+}
+
+/** A push that overwrites or deletes at the remote: `--force`, `--delete`, `--mirror`, `--prune` (also shortened), `+a:b` or `:b`. */
+function isOverwritingPush(args: readonly (string | undefined)[], options: readonly (string | undefined)[]): boolean {
+  return args.some((arg) => arg !== undefined && /^[+:]/u.test(arg)) || options.some((arg) => arg !== undefined && (arg.startsWith("--")
+    ? ["--force", "--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune"].some((name) => name.startsWith(arg.split("=", 1)[0] ?? arg))
+    : /^-[a-np-z0-9]*[fd]/iu.test(arg)));
+}
+
 // Reads options as git does (unique long prefixes, bundled short letters); undefined when a word could be read more than one way.
 function parseGitOptions(args: readonly (string | undefined)[], table: GitOptionTable): { options: Map<string, string | undefined>; operands: string[] } | undefined {
   const options = new Map<string, string | undefined>(), operands: string[] = [];
@@ -1663,6 +1793,88 @@ function tarCreatesArchive(argv: readonly string[]): boolean {
   return argv.some(arg => ["--create", "--append", "--update", "--concatenate"].includes(arg) || /^-[^-fCTX]*[cruA]/u.test(arg));
 }
 
+function gitSubcommand(argv: readonly (string | undefined)[]): string | undefined {
+  return argv.find((value, at) => at > 0 && value !== undefined && !value.startsWith("-") && !/^(?:-[Cc]|--(?:git-dir|work-tree|namespace))$/u.test(argv[at - 1] ?? ""));
+}
+
+/** Operands that are a file pattern in a written folder. A program, an option's value, a URL and what stands before git's subcommand stay unread. */
+function filePatternOperands({ argv, words, slots }: CommandPolicyView): Map<number, FilePattern> {
+  const patterns = new Map<number, FilePattern>();
+  const verb = commandName(argv[0] ?? "").toLowerCase();
+  if (["curl", "wget"].includes(verb)) return patterns;
+  for (let index = 1; index < argv.length; index++) {
+    if (argv[index] !== undefined || slots.programIndices?.has(index) || slots.extraCandidates.some((candidate) => candidate.index === index)) continue;
+    // The operand check passes over `git config`, so a file it names by a pattern stays unread.
+    if (verb === "git" && [undefined, "config"].includes(gitSubcommand(argv.slice(0, index)))) continue;
+    const pattern = filePatternOf(words[index]);
+    if (pattern) patterns.set(index, pattern);
+  }
+  return patterns;
+}
+
+interface FilePattern { folder: string; name: string; tail: string; matches: (name: string) => boolean }
+
+function filePatternOf(word: ShellWord | undefined): FilePattern | undefined {
+  const signs = word?.parts.flatMap((part) => part.kind === "literal" || part.kind === "pattern" ? [...part.value].map((char) => ({ char, sign: part.kind === "pattern" })) : [undefined]);
+  return signs?.every((entry) => entry !== undefined) ? readFilePattern(signs, false) : undefined;
+}
+
+/** The same for a PowerShell provider path, whose `*` also finds a leading dot. */
+export function wildcardFilePattern(path: string): FilePattern | undefined {
+  const closer = path.lastIndexOf("]");
+  return readFilePattern([...path].map((char, index) => ({ char, sign: "*?".includes(char) || char === "[" && index < closer })), true);
+}
+
+/** A file pattern in the last part of a path whose folder is written out. `name` stands for the files it finds; nothing is read to expand it. */
+function readFilePattern(signs: readonly { char: string; sign: boolean }[], powerShell: boolean): FilePattern | undefined {
+  if (!signs.some(({ sign }) => sign)) return undefined;
+  const separates = ({ char }: { char: string }): boolean => char === "/" || (powerShell || process.platform === "win32") && char === "\\";
+  const text = (part: typeof signs): string => part.map(({ char }) => char).join("");
+  const first = signs.findIndex(({ sign }) => sign);
+  const start = signs.findLastIndex((entry, index) => index < first && separates(entry)) + 1;
+  const next = signs.findIndex((entry, index) => index > first && separates(entry));
+  const end = next < 0 ? signs.length : next;
+  if (!signs.slice(end).every(separates)) return undefined;
+  let name = "";
+  let expression = "";
+  // A bracket stands for anything up to the last one that closes.
+  let closer = start - 1;
+  for (const [offset, { char, sign }] of signs.slice(start, end).entries()) {
+    if (start + offset <= closer) continue;
+    name += sign ? "_" : char;
+    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" ? "." : ".*";
+    if (sign && char === "[") closer = signs.findLastIndex((entry, at) => at < end && entry.char === "]");
+  }
+  const pattern = new RegExp(`^${expression}$`, powerShell ? "siu" : "su");
+  // A leading dot is found only by a written dot.
+  return { folder: text(signs.slice(0, start)), name, tail: text(signs.slice(end)), matches: (candidate) => (powerShell || candidate.startsWith(".") === name.startsWith(".")) && pattern.test(candidate) };
+}
+
+/** Folders listed for the file patterns of one command. */
+export type FolderListings = Map<string, readonly LocalEntry[]>;
+
+/** The files a pattern finds that may be protected: a name that a row could mean, and a link, whose target counts. The caller judges each as if it were written.
+ * A link that leads nowhere counts only for a command that could write through it: nothing can be read there, and removing or moving takes the link. */
+export function protectedFilesFound({ folder, matches }: FilePattern, cwd: string | null, listings: FolderListings, writesThrough: boolean): string[] {
+  if (cwd === null && !isAbsolute(folder)) return [];
+  let entries: readonly LocalEntry[];
+  let path: string;
+  try {
+    path = resolveShellFilesystemPath(folder || ".", cwd ?? "", { dialect: "bash" });
+    entries = listings.get(path) ?? localFs.entries(admitLocalRoute(path).verdict);
+    listings.set(path, entries);
+  } catch {
+    // A folder that cannot be listed gives the shell no names either; its own path is checked by the caller.
+    return [];
+  }
+  const mayBeProtected = createProtectedNameTest();
+  const leadsNowhere = (name: string): boolean => {
+    try { localFs.stat(admitLocalRoute(join(path, name)).verdict); return false; }
+    catch (error) { return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ELOOP"); }
+  };
+  return entries.filter((entry) => matches(entry.name) && (entry.isSymbolicLink() ? writesThrough || !leadsNowhere(entry.name) : mayBeProtected(entry.name))).map((entry) => folder + entry.name);
+}
+
 function isUnknownWriteTarget(verb: string, index: number, argv: readonly (string | undefined)[], knownArgv: readonly string[], slots: OperandSlotClassification, word?: ShellWord): boolean {
   let prefix = "";
   for (const part of word?.parts ?? []) {
@@ -1684,6 +1896,10 @@ function isUnknownWriteTarget(verb: string, index: number, argv: readonly (strin
   if (!NON_OUTPUT_COMMANDS.has(verb) && (previous !== undefined && SHELL_OUTPUT_PATH_OPTIONS.has(previous)
     || /^(?:--output(?:-file|-document)?|--out)=/u.test(raw)
     || /^-o[^-]/u.test(raw) || raw === "-o" && argv[index] === undefined)) return true;
+  if (verb === "sort" && [raw, previous?.includes("=") ? "" : previous ?? ""].some((option) => longOptionAbbreviates(option, ["--output", "--temporary-directory"]))) return true;
+  if (verb === "sort" && (/^-[^-]*o$/u.test(previous ?? "") || shortClusterHas(raw, "o"))) return true;
+  if (verb === "tree" && argv.slice(0, index + 1).some((arg) => arg !== undefined && shortClusterHas(arg, "o"))) return true;
+  if (verb === "file") return fileCompilesMagic(knownArgv);
   if (["cp", "mv", "install", "ln"].includes(verb) && (previous === "-t" || previous === "--target-directory"
     || raw.startsWith("--target-directory=") || /^-t[^-]/u.test(raw) || raw === "-t" && argv[index] === undefined)) return true;
   if (verb === "dd") return raw.startsWith("of=");
@@ -1714,7 +1930,7 @@ function isUnknownWriteTarget(verb: string, index: number, argv: readonly (strin
     return targetDirectory >= 0 ? index === targetDirectory + 1 || index === targetDirectory : index === argv.length - 1;
   }
   if (DIRECT_PATH_MUTATORS.has(verb)) return !raw.startsWith("-");
-  return verb === "sed" && knownArgv.some((arg) => arg === "-i" || arg.startsWith("--in-place"));
+  return verb === "sed" && classifySedArgumentSlots(knownArgv).inPlace;
 }
 
 /** Native adapters preserve unknown argument positions and reuse these operand roles. */
@@ -1795,7 +2011,10 @@ export function inspectImplicitGitWriteTargets(
   environment: Readonly<Record<string, string | undefined>>,
   checkPath: (path: string, label: string, cwd: string | null, effect: PathEffect) => void,
   onCommand?: (verb: string) => void,
-  inspectionOptions: { inspectHostFiles?: boolean; onRepositoryCreation?: (verb: "init" | "clone") => void } = {},
+  inspectionOptions: { inspectHostFiles?: boolean; onRepositoryCreation?: (verb: "init" | "clone") => void; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts;
+    /** Each argument as the command writes it. */ written?: readonly (string | undefined)[];
+    /** The command is everyday git work, or creates a repository where none is, by the rules of Allow mode. */ onGitWork?: () => void;
+    /** The repositories this same command creates, by control directory. */ repositories?: { attempted: boolean; created: Set<string>; clonedInto: Set<string> } } = {},
 ): string | undefined {
   if (argv[0] === undefined || stripCommandPath(argv[0]).toLowerCase().replace(/\.exe$/u, "") !== "git") return undefined;
   const resolveDirectory = (path: string, base: string): string => {
@@ -1814,10 +2033,14 @@ export function inspectImplicitGitWriteTargets(
   let gitDirectory: string | undefined = environment.GIT_DIR;
   let unknownGitDirectory = false;
   let bare = false;
+  // A template puts hooks of its own choice into the new repository.
+  let ownTemplate = environment.GIT_TEMPLATE_DIR !== undefined;
+  // Options before the command that leave everyday work what it is.
+  let everyday = true;
   while (index < argv.length) {
     const arg = argv[index];
     if (["--help", "-h", "--version"].includes(arg ?? "")) return undefined;
-    if (arg === "--bare") { bare = true; index++; continue; }
+    if (arg === "--bare") { bare = true; everyday = false; index++; continue; }
     if (arg === "-C") {
       const value = argv[++index];
       if (value === undefined || directory === null) directory = null;
@@ -1833,6 +2056,8 @@ export function inspectImplicitGitWriteTargets(
       if (gitDirectory === undefined) unknownGitDirectory = true;
       index++; continue;
     }
+    if (arg === "--config-env" || arg?.startsWith("--config-env=") || arg === "-c" && /^init\.templatedir/iu.test(argv[index + 1] ?? "init.templatedir")) ownTemplate = true;
+    if (arg === "-c" ? !HARMLESS_GIT_SETTING.test(argv[index + 1] ?? "") : arg?.startsWith("-") && !HARMLESS_GIT_OPTIONS.has(arg)) everyday = false;
     if (arg === "-c" || arg === "--work-tree" || arg === "--namespace" || arg === "--config-env") { index += 2; continue; }
     if (arg?.startsWith("-")) { index++; continue; }
     break;
@@ -1845,7 +2070,30 @@ export function inspectImplicitGitWriteTargets(
   const separator = args.indexOf("--");
   const options = separator < 0 ? args : args.slice(0, separator);
   if (options.includes("--help") || options.includes("-h")) return undefined;
-  if (verb === "init" || verb === "clone") inspectionOptions.onRepositoryCreation?.(verb);
+  const { repositories } = inspectionOptions;
+  const facts = inspectionOptions.everydayGit;
+  const everydayGit = facts && everyday && gitDirectory === undefined && !unknownGitDirectory && !setsGitProgramVariable(environment, facts.environment) ? facts : undefined;
+  const gitWork = (): void => { if (everydayGit?.allowed) inspectionOptions.onGitWork?.(); };
+  /** Whether nobody is asked for a change of the settings; where the isolation holds them, the caller hears that it cannot succeed. */
+  const settingsPass = (base: string): boolean => {
+    if (everydayGit?.settings === false && repositories?.attempted !== true) everydayGit.onHeldSettings?.(base);
+    return everydayGit?.settings === true && everydayGit.allowed;
+  };
+  if (verb === "init" || verb === "clone") {
+    inspectionOptions.onRepositoryCreation?.(verb);
+    if (repositories) repositories.attempted = true;
+  }
+  // In a command that creates a repository: work in that one, or where no folder up to the root holds one (its creation or a cd failed), touches none that was there.
+  const touchesNoEarlierRepository = (control: string): boolean => {
+    const holdsNone = inspectionOptions.holdsNoRepository;
+    if (repositories?.attempted !== true || holdsNone === undefined || directory === null) return false;
+    if (repositories.created.has(control)) return true;
+    if (gitDirectory !== undefined) return false;
+    const { dirname } = inspectionOptions.inspectHostFiles === false ? posix : { dirname: hostDirname };
+    const folders = [directory];
+    for (let above = dirname(directory); above !== folders.at(-1); above = dirname(above)) folders.push(above);
+    return !folders.map((folder) => holdsNone(folder, true)).includes(false);
+  };
   if (verb === "config") {
     const operands: Array<string | undefined> = [];
     for (let cursor = 0; cursor < args.length; cursor++) {
@@ -1870,7 +2118,7 @@ export function inspectImplicitGitWriteTargets(
     if (options.includes("--global")) {
       const home = environment.HOME ?? environment.USERPROFILE ?? expandLeadingTilde("~");
       checkPath(environment.GIT_CONFIG_GLOBAL ?? joinPath(home, ".gitconfig"), "global repository configuration", directory, effect);
-      return query ? undefined : "The command mutates protected global repository configuration.";
+      return query ? undefined : `${MUTATES_REPOSITORY_SETTINGS}global repository configuration.`;
     }
     if (options.includes("--system")) {
       checkPath(environment.GIT_CONFIG_SYSTEM ?? "/etc/gitconfig", "system repository configuration", directory, effect);
@@ -1878,8 +2126,10 @@ export function inspectImplicitGitWriteTargets(
     }
     if (directory === null || unknownGitDirectory) return query ? undefined : "The implicit repository write target is unresolved.";
     const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
+    // Who commits in a repository this command creates; any other setting can name a program or a hooks folder.
+    if (operands.every((operand) => operand !== undefined) && /^user\.(?:name|email)$/iu.test(operands[0] ?? "") && !query && (touchesNoEarlierRepository(base) || settingsPass(base))) { gitWork(); return undefined; }
     checkPath(joinPath(base, "config"), "repository configuration", directory, effect);
-    return query ? undefined : "The command mutates protected repository configuration.";
+    return query ? undefined : `${MUTATES_REPOSITORY_SETTINGS}repository configuration.`;
   }
   if (verb === "clone") {
     const parsed = parseGitOptions(args, GIT_CLONE_OPTIONS);
@@ -1889,8 +2139,16 @@ export function inspectImplicitGitWriteTargets(
     const [source, named] = parsed.operands;
     if (source === undefined || directory === null) return "The new repository write target is unresolved.";
     const destination = resolveDirectory(named ?? cloneDirectoryName(source, bare), directory);
+    repositories?.clonedInto.add(destination);
+    // Configuration, a template or a server program of the command's own choice keeps the floor, as it does for git init.
+    if (gitDirectory === undefined && !ownTemplate && !["config", "template", "upload-pack"].some((option) => parsed.options.has(option)) && inspectionOptions.holdsNoRepository?.(destination, bare)) {
+      checkPath(destination, "new repository", directory, "write");
+      repositories?.created.add(bare ? destination : joinPath(destination, ".git"));
+      gitWork();
+      return undefined;
+    }
     checkPath(bare ? destination : joinPath(destination, ".git"), "new repository control directory", directory, "write");
-    return `Clones ${source} into ${destination} (creates its .git)`;
+    return `${CLONES_REPOSITORY}${source} into ${destination} (creates its .git)`;
   }
   if (verb === "remote") {
     const action = args.find((arg) => arg === undefined || !["-v", "--verbose", "--no-verbose", "--"].includes(arg));
@@ -1898,6 +2156,9 @@ export function inspectImplicitGitWriteTargets(
     if (!["add", "set-url", "remove", "rm", "rename", "set-head", "set-branches", "update", "prune"].includes(action ?? "")) return undefined;
   }
   if (verb === "symbolic-ref" && !args.includes("--delete") && !args.includes("-d") && args.filter((arg) => arg !== undefined && !arg.startsWith("-")).length < 2) return undefined;
+  const workIn = (folder: string) => everydayGit !== undefined && isEverydayGit(verb, args, inspectionOptions.written?.slice(index + 1) ?? [], everydayGit, (operand) => resolveDirectory(operand, folder));
+  // However the remote is written, and also from a repository just made: what it held would be lost.
+  const overwritesRemote = verb === "push" && isOverwritingPush(args, options);
   if (verb === "push") {
     if (options.includes("--dry-run") || options.includes("-n")) return undefined;
     const upstream = options.includes("--set-upstream") || options.includes("-u");
@@ -1906,7 +2167,10 @@ export function inspectImplicitGitWriteTargets(
     const repositoryIndex = options.indexOf("--repo");
     const remote = repositoryFlag?.slice(7) ?? (repositoryIndex >= 0 ? options[repositoryIndex + 1]
       : gitActionOperand(args, ["--receive-pack", "--exec", "-o", "--push-option"]));
-    if (!upstream && remote !== undefined && (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote) || /^(?:[^/\s]+@)?[^/:\s]+:.+/u.test(remote) || /^(?:[/.~]|[a-z]:[\\/])/iu.test(remote))) return undefined;
+    if (!upstream && !overwritesRemote && remote !== undefined && (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote) || /^(?:[^/\s]+@)?[^/:\s]+:.+/u.test(remote) || /^(?:[/.~]|[a-z]:[\\/])/iu.test(remote))) {
+      if (directory !== null && workIn(directory)) gitWork();
+      return undefined;
+    }
   }
   if (verb === "branch" || verb === "tag") {
     const mutationFlags = verb === "branch"
@@ -1934,15 +2198,29 @@ export function inspectImplicitGitWriteTargets(
     const named = parsed.operands.at(-1);
     const destination = named === undefined ? directory : resolveDirectory(named, directory);
     const base = gitDirectory === undefined ? bare ? destination : joinPath(destination, ".git") : resolveDirectory(gitDirectory, directory);
+    if (gitDirectory === undefined && !ownTemplate && !parsed.options.has("template") && inspectionOptions.holdsNoRepository?.(destination, bare)) {
+      checkPath(destination, "new repository", directory, "write");
+      repositories?.created.add(base);
+      gitWork();
+      return undefined;
+    }
     checkPath(joinPath(base, "hooks"), "implicit repository hooks write", directory, "write");
-    return `Creates a git repository (.git) at ${destination}`;
+    return `${CREATES_REPOSITORY}${destination}`;
   }
   const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
+  // The first commits, branches and remotes of a repository this command creates touch nothing that was there before. A submodule or a
+  // worktree reaches into other repositories and keeps the floor.
+  if (verb !== "submodule" && verb !== "worktree" && !overwritesRemote && touchesNoEarlierRepository(base)) {
+    if (verb === "remote" || verb === "branch" || workIn(directory)) gitWork();
+    return undefined;
+  }
+  const work = workIn(directory);
+  if (work === "settings" ? settingsPass(base) : work && everydayGit?.allowed) { gitWork(); return undefined; }
   checkPath(joinPath(base, metadataTarget), "implicit repository control write", directory, "write");
-  return "The command mutates protected repository control metadata.";
+  return `${MUTATES_REPOSITORY_SETTINGS}repository control metadata.`;
 }
 
-type PowerShellPathInspector = (command: string, cwd: string, environment: Readonly<Record<string, string | undefined>>, budget: LiteralBodyBudget, options?: { inspectHostFiles?: boolean }) => {
+type PowerShellPathInspector = (command: string, cwd: string, environment: Readonly<Record<string, string | undefined>>, budget: LiteralBodyBudget, options?: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts }) => {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   unknownProtectedWrite?: string;
@@ -1955,7 +2233,17 @@ interface ShellWriteTargetProof {
   boundTargets: Set<ShellWord>;
   commands: number;
   simpleDataCommand: boolean;
+  /** Every command is everyday git work, the creation of a repository, or a `cd` between them. */
+  gitWorkOnly: boolean;
+  /** A file it names has no place that can be resolved, so it may be a key. */
+  unresolvedFile?: true;
   createsRepository?: true;
+  /** Control folders of the repositories the command creates where none was before. */
+  newRepositories?: ReadonlySet<string>;
+  /** Folders it clones into, in every mode. */
+  clonedInto?: ReadonlySet<string>;
+  /** Allow mode: a write through a variable the command itself set. Its path is known and checked. */
+  unboundWrite?: string;
 }
 
 export function isShellExecutionAnalysisLimit(message: string): boolean {
@@ -1973,8 +2261,16 @@ function sameBoundValue(name: string, incoming: string, current: string | undefi
   return left !== undefined && right !== undefined && caseFoldForMatch(foldCanonicalPathSeparators(left)) === caseFoldForMatch(foldCanonicalPathSeparators(right));
 }
 
+const GIT_AUTHOR_VARIABLE = /^GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$/u;
+
+/** Whether the command is exactly `git` or `cd`, started as the shell itself would: no wrapper, function or changed variable stands between. */
+function runsAsPlainGit(event: ShellCommandEvent, started: Readonly<Record<string, string | undefined>>): boolean {
+  return (event.argv[0] === "git" || event.argv[0] === "cd") && !event.functionCall && event.definedFunctions.length === 0 && event.effective.wrappers.length === 0
+    && Object.entries(event.environment).every(([name, value]) => value === started[name] || name === "PWD" || name === "OLDPWD" || GIT_AUTHOR_VARIABLE.test(name));
+}
+
 function hostBoundPathWord(word: ShellWord, incoming: Readonly<Record<string, string | undefined>>, current: Readonly<Record<string, string | undefined>>): boolean {
-  return word.parts.some((part) => part.kind === "parameter") && word.parts.every((part) => part.kind === "literal"
+  return word.parts.some((part) => part.kind === "parameter") && word.parts.every((part) => part.kind === "literal" || part.kind === "pattern"
     || part.kind === "parameter" && part.index === undefined && incoming[part.name] !== undefined && sameBoundValue(part.name, incoming[part.name]!, current[part.name]));
 }
 
@@ -2013,6 +2309,30 @@ function findShellPathPolicyViolationInDecision(
   argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean },
   observeDirectory = observeWindowsShellDirectories,
 ): ShellPathPolicyViolation | null {
+  const repositories = { attempted: false, created: new Set<string>(), clonedInto: new Set<string>() };
+  if (targetProof) {
+    targetProof.newRepositories = repositories.created;
+    targetProof.clonedInto = repositories.clonedInto;
+  }
+  const reportUnboundWrite = (raw: string): void => {
+    const reason = `The write target lacks a deterministic host environment binding: ${raw}`;
+    if (targetProof && facts.holdsNoRepository !== undefined) targetProof.unboundWrite ??= reason;
+    else onUnknownWrite?.(reason);
+  };
+  /** Allow mode: a folder the command removed whole before holds no repository either, whatever it held. */
+  const holdsNoRepositoryNow = (removedFolders: readonly string[]): ShellExecutionFacts["holdsNoRepository"] => {
+    const before = facts.holdsNoRepository;
+    if (before === undefined || removedFolders.length === 0) return before;
+    const removed = removedFolders.flatMap((path) => {
+      if (facts.guestPosixPaths) return [path];
+      // Removing a link leaves the folder it names, so only a path that is its own place counts.
+      try {
+        const own = join(resolveShellFilesystemPath(hostDirname(path), cwd), hostBasename(path));
+        return resolveShellFilesystemPath(path, cwd) === own ? [own] : [];
+      } catch { return []; }
+    });
+    return (folder, bare) => removed.some((path) => folder === path || folder.startsWith(path + (facts.guestPosixPaths ? "/" : sep))) || before(folder, bare);
+  };
   const { enclosingReadRoot } = facts;
   const native = windowsNativeInvocationFor(facts.windowsNativeInvocation, command, cwd, "bash");
   const canonicalize = createShellPathCanonicalizer();
@@ -2028,6 +2348,7 @@ function findShellPathPolicyViolationInDecision(
     const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories, canonicalize);
     if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
   }
+  const listings: FolderListings = new Map();
   // Operands of a command on a host fault path continued past its starting directory: only writes are checked.
   let commandWritesOnly = false;
   const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory" | "git-revision"): void => {
@@ -2062,6 +2383,7 @@ function findShellPathPolicyViolationInDecision(
       if (effect === "write") onUnknownWrite?.("The drive-relative write target depends on that drive's unresolved working directory.");
       if (evidence) {
         unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: drive-relative command operand is unresolved", candidate: label };
+        if (targetProof) targetProof.unresolvedFile = true;
         return;
       }
       decline("drive-relative command operand is unresolved");
@@ -2101,7 +2423,8 @@ function findShellPathPolicyViolationInDecision(
       }
       if (evidence) {
         unresolvedEvidence ??= { kind: "invalid-path", reason: "Shell path policy: cannot resolve command operand", candidate: label };
-        if (effect === "write") onUnknownWrite?.(`The write target's identity is unresolved: ${label}`);
+        if (targetProof) targetProof.unresolvedFile = true;
+        if (effect === "write") onUnknownWrite?.(`${UNRESOLVED_WRITE}${label}`);
         return;
       }
       if (error.code === "EUNRESOLVEDSHELLPATH") throw new PathPolicyError({
@@ -2145,12 +2468,14 @@ function findShellPathPolicyViolationInDecision(
       firstAnalysis = false;
       literalBudget.tokens.count += count;
       if (literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) throw new ShellExecutionError("Shell analysis total token limit exceeded");
-    }, path: (path, raw, at, effect, role) => { commandWritesOnly = false; checkPath(path, raw, at, effect, false, role); },
+    }, path: (path, raw, at, effect, role) => { commandWritesOnly = false;
+      if (targetProof && effect === "write" && role !== "directory" && !SHELL_DEVICE_PATHS.has(path)) targetProof.gitWorkOnly = false; checkPath(path, raw, at, effect, false, role); },
       observeDirectory,
       word(word) {
         if (word.parts.some((part) => part.kind !== "literal")) targetProof?.dynamicWords.add(word);
       },
       unresolvedState(error) {
+        if (targetProof) targetProof.gitWorkOnly = false;
         if (!evidence || isShellExecutionAnalysisLimit(error.message)) return;
         unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: " + error.message, ...(error.operand ? { candidate: error.operand } : {}) };
         return true;
@@ -2163,12 +2488,13 @@ function findShellPathPolicyViolationInDecision(
       resolvedRedirect(target, _path, effect, environment) {
         if (effect !== "write" || target.parts.every((part) => part.kind === "literal")) return;
         if (hostBoundPathWord(target, facts.environment, environment)) targetProof?.boundTargets.add(target);
-        else onUnknownWrite?.(`The write target lacks a deterministic host environment binding: ${target.source.raw}`);
+        else reportUnboundWrite(target.source.raw);
       },
       unresolvedPath(raw, _cwd, effect, error, role) {
+        if (targetProof) targetProof.gitWorkOnly = false;
         if (error && isShellExecutionAnalysisLimit(error.message)) return;
         if (evidence && role === "directory") effect = "read";
-        if (effect === "write") onUnknownWrite?.(`The write target may be protected: ${raw}`);
+        if (effect === "write") onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${raw}`);
         if (evidence) {
           unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: unresolved redirect target", candidate: raw };
           return true;
@@ -2176,11 +2502,12 @@ function findShellPathPolicyViolationInDecision(
       }, command(event) {
       commandWritesOnly = event.faultWritesOnly === true;
       const {node, effective} = event;
+      if (targetProof) targetProof.gitWorkOnly &&= runsAsPlainGit(event, facts.environment);
       const nativeRoles = matchesWindowsNativeBashEvent(native, event) ? native : undefined;
       if (evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) for (const body of literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw))) {
         if (body.dialect !== "powershell") continue;
         if (!inspectPowerShellBody) throw new Error("Missing cross-dialect shell path inspector");
-        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true });
+        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, everydayGit: facts.everydayGit });
         evidence.push(...nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
         if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
@@ -2193,9 +2520,17 @@ function findShellPathPolicyViolationInDecision(
       if (evidence && outerSlots.unknownWriteTarget) onUnknownWrite?.(outerSlots.unknownWriteTarget);
       const view = projectCommandPolicyView(event, outerSlots, facts.guestPosixPaths ? resolveGuestShellPath : undefined);
       const {
-        argv, words, knownArgv, slots, offset, executableHeads,
+        words, slots, offset, executableHeads,
         wrapperPaths, wrapperCwds, environment: projectedEnvironment, cwd: projectedCwd,
       } = view;
+      // A file pattern in a written folder is judged as a file of that folder and as each protected name it finds there.
+      const patterns = facts.guestPosixPaths ? new Map<number, FilePattern>() : filePatternOperands(view);
+      const patternName = <T,>(value: T, index: number): T | string => {
+        const pattern = patterns.get(index);
+        return pattern ? pattern.folder + pattern.name + pattern.tail : value;
+      };
+      const argv = view.argv.map(patternName);
+      const knownArgv = view.knownArgv.map(patternName);
       if (evidence && slots.unknownWriteTarget) onUnknownWrite?.(slots.unknownWriteTarget);
       if (view.unsupported) decline(view.unsupported.reason, view.unsupported.word);
       const head = argv[0];
@@ -2249,8 +2584,11 @@ function findShellPathPolicyViolationInDecision(
       }
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
+        let gitWork = isProvenGitRead(argv);
         const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; },
-          { inspectHostFiles: facts.guestPosixPaths !== true, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
+          { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: holdsNoRepositoryNow(event.removedFolders ?? []), everydayGit: facts.everydayGit, written: words.map((word) => word.source.raw), repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; },
+            onGitWork: () => { gitWork = true; } });
+        if (targetProof) targetProof.gitWorkOnly &&= gitWork;
         if (unknownTarget) onUnknownWrite?.(unknownTarget);
       }
       // Text checks protect startup config paths and refuse selector overrides without rewriting commands.
@@ -2302,24 +2640,36 @@ function findShellPathPolicyViolationInDecision(
         nonPathIndices: new Set([...slots.nonPathIndices, ...event.testExpression.dataIndices]),
       } : slots;
       if(projectedSlots.dynamicExecution) decline(projectedSlots.dynamicExecution);
+      if (projectedSlots.unreadProgram && ![...projectedSlots.programIndices ?? []].some((index) => argv[index] === undefined)) {
+        if (!evidence) decline(projectedSlots.unreadProgram);
+        onUnknownWrite?.(projectedSlots.unreadProgram);
+      }
       const unknowns = argv.flatMap((argument, index) => argument === undefined && !dataOnly
         && !(["curl", "wget"].includes(verb) && isQuotedRemoteUrl(words[index]!))
         && (verb === "curl" || projectedSlots.programIndices?.has(index) || !projectedSlots.nonPathIndices.has(index) || projectedSlots.extraCandidates.some((path) => path.index === index)) ? [index] : []);
       for (const unknown of unknowns) {
-        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`The write target may be protected: ${words[unknown]?.source.raw ?? "unresolved operand"}`);
+        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {
           for (const candidate of expandShellTildePaths(words[unknown]!.source.raw)) checkPath(candidate, words[unknown]!.source.raw, projectedCwd, "read");
         }
-        if (!evidence) decline("unresolved command operand", words[unknown]);
+        // A file pattern left unread may find a key, so it is no everyday git work.
+        const pattern = words[unknown]?.parts.some((part) => part.kind === "pattern") === true;
+        if (targetProof && pattern) targetProof.unresolvedFile = true;
+        if (!evidence) decline(pattern
+          ? `unresolved command operand ${words[unknown]?.source.raw}: a file pattern may stand only in the last part of a written path. Name the files, or list them first with find and -name` : "unresolved command operand", words[unknown]);
         unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: unresolved command operand", candidate: words[unknown]?.source.raw };
+      }
+      // Removing, moving or overwriting by a pattern asks a person in every mode, as an unknown target does.
+      if (evidence) for (const index of patterns.keys()) {
+        if (isUnknownWriteTarget(verb, index, view.argv, view.knownArgv, projectedSlots, words[index])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[index]?.source.raw}`);
       }
       if (evidence) {
         for (let index = 1; index < argv.length; index++) {
           if (argv[index] === undefined || !isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index])) continue;
           const originalWord = event.original.words.find((word) => word.source === words[index]?.source);
-          if (originalWord && originalWord.parts.some((part) => part.kind !== "literal")
+          if (originalWord && originalWord.parts.some((part) => part.kind !== "literal" && !(part.kind === "pattern" && patterns.has(index)))
             && !hostBoundPathWord(originalWord, facts.environment, projectedEnvironment)) {
-            onUnknownWrite?.(`The write target lacks a deterministic host environment binding: ${originalWord.source.raw}`);
+            reportUnboundWrite(originalWord.source.raw);
           }
         }
       }
@@ -2357,7 +2707,11 @@ function findShellPathPolicyViolationInDecision(
             checkPath(argument,words[index]!.source.raw,projectedCwd,effect);
             continue;
           }
-          for(const path of operandPaths(argument,!optionsEnded,verb)) {
+          const found = patterns.get(index);
+          const names = found ? protectedFilesFound(found, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
+            && !(verb === "git" && ["add", "rm", "mv", "checkout", "restore"].includes(gitSubcommand(argv) ?? ""))
+            && (verb !== "cp" || index === knownArgv.length - 1 || knownArgv.some((value) => /^-[^-]*t|^--target/u.test(value)))) : [];
+          for(const path of [argument, ...names].flatMap((name) => operandPaths(name, !optionsEnded, verb))) {
             const copySource = evidence && verb === "cp" && (index < knownArgv.length - 1
               || knownArgv.some((value) => value === "-t" || value.startsWith("--target-directory") || /^-[^-]*t/.test(value)));
             const inputFile = evidence && verb === "dd" && argument.startsWith("if=");
@@ -2379,6 +2733,7 @@ function findShellPathPolicyViolationInDecision(
     }}, evidence ? MAX_SHELL_ANALYSIS_TOKENS : undefined, prepared);
     return firstPendingViolation() ?? unresolvedEvidence;
   }catch(error){
+    if (targetProof) targetProof.gitWorkOnly = false;
     const earlier = firstPendingViolation();
     if(earlier)return earlier;
     if(error instanceof PathPolicyError)return error.violation;
@@ -2394,19 +2749,33 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   unproven: ShellPathPolicyViolation | null;
   unknownProtectedWrite?: string;
   resolvedWriteTargetsOnly?: true;
+  /** Control folders of the repositories it creates where the check found none before. */
+  newRepositories?: readonly string[];
+  /** Folders it clones into, in every mode. */
+  clonedInto?: readonly string[];
   /** A stage runs git init or git clone. */
   createsRepository?: true;
+  /** Nothing but everyday git work and the creation of repositories, by the rules of Allow mode. */
+  gitWorkOnly?: true;
+  /** A file it names has no place that can be resolved, so a git read of it is not proven. */
+  unresolvedFile?: true;
 } {
   prepared ??= { command, analysis: analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) };
   if (literalBudget.depth >= 16 || literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
   const paths: PermissionPathEvidence[] = [];
   let unknownProtectedWrite: string | undefined;
-  const targetProof: ShellWriteTargetProof = { dynamicWords: new Set(), boundTargets: new Set(), commands: 0, simpleDataCommand: true };
+  const targetProof: ShellWriteTargetProof = { dynamicWords: new Set(), boundTargets: new Set(), commands: 0, simpleDataCommand: true, gitWorkOnly: true };
   const unproven = findShellPathPolicyViolation(command, cwd, cwd, [], false, facts, paths, (reason) => { unknownProtectedWrite ??= reason; }, targetProof, prepared, literalBudget, inspectPowerShellBody, argumentView, observeDirectory);
+  // Naming the folder of a new repository through a variable of the same command is part of creating it; any other such write keeps the floor.
+  if (!targetProof.createsRepository) unknownProtectedWrite ??= targetProof.unboundWrite;
   const resolvedWriteTargetsOnly = unproven === null && !unknownProtectedWrite && targetProof.commands > 0 && targetProof.simpleDataCommand
     && targetProof.dynamicWords.size > 0 && [...targetProof.dynamicWords].every((word) => targetProof.boundTargets.has(word));
   return { paths, unproven, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(resolvedWriteTargetsOnly ? { resolvedWriteTargetsOnly: true as const } : {}),
-    ...(targetProof.createsRepository ? { createsRepository: true as const } : {}) };
+    ...(targetProof.newRepositories?.size ? { newRepositories: [...targetProof.newRepositories] } : {}),
+    ...(targetProof.clonedInto?.size ? { clonedInto: [...targetProof.clonedInto] } : {}),
+    ...(targetProof.createsRepository ? { createsRepository: true as const } : {}),
+    ...(targetProof.unresolvedFile ? { unresolvedFile: true as const } : {}),
+    ...(targetProof.gitWorkOnly && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
 function operandPaths(value: string, option: boolean, verb: string): string[] {

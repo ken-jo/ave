@@ -226,8 +226,8 @@ class WindowsBootPathFactsSession {
     const budget = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
     const deadline = pinDeadline ?? performance.now() + budget;
     if (pinDeadline !== undefined && performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
-    // Reserve half the original request for a verified one-shot read if the home session stalls.
-    const sessionDeadline = this.runtime && isHomeRootRead(args) ? deadline - budget / 2 : deadline;
+    // Reserve half the original request for a verified one-shot read if the shared session stalls.
+    const sessionDeadline = this.runtime && (isHomeRead(args) || isSharedPin(args)) ? deadline - budget / 2 : deadline;
     if (this.cleanupFailed || this.refused || this.workerFailed) {
       if (this.runtime) return oneShot(deadline);
       throw windowsPathKindHelperUnavailable(this.cleanupFailed
@@ -647,6 +647,18 @@ export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindow
   }
 }
 
+const sharedPins = new AsyncLocalStorage<true>();
+
+/** Ask the shared helper first for each path identity `work` reads. Unlike a holder start, a person's answer and the start it allows
+ * go on with a one-shot helper when the shared one is closed or fails. This holds no helper: each read looks up the current one. */
+export function withSharedWindowsPathFacts<T>(work: () => T): T {
+  return process.platform === "win32" ? sharedPins.run(true, work) : work();
+}
+
+function isSharedPin(args: readonly string[]): boolean {
+  return args[0] === "--pin" && sharedPins.getStore() === true;
+}
+
 // A source test can own several successive installations without shutting down the host.
 export async function _retireWindowsRuntimePathFactsForTest(signal: AbortSignal): Promise<void> {
   const session = runtimePathFacts;
@@ -741,8 +753,9 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
   }
 }
 
-function isHomeRootRead(args: readonly string[]): boolean {
-  return desktopRead !== undefined && args.length === 3 && args[0] === "--dacl" && isWindowsDaclAccessFlag(args[1]);
+/** The home root's permissions, or the identity of a path in the home's configuration. */
+function isHomeRead(args: readonly string[]): boolean {
+  return desktopRead !== undefined && (args[0] === "--pin" || args.length === 3 && args[0] === "--dacl" && isWindowsDaclAccessFlag(args[1]));
 }
 
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
@@ -762,12 +775,12 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
   if (!session?.active) {
-    // Outside boot and the desktop lease, successive writes check the same home root.
+    // Outside boot and the desktop lease, one configuration read or write, or one answered card, checks the same paths many times.
     // Share the process only. A short write or a changed DACL can change the very next admission.
-    if (isHomeRootRead(args)
-      && !windowsDesktopPathFactsHome() && !runtimePathFactsClosed && process.platform === "win32") {
+    if ((isSharedPin(args) || isHomeRead(args) && !windowsDesktopPathFactsHome())
+      && !runtimePathFactsClosed && process.platform === "win32") {
       const entry = getWindowsPathFactsWorkerEntry();
-      if (entry !== undefined) return ensureRuntimeSession(entry)?.read(executable, args, maxBytes, decode, oneShot, true, identify, onSpawnTiming);
+      if (entry !== undefined) return ensureRuntimeSession(entry)?.read(executable, args, maxBytes, decode, oneShot, true, identify, onSpawnTiming, pinDeadline);
     }
     return undefined;
   }

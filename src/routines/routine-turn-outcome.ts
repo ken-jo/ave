@@ -14,7 +14,6 @@ export function routineTurnFailure(result: TurnResult): string | undefined {
     case "interrupted":
     case "context-error":
     case "stream-error":
-    case "authorization-required":
     case "blocked":
     case "input-required":
     case "round-cap":

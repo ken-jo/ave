@@ -1,3 +1,4 @@
+import { remoteConnectionFixture } from "../../../__tests__/support/remote-connection.js";
 import { describe, expect, it } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import type { ToolPermissionContext, ToolResult, ToolUseBlock } from "../../../tools/executor-contract.js";
@@ -7,6 +8,7 @@ import {
   RunTrustCell,
   rationaleProvenanceFor,
   summarizePermissionUserIntent,
+  onlyFileReadsAddedContent,
 } from "../trust-origin.js";
 
 describe("surface-user trust origin", () => {
@@ -163,5 +165,50 @@ describe("run trust", () => {
     expect(nextToolTrustOrigin("agent-message", [list], [clean])).toBe("agent-message");
     expect(nextToolTrustOrigin("file-content", [list], [clean])).toBe("file-content");
     expect(nextToolTrustOrigin("tailnet-surface", [list], [clean])).toBe("tailnet-surface");
+  });
+});
+
+describe("onlyFileReadsAddedContent", () => {
+  const turn = {
+    inputOrigin: "user-keyboard", keyboardVerified: true, delegated: false, helper: false, remoteControllerAuthority: undefined, startTrustOrigin: "llm-tool-arg",
+    trustOrigin: "file-content", approvalReasonPrefix: undefined, stagedOrigin: null, taintReasons: new Set(), tookOtherContent: false,
+  } satisfies Parameters<typeof onlyFileReadsAddedContent>[0];
+
+  it("holds for a turn the user typed or queued", () => {
+    expect(onlyFileReadsAddedContent(turn)).toBe(true);
+    expect(onlyFileReadsAddedContent({ ...turn, inputOrigin: "queue-auto", keyboardVerified: false, taintReasons: new Set(["non-keyboard-origin"]) })).toBe(true);
+  });
+
+  it("holds after a web or extension call the host refused before it ran, which only the memory rule counts", () => {
+    expect(onlyFileReadsAddedContent({ ...turn, taintReasons: new Set(["external-tool-result"]) })).toBe(true);
+  });
+
+  it("holds for a helper of the conversation, and for no other sub-agent", () => {
+    const helper = { ...turn, inputOrigin: "llm-tool-arg" as const, keyboardVerified: false, delegated: true, helper: true, taintReasons: new Set(["non-keyboard-origin"] as const) };
+    expect(onlyFileReadsAddedContent(helper)).toBe(true);
+    for (const change of [{ helper: false }, { tookOtherContent: true }, { trustOrigin: "agent-message" }, { inputOrigin: "agent-message" }, { inputOrigin: "own-computer" },
+      { approvalReasonPrefix: "A remote agent asked for this." }, { stagedOrigin: "app:cards" }, { remoteControllerAuthority: remoteConnectionFixture().authority }]) {
+      expect(onlyFileReadsAddedContent({ ...helper, ...change } as typeof turn)).toBe(false);
+    }
+  });
+
+  it("holds for a turn the owner sent over their remote connection", () => {
+    const sent = { ...turn, inputOrigin: "tailnet-surface" as const, keyboardVerified: false };
+    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture().authority })).toBe(true);
+    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).authority })).toBe(false);
+  });
+
+  it.each<[string, Partial<typeof turn> | Record<string, unknown>]>([
+    ["an unverified origin", { inputOrigin: "surface-user", keyboardVerified: false }],
+    ["a queued message with an attachment", { inputOrigin: "queue-auto", keyboardVerified: false, taintReasons: new Set(["non-keyboard-origin", "attachment"]) }],
+    ["a routine, owner-away or sub-agent turn", { delegated: true }],
+    ["a remote controller", { remoteControllerAuthority: { kind: "tailnet-controller" } }],
+    ["content at the start of the turn", { startTrustOrigin: "file-content" }],
+    ["an agent's message", { trustOrigin: "agent-message" }],
+    ["an approval reason", { approvalReasonPrefix: "A remote agent asked for this." }],
+    ["a staged source", { stagedOrigin: "app:cards" }],
+    ["external tool output, saved memory or an open command", { tookOtherContent: true }],
+  ])("does not hold with %s", (_name, change) => {
+    expect(onlyFileReadsAddedContent({ ...turn, ...change } as typeof turn)).toBe(false);
   });
 });

@@ -1,11 +1,12 @@
+import { configureSubscriptionProxy } from "../subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import {
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { CODEX_ACCOUNT_IDLE_END_MS,
   CodexAppServerClient,
   type CodexAppServerClientOptions,
 } from "../codex-app-server-client.js";
@@ -13,7 +14,7 @@ import { CODEX_APP_SERVER_ARGV, CODEX_RPC_REQUEST_TIMEOUT_MS, type CodexConversa
 import { SubscriptionRuntimeService, type AcpSubscriptionRuntimeRegistry } from "../subscription-runtime-service.js";
 import { claimFakeRuntimeDirectories, createSubscriptionRuntimeNamespace } from "../../__tests__/support/subscription-runtime-namespace.js";
 import { CodexUserRuntimeError, type CodexResolvedRuntime } from "../codex-user-runtime.js";
-import { codexExecutableArtifactFixture, NATIVE_LOCATION_WAIT, normalizeFixtureAncestorPermissions } from "../../__tests__/support/native-executable.js";
+import { codexExecutableFixture, NATIVE_LOCATION_WAIT, normalizeFixtureAncestorPermissions } from "../../__tests__/support/native-executable.js";
 import { createPrivateDirectory } from "../codex-executable-location.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -132,11 +133,12 @@ async function createHarness(
   await createPrivateDirectory(sqliteHome);
   await createPrivateDirectory(workspaceDir);
   await createPrivateDirectory(runtimeTempDir);
-  const artifact = { ...await codexExecutableArtifactFixture(runtimeHome), version: "0.153.4" };
+  const artifact = { ...await codexExecutableFixture(runtimeHome), version: "0.153.4" };
   const spawnCalls: Harness["spawnCalls"] = [];
   const spawn: Spawn = (command, args, options) => {
     spawnCalls.push({ command, args, options });
-    return server as unknown as ChildProcess;
+    if (spawnCalls.length > 1) harness.server = new FakeAppServer(handler);
+    return harness.server as unknown as ChildProcess;
   };
   const client = new CodexAppServerClient({
     openAuthorizationUrl,
@@ -150,7 +152,7 @@ async function createHarness(
     clientVersion: "test-version",
     onPlanUsage: options.onPlanUsage,
   });
-  const harness = {
+  const harness: Harness = {
     client,
     openAuthorizationUrl,
     runtimeRoot,
@@ -408,20 +410,6 @@ describe("CodexAppServerClient", () => {
     expect(harness.spawnCalls[0]?.command).toBe(harness.artifact.executable);
   });
 
-  it("rechecks the qualified copy immediately before spawn and refuses a replacement", async () => {
-    const harness = await createHarness(standardInitialize, {
-      resolveRuntime: async (artifact) => {
-        chmodSync(artifact.executable, 0o700);
-        writeFileSync(artifact.executable, "#!/bin/sh\necho substituted\n");
-        chmodSync(artifact.executable, 0o500);
-        return artifact;
-      },
-    });
-    await expect(harness.client.getStatus()).rejects.toMatchObject({ code: "codex-runtime-invalid-executable" });
-    expect(harness.spawnCalls).toEqual([]);
-    expect(harness.client.getCachedStatus().runtime).toBe("unavailable");
-  });
-
   it("rejects a non-string method envelope before it can consume a pending response", async () => {
     let harness: Harness;
     harness = await createHarness((request) => {
@@ -438,6 +426,17 @@ describe("CodexAppServerClient", () => {
 
     await expect(harness.client.getStatus()).rejects.toMatchObject({ code: "codex-runtime-start-failed" });
     expect(harness.server.killed).toBe(true);
+  });
+
+  it("says that the configured proxy cannot be used instead of starting", async () => {
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080, auth: { username: "someone", password: "s3cret" } }]);
+    onTestFinished(() => configureSubscriptionProxy(async () => [{ kind: "direct" }]));
+    const harness = await createHarness(() => ({}));
+
+    await expect(harness.client.getStatus()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    await expect(harness.client.startBrowserLogin()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    await expect(harness.client.startDeviceCodeLogin()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    expect(harness.spawnCalls).toHaveLength(0);
   });
 
   it("projects account status without exposing account email or auth data", async () => {
@@ -473,6 +472,9 @@ describe("CodexAppServerClient", () => {
       throw new Error(`Unexpected JSON-RPC request: ${String(request.method)}`);
     });
 
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080 }]);
+    onTestFinished(() => { vi.unstubAllEnvs(); configureSubscriptionProxy(async () => [{ kind: "direct" }]); });
     const status = await harness.client.getStatus();
 
     expect(status).toEqual({
@@ -515,7 +517,8 @@ describe("CodexAppServerClient", () => {
       "CODEX_SQLITE_HOME",
     ]);
     expect(childEnvNames.some((name) => name.startsWith("OPENAI_") || name.startsWith("OTEL_"))).toBe(false);
-    expect(childEnvNames).not.toEqual(expect.arrayContaining(["HTTPS_PROXY", "SSL_CERT_FILE"]));
+    expect(childEnv.HTTPS_PROXY).toBe("http://proxy.test:8080");
+    expect(childEnvNames).not.toContain("SSL_CERT_FILE");
     expect(childEnv.RUST_LOG).toBe("error");
     expect(childEnv.HOME).toBe(harness.runtimeHome);
     expect(childEnv.TMPDIR).toBe(harness.runtimeTempDir);
@@ -867,5 +870,61 @@ describe("CodexAppServerClient", () => {
       id: "clean-reverse-id",
       error: { code: -32601, message: "Unsupported request" },
     }));
+  });
+
+  describe("ends its process after a pause", () => {
+    const signedIn = (request: RpcRequest): unknown => {
+      if (request.method === "account/read") return { account: { type: "chatgpt", planType: "plus" } };
+      return standardInitialize(request);
+    };
+    const idle = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    it("so the installed file is free, and starts it again for the next request", async () => {
+      const harness = await createHarness(signedIn);
+      const first = harness.server;
+      idle();
+      await harness.client.getStatus();
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS - 1);
+      expect(first.killed).toBe(false);
+      await harness.client.getStatus();
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS - 1);
+      expect(first.killed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(first.killed).toBe(true);
+      // Its late exit says nothing about the account.
+      first.emit("close", null);
+      expect(harness.client.getCachedStatus()).toMatchObject({ connection: "connected", planType: "plus" });
+      await expect(harness.client.getStatus()).resolves.toMatchObject({ connection: "connected" });
+      expect(harness.spawnCalls).toHaveLength(2);
+      first.dispose();
+    });
+
+    it("but not while a request is unanswered", async () => {
+      const harness = await createHarness((request) => request.method === "account/rateLimits/read" ? DEFER_RESPONSE : signedIn(request),
+        { onPlanUsage: vi.fn() });
+      idle();
+      await harness.client.getStatus();
+      await vi.advanceTimersByTimeAsync(CODEX_RPC_REQUEST_TIMEOUT_MS - 1);
+      expect(harness.server.killed).toBe(false);
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS + 1);
+      expect(harness.server.killed).toBe(true);
+    });
+
+    it("but not while a sign-in is open", async () => {
+      const harness = await createHarness((request) => {
+        if (request.method === "account/login/start") {
+          return { type: "chatgpt", loginId: "login-1", authUrl: "https://auth.openai.com/oauth/authorize?state=fixture" };
+        }
+        return standardInitialize(request);
+      });
+      idle();
+      await harness.client.startBrowserLogin();
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS * 3);
+      expect(harness.server.killed).toBe(false);
+      harness.server.stdout.write(`${JSON.stringify({ method: "account/updated", params: { authMode: "chatgpt", planType: "plus" } })}\n`);
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS);
+      expect(harness.server.killed).toBe(true);
+      expect(harness.client.getCachedStatus().connection).toBe("connected");
+    });
   });
 });

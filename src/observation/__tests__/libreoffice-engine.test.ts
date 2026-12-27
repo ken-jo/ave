@@ -4,7 +4,7 @@ import type { DocumentObservationEngine } from "../../shared/agent-observation.j
 import type { PreviewPageDocument } from "../../shared/preview-page-document.js";
 import type { PreviewTableDocument } from "../../shared/preview-document.js";
 
-const mocks = vi.hoisted(() => ({ installation: vi.fn(), read: vi.fn(), prepare: vi.fn(), convert: vi.fn(), release: vi.fn(), dispose: vi.fn() }));
+const mocks = vi.hoisted(() => ({ installation: vi.fn(), read: vi.fn(), prepare: vi.fn(), convert: vi.fn(), release: vi.fn(), replaceStale: vi.fn(), dispose: vi.fn() }));
 vi.mock("../../main/document-engine-installation.js", () => ({
   getVerifiedDocumentEngineInstallation: mocks.installation,
   DocumentEngineInstallError: class extends Error {},
@@ -13,6 +13,7 @@ vi.mock("../table-engine.js", () => ({ createTableObservationEngine: () => ({ id
 vi.mock("../libreoffice-process.js", () => ({ LibreOfficeSessionPool: class {
   prepare = mocks.prepare;
   convert = mocks.convert;
+  replaceStale = mocks.replaceStale;
   releaseSession = mocks.release;
   dispose = mocks.dispose;
 } }));
@@ -186,6 +187,18 @@ describe("optional document observation engine", () => {
     mocks.convert.mockImplementation(async () => { current.abort(new Error("Stopped")); return { pdf: Buffer.alloc(0), recalculated: Buffer.from("derived") }; });
     await expect(engine().parse(Buffer.from("source"), "xlsx", 0, current.signal, context)).rejects.toThrow("Stopped");
     expect(mocks.read).not.toHaveBeenCalled();
+  });
+
+  it("replaces a stale instance before it converts or prepares", async () => {
+    const steps: string[] = [];
+    mocks.replaceStale.mockImplementation(async () => { steps.push("replace"); });
+    mocks.prepare.mockImplementation(async () => { steps.push("prepare"); });
+    mocks.convert.mockImplementation(async () => { steps.push("convert"); return { pdf: Buffer.alloc(0), recalculated: Buffer.from("derived") }; });
+    mocks.read.mockResolvedValue(table());
+    const value = engine();
+    await value.prepare?.("xlsx", signal(), context);
+    await value.parse(Buffer.from("source"), "xlsx", 0, signal(), context);
+    expect(steps).toEqual(["replace", "prepare", "replace", "convert"]);
   });
 
   it("drains session processes before uninstall and releases only the named session", async () => {

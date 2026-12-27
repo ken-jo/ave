@@ -6,8 +6,8 @@ import {
   type ShortcutPlatform,
   type ShortcutResolutionInput,
 } from "../../../shared/shortcuts.js";
-import { isDarwin } from "../api-client.js";
 import { getShortcutSettings, isShortcutCaptureActive } from "./use-shortcuts.js";
+import { keyboardPlatform } from "../utils/host-platform.js";
 
 /** Back/forward keys come from the registry (⌘[ / ⌘] on macOS by default, to avoid Option-arrow word navigation); ignore
  * history chords while editable elements have focus. */
@@ -48,7 +48,7 @@ export function useViewHistoryShortcuts(handlers: ViewHistoryShortcutHandlers): 
   handlersRef.current = handlers;
 
   useEffect(() => {
-    const darwin = isDarwin();
+    const darwin = keyboardPlatform() === "darwin";
     const onKey = (event: KeyboardEvent) => {
       if (isEditableTarget(event.target)) return;
       const intent = viewHistoryIntent(event, darwin);

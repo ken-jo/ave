@@ -50,6 +50,7 @@ export function toolGroupRevision(group: ToolGroupEntry): string {
         tool.liveNote ?? "",
         valueRevision(tool.uiPayload),
         tool.browserPreview?.dataUrl.length ?? "",
+        tool.safetyFilter?.id ?? "",
       ].join(":"))
       .join("|"),
   ].join("#");

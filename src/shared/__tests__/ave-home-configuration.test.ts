@@ -19,6 +19,7 @@ import { canonicalizePathForMatch, caseFoldForMatch, isSensitivePath, SENSITIVE_
 import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../../permissions/os-sandbox.js";
 import { hostRuntimeReads } from "../../sandbox/wrap-bundled-command.js";
 import * as policyHome from "../policy-home.js";
+import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 
 // The app still asks most of these questions with one helper process each; this suite keeps that route.
 vi.unmock("../windows-boot-path-facts.js");
@@ -26,6 +27,7 @@ vi.unmock("../windows-boot-path-facts.js");
 beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
 
 const home = useTempPaths("ave-config-", ".ave");
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
@@ -70,16 +72,19 @@ describe.runIf(process.platform === "win32").each(["commit", "cleanup"])("Window
     if (phase === "cleanup") migrateAveHomeConfiguration(dir, privacy);
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     const commitRequests: boolean[] = [];
+    const limits: unknown[] = [];
     vi.mocked(spawnSync).mockImplementation(((file, args, options) => {
       if (args?.[0] !== "--commit-home-config-v1") return actual.spawnSync(file, args, options);
       const request: unknown = JSON.parse(String(options?.input));
       commitRequests.push(Object.hasOwn(request as object, "documents"));
+      limits.push(options?.timeout);
       if (stdout !== undefined) return { status: 0, signal: null, stdout };
       return { status: null, signal: null, error: Object.assign(new Error(failure), { code: failure }) };
     }) as typeof spawnSync);
 
     expect(migrateAveHomeConfigurationAtBoot(privacy)).toEqual([]);
     expect(commitRequests).toEqual([phase === "commit"]);
+    expect(limits).toEqual([TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs]);
     const privacyFailure = getAveHomePrivacyFailure();
     expect(privacyFailure).toMatchObject({ home: dir, category: "helper-unavailable" });
     expect(privacyFailure && isAveHomePrivacyApprovable(privacyFailure.category)).toBe(false);

@@ -75,7 +75,6 @@ import { endUnattendedStage, registerUnattendedStage, unattendedStageOf, type Un
 import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stage-workspace-binding.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
-import { authorizationRequiredStateForOutput } from "../../shared/authorization-required.js";
 import { SkillOverlay } from "../../main/skill-overlay.js";
 import { checkpointFileMutation, restoreCodeCheckpoint, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import type { LoadedSkill } from "../../main/skill-store.js";
@@ -231,7 +230,10 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
   it.each([
     ["spawn", "finished"], ["spawn", "failed"], ["spawn", "cancelled"],
     ["resume", "finished"], ["resume", "failed"], ["resume", "cancelled"],
-  ] as const)("keeps later parent turns unavailable during %s until the child is %s", async (entry, outcome) => {
+    ["spawn", "finished", "a helper of the conversation"], ["resume", "finished", "a helper of the conversation"],
+  ] as const)("refuses a restore during %s until the child is %s, and later turns stay restorable only beside %s", async (entry, outcome, helper) => {
+    const conversationAnswers = helper === undefined ? undefined
+      : { onlyFileReads: true, sessionIds: () => ["conversation"], folders: () => [], directories: () => [], allowFolder: () => {} };
     const root = await realpath(mkdtempSync(join(tmpdir(), "ave-runner-checkpoint-")));
     vi.stubEnv("AVE_HOME", join(root, "state"));
     const sessionId = "a1bdc27a-c758-4a74-8955-5e9188412366";
@@ -260,7 +262,7 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
     let running: Promise<SubAgentSpawnResult> | undefined;
     const detached = new AsyncResource("checkpoint-child-dispatch");
     try {
-      const input = { toolScope: PARENT_ALL_TOOL_SCOPE, title: "checkpoint child", instructions: "edit", originSessionId: sessionId, background: true };
+      const input = { toolScope: PARENT_ALL_TOOL_SCOPE, title: "checkpoint child", instructions: "edit", originSessionId: sessionId, background: true, ...(conversationAnswers && { conversationAnswers }) };
       let resumeId: string | undefined;
       if (entry === "resume") {
         runTurn.mockResolvedValue({ text: "paused", toolCalls: [], route: "default", stopReason: "round-cap" });
@@ -276,7 +278,7 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
         return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
       });
       await withCodeCheckpoint({ sessionId, messageId: "T1" }, async () => {
-        const dispatch = () => entry === "spawn" ? runner.spawn(input) : runner.resume(resumeId!, "continue", input.title, undefined, sessionId, undefined, true);
+        const dispatch = () => entry === "spawn" ? runner.spawn(input) : runner.resume(resumeId!, "continue", input.title, undefined, sessionId, undefined, true, conversationAnswers);
         running = outcome === "finished" ? dispatch() : detached.runInAsyncScope(dispatch);
         await Promise.race([started, running.then(() => { throw new Error("Child ended before it started"); })]);
       });
@@ -296,8 +298,14 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
       finish();
       await running;
       const ledger = JSON.parse(await readFile(join(root, "state/code-checkpoints/turns.json"), "utf8"));
-      expect(ledger.turns.find((item: { messageId: string }) => item.messageId === "T1").unavailable).toBe(true);
-      expect(ledger.turns.find((item: { messageId: string }) => item.messageId === "T2").unavailable).toBe(true);
+      expect(ledger.turns.find((item: { messageId: string }) => item.messageId === "T1").unavailable).toBe(helper === undefined);
+      expect(ledger.turns.find((item: { messageId: string }) => item.messageId === "T2").unavailable).toBe(helper === undefined);
+      if (helper !== undefined) {
+        expect(await restoreCodeCheckpoint(sessionId, "T1", { cwd: root, extraAllowedDirectories: [] })).toEqual({ ok: true });
+        expect(await readFile(file, "utf8")).toBe("original");
+        await expect(readFile(childFile)).rejects.toMatchObject({ code: "ENOENT" });
+        return;
+      }
       await withCodeCheckpoint({ sessionId, messageId: "after" }, () =>
         checkpointFileMutation([{ path: file, content: "later" }], () => writeFile(file, "later")));
       expect(await restoreCodeCheckpoint(sessionId, "after", { cwd: root, extraAllowedDirectories: [] })).toEqual({ ok: true });
@@ -552,7 +560,7 @@ it("refuses an unbound stage workspace before authorizing a project", async () =
   }
 });
 
-describe("SubAgentRunner — authorization terminal propagation", () => {
+describe("SubAgentRunner — calls nobody can approve", () => {
   it.each([
     { name: "web_search", flags: { arbitraryEgress: true }, input: { query: "fixture" } },
     { name: "mcp_resource_read", flags: { requiresMcpScope: true }, input: { serverId: "fixture", uri: "fixture://entry" } },
@@ -642,7 +650,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
     }
   });
 
-  it("lifts a live child authorization terminal into the spawn result", async () => {
+  it("lets a child go on after a call nobody can approve", async () => {
     const toolRegistry = new ToolRegistry();
     const execute = vi.fn(async () => ({ output: "unexpected execution", isError: false }));
     toolRegistry.register(createDynamicTool({
@@ -665,7 +673,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
     const provider = new ScriptedProvider([[
       { type: "tool_call", id: "child-auth", name: "authorization_probe", input: {} },
       { type: "message_complete", stopReason: "tool_use" },
-    ]]);
+    ], ...endTurnScript("Told the parent what is missing")]);
     const runner = new SubAgentRunner({
       parentDeps: {
         ...buildLoopDeps(toolRegistry),
@@ -686,13 +694,9 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
         originSessionId: "8f0f47bf-c978-4a4b-948d-eb86cd8f9258",
       });
 
-      expect(provider.turnsServed).toBe(1);
+      expect(provider.turnsServed).toBe(2);
       expect(execute).not.toHaveBeenCalled();
-      expect(result.stopReason).toBe("authorization-required");
-      expect(authorizationRequiredStateForOutput(result.authorizationRequired)).toMatchObject({
-        toolName: "authorization_probe",
-        reason: "approval-surface-unavailable",
-      });
+      expect(result).toMatchObject({ ok: true, stopReason: "end_turn", allToolCallsRefused: true, summary: "Told the parent what is missing" });
     } finally {
       hasProviderSpy.mockRestore();
       refreshProviderSpy.mockRestore();
@@ -3712,6 +3716,7 @@ describe("SubAgentRunner activity ordering", () => {
       subAgentMemoryManager: memory,
     });
     const timeline: string[] = [];
+    const answers: string[][] = [];
     const activities: Array<{ toolCallCount: number; turnCount: number }> = [];
     let terminalResult: SubAgentSpawnResult | undefined;
     let terminalTaskState: string | undefined;
@@ -3745,6 +3750,8 @@ describe("SubAgentRunner activity ordering", () => {
         const meta = { groupId: "group", toolUseId: "tool", displayOrder: 0 };
         callbacks?.onLlmStatus?.({ phase: "retry", attempt: 2, maxAttempts: 5 });
         callbacks?.onReasoningDelta?.("thinking");
+        callbacks?.onTextReplaced?.("an");
+        callbacks?.onTextDelta?.("s");
         callbacks?.onToolStart?.("read_item", { path: "item" }, meta);
         callbacks?.onPermissionReview?.({
           status: "reviewing", toolName: "read_item", groupId: "group", toolUseId: "tool", displayOrder: 0,
@@ -3769,6 +3776,7 @@ describe("SubAgentRunner activity ordering", () => {
           const run = runner.listRunStatuses(input.originSessionId).find((item) => item.status === "running")!;
           expect(run.entries).toBe(update.entries);
           activities.push({ toolCallCount: run.toolCallCount, turnCount: run.turnCount });
+          answers.push(run.entries.flatMap((item) => (item.kind === "assistant" && item.phase !== "status" ? [item.text] : [])));
         },
         onError: (message: string) => { timeline.push(`error:${message}`); },
         onTerminal: (result: SubAgentSpawnResult) => {
@@ -3794,6 +3802,8 @@ describe("SubAgentRunner activity ordering", () => {
         { toolCallCount: 1, turnCount: 0 },
         { toolCallCount: 1, turnCount: 1 },
       ]);
+      // The text goes out with the next frame and the completed round replaces it.
+      expect(answers).toEqual([[], [], ["ans"], ["ans"], ["ans"], ["answer"]]);
       expect(timeline).toEqual([
         "linked",
         ...(entry === "spawn" ? ["metadata:TASK_STATE_SUBMITTED", "SubagentStart"] : ["metadata:TASK_STATE_WORKING", "ready"]),

@@ -44,7 +44,13 @@ import { writePermissionSettingsFixture } from "../../../__tests__/support/permi
 import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-privacy.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import * as directoryReadGrantStore from "../../../permissions/plugin-directory-read-grant-store.js";
-import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../../shared/ave-home.js";
+import { windowsSubstrateFor } from "../../../boot/steps/windows-sandbox-plan.js";
+import { createBoundHostApiDispatchTable } from "../../isolation/bound-host-api-table.js";
+import { createValidationHost } from "../../../__tests__/support/plugin-validation/validation-host.js";
+import {
+  __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest, setPluginWorkerConfinementRequestedAtBoot, setWindowsSandboxSubstrate,
+} from "../../../permissions/sandbox-capability.js";
 
 const HOST_ROOT = "/tmp/ave-out-of-process-routing";
 const PLUGIN_ID = "routingmatrixfixture";
@@ -314,5 +320,82 @@ describe("(iii) explicit refusals, never a route", () => {
       routing().importPluginFactoryForLifecycle(PLUGIN_ID, { kind: "process" }, ENTRY_MANIFEST, undefined),
     ).rejects.toThrow(/factory source is 'process' but its manifest declares 'entry'/);
     expect(factory.specs).toHaveLength(0);
+  });
+});
+
+describe("approved folder list of a Windows extension", () => {
+  const WORKER = "index-worker";
+  const MANIFEST: PluginManifest = { ...ENTRY_MANIFEST, capabilities: [`host:approved-directory-read:${WORKER}`] };
+  const principal = { pluginId: PLUGIN_ID, workerId: WORKER, installSourceIdentity: "fixture-install", approvedScopeHash: SHA };
+  const grant = {
+    ...principal,
+    grantId: "7abaaf21-256c-4a4c-8bd9-5f16f7ec1938",
+    canonicalPath: String.raw`D:\sources\approved`,
+    volumeIdentity: "fixture-volume",
+    directoryIdentity: "b".repeat(48),
+    ancestorIdentities: ["c".repeat(48)],
+    approvedAt: "2026-12-17T00:00:00.000Z",
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    __resetSandboxRequestedAtBootForTest();
+    __resetWindowsSandboxSubstrateForTest();
+  });
+
+  async function start(requested: boolean, holder: "available" | "missing", stored: readonly (typeof grant)[]) {
+    setProcessPlatform("win32");
+    setPluginWorkerConfinementRequestedAtBoot(requested);
+    const mxc = holder === "available" ? { state: "available" as const } : { state: "unavailable" as const, reason: "binary-missing" as const };
+    setWindowsSandboxSubstrate(windowsSubstrateFor({
+      shellRequested: false, workerRequested: requested, mxc, extensionMxc: mxc, windowsBuild: "10.0.26300",
+    }, holder === "available" ? "proxy-only" : "none"));
+    vi.spyOn(directoryReadGrantStore, "readPluginDirectoryReadGrants").mockReturnValue([...stored]);
+    const runtime = Object.assign(routing(), {
+      resolvePluginDirectoryReadPrincipal: async () => ({ ...principal, assertInstallCurrent() {} }),
+    });
+    const { createPlugin } = await runtime.importPluginFactoryForLifecycle(
+      PLUGIN_ID, { kind: "entry", resolvedEntryPath: join(tmpdir(), "no-such-plugin-entry.mjs") }, MANIFEST, undefined,
+    );
+    const directoryReadGrants = factory.specs[0]?.captureDirectoryReadGrants?.();
+    const table = createBoundHostApiDispatchTable(createValidationHost().api, {
+      read: [], write: [], ...(directoryReadGrants ? { directoryReadGrants } : {}),
+    });
+    const approved = await table.listApprovedDirectoryReads.invoke(
+      { path: "listApprovedDirectoryReads", args: [], signal: new AbortController().signal }, {} as never,
+    );
+    return { approved, createPlugin };
+  }
+
+  it.each([[[]], [[grant]]])("sets no limit while confinement is off, whatever is stored", async stored => {
+    expect((await start(false, "available", stored)).approved).toBeNull();
+  });
+
+  it("names exactly the approved folder of a confined extension", async () => {
+    expect((await start(true, "available", [grant])).approved).toEqual([grant.canonicalPath]);
+    expect(factory.specs[0]?.prepareMxcChild).toBeDefined();
+  });
+
+  it("names no folder for a confined extension without an approval", async () => {
+    expect((await start(true, "available", [])).approved).toEqual([]);
+  });
+
+  it.each([
+    { stored: [], refusal: "extension-start-consent-required" },
+    { stored: [grant], refusal: "plugin-read-root-unverified" },
+  ])("keeps the limit and refuses the start when the requested holder is missing: $refusal", async ({ stored, refusal }) => {
+    const root = mkdtempSync(join(tmpdir(), "routing-holder-"));
+    try {
+      setFixtureOwner(root);
+      vi.stubEnv("AVE_HOME", join(root, "home"));
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: join(root, "home"), sid: "S-1-5-21-1000" });
+      const { approved, createPlugin } = await start(true, "missing", stored);
+      expect(approved).toEqual(stored.map(({ canonicalPath }) => canonicalPath));
+      await expect(createPlugin({ pluginRoot: root, pluginDataDir: root } as never)).rejects.toThrow(refusal);
+    } finally {
+      vi.unstubAllEnvs();
+      _resetAveHomePrivacyForTest();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

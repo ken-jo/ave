@@ -4,21 +4,13 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { registerAveHomeTrustFixture } from "../../shared/__tests__/ave-home-trust-fixture.js";
-import { MemoryManager, RetiredMemoryConflictError } from "../memory-manager.js";
+import { type MemoryManager, RetiredMemoryConflictError } from "../memory-manager.js";
 import { MemorySaveNotices } from "../memory-save-notices.js";
 import { readMemorySummaries } from "../memory-detail.js";
+import { openMemoryStore } from "./support/memory-store.js";
 import { trustedMemoryStore } from "./support/trusted-memory-store.js";
 
 const { home, boot, manifestKey } = registerAveHomeTrustFixture();
-
-/** A loaded store over `dir`; a fresh instance stands for the app after a restart. */
-function openStore(dir: string): MemoryManager {
-  const manager = new MemoryManager({ aveDir: dir });
-  manager.load();
-  return manager;
-}
-
-
 
 function manifestEntries(dir: string): Record<string, { current?: string }> {
   return (JSON.parse(readFileSync(join(dir, "config", ".ave-trust-manifest.json"), "utf8")) as { entries: Record<string, { current?: string }> }).entries;
@@ -88,7 +80,7 @@ describe("retirement through note provenance", () => {
     delete manifest.memoryNotesReadmitted;
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     expect(boot(dir).pending).toBe(false);
-    const restarted = openStore(dir);
+    const restarted = openMemoryStore(dir);
     expect((await restarted.readmitLegacyMemoryNotesOnce())?.readmitted).toBe(0);
     expect(restarted.searchModelVisibleMemories("office")).toEqual([]);
   });

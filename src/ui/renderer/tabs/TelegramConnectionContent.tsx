@@ -105,8 +105,9 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
     } },
     { id: "telegram.ownerIdentity", section: "remote-telegram", label: t("telegramConnection.ownerUserIdLabel"), modified: snapshot?.ownerUserId != null, disabledReason: t("settingsEditor.ownerIdentityResetUnavailable") },
   ]);
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  // A background read keeps the form on screen and unlocked, so a connection event cannot take the keyboard from its fields.
+  const refresh = useCallback(async (background = false) => {
+    if (!background) setLoading(true);
     try {
       const result = await api.telegramConnection.snapshot();
       if (result.ok) {
@@ -127,7 +128,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
   useEffect(() => {
     void loadRequest.refresh();
     return loadRequest.api.telegramConnection.onChanged(() => {
-      void loadRequest.refresh();
+      void loadRequest.refresh(true);
     });
   }, [loadRequest]);
 

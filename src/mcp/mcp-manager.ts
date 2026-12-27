@@ -1,3 +1,4 @@
+import { MarketplaceError } from "../marketplace/errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { contributedMcpAccess } from "./holder-demand.js";
@@ -56,13 +57,14 @@ import { studioConnectorSpecDigest } from "../studio/connector-digest.js";
 import { containsStoredCredential } from "./studio-credential-guard.js";
 import { bundledMcpPackageId, type PluginMcpOwner, type PluginMcpTrustStore, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
 import type { PluginRuntimeGenerationAccess } from "../plugins/plugin-host-generation.js";
+import { runSwitchableCall } from "../plugins/switched-off-call.js";
 import { errorMessage } from "../shared/error-message.js";
 import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey, parseBundledConfigId, readBoundBundledCredential, type BundledPackageRef } from "./bundled-credential.js";
 import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED } from "../shared/mcp-error-code.js";
 import { assertServerCurrent, bindConfigRevision, normalizedServers } from "./server-config.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { isMcpServerWrapped } from "../permissions/sandbox-capability.js";
-import { userServerApproval, userServerFingerprint, userServerTrustSecretId, validMcpRoute } from "./user-server-trust.js";
+import { userServerApproval, userServerFingerprint, userServerTrustSecretId, validMcpRoute, removedIsolationChoice, withIsolationChoice } from "./user-server-trust.js";
 import {
   deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, mcpStdioStartIdentity, mcpStdioStartKey, type PendingExtensionStart,
 } from "../permissions/extension-start-consent.js";
@@ -328,7 +330,7 @@ export class McpManager {
   }
 
   /** Registered tools and all other bundled calls share the exact-generation lease acquisition path. */
-  private async acquireOwnerLease(owner: { pluginId: string; activationId: string }): Promise<{ release(): void }> {
+  private async acquireOwnerLease(owner: { pluginId: string; activationId: string }): Promise<{ switchedOff?: AbortSignal; release(): void }> {
     let source: ((pluginId: string, activationId: string) => Promise<{ release(): void }>) | undefined;
     let matched = -1;
     for (const [prefix, acquire] of this.generationLeaseSources) {
@@ -354,12 +356,20 @@ export class McpManager {
   }
 
   /** Refuse a first content inventory if reconciliation could retire an existing grant. */
-  async hasRetainedAgentPluginOAuth(): Promise<boolean> {
+  async hasRetainedAgentPluginOAuth(name?: string): Promise<boolean> {
     const secrets = this.oauthPresentation?.secrets;
     if (!secrets) return false;
     const index = await this.readOAuthIndex(secrets);
     return !index || [...Object.keys(index), ...this.bundledOAuthSessions.keys()]
-      .some((id) => this.bundledGrantRetired(id, "agent-plugin"));
+      .some((id) => this.bundledGrantRetired(id, "agent-plugin") && (name === undefined || parseBundledConfigId(id)?.packageRef.name === name));
+  }
+
+  /** For files the person removes by name while no ledger lists them. */
+  async revokeAgentPluginOAuth(name: string): Promise<void> {
+    await this.revokeRemovedBundledPackage({ kind: "agent-plugin", name });
+    if (await this.hasRetainedAgentPluginOAuth(name)) {
+      throw new MarketplaceError("PACKAGE_SIGN_IN_NOT_DELETED", "agent plugin sign-in could not be removed");
+    }
   }
 
   /** Committed removal revokes grants even if a same-id reinstall already appears in the installed set. */
@@ -768,8 +778,8 @@ export class McpManager {
     dropExtensionStart(mcpStdioStartKey(serverId));
   }
 
-  async connectServer(config: McpServerConfig, opts: { force?: boolean } = {}): Promise<void> {
-    return this.connectUserServer(config, opts.force ?? false);
+  async connectServer(config: McpServerConfig, opts: { force?: boolean; requested?: boolean } = {}): Promise<void> {
+    return this.connectUserServer(config, opts.force ?? false, undefined, undefined, opts.requested);
   }
 
   private assertSelectedLaunchCurrent(config: McpServerConfig, selected: McpSelection): void {
@@ -785,7 +795,7 @@ export class McpManager {
     }
   }
 
-  private async connectUserServer(input: McpServerConfig, force: boolean, authenticated?: McpOAuthSession, owner?: () => boolean): Promise<void> {
+  private async connectUserServer(input: McpServerConfig, force: boolean, authenticated?: McpOAuthSession, owner?: () => boolean, requested = false): Promise<void> {
     this.assertConfigRecoverable();
     if (!validMcpRoute(input)) throw new Error("invalid-mcp-route: Invalid server confinement setting");
     const config = structuredClone(input);
@@ -925,11 +935,11 @@ export class McpManager {
     if (!stageWindows) this.clients.set(config.id, client);
     let finalizePublication: Promise<void> | undefined;
     try {
-      if (image && owner) await client.connect(undefined, { hostChoice: { owner, image: image.identity } });
+      if (image && owner) await client.connect(undefined, { requested, hostChoice: { owner, image: image.identity } });
       else if (access) {
         const result = await runWithCeiling(signal => client.connect(signal), TOOL_TIMEOUT_POLICY.mcpRequestMaxMs, undefined, "MCP startup");
         if (!result.ok) throw result.error;
-      } else await client.connect();
+      } else await client.connect(undefined, { requested });
       if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
       if (config.transport === "stdio") this.processes.assertCurrent(client);
       if (oauthSession && oauthSession.getStatus() !== "authenticated") throw new Error("MCP authentication required");
@@ -973,10 +983,11 @@ export class McpManager {
       // A connect that another one overtook leaves the newer waiting start alone.
       if (!explicit && epoch === this.oauthEpoch(config.id) && isExtensionStartConsentRequired(err) && this.unconfinedStarts.get(config.id) === waitedAtEntry) {
         this.unconfinedStarts.set(config.id, config);
+        const recheck = err instanceof TrustedWindowsDesktopRequiredError ? err.recheck : () => probeExtensionStart();
         deferExtensionStart({ key: mcpStdioStartKey(config.id), identity: mcpStdioStartIdentity(config), kind: "mcp-stdio", label: config.id, cause: err.unconfinedCause,
           ...(err instanceof TrustedWindowsDesktopRequiredError
-            ? { trustedWindowsTakeover: err.admission, recheck: err.recheck }
-            : { recheck: () => probeExtensionStart() }),
+            ? { trustedWindowsTakeover: err.admission } : {}),
+          recheck,
           retry: async () => {
             if (this.unconfinedStarts.get(config.id) !== config) return;
             try {
@@ -986,7 +997,8 @@ export class McpManager {
               this.forgetUnconfinedStart(config.id);
               throw error;
             }
-            await this.connectServer(config, stageWindows ? { force } : undefined);
+            // A start that became confined runs without a question; any other one was approved just now.
+            await this.connectServer(config, { force: stageWindows && force, requested: recheck() !== "confined" });
           } });
       }
       logPermissionEvent("mcp_server_connect_failed", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(config.id, "token") }, "warn");
@@ -2635,8 +2647,8 @@ export class McpManager {
         const route = stdioRoute(true, false);
         if (route === "restart" || route === "checking") return { connected: false, pending: route };
       }
-      if (config.sandboxEnabled === false) await this.connectUserServer(config, true, undefined, owner);
-      else await this.connectServer(config, { force: true });
+      if (config.sandboxEnabled === false) await this.connectUserServer(config, true, undefined, owner, true);
+      else await this.connectServer(config, { force: true, requested: true });
       return { connected: true };
     } catch (error) {
       if ((change && !commitOff || approvedFingerprint && !change) && isStopFailure(error)) {
@@ -2704,7 +2716,7 @@ export class McpManager {
     return this.governance.validateServer(config);
   }
 
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision }): Promise<McpConfigMutationResult> {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -2731,8 +2743,8 @@ export class McpManager {
       );
     }
     if (!validMcpRoute(config)) throw new Error("invalid-mcp-route: Invalid server confinement setting");
-    const normalizedConfig = structuredClone({ ...config, id: normalizedId }) as McpServerConfig;
-    const packageUpdate = transaction?.packageRevision && { id: normalizedId, revision: transaction.packageRevision };
+    let normalizedConfig = structuredClone({ ...config, id: normalizedId }) as McpServerConfig;
+    let packageUpdate = transaction?.packageRevision && { id: normalizedId, revision: transaction.packageRevision };
     let requiresTrust = false;
 
     const pending = await this.withConfigLock(async () => {
@@ -2750,11 +2762,23 @@ export class McpManager {
           throw new Error(code ? `${code}: ${message}` : message);
         }
         const existing = await this.loadConfigForWrite();
-        const exists = existing.some((server) => server.id === normalizedId);
+        const previous = existing.find((server) => server.id === normalizedId);
+        const exists = previous !== undefined;
         if (exists && !transaction?.replaceExisting) {
           throw new Error(`[mcp-manager] ${t("be_mcpManager.serverIdAlreadyExists", { id: normalizedId })}`);
         }
         if (!exists && transaction?.replaceExisting) throw new Error("The previous MCP configuration is missing");
+        if (transaction?.keepIsolation && previous) {
+          const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath) : undefined;
+          const recorded = selection !== undefined && Object.hasOwn(selection.packages, normalizedId)
+            && selectedMcpPackageMatchesLaunch(selection, previous);
+          const keepsOff = transaction.keepIsolation === "both" && recorded;
+          normalizedConfig = withIsolationChoice(normalizedConfig, previous.sandboxEnabled || keepsOff ? previous.sandboxEnabled : undefined);
+          if (packageUpdate) {
+            const { revision } = packageUpdate;
+            packageUpdate = { id: normalizedId, revision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(normalizedConfig, revision) } };
+          }
+        }
         const updated = exists
           ? existing.map((server) => server.id === normalizedId ? normalizedConfig : server)
           : [...existing, normalizedConfig];
@@ -2787,7 +2811,7 @@ export class McpManager {
         return { connected: false, requiresTrust: true };
       }
       this.admitConfigEffect();
-      await this.connectServer(normalizedConfig, transaction?.replaceExisting ? { force: true } : undefined);
+      await this.connectServer(normalizedConfig, { force: transaction?.replaceExisting, requested: transaction?.requested });
       return { connected: true };
     } catch (err) {
       if (normalizedConfig.transport === "http" && normalizedConfig.auth === "oauth") {
@@ -2913,7 +2937,7 @@ export class McpManager {
         await this.killSwitch(id);
         return { connected: false, warning: requiresTrust ? "mcp-trust-required" : "mcp-owner-required" };
       }
-      await this.connectServer(updatedConfig, { force: true });
+      await this.connectServer(updatedConfig, { force: true, requested: true });
       return { connected: true };
     } catch (err) {
       const rawMsg = errorMessage(err);
@@ -2967,13 +2991,15 @@ export class McpManager {
   }
 
   /** Remove from the effective list, including legacy-backup entries, and write a new primary if needed. */
-  async removeConfig(serverId: string): Promise<void> {
+  /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
+  async removeConfig(serverId: string, recorded?: McpServerConfig): Promise<boolean | undefined> {
     this.assertConfigRecoverable();
     const previousRetirement = this.oauthRetirements.get(serverId) ?? 0;
     const retirement = previousRetirement + 1;
     // Retire pending publication immediately. A local process must exit before its definition disappears.
     this.oauthRetirements.set(serverId, retirement);
     let committed = false;
+    let isolation: boolean | undefined;
     const predecessor = this.clients.get(serverId);
     const retiring = this.processes.stop(serverId);
     const assertNotReplaced = () => {
@@ -2989,6 +3015,7 @@ export class McpManager {
       const remove = async () => {
         const existing = await this.loadConfigForWrite();
         const removedConfig = existing.find((config) => config.id === serverId);
+        isolation = removedConfig && removedIsolationChoice(removedConfig, recorded);
         const removedTrust = removedConfig ? await this.readUserServerTrust(removedConfig) : null;
         // Resolve credentials before rewriting config; invalid OAuth endpoints have no stored key.
         removedKey = removedConfig?.transport === "http" && removedConfig.auth === "oauth"
@@ -3047,7 +3074,7 @@ export class McpManager {
         await retireCredentials().catch((error: unknown) => log.warn({ err: error }, "MCP authorization retirement is pending"));
       } else await retireCredentials();
     });
-    return retiring.then(commitRemoval).catch((error: unknown) => {
+    return retiring.then(commitRemoval).then(() => isolation).catch((error: unknown) => {
       if (!committed && this.oauthRetirements.get(serverId) === retirement) {
         if (previousRetirement === 0) this.oauthRetirements.delete(serverId);
         else this.oauthRetirements.set(serverId, previousRetirement);
@@ -3204,12 +3231,12 @@ export class McpManager {
       clientLease.count += 1;
       this.bundledClientLeases.set(client, clientLease);
     }
-    let ownerLease: { release(): void } | undefined;
+    let ownerLease: { switchedOff?: AbortSignal; release(): void } | undefined;
     try {
       ownerLease = await this.acquireOwnerLease(owner);
       if (owner.localExecution && !owner.localExecution.isCurrent(workspace)) throw new Error("Local MCP source is unavailable in this workspace");
       owner.localExecution?.assertStart();
-      return await operation();
+      return await runSwitchableCall(ownerLease.switchedOff, operation);
     } finally {
       ownerLease?.release();
       if (clientLease && --clientLease.count === 0) {

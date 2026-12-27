@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 
 import { configureHostResources } from "../../main/host-resources.js";
 
@@ -15,6 +16,8 @@ import { appOwnedSandboxPrivateRoots, protectedReadDenyCovering, getDefaultSensi
 import { AVE_APP_ID, createMxcRunStaging, establishMxcRuntimeRoot, mxcRuntimeRootFloorPath, MxcRuntimeRootError } from "../mxc-runtime-root.js";
 
 const posix = process.platform === "darwin" || process.platform === "linux";
+
+withTemporaryPolicyHome();
 
 describe.runIf(posix)("container runtime root on the sandbox read floor", () => {
   it("is one of the private roots every wrap is denied, and lies outside the Ave home", () => {

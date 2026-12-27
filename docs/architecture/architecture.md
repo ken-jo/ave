@@ -693,9 +693,8 @@ their surface is absent. Approval availability is a host capability separate
 from the routine `headless` tool-scope flag. A native `--exec` turn carries a
 host-issued unattended turn authority that selects the routine policy lane for
 that turn alone, so its asks settle as reviewer decisions or structured denials
-the model sees; a turn without that authority that still needs explicit consent
-ends once with a host-issued `authorization-required` result instead of feeding
-a denial back to the model; UI-only HostApi calls fail before consuming proposal
+the model sees. A turn without that authority on a host with nobody to ask gets
+the same denial with its cause and goes on; UI-only HostApi calls fail before consuming proposal
 state. The
 [native host guide](../guides/native-server.md) owns launcher, profile, key-file,
 and Linux artifact instructions.
@@ -945,11 +944,9 @@ mount and forwards theme and terminal font changes on `ave:dock:theme`. MCP app 
 from the theme already written to `:root` (`appliedTheme` / `appliedRevision`),
 so an app never receives one theme's shell with another theme's tokens. An open
 HTML preview is a snapshot: it keeps the theme it was created with, and the next
-preview uses the current theme. Its LLM HTML runs in an opaque-origin sandboxed
-`iframe srcdoc`, often with scripts disabled. The host cannot restyle that document
-by setting variables on the frame or by reaching into it. Live updates would need
-a message receiver inside the document, which the scripts-disabled path cannot
-run. Reloading the preview would discard the document's state.
+preview uses the current theme. Its LLM HTML runs in a sandboxed `<webview>` guest
+of its own, which the host does not reach into. Reloading the preview would
+discard the document's state.
 
 MCP servers are treated as external tool providers. Their tools are normalized
 into the same registry and are subject to the same permission and audit
@@ -971,6 +968,34 @@ table marks app-only is refused with where in Ave to make the change. Desktop-on
 pieces such as the Settings pipeline are handed in by the desktop host, so the
 headless host refuses what it cannot run. This section records only the boundary
 the rest of the host depends on.
+
+### Artifact link sharing
+
+Sharing one artifact by link has its own HTTP server (`src/main/artifact-share`),
+apart from every ingress above. It listens on a random loopback port, holds one
+document built from what the user saw at the click, and serves two paths under an
+unguessable prefix: Ave's page and, in a sandboxed frame without that page's
+origin, the document. It reads no files, answers only for the public host name
+and accepts only `GET`, `HEAD` and, in a private share, the number form. A private
+share answers with nothing of the artifact until the visitor has entered its
+random six-digit number; ten wrong numbers, counted over all visitors, end it. The
+number is shown in the user's window only: it is in no log, tool result or
+conversation.
+
+The user's own ngrok carries the address (`src/main/ngrok-tunnel.ts`). Ave neither
+installs it nor reads its configuration or token, and holds one tunnel at a time
+for the whole app. A share starts only with a native click in the app window; no
+tool, Local API, CLI, MCP or Tailnet caller reaches its channels. It ends when the
+user stops it, at the chosen time if there is one, when ngrok ends, or when Ave
+quits; it is never restarted under another address. The page
+passes through ngrok's servers, which can read it. ngrok's local API on this
+computer is open to the user's other programs; that is a known limit.
+
+Ave ends only the ngrok process it started: with the app also after a crash, by the
+job object on Windows and by the launch group's watcher elsewhere. The share server
+refuses every request but keeps its port until ngrok is gone, and a share whose
+ngrok does not end is shown as such, not as closed. Another ngrok on the computer
+is never looked for, used or ended.
 
 ## Project Identity
 
@@ -1141,9 +1166,9 @@ Important rules:
   guidance, hook context and the re-prompt are not re-sent. Composer-queue
   steering has no keyboard proof, so it keeps its other-principal treatment and
   is not re-sent either; when the turn had any, retry shows a notice saying so.
-- Window notices, including foreground turn-end records, enter the bell's session
-  history rather than the composer notification area. OS delivery keeps its focus,
-  settings and cooldown gates and also records the event in the bell. Approval
+- Window notices, including foreground turn-end records, enter the notices
+  button's session history rather than the composer notification area. OS delivery keeps its focus,
+  settings and cooldown gates and also records the event there. Approval
   and ask-user requests stay on their cards and never enter the in-app history.
 - The main window uses one responsive layout. A wide canvas may show up to
   four conversations; a narrow canvas draws the focused tile while preserving
@@ -1428,9 +1453,15 @@ on. The prefix breaks only at these known points, each one deliberate:
   placeholder; inside a turn, the request image bound (below) replaces the
   oldest images with the same placeholder when compaction could not bring the
   count down.
-- **The tool set changes:** a `tool_search` promotion, a plugin activation, or
-  a tool schema the provider refused rebuilds the tool list, which is the first
-  block of the request. The harness keeps the tool list fixed.
+- **The tool set changes:** the tool list is the first block of the request, and
+  it is rebuilt when an extension or server is activated, switched or connected
+  below the exposure ceiling, or crosses it, when a question about the built-in
+  tools resets the active extensions, when a terminal is bound to the chat, when
+  a turn runs with nobody there, or when the provider refused a tool schema. Looking a tool up does not: `tool_search` answers with
+  the definition as an ordinary result, and `call_tool` passes the call on. The
+  loop turns `call_tool` into the call of the named tool right after the model's
+  answer, so permission, cards, hooks, records and the chat see that tool alone;
+  the provider is sent the call as the model wrote it.
 - **Tool-result clear:** at a turn start, after an idle gap past the cache
   lifetime or where the preflight guard would otherwise compact, older large
   tool results become a stub that names them (below), in one batch.
@@ -1498,10 +1529,11 @@ one-hour write (`cache_creation.ephemeral_1h_input_tokens`); otherwise the
 request counts as five minutes (`writtenPromptCacheTtl`).
 
 The system prompt holds only resident sections: role, safety, AGENTS.md, tool
-strategy, the loaded tool listing, environment and the continuity guard. Two
+strategy, browser guidance and the sources of loaded extension tools,
+environment and the continuity guard. Two
 turns of one conversation therefore send the same system bytes, and a change
 between turns does not rewrite the cached system block and the history behind
-it. The tool listing follows the tool scope, as the tools array does, and the
+it. That browser and source section follows the tool scope, as the tools array does, and the
 tools array is first in the provider's order. The system prompt changes only
 on a resident change (AGENTS.md, locale, tool scope, environment). When it
 changes, the turn stops replaying every signed thinking block, because each
@@ -1750,6 +1782,14 @@ longer than the cache that could use them. Otherwise, or when that request fails
 not a full 12-section summary, the summary request is the digest alone, as
 above. Both go through the shared reviewer queue, where a summary runs ahead of
 queued background memory work.
+  The summary's output limit is an eighth of the summarizing model's window,
+  from 1,200 to 4,000 tokens, and 1,200 when the window is unknown. A summary
+  that ended at its limit counts as a failed try. When the second one is cut
+  off too, its whole lines are kept, and every section the cut reached says
+  that it is missing or incomplete. When no section has a whole line, the
+  compaction fails and the history stays; automatic compaction then asks the
+  same model again only after the request grew by a quarter of the threshold,
+  or when the provider refuses the request.
 
 Images follow VS Code Copilot. A tool-produced image stays in history for the
 whole turn that produced it; there is no age- or round-based eviction inside a
@@ -1790,6 +1830,80 @@ and Codex subscription requests to this contract. It owns the model-visible
 request projection; transport adapters retain their wire formats, credentials,
 and native session state. Subscription credentials never become API keys, and
 an unavailable connection never silently selects another authentication route.
+
+### Provider network route
+
+Every API-key model call, provider embedding, memory model download and Vertex
+access token goes through one transport,
+[`provider-transport.ts`](../../src/main/provider-transport.ts). There is no
+host-specific route, and a model call without this transport is refused.
+
+- Each connection takes its route from the upstream proxy resolver: the proxy
+  entered in Settings → Connections → Proxy, or else the proxy variables and
+  `NO_PROXY`, then the computer's proxy or PAC answer. Loopback is
+  always direct. The resolver caches an answer briefly and asks again after a
+  failed connection; sockets belong to one route and are never reused on another.
+- A configured proxy that fails is reported and never bypassed. A direct route
+  is used only when the PAC answer lists it or the computer has no proxy.
+- A password is sent to its own proxy only. SOCKS is refused,
+  and `ALL_PROXY` is ignored here; only the sandbox's upstream proxy follows it.
+- Node cannot sign in with Kerberos or NTLM, so a proxy that needs either is
+  reported as asking for a password.
+- The vendors' own services are verified with the bundled roots plus the
+  corporate certificate when it is turned on. A server that the person or an
+  installed preset configured is also verified with the computer's store, which
+  is read once, at the first such connection (about 0.2 s).
+- The transport uses Node sockets, not Chromium's: Chromium allows six HTTP/1.1
+  connections per host, which starves parallel streams to a local server, and on
+  macOS and Linux it ends HTTP/2 streams when the network changes.
+
+The proxy variables also apply to the app's default Chromium session, so model
+lists, web tools, plugin requests, MCP over HTTP, the ChatGPT plan and
+marketplace downloads take the same route. That session cannot send a password
+and Ave does not support SOCKS, so when a variable carries a password or names a
+SOCKS proxy the session keeps the computer's settings.
+Browser tabs, sign-in windows, MCP apps and the updater keep the computer's
+settings.
+
+A proxy entered in Settings (the `upstreamProxy` setting) replaces all of this
+for every session, confined commands included.
+[`desktop-proxy.ts`](../../src/boot/desktop-proxy.ts) hears of each session when
+Electron creates it and sets the proxy at once; a change
+closes the sessions' connections and forgets their sign-ins. Chromium asks for
+the password through `login` events, which `net.fetch` does not raise: the host
+fetch and the updater first sign their session in with one `HEAD` without a key.
+A saved password is tested with one `CONNECT` before it is stored. When the
+proxy later refuses it, Ave holds it back from every following request until a new
+one is saved or a check succeeds, and clears the sessions' remembered sign-ins.
+Until then Chromium attaches the old password by itself, once for every connection
+it is opening at that moment: a page with 20 hosts can send it 20 times. A password that cannot be
+decrypted counts as none; the proxy still applies. The
+renderer gets the user name and whether a password is stored, never the
+password. Remote agents (A2A) do not use the proxy. The agent's
+`browser.fetch` refuses a site behind a proxy, because the site's address cannot be
+checked from here; its error names the browser tab as the way. The public-address guard still looks names up on this
+computer, also for a model server the person entered.
+
+Programs that Ave starts outside the sandbox (the subscription CLIs, marketplace
+git, uv, and local MCP servers with `npx` and `uvx`) get the entered proxy through
+[`proxy-door.ts`](../../src/main/proxy-door.ts): a listener on loopback with a
+random token that takes each route from the same resolver and signs in itself.
+- A program never sees the proxy's password. The token travels in the environment
+  only, never in a command line, and is removed from output before it is logged.
+- The door opens with the first program and stays until Ave ends. It follows a
+  changed setting, and a change ends its open connections.
+- It does not connect to this computer. A sandboxed command would need an approval
+  for the door's port and the token, which it never gets.
+- Git uses it only for a proxied address. An exception keeps git's own address check.
+- Proxy variables in an MCP server's own settings win. Node servers also get
+  `NODE_USE_ENV_PROXY`, without which Node ignores the variables; a program that
+  ignores them still connects directly.
+- While Ave follows the computer, these programs keep what they had.
+
+Marketplace, extension and extension dependency downloads
+([`pinned-fetch.ts`](../../src/marketplace/net/pinned-fetch.ts)) sign in to an entered
+proxy themselves, on the desktop and on the headless host. A refused password is
+sent once, and an exception keeps the address check of a direct connection.
 
 The [installed CLI subscription runtime](claude-code-subscription-runtime.md)
 defines its model selection, billing disclosure and isolated authentication.
@@ -1952,8 +2066,9 @@ as external as the tool that produced it; a result whose producer the session
 history does not name counts as external. `memory_write` and `memory_delete` refuse with that reason
 and tell the model the user can ask in a fresh turn, and automatic capture is
 skipped. `/remember` runs as a command turn that calls no tools, so it never
-carries this taint. The taint narrows memory only: the turn's permission trust
-origin and skill-memory evidence do not change. The taint is per turn, as the
+carries this taint. The taint does not change the turn's permission
+trust origin or skill-memory evidence. The permission rule "Work after reading" reads it:
+a turn that carries it keeps asking before work that follows a file read. The taint is per turn, as the
 owner decision states, so external content an earlier turn left in the
 conversation does not block a later turn; a turn that resumes an interrupted
 turn continues it and inherits the taint when the interrupted part called such
@@ -2010,11 +2125,26 @@ run on it; preference refresh, recap and skill lessons stay on chat.
   automatic but is visible and reversible: the save notice names what a save
   retired and its undo restores them; the memory panel lists retired memories
   of its scope (masked title, reason) with a restore action. A restore puts the
-  copy back under its original name with its id, admits it through
-  provenance, records a `restored` row, and is refused when the copy's bytes no
+  copy back under its original name with its id (without an end date that has
+  passed), admits it through provenance, records a `restored` row, keeps a
+  memory the user brought back out of later lifecycle passes, and is refused when the copy's bytes no
   longer match its recorded digest or its title is in use again. Pinned memories
   are never retired or given an expiry.
-- Lifecycle pass. After consolidation in each idle maintenance cycle, at most
+- Idle maintenance. Capture, the lifecycle pass, preference refresh and
+  consolidation run in that order while the computer is idle, not on battery,
+  and no chat, routine or sub-agent turn runs; the last two are on by default
+  (`features.idlePreferenceRefresh`, `features.idleMemoryConsolidation`), and a
+  notice says so once, and these two wait until the person has used an Ave
+  window with that notice in the inbox. Each step stores the fingerprint of the sources it had
+  answered in `memories/idle-work.json`, so unchanged sources are not sent
+  again, also after a restart. The person's return, battery power, sleep or quit
+  cancels the open request and changes nothing; a busy CPU alone does not. The
+  profile is replaced only by a complete answer; an answer that ended at its
+  output limit is refused, and that profile is left alone until it changes. The same file keeps the last
+  thirty changes for thirty days (profile, overview, retirement, end date); the
+  memory panel lists them, and each can be undone unless what it wrote has
+  changed since.
+- Lifecycle pass. Before consolidation in each idle maintenance cycle, at most
   once every six hours per scope (global and the current project; the last run
   per scope is kept in `memories/lifecycle-state.json`, so restarts keep the
   cadence), expired
@@ -2024,7 +2154,7 @@ run on it; preference refresh, recap and skill lessons stay on chat.
   memories to retire (stale, contradicted, superseded) and time-bound ones to
   expire, at most ten in total across both lists, each expiry at least one day
   ahead. One invalid item refuses the whole answer, and a failed request
-  retires nothing.
+  retires nothing. Unchanged memories are looked at again once a week.
 - Capture. A short reply (at most 24 characters and four words) is reviewed
   together with the question that ends the assistant answer just before the
   turn's row; the memory must be what the user affirmed, with evidence quoted
@@ -2051,6 +2181,13 @@ memory store never copies conversation text. The origin comes from host
 metadata only, never from model or renderer input, and a direct save from the
 memory UI has none.
 
+### Owner decisions on memory
+
+Changing these two sentences needs an owner decision. They came word for word from the [permission decision tree](permission-decision-tree.md) on 2026-12-25 and change no permission decision.
+
+- **Memory after external content (owner decision 2026-12-21):** a turn that took in any MCP or plugin tool result, a web search, web fetch or browser tool result, or another tool result Ave marks as external content cannot write or delete memory (`memory_write`, `memory_delete`) and gets no automatic memory capture, as Codex `memories.disable_on_external_context` does; the refusal names that reason and that the user can ask in a fresh turn. This only narrows the memory tools: every tool call's permission decision, the turn's trust origin and skill-memory evidence are unchanged.
+- **Memory note provenance (owner decision 2026-12-21):** a note in the user's `memories/` store enters prompts, or `memory_search` and `memory_read` results, only when its bytes match the digest Ave recorded in the Ave home trust manifest when it wrote them. A note without a matching digest is held out and listed, never deleted, grants nothing and does not make Ave home trust pending. Notes from before the digest existed are re-admitted once, at the first attended session with no pending Ave home review, only when Ave's own change history vouches for them.
+
 ## Insights
 
 Insights is the default home for calendar-based activity review:
@@ -2060,6 +2197,13 @@ Insights is the default home for calendar-based activity review:
 - daily LLM narrative with deterministic fallback;
 - starred items for the selected day;
 - conversation and project activity summaries.
+
+Token usage covers the main, side chat and subagent conversations and the model
+calls Ave makes on its own, such as memory work, compaction and permission
+review. Those calls have no transcript, so each is recorded when it ends in
+`usage/background.jsonl` (`src/engine/background-usage-log.ts`): counts and price
+only, never text, names, paths or ids. The usage page lists them by kind and
+counts them in its totals (see `docs/references/observability-guide.md`).
 
 Daily narratives are generated through host IPC and must fail closed to the
 deterministic UI fallback when no provider is configured or generation fails.
@@ -2987,11 +3131,13 @@ Key boundaries:
   state receives a 4xx without consuming the waiter, and rejection logs omit
   query values. A matching provider error is returned as validated error fields.
   Plugins must use PKCE S256 together with that state. Protocol 4 was never
-  released. Ave 0.15.0 introduced protocol 5, and Ave 0.16.0 continues to
+  released. Ave 0.15.0 introduced protocol 5, and Ave 0.17.0 continues to
   serve it exclusively. Protocol negotiation rejects older contracts before
   activation. Extensions that call the device-code methods introduced in
   0.16.0 declare `requires.hostProtocol: "5"` and
-  `requires.minAppVersion: "0.16.0"`.
+  `requires.minAppVersion: "0.16.0"`. Extensions that declare
+  `runtimeDependencies` or call `publishWorkerOutput` declare
+  `requires.minAppVersion: "0.17.0"`.
   The [protocol contract](../design/plugin-hostapi-protocol.md#331-host-validated-loopback-oauth)
   and [author guide](../guides/plugin-development.md#loopback-oauth-with-pkce) own
   the wire and migration details.
@@ -3028,11 +3174,15 @@ Key boundaries:
   declares one `firstTask` and up to five `highlights`; the host asks each as a
   tile overlay card once and remembers the answer — accept, later, or never — in
   `~/.ave/onboarding/proposals.json`. Accepting performs the declared `action`
-  and only that (prefill the visible composer, or move the settings view onto a
-  destination written `<tab>` or `<tab>/<section>`, so the reader lands on the
-  control rather than on the page that holds it); nothing auto-submits, starts a
-  turn, or invokes a tool, and undeclared or unusable extensions produce no
-  proposal. The host validates both halves of the path against the tabs and
+  and only that: send the sentence the card shows, or move the settings view
+  onto a destination written `<tab>` or `<tab>/<section>`, so the reader lands on
+  the control rather than on the page that holds it. The card shows the whole
+  sentence above its buttons, with hidden characters spelled out, and pressing the button sends exactly that text as
+  the user's message in the conversation that showed the card, through the
+  ordinary send path; the composer's draft stays as it is. A sentence that
+  cannot be sent leaves the card unanswered, and one that reads as a slash command
+  is not offered. Switching the extension off or removing it takes its card back without an answer. Nothing is sent without that press,
+  and undeclared or unusable extensions produce no proposal. The host validates both halves of the path against the tabs and
   sections its build ships and rejects the manifest otherwise;
 - no package locks or privileges itself. The manifest's retired
   `installPolicy` and `publisher` are refused at install and ignored, with one
@@ -3122,8 +3272,10 @@ Key boundaries:
 - extension work outside a tool call (timers, events, startup) carries no
   invocation token. It may write its own storage with no card, and the gate
   denies any storage path outside that folder. Every other gated effect needs a
-  **declared background effect** the user approved on the enable card (owner
-  decision 2026-11-23). The manifest fields define them: `hostFetch`
+  **declared background effect** the user approved (owner decision 2026-11-23).
+  Installing the extension is that approval when its page showed what it does by
+  itself (owner decision 2026-12-24); otherwise the user approves it later. The
+  manifest fields define them: `hostFetch`
   to `networkAccess.allowedDomains`; `raiseAlert` for the declared `alerts.kinds`;
   `triggerConversation` for the declared `alerts.suggestions` sources; `callLlm`
   when `capabilities` lists `background:call-llm`; and `spawnWorker` when it lists
@@ -3132,48 +3284,54 @@ Key boundaries:
   `openExternalUrl` and the auth methods. Storage reads need no approval.
   The approval is keyed by the extension id, the install source pinned at
   install (the marketplace source and package path, or for a local development
-  install the manifest it installed) and the hash of the canonical declared set,
-  and it is bound to the registry install stamp it was given for (the origin's, or
+  install the manifest it installed). It records the list of what was allowed,
+  and is bound to the registry install stamp it was given for (the origin's, or
   for a local development install the stamp its entry gets when first installed
   and keeps across an in-place reinstall). A version-only update keeps it and
   moves it to the update's new stamp once the registry commits that stamp and the
   update's generation publishes, so an update that rolls back keeps the old one; a
-  scope or source change asks again. The pin is the declared-scope hash (owner
-  2026-12-21). Uninstall drops it and disable keeps it; boot
+  source change is unapproved again. An effect is allowed when it is in the saved
+  list and in the running version's declaration, so an update that adds work
+  leaves only the added part open and one that removes work leaves nothing open. A
+  record from before the list was saved holds only the hash of the declared set and
+  allows exactly that set until the next approval. The install and update review
+  reads the declared set from the staged package, since the catalog carries no
+  alert kinds or suggestion sources. Main holds the hash of the source and set
+  with the plan and sends it with the list. The page returns the hash it showed
+  when the user presses Install or Update. Main then records an approval only if
+  that hash, the plan's and the one derived from the committed install are the
+  same. The consent also answers for the extension while its install runs, so the
+  startup work it does in `onPublished` is inside it, and a failed install records
+  nothing. A generation still preparing cannot perform any of these effects,
+  approved or not. An install that returns no shown hash (a default or required
+  install, an automatic update, a repair) approves nothing new. Uninstall drops the
+  approval and disable keeps it; boot
   also drops any approval whose extension the registry no longer names or names
   for another install (none while any entry fails to load). An approval for an
   earlier install never approves a reinstall, so a removal that failed to save is
   not inherited. An install with no pinned source (admin, bundled
-  or a legacy row) cannot be approved, and its Review row says the source is not
-  pinned and asks for a reinstall from the marketplace. A missing or unreadable
+  or a legacy row) cannot be approved, and its settings and inbox entry ask for a
+  reinstall from the marketplace. A missing or unreadable
   approvals file loads as empty. Within the approved scope a deny or a forced floor still
-  denies, and the card answers only ordinary asks (`file-write`,
+  denies, and the approval answers only ordinary asks (`file-write`,
   `shell-approval`, `network-approval`, and `review-required` only when the ask
   under the review is one of those, so a user ask rule, the exfiltration guard or
   a secret read still denies). An own-storage write
   also passes the application-home floor, because extension storage sits in the
-  app home and the host confines the path. Any other ask is denied. The card
-  appears when an extension starts running unapproved after an install, update
-  or enable, so its startup work has already been denied. Any Allow (this card,
-  the first-launch card or the Review row) restarts the running, enabled
-  extension so its startup runs inside the approved scope; a second Allow of the
-  same scope restarts nothing. The restart is best-effort: a failed restart (a
-  local build, a queued all-plugin lifecycle change) is not retried, keeps the
-  approval, takes effect at the next start, and raises a notice saying so. A
-  restart deferred behind an admission lease that later fails is only logged.
-  Boot starts installed extensions without such an event, so the
-  first interactive launch of this version shows one card listing every enabled
-  extension with a declared scope and no approval, each with its own Allow, and
-  a Later that leaves the Review badge in its settings. Only the first window
-  that lists it shows it while that window is open; if that window closes
-  unanswered, the next window focused shows it. Answering it is saved
-  with the approvals, so later launches show no such card; a headless launch has
-  no window and leaves it owed. If any enabled extension cannot be read, the
-  card lists the rest but answering it does not count, so the next launch asks
-  again. Once that card is no longer owed, each window load shows one passive
-  notice for every enabled extension whose declared scope is still not
-  approved, with a Review link that opens its Review row (for an unpinned
-  source it asks for a reinstall instead); the notice approves nothing.
+  app home and the host confines the path. Any other ask is denied. An
+  extension with declared work nobody allowed (a default or required install, a
+  wider automatic update, an install from before this approval) still runs, what
+  was allowed keeps working, and no dialog asks about the rest. Each window keeps
+  one inbox entry for it while it is enabled, and its settings list what it does by itself, say whether that is
+  allowed, and hold the one button that allows it; the entry opens those
+  settings. When part of the work is allowed, the entry speaks only of the new part and
+  the settings mark it in the list. A refused effect raises no notice of its own. Allowing it
+  in settings restarts the running, enabled extension so its startup runs inside
+  the approved scope; a second Allow of the same scope restarts nothing. The
+  restart is best-effort: a failed restart (a local build, a queued all-plugin
+  lifecycle change) is not retried, keeps the approval, takes effect at the next
+  start, and raises a notice saying so. A restart deferred behind an admission
+  lease that later fails is only logged.
 
 ### Plugin runtime dependencies
 
@@ -3190,7 +3348,7 @@ staged declarations to the single-use plan before any dependency fetch.
 
 Installing these artifacts is host install work, not a plugin effect, and runs
 no plugin code ([permission decision tree](permission-decision-tree.md),
-Standalone reverse HostApi effects). The host seals them during a marketplace
+Extension dependencies). The host seals them during a marketplace
 install or update, before the new generation is promoted, and at first start
 when a root is missing. Downloads use the marketplace network gate with an
 exact size pin. The package byte ceiling applies only to marketplace packages.
@@ -3527,7 +3685,7 @@ approval choices, rules and requirements remain unchanged.
 
 New installs use Default (`strict`). The modes are Default, auto and Allow: Allow writes merged into Default (owner decision 2026-12-11, "3개로 합치기"), and a stored legacy `default` is read and written back as `strict`; an unknown stored mode is refused. Eligible checkpoint-backed project writes pass in every mode; Default runs them only in chat turns the user sent (owner decisions 2026-12-11, see the [permission decision tree](permission-decision-tree.md)). Ordinary reads remain allowed. Secret reads use mode/rules; secret writes follow file rules. Host credential stores and the process ownership lock remain admission-denied. Exact lexical/canonical identity, all-target checks and checkpoint recovery remain required. Ordinary outside writes use one folder/invocation card. See [Project file writes](permission-policy-design.md#project-file-writes) for eligibility and recovery.
 
-Owner-away cards wait without a timeout by default; optional `permissions.ownerAwayAutoSkipMinutes` denies after N minutes (0 means unlimited). Explicit ask rules need a live human before mode or review. An eligible ask-rule card allows the exact invocation once or for the acting conversation. A headless ordinary host command requires a current saved rule and its live launch binding. Other ordinary Auto requests can reach review, and a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
+Owner-away cards wait without a timeout by default; optional `permissions.ownerAwayAutoSkipMinutes` denies after N minutes (0 means unlimited). Explicit ask rules need a live human before mode or review. An eligible ask-rule card allows the exact invocation once or for the acting conversation. A headless ordinary host command requires a current saved rule and its live launch binding, except everyday Git work, Git reads and a new repository in Allow mode with isolation off. Other ordinary Auto requests can reach review, and a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
 
 Permission-policy file precedence, conservative handling of administrative read
 failures, and edit locking follow [Policy Files](permission-policy-design.md#policy-files).
@@ -3656,7 +3814,7 @@ The boot sandbox gate decision precedes every stdio MCP server spawn and every
 plugin start, enforced by the boot-order test (`bootstrap-integration.test.ts`)
 and the `StdioTransport` guard that refuses a spawn while the gate is undecided.
 
-A shell on an ordinary host plan follows the [decision tree](permission-decision-tree.md). Admission, deny rules, forced floors and explicit ask rules take precedence. An attended command can pass with a matching rule, permitted remembered authority, verified local read or the ordinary mode decision. Only the native verifier's whole-invocation proof yields `verified-host-read`. An ordinary host command without an approver requires a current saved user or project allow and a live launch permit before spawn. The verifier and the rule matcher retain their existing boundaries for contained execution. Command-text upload signals still use the ordinary guardrail. Actual sandboxed connections pass the egress proxy's destination policy.
+A shell on an ordinary host plan follows the [decision tree](permission-decision-tree.md). Admission, deny rules, forced floors and explicit ask rules take precedence. An attended command can pass with a matching rule, permitted remembered authority, verified local read or the ordinary mode decision. Only the native verifier's whole-invocation proof yields `verified-host-read`. An ordinary host command without an approver requires a current saved user or project allow and a live launch permit before spawn, except that Git work in Allow mode with isolation off needs no saved allow. The verifier and the rule matcher retain their existing boundaries for contained execution. Command-text upload signals still use the ordinary guardrail. Actual sandboxed connections pass the egress proxy's destination policy.
 
 Exact shell-rule identity preserves literal raw words, including case, module qualifier and quoting; normalization for detection does not change that identity. Versioned rule matching and literal analysis supply evidence rather than a separate exact-only host-shell policy.
 
@@ -3955,7 +4113,7 @@ setting gives that upstream the remote treatment, which accepts the residual
 risk that the local proxy resolves the name to this host after the check.
 
 Where the upstream comes from (owner decision 2026-10-20) is the main-owned
-`upstreamProxy` setting (Settings → Permissions → OS Tool Sandbox; written
+`upstreamProxy` setting (Settings → Connections → Proxy; written
 only through the permissions `upstreamProxySet` channel, refused by
 `settings:update`, absent from the renderer snapshot; manual credentials in
 the secret store, bound to the proxy's scheme, canonical host and effective
@@ -3967,7 +4125,8 @@ process's own `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` (either case,
 lowercase first) when any is set, and otherwise the OS configuration through
 Chromium's `session.resolveProxy` (macOS system settings, Windows
 WinINET/WinHTTP, Linux environment/GNOME/KDE, PAC and WPAD); "Manual" is a
-URL plus a bypass list; "Off" is direct. `NO_PROXY` and the manual bypass list
+URL plus a bypass list. A stored "Off", which older versions offered, reads as
+"Use system settings", and the inbox says so once. `NO_PROXY` and the manual bypass list
 follow [current curl master `lib/proxy.c`](https://github.com/curl/curl/blob/master/lib/proxy.c):
 comma-separated domains, IP literals and CIDR ranges, with optional spaces or tabs
 around entries. Spaces alone do not separate entries. Older versions differ:
@@ -4905,7 +5064,12 @@ in its directory.
   deadline. The script uses up to three
   seconds per target and twelve seconds overall, with one second reserved for
   exit. The host can wait up to three seconds for a sent datagram within that
-  measurement deadline. The plain exit check uses the remaining startup
+  measurement deadline. The background feature admission reads only the exit
+  result, so it gets its answer when the container exits while that wait goes
+  on; the next admission check starts after the wait, and quit ends it. A check
+  that needs the full result can run beside it, with a listener and nonce of its
+  own. The plain exit
+  check uses the remaining startup
   budget if the invocation listener is unavailable. A measured launch's exit
   result determines shell availability.
   `rawIp: "blocked"` requires the control to pass, an IPv4 local `10013`
@@ -5022,7 +5186,10 @@ in its directory.
   restart until Ave restarts, and adds that its contained process keeps the
   folder access it started with only when `grantsRetained` is true, i.e. a
   quarantined sandbox grant incarnation is still registered (stop, drain and
-  startup quarantines hold no quarantined grant incarnation). A folder removal whose revocation did not
+  startup quarantines hold no quarantined grant incarnation). Outside a container, a stop
+  that reaches its limit counts as finished once the exit is confirmed: the card says that
+  the plugin was ended (`endedAtStopLimit`) and the user can switch it off and on; Ave
+  does not replace it by itself. A folder removal whose revocation did not
   finish (`cleanupPending`) reports that as status text, never a confirmation,
   because the user performed the removal. The MCP tab re-reads server state
   when the window regains focus or becomes visible.

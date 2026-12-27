@@ -129,10 +129,11 @@ control rather than widening the P1 controller into a general remote API.
 
 ### P2 local owner pairing and scoped sharing
 
-When `AVE_TAILNET_PAIRED_SHARING=1`, the Desktop Settings **Tailnet access**
+When `AVE_TAILNET_PAIRED_SHARING=1`, the Desktop Settings **Open this computer on a phone**
 page is the local-owner control plane. The owner can issue a one-time invitation,
 activate a claimed pairing, create an observe/control share for only the current
-main conversation, and revoke either share or pairing. A claimed invitation is
+main conversation, and revoke either share or pairing. The owner chooses how long
+a share lasts, also until they turn it off; nothing ends it after a fixed time. A claimed invitation is
 pending only: it grants no observer or controller access until the owner
 activates it and creates a scoped share. Claiming, activation and share creation require the peer actor to match the current locally verified owner; identity lookup failure refuses the operation.
 
@@ -191,7 +192,8 @@ Plugin and server outputs use the ordinary one-time execution approval on the
 eligible desktop and every current paired owner controller that has opened
 Work reviews. This applies regardless of which surface approved the gate. The
 card shows the resolved owner, known destination facts and the full prepared
-arguments. If any required value cannot be displayed losslessly, both surfaces
+arguments. On the phone an encoded file reads as its size, type and name; the
+full arguments open below it. If any required value cannot be displayed losslessly, both surfaces
 refuse the output. An execution card cannot answer native-only secondary asks.
 An app-control card (a listed risky change requested from outside the app,
 such as a delete) is also answerable from any current paired
@@ -348,10 +350,222 @@ Processes launched by the user under the desktop account are trusted to reach
 loopback. The sharing headers are trusted on that local hop. See the
 [agent network boundary](#tailnet-only-remote-sharing-model-and-controller-follow-up).
 
+### Pairing two of the owner's computers
+
+Reachable only once the owner set up the Tailscale connection; without it there
+is no listener. A pairing proves which computer asks. It lets that computer
+be opened from there (below), and permits no handed-over work and no folder for it.
+
+```text
+POST /tailnet/v4/peers/request     { publicKey, nodeId }  no key; one at a time, five in five minutes
+POST /tailnet/v4/peers/confirm     { id, nonce }
+POST /tailnet/v4/peers/status      { id }
+POST /tailnet/v4/peers/withdraw    { id }
+POST /tailnet/v4/peers/self        Authorization: Bearer <key>
+POST /tailnet/v4/peers/open        Authorization: Bearer <key>
+POST /tailnet/v4/peers/leave       Authorization: Bearer <key>
+```
+
+Every request passes the listener's owner-account and native-client checks. The
+two sides exchange X25519 public keys; the receiving side commits to its random
+value before it sees the asking side's, then both show six digits over the keys,
+the random values and both Tailscale node ids. A computer in between with keys of
+its own, and one that only passes everything on, therefore give different digits.
+This is the numeric comparison of Bluetooth pairing. The key is derived on both
+sides and is not sent while pairing. Later requests carry it, over the HTTPS of
+the node whose stable id was compared.
+
+The receiving side keeps a digest and the account in
+`tailnet-sharing/own-computers.json`; the asking side keeps the key in the host
+secret store. Each request is checked after its body arrived, so an ended key is
+refused on an open connection too. A pairing ends when either side cuts it off,
+after 30 days without use, or when the computer changes its Tailscale account.
+
+### Opening another of the owner's computers
+
+A paired computer may open this one as a work environment once the person allowed
+it here on a card that says so; the pairing record keeps that, and `open` asks
+here when it is missing (`needs-consent`). It then answers with a
+ticket: random, kept as a digest, valid once and for 60 seconds. The browser view
+goes to `/environment/enter?ticket=…`, gets a session cookie (`__Host-`, HttpOnly,
+SameSite=Strict) and is sent on to `/environment/`. The pairing key never enters a
+page.
+
+Every request below `/environment/` needs the owner account, the session, and the
+page's own origin; a POST also needs the page token, and is checked again once its
+body arrived. A GET changes nothing. A newer session
+of the same computer replaces the older one. The environment itself outlives a
+lost connection. It ends with the pairing and when sharing is switched off, which
+also ends its session and running answers. Without something to answer the
+requests, or an address of this computer, `open` says `unavailable`.
+
+#### The screen of an opened computer
+
+`/environment/` is Ave's own screen: the built renderer and the unchanged preload,
+with a stand-in for the part of Electron the preload uses
+(`src/remote-environment-page.ts`). Its calls go up as POSTs, answers and events
+come down one stream. Both pass a hidden window of the opened computer
+(`src/main/remote-environment-window.ts`), so handlers see an ordinary window.
+
+- **Whom it acts for.** The window is registered with a remote user, and a message
+  in its conversations needs that user's authority, bound to the conversation.
+  Without it `handleChatSend` refuses. The authority ends with the pairing and asks
+  Tailscale for the account again before an effect. A claimed keystroke counts for
+  nothing (`captureKeyboardSurface`).
+- **What it may ask.** `src/shared/remote-environment-access.ts` lists the calls and
+  events; any other name is refused before it reaches the window. Settings start as
+  the defaults, and only the named ones are this computer's own. The page numbers
+  its calls and sends one request at a time; a call whose answer was lost goes
+  again with its number and is carried out once, and so is a message sent twice
+  under one `sendRequestId`.
+- **What it is not.** Never the primary window or the one in use, and not in
+  `getMainWindows()`.
+- **Cards and questions.** The window owns those of its conversations, so they show
+  on the opening computer only, and an answer is recorded as `paired-computer`. A
+  person there gets the same cards, the same choices and the same silence as at the
+  desk (owner decision 2026-12-24). Only what changes rules or isolation stays at the
+  opened computer (`cardFor` in the gate): a card saves only the rule it offers, and
+  none that lets a command run without isolation. What is allowed for the
+  conversation without isolation, and for all of the person's own tabs and terminal,
+  is held by the connection (`holdersFor` in the permission manager). It serves turns
+  sent over it, and turns started at the desk while it lasts, and ends with it. What an
+  MCP server asks for during a turn shows there too. A request that belongs to no
+  conversation, such as a change of the permission mode, asks at the opened computer,
+  and so does the start of an extension without isolation. The tile that waits for
+  such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
+  changes of rules, extensions, pairing and isolation are not among the calls.
+- **Terminals.** The window owns the shells opened in it: the opened computer's own
+  windows neither show nor reach them, and its own are not shown there. What the person
+  types goes over the numbered calls, so it arrives in order and once; while the line is
+  known to be down nothing is taken. Output has its own pace
+  (`src/main/remote-terminal-output.ts`): at most 256 KiB is ahead of what the page
+  confirmed, pieces of several shells take turns, and a shell that prints faster is held
+  like at a slow terminal. Without a page a shell runs on and the last 1 MiB is kept.
+  A page that loads again asks for its terminals and gets what they show.
+- **Only a person uses the view.** On the opening computer it is a window of its own
+  (`src/main/remote-environment-view.ts`) without a preload, with its own store, that
+  only a click in the connection page opens. It is no browser tab, so the browser tools
+  cannot name it: they act on guests in `browser-tab-registry.ts`, and that takes only a
+  `<webview>` of a window of this app. Keep it out of there: whoever can type into
+  the view runs commands on the other computer without a card.
+- **One screen at a time.** Opening a conversation there that is open here moves it: the
+  tile's loop, running turn, waiting messages and cards change their place
+  (`moveToTile` in `src/ipc/domains/chat.ts`), and the old window's card is taken down.
+  The tile that lost it, and whoever opens it from the list here, is told which computer
+  has it and can bring it back, also with that computer away. The conversation of the
+  primary window's first tile is the one other transports share; when another takes its
+  tile it waits without one and returns with the next conversation begun there. Until
+  then the first tile shows a conversation that is not the shared one, also after this
+  computer brought one from there into it.
+  A message that waits in the queue moves too, and is sent for whoever has the
+  conversation then: moved here, it is this computer's queued message, and cutting the
+  other computer off does not remove it; moved there, it is the remote user's. A
+  message that was still on its way there when this computer took the conversation is
+  refused and goes back into the input box there.
+- **A window that loads again.** Its conversations keep their tiles and their running
+  answers; the page asks for its tiles by the same ids. One that it does not show any
+  more ends after 30 seconds. Waiting messages end with the page.
+- **Connection lost.** The window, its turns and up to 8 MiB of the stream stay; the
+  page goes on where it was, or loads again. After ten minutes without a page the
+  window closes if no conversation and no running shell is left in it. Cut off, it closes at once, which
+  stops its turns and terminals; a turn begun there stops also after its conversation
+  moved to this computer.
+
+- **The laptop's window.** A strip that this Ave draws names the opened computer, above
+  a view that holds only the other computer's page: the page cannot cover or change the
+  strip, and it stays while the page loads, breaks or has ended. No agent tool reaches
+  the view: it has no preload and is no browser tab.
+  Its session goes to the opened computer without a proxy and loads nothing from elsewhere.
+- **What the screen leaves out.** Pages, folders, plans, memory, search and settings of
+  the opened computer, and the conversation beside a terminal. Commands for them are
+  not listed; a shortcut or a link that leads there says that this is possible only at
+  the opened computer. A refused call reads as the same sentence.
+- **The clipboard.** The page may write to the clipboard of the computer in front and
+  never read it. Text is pasted by the person's own paste; pictures and files are not.
+- **The opened computer says so.** The title band and the row of the connection name who
+  works here and what is open: a conversation, terminals. After the view closed they name
+  what is left of it, a turn that still runs and open terminals, and go when nothing is.
+  Both end the connection.
+
+### Jobs from another of the owner's computers
+
+Being paired permits nothing. The owner permits a computer to hand over work on
+the receiving computer, for chosen folders; `tailnet-sharing/work-permissions.json`
+keeps who, which folders and the way it travels. The permission ends when the
+owner ends it or when the pairing it travels over ends.
+
+A permitted computer hands over text the owner wrote; it runs in one of these
+folders as a background conversation of its own. The format is A2A 1.0, one agent per
+folder at `/a2a/<folder id>` (its card needs the key too): `SendMessage`,
+`GetTask`, `ListTasks`, `CancelTask`. Answers stay under 60 KiB; a longer result is
+shortened and stays whole in the job's conversation.
+
+`ComputerWay` (`src/main/own-computer-way.ts`) is all that jobs know about the
+way between two computers: an address for the card, a request to a paired
+computer, and proven requests from one. Tailscale Serve is the only way now.
+
+A job is on disk before it starts and is found again by its `messageId`, so a
+repeated request starts nothing twice. Two run at a time. After a restart waiting
+jobs start; one that was running is reported as failed and never repeated.
+
+The run carries an `own-computer` authority bound to its own session and valid
+only while the permission covers its folder and the job runs; every action checks it again. The
+permission tree judges it as the remote user in the default mode, whatever mode
+this computer is set to. Questions go to the window used last here; without a
+window, or without an answer in time, they are refused and listed in the result.
+The card names the computer. A job belongs to the permission it came in under:
+ending that, or the pairing, stops it, and a new permission for the same computer
+does not carry it on.
+
+A job runs on the model in Settings of the computer that runs it. The choice of model
+by task leaves it alone, so its text never goes to a judge service, whether or not
+somebody is there. The safety filter treats it like a scheduled run: a filter model on
+this computer checks its results, a service gets none of them.
+
+A job reaches its folder and nothing else here, also when a person is there to
+ask: `PermissionManager` refuses every call whose real target lies outside, after
+links and `..` are resolved. Its shell runs only in the container, which closes
+the home folder, other projects, temporary folders and added disks and leaves the
+system's own files and the tools on `PATH`; where there is no container, a job has
+no shell. A job never reads more than an ordinary conversation's shell in the same
+folder: on Windows that one cannot start programs installed inside the home
+folder, so neither can a job. Elsewhere the `PATH` folders inside the home folder
+stay readable, with the `lib/node_modules` beside one; a program there that links
+to any other place in the home folder does not start. The container closes the
+content of files: a program that lists open files or running processes still names some elsewhere. What Ave itself reads for
+the job keeps to the folder too: the project instructions and their `@` imports
+come from the folder alone, also when a repository lies around it. Tools that read by rules of their own are not offered: extensions, MCP
+servers, skills, stored memory, conversations, the browser, terminals, settings,
+schedules and further agents.
+
+A job's turn keeps a code checkpoint of its own, like a chat turn, and only the
+permitted folder counts as its project. Writes there that can be put back
+therefore follow the tree's ordinary row, and the person can undo them on this
+computer. Once the job has read a file, the tree's other-principal floor asks
+about every later write as it does in a chat turn, so without a person there it
+is refused.
+
+### Work handed over from a conversation
+
+The sending computer asks each paired one at `/a2a/` which folders it may work in
+(`GET`), and gives the permission up there (`POST {"leave": true}`); one that is
+off is told at the next contact. While a computer takes work, the message box
+offers it beside this one. Only the text the owner wrote goes there, never a file,
+the conversation or memory, and nothing is stored in the conversation.
+`tailnet-sharing/given-work.json` keeps each job before it is sent, with the id
+that makes a repeated request harmless, so it is found again after a restart. The
+conversation shows it as a card with its step, its result and a way to stop it.
+The result is text of the other computer: it reaches a model here only when the
+person puts it into the message box, where it is marked as pasted text.
+
+Settings › Connections has one list for everything this computer is connected to,
+in both directions, with the work it does for others, and three tabs that only
+add and set up: remote, A2A and other connections.
+
 ## Telegram private-DM adapter
 
 Telegram is independently default OFF. The owner connects it from the desktop
-(`Settings → Connections → Remote surfaces`): the bot token is stored in the
+(`Settings → Connections → Other`): the bot token is stored in the
 encrypted secret store, updates arrive over an outbound long poll
 (`getUpdates`) owned by this process, and pairing is a one-time code the owner
 DMs to their own bot. The adapter opens no listener and no public endpoint,
@@ -548,8 +762,9 @@ Exit codes are `0` completed, `1` the turn failed or the secret could not be
 stored, `2` the turn ended asking for input, `64` a malformed command line,
 `75` another Ave process holds the single-instance lock (retry once it has quit; that
 case quits before `whenReady`, so it exits hard with its code and runs no
-cleanup), and `77` the turn requires authorization that this process cannot
-present. The branch ends with `app.quit()`, not `app.exit()`, so the
+cleanup), and `77` nothing could run at all: every tool call was refused, at least one
+because nobody could approve it. A finished turn exits `0` with its refusals
+listed on stderr. The branch ends with `app.quit()`, not `app.exit()`, so the
 `before-quit` shutdown cleanup flushes the session transcript and audit rows
 the run produced; the code itself is applied by a `will-quit` handler through
 `app.exit()`, because Electron's `quit()` exits 0 whatever `process.exitCode`
@@ -574,28 +789,15 @@ surface, can neither inherit nor replay it. Routine loops remain in their existi
 fail-closed and deferred-review behavior; approval availability does not turn
 that scope flag into foreground authority.
 
-When a turn without that authority still needs explicit authorization after the
-normal policy and reviewer paths — an attached client's turn on a retained
-session, or a child agent boundary re-issued through `agent_spawn` — the host
-appends its single paired error result and terminates the turn before another
-model round.
-The terminal event carries only the tool identity, category, reason, and safe
-execution-plan projection; it carries no arguments, command, path, prompt, or
-reviewer prose. JSON output similarly omits the partial result and raw tool-call
-array for this outcome. The process exits `77` (`EX_NOPERM`). A host-private
-control identity prevents a plugin, MCP server, or model-shaped result from
-forging this terminal state. A sub-agent started by a windowless owner stays
-inline until its result is known, so a child authorization boundary is
-re-issued by the trusted `agent_spawn` builtin and terminates the parent turn
-before another parent-model round. Persisted child JSON and background result
-text never carry that authority.
+A turn without that authority — an attached client's turn on a retained session,
+or a child agent — gets the same denial when nobody can answer: the model reads
+the cause and the turn goes on. A sub-agent started by a windowless owner stays
+inline until its result is known.
 
-The safety statement above is about the terminal control record. `stream-json`
-is still the local owner's detailed live timeline, so events emitted before the
-terminal decision can include owner-only user text, assistant text, and tool
-input under `ownerDetail`. Consumers that need only the bounded terminal state
-use `--exec-output=json`; shared or remote surfaces continue to use the shared
-event projection instead of serializing the owner stream.
+`stream-json` is the local owner's detailed live timeline and can include
+owner-only user text, assistant text, and tool input under `ownerDetail`.
+Shared or remote surfaces use the shared event projection instead of
+serializing the owner stream.
 
 `--exec-approve=allow` still sets the permission manager's allow mode without
 removing any Layer 0 check. Allow mode does not cover the Layer-1
@@ -838,6 +1040,32 @@ exist:
 Official deployment references: [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve),
 [access control](https://tailscale.com/docs/features/access-control), and
 [grants syntax](https://tailscale.com/docs/reference/syntax/grants).
+
+## Details of the decision tree
+
+These paragraphs came from the [permission decision tree](permission-decision-tree.md) on 2026-12-25 and explain how its rules are carried out. The tree decides; a change here that alters who is asked, or what is denied, needs an owner decision too.
+
+### Owner identity and accounts
+
+**Owner identity (owner decision 2026-11-02):** only the owner's own account may pair, activate a share or enter a bound turn. For the tailnet transport, the canonical owner is the local node's untagged authenticated user: status `Self.UserID` selects `User[id].LoginName`. The peer's authenticated WhoIs-derived login must match it; peer input cannot supply the owner anchor. Missing local identity, tagged nodes, lookup failure and mismatches deny with named visible errors. Each HTTP admission and owner activation/refresh takes one fresh asynchronous local-status observation, after the applicable request rate limit. Request evidence passes through the HTTP identity gate and authorization without duplicate probes. How LIVE and the admission check H are realized for a bound controller: before each controller-bound tool effect and approval response, including internal skill and hook cards, await a fresh asynchronous local-status probe and compare the owner with the binding. A check is satisfied only by a probe that started at or after the check asked: a check arriving while a probe is already running waits for, and shares, the next probe, and a completed result is never reused for a later check. No TTL owner cache grants admission or effects. A transition to unavailable advances the revocation generation, so recovery never rehabilitates old evidence. At each asynchronous pre-effect boundary, await the fresh probe after permission and preparation waits. Check the current binding, session and revocation state before the handler, nested host effect, process spawn or atomic grant commit; any later asynchronous wait must be followed by another revocation-state check before use. Pending card persistence uses the same check as the answer itself; it cannot record a remembered allow before detecting an invalid owner. These live checks apply equally to mode, rule and remembered allows and do not depend on an open event stream. Lookup failure refuses the current action. Compare canonical logins exactly, without aliases or peer-supplied normalization. A confirmed changed local login invalidates and persistently revokes old non-matching bindings. An unavailable observation only suspends access in memory and surfaces an unavailable snapshot; it never persists an identity revocation. A requesting peer mismatch cannot revoke the owner's pairings.
+
+**Explicit account registration (owner decision 2026-11-02):** the messaging connection's Settings page requires the desktop owner's own numeric user ID before pairing. Registration/change uses the sender-validated desktop IPC and a verified local keyboard gesture; remote messages cannot set this anchor. Verified private-message `sender.id` must match that registered ID to complete pairing and send. This explicit desktop registration is the owner assertion; the provider cannot prove that a remote human is the desktop owner. Missing registration denies. Changing the anchor revokes prior codes, pairings and conversation approvals; a code alone grants nothing.
+
+**Existing bindings (owner decision 2026-11-02):** revalidate saved tailnet pairings/shares against the current host owner identity, and saved messaging bindings against the registered owner ID. For tailnet bindings, unverifiable local identity means nonpersisted suspension; a confirmed different local owner means persistent revocation. Recovery with the same owner permits a new freshly observed request to use the preserved pairing, while old request evidence stays invalid. Only a revoked/unrecognized binding needs pairing and conversation approval again. Messaging bindings still require explicit registered-owner revalidation. Show suspension in Settings, and do not count retained terminal/revoked rows as a current mismatch. The same owner match remains part of live guards after an asynchronous approval.
+
+### Streams and command acceptance
+
+**Streaming identity checks:** assistant text deltas and replay events do not probe identity. Each event checks the active share’s expiresAt with a clock comparison. Store-change subscriptions invalidate affected streams synchronously; the existing 15-second scope-check interval performs asynchronous identity refresh and rechecks revocation before retaining the stream. A native account change without a store notification may therefore be detected on the next interval plus probe completion, rather than on the next delta; this is periodic detection, not a real-time guarantee. This keeps native process startup and waits off the main thread and per-delta path.
+
+**Command acceptance:** validate owner and share authority before submitting a command. Once accepted, the HTTP response remains an accepted result. If the authority is already lost when that response is built, its `turn` carries `denied: true` with `remote-controller-authority-suspended` (identity unavailable, or recovered to the same owner) or `remote-controller-authority-revoked` (a confirmed different owner, or a share or pairing that is no longer current). There is no separate turn-denial event. A denial before the turn starts records `{ok:false}` only in the host-side command completion, which settles the idempotency receipt; the bound UI receives no shared event for it. A denial at a later effect boundary of a running turn ends that tool call as an error result, which the shared projection carries only as `tool.state: failed`, without a reason or code. When the host observes the revocation or suspension, the bound event stream ends with `reauthorize-required`, so a client may miss events after that. Revocation prevents subsequent effects and cannot retroactively make an accepted command appear unsubmitted.
+
+**Identity residual risk:** identical `LoginName` strings can exist across distinct tailnets, while forwarded Serve identity headers carry no `UserID`. Login equality therefore does not prove a globally unique cross-tailnet account identity; this remains a limit of the current matching evidence.
+
+### Remote intake and work decisions
+
+**Remote intake and paste parity (owner decision 2026-11-02):** remote input cannot turn a staged, app-message or plugin envelope into raw user intent. The same origin/envelope mismatch is rejected before a turn, request anchor, native quote or terminal eligibility is created. Explicit attachments and recognized pasted-text wrappers retain file-content taint. The paired browser transport supplies image attachments; the provider bridge accepts text only. Neither carries a distinct pasted-text flag, so unmarked remote text is treated like typed text, without a size-based paste heuristic.
+
+**Remote work approvals (owner decision 2026-11-16):** every work approval can be decided remotely: plan approvals, stage gates, join-conflict gates, template confirmation, `Create and run`, schedule attachment and requested-output approval. Remote decisions are accepted only through the existing [Tailnet surface](#tailnet-only-remote-sharing-model-and-controller-follow-up). That means Tailscale Serve ingress to the loopback-only `TailnetSurfaceServer`, a current owner-identity match from the Serve identity headers, a paired, bound session, and the controller role. LAN, Funnel, public links and any other ingress are refused, fail-closed. A remote decision binds to exactly the same object hash as a local one and is audited with origin `tailnet-surface`. The identity shown is the Serve login; Serve supplies no device name. Without the Tailnet configured, work approvals stay local-desktop only. The controller needs the work-decision capability of the Tailnet contract.
 
 ## Verification
 

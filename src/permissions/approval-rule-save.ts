@@ -1,4 +1,5 @@
 // A rule an approval card saves (owner 2026-10-25, unified approval card). The renderer names only the choice's action and scope and, when the person edited it, the rule text; every authority — which rule kinds the card may save, the rule it derived, the request the rule must decide — comes from the host's pending request snapshot. Invalid input fails with a named error, never by narrowing or guessing.
+import type { RemoteControllerAuthority } from "../shared/chat-origin.js";
 import type { ApprovalGate } from "./approval-gate.js";
 import type { PermissionManager } from "./permission-manager.js";
 import { gitBashExecutableCurrent } from "./rules/git-bash-executable.js";
@@ -6,6 +7,7 @@ import { RuleSpecifierError, canonicalRuleSpecifier, isOfferedGitBashRule, match
 import { isWildcardShellRule, shellRuleCoversCommand } from "./rules/shell-rule-approval.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { withSharedWindowsPathFacts } from "../shared/windows-boot-path-facts.js";
 import { isShellRuleSaveScope, type ShellRuleSaveScope } from "../shared/permissions-events.js";
 import { errorMessage } from "../shared/error-message.js";
 import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
@@ -117,10 +119,18 @@ function isWildcardAllow(target: Target, pattern: string): boolean {
   return spec.kind === "network" && spec.subdomains;
 }
 
+interface CardRuleAnswer {
+  readonly decision: unknown;
+  readonly scope: unknown;
+  readonly displayedVerdictAtApproval: unknown;
+  /** Holds the allow for a conversation or run (`ApprovalGate.connectionHolding`). */
+  readonly connection?: RemoteControllerAuthority;
+}
+
 export async function saveApprovalCardRule(
   snapshot: RequestSnapshot,
   rule: Record<string, unknown>,
-  answer: { readonly decision: unknown; readonly scope: unknown; readonly displayedVerdictAtApproval: unknown },
+  answer: CardRuleAnswer,
   permissionManager: PermissionManager | undefined,
   authority?: ApprovalPersistenceGuard,
 ): Promise<ApprovalRuleSaveResult> {
@@ -128,10 +138,15 @@ export async function saveApprovalCardRule(
   return plan.ok ? plan.persist(authority) : plan;
 }
 
-export function planApprovalCardRule(
+export function planApprovalCardRule(...request: Parameters<typeof planCardRule>): ApprovalCardRulePlan | RefusedRule {
+  const plan = planCardRule(...request);
+  return plan.ok ? { ...plan, persist: (authority, checkOnly) => withSharedWindowsPathFacts(() => plan.persist(authority, checkOnly)) } : plan;
+}
+
+function planCardRule(
   snapshot: RequestSnapshot,
   rule: Record<string, unknown>,
-  answer: { readonly decision: unknown; readonly scope: unknown; readonly displayedVerdictAtApproval: unknown },
+  answer: CardRuleAnswer,
   permissionManager: PermissionManager | undefined,
 ): ApprovalCardRulePlan | RefusedRule {
   const { action, scope, pattern: edited } = rule;
@@ -170,7 +185,7 @@ export function planApprovalCardRule(
         await refreshApprovalPersistence(authority);
         assertApprovalPersistenceCurrent(authority);
         assertFloorGrantCurrent();
-        if (!checkOnly) permissionManager.addFloorSessionGrant(sessionId, floorGrant);
+        if (!checkOnly) permissionManager.addFloorSessionGrant(sessionId, floorGrant, answer.connection);
       } catch (error) {
         if (error instanceof ProjectRuleScopeChangedError) return fail("project-scope-changed");
         return fail("rule-save-failed", errorMessage(error));
@@ -184,7 +199,7 @@ export function planApprovalCardRule(
     if (edited !== undefined) return fail("one-shot-not-recordable", "This request can only allow this command for this conversation");
     if (answer.displayedVerdictAtApproval !== snapshot.verdictAtApproval) return fail("verdict-mismatch");
     if (!permissionManager) return fail("no-permission-manager");
-    const sessionId = snapshot.sessionId;
+    const sessionId = snapshot.answerSessionId;
     if (sessionId === undefined) return fail("missing-session", "This request has no conversation session");
     const assertConversationGrantCurrent = (): void => {
       if (permissionManager.getPolicyEpoch() !== conversationGrant.policyEpoch) throw new Error("The approval changed before the conversation allow could be saved");
@@ -195,7 +210,7 @@ export function planApprovalCardRule(
         await refreshApprovalPersistence(authority);
         assertConversationGrantCurrent();
         assertApprovalPersistenceCurrent(authority);
-        if (!checkOnly) permissionManager.addShellConversationGrant(sessionId, conversationGrant.subject);
+        if (!checkOnly) permissionManager.addShellConversationGrant(sessionId, conversationGrant.subject, answer.connection);
       } catch (error) {
         if (error instanceof ProjectRuleScopeChangedError) return fail("project-scope-changed");
         return fail("rule-save-failed", errorMessage(error));
@@ -263,7 +278,7 @@ export function planApprovalCardRule(
         if (snapshot.sessionId === undefined) return fail("missing-session", "This request has no conversation session");
         await refreshApprovalPersistence(authority);
         assertApprovalPersistenceCurrent(authority);
-        permissionManager.addSessionRule(snapshot.sessionId, pattern);
+        permissionManager.addSessionRule(snapshot.sessionId, pattern, answer.connection);
       } else if (scope === "run") {
         await refreshApprovalPersistence(authority);
         assertApprovalPersistenceCurrent(authority);
@@ -271,7 +286,7 @@ export function planApprovalCardRule(
         if (snapshot.sessionId === undefined || snapshot.runStage?.runAllowOffered !== true || runGrantKeyOfSession(snapshot.sessionId) === undefined) {
           return fail("run-scope-unavailable", "This request's run has ended or takes no run allow");
         }
-        permissionManager.addRunRule(snapshot.sessionId, pattern);
+        permissionManager.addRunRule(snapshot.sessionId, pattern, answer.connection);
       } else if (scope === "project") {
         const projectCwd = target.context.projectCwd;
         if (projectCwd === undefined) return fail("scope-not-offered", "This request has no project");

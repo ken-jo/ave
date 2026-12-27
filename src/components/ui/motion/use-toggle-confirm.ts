@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 /**
- * The confirm pulse for a toggle the user flipped (star, pin, thumbs, copy check): true while `on` holds after it changed
+ * The confirm pulse for a toggle the user flipped (star, pin, copy check): true while `on` holds after it changed
  * during this owner's life. A value that is already on when the owner mounts (a restored star, a pinned session) is state,
  * not a toggle, so it never pulses (docs/DESIGN.md, Motion R2).
  */

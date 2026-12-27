@@ -378,6 +378,27 @@ describe("judge settings canonical reset adapters", () => {
   });
 });
 
+it("offers a model of a list saved while the page is open, and keeps an unsaved evaluator", async () => {
+  const view = mount({}, true, false);
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "Add custom evaluator" }));
+    await screen.findByLabelText("Judge model");
+    view.judgeGet.mockResolvedValue({
+      ok: true, settings: settings(), issues: [], chatModel: "openai/chat-model", reviewerModelUnavailable: false, storedChainRejected: false,
+      modelOptions: [{ vendor: "openai-compatible", model: "team/new" }],
+    });
+    vi.stubGlobal("aveApi", view.api);
+    const app = await view.api.getSettings();
+    await act(async () => {
+      const saved = { ...app, llm: { ...app.llm, modelListCache: { route: { vendor: "openai", endpoint: "https://example.com/v1/models", models: ["x"], fetchedAt: "2026-01-01T00:00:00.000Z" } } } };
+      for (const [listener] of view.api.onSettingsUpdated.mock.calls) listener(saved);
+    });
+    await pickModel(screen.getByLabelText("Permission reviewer model"), /team\/new/);
+    await waitFor(() => expect(view.judgeSet).toHaveBeenCalledExactlyOnceWith({ model: { vendor: "openai-compatible", model: "team/new" } }));
+    expect(screen.getByLabelText("Judge model")).toBeInTheDocument();
+  } finally { vi.unstubAllGlobals(); view.restore(); }
+});
+
 it("keeps the reviewer model modified when its owning reset is refused", async () => {
   const stored = settings();
   stored.model = { vendor: "openai-compatible", model: "team/reviewer" };

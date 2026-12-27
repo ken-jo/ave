@@ -27,6 +27,7 @@ import { MissingDependenciesError, MissingPluginDependenciesError } from "../typ
 import { MarketplaceError } from "../../marketplace/errors.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { PluginArtifactStore } from "../plugin-artifact-store.js";
+import { PluginUpdateHeldError } from "../plugin-update-held-error.js";
 import { IncompatibleHostProtocolError } from "../isolation/host-api-wire.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../public-contract.js";
 import { pluginConsent, requireConsentEqual, UpdateNeedsReviewError } from "../../marketplace/updates/consent.js";
@@ -205,6 +206,23 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
     expect((await deps.readReceipt("alpha")).committed[0].origin).toBe("assets.example.com");
   });
 
+  it("an unattended update that moves the minimum version and adds its first download host needs review", async () => {
+    await install(plan("1.0.0", { minAppVersion: "0.16.0", authority: authority({ requires: { minAppVersion: "0.16.0" } }) }));
+    const before = await entry();
+    const baseline = await service.getInstalledConsentBaseline("alpha");
+    if (!baseline) throw new Error("expected a saved consent");
+    const seal = vi.spyOn(pluginDependencyStore(), "seal");
+    const next = dependencyPlan();
+    const attempt = service.installGitPlugin(next, {
+      stage: async () => staged(next), assertConsent: requireConsentEqual("alpha", baseline.consent), unattended: true,
+      activatePreparedArtifact: activateAndCommitPreparedPluginForTest,
+    });
+    await expect(attempt).rejects.toBeInstanceOf(UpdateNeedsReviewError);
+    await expect(attempt).rejects.toMatchObject({ delta: [expect.objectContaining({ field: "dependencyOrigin:tool", after: "assets.example.com" })] });
+    expect(seal).not.toHaveBeenCalled();
+    expect(await entry()).toEqual(before);
+  });
+
   async function stageTool() {
     const deps = pluginDependencyStore();
     const { records } = await sealPluginDependencies(dependencyManifest, { originAuthority: "user", fetchArchive: async () => tool });
@@ -373,6 +391,16 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
       authority: authority({ requires: { minAppVersion: "0.14.0", hostProtocol: "5" } }),
     });
     await expect(install(forPlan)).resolves.toMatchObject({ pluginId: "alpha", installed: true });
+  });
+
+  it("reports an extension that is still in use and keeps its installed version", async () => {
+    await install(plan("1.0.0"));
+    const held = async () => { throw new PluginUpdateHeldError("worker"); };
+    const next = plan("2.0.0");
+    await expect(install(next, staged(next), held)).rejects.toMatchObject({
+      code: "PACKAGE_IN_USE", detail: { reason: "worker", name: "Alpha" },
+    });
+    expect(JSON.parse(await readFile(join(pluginsDir, "alpha", "plugin.json"), "utf8"))).toMatchObject({ version: "1.0.0" });
   });
 
   it("checks dependencies on the plan's authority before staging anything", async () => {

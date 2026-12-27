@@ -58,7 +58,7 @@ describe("wireReviewerAndPermissions subscription runtime", () => {
           } : {},
           getSecret,
         },
-        llmFetch: vi.fn(), getMainWindow: () => null, subscriptionProviderFactory: vi.fn(),
+        providerFetch: () => vi.fn(), getMainWindow: () => null, subscriptionProviderFactory: vi.fn(),
       };
       await wireReviewerAndPermissions(context as never);
       const options = wireReviewerAgent.mock.calls[0]?.[0] as unknown as {
@@ -131,7 +131,7 @@ describe("wireReviewerAndPermissions subscription runtime", () => {
         permissionManager,
         approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
         settingsService,
-        llmFetch: vi.fn(),
+        providerFetch: () => vi.fn(),
         getMainWindow: () => null,
         subscriptionProviderFactory,
       };
@@ -189,7 +189,7 @@ it.each([false, true])("blocks existing reviewer authority before a production c
     });
     const context = { host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() }, permissionManager: manager,
       approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() }, settingsService: { onChanged: vi.fn(), get: settingsGet, getSecret: vi.fn() },
-      llmFetch: vi.fn(), singleHopNetworkFetch: vi.fn(), getMainWindow: () => null, subscriptionProviderFactory: vi.fn(),
+      providerFetch: () => vi.fn(), singleHopNetworkFetch: vi.fn(), getMainWindow: () => null, subscriptionProviderFactory: vi.fn(),
       rewireReviewerAgent: undefined as (() => Promise<void>) | undefined };
     await wireReviewerAndPermissions(context as never);
     const rewire = context.rewireReviewerAgent;
@@ -433,7 +433,7 @@ async function withLiveReviewer(
         onChanged: vi.fn(), getSecret: vi.fn<() => string | Promise<string>>(() => "fixture-key"),
         get: (key: string) => key === "llm" ? getLlm() : {},
       },
-      llmFetch: vi.fn(), singleHopNetworkFetch: vi.fn(),
+      providerFetch: () => vi.fn(), singleHopNetworkFetch: vi.fn(),
       bootAuditLogger: { appendPermissionAuditEntry: vi.fn(), logShadow: vi.fn() },
       resolveRootSessionId: (id: string) => id,
       subscriptionProviderFactory: vi.fn((): LLMProvider => ({ vendor: "openai", streamTurn: reply })),

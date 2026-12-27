@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import ReactMarkdown, { type Components } from "react-markdown";
 import { useTranslation } from "../../../i18n/react.js";
 import { MARKDOWN_REMARK_PLUGINS } from "../utils/markdown-plugins.js";
-import { wrapRenderHtmlInlineFrameDocument } from "../../../shared/render-html-preview.js";
+import { wrapRenderHtmlDocument } from "../../../shared/render-html-preview.js";
 import { previewDocumentFormatOf, type PreviewDocumentFormat } from "../../../shared/preview-document.js";
 import { previewPageFormatOf, type PreviewPageFormat } from "../../../shared/preview-page-document.js";
 import { highlightedLines, resolveGrammar, useHighlightedCode } from "../hooks/use-highlighted-code.js";
@@ -18,8 +18,8 @@ import { highlightedLines, resolveGrammar, useHighlightedCode } from "../hooks/u
  *    rehype-raw, which is DELIBERATELY not added; unsafe URL protocols are
  *    stripped by react-markdown's defaultUrlTransform). Links are rendered
  *    non-navigating so a preview can never hijack the renderer window.
- *  - mermaid renders in the parent (securityLevel:'strict' -> DOMPurify) to a
- *    static SVG, then displays it inside the CSP-locked, script-less,
+ *  - mermaid renders in the parent (securityLevel:'strict': labels become SVG
+ *    text, never HTML) to a static SVG, then displays it inside the CSP-locked, script-less,
  *    sandbox="" inline-frame shell (no network, no scripts). mermaid itself is
  *    a local webpack chunk (lazy import) — no external CDN.
  */
@@ -108,10 +108,18 @@ export function CodePreview({ descriptor }: { descriptor: PreviewContentDescript
 }
 
 let mermaidIdCounter = 0;
-let mermaidModule: Promise<typeof import("mermaid")> | undefined;
-// mermaid.initialize mutates a module-global config; calling it on every render
-// is redundant work. Run it exactly once per loaded mermaid module.
-let mermaidInitialized = false;
+let mermaidModule: ReturnType<typeof loadMermaid> | undefined;
+
+// Configuration and plugins are global to the module, so both are set once, when it loads.
+async function loadMermaid() {
+  const [{ default: mermaid }, { math }] = await Promise.all([
+    import(/* webpackChunkName: "mermaid" */ "mermaid"),
+    import(/* webpackChunkName: "mermaid" */ "@mermaid-js/plugin-math"),
+  ]);
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
+  await mermaid.registerPlugins([math]);
+  return mermaid;
+}
 
 interface DiagramReadiness { ready(): void; dispose(): void }
 
@@ -136,17 +144,13 @@ function MermaidBlock({ code, onRendered, onPending }: { code: string; onRendere
     setFailed(false);
     void (async () => {
       try {
-        const mermaid = (await (mermaidModule ??= import(/* webpackChunkName: "mermaid" */ "mermaid"))).default;
-        if (!mermaidInitialized) {
-          mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
-          mermaidInitialized = true;
-        }
+        const mermaid = await (mermaidModule ??= loadMermaid());
         const id = `ave-mermaid-${mermaidIdCounter++}`;
         const { svg } = await mermaid.render(id, code);
         if (cancelled) return;
         // No bindFunctions() call — interaction/scripts stay disabled. The SVG
         // is displayed in the script-less, no-network sandboxed inline frame.
-        setSvgDoc(wrapRenderHtmlInlineFrameDocument(svg, { allowScripts: false }));
+        setSvgDoc(wrapRenderHtmlDocument(`<style>body{background:hsl(var(--background))}</style>${svg}`, { allowScripts: false }));
       } catch {
         if (!cancelled) setFailed(true);
       }

@@ -13,6 +13,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { queueRefusalMessage } from "../utils/queue-refusal-message.js";
 import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js";
 import { captureComposerKeyboardIntent, type ComposerHandle } from "../components/Composer.js";
+import { commandRefusedFromAfar } from "../components/slash-picker-data.js";
 import type { Attachment } from "../types/attachments.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
 import { getRefusedDrafts, hasPendingQueueDraft, subscribeToRefusedDrafts, takeRefusedDraft, trackQueueDraft } from "../state/refused-conversation-drafts.js";
@@ -175,8 +176,8 @@ export function useConversationInput({
     try {
       const reply = await command({ ...mutation, generation }, intent);
       const sameAttachment = attachmentRef.current === attachment;
-      // After-turn admission belongs to the submitted draft even if its composer has moved on.
-      if (!sameAttachment && !(mutation.kind === "add" && mutation.mode === "queue")) return false;
+      // Admission belongs to the submitted text even if its composer has moved on.
+      if (!sameAttachment && mutation.kind !== "add") return false;
       if (!reply.ok) return refuse(reply.error);
       if (!sameAttachment || reply.sessionId !== attachment?.sessionId) return true;
       if (mutation.kind === "add") {
@@ -272,6 +273,7 @@ export function useConversationInput({
   const enqueue = useCallback((mode: "steer" | "queue") => {
     const draft = draftRef.current;
     if (isSubmitBlocked() || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
+    if (commandRefusedFromAfar(draft.question)) return;
     if (!fitsInText(draft.attachments)) {
       setNotice({ draft, error: "attachment-while-running" });
       return;
@@ -342,6 +344,28 @@ export function useConversationInput({
       sendDraft(draft, undefined, { appSource: draft.appSource });
     }
   }, [isSubmitLocked, interceptSubmit, isSubmitBlocked, enqueue, busyEnterMode, sendDraft, clearSubmittedDraft]);
+
+  /** A suggestion card's sentence: the ordinary send, without the composer's draft or attachments. Call it from the click. */
+  const sendSuggestion = useCallback(async (text: string): Promise<boolean> => {
+    const intent = captureComposerKeyboardIntent();
+    if (isSubmitBlocked()) {
+      setNotice(queueRefusalMessage("queue-blocked"));
+      return false;
+    }
+    setNotice(undefined);
+    if (stateRef.current?.running) return mutate({ kind: "add", mode: busyEnterMode, text });
+    let accept: (sent: boolean) => void = () => undefined;
+    const outcome = new Promise<boolean>(resolve => { accept = resolve; });
+    // The send itself lasts as long as its turn; the outcome is known once the host takes or refuses it.
+    void (async () => {
+      try {
+        await onAsk(text, intent, { preserveComposer: true, onAccepted: () => accept(true), onRefused: () => accept(false) });
+      } finally {
+        accept(false);
+      }
+    })();
+    return outcome;
+  }, [isSubmitBlocked, mutate, busyEnterMode, onAsk]);
 
   const interrupt = useCallback((ids: string[], includeDraft = false) => {
     if (isSubmitLocked?.()) return;
@@ -474,6 +498,7 @@ export function useConversationInput({
     restoreRefusedDraft,
     paused: state?.snapshot.paused === true,
     handleComposerSend,
+    sendSuggestion,
     sendOtherMode: submitOtherMode,
     sendNow: (row: MessageQueueItem) => interrupt([row.id]),
     handleQueueShortcut,

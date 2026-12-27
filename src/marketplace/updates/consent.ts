@@ -8,6 +8,7 @@ import type { McpRuntimeSpec } from "../../plugins/types.js";
 import { type AgentPluginComponents, type IndexVersion, type PackageKind, type PluginAuthority } from "../catalog/types.js";
 import { manifestAuthority } from "../resolve/manifest-rules.js";
 import type { ConsentDelta, ConsentJson } from "../../shared/git-marketplace.js";
+import { isSemver } from "../../shared/semver-compare.js";
 import { parseConsentFingerprint, type ConsentFingerprint } from "./consent-record.js";
 
 export type { ConsentDelta };
@@ -38,6 +39,12 @@ function json(value: unknown): ConsentJson {
 
 function same(left: ConsentJson | undefined, right: ConsentJson | undefined): boolean {
   return canonicalStringify(left ?? null) === canonicalStringify(right ?? null);
+}
+
+/** The minimum app version decides whether a version is offered, not what a person agreed to; only readable versions are exempt. */
+function sameConsent(field: string, before: ConsentJson | undefined, after: ConsentJson | undefined): boolean {
+  if (field === "minAppVersion" && typeof before === "string" && typeof after === "string" && isSemver(before) && isSemver(after)) return true;
+  return same(before, after);
 }
 
 function authorityFields(authority: PluginAuthority | null): Record<string, ConsentJson> {
@@ -176,7 +183,7 @@ export function catalogDelta(baseline: ConsentFingerprint, version: IndexVersion
   const { fields, components } = catalogFields(baseline.kind, version);
   for (const [field, after] of Object.entries(fields)) {
     if (isUnknown(baseline, field)) delta.push({ field, checkpoint: "catalog", before: "unknown", after });
-    else if (!same(baseline.fields[field], after)) delta.push({ field, checkpoint: "catalog", before: baseline.fields[field] ?? null, after });
+    else if (!sameConsent(field, baseline.fields[field], after)) delta.push({ field, checkpoint: "catalog", before: baseline.fields[field] ?? null, after });
   }
   if (components) {
     const before = new Set(Object.keys(baseline.fields).filter((field) => field.startsWith("mcpServer:") || field.startsWith("hook:")));
@@ -200,7 +207,7 @@ export function stagedDelta(baseline: ConsentFingerprint, staged: ConsentFingerp
     const after = staged.fields[field] ?? null;
     const checkpoint = seenAtCatalog.has(field) ? "catalog" : "staged";
     if (isUnknown(baseline, field)) delta.push({ field, checkpoint, before: "unknown", after });
-    else if (isUnknown(staged, field) || !same(baseline.fields[field], after)) delta.push({ field, checkpoint, before: baseline.fields[field] ?? null, after });
+    else if (isUnknown(staged, field) || !sameConsent(field, baseline.fields[field], after)) delta.push({ field, checkpoint, before: baseline.fields[field] ?? null, after });
   }
   return delta;
 }

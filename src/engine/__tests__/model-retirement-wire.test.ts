@@ -1,7 +1,7 @@
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sseResponse } from "../../__tests__/support/sse-response.js";
-import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { stubbedGlobalProviderFetch, unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { collectAsyncIterable as collect } from "../../__tests__/test-helpers.js";
 import { LlmReviewerProviderAdapter } from "../../boot/steps/reviewer-wiring.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
@@ -68,7 +68,7 @@ function settingsService(llm: LLMSettings, getSecret: (key: string) => Promise<s
 async function chatProvider(llm: LLMSettings, modelOverride?: string): Promise<FallbackProvider> {
   const provider = await buildProvider({
     settingsService: settingsService(llm),
-    networkFetch: unusedNetworkFetch,
+    networkFetch: unusedNetworkFetch, providerFetch: stubbedGlobalProviderFetch,
     ...(modelOverride ? { modelOverride } : {}),
   } as unknown as Parameters<typeof buildProvider>[0]);
   assert(provider instanceof FallbackProvider);
@@ -176,7 +176,7 @@ describe("no model request leaves after the route retires", () => {
       toolRegistry: new ToolRegistry(),
       memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
       settingsService: settingsService(llm, getSecret),
-      networkFetch: unusedNetworkFetch,
+      networkFetch: unusedNetworkFetch, providerFetch: stubbedGlobalProviderFetch,
     } as unknown as ConstructorParameters<typeof ConversationLoop>[0]);
     await loop.whenProviderReady();
 
@@ -198,7 +198,7 @@ describe("no model request leaves after the route retires", () => {
     vi.stubGlobal("fetch", wireFetch);
     // The route every reviewer, judge and rationale consumer is built from when it follows chat.
     const plan = createSystemSubagentProviderPlan({
-      settingsService: settingsService(llm), networkFetch: unusedNetworkFetch,
+      settingsService: settingsService(llm), networkFetch: unusedNetworkFetch, providerFetch: stubbedGlobalProviderFetch,
     } as unknown as Parameters<typeof createSystemSubagentProviderPlan>[0], "deepseek");
     const provider = plan?.build("fixture-key");
     assert(provider);

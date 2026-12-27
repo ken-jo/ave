@@ -64,10 +64,13 @@ export function ZoomControls() {
   </div>;
 }
 
+export function useZoomLevel(): number {
+  return normalizeZoomLevel(useOptionalTheme()?.appearance.zoomLevel);
+}
+
 export function ZoomIndicator() {
-  const theme = useOptionalTheme();
   const { t } = useTranslation();
-  const level = normalizeZoomLevel(theme?.appearance.zoomLevel);
+  const level = useZoomLevel();
   if (level === 0) return null;
   const Icon = level > 0 ? ZoomIn : ZoomOut;
   return <Popover>

@@ -14,6 +14,7 @@
     "docs/blueprints/a2a-subagent-messaging.md",
     "docs/design/permission-review-scenario-board-v2.html",
     "docs/design/plugin-hostapi-protocol.md",
+    "docs/design/windows-extension-policy-contract.md",
     "docs/protocols/ave-a2a-exact-send-replay.md",
     "docs/references/production-release-checklist.md",
     "resources/AGENTS.md",
@@ -55,7 +56,6 @@
     "docs/design/model-capability-catalog.md",
     "docs/design/plugin-alerts.md",
     "docs/design/tiled-chat-groups.md",
-    "docs/design/windows-extension-policy-contract.md",
     "docs/development/README.md",
     "docs/development/main-process-bundle.md",
     "docs/development/theme-system.md",
@@ -82,6 +82,9 @@
     "docs/architecture/permission-decision-tree.md": [
       "src/api/app-command-cards.ts",
       "src/api/app-command-runner.ts",
+      "src/engine/__tests__/conversation-loop-work-after-reading.test.ts",
+      "src/engine/safety-filter.ts",
+      "src/engine/turn/trust-origin.ts",
       "src/permissions/__tests__/decision-pipeline-cartesian.test.ts",
       "src/permissions/__tests__/decision-pipeline.test.ts",
       "src/permissions/__tests__/permission-decision-tree.test.ts",
@@ -95,10 +98,16 @@
       "src/permissions/extension-start-consent.ts",
       "src/permissions/linked-worktree-gitdir.ts",
       "src/permissions/mxc-ranked-holder-filesystem.ts",
-      "src/tools/tainted-project-read.ts"
+      "src/shared/chat-origin.ts",
+      "src/tools/tainted-project-read.ts",
+      "test/e2e/ui/work-after-reading.spec.ts"
     ],
     "docs/design/permission-review-scenario-board-v2.html": [
       "src/permissions/__tests__/permission-review-scenario-board.test.ts"
+    ],
+    "docs/design/windows-extension-policy-contract.md": [
+      "src/permissions/__tests__/trusted-windows-launch-policy-docs.test.ts",
+      "src/permissions/windows-extension-trust.ts"
     ],
     "web/DEPLOY.md": [
       "test/scripts/repository-identity.test.ts"

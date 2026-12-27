@@ -13,7 +13,7 @@ it("shares one session choice across surfaces without persistence or inheritance
   expect(store.get("parent", "host-terminal")).toBe("auto");
   expect(store.get("child", "browser")).toBe("ask");
   expect(new UserOwnedSurfaceStore().get("parent", "browser")).toBe("ask");
-  store.clear("parent");
+  store.clearMatching((held) => held === "parent");
   expect(store.get("parent", "browser")).toBe("ask");
   expect(store.get("other", "browser")).toBe("auto");
 });

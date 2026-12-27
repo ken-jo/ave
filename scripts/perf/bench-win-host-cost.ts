@@ -9,10 +9,12 @@
  */
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { PluginBuild } from "esbuild";
 
 const BODY_ENV = "AVE_BENCH_WIN_HOST_COST_BODY";
+const SYNC_START_COUNTER = "__aveBenchSyncStart";
 const READ_LINES = 200;
 const POWERSHELL_COMMAND = "Get-ChildItem -LiteralPath . -Name | Select-Object -First 3";
 
@@ -58,6 +60,8 @@ async function body(): Promise<void> {
     };
   }
   syncBuiltinESMExports();
+  // Direct Windows starts do not reach child_process; the build routes them through this counter.
+  Object.assign(globalThis, { [SYNC_START_COUNTER]: () => { spawns += 1; } });
 
   const project = join(scratch, "project");
   mkdirSync(project, { recursive: true });
@@ -149,7 +153,20 @@ async function driver(): Promise<void> {
     },
     banner: { js: `import { createRequire as __aveCreateRequire } from "node:module";\nconst require = __aveCreateRequire(import.meta.url);\n` },
   };
-  await build({ ...common, entryPoints: { "bench-win-host-cost-body": fileURLToPath(import.meta.url) }, external: [...MAIN_BUNDLE_EXTERNALS, "esbuild"] });
+  const countSyncStarts = {
+    name: "count-sync-starts",
+    setup(builder: PluginBuild) {
+      builder.onResolve({ filter: /\/sync-process\.js$/ }, args => args.namespace === "counted"
+        ? undefined : { path: join(args.resolveDir, args.path).replace(/\.js$/u, ".ts"), namespace: "counted" });
+      builder.onLoad({ filter: /.*/, namespace: "counted" }, args => ({
+        resolveDir: dirname(args.path),
+        contents: `import * as actual from "./sync-process.js";
+          const counted = start => (...args) => { globalThis.${SYNC_START_COUNTER}?.(); return start(...args); };
+          export const spawnProcessSync = counted(actual.spawnProcessSync), execProcessSync = counted(actual.execProcessSync);`,
+      }));
+    },
+  };
+  await build({ ...common, plugins: [countSyncStarts], entryPoints: { "bench-win-host-cost-body": fileURLToPath(import.meta.url) }, external: [...MAIN_BUNDLE_EXTERNALS, "esbuild"] });
   await build({ ...common, entryPoints: { "windows-boot-path-facts-worker": join(repo, "src", "main", "windows-boot-path-facts-worker-main.ts") } });
 
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? process.env.TEMP ?? repo, "ave-bench-win-host-cost-"));

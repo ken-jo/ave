@@ -135,6 +135,7 @@ function errorResult(message: string): { output: string; isError: true } {
 export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineScheduleToolDeps): Tool {
   return createDynamicTool({
     name: "routine_schedule",
+    resultReadAsJson: true,
     description: t("be_routineSchedule.toolDescription"),
     source: "builtin",
     category: "write",

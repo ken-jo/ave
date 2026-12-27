@@ -904,6 +904,81 @@ describe("ConversationLoop queryLoop", () => {
     expect(resultIds.sort()).toEqual(persistedIds.slice().sort());
   });
 
+  it.each([
+    { stopReason: "max_tokens" as const, runs: ["first"] },
+    { stopReason: "tool_use" as const, runs: ["first", "last"] },
+  ])("runs a last call without arguments only when the round was not cut off ($stopReason)", async ({ stopReason, runs }) => {
+    const executed: string[] = [];
+    const toolRegistry = new ToolRegistry();
+    for (const name of ["first", "last"]) {
+      toolRegistry.register(createDynamicTool({
+        name,
+        description: "tool with optional arguments",
+        source: "builtin",
+        category: "read",
+        isReadOnly: () => true,
+        jsonSchema: { type: "object", properties: { limit: { type: "number" } } },
+        execute: async () => {
+          executed.push(name);
+          return { output: "ok", isError: false };
+        },
+      }));
+    }
+    const provider = new FakeProvider([
+      [
+        { type: "tool_call", id: "tu-first", name: "first", input: {} },
+        { type: "tool_call", id: "tu-last", name: "last", input: {} },
+        { type: "message_complete", stopReason },
+      ],
+      [
+        { type: "text_delta", text: "done" },
+        { type: "message_complete", stopReason: "end_turn" },
+      ],
+    ]);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+
+    const result = await loop.runTurn("call two tools", {}, undefined, { ...userKeyboardTurn() });
+
+    expect(result.text).toBe("done");
+    expect([...executed].sort()).toEqual(runs);
+    const results = loop.getHistory().getMessages().filter((m) => m.role === "tool_result") as Array<{
+      toolUseId: string; content: string; isError?: boolean;
+    }>;
+    const last = results.find((m) => m.toolUseId === "tu-last");
+    if (stopReason === "max_tokens") {
+      expect(last?.isError).toBe(true);
+      expect(last?.content).toBe(t("be_conversationLoop.toolCallCutOff"));
+    } else {
+      expect(last?.content).toContain("ok");
+    }
+  });
+
+  it("sends the tool-error notice after three calls in a row were cut off", async () => {
+    const invalidInput = { raw: '{"content":"long', reason: "unparsable-json" as const, rawChars: 16 };
+    const cutOff = (id: string): StreamEvent[] => [
+      { type: "tool_call", id, name: "noop", input: {}, invalidInput },
+      { type: "message_complete", stopReason: "max_tokens" },
+    ];
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps());
+    (loop as { provider: LLMProvider | null }).provider = new FakeProvider([
+      cutOff("tu-1"), cutOff("tu-2"), cutOff("tu-3"),
+      [
+        { type: "text_delta", text: "done" },
+        { type: "message_complete", stopReason: "end_turn" },
+      ],
+    ]);
+    const notices: TurnDecisionEvent[] = [];
+
+    await loop.runTurn("write it", {
+      onDecision: (event) => { if (event.kind === "progress.nudge") notices.push(event); },
+    }, undefined, { ...userKeyboardTurn() });
+
+    expect(notices).toMatchObject([{ branch: "tool-errors", data: { toolErrors: 3 } }]);
+    const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [m.content] : []);
+    expect(results).toEqual(Array(3).fill(t("be_conversationLoop.toolCallCutOff")));
+  });
+
   it("answers a call whose arguments never parsed with an error and keeps executing the rest", async () => {
     const executed: string[] = [];
     const toolRegistry = new ToolRegistry();
@@ -1783,6 +1858,69 @@ describe("ConversationLoop queryLoop", () => {
     expect(result.stopReason).toBe("max_tokens");
     // Preserve whitespace between chunks and at the end of the answer.
     expect(result.text).toBe("chunk-1 chunk-2 chunk-3 chunk-4 ");
+  });
+
+  const continued = async (turns: StreamEvent[][], vendor: "openai-compatible" | "openai" = "openai-compatible") => {
+    const provider = new RecordingPromptProvider(turns);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      settingsService: { get: () => fakeLlmSettings({ provider: vendor }), getSecret: () => "test-key" },
+      toolRegistry: new ToolRegistry(),
+    }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+    let shown = "";
+    const screens: string[] = [];
+    const result = await loop.runTurn("read the constants", {
+      onTextDelta: (text) => { shown += text; },
+      onTextReplaced: (text) => { shown = text; screens.push(text); },
+    }, undefined, { ...userKeyboardTurn() });
+    return { provider, result, shown, screens, stored: loop.getHistory().getMessages().at(-1) };
+  };
+  const cut: StreamEvent = { type: "message_complete", stopReason: "max_tokens" };
+  const done: StreamEvent = { type: "message_complete", stopReason: "end_turn" };
+
+  it("asks a round again from its start when the model only repeated itself in its reasoning", async () => {
+    const { provider, result, stored } = await continued([
+      [{ type: "reasoning_delta", text: `The constants are 0x${"0".repeat(255)}` }, cut],
+      [{ type: "text_delta", text: "The answer." }, done],
+    ]);
+
+    expect(provider.params.some((params) => params.continuationPrefill === true)).toBe(false);
+    expect(provider.messages[1]).toEqual(provider.messages[0]);
+    expect(result).toMatchObject({ stopReason: "end_turn", text: "The answer." });
+    expect(JSON.stringify(stored)).not.toContain("0000");
+  });
+
+  it("goes on from the last text before the repeats", async () => {
+    const { provider, result, shown, screens } = await continued([
+      [{ type: "text_delta", text: `First half, ${"and so on, ".repeat(40)}` }, cut],
+      [{ type: "text_delta", text: ", second half." }, done],
+    ]);
+
+    expect(provider.messages[1]?.at(-1)).toMatchObject({ role: "assistant", content: "First half" });
+    expect(result.text).toBe("First half, second half.");
+    expect(screens).toEqual(["First half"]);
+    expect(shown).toBe(result.text);
+  });
+
+  it("gives up after as many tries as before, and keeps what the last one brought", async () => {
+    const zeros: StreamEvent[] = [{ type: "text_delta", text: "0".repeat(255) }, cut];
+    const { provider, result, shown, screens, stored } = await continued([zeros, zeros, zeros, zeros, zeros]);
+
+    expect(provider.params).toHaveLength(4);
+    expect(provider.params.some((params) => params.continuationPrefill === true)).toBe(false);
+    expect(result).toMatchObject({ stopReason: "max_tokens", text: "0".repeat(255) });
+    expect(stored).toMatchObject({ content: "0".repeat(255) });
+    expect(screens).toEqual(["", "", ""]);
+    expect(shown).toBe("0".repeat(255));
+  });
+
+  it("keeps the whole answer of a model that gets no further try", async () => {
+    const text = `Zeros: ${"0".repeat(255)}`;
+    const { provider, result, screens } = await continued([[{ type: "text_delta", text }, cut]], "openai");
+
+    expect(provider.params).toHaveLength(1);
+    expect(result).toMatchObject({ stopReason: "max_tokens", text });
+    expect(screens).toEqual([]);
   });
 
   it("does NOT continue a max_tokens round for a non-openai-compatible vendor", async () => {

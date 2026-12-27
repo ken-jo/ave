@@ -21,7 +21,7 @@ import { configureHostExecutable, configureHostResources, getConfiguredHostResou
  * The remaining inline glue here is the earliest bring-up (core services,
  * approval gate, permission manager, routines store, plugin runtime) plus the
  * tail lifecycle hooks (watcher telemetry, shutdown-hook diff-cache cleanup,
- * starred/feedback stores, release prep). Everything with real weight lives in
+ * starred store, release prep). Everything with real weight lives in
  * a focused step module:
  *
  *   steps/network-fetch-setup     Electron fetch surface (net + private + plugin
@@ -54,6 +54,8 @@ import { configureHostExecutable, configureHostResources, getConfiguredHostResou
 import { CHANNELS } from "./contract/app-contract.js";
 import { basename, join, resolve } from "node:path";
 import { sweepOrphanUninstallDirs } from "./plugins/orphan-uninstall-sweeper.js";
+import { sweepLeftoverStageDirs } from "./plugins/leftover-stage-sweeper.js";
+import { isHostInstanceLockHeld } from "./main/host-instance-lock.js";
 import { sweepAgentPluginData } from "./marketplace/content/agent-plugin-data-retirement.js";
 import { migratePluginHostStorage, sweepPluginSocketDiscardDirs } from "./plugins/plugin-storage-layout.js";
 import { preparePluginRegistryForBoot } from "./plugins/plugin-boot-recovery.js";
@@ -90,7 +92,7 @@ import { finishPreBootTiming, markPreBoot } from "./main/pre-boot-timing.js";
 import { writeExitDiagnostic } from "./shared/exit-diagnostic.js";
 import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing.js";
 import { getAveAppVersion } from "./shared/app-version.js";
-import { ensureAveHomePrivate, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
+import { ensureAveHomePrivate, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeWriteCheckFailureReporter, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
 import { migrateAveHomeConfigurationAtBoot } from "./shared/ave-home-configuration.js";
 import { evaluateAveHomeTrustAtBoot, finishAveHomeInheritanceScan } from "./shared/ave-home-trust.js";
 import { isAveHomeConfigurationOwner } from "./shared/ave-home-configuration-access.js";
@@ -132,6 +134,7 @@ import { snapshotA2ARemoteGates } from "./main/a2a-remote-gates.js";
 import { buildSingleFlightAgentActionApprover } from "./permissions/agent-action-approver.js";
 import { PluginBundleLifecycle } from "./plugins/plugin-bundle-lifecycle.js";
 import { configureChatGptPlanRuntime } from "./main/chatgpt-plan/runtime.js";
+import { configureSubscriptionProxy } from "./main/subscription-proxy.js";
 import { configureClaudeCodeReleaseFetch } from "./main/claude-code-authenticity.js";
 const log = createLogger("ave");
 // Passing boots finish the approval-gate window in about 50 ms.
@@ -232,6 +235,7 @@ export async function bootstrap(
     log.info({ phase: `home-protection-${step}`, durationMs: Math.round(durationMs) }, "boot: phase completed");
   });
   setAveHomePrivacyAtBoot(homePrivacy);
+  setAveHomeWriteCheckFailureReporter((failure) => log.warn(failure, "ave_home_write_check_failed"));
   if (homePrivacy.enforcement === "win32-dacl" && homePrivacy.removedRootAces !== undefined) {
     log.info({ phase: "home-protection", outcome: "repaired", removedAceCount: homePrivacy.removedRootAces }, "ave_home_root_dacl_reapplied");
   }
@@ -310,6 +314,7 @@ export async function bootstrap(
     settingsService,
     memoryManager,
     memoryUsageLog,
+    backgroundUsageLog,
     memoryCaptureService,
     memorySaveNotices,
     toolRegistry,
@@ -448,6 +453,14 @@ export async function bootstrap(
   // Agent plugins' data directories are tombstoned the same way at runtime.
   await sweepAgentPluginData(join(aveHome(), "packages", "ledger.json"), () => settingsService.getSavedMarketplaceContentSelection())
     .catch((err) => log.warn("boot: agent-plugin data tombstone sweep failed (non-fatal): %s", (err as Error).message));
+  // Before the tombstone sweep, which deletes the stages this one may only rename.
+  // MCP server packages hold only `server/`, so their stages are never renamed and need no tombstone sweep.
+  const stageRemovals: (() => Promise<void>)[] = [];
+  for (const installRoot of [sweeperPluginPaths.pluginsRoot, join(aveHome(), "mcp")]) {
+    await sweepLeftoverStageDirs(installRoot, isHostInstanceLockHeld)
+      .then((startRemoval) => stageRemovals.push(startRemoval))
+      .catch((err) => log.warn("boot: leftover install stage sweep failed (non-fatal): %s", (err as Error).message));
+  }
   // Awaited, not fired and forgotten: tombstones are deleted only before any
   // confined process can run, and plugin start (below) begins that phase
   // (lib/confined-process-phase.ts).
@@ -584,6 +597,11 @@ export async function bootstrap(
   const isolatedConversationMemoryManagers = createSessionRepository === undefined
     ? createIsolatedConversationMemoryManagers()
     : createIsolatedConversationMemoryManagers(createSessionRepository);
+  ctx.backgroundUsage = {
+    sideChat: isolatedConversationMemoryManagers.sideChatMemoryManager.sessions,
+    subagent: isolatedConversationMemoryManagers.subAgentMemoryManager.sessions,
+    calls: backgroundUsageLog,
+  };
   registerShutdownHook("isolated-session-indexes", () => {
     isolatedConversationMemoryManagers.sideChatMemoryManager.sessions.closeSearchIndex();
     isolatedConversationMemoryManagers.subAgentMemoryManager.sessions.closeSearchIndex();
@@ -698,6 +716,8 @@ export async function bootstrap(
   ctx.routinesScheduler = routinesScheduler;
 
   await setupWorkBoard(ctx);
+  // In the background, and after the last boot step that lists the plugins folder: the board copy above.
+  for (const startRemoval of stageRemovals) void startRemoval();
   await setupWorkflowStores(ctx, workspaceSessionStores);
   await setupMarketplace(ctx);
   // Before cleanup replay and plugin startup: uninstall events must reach the
@@ -776,6 +796,8 @@ export async function bootstrap(
   // Claude Code publisher verification on Linux fetches Anthropic's signed release metadata through the host network stack (OS proxy and trust store)
   // behind its own request allowlist. Configured before the subscription service is first created.
   configureClaudeCodeReleaseFetch(host.networkFetch);
+  // Every subscription runtime starts on the route the host resolves for its provider.
+  configureSubscriptionProxy(host.resolveProviderRoutes);
   // ChatGPT plan usage keeps its account record in the encrypted secret store and sends every request through the
   // host network stack behind its own egress allowlist. Configured before the subscription service is first created.
   configureChatGptPlanRuntime({

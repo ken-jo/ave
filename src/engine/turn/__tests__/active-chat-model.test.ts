@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import type { AppSettings, LLMSettings, SettingsService } from "../../../data/settings-store.js";
+import { getLlmVendorSettings, LLM_VENDOR_DEFAULTS } from "../../../shared/llm-vendor-defaults.js";
 import {
   marketplaceProviderPresetSecretKey,
   type MarketplaceInstalledProviderPreset,
 } from "../../../shared/marketplace-package-assets.js";
 import { rendererSettingsSnapshot } from "../../../ipc/domains/settings.js";
-import { resolveMainActiveChatModel } from "../active-chat-model.js";
+import { noteSubscriptionConnection, resolveMainActiveChatModel } from "../active-chat-model.js";
 import { buildProvider, generateText } from "../provider.js";
 import type { ConversationLoopDeps } from "../types.js";
 
@@ -31,6 +32,7 @@ interface FakeSettingsInput {
   llm?: Partial<LLMSettings>;
   secrets?: Record<string, string>;
   presets?: MarketplaceInstalledProviderPreset[];
+  withheld?: string;
 }
 
 function fakeSettings(input: FakeSettingsInput) {
@@ -43,11 +45,12 @@ function fakeSettings(input: FakeSettingsInput) {
     getAll: vi.fn(() => settings),
     getSecret: vi.fn((key: string) => secrets.get(key) ?? null),
     hasStoredSecret: vi.fn((key: string) => secrets.has(key)),
+    isMarketplaceContentWithheld: vi.fn((_kind: string, name: string) => name === input.withheld),
   } as unknown as SettingsService;
 }
 
 function providerFor(settingsService: SettingsService) {
-  return buildProvider({ settingsService } as unknown as ConversationLoopDeps);
+  return buildProvider({ settingsService, providerFetch: () => fetch } as unknown as ConversationLoopDeps);
 }
 
 describe("main's active chat model", () => {
@@ -104,12 +107,18 @@ describe("main's active chat model", () => {
     },
   );
 
-  it("does not adopt a credential saved for a vendor that is not active", async () => {
+  it("asks for a model, and picks none itself, when only a vendor that is not active has a credential", async () => {
     const settingsService = fakeSettings({ secrets: { "llm.apiKey.claude": "sk-ant-test" } });
-    expect(await resolveMainActiveChatModel(settingsService)).toEqual({
-      kind: "none",
-      reason: "no-connected-provider",
-    });
+    expect(await resolveMainActiveChatModel(settingsService)).toEqual({ kind: "none", reason: "no-model-selected" });
+    expect(await providerFor(settingsService)).toBeNull();
+  });
+
+  it("asks for a model when an installed gateway has a key or needs none", async () => {
+    const keyed = fakeSettings({ presets: [PRESET], secrets: { [marketplaceProviderPresetSecretKey(PRESET.providerId)]: "fixture-key" } });
+    expect(await resolveMainActiveChatModel(keyed)).toEqual({ kind: "none", reason: "no-model-selected" });
+    const keyless = fakeSettings({ presets: [{ ...PRESET, requiresApiKey: false }] });
+    expect(await resolveMainActiveChatModel(keyless)).toEqual({ kind: "none", reason: "no-model-selected" });
+    expect(await resolveMainActiveChatModel(fakeSettings({ presets: [PRESET] }))).toEqual({ kind: "none", reason: "no-connected-provider" });
   });
 
   it("reports a connected handshake-only route with no model as no-model-selected", async () => {
@@ -133,6 +142,17 @@ describe("main's active chat model", () => {
     });
   });
 
+  it("names the withheld provider before a missing model, and only while that provider is the one selected", async () => {
+    const secrets = { "llm.apiKey.openai": "fixture-key" };
+    const llm = { provider: "openai-compatible", marketplaceProviderPresetId: PRESET.providerId } as const;
+    const reasonOf = async (input: FakeSettingsInput) => resolveMainActiveChatModel(fakeSettings(input));
+    expect(await reasonOf({ llm, secrets, withheld: PRESET.providerId })).toEqual({ kind: "none", reason: "provider-withheld" });
+    expect(await reasonOf({ llm, withheld: PRESET.providerId })).toEqual({ kind: "none", reason: "provider-withheld" });
+    expect(await reasonOf({ llm, secrets, withheld: "another-gateway" })).toEqual({ kind: "none", reason: "no-model-selected" });
+    expect(await reasonOf({ secrets: { "llm.apiKey.claude": "fixture-key" }, withheld: PRESET.providerId }))
+      .toEqual({ kind: "none", reason: "no-model-selected" });
+  });
+
   it("exposes the saved subscription model only while its provider is connected", async () => {
     const selection = { kind: "subscription", provider: "codex", model: "example-model" } as const;
     const settingsService = fakeSettings({
@@ -148,7 +168,38 @@ describe("main's active chat model", () => {
     });
     expect(isSubscriptionConnected.mock.calls).toEqual([["codex"], ["codex"]]);
     expect(settingsService.get("llm").activeChatRuntime).toEqual(selection);
-    expect(settingsService.hasStoredSecret).not.toHaveBeenCalled();
+  });
+
+  it("asks for a model when the active subscription is signed out and another provider is connected", async () => {
+    const selection = { kind: "subscription", provider: "codex", model: "example-model" } as const;
+    const keyed = fakeSettings({ llm: { activeChatRuntime: selection }, secrets: { "llm.apiKey.openai": "sk-test" } });
+    expect(await resolveMainActiveChatModel(keyed, undefined, async () => false)).toEqual({ kind: "none", reason: "no-model-selected" });
+    noteSubscriptionConnection("codex", true);
+    try {
+      // A stale answer about the signed-out subscription itself is no other provider.
+      expect(await resolveMainActiveChatModel(fakeSettings({ llm: { activeChatRuntime: selection } }), undefined, async () => false))
+        .toEqual({ kind: "none", reason: "no-connected-provider" });
+    } finally {
+      noteSubscriptionConnection("codex", false);
+    }
+  });
+
+  it("asks for a model when an endpoint that needs no key is set up", async () => {
+    const settingsService = fakeSettings({ llm: { vendors: {
+      "openai-compatible": { ...getLlmVendorSettings({}, "openai-compatible"), model: "", baseUrl: "http://127.0.0.1:8000/v1" },
+    } } });
+    expect(await resolveMainActiveChatModel(settingsService)).toEqual({ kind: "none", reason: "no-model-selected" });
+  });
+
+  it.each([
+    ["only built-in local addresses", {}, "no-connected-provider"],
+    ["a local server with a chosen model", { ollama: { model: "llama3.3" } }, "no-model-selected"],
+    ["a local server at another address", { lmstudio: { baseUrl: "http://127.0.0.1:4321/v1" } }, "no-model-selected"],
+  ] as const)("tells a missing key from a missing model: %s", async (_label, changes, reason) => {
+    // Loaded settings hold every vendor's defaults, addresses of local servers included.
+    const vendors: LLMSettings["vendors"] = structuredClone(LLM_VENDOR_DEFAULTS);
+    for (const [vendor, change] of Object.entries(changes)) Object.assign(vendors[vendor as keyof typeof vendors] ?? {}, change);
+    expect(await resolveMainActiveChatModel(fakeSettings({ llm: { provider: "openai", vendors } }))).toEqual({ kind: "none", reason });
   });
 
   it("reports a retired provider as its own reason", async () => {

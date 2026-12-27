@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { inspectBuiltinCommandRisk } from "../../__tests__/test-helpers.js";
-import { inspectSedScriptFileAccess } from "../host-risk-inspector.js";
+import { inspectSedScriptFileAccess } from "../../../shared/shell-sed-arguments.js";
 
 describe("read-only command set", () => {
   it.each([
@@ -33,6 +33,25 @@ describe("read-only command set", () => {
     ["split hugefile"],
     ["split -b 1m hugefile"],
   ])("keeps %s as shell — it writes files with no flag at all", (command) => {
+    expect(inspectBuiltinCommandRisk(command)).toBe("shell");
+  });
+});
+
+describe("read verbs with an option that writes or runs", () => {
+  it.each([
+    "sed -n '1,20p' f", "sed 's/a/b/' f", "sed -e 's/a/b/' -e 's/c/d/' f", "cat f | sed -n '$p' | head -2",
+    "sort -u f", "sort -k2 -n f", "sort -t, -k2,2 f", "tree -L 2", "tree -I node_modules", "tree -a --noreport", "file -b f", "file --mime-type f",
+  ])("classifies %s as read", (command) => {
+    expect(inspectBuiltinCommandRisk(command)).toBe("read");
+  });
+
+  it.each([
+    "sed '/x/Ie id' f", "sed -n '/x/Iw out' f", "sed --exp='1e id' f", "sed --fil=script f", "sed -ne p -ne '1e id' f",
+    "sed -l 5 '1e id' f", "sed -nf script f", "sed -I '' 's/a/b/' f", "sort --outp=out f", "sort -uo out f",
+    "tree -o out", "tree -ao out", "tree -R -L 1", "file -C -m magic", "file -bC", "file --comp",
+    "sort --files0-from=list", "sort --files0-f=list", "sort --files0-from=-", "file -f list", "file -bf list", "file --files-from list", "tree --fromfile list",
+    "wc --files0-from=list", "du --files0-from=list", "find -files0-from list",
+  ])("keeps %s as shell", (command) => {
     expect(inspectBuiltinCommandRisk(command)).toBe("shell");
   });
 });

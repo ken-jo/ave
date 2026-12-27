@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolve } from "node:path";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type {
   SubscriptionRuntimeId,
   SubscriptionRuntimeStatus,
@@ -8,6 +10,15 @@ import { MAX_COMPOSER_ATTACHMENT_COUNT, MAX_COMPOSER_IMAGE_BYTES } from "../../.
 import { SETTINGS } from "../../../shared/ipc-channels.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { deferred } from "../../../__tests__/test-helpers.js";
+import { setupCommittedAveHome } from "../../../__tests__/support/committed-ave-home.js";
+import { repairTestEncryption } from "../../../__tests__/support/package-repair-encryption.js";
+import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
+import { SettingsService } from "../../../data/settings-store.js";
+import { makeConversationLoopDeps } from "../../../engine/__tests__/conversation-loop-test-helpers.js";
+import { ConversationLoop } from "../../../engine/conversation-loop.js";
+import type { ProviderConfig, StreamTurnParams } from "../../../engine/llm/types.js";
+import { ToolRegistry } from "../../../tools/registry.js";
 import { makeAppIpcInvoker } from "./test-helpers.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -64,6 +75,13 @@ vi.mock("../../../i18n/index.js", async (importOriginal) => ({
   normalizeLocale: localeMock.normalizeLocale,
   setLocale: localeMock.setLocale,
   tryLoadLocaleMessages: localeMock.tryLoadLocaleMessages,
+}));
+
+/** What the API provider of a real loop does with a request. */
+const apiTurn = vi.hoisted(() => vi.fn());
+vi.mock("../../../engine/llm/provider-factory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../engine/llm/provider-factory.js")>()),
+  createProvider: ({ vendor }: ProviderConfig) => ({ vendor, streamTurn: apiTurn }),
 }));
 
 const invoke = makeAppIpcInvoker(handlers);
@@ -324,6 +342,104 @@ describe("common subscription runtime IPC", () => {
 
     releasePersistence.resolve();
     await expect(pending).resolves.toMatchObject({ ok: true, status: { provider: "codex" } });
+  });
+
+  it("lets a conversation on its own route keep its running turn when Settings switch", async () => {
+    const deps = makeDeps();
+    const [paneLoop] = deps.paneChatLoops.all();
+    assert(paneLoop);
+    Object.assign(paneLoop, { conversationRoute: { kind: "subscription", provider: "codex", model: "gpt-5" } });
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+
+    await expect(invoke("ave:settings:subscription:use-for-chat", "codex", "gpt-5")).resolves.toMatchObject({ ok: true });
+    expect(deps.conversationLoop.abortCurrentTurn).toHaveBeenCalledOnce();
+    expect(deps.sideChatConversationLoop.abortCurrentTurn).toHaveBeenCalledOnce();
+    expect(paneLoop.abortCurrentTurn).not.toHaveBeenCalled();
+  });
+
+  describe("with a real chat group", () => {
+    setupCommittedAveHome("chat-group-switch-home-");
+
+    it("stops the running turn of a chat group on a switch, and its next turn uses the new choice", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "chat-group-switch-"));
+      try {
+        const settingsService = new SettingsService({ userDataPath: dir, encryption: repairTestEncryption });
+        await settingsService.setSecret("llm.apiKey.openai", "fixture-key");
+        await settingsService.patch({ llm: { provider: "openai", vendors: { openai: { model: "gpt-5" } } } });
+        const requested = deferred<void>();
+        const finish = deferred<void>();
+        apiTurn.mockImplementation(async function* ({ abortSignal }: StreamTurnParams) {
+          yield { type: "text_delta", text: "Partial" };
+          requested.resolve();
+          await Promise.race([finish.promise, new Promise((stop) => abortSignal?.addEventListener("abort", stop))]);
+          yield { type: "message_complete", stopReason: "end_turn" };
+        });
+        const group = new ConversationLoop(makeConversationLoopDeps({
+          settingsService,
+          toolRegistry: new ToolRegistry(),
+          subscriptionProviderFactory: (selection) => ({
+            vendor: "openai",
+            subscriptionRuntime: selection,
+            async *streamTurn() {
+              yield { type: "text_delta", text: "From the subscription" };
+              yield { type: "message_complete", stopReason: "end_turn" };
+            },
+          }) as never,
+        }));
+        await group.refreshProvider();
+        const main = makeDeps();
+        const deps = { ...main, settingsService, listChatGroupLoops: () => [main.conversationLoop, group] };
+        const { registerSettingsHandlers } = await import("../settings.js");
+        registerSettingsHandlers(deps as never);
+
+        const running = group.runTurn("Hello.", undefined, undefined, userKeyboardTurn());
+        await requested.promise;
+        await expect(invoke("ave:settings:subscription:use-for-chat", "codex", "gpt-5")).resolves.toMatchObject({ ok: true });
+        finish.resolve();
+        await expect(running).resolves.toMatchObject({ stopReason: "interrupted", text: "Partial" });
+        // The group list names the main chat too.
+        expect(main.conversationLoop.abortCurrentTurn).toHaveBeenCalledOnce();
+
+        await expect(group.runTurn("Again.", undefined, undefined, userKeyboardTurn()))
+          .resolves.toMatchObject({ stopReason: "end_turn", text: "From the subscription" });
+        expect(apiTurn).toHaveBeenCalledOnce();
+      } finally {
+        await cleanupTmpDir(dir);
+      }
+    });
+  });
+
+  it("keeps the running turn of a chat group when a save switches nothing", async () => {
+    const group = { refreshProvider: vi.fn(), abortCurrentTurn: vi.fn() };
+    const deps = { ...makeDeps(), listChatGroupLoops: () => [group] };
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+
+    await expect(invoke("ave:settings:subscription:use-for-chat", "codex", "gpt-5")).resolves.toMatchObject({ ok: true });
+    expect(group.abortCurrentTurn).toHaveBeenCalledOnce();
+    group.abortCurrentTurn.mockClear();
+    group.refreshProvider.mockClear();
+
+    await expect(invoke("ave:settings:subscription:use-for-chat", "codex", "gpt-5")).resolves.toMatchObject({ ok: true });
+    await invoke("ave:settings:update", { llm: { vendors: { openai: { model: "gpt-5-mini" } } } });
+    expect(group.refreshProvider).toHaveBeenCalled();
+    expect(group.abortCurrentTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("rolls a switch back on a failed provider rebuild only for a conversation that follows Settings (own route: %s)", async (ownRoute) => {
+    const state = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "gpt-5", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    const [paneLoop] = state.deps.paneChatLoops.all();
+    assert(paneLoop);
+    if (ownRoute) Object.assign(paneLoop, { conversationRoute: { kind: "api", vendor: "claude", model: "other-model" } });
+    paneLoop.refreshProvider.mockRejectedValue(new Error("key read failed"));
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(state.deps as never);
+
+    await expect(invoke("ave:settings:subscription:use-for-chat", "codex", "gpt-5")).resolves.toMatchObject({ ok: ownRoute });
+    expect(state.currentLlm().activeChatRuntime.kind).toBe(ownRoute ? "subscription" : "api");
   });
 
   it("restores every execution binding before waiting for rollback persistence", async () => {
@@ -737,6 +853,58 @@ describe("common subscription runtime IPC", () => {
     expect(readModels()).toEqual([selection, { kind: "none", reason: "no-connected-provider" }]);
   });
 
+  it("asks for a model once a subscription is signed in while no model is chosen, and for a provider after sign-out", async () => {
+    const { deps, currentLlm } = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    const send = vi.fn();
+    deps.getAppWindows.mockReturnValue([{
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send },
+    }]);
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+    const readModels = () => send.mock.calls.filter(([name]) => name === SETTINGS.updated).map(([, snapshot]) => snapshot.activeChatModel);
+    const signedOut = { ...readyStatus("codex"), connection: "signed-out" } as const;
+
+    runtime.getStatus.mockResolvedValueOnce(signedOut);
+    await invoke(CHANNELS.settings.subscriptionRuntimeStatus, "codex");
+    runtime.getStatus.mockResolvedValueOnce(readyStatus("codex"));
+    await invoke(CHANNELS.settings.subscriptionRuntimeStatus, "codex", { refresh: true });
+    await vi.waitFor(() => expect(readModels()).toEqual([{ kind: "none", reason: "no-model-selected" }]));
+    expect(currentLlm().activeChatRuntime).toEqual({ kind: "api" });
+
+    runtime.logout.mockResolvedValueOnce(signedOut);
+    await invoke(CHANNELS.settings.subscriptionLogout, "codex");
+    await vi.waitFor(() => expect(readModels().at(-1)).toEqual({ kind: "none", reason: "no-connected-provider" }));
+  });
+
+  it("asks for a model when another subscription is signed in while the active one is signed out", async () => {
+    const { deps } = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "", baseUrl: null } },
+      activeChatRuntime: { kind: "subscription", provider: "codex", model: "example-model" },
+    });
+    const send = vi.fn();
+    deps.getAppWindows.mockReturnValue([{ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } }]);
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers({ ...deps, isSubscriptionConnected: async () => false } as never);
+    await invoke(CHANNELS.settings.subscriptionRuntimeStatus, "kimi-code");
+    await vi.waitFor(() => expect(send.mock.calls.filter(([name]) => name === SETTINGS.updated).map(([, snapshot]) => snapshot.activeChatModel))
+      .toEqual([{ kind: "none", reason: "no-model-selected" }]));
+  });
+
+  it("starts no subscription runtime for a settings read that finds no provider", async () => {
+    const { deps } = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+    await expect(invoke(CHANNELS.settings.get)).resolves.toMatchObject({ activeChatModel: { reason: "no-connected-provider" } });
+    // Longer than the lazy load of the runtime service takes.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(runtime.getStatus).not.toHaveBeenCalled();
+  });
+
   it("serves settings status and catalog reads from the runtime cache unless the user asks to check again", async () => {
     const deps = makeDeps();
     const { registerSettingsHandlers } = await import("../settings.js");
@@ -1047,6 +1215,50 @@ describe("common subscription runtime IPC", () => {
     });
   });
 
+  it.each([
+    ["names the chat provider", { provider: "openai", vendors: { openai: { model: "gpt-5" } } }, false],
+    ["names the chat provider's model", { vendors: { openai: { model: "gpt-5-mini" } } }, false],
+    ["selects an installed gateway", { marketplaceProviderPresetId: "example-gateway" }, false],
+    ["only stars a model", { pinnedModels: ["gpt-5"] }, true],
+    ["only turns reasoning on", { vendors: { openai: { enableThinking: true } } }, true],
+    ["names a model of a provider that does not serve the chat", { vendors: { claude: { model: "example-model" } } }, true],
+  ])("a settings update made during a subscription selection: %s", async (_what, llm, subscriptionWins) => {
+    const state = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "gpt-5", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    const delayedVerify = deferred<SubscriptionRuntimeStatus>();
+    runtime.verify.mockImplementationOnce(() => delayedVerify.promise);
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(state.deps as never);
+
+    const selection = invoke(CHANNELS.settings.subscriptionUseForChat, "kimi-code");
+    await vi.waitFor(() => expect(runtime.verify).toHaveBeenCalledWith("kimi-code"));
+    await invoke(CHANNELS.settings.update, { llm });
+    delayedVerify.resolve(readyStatus("kimi-code"));
+
+    await expect(selection).resolves.toMatchObject(subscriptionWins ? { ok: true } : { ok: false, superseded: true });
+    expect(state.currentLlm().activeChatRuntime).toEqual(subscriptionWins ? { kind: "subscription", provider: "kimi-code" } : { kind: "api" });
+  });
+
+  it("marks a selection that failed after a newer choice as overtaken, and one that just failed as failed", async () => {
+    const state = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "gpt-5", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    const release = deferred<void>();
+    runtime.verify.mockImplementation(async () => {
+      await release.promise;
+      throw new runtimeServiceMock.RuntimeError("subscription-operation-failed");
+    });
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(state.deps as never);
+    const overtaken = invoke(CHANNELS.settings.subscriptionUseForChat, "kimi-code");
+    await vi.waitFor(() => expect(runtime.verify).toHaveBeenCalledTimes(1));
+    const latest = invoke(CHANNELS.settings.subscriptionUseForChat, "kimi-code");
+    release.resolve();
+    await expect(overtaken).resolves.toMatchObject({ ok: false, superseded: true });
+    await expect(latest).resolves.not.toHaveProperty("superseded");
+  });
+
   it("does not apply a stale locale, settings snapshot, or status after delayed selection broadcast", async () => {
     const state = makeStatefulSelectionDeps({
       provider: "openai",
@@ -1177,7 +1389,7 @@ describe("common subscription runtime IPC", () => {
 
     await expect(invoke("ave:settings:subscription:choose-runtime", "kimi-code"))
       .resolves.toMatchObject({ ok: true, status: { provider: "kimi-code" } });
-    expect(dialog.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({ title: "Select Kimi Code executable" }));
+    expect(dialog.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({ title: "Select Kimi Code executable", properties: expect.arrayContaining(["noResolveAliases"]) }));
     expect(runtime.chooseExecutable).toHaveBeenCalledWith("kimi-code", "/opt/tools/kimi");
     await expect(invoke("ave:settings:subscription:forget-runtime", "kimi-code"))
       .resolves.toMatchObject({ ok: true, status: { provider: "kimi-code" } });

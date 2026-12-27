@@ -33,7 +33,7 @@ function providersFor(vendor: string): readonly string[] {
   return Object.hasOwn(CATALOG_PROVIDERS_BY_VENDOR, vendor) ? CATALOG_PROVIDERS_BY_VENDOR[vendor as LLMVendor] : [];
 }
 
-const DEFAULT_API_ORIGINS: Partial<Record<LLMVendor, string>> = {
+export const DEFAULT_API_ORIGINS: Partial<Record<LLMVendor, string>> = {
   openai: "https://api.openai.com",
   claude: "https://api.anthropic.com",
   gemini: "https://generativelanguage.googleapis.com",

@@ -26,6 +26,7 @@ export const MEMORY_MAP_ERROR_KEYS = {
   'provider-consent-required': 'memoryMap.error.provider-consent-required',
   'provider-dimension-mismatch': 'memoryMap.error.provider-dimension-mismatch',
   'provider-embedding-failed': 'memoryMap.error.provider-embedding-failed',
+  'provider-model-trial-failed': 'memoryMap.error.provider-model-trial-failed',
   'provider-no-embedding-model': 'memoryMap.error.provider-no-embedding-model',
   'provider-route-ineligible': 'memoryMap.error.provider-route-ineligible',
   'provider-unavailable': 'memoryMap.error.provider-unavailable',

@@ -14,7 +14,7 @@ export function registerUsageHandlers(deps: IpcDeps): void {
   const pricingOverrides = () => deps.settingsService.get("llm")?.pricingOverrides;
 
   handleCall(CHANNELS.usage.range, ["opts"], ({ opts }: { opts: { dateFrom: string; dateTo: string } }) => {
-    return handleUsageRange(deps.memoryManager.sessions, opts);
+    return handleUsageRange(deps.memoryManager.sessions, opts, deps.backgroundUsage);
   });
 
   // Resolve shared pricing corrections in the core, where environment overrides are authoritative.

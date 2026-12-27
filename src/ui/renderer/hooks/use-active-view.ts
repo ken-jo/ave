@@ -1,3 +1,4 @@
+import { viewRefusedFromAfar } from "../utils/main-window-role.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AveApi } from "../types.js";
 import { isInstanceViewKey, parseInlineViewKey, type InlineViewKey } from "../../../shared/view-key.js";
@@ -118,6 +119,7 @@ export function useActiveView(
       setPendingPluginView(null);
       const current = activeViewRef.current;
       const resolved = typeof next === "function" ? next(current) : next;
+      if (viewRefusedFromAfar(resolved)) return;
       applyView(resolved);
       // Persist the first navigation even when it equals the current view, because cancelling restore does not prove that view
       // is already stored.

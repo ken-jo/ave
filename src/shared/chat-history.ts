@@ -1,5 +1,6 @@
 import type { GenericMessage, MessageMeta } from "../engine/llm/types.js";
 import { userContentText } from "../engine/llm/types.js";
+import { normalizeSafetyFilterMark, type SafetyFilterMark } from "./safety-filter.js";
 import { isPiiRedactionEnabled, maskSensitiveData } from "./dlp.js";
 import { isStagedTurnSource } from "./staged-origins.js";
 import {
@@ -28,6 +29,7 @@ type SerializedSubAgentReportMeta = NonNullable<MessageMeta["subAgentReport"]>;
 type SerializedImportedTriggerMeta = NonNullable<MessageMeta["importedTrigger"]>;
 type SerializedToolDisplayMeta = {
   durationMs?: number;
+  safetyFilter?: SafetyFilterMark;
   /** Replay cancellation distinctly from failure so stopped calls keep their halt badge. */
   cancelled?: boolean;
 };
@@ -224,8 +226,11 @@ function serializeToolDisplay(
       : undefined;
   // Cancellation selects only a badge, so it is safe to replay from writable transcripts.
   const cancelled = toolDisplay.cancelled === true ? true : undefined;
-  if (durationMs !== undefined || cancelled !== undefined) {
+  // It selects a label; what was held back is read through its own channel.
+  const safetyFilter = normalizeSafetyFilterMark(toolDisplay.safetyFilter);
+  if (durationMs !== undefined || cancelled !== undefined || safetyFilter !== undefined) {
     return {
+      ...(safetyFilter !== undefined ? { safetyFilter } : {}),
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(cancelled !== undefined ? { cancelled } : {}),
     };

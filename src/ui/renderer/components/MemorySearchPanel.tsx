@@ -4,9 +4,10 @@ import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../../../components/ui/tabs.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
+import { ConversationSearchStatus } from "./ConversationSearchStatus.js";
 import { stripTopHeading, memoryProjectOptions, useMemorySearch, type NoteResult, type SessionResult } from "../hooks/use-memory-search.js";
 import { MemoryDetailContent, type OpenMemorySession } from "./MemoryDetailContent.js";
-import type { MemoryDetailResult, MemoryListSummary } from "../../../shared/memory-detail.js";
+import type { MemoryDetailResult, MemoryIdleWorkItem, MemoryListSummary } from "../../../shared/memory-detail.js";
 import type { AveApi } from "../types.js";
 import { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -137,6 +138,40 @@ export interface MemorySearchPanelProps {
   onAskAveToFix: (memory: { id: string; title: string; content: string; projectRoot?: string; projectName?: string }) => Promise<boolean>;
 }
 
+/** What idle maintenance did, newest first, each with its undo. Closed until asked for, like the retired list below it. */
+function IdleWorkList({ items, busy, onUndo }: { items: MemoryIdleWorkItem[]; busy: boolean; onUndo: (id: string) => void }) {
+  const { t, locale } = useTranslation();
+  const label = (item: MemoryIdleWorkItem): string => {
+    switch (item.kind) {
+      case "preferences": return t("memoryIdleWork.preferences");
+      case "overview": return t(item.scope === "global" ? "memoryIdleWork.overviewGlobal" : "memoryIdleWork.overviewProject", { count: item.sourceCount });
+      case "retired": return t("memoryIdleWork.retired", { title: item.title });
+      case "expiry": return t("memoryIdleWork.expiry", { title: item.title, date: new Date(item.expiresAt).toLocaleDateString(locale) });
+    }
+  };
+  return <details className="rounded-md border px-3 py-2 text-micro" data-testid="memory-idle-work">
+    <summary className="cursor-pointer font-medium">{t("memoryIdleWork.title", { count: items.length })}</summary>
+    <p className="py-1 text-muted-foreground">{t("memoryIdleWork.description")}</p>
+    <ul className="max-h-64 space-y-1 overflow-y-auto">
+      {items.map((item) => <li key={item.id} data-testid="memory-idle-work-row" data-kind={item.kind} className="flex min-w-0 items-start gap-2">
+        <div className="min-w-0 flex-1 py-1">
+          <span className="font-medium [overflow-wrap:anywhere]">{label(item)}</span>
+          {item.kind === "retired" && item.reason && <span className="text-muted-foreground"> · {item.reason}</span>}
+          <time dateTime={item.at} className="text-muted-foreground"> · {new Date(item.at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })}</time>
+          {item.kind === "preferences" && <ul className="mt-1 text-muted-foreground [overflow-wrap:anywhere]">
+            {item.removed.map((line) => <li key={`-${line}`}>− {line}</li>)}
+            {item.added.map((line) => <li key={`+${line}`}>+ {line}</li>)}
+          </ul>}
+        </div>
+        {item.undone
+          ? <span className="shrink-0 py-1 text-muted-foreground">{t("memoryIdleWork.undone")}</span>
+          : <Button size="sm" variant="ghost" disabled={busy} aria-label={t("memoryIdleWork.undoAriaLabel", { change: label(item) })}
+              onClick={() => onUndo(item.id)}>{t("memoryIdleWork.undo")}</Button>}
+      </li>)}
+    </ul>
+  </details>;
+}
+
 /** 최근 저장: memories saved in the last week, newest first. */
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_WINDOW_MS = 7 * DAY_MS;
@@ -149,7 +184,8 @@ type PanelToast =
 
 export function MemorySearchPanel({ api, project, defaultProject, onStartConversation, onOpenSession, initialQuery, onAskAveToFix }: MemorySearchPanelProps) {
   const { t, locale } = useTranslation();
-  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, loading, refresh } = useMemorySearch(api, project);
+  const [tab, setTab] = useState("notes");
+  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, sessionGap, sessionsLoading, retrySessions, loading, refresh } = useMemorySearch(api, project, { sessionsVisible: tab === "sessions" });
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<PanelToast | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -287,6 +323,23 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
     }
   };
 
+  const handleUndoIdleWork = async (id: string) => {
+    setBusy(true);
+    try {
+      const answer = await api.memoryUndo(id);
+      setToast({
+        kind: "message",
+        text: answer.ok ? t("memoryIdleWork.undoDone")
+          : answer.error === "changed" ? t("memoryIdleWork.undoChanged") : t("memoryIdleWork.undoFailed"),
+      });
+      await refresh();
+    } catch {
+      setToast({ kind: "message", text: t("memoryIdleWork.undoFailed") });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleUndoDelete = async (title: string, token: string) => {
     setBusy(true);
     const retryable = () => setToast({ kind: "deleted", title, undoToken: token, undoFailed: true });
@@ -373,6 +426,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
         {summaries?.ok && summaries.heldOut && summaries.heldOut.length > 0 && <p role="status" className="text-micro text-muted-foreground" data-testid="memory-held-out">
           {t("memorySearchPanel.heldOut", { count: summaries.heldOut.length, titles: summaries.heldOut.map((note) => note.title).join(", ") })}
         </p>}
+        {summaries?.ok && summaries.idleWork && <IdleWorkList items={summaries.idleWork} busy={busy} onUndo={(id) => void handleUndoIdleWork(id)} />}
         {summaries?.ok && summaries.retired && summaries.retired.length > 0 && <details className="rounded-md border px-3 py-2 text-micro" data-testid="memory-retired">
           <summary className="cursor-pointer font-medium">{t("memorySearchPanel.retiredTitle", { count: summaries.retired.length })}</summary>
           <p className="py-1 text-muted-foreground">{t("memorySearchPanel.retiredDescription")}</p>
@@ -421,7 +475,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             </ul>
           </section>
         ) : null}
-        <Tabs defaultValue="notes" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TabsList className="w-full">
             <TabsTrigger value="notes" className="flex-1 gap-1.5">
               {t("memorySearchPanel.notesTab")}
@@ -515,7 +569,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             </div>
           </TabsContent>
           <TabsContent value="sessions" className="mt-2 flex-1 min-h-0 overflow-hidden rounded-lg border">
-            {sessionResults.length > 0 && !loading && (
+            {sessionResults.length > 0 && !sessionsLoading && (
               <div className="flex items-center rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
                 <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                   {t("memorySearchPanel.sessionsTab")}
@@ -524,9 +578,10 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             )}
             <ScrollArea className="h-full pr-2">
               <div className="flex flex-col gap-2 p-3">
-                {loading ? (
+                <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={query.trim() ? sessionResults.length : undefined} onRetry={retrySessions} />
+                {sessionsLoading ? (
                   <p className="py-4 text-micro text-muted-foreground">{t("memorySearchPanel.searching")}</p>
-                ) : sessionResults.length === 0 ? (
+                ) : sessionGap ? null : sessionResults.length === 0 ? (
                   <EmptyState className="px-0 py-4" title={query === "" ? t("memorySearchPanel.noSessionsEmpty") : t("memorySearchPanel.noResults")} />
                 ) : (
                   sessionResults.map((s) => (

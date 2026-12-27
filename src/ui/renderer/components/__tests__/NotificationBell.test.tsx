@@ -3,6 +3,7 @@
 import "../../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { NotificationBell } from "../NotificationBell.js";
 import { createNotificationHistory } from "../../notification-history.js";
 import type { WorkApprovalsProps } from "../work-approvals/WorkApprovalsList.js";
@@ -207,18 +208,19 @@ describe("ApprovalsBell", () => {
     expect(onOpenAll).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(badge);
   });
-  it("merges approvals and unread history, reads on open and keeps the visible dialog non-live", async () => {
+  it("counts approvals only, marks unread history with a dot, reads on open and keeps the visible dialog non-live", async () => {
     const history = createNotificationHistory();
     history.push({ severity: "error", message: "Install failed" });
     const { api } = stubApi({ ok: true, items: ITEMS, total: 2, projects: PROJECTS });
     render(<NotificationBell history={history} workApprovals={{ api, onOpenItem: vi.fn(), onOpenAll: vi.fn() }} />);
-    await waitFor(() => expect(screen.getByTestId("notification-bell-count")).toHaveTextContent("3"));
+    await waitFor(() => expect(screen.getByTestId("notification-bell-count")).toHaveTextContent("2"));
     // The control sits flush with the window's top edge on macOS (the band is shifted up by the native resize inset), so a
-    // count raised above the 28px control is cut off there: it starts at the control's top, over the bell's shoulder.
+    // count raised above the 28px control is cut off there: it starts at the control's top, over the icon's shoulder.
     expect(screen.getByTestId("notification-bell-count")).toHaveClass("top-0");
     expect(screen.getByTestId("notification-bell-count").className).not.toMatch(/(^|\s)-top-/);
     expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/2.*1/);
     expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive");
+    expect(screen.queryByTestId("notification-bell-unread")).toBeNull();
     expect(screen.queryByTestId("notification-center")).toBeNull();
     expect(screen.queryByTestId("notification-history-row")).toBeNull();
     expect(screen.queryByText("Install failed")).toBeNull();
@@ -239,6 +241,19 @@ describe("ApprovalsBell", () => {
     expect(screen.getByTestId("notification-bell-count")).toHaveTextContent("2");
   });
 
+  it("shows plain unread news as a dot without a number until it is read", async () => {
+    const history = createNotificationHistory();
+    history.push({ severity: "info", message: "Ready" });
+    render(<NotificationBell history={history} />);
+    expect(screen.queryByTestId("notification-bell-count")).toBeNull();
+    expect(screen.queryByTestId("notification-bell-error")).toBeNull();
+    expect(screen.getByTestId("notification-bell-unread")).toBeVisible();
+    expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/^알림: .*1개$/);
+    fireEvent.click(screen.getByTestId("notification-bell"));
+    await screen.findByTestId("notification-center");
+    expect(screen.queryByTestId("notification-bell-unread")).toBeNull();
+  });
+
   it("runs a notice action after closing and returns focus on ordinary dismissal", async () => {
     const history = createNotificationHistory();
     const run = vi.fn(() => expect(screen.queryByTestId("notification-center")).toBeNull());
@@ -255,4 +270,18 @@ describe("ApprovalsBell", () => {
     expect(bell).toHaveFocus();
   });
 
+
+  it("focuses the inbox and not its clear button when the keyboard opens it", async () => {
+    const history = createNotificationHistory();
+    history.push({ severity: "info", message: "Ready" });
+    const user = userEvent.setup();
+    render(<NotificationBell history={history} />);
+    screen.getByTestId("notification-bell").focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog")).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getAllByTestId("notification-history-row")).toHaveLength(1);
+    await user.tab();
+    expect(screen.getByTestId("notification-history-clear-all")).toHaveFocus();
+  });
 });

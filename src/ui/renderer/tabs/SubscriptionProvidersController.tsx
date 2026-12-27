@@ -5,6 +5,7 @@ import {
   subscriptionRuntimeDescriptor,
   type ActiveChatRuntime,
   type SubscriptionRuntimeActionResult,
+  type SubscriptionRuntimeStatusResult,
   type SubscriptionRuntimeErrorCode,
   type SubscriptionRuntimeId,
   type SubscriptionRuntimeModelsResult,
@@ -187,7 +188,7 @@ export function useSubscriptionProviders(api: AveApi) {
   const runAction = useCallback(async (
     provider: SubscriptionRuntimeId,
     busyAction: SubscriptionBusyAction,
-    operation: () => Promise<SubscriptionRuntimeActionResult>,
+    operation: () => Promise<SubscriptionRuntimeStatusResult>,
   ): Promise<SubscriptionRuntimeActionResult> => {
     if (activeMutationRevisionByProviderRef.current[provider] !== 0) {
       return safeFailure();
@@ -201,12 +202,13 @@ export function useSubscriptionProviders(api: AveApi) {
       ...current,
       [provider]: { ...current[provider], busyAction, errorCode: null },
     }));
-    let result: SubscriptionRuntimeActionResult;
+    let result: SubscriptionRuntimeStatusResult;
     try {
       result = await operation();
     } catch {
       result = safeFailure();
     }
+    const errorCode = result.ok || result.superseded ? null : result.error;
     if (activeMutationRevisionByProviderRef.current[provider] !== mutationRevision) return result;
     activeMutationRevisionByProviderRef.current[provider] = 0;
     setStates((current) => {
@@ -220,7 +222,7 @@ export function useSubscriptionProviders(api: AveApi) {
             ? { status: result.status }
             : statusCurrent && !result.ok ? { status: null } : {}),
           ...(statusCurrent && result.status?.connection !== "connected" ? { models: [] } : {}),
-          errorCode: result.ok ? null : result.error,
+          errorCode,
           busyAction: null,
           ...(statusCurrent ? { statusRefreshPending: false } : {}),
         },
@@ -230,13 +232,13 @@ export function useSubscriptionProviders(api: AveApi) {
     const refreshRevision = statusRevisionByProviderRef.current[provider] + 1;
     await refreshStatus(provider);
     if (
-      !result.ok
+      errorCode !== null
       && mutationRevisionByProviderRef.current[provider] === mutationRevision
       && statusRevisionByProviderRef.current[provider] === refreshRevision
     ) {
       setStates((current) => ({
         ...current,
-        [provider]: { ...current[provider], errorCode: result.error },
+        [provider]: { ...current[provider], errorCode },
       }));
     }
     await refreshSettings();

@@ -164,6 +164,20 @@ it("counts logical failures against the real turn breaker without counting provi
   expect(manager.getAutomatedApprovalPauseReason("session")).toBeUndefined();
 });
 
+it.each([
+  ["no answer", undefined],
+  ["a text instead of a decision", { consistent: "true", reason: "Requested" }],
+  ["no reason", { consistent: true, reason: "  " }],
+  ["an oversized reason", { consistent: true, reason: "x".repeat(201) }],
+])("asks the user when the surface review returns %s", async (_label, answer) => {
+  wire({ classify: () => { throw new Error("General risk must not run"); }, reviewUserOwnedSurface: async () => answer as never });
+  manager.setUserOwnedSurfaceChoice("session", "browser", "auto");
+  const initial = browser();
+  const review = await manager.dispatchReviewer("browser_action", reviewInput(initial));
+  expect(review.outcome).toBe("malformed");
+  expect(manager.resolveReviewedPermission(initial, review).decision).toBe("ask");
+});
+
 it("bounds logical work with the shared deadline and aborts the provider", async () => {
   vi.useFakeTimers();
   let captured: AbortSignal | undefined;

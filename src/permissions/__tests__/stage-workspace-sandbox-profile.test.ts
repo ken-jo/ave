@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
 import { getBuiltinShellReadPolicy } from "../os-sandbox.js";
@@ -41,6 +42,8 @@ function granted(sessionId: string | undefined): string[] {
   const fold = (path: string): string => path.replace(/\\/gu, "/").replace(/\/+$/u, "").toLowerCase();
   return asked.filter(path => allowRead.some(entry => fold(entry) === fold(path)));
 }
+
+withTemporaryPolicyHome();
 
 describe("stage workspace sandbox profile", () => {
   it("stage A's command reads its own workspace and not stage B's, and the reverse", () => {

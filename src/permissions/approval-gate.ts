@@ -6,9 +6,9 @@ import { HostExitAbortError, isHostExitAbort } from "../shared/host-exit-abort.j
 import { browserOrigin } from "../shared/browser-tools.js";
 import { extensionStartApprovalRows, isBrowserSiteChoice, isExtensionStartChoices, type BrowserSiteChoice, type ExtensionStartChoice } from "../shared/permissions-events.js";
 import { aveHome, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
-import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
+import { isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { isApprovalRendererUnresponsive, observeApprovalOwnerRelease, registeredSurface, isSurfaceAttached, sameSurface, type SurfaceRef, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
+import { bindAnswerConnection, connectionOf, isApprovalRendererUnresponsive, isRemoteSurface, observeApprovalOwnerRelease, registeredSurface, isSurfaceAttached, sameSurface, type SurfaceRef, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
 import { APPROVAL_SETTLED_CHANNEL } from "../contract/app-contract.js";
 import { t } from "../i18n/index.js";
 import { approvalActionSummary } from "../shared/approval-action-summary.js";
@@ -28,6 +28,7 @@ import { matchesReviewerApprovalBasis, type ReviewerApprovalBasis, type Reviewer
 import { matchesApprovalRuleBasis, type ApprovalRuleBasis } from "./approval-rule-evidence.js";
 import { pendingAnswerDefersAllowSaves, pendingApprovalReasonCode, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
 import { NO_APPROVER_MESSAGE, permissionFloorCode, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { currentTurnSessionId } from "../tools/agent-observation-context.js";
 import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
@@ -72,7 +73,10 @@ import type { FloorSessionGrant } from "./permission-manager.js";
 
 import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
 import { posix, resolve as pathResolve, win32 } from "node:path";
-import { caseFoldForMatch, foldCanonicalPathSeparators } from "./sensitive-paths.js";
+import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
+import { type CommandText, patternNameTest } from "./command-pattern-names.js";
+import { POWERSHELL_DRIVE_REMOVAL_REASON } from "./rules/powershell-exfiltration.js";
+import { CLONES_REPOSITORY, CREATES_REPOSITORY, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
 import { admitLocalRoute, isLocalityFailure, judgeOrRefuse, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
@@ -139,18 +143,110 @@ const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read"
 const WORDED_ASK_REASON_CODES = ["shell-approval", "network-approval", "external-tool", "exfiltration-guardrail", "manual-rerun", "automation-paused",
   "review-required", "reviewer-human-required", "rule-analysis-ask", "rule-ask", "sandbox-unavailable", "critical-delete", "destination-rule-ask"] as const;
 
+// The stages that also ask for a shell command; `shellReasons` says what they found.
+const SHELL_REASON_CODES = ["protected-path", "project-escape", "secret-read"] as const;
+
+/** Why a shell command asks. `names` are the files or places, when known: at most three, and `more` when there are others.
+ * A new repository has its folder as the last name, after the source of a clone. */
+export interface ShellAskReason {
+  readonly code: "secret-read" | "protected-path" | "uncertain-target" | "repository-clone" | "repository-create" | "drive-removal" | "critical-delete" | "project-escape";
+  readonly names?: readonly string[];
+  readonly more?: true;
+}
+
+type ShellReasonFacts = Pick<PermissionDecisionRequest, "pathFacts" | "floor" | "competingFloor" | "secretRead" | "paths">;
+
+// The decision judges a file pattern under a stand-in name, which no file has to have.
+type NameTest = (path: string) => boolean;
+
+const comparable = (path: string): string => path.replace(/[\\/]+/gu, "/");
+
+// The places inside protected entries that the command writes (`.git/hooks`), or the entry when no path spells it. The place that a new repository writes by itself (`ownPlace`) is left out.
+function protectedPlaces({ paths, pathFacts }: ShellReasonFacts, real: NameTest, ownPlace: string | undefined): string[] {
+  const known = pathFacts?.protectedEntry;
+  if (known === undefined) return [];
+  const entries = new Set<string>();
+  const places = new Set<string>();
+  for (const path of paths ?? []) {
+    if (path.effect !== "write") continue;
+    for (const spelling of [path.lexical, path.canonical]) {
+      const entry = protectedControlEntryFor(spelling, (value) => value, { inspectHostFiles: false });
+      if (entry === undefined) continue;
+      entries.add(entry);
+      const parts = entry.split("/");
+      const segments = spelling.split(/[\\/]+/u);
+      const at = segments.findIndex((_, index) => parts.every((part, offset) => segments[index + offset]?.toLowerCase() === part));
+      if (ownPlace !== undefined && segments.join("/") === ownPlace) break;
+      const end = at + parts.length + 1;
+      places.add(at < 0 ? entry : segments.slice(at, real(segments.slice(0, end).join("/")) ? end : end - 1).filter(Boolean).join("/"));
+      break;
+    }
+  }
+  return [...(entries.has(known) ? [] : [known]), ...places];
+}
+
+// Matches names only and opens nothing: the decision already judged these paths. No name when none spells what the decision found.
+function secretFiles({ paths, pathFacts }: ShellReasonFacts): string[] {
+  const matches = createSensitivePathMatcher("read", undefined, (path) => path, { inspectKeyMaterial: false });
+  const found = (paths ?? []).filter((path) => path.effect === "read")
+    .map((path) => ({ file: path.lexical, patterns: [matches(path.lexical), matches(path.canonical)].filter((pattern) => pattern !== null) }))
+    .filter(({ patterns }) => patterns.length > 0);
+  return found.some(({ patterns }) => patterns.some((pattern) => pattern === pathFacts?.secretPattern)) ? [...new Set(found.map(({ file }) => file))] : [];
+}
+
+// What a protected-path floor says beyond the places: a drive, a new repository with its folder, or a target it could not resolve.
+function floorReason(reason: string, placeKnown: boolean): ShellAskReason | undefined {
+  if (reason === POWERSHELL_DRIVE_REMOVAL_REASON) return { code: "drive-removal" };
+  const clone = reason.startsWith(CLONES_REPOSITORY) ? /^(.+) into (.+) \(creates its \.git\)$/su.exec(reason.slice(CLONES_REPOSITORY.length)) : null;
+  if (clone) return { code: "repository-clone", names: clone.slice(1) };
+  if (reason.startsWith(CREATES_REPOSITORY)) return { code: "repository-create", names: [reason.slice(CREATES_REPOSITORY.length)] };
+  if (placeKnown && reason.startsWith(MUTATES_REPOSITORY_SETTINGS)) return undefined;
+  const prefix = [POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE].find((start) => reason.startsWith(start));
+  return { code: "uncertain-target", ...(prefix === undefined ? {} : { names: [reason.slice(prefix.length)] }) };
+}
+
+// The floor that asked comes first, then one it hides, then a secret read. The card already words a critical delete that asks by itself.
+function shellAskReasons(request: ShellReasonFacts, commandText: CommandText = {}): ShellAskReason[] {
+  const reasons: ShellAskReason[] = [];
+  const add = (code: ShellAskReason["code"], names: readonly string[] = []) =>
+    reasons.push(names.length === 0 ? { code }
+      : { code, names: names.slice(0, 3).map((name) => maskSensitiveData(name).masked), ...(names.length > 3 ? { more: true as const } : {}) });
+  // Reading a long command takes time, so only a name to check starts it.
+  let isPatternName: NameTest | undefined;
+  const real: NameTest = (path) => {
+    isPatternName ??= patternNameTest(commandText);
+    return !isPatternName(comparable(path));
+  };
+  if (request.competingFloor?.code === "critical-delete") add("critical-delete", [request.competingFloor.reason]);
+  for (const floor of [request.floor, request.competingFloor]) {
+    if (floor?.code === "project-escape") add("project-escape");
+    if (floor?.code !== "protected-path") continue;
+    const said = floor.reason === request.pathFacts?.protectedEntry ? undefined : floorReason(floor.reason, request.pathFacts?.protectedEntry !== undefined);
+    if (said) add(said.code, said.names);
+    const own = said?.code === "repository-clone" ? ".git" : said?.code === "repository-create" ? ".git/hooks" : undefined;
+    const places = protectedPlaces(request, real, own && comparable(`${said?.names?.at(-1)}/${own}`));
+    if (places.length > 0) add("protected-path", places);
+  }
+  if (request.secretRead) add("secret-read", secretFiles(request).filter(real));
+  return reasons;
+}
+
 // File reasons use a target. The analysis-limit reason applies to the entire shell command.
 export function approvalReasonFields(
-  result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts" | "shellAnalysisLimited" | "floor"> },
+  result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "shellAnalysisLimited"> & ShellReasonFacts },
   card: {
-    readonly fileTarget: boolean; readonly folderCard?: true;
+    readonly fileTarget: boolean; readonly shell?: boolean; readonly folderCard?: true;
+    /** The shell command, read only to choose the names on the card. */
+    readonly commandText?: CommandText;
     /** The card states its own external-content provenance (a host-terminal card after external content), so the other-principal code would repeat it. */
     readonly externalContentNote?: boolean;
     /** A user-owned surface review fallback: the ordinary card draws it with the host's reason, as the gate forwards no code for it. */
     readonly surfaceReviewFallback?: boolean;
   },
-): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited"> {
+): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellReasons" | "shellAnalysisLimited"> {
+  const shellReasons = card.shell && result.pipelineRequest ? shellAskReasons(result.pipelineRequest, card.commandText) : [];
   const displayFacts = {
+    ...(shellReasons.length === 0 ? {} : { shellReasons }),
     ...(result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
   };
   if (result.reasonCode === "shell-analysis-limit") return { ...displayFacts, reasonCode: result.reasonCode };
@@ -162,7 +258,7 @@ export function approvalReasonFields(
   const worded = card.folderCard === undefined && card.surfaceReviewFallback !== true && !specificSandbox
     ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
   if (!card.fileTarget) {
-    const code = worded ?? otherPrincipal;
+    const code = worded ?? otherPrincipal ?? (card.shell ? SHELL_REASON_CODES.find((entry) => entry === result.reasonCode) : undefined);
     return code === undefined ? displayFacts : { ...displayFacts, reasonCode: code, ...deletedRootDetail(code, result) };
   }
   const reasonCode = APPROVAL_REASON_CODES.find((code) => code === result.reasonCode
@@ -244,6 +340,10 @@ export interface PendingApprovalSummary {
 }
 
 export interface ApprovalRequest {
+  /** Shown on a paired computer: a choice saves the rule as offered, and none is written there. */
+  offeredRulesOnly?: true;
+  /** Shown on a paired computer for a command that runs without isolation: no allow is saved as a rule there. */
+  noSavedAllow?: true;
   /** Shared lossless presentation of a requested workflow output. */
   requestedOutputCard?: RequestedOutputCardContent;
   browserSite?: string;
@@ -251,6 +351,8 @@ export interface ApprovalRequest {
   toolUseId?: string;
   // Display-only title derived from host-tracked child provenance.
   requestingAgentTitle?: string;
+  /** The other computer of the owner whose job asks, from its host-checked authority. Display-only. */
+  requestingComputer?: string;
   // Host-derived from the run engine's membership record, present iff a template run's stage session asked: the stage whose approval lane
   // draws this card, and whether "Allow for this run" may be recorded for it (an attended run, and a card that may be remembered for
   // its session). Display-only: the record handler checks the membership and the request again. Never an approval capability.
@@ -337,6 +439,8 @@ export interface ApprovalRequest {
   target?: ApprovalRequestTarget;
   // Display-only: the protected entry (a list name such as `.git`, or `application-home` / `runtime-settings-file`) and the secret pattern the path evidence matched.
   reasonDetail?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
+  // Display-only, on a shell card: what the command does that made the host ask. Never read for the decision or the risk level.
+  shellReasons?: readonly ShellAskReason[];
   // Sensitive-pattern metadata is diagnostic only; requestAndWait owns the authoritative hard block before any dock.
   sensitivePathPattern?: string | null;
   // Cache key for approval record/lookup symmetry. Propagated from executor's approvalCacheKeyFor result so the renderer can record and look up entries using the same key that dispatchReviewer uses. Without this field the renderer receives undefined and the record key mismatches the lookup key → approval cache hit rate 0% for tools like routine_schedule / bash / fs_write.
@@ -385,7 +489,7 @@ export function signApprovalRequest(
 // Input accepted by ApprovalGate.requestAndWait before the host seals nonce/HMAC and derives the renderer-facing `requireExplicit` field. `forceExplicit` is deliberately one-way: callers can only make a prompt stricter than the current policy, never relax it. It is used by execution routes whose substrate requires per-invocation, affirmative consent.
 export type ApprovalRequestInput = Omit<
   ApprovalRequest,
-  "requireExplicit" | "humanOnlyFloor" | "manualRerunApproval" | "explicitAskRule" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
+  "requireExplicit" | "humanOnlyFloor" | "manualRerunApproval" | "explicitAskRule" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "requestingComputer" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
 > & {
   // Host-only: the tool call this card asks about. Its accepted answer is bound to it and never sent to the renderer.
   readonly invocationToolUseId?: string;
@@ -418,6 +522,8 @@ export type ApprovalRequestInput = Omit<
   // policy epoch it was offered at. Memory only, this conversation only.
   readonly shellConversationSubject?: string;
   readonly shellConversationPolicyEpoch?: string;
+  // Host-only: the conversation that keeps this card's "for this conversation" answer when a helper of it asks; read as the answer is stored.
+  readonly answerSessionId?: () => string | undefined;
   // Host-only: this request types one command into the user's own host terminal. Only the desktop window answers it (no remote, plugin,
   // parked observer or away answer), it is never remembered and offers no rule saves. Set by the
   // executor from the sealed terminal target, never by a renderer.
@@ -801,6 +907,14 @@ function sameHostShellExecutionPermitBinding(
 }
 
 // The Plan-B binding is deliberately renderer-invisible, but it must describe exactly the shell action the renderer is asked to approve. Otherwise an in-process caller could present a benign request while retaining a binding for a different plain-host spawn. Normalize only the schema-relevant shell fields so an omitted default timeout has the same meaning on both sides.
+/**
+ * A command card whose plan does not prove isolation. A rule that lets it run so is made at this computer only (owner decision
+ * 2026-12-24). An extension tool that declares itself a shell has no command rule; its allows are ordinary ones.
+ */
+function runsWithoutIsolation({ toolCategory, executionPlan, shellRule }: Pick<ApprovalRequest, "toolCategory" | "executionPlan" | "shellRule">): boolean {
+  return toolCategory === "shell" && shellRule !== undefined && executionPlan?.sandboxed !== true;
+}
+
 function matchesHostShellExecutionPermitBindingRequest(
   request: Omit<ApprovalRequest, "requireExplicit">,
   binding: HostShellExecutionPermitBinding,
@@ -914,8 +1028,12 @@ interface PendingEntry {
   stagedAllowSave?: StagedAllowSave;
   turnSignal?: AbortSignal;
   presentationSignal: AbortSignal;
-  /** Unattributed cards stay with their recipient until that window leaves. */
+  /** The conversation that waits for an unattributed card; it owns nothing of it. */
+  askedDuring?: string;
+  /** Unattributed cards, and those kept at this computer, stay with their recipient until that window leaves. */
   unattributedOwner?: SurfaceRef;
+  /** The window that was sent the card; the settle announcement reaches it and whichever renderer shows the session by then. */
+  readonly sent: { to: SurfaceRef | null };
   projectDelivery?: { project: WorkBoardApprovalProject; recipient: SurfaceRef | null };
   exactSaveTransition?: ApprovalPolicyTransition & { scope: string };
   browserSite?: string;
@@ -981,6 +1099,7 @@ interface PendingEntry {
   // Host-only: the floor a "This session" save on this card answers (never sent to the renderer).
   floorSessionGrant?: FloorSessionGrant & { policyEpoch: string; plan: NonNullable<ApprovalRequestInput["hostShellExecutionPlan"]> };
   shellConversationGrant?: { readonly subject: string; readonly policyEpoch: string };
+  answerSessionId?: ApprovalRequestInput["answerSessionId"];
   hostShellExecutionPlan?: import("./host-shell-execution-plan.js").HostShellExecutionPlan;
   verifiedShellCommand?: import("./verified-shell-command.js").VerifiedShellCommand;
   invocationToolUseId?: string;
@@ -1028,6 +1147,8 @@ export interface PendingApprovalObserver {
 const APPROVAL_ANSWERER_AUDIT_TOKENS = {
   // The app window: a renderer response to the approval dock.
   desk: "desk",
+  // The same dock on the screen of a paired computer of the owner, in a conversation it opened.
+  "paired-computer": "paired-computer",
   // Only a verified paired owner button press may identify this host-only answerer.
   "platform-bridge": "platform-bridge",
   "tailnet-surface": "tailnet-surface",
@@ -1039,6 +1160,7 @@ const APPROVAL_ANSWERER_AUDIT_TOKENS = {
 // The headless runner's deny is the host's, not a person's.
 const APPROVAL_ANSWERER_TRUST_ORIGINS = {
   desk: "user-keyboard",
+  "paired-computer": "tailnet-surface",
   "platform-bridge": "platform-bridge",
   "tailnet-surface": "tailnet-surface",
   "headless-exec": "unknown",
@@ -1066,6 +1188,7 @@ const REMOTE_CONTROLLER_ORIGIN_AUDIT_TOKENS: Record<
 > = {
   "tailnet-controller": "tailnet-controller",
   "platform-bridge": "platform-bridge",
+  "own-computer": "own-computer",
 };
 
 // Audit token for an approval no remote controller stands behind.
@@ -1613,6 +1736,41 @@ export class ApprovalGate implements ApprovalPort {
     return registeredSurface(surface, true);
   }
 
+  /**
+   * The window that answers a card: the one that shows its conversation. Starting an extension without isolation is decided at this
+   * computer (owner decision 2026-12-24), so that card goes to the window in use here when the conversation is open on a paired one.
+   */
+  private cardSurface({ sessionId, kind }: Pick<ApprovalRequest, "sessionId" | "kind">): SurfaceRef | null {
+    const surface = this.liveSurfaceFor(sessionId);
+    return kind === "extension-start" && isRemoteSurface(surface) ? this.liveSurfaceFor(undefined) : surface;
+  }
+
+  /** The card as at this computer, but for changes of rules: from a paired one it saves only a rule it offers, and none that lets a command run without isolation. */
+  private cardFor(surface: SurfaceRef, request: ApprovalRequest): ApprovalRequest {
+    if (!isRemoteSurface(surface)) return request;
+    return { ...request, offeredRulesOnly: true, ...(runsWithoutIsolation(request) && { noSavedAllow: true }) };
+  }
+
+  /** A sending error is thrown at once: the caller then refuses the request. */
+  private present(surface: SurfaceRef, request: ApprovalRequest, signal: AbortSignal): Promise<void> {
+    return Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, this.cardFor(surface, request), signal));
+  }
+
+  /** The remote connection that holds an allow of a command without isolation, or of the person's own browser or terminal, answered over it. */
+  connectionHolding(requestId: string, surface: SurfaceRef | undefined): RemoteControllerAuthority | undefined {
+    const entry = this.pending.get(requestId);
+    return entry !== undefined && (runsWithoutIsolation(entry) || entry.userOwnedSurface !== undefined) ? connectionOf(surface) : undefined;
+  }
+
+  /** Whether a conversation open on a paired computer waits for a card that is answered at this one. */
+  waitsAtThisComputer(isConversation: (sessionId: string) => boolean): boolean {
+    return [...this.pending.values()].some((entry) => {
+      const sessionId = entry.sessionId ?? entry.askedDuring;
+      return sessionId !== undefined && entry.rendererRequest !== undefined && entry.projectDelivery === undefined && isConversation(sessionId)
+        && isRemoteSurface(this.liveSurfaceFor(sessionId)) && !isRemoteSurface(entry.unattributedOwner ?? this.cardSurface(entry));
+    });
+  }
+
   hasRemoteToolApprovalRecipient(sessionId: string | undefined, authority: RemoteControllerAuthority | undefined): boolean {
     if (!sessionId || !authority || this.lifetime.signal.aborted || !isRemoteControllerBoundToSession(authority, sessionId)) return false;
     return [...this.pendingObservers].some(observer => observer.canReceiveToolApproval?.(sessionId, authority) === true);
@@ -1762,6 +1920,7 @@ export class ApprovalGate implements ApprovalPort {
       floorSessionPolicyEpoch,
       shellConversationSubject,
       shellConversationPolicyEpoch,
+      answerSessionId,
       hostTerminal,
       hostTerminalAfterExternalContent: _requestedAfterExternalContent,
       homeFolderRefused: _requestedHomeFolderRefused,
@@ -1779,6 +1938,7 @@ export class ApprovalGate implements ApprovalPort {
       onSettled,
       childProvenance,
       requestingAgentTitle: _requestedAgentTitle,
+      requestingComputer: _requestedComputer,
       runStage: _requestedRunStage,
       workBoardProjectApproval: _requestedProjectApproval,
       requestedOutputCard: _requestedOutputCard,
@@ -1793,7 +1953,7 @@ export class ApprovalGate implements ApprovalPort {
       gitBashRuleEnvironment,
       invocationToolUseId,
       ...request
-    } = req as ApprovalRequestInput & { humanOnlyFloor?: unknown; manualRerunApproval?: unknown; hostTerminalAfterExternalContent?: unknown; homeFolderRefused?: unknown; requestingAgentTitle?: unknown; runStage?: unknown; workBoardProjectApproval?: unknown; readjudication?: unknown; requestedOutputCard?: unknown };
+    } = req as ApprovalRequestInput & { humanOnlyFloor?: unknown; requestingComputer?: unknown; manualRerunApproval?: unknown; hostTerminalAfterExternalContent?: unknown; homeFolderRefused?: unknown; requestingAgentTitle?: unknown; runStage?: unknown; workBoardProjectApproval?: unknown; readjudication?: unknown; requestedOutputCard?: unknown };
     if (toolApprovalWait !== undefined && !isIssuedToolApprovalWait(toolApprovalWait)) {
       return rejectBeforeAnswer("Approval execution budget was not issued by the host");
     }
@@ -1832,11 +1992,15 @@ export class ApprovalGate implements ApprovalPort {
         ...(target === undefined ? {} : { target }), ...(canonicalTarget === undefined ? {} : { canonicalTarget }) };
     }
     const ruleAsk = pendingRuleAsk(req, this);
-    const forceExplicit = ruleAsk !== undefined || requestedForceExplicit || childProvenance !== undefined || requestedOutput !== undefined;
+    // A helper of a conversation answers to it, so its card offers what the conversation's own does; any other child asks for once.
+    const forceExplicit = ruleAsk !== undefined || requestedForceExplicit || childProvenance !== undefined && answerSessionId === undefined || requestedOutput !== undefined;
     if ((requestedUserOwnedSurface !== undefined && (!isUserOwnedSurface(requestedUserOwnedSurface) || !req.sessionId)) ||
       (requestedSurfaceReviewFallback !== undefined && (requestedSurfaceReviewFallback !== true || requestedUserOwnedSurface === undefined))) {
       return rejectBeforeAnswer("Invalid user-owned surface approval");
     }
+    // A card the host forces to the person may still offer the conversation, never always; every other reason to force a card keeps it at once.
+    const conversationAnswerOffered = ruleAsk === undefined && requestedOutput === undefined && (childProvenance === undefined || answerSessionId !== undefined)
+      && req.allowedChoices?.includes("allow-session") === true && !req.allowedChoices.includes("allow-always");
     const userOwnedSurface = !forceExplicit && req.category === "tool" && (req.kind === undefined || req.kind === "tool" || req.kind === "out-of-allowed-dir")
       ? requestedUserOwnedSurface : undefined;
     if (requestedUserOwnedSurface !== undefined && req.evaluationContext?.headless === true) {
@@ -1953,7 +2117,7 @@ export class ApprovalGate implements ApprovalPort {
     const gitBashHost = isGitBashHostPlan(executionPlanAudit);
     if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless ||
         (ownerUnattended || turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true) && !this.hasToolApprovalRecipient(req.sessionId) ||
-        remoteControllerAuthority !== undefined || req.trustOrigin === "tailnet-surface" || req.trustOrigin === "platform-bridge")) {
+        !isRemoteConnection(remoteControllerAuthority) && (remoteControllerAuthority !== undefined || isRemoteUserOrigin(req.trustOrigin)))) {
       return rejectBeforeAnswer(NO_APPROVER_MESSAGE, request, executionPlanAudit);
     }
     const gitBashPlan = gitBashHost ? oneShotPermitBinding?.plan : undefined;
@@ -2104,6 +2268,7 @@ export class ApprovalGate implements ApprovalPort {
       ...(runStage === undefined ? {} : { runStage }),
       ...(readjudication === undefined ? {} : { args: JSON.parse(exactCanonicalStringify(req.args)) }),
       ...(requestingAgentTitle === undefined ? {} : { requestingAgentTitle: maskSensitiveData(requestingAgentTitle).masked.slice(0, 240) }),
+      ...(remoteControllerAuthority?.kind === "own-computer" ? { requestingComputer: remoteControllerAuthority.computer } : {}),
       ...(hostTerminal?.afterExternalContent === true ? { hostTerminalAfterExternalContent: true as const } : {}),
       ...(isAveHomeConfigurationRefused(aveHome()) ? { homeFolderRefused: true as const } : {}),
       ...(userOwnedSurface === undefined ? {} : { userOwnedSurface }),
@@ -2131,7 +2296,7 @@ export class ApprovalGate implements ApprovalPort {
           }
         : {}),
       allowedChoices:
-        ruleAsk?.conversation ? ["allow-once", "allow-session", "deny-once"]
+        ruleAsk?.conversation || conversationAnswerOffered ? ["allow-once", "allow-session", "deny-once"]
           : userOwnedSurface !== undefined || hostTerminal !== undefined || forceExplicit
             ? ["allow-once", "deny-once"]
             : req.allowedChoices,
@@ -2149,7 +2314,7 @@ export class ApprovalGate implements ApprovalPort {
     const canDeliverRemotely = () => req.category === "tool" && (req.kind === undefined || req.kind === "tool") &&
       hostTerminal === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" &&
       this.hasRemoteToolApprovalRecipient(req.sessionId, remoteControllerAuthority);
-    if (deliveryProject === undefined && this.liveSurfaceFor(fullReq.sessionId) === null && !canDeliverToPhone() && !canDeliverRemotely()) {
+    if (deliveryProject === undefined && this.cardSurface(fullReq) === null && !canDeliverToPhone() && !canDeliverRemotely()) {
       if (isAborted()) return denyForAbortedTurn(fullReq, executionPlanAudit);
       const headless = this.headlessDenied !== undefined;
       logPermissionEvent("approval_surface_unavailable", {
@@ -2240,8 +2405,8 @@ export class ApprovalGate implements ApprovalPort {
       let detachOwnerRelease: (() => void) | undefined;
       let checkRecipients: ReturnType<typeof setInterval> | undefined;
       let outputEntry: PendingEntry["requestedOutput"];
-      // The renderer the card was sent to; the settle announcement reaches it and whichever renderer shows the session by then.
-      let sentTo: SurfaceRef | null = null;
+      const sent: PendingEntry["sent"] = { to: null };
+      const askedDuring = fullReq.sessionId === undefined ? currentTurnSessionId() : undefined;
       const presentation = new AbortController();
       const projectDelivery: PendingEntry["projectDelivery"] = deliveryProject === undefined ? undefined : { project: deliveryProject, recipient: null };
       const settle = (decision: ApprovalDecision, refusedRecipient?: SurfaceRef): void => {
@@ -2268,7 +2433,7 @@ export class ApprovalGate implements ApprovalPort {
         // Ownership contract errors still propagate on reads and answers.
         resolve(decision);
         this.notifyConversationInputHoldChanged();
-        const recipients = [projectDelivery?.recipient ?? sentTo, ...refetchers, toastSurface];
+        const recipients = [projectDelivery?.recipient ?? sent.to, ...refetchers, toastSurface];
         const resolution = outputEntry && !outputEntry.appControl ? outputEntry.resolvedBy ?? "expired" : undefined;
         this.announceSettledToRenderer(fullReq.id, recipients.filter(recipient => recipient !== refusedRecipient), resolution);
         if (refusedRecipient && recipients.includes(refusedRecipient)) {
@@ -2276,7 +2441,7 @@ export class ApprovalGate implements ApprovalPort {
         }
         if (projectDelivery) return;
         try {
-          const currentOwner = this.liveSurfaceFor(fullReq.sessionId);
+          const currentOwner = this.cardSurface(fullReq);
           if (currentOwner && currentOwner !== refusedRecipient && !recipients.includes(currentOwner) &&
               (decision.reasonCode !== "approval-recipient-unresponsive" || !isApprovalRendererUnresponsive(currentOwner))) {
             this.announceSettledToRenderer(fullReq.id, [currentOwner]);
@@ -2339,6 +2504,8 @@ export class ApprovalGate implements ApprovalPort {
       const extensionRows = fullReq.kind === "extension-start" ? extensionStartApprovalRows(fullReq.args) ?? [] : undefined;
       const trustedWindowsStartIds = new Set(extensionRows?.filter(row => row.trustedWindows !== undefined).map(row => row.id));
       this.pending.set(fullReq.id, {
+        ...(askedDuring === undefined ? {} : { askedDuring }),
+        sent,
         ...(outputEntry === undefined ? {} : { requestedOutput: outputEntry }),
         ...(ruleAsk === undefined ? {} : { explicitAskRule: true as const }),
         ...(defersAllowSaves ? { defersAllowSaves: true as const } : {}),
@@ -2399,6 +2566,7 @@ export class ApprovalGate implements ApprovalPort {
         ...(gitBashExecutable === undefined ? {} : { gitBashExecutable }),
         ...(floorSessionGrant !== undefined && shellRule?.sessionAllowed === true ? { floorSessionGrant } : {}),
         ...(shellConversationGrant !== undefined && shellRule?.conversationAllowed === true ? { shellConversationGrant } : {}),
+        ...(answerSessionId === undefined ? {} : { answerSessionId }),
         verifiedShellCommand,
         hostShellExecutionPlan: gitBashPlan ?? hostShellExecutionPlan,
         ...(invocationToolUseId === undefined ? {} : { invocationToolUseId }),
@@ -2524,7 +2692,9 @@ export class ApprovalGate implements ApprovalPort {
       let surfaceUnavailable = false;
       try {
         // Resolve the live owner again before sending; a conversation may have moved.
-        const surface = this.liveSurfaceFor(fullReq.sessionId);
+        // What an extension asks for during a turn names no conversation; it goes to the paired computer that shows the turn's.
+        const during = askedDuring !== undefined && fullReq.source === "mcp" && fullReq.kind === "agent-action" ? this.liveSurfaceFor(askedDuring) : null;
+        const surface = isRemoteSurface(during) ? during : this.cardSurface(fullReq);
         if (!surface) {
           if (canDeliverToPhone() || canDeliverRemotely()) return;
           surfaceUnavailable = true;
@@ -2532,7 +2702,7 @@ export class ApprovalGate implements ApprovalPort {
         }
         if (this.lifetime.signal.aborted || !this.pending.has(fullReq.id)) return;
         if (this.refuseUnresponsiveDelivery(fullReq.id, parked, surface)) return;
-        if (fullReq.sessionId === undefined) {
+        if (fullReq.sessionId === undefined || !sameSurface(surface, this.liveSurfaceFor(fullReq.sessionId))) {
           const handoff = (previous: SurfaceRef): void => {
             if (this.pending.get(fullReq.id) !== parked || !sameSurface(parked.unattributedOwner, previous)) return;
             try {
@@ -2541,16 +2711,16 @@ export class ApprovalGate implements ApprovalPort {
               if (this.refuseUnresponsiveDelivery(fullReq.id, parked, next)) return;
               parked.unattributedOwner = next;
               this.announceSettledToRenderer(fullReq.id, [previous]);
-              sentTo = next;
-              void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(next, maskedSignedReq, presentation.signal))
+              sent.to = next;
+              void this.present(next, maskedSignedReq, presentation.signal)
                 .catch(error => denySendFailure(error, true));
             } catch (error) { denySendFailure(error, true); }
           };
           parked.unattributedOwner = surface;
           detachOwnerRelease = observeRelease(handoff);
         }
-        sentTo = surface;
-        void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, maskedSignedReq, presentation.signal))
+        sent.to = surface;
+        void this.present(surface, maskedSignedReq, presentation.signal)
           .catch(error => { if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(error, true); });
       } catch (sendErr) {
         if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(sendErr, surfaceUnavailable);
@@ -2605,7 +2775,7 @@ export class ApprovalGate implements ApprovalPort {
     if (!identityCurrent) return this.refuseRevokedController(requestId, entry);
     return typeof answerer === "string"
       ? this.resolveDecision(requestId, decision, answerer, false, undefined, true)
-      : this.resolveDecision(requestId, decision, "desk", true, answerer.surface, true);
+      : this.resolveDecision(requestId, decision, isRemoteSurface(answerer.surface) ? "paired-computer" : "desk", true, answerer.surface, true);
   }
 
   private refuseRevokedController(requestId: string, entry: PendingEntry): ApprovalDecision {
@@ -2645,7 +2815,7 @@ export class ApprovalGate implements ApprovalPort {
   private isRendererOwner(entry: PendingEntry, contents: SurfaceRef | undefined): boolean {
     if (!isSurfaceAttached(contents)) return false;
     if (entry.projectDelivery) return this.ownsProjectDelivery(entry.projectDelivery, contents);
-    return sameSurface(entry.unattributedOwner ?? this.liveSurfaceFor(entry.sessionId), contents);
+    return sameSurface(entry.unattributedOwner ?? this.cardSurface(entry), contents);
   }
 
   // Request-bound renderer operations (answers, remembered choices and scope
@@ -2675,10 +2845,10 @@ export class ApprovalGate implements ApprovalPort {
     entry.rendererRequest = { ...entry.rendererRequest, extensionStartAnswered: Object.fromEntries(answered) };
     try {
       const delivery = entry.projectDelivery;
-      const surface = delivery ? delivery.recipient : this.liveSurfaceFor(entry.sessionId);
+      const surface = delivery ? delivery.recipient : entry.unattributedOwner ?? this.cardSurface(entry);
       if (delivery && (!surface || !this.ownsProjectDelivery(delivery, surface))) return;
       if (isSurfaceAttached(surface)) {
-        void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, entry.rendererRequest, entry.presentationSignal))
+        void this.present(surface, entry.rendererRequest, entry.presentationSignal)
           .catch(error => { this.settleUnattendedPresentationFailure(requestId, entry, error); });
       }
     } catch (error) {
@@ -2707,6 +2877,9 @@ export class ApprovalGate implements ApprovalPort {
       // damage the owner's pending request, even with valid signed contents.
       return null;
     }
+    const connection = this.connectionHolding(requestId, responder);
+    // The card there does not offer it; the request stays open for the person.
+    if (connection !== undefined && decision.choice === "allow-always") return null;
     // Tailnet answers need a fresh owner-identity probe; a synchronous answer path for them is a host contract violation, not a revoked controller.
     if (entry.remoteControllerAuthority?.kind === "tailnet-controller" && !identityRefreshed) throw new ApprovalFreshIdentityRequiredError(requestId);
     if (!isRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId)) {
@@ -2919,6 +3092,7 @@ export class ApprovalGate implements ApprovalPort {
         output.invocation.recordWinner(outputAnswer ?? { isCurrent: desktopCurrent, refreshCurrent: async () => desktopCurrent() });
       }
     }
+    if (connection !== undefined) bindAnswerConnection(resolvedDecision, connection);
     if (nativeRenderer && entry.userOwnedSurface !== undefined && entry.sessionId !== undefined && resolvedDecision.choice === "allow-once" && isUserOwnedSurfaceChoice(resolvedDecision.userOwnedSurfaceChoice)) {
       this.approvedSurfaceChoices.set(resolvedDecision, { sessionId: entry.sessionId, surface: entry.userOwnedSurface, choice: resolvedDecision.userOwnedSurfaceChoice });
     }
@@ -3009,6 +3183,8 @@ export class ApprovalGate implements ApprovalPort {
     persistentAllowAllowed: boolean;
     runStage: ApprovalRequest["runStage"];
     sessionId: string | undefined;
+    /** Whose answer "for this conversation" is: the conversation a helper works for, otherwise the asking session. */
+    answerSessionId: string | undefined;
     projectCwd: string | undefined;
     shellRule: ShellRuleApproval | undefined;
     shellRuleProjectRoot?: ProjectRuleRootBinding;
@@ -3038,6 +3214,7 @@ export class ApprovalGate implements ApprovalPort {
       persistentAllowAllowed: entry.persistentAllowAllowed,
       runStage: entry.runStage,
       sessionId: entry.sessionId,
+      answerSessionId: entry.answerSessionId?.() ?? entry.sessionId,
       projectCwd: entry.projectCwd,
       shellRule: entry.shellRule,
       ...(entry.shellRuleProjectRoot === undefined ? {} : { shellRuleProjectRoot: entry.shellRuleProjectRoot }),
@@ -3073,6 +3250,32 @@ export class ApprovalGate implements ApprovalPort {
     return null;
   }
 
+  /** A conversation moved to another window: its cards leave the old one, and the new one shows them. Nobody else can answer them then. */
+  refreshRecipients(): void {
+    for (const [requestId, entry] of this.pending) {
+      if (entry.rendererRequest === undefined || entry.projectDelivery || entry.unattributedOwner || !entry.sent.to) continue;
+      const next = this.cardSurface(entry);
+      // One that stays here stays in the window that shows it.
+      if (!sameSurface(next, this.liveSurfaceFor(entry.sessionId))) {
+        entry.unattributedOwner = entry.sent.to;
+        continue;
+      }
+      if (!next || sameSurface(next, entry.sent.to)) continue;
+      const readers = [entry.sent.to, ...this.refetchedBy.get(requestId) ?? []].filter((reader) => !sameSurface(reader, next));
+      this.refetchedBy.delete(requestId);
+      entry.sent.to = next;
+      this.announceSettledToRenderer(requestId, readers);
+      void this.present(next, entry.rendererRequest, entry.presentationSignal)
+        // The window that opens the conversation asks for its cards as well.
+        .catch(() => logPermissionEvent("approval_notification_owner_failed", {
+          requestId: permissionLogId(requestId, "uuid"),
+          sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
+          tool: permissionLogId(entry.toolName),
+        }, "warn"));
+    }
+    this.notifyConversationInputHoldChanged();
+  }
+
   // Pending cards for this renderer's current recipients. Reloaded or moved conversations recover their signed cards without disclosing other windows' requests.
   listPendingRendererRequests(surface: SurfaceRef): ApprovalRequest[] {
     const recipient = registeredSurface(surface);
@@ -3081,7 +3284,7 @@ export class ApprovalGate implements ApprovalPort {
     for (const [id, entry] of this.pending) {
       if (entry.rendererRequest === undefined) continue;
       if (!this.isRendererOwner(entry, recipient)) continue;
-      out.push(entry.rendererRequest);
+      out.push(this.cardFor(recipient, entry.rendererRequest));
       // The reader now draws this card too; tell it when the request settles.
       const readers = this.refetchedBy.get(id) ?? new Set<SurfaceRef>();
       readers.add(recipient);

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { setLocale } from "../../i18n/index.js";
 import { SessionSearchIndex } from "../session-search-index.js";
 import { formatAgentPluginTemplatePrompt } from "../../shared/agent-plugin-prompt.js";
 
@@ -25,6 +26,31 @@ afterEach(async () => {
   mm.stopPersistentContextWatcher();
   mm.sessions.closeSearchIndex();
   await cleanupTmpDir(dir);
+});
+
+describe("the preferences file of a new profile", () => {
+  afterEach(() => setLocale("en"));
+
+  it.each([["en", "Answer in the language of the request"], ["ko", "요청에 쓰인 언어로 답변"]])("asks in %s for the language of the request", async (locale, line) => {
+    setLocale(locale);
+    const home = mkdtempSync(join(tmpdir(), "ave-default-preferences-"));
+    const fresh = new MemoryManager({ aveDir: home });
+    const content = readFileSync(join(home, "user-preferences.md"), "utf8");
+    fresh.stopPersistentContextWatcher();
+    fresh.sessions.closeSearchIndex();
+    await cleanupTmpDir(home);
+    expect(content).toContain(`- ${line}\n`);
+    expect(content).not.toMatch(/Korean|한국어/);
+  });
+
+  it("leaves a file that is there as it is", () => {
+    const path = join(dir, "user-preferences.md");
+    writeFileSync(path, "- Answer in Korean\n");
+    const again = new MemoryManager({ aveDir: dir });
+    again.stopPersistentContextWatcher();
+    again.sessions.closeSearchIndex();
+    expect(readFileSync(path, "utf8")).toBe("- Answer in Korean\n");
+  });
 });
 
 describe("MemoryManager.searchMemoryEntries", () => {

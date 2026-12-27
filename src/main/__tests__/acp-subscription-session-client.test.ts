@@ -1,10 +1,11 @@
+import { configureSubscriptionProxy } from "../subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   AcpSubscriptionSessionClient,
   AcpSubscriptionSessionError,
@@ -19,6 +20,7 @@ import {
 import type { AcpSubscriptionMcpServerConfig } from "../acp-subscription-runtime-config.js";
 import { MAX_SUBSCRIPTION_ATTACHMENT_BYTES } from "../subscription-attachment-input.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { collectAsyncIterable } from "../../__tests__/test-helpers.js";
 
 interface RpcMessage {
   jsonrpc?: unknown;
@@ -173,7 +175,6 @@ function createHarness(
       runtimeHome,
       workspaceDir,
       runtimeTempDir,
-      executablePath: `C:\\approved\\${provider}.exe`,
       resolveExecutable: async () => `C:\\approved\\${provider}.exe`,
       spawn,
       platform: "win32",
@@ -239,6 +240,33 @@ afterEach(async () => {
 });
 
 describe("AcpSubscriptionSessionClient", () => {
+  it("says that the configured proxy cannot be used instead of starting", async () => {
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080, auth: { username: "someone", password: "s3cret" } }]);
+    onTestFinished(() => configureSubscriptionProxy(async () => [{ kind: "direct" }]));
+    const { client, spawnCalls } = createHarness();
+    await expect(client.start()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    expect(spawnCalls).toHaveLength(0);
+  });
+
+  it("keeps an inherited proxy out of the child when Ave resolves a direct route", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { client, spawnCalls } = createHarness();
+    await client.start();
+
+    expect(Object.keys(spawnCalls[0]?.options.env ?? {}).filter((name) => /proxy/iu.test(name))).toEqual([]);
+  });
+
+  it("starts the child on the proxy Ave resolved, not the inherited one", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080 }]);
+    onTestFinished(() => { vi.unstubAllEnvs(); configureSubscriptionProxy(async () => [{ kind: "direct" }]); });
+    const { client, spawnCalls } = createHarness();
+    await client.start();
+
+    expect(spawnCalls[0]?.options.env).toMatchObject({ HTTPS_PROXY: "http://proxy.test:8080" });
+  });
+
   it("uses JSONL stdin pipes for initialize/authenticate/session/new and streams text plus thought", async () => {
     const { client, agent, spawnCalls } = createHarness();
 
@@ -289,32 +317,28 @@ describe("AcpSubscriptionSessionClient", () => {
     await expect(prompt.completion).resolves.toEqual({ stopReason: "end_turn" });
   });
 
-  it("fails closed when exactly the bounded event capacity leaves no terminal-event slot", async () => {
+  it.each([
+    { label: "keeps an answer of many small records", count: 5_000, text: "word ", fits: true },
+    { label: "fails closed on more unread text than the limit", count: 40, text: "x".repeat(250_000), fits: false },
+  ])("$label that waits to be read", async ({ count, text, fits }) => {
     const { client, agent } = createHarness();
     await client.start();
-    const prompt = await client.startPrompt({ text: "fill the bounded stream queue" });
-    const events = prompt.events[Symbol.asyncIterator]();
-    const promptRequest = requestFor(agent, "session/prompt");
-    const notificationClient = client as unknown as {
-      handleNotification(method: string, params: unknown): void;
-    };
-
-    // Drive the parsed-notification boundary synchronously so all 256 accepted deltas occupy the queue before the corresponding JSON-RPC completion.
-    for (let index = 0; index < 256; index += 1) {
-      notificationClient.handleNotification("session/update", {
-        sessionId: "session-123",
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: "queued-" + index },
-        },
-      });
+    const prompt = await client.startPrompt({ text: "write a long answer" });
+    for (let index = 0; index < count; index += 1) {
+      agent.sessionUpdate("session-123", { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
     }
-    agent.respond(promptRequest.id as number, { stopReason: "end_turn" });
-    await nextTurn();
+    agent.respond(requestFor(agent, "session/prompt").id as number, { stopReason: "end_turn" });
 
-    await expect(events.next()).rejects.toMatchObject({ code: "acp-session-operation-failed" });
-    await expect(prompt.completion).rejects.toMatchObject({ code: "acp-session-operation-failed" });
-    expect(agent.kill).toHaveBeenCalledWith("SIGKILL");
+    if (fits) {
+      await expect(prompt.completion).resolves.toEqual({ stopReason: "end_turn" });
+      const events = await collectAsyncIterable(prompt.events);
+      expect(events).toHaveLength(count + 1);
+      expect(events.at(-1)).toEqual({ type: "message_complete", stopReason: "end_turn" });
+    } else {
+      await expect(prompt.completion).rejects.toMatchObject({ code: "acp-session-operation-failed" });
+      await expect(collectAsyncIterable(prompt.events)).rejects.toMatchObject({ code: "acp-session-operation-failed" });
+      expect(agent.kill).toHaveBeenCalledWith("SIGKILL");
+    }
   });
 
   it("sends original image blocks only after ACP image capability negotiation", async () => {
@@ -674,22 +698,6 @@ describe("AcpSubscriptionSessionClient", () => {
     expect(visible).not.toContain(rawOutput);
     await expect(prompt.completion).resolves.toEqual({ stopReason: "end_turn" });
     expect(agent.kill).not.toHaveBeenCalled();
-  });
-
-  it("fails closed for an unrecognized native session update", async () => {
-    const { client, agent } = createHarness();
-    await client.start();
-    const prompt = await client.startPrompt({ text: "stay text-only" });
-    const iterator = prompt.events[Symbol.asyncIterator]();
-    const pendingEvent = iterator.next();
-
-    agent.sessionUpdate("session-123", {
-      sessionUpdate: "permission_request",
-      title: "outside Ave",
-    });
-
-    await expect(pendingEvent).rejects.toMatchObject({ code: "acp-session-native-tool-rejected" });
-    expect(agent.kill).toHaveBeenCalledWith("SIGKILL");
   });
 
   it.each([

@@ -5,7 +5,7 @@ import type { ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage, LLMVendor, StreamEvent } from "../llm/types.js";
 import type { CompactWithBoundaryResult } from "../structured-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
-import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { unusedNetworkFetch, unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { makeConversationPermissionDeps, makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 
 export function makeConversationLoopSettings(
@@ -99,6 +99,7 @@ export function makeConversationLoopDeps(
     memoryManager: makeConversationLoopMemoryManager(),
     memoryReviewer: makeConversationLoopMemoryReviewer(),
     networkFetch: unusedNetworkFetch,
+    providerFetch: unusedProviderFetch,
     ...makeConversationPermissionDeps(),
     ...overrides,
   };

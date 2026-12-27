@@ -1,5 +1,5 @@
 import "../../../../../test/renderer/setup.js";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLocale, setLocale } from "../../../../i18n/runtime.js";
 import type { TelegramConnectionSnapshot } from "../../../../shared/telegram-connection.js";
@@ -108,9 +108,25 @@ describe("TelegramConnectionContent", () => {
   it("shows the registered owner ID and explains that changing it removes old shares", async () => {
     const { api } = makeApi(snapshotOf());
     render(<TelegramConnectionContent api={api} />);
-    expect(await screen.findByTestId("telegram-connection-owner-user-id")).toHaveValue("123456789");
+    await waitFor(() => expect(screen.getByTestId("telegram-connection-owner-user-id")).toHaveValue("123456789"));
     expect(screen.getByTestId("telegram-connection-owner-form")).toHaveTextContent("Changing it removes the current pairing and conversation shares");
     expect(screen.getByTestId("telegram-connection-save-owner")).toBeDisabled();
+  });
+
+  it("keeps a field on screen while a connection event reads the connection again", async () => {
+    const { api } = makeApi(snapshotOf());
+    let changed: () => void = () => {};
+    vi.mocked(api.telegramConnection.onChanged).mockImplementation((listener) => { changed = listener as () => void; return () => undefined; });
+    render(<TelegramConnectionContent api={api} />);
+    const field = await screen.findByTestId("telegram-connection-owner-user-id");
+    field.focus();
+    let answer: (value: { ok: true; snapshot: TelegramConnectionSnapshot }) => void = () => {};
+    vi.mocked(api.telegramConnection.snapshot).mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    act(() => changed());
+    expect(screen.queryByTestId("telegram-connection-loading")).toBeNull();
+    expect(field).toHaveFocus();
+    await act(async () => { answer({ ok: true, snapshot: snapshotOf({ state: "connected-unpaired", botUsername: "my_assistant_bot" }) }); });
+    expect(field).toHaveFocus();
   });
 
   it("keeps remote sharing available without an automatic approval grant", async () => {

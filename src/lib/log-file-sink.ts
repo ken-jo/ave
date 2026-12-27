@@ -1,5 +1,6 @@
 /** Use an in-process async sink because packaged worker entry resolution fails. Create private POSIX files at open; Windows confidentiality relies on inherited home ACLs. */
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -240,6 +241,13 @@ function resolveActiveSeq(dir: string, dateStr: string, maxBytes: number): numbe
     /* On stat failure, reuse the highest sequence. */
   }
   return highest;
+}
+
+/** Append one record to the active file before returning. The log folder must exist. */
+export function appendLogRecordSync(dir: string, record: Record<string, unknown>): void {
+  const dateStr = utcDateKey();
+  const path = join(dir, seqFileName(dateStr, resolveActiveSeq(dir, dateStr, LOG_MAX_BYTES)));
+  appendFileSync(path, `${JSON.stringify(record)}\n`, { mode: PRIVATE_FILE_MODE });
 }
 
 export interface LogFileSinkOptions {

@@ -1,3 +1,4 @@
+import type { ProviderFetch } from "../llm/marketplace-provider-fetch.js";
 import type { LLMVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import type {
   GenericMessage,
@@ -19,7 +20,7 @@ import type { RequestInputProjection } from "../request-input-projection.js";
 import type { CompressionStatus } from "../../shared/compact-status.js";
 import type { FallbackStatus } from "../llm/vercel/fallback-chain.js";
 import type { ToolCallMeta } from "../../tools/executor.js";
-import type { ToolOutputOptions } from "../../tools/executor-contract.js";
+import type { ConversationAnswers, ToolOutputOptions } from "../../tools/executor-contract.js";
 import type { ChatInputOrigin, GuidanceDropReason, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolSource } from "../../tools/types.js";
@@ -38,7 +39,6 @@ import type { RationaleCoordinatorFactory } from "./rationale-conversation-orche
 import type { ExecutionMode } from "../../shared/permission-mode.js";
 import type {
   ApprovalSurface,
-  AuthorizationRequiredState,
   UnattendedTurnAuthority,
 } from "../../shared/authorization-required.js";
 
@@ -71,6 +71,8 @@ export type TurnDecisionKind =
   | "tool_schema.drop"
   // Malformed argument calls receive an error result instead of execution.
   | "tool_call.invalid_arguments"
+  // A call_tool that names no offered tool, or whose arguments do not fit the one it names.
+  | "tool_call.not_passed_on"
   | "length.continuation"
   | "reasoning_only.continuation"
   | "tool_search"
@@ -111,6 +113,8 @@ export interface TurnCallbacks {
     uiPayload: import("../../mcp/types.js").McpUiPayload | undefined,
     durationMs: number,
   ) => void;
+  /** The host refused this call: a rule, a declined or unanswered question. */
+  onToolRefused?: (name: string) => void;
   onAssistantRound?: (round: {
     roundIndex: number;
     text: string;
@@ -158,6 +162,7 @@ export interface TurnCallbacks {
   }) => void;
   // Recovery exhaustion requires a persistent renderer notice that manual intervention is needed.
   onRecoveryExhausted?: () => void;
+  /** The model changed in a running conversation: unreachable without a `cause`, else moved up by the orchestrator. */
   onFallback?: (from: string, to: string) => void;
   onLlmStatus?: (status: FallbackStatus) => void;
 
@@ -171,6 +176,13 @@ export interface TurnCallbacks {
 }
 
 export type CommandReplay = NonNullable<RunTurnOptions["replay"]> & { signal: AbortSignal };
+
+/** A task as the parent of a sub-agent wrote it. */
+export interface DelegatedTask {
+  text: string;
+  /** The parent had read outside content, or could have, when it wrote this. */
+  fromOutside: boolean;
+}
 
 export interface RunTurnOptions {
   /** The host-resolved allow-list for a scheduled wake of an open conversation. */
@@ -188,6 +200,8 @@ export interface RunTurnOptions {
   sessionIdOverride?: string;
   // Spawn depth must reach execution so nested agent_spawn calls are refused.
   spawnDepth?: number;
+  /** What a parent wrote for this sub-agent, which picks its model by it. Absent where the model is not to be picked. */
+  delegatedTask?: DelegatedTask;
   stageSubAgents?: true;
   approvalReasonPrefix?: string;
   // Remote-controller authority is host-owned and never parsed from input.
@@ -199,6 +213,8 @@ export interface RunTurnOptions {
   initialGuidanceDisplayText?: string;
   // Stamp the row actually holding child reports so reload cannot misattribute them to the user.
   subAgentReport?: { title?: string };
+  /** The host knows that every child report in this turn's input comes from helpers of this conversation that took in nothing but files. */
+  reportsOnlyFileReads?: true;
   /** Caller-chosen id for the turn's host-injected input row (initial guidance or an agent message), so the caller can
    * ask afterwards whether the row stayed: committed, or kept by a failed turn that sent it. */
   hostInjectionId?: string;
@@ -236,7 +252,6 @@ export type TurnStopReason =
   // Input-required ends the loop; continuation rehydrates persisted state rather than parking a coroutine.
   | "input-required"
   // Authorization-required is terminal without a local approval surface; retries cannot repair authority.
-  | "authorization-required"
   // Blocking hook refusal occurs before the model receives the prompt.
   | "blocked";
 
@@ -263,9 +278,10 @@ export interface TurnResult {
   /** The session's project work was revoked; queued input must be discarded. */
   projectWorkRevoked?: true;
   inputRequired?: TurnInputRequired;
-  authorizationRequired?: AuthorizationRequiredState;
   /** The tool trust origin when the turn ended. Set only by a turn that ran to its end; absent means unknown, never clean. */
   endTrustOrigin?: import("../../tools/types.js").ToolTrustOrigin;
+  /** The turn worked for a person's conversation and took in nothing of others but what its file reads returned. */
+  onlyFileReads?: true;
 }
 
 export interface ConversationLoopDeps {
@@ -325,6 +341,9 @@ export interface ConversationLoopDeps {
   // Session and profile overrides replace API model selection; verify subscription candidates against the live catalog.
   // Runtimes without model selection retain their persisted defaults.
   modelOverride?: string;
+  /** A person's own chat, whose model may follow its task (see orchestrator.ts). Never a routine, a sub-agent or a side chat. */
+  picksModelByTask?: boolean;
+  isSubscriptionConnected?: import("./active-chat-model.js").SubscriptionConnectionReader;
   // Intersect forced scope and plugin activations with this hard allowlist.
   allowedPluginIds?: ReadonlySet<string>;
   // Background writes must ask and cannot rely on automatic or cached allows.
@@ -335,6 +354,8 @@ export interface ConversationLoopDeps {
   stripRoutineSummary?: boolean;
   // Approval UI capability is independent of routine tool scope.
   approvalSurface?: ApprovalSurface;
+  /** A helper the person's turn started: what was allowed in that conversation. */
+  helpedConversation?: ConversationAnswers;
   additionalDirectories?: readonly string[];
   getAdditionalDirectories?: () => readonly string[];
   isDefaultProjectRoot?: (projectRoot: string) => boolean;
@@ -364,7 +385,7 @@ export interface ConversationLoopDeps {
   notificationService?: { fire(cue: import("../../main/notification-service.js").FireOptions): void | Promise<void> };
   // Tool audits append to the shared authenticated chain.
   rewireReviewerAgent?: () => Promise<void>;
-  llmFetch?: typeof fetch;
+  providerFetch: ProviderFetch;
   // Require host outbound transport so guarded calls honor machine proxy and trust-store configuration.
   networkFetch: typeof fetch;
   // Missing tracer means no provider registration or span allocation.
@@ -403,16 +424,16 @@ export interface ToolScope {
   sessionId?: string;
   activePluginIds: Set<string>;
 
-  activeToolNames: Set<string>;
-  forcedToolNames: Set<string>;
+  /** Named by a fixed list: always in the tool list. */
+  loadedToolNames?: ReadonlySet<string>;
   includeBuiltins: boolean;
   // Arbitrary model-chosen egress is off for unattended lanes.
   includeEgress: boolean;
   includeMcp: boolean;
-  // Eager mode exposes all eligible schemas; deferral loads active names and catalogs the remainder.
+  // At or above the exposure ceiling extension and MCP tools stay out of the tool list; see call_tool.
   deferral: boolean;
-  // Builtins whose window surface was absent at turn start; independent of `deferral`, fixed for the turn.
-  deferredBuiltinNames?: ReadonlySet<string>;
+  // Builtins with `onDemand` stay out of the tool list too; decided by the kind of run.
+  holdBuiltins: boolean;
   // Plugins scoped by a user-selected plugin prompt for this turn only; excluded from carried scope.
   turnOnlyPluginIds?: Set<string>;
 }
@@ -422,7 +443,7 @@ export interface ToolExposureMetrics {
   loadedToolSourceCounts: ToolSourceCounts;
   deferredCatalogCount: number;
   deferredCatalogSourceCounts: Pick<ToolSourceCounts, "plugin" | "mcp">;
-  promotedToolNames: string[];
+  lookedUpToolNames: string[];
   loadedPluginIds: string[];
   loadedMcpServerIds: string[];
   deferredPluginIds: string[];

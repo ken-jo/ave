@@ -574,7 +574,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             {update.reasons.map((reason) => updateReasonLabel(t, reason)).join(" · ")}
           </span>
         )}
-        {update.failure && (
+        {update.failure && update.failure.attempts > 0 && (
           <span className="block text-muted-foreground" data-testid="git-marketplace:updates:attempts">
             {t("gitMarketplace.updates.attempts", { count: update.failure.attempts })}
           </span>

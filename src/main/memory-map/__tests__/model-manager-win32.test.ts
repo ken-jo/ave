@@ -1,25 +1,19 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createProviderTransport } from '../../provider-transport.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { promises as dns, type LookupAddress, type LookupAllOptions } from 'node:dns';
-import { EventEmitter } from 'node:events';
 import { lstat, mkdtemp, mkdir, writeFile, open, readFile, readdir, realpath, rm, symlink } from 'node:fs/promises';
-import type { ClientRequest, IncomingMessage } from 'node:http';
-import type { RequestOptions } from 'node:https';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
-import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TOOL_TIMEOUT_POLICY } from '../../../shared/tool-timeout-policy.js';
 import { deferred } from '../../../__tests__/support/deferred.js';
 import { LocalModelManager, verifyModelFolder } from '../model-manager-win32.js';
-import { downloadModelFile } from '../model-download-win32.js';
+import { createModelDownload } from '../model-download-win32.js';
 import { MemoryMapHostError } from '../errors.js';
-import { LOCAL_MODEL_REVISION, MODEL_FILES } from '../model-manifest.js';
+import { LOCAL_MODEL_REVISION, MODEL_FILES, modelFileUrl } from '../model-manifest.js';
 import { createModelManagerFixtures } from './model-manager-fixtures.js';
-const artifactRequest = vi.hoisted(() => vi.fn<(
-  url: URL, options: RequestOptions, respond: (incoming: IncomingMessage) => void,
-) => ClientRequest>());
-vi.mock('node:https', async importOriginal => ({ ...await importOriginal<typeof import('node:https')>(), request: artifactRequest }));
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual, realpath: vi.fn(actual.realpath), rm: vi.fn(actual.rm) };
@@ -28,16 +22,7 @@ const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 const { fixture, linkedFixture } = createModelManagerFixtures(LocalModelManager, roots);
 describe('local model lifecycle', () => {
-  it.each([
-    ['headers', 'upgrade'],
-    ['headers', 'status-101'],
-    ['headers', 'request-close'],
-    ['headers', 'socket-close'],
-    ['connect', 'timeout'],
-    ['connect', 'cancel'],
-    ['headers', 'timeout'],
-    ['headers', 'cancel'],
-  ] as const)('releases the manager during artifact %s on %s', async (phase, outcome) => {
+  it.each(['failure', 'timeout', 'cancel'] as const)('releases the manager when the artifact request ends in %s', async outcome => {
     const root = await mkdtemp(join(tmpdir(), 'memory-model-'));
     roots.push(root);
     const file = { name: MODEL_FILES[0].name, bytes: 5, sha256: createHash('sha256').update('model').digest('hex') };
@@ -46,6 +31,14 @@ describe('local model lifecycle', () => {
     await writeFile(join(existingPath, file.name), 'saved model');
     let savedPath = existingPath;
     const savePath = vi.fn((path: string) => { savedPath = path; });
+    const waiting = deferred<void>();
+    const sendWithHandoff = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        if (outcome === 'failure') reject(new TypeError('fetch failed'));
+        waiting.resolve();
+      }))
+      .mockImplementationOnce(async () => new Response('model'));
     const manager = new LocalModelManager({
       namespace: {
         dir: root,
@@ -55,83 +48,39 @@ describe('local model lifecycle', () => {
         createFile: name => open(join(root, name), 'wx'),
       },
       files: [file],
-      downloadFile: downloadModelFile,
+      downloadFile: createModelDownload(Object.assign(vi.fn<typeof fetch>(), { sendWithHandoff })),
       readPath: () => savedPath,
       savePath,
     });
-    const artifactDns: { lookup: (host: string, options: LookupAllOptions) => Promise<LookupAddress[]> } = dns;
-    const lookup = vi.spyOn(artifactDns, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
-    const waiting = deferred<void>();
-    const request = new EventEmitter();
-    const destroyRequest = vi.fn();
-    const destroySocket = vi.fn();
-    const socket = Object.assign(new EventEmitter(), { destroy: destroySocket });
-    const send = vi.fn(() => waiting.resolve());
-    const upgraded = Object.assign(Readable.from([]), { statusCode: 101, rawHeaders: [] });
-    const destroyIncoming = vi.spyOn(upgraded, 'destroy');
-    let respondToFirst: ((incoming: IncomingMessage) => void) | undefined;
-    artifactRequest.mockImplementationOnce((_url, options, respond) => {
-      respondToFirst = respond;
-      // The request can be destroyed on abort without emitting any further events.
-      options.signal?.addEventListener('abort', destroyRequest, { once: true });
-      queueMicrotask(() => {
-        request.emit('socket', socket);
-        if (phase === 'headers') socket.emit('secureConnect');
-        else waiting.resolve();
-      });
-      return Object.assign(request, { destroy: destroyRequest, end: send }) as unknown as ClientRequest;
-    }).mockImplementationOnce((_url, _options, respond) => {
-      const nextRequest = new EventEmitter();
-      const nextSocket = new EventEmitter();
-      queueMicrotask(() => {
-        nextRequest.emit('socket', nextSocket);
-        nextSocket.emit('secureConnect');
-      });
-      return Object.assign(nextRequest, {
-        end: () => respond(Object.assign(Readable.from([Buffer.from('model')]), {
-          statusCode: 200, rawHeaders: [],
-        }) as unknown as IncomingMessage),
-      }) as unknown as ClientRequest;
-    });
-    const completed = vi.fn();
     vi.useFakeTimers();
-    const first = manager.download().then(completed);
+    const first = manager.download();
     try {
       await waiting.promise;
-      expect(send).toHaveBeenCalledTimes(phase === 'headers' ? 1 : 0);
-      if (outcome === 'upgrade') {
-        destroySocket.mockImplementationOnce(() => {
-          socket.emit('error', new Error('Socket error during upgrade teardown'));
-        });
-        expect(() => request.emit('upgrade', upgraded, socket, Buffer.alloc(0))).not.toThrow();
-        expect(() => socket.emit('error', new Error('Late upgrade socket error'))).not.toThrow();
-      }
-      if (outcome === 'status-101') {
-        assert.ok(respondToFirst);
-        respondToFirst(upgraded as unknown as IncomingMessage);
-      }
-      if (outcome === 'request-close') request.emit('close');
-      if (outcome === 'socket-close') socket.emit('close');
       if (outcome === 'cancel') manager.cancel();
       if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.networkFetchDefaultMs);
       vi.useRealTimers();
-      await vi.waitFor(() => expect(completed).toHaveBeenCalledWith(expect.objectContaining({
-        status: 'failed', error: outcome === 'cancel' ? 'model-cancelled' : 'model-download-failed',
-      })), { timeout: 750 });
-      if (outcome === 'timeout' || outcome === 'cancel') expect(destroyRequest).toHaveBeenCalledOnce();
-      if (outcome === 'upgrade') expect(destroySocket).toHaveBeenCalledOnce();
-      if (outcome === 'status-101') expect(destroyIncoming).toHaveBeenCalledOnce();
+      expect(await first).toMatchObject({ status: 'failed', error: outcome === 'cancel' ? 'model-cancelled' : 'model-download-failed' });
       expect(savePath).not.toHaveBeenCalled();
-      expect(savedPath).toBe(existingPath);
       expect(await readFile(join(existingPath, file.name), 'utf8')).toBe('saved model');
       await expect(manager.download()).resolves.toMatchObject({ status: 'ready' });
       expect(savePath).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
-      if (!completed.mock.calls.length) request.emit('error', new Error('Release the stalled fixture'));
-      await first;
-      artifactRequest.mockReset();
-      lookup.mockRestore();
+    }
+  });
+
+  it('asks the configured proxy for the artifact host', async () => {
+    const connects: string[] = [];
+    const proxy = createServer().on('connect', (request, socket) => { connects.push(request.url ?? ''); socket.end('HTTP/1.1 502 No\r\n\r\n'); });
+    await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+    const { port } = proxy.address() as AddressInfo;
+    const transport = createProviderTransport({ env: () => ({}), resolveProxy: async () => `PROXY 127.0.0.1:${port}` });
+    try {
+      await expect(createModelDownload(transport.providerFetch('vendor'))(MODEL_FILES[0].name, new AbortController().signal, () => {})).rejects.toThrow();
+      expect(connects).toEqual([`${new URL(modelFileUrl(MODEL_FILES[0].name)).hostname}:443`]);
+    } finally {
+      await transport.close();
+      proxy.close();
     }
   });
 

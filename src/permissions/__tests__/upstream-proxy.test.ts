@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  basicAuthorization,
   bypassesProxy,
+  clearRejectedProxyCredentials,
   createUpstreamProxyRouter,
   describeUpstreamProxy,
   environmentProxyConfigured,
   environmentProxyFor,
   limitConcurrency,
+  markProxyCredentialsRejected,
   parseProxyUrl,
   parseStoredProxyCredentials,
   upstreamRoutesFor,
@@ -197,12 +200,29 @@ describe("upstreamRoutesFor", () => {
     expect(await upstreamRoutesFor(manual, https(host))).toMatchObject({ source: "manual-bypass", routes: [{ kind: "direct" }] });
   });
 
-  it("off: direct, whatever the environment says", async () => {
-    const result = await upstreamRoutesFor(deps({ settings: { mode: "off" }, envVars: { HTTPS_PROXY: "http://p:1" } }), https("example.com"));
-    expect(result.routes).toEqual([{ kind: "direct" }]);
-    expect(result.source).toBe("off");
+  it("holds back a password the proxy refused, for cached routes too, until it is cleared", async () => {
+    const settings = { ...DEFAULT_UPSTREAM_PROXY, mode: "manual" as const, manualUrl: "http://proxy.test:3128" };
+    let password = "old";
+    const upstream = createUpstreamProxyRouter({
+      settings: () => settings, env: () => ({}),
+      manualCredentials: async () => ({ username: "u", password, origin: "http://proxy.test:3128" }),
+    });
+    const refused = { routes: [], reason: "the proxy did not accept the user name or password" };
+    try {
+      expect(await upstream.router(https("example.com"))).toMatchObject({ routes: [{ auth: { username: "u", password: "old" } }] });
+      markProxyCredentialsRejected("proxy.test", 3128, basicAuthorization({ username: "u", password: "old" }));
+      expect(await upstream.router(https("example.com"))).toMatchObject(refused);
+      expect(await upstream.router(https("other.example"))).toMatchObject(refused);
+      // Another password is not the refused one.
+      password = "new";
+      upstream.invalidate();
+      expect(await upstream.router(https("example.com"))).toMatchObject({ routes: [{ auth: { username: "u", password: "new" } }] });
+      password = "old";
+      upstream.invalidate();
+      clearRejectedProxyCredentials();
+      expect(await upstream.router(https("example.com"))).toMatchObject({ routes: [{ auth: { username: "u", password: "old" } }] });
+    } finally { clearRejectedProxyCredentials(); }
   });
-
   it("system with a proxy environment: the environment decides, with credentials, NO_PROXY and the trusted opt-in", async () => {
     const env = { https_proxy: "http://u:p%40ss@proxy.test:3128", no_proxy: ".internal.test", HTTP_PROXY: "" };
     const resolveProxy = vi.fn(async () => "DIRECT");
@@ -246,8 +266,8 @@ describe("upstreamRoutesFor", () => {
   it("system with a SOCKS environment proxy: refused with the reason, not direct", async () => {
     const result = await upstreamRoutesFor(deps({ envVars: { ALL_PROXY: "socks5h://user:pw@s:1080" } }), https("example.com"));
     expect(result.routes).toEqual([]);
-    expect(result.reason).toBe("the proxy in ALL_PROXY is a SOCKS proxy, which the sandbox cannot use as an upstream");
-    expect(result.skipped).toEqual(["ALL_PROXY (a SOCKS proxy, which the sandbox cannot use as an upstream)"]);
+    expect(result.reason).toBe("the proxy in ALL_PROXY is a SOCKS proxy, which Ave cannot use as an upstream");
+    expect(result.skipped).toEqual(["ALL_PROXY (a SOCKS proxy, which Ave cannot use as an upstream)"]);
     expect(JSON.stringify(result)).not.toContain("pw");
   });
 
@@ -264,9 +284,9 @@ describe("upstreamRoutesFor", () => {
     expect((await upstreamRoutesFor(d, http("intranet.test"))).routes).toEqual([{ kind: "direct" }]);
     const nothing = await upstreamRoutesFor(d, https("socks.test"));
     expect(nothing.routes).toEqual([]);
-    expect(nothing.reason).toBe("the system proxy settings offer no route the sandbox can use (SOCKS proxies are not supported)");
+    expect(nothing.reason).toBe("the system proxy settings offer no route Ave can use (SOCKS proxies are not supported)");
     expect(nothing.skipped).toEqual([
-      "SOCKS5 s:1080 (a SOCKS proxy, which the sandbox cannot use as an upstream)",
+      "SOCKS5 s:1080 (a SOCKS proxy, which Ave cannot use as an upstream)",
       "PROXY bad (not a usable entry)",
     ]);
     expect(resolveProxy.mock.calls.map(([url]) => url)).toEqual([
@@ -318,7 +338,7 @@ describe("upstreamRoutesFor", () => {
     expect(await upstreamRoutesFor(manual, https("10.2.3.4"))).toMatchObject({ routes: [{ kind: "direct" }], source: "manual-bypass" });
     expect(await upstreamRoutesFor(manual, https("nas.lan"))).toMatchObject({ routes: [{ kind: "direct" }], source: "manual-bypass" });
     expect(await upstreamRoutesFor(deps({ settings: { mode: "manual", manualUrl: "socks5://s:1" } }), https("example.com")))
-      .toMatchObject({ routes: [], reason: "the upstream proxy in Settings is a SOCKS proxy, which the sandbox cannot use as an upstream" });
+      .toMatchObject({ routes: [], reason: "the upstream proxy in Settings is a SOCKS proxy, which Ave cannot use as an upstream" });
     expect(await upstreamRoutesFor(deps({ settings: { mode: "manual", manualUrl: "" } }), https("example.com")))
       .toMatchObject({ routes: [], reason: "the upstream proxy URL in Settings is not usable" });
   });
@@ -371,7 +391,7 @@ describe("createUpstreamProxyRouter", () => {
   });
 
   it("reads the settings live: a mode change applies on the next lookup after invalidate()", async () => {
-    let settings: UpstreamProxySettings = { ...DEFAULT_UPSTREAM_PROXY, mode: "off" };
+    let settings: UpstreamProxySettings = { ...DEFAULT_UPSTREAM_PROXY, mode: "system" };
     const { router, invalidate } = createUpstreamProxyRouter({ ...deps(), settings: () => settings });
     expect(await router(https("example.com"))).toEqual({ routes: [{ kind: "direct" }] });
     settings = { ...settings, mode: "manual", manualUrl: "http://m.test:3128" };
@@ -412,7 +432,7 @@ describe("createUpstreamProxyRouter", () => {
     expect(onSkipped).toHaveBeenCalledTimes(1);
     expect(onSkipped).toHaveBeenCalledWith({
       host: "example.com", port: 443, source: "system",
-      skipped: ["SOCKS5 s:1 (a SOCKS proxy, which the sandbox cannot use as an upstream)"],
+      skipped: ["SOCKS5 s:1 (a SOCKS proxy, which Ave cannot use as an upstream)"],
     });
   });
 });
@@ -492,7 +512,7 @@ describe("describeUpstreamProxy (Settings diagnostic)", () => {
 
   it("names a refusal", async () => {
     const diagnostic = await describeUpstreamProxy(deps({ resolveProxy: async () => "SOCKS s:1" }), "https://example.com/");
-    expect(diagnostic.refusal).toBe("the system proxy settings offer no route the sandbox can use (SOCKS proxies are not supported)");
+    expect(diagnostic.refusal).toBe("the system proxy settings offer no route Ave can use (SOCKS proxies are not supported)");
     expect(diagnostic.routes).toEqual([]);
   });
 });

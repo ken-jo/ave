@@ -91,9 +91,17 @@ export class UnattendedShellIsolationError extends Error {
   }
 }
 
+const jobProfiles = new Map<string, UnattendedIsolationProfile>();
+
+/** The shell of a job from another of the owner's computers is held to its folder in the same way, until the job is over. */
+export function holdJobShellProfile(sessionId: string, profile: UnattendedIsolationProfile): () => void {
+  jobProfiles.set(sessionId, profile);
+  return () => { jobProfiles.delete(sessionId); };
+}
+
 export function unattendedShellProfileOf(sessionId: string | undefined): UnattendedIsolationProfile | undefined {
   const entry = registeredUnattendedStageOf(sessionId);
-  if (!entry) return undefined;
+  if (!entry) return sessionId === undefined ? undefined : jobProfiles.get(sessionId);
   if (unattendedStageOf(sessionId) !== entry || !entry.isolation.proven || !entry.isolation.profile) {
     throw new UnattendedShellIsolationError();
   }

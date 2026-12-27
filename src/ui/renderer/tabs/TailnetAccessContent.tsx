@@ -47,6 +47,7 @@ function durationLabel(
     case "1h": return t("tailnetAccessTab.duration1h");
     case "8h": return t("tailnetAccessTab.duration8h");
     case "24h": return t("tailnetAccessTab.duration24h");
+    case "until-off": return t("tailnetAccessTab.durationUntilOff");
   }
 
   return value;
@@ -555,7 +556,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                         </p>
                         <p className="mt-0.5 text-dense text-muted-foreground">
                           {share.permission === "observe" ? t("tailnetAccessTab.observe") : t("tailnetAccessTab.control")}
-                          {` · ${t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(share.expiresAt, locale) })}`}
+                          {" · "}{share.expiresAt === null ? t("tailnetAccessTab.durationUntilOff") : t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(share.expiresAt, locale) })}
                         </p>
                       </div>
                       <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void runMutation(`revoke-share:${share.id}`, () => api.tailnetSharing.revokeShare(share.id))}>

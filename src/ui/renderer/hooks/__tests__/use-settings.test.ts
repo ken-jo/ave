@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { modelCardChoices, useSettings } from "../use-settings.js";
+import { useSettings } from "../use-settings.js";
 import type { AppSettings, AveApi } from "../../types.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.js";
@@ -40,7 +40,6 @@ describe("useSettings", () => {
     const initial = makeSettings();
     initial.llm.provider = "deepseek";
     initial.llm.vendors.deepseek = { ...LLM_VENDOR_DEFAULTS.deepseek, model };
-    initial.llm.pinnedModels = [model];
     // An earlier custom endpoint on this vendor can still advertise the same id.
     const customUrl = "https://gateway.invalid/v1";
     initial.llm.modelListCache = {
@@ -50,7 +49,6 @@ describe("useSettings", () => {
       },
     };
     const { api } = makeMockAveApi({ settings: initial, hasApiKey: false });
-    expect(modelCardChoices(initial.llm, initial.activeChatModel)).toContainEqual(expect.objectContaining({ modelId: model, current: true }));
 
     installModelCatalog({ ...catalog, providers: {
       ...catalog.providers,
@@ -61,7 +59,6 @@ describe("useSettings", () => {
       await waitFor(() => expect(result.current.settingsLoaded).toBe(true));
       expect(result.current.llmModel).toBe(model);
       expect(result.current.retiredLlmProvider).toBeNull();
-      expect(modelCardChoices(initial.llm, initial.activeChatModel)).not.toContainEqual(expect.objectContaining({ modelId: model }));
       expect(result.current.deprecatedLlmModel).toMatchObject({ model });
     } finally {
       installModelCatalog(catalog);
@@ -523,15 +520,18 @@ describe("useSettings", () => {
     expect(api.subscriptionRuntimeStatus).toHaveBeenCalledWith("codex");
   });
 
-  it("lets a connected, ready runtime not yet proven this launch send its first turn, without attachments", async () => {
+  it.each([
+    ["codex", "ready"],
+    ["claude-code", "unverified"],
+  ] as const)("lets a signed-in runtime not yet proven this launch send its first turn, without attachments (%s, %s)", async (provider, runtime) => {
     const settings = makeSettings();
-    settings.llm.activeChatRuntime = { kind: "subscription", provider: "codex" };
+    settings.llm.activeChatRuntime = { kind: "subscription", provider };
     const { api } = makeMockAveApi({ settings, hasApiKey: false });
     api.subscriptionRuntimeStatus = vi.fn(async () => ({
       ok: true,
       status: {
-        provider: "codex",
-        runtime: "ready",
+        provider,
+        runtime,
         connection: "connected",
         planType: "subscription",
         pendingLogin: null,

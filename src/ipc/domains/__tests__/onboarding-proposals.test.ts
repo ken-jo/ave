@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OVERLAY_V1 } from "../../../shared/ipc-channels.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
+import { emitEvent } from "../../../boot/types.js";
 import { hostFrameEvent, foreignFrameEvent } from "../../../__tests__/test-helpers.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { readOnboardingProposalState } from "../../../main/onboarding-proposal-store.js";
@@ -55,6 +56,7 @@ async function setup(cards?: unknown[]) {
   handlers.clear();
   vi.clearAllMocks();
   const send = vi.fn();
+  const webContents = { isDestroyed: () => false, send };
   const deps = {
     pluginRuntime: {
       listPluginCards: vi.fn(() =>
@@ -64,10 +66,11 @@ async function setup(cards?: unknown[]) {
     },
     toolRegistry: { size: 0 },
     getMainWindow: vi.fn(() => null),
+    getAppWindows: () => [{ isDestroyed: () => false, webContents }],
   };
   const { registerTourHandlers } = await import("../tour.js");
   registerTourHandlers(deps as never);
-  const event = { ...hostFrameEvent(), sender: { isDestroyed: () => false, send } };
+  const event = { ...hostFrameEvent(), sender: webContents };
   return { deps, send, event };
 }
 
@@ -229,5 +232,37 @@ describe("ave:onboarding:proposals:answer", () => {
 
     expect(result.pending[0].key).toBe("meeting:first-task");
     expect(stagedCards(next.send)[0].source.proposalId).toBe("first-task");
+  });
+});
+
+describe("a staged proposal whose extension stops being on", () => {
+  const dismissed = (send: ReturnType<typeof vi.fn>) =>
+    send.mock.calls.filter(([channel]) => channel === OVERLAY_V1.dismiss).map(([, id]) => id);
+  const listPending = (event: unknown) =>
+    handlers.get(CHANNELS.onboarding.listPending)?.(event, { locale: "en" });
+
+  it.each([
+    ["switched off", "plugin.enabled-changed", { pluginId: "meeting", enabled: false }],
+    ["removed", "plugin.uninstalled", { pluginId: "meeting" }],
+  ])("takes the card back when it is %s, and stores no answer", async (_name, type, payload) => {
+    const { send, event } = await setup();
+    await listPending(event);
+    emitEvent(type, payload);
+    expect(dismissed(send)).toEqual(["proposal:meeting:first-task"]);
+    expect((await readOnboardingProposalState()).answers).toEqual({});
+
+    // Once it is on again, the same proposal can be offered.
+    send.mockClear();
+    await listPending(event);
+    expect(stagedCards(send).map((card) => card.id)).toEqual(["proposal:meeting:first-task"]);
+  });
+
+  it("keeps the card when it is switched on, or when another extension is switched off or removed", async () => {
+    const { send, event } = await setup();
+    await listPending(event);
+    emitEvent("plugin.enabled-changed", { pluginId: "meeting", enabled: true });
+    emitEvent("plugin.enabled-changed", { pluginId: "mail", enabled: false });
+    emitEvent("plugin.uninstalled", { pluginId: "mail" });
+    expect(dismissed(send)).toEqual([]);
   });
 });

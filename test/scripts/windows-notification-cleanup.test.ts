@@ -68,6 +68,11 @@ function powerShell() {
   return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 }
 
+/** How long one started launcher may take. */
+const LAUNCHER_LIMIT_MS = 30_000;
+/** A test starts up to two launchers. Its own limit has to be longer, or theirs never applies. */
+const PROCESS_TEST = { timeout: 2 * LAUNCHER_LIMIT_MS + 5_000 };
+
 function prepareRegistryFixture(clsid = legacyClsid) {
   // The space checks that the launcher keeps each argument bounded.
   const root = mkdtempSync(join(tmpdir(), "ave toast registry-"));
@@ -113,7 +118,7 @@ function prepareRegistryFixture(clsid = legacyClsid) {
     return spawnSync(powerShell(), cleanupArgs(overrides, script), {
       env: environment(scenario),
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: LAUNCHER_LIMIT_MS,
       windowsHide: true,
     });
   }
@@ -128,12 +133,15 @@ function prepareRegistryFixture(clsid = legacyClsid) {
       child.on("close", (status) => resolve({ status, stdout, stderr })),
     );
     const deadline = Date.now() + 20_000;
-    while (!existsSync(signal) && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
+    // The signal names the paused cleanup executable; the launcher waits for it. The file exists before its text does,
+    // and an empty text reads as process 0, which on Windows is the process that sends the kill.
+    const pausedPid = () => existsSync(signal) ? Number(readFileSync(signal, "utf8")) : 0;
+    let pid = pausedPid();
+    while (pid === 0 && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));
+      pid = pausedPid();
     }
-    expect(existsSync(signal), `${stdout}\n${stderr}`).toBe(true);
-    // The signal names the paused cleanup executable; the launcher waits for it.
-    const pid = Number(readFileSync(signal, "utf8"));
+    expect(pid, `${stdout}\n${stderr}`).toBeGreaterThan(0);
     onTestFinished(() => {
       try { process.kill(pid); } catch {}
       child.kill();
@@ -229,7 +237,7 @@ function foreignOnly(state: { root: RegistryValues; server: RegistryValues; fore
   };
 }
 
-describe.runIf(process.platform === "win32")("pinned notification cleanup launcher", () => {
+describe.runIf(process.platform === "win32")("pinned notification cleanup launcher", PROCESS_TEST, () => {
   it("passes each argument to the pinned executable exactly", () => {
     const fixture = prepareRegistryFixture();
     const appUserModelId = 'ai "quoted" \\ value\\';
@@ -289,7 +297,7 @@ describe.runIf(process.platform === "win32")("pinned notification cleanup launch
   });
 });
 
-describe.runIf(process.platform === "win32")("smoke failure recovery pair", () => {
+describe.runIf(process.platform === "win32")("smoke failure recovery pair", PROCESS_TEST, () => {
   const defaultTarget = process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
   // Mirrors the rehearsal handoff: the producing receipt and the retained executable with its binding.
   function handedOff(
@@ -350,7 +358,7 @@ describe.runIf(process.platform === "win32")("smoke failure recovery pair", () =
   });
 });
 
-describe("current-user toast cleanup", () => {
+describe("current-user toast cleanup", PROCESS_TEST, () => {
   it.runIf(process.platform === "win32").each([
     ["value read throws", "read-error", "fixture denied the value read"],
     ["a delete silently leaves a value", "delete-noop", "CustomActivator"],

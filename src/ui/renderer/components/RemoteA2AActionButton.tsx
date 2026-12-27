@@ -1,5 +1,5 @@
 import { ToolbarStatusMenuButton } from "./toolbar-status-menu.js";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RadioTower, RefreshCw, RotateCcw, Send, Square } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { Label } from "../../../components/ui/label.js";
@@ -79,10 +79,29 @@ function remoteA2APollDelayMs(step: number): number {
   return Math.min(2_000 * 2 ** Math.min(step, 16), 60_000);
 }
 
-export function RemoteA2AActionButton() {
-  const { t, locale } = useTranslation();
+/** The approved agents this window can send to, null until the host answers, and a way to ask again. */
+export function useRemoteA2ATargets(): { targets: Target[] | null; refresh: () => void } {
   const [targets, setTargets] = useState<Target[] | null>(null);
-  const [selected, setSelected] = useState("");
+  const latest = useRef(0);
+  const refresh = useCallback(() => {
+    const request = ++latest.current;
+    const settle = (next: Target[]) => { if (request === latest.current) setTargets(next); };
+    const api = window.aveApi?.remoteA2a;
+    if (!api) { settle([]); return; }
+    void api.targets().then((result) => settle(result.ok ? result.targets : [])).catch(() => settle([]));
+  }, []);
+  useEffect(() => {
+    refresh();
+    return () => { latest.current += 1; };
+  }, [refresh]);
+  return { targets, refresh };
+}
+
+export function RemoteA2AActionButton({ targets }: { targets: Target[] | null }) {
+  const { t, locale } = useTranslation();
+  const [chosen, setSelected] = useState("");
+  const known = targets?.some((target) => String(target.targetAgentId) === chosen);
+  const selected = known ? chosen : targets?.[0] ? String(targets[0].targetAgentId) : "";
   const [intent, setIntent] = useState("");
   const [status, setStatus] = useState<RemoteA2AActionStatus | null>(null);
   const [sending, setSending] = useState(false);
@@ -98,13 +117,7 @@ export function RemoteA2AActionButton() {
   useEffect(() => {
     let live = true;
     const api = window.aveApi?.remoteA2a;
-    if (!api) { setTargets([]); return; }
-    void api.targets().then((targetResult) => {
-      if (!live) return;
-      const nextTargets = targetResult.ok ? targetResult.targets : [];
-      setTargets(nextTargets);
-      setSelected(nextTargets[0] ? String(nextTargets[0].targetAgentId) : "");
-    }).catch(() => { if (live) setTargets([]); });
+    if (!api) return;
     void api.status().then((statusResult) => {
       if (!live) return;
       if (statusResult.ok) setStatus(statusResult.status);

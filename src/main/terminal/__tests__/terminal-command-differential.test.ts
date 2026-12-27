@@ -1,6 +1,6 @@
 /** Compare approved command analysis with real interactive shells using recording shims and temporary homes.
  * Every executed command must match the classifier's literal words or expansion head; command-not-found handlers must be refused before typing. */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -375,7 +375,10 @@ function makeRig(root: string, shimNames: ReadonlySet<string>): Rig {
     "exit 0",
     "",
   ].join("\n"), { mode: 0o755 });
-  for (const name of shimNames) symlinkSync(shim, join(shims, name));
+  for (const name of shimNames) {
+    // Where names ignore case, the shim of `a` already answers for `A`.
+    if (!existsSync(join(shims, name))) symlinkSync(shim, join(shims, name));
+  }
   return { root, box, shims, calls };
 }
 
@@ -439,10 +442,13 @@ async function openSession(shellPath: string, rig: Rig, promptTokens?: string): 
     tracedIntegration = instrument(tracedIntegration, tokenSource, '  if ! IFS= read -r ave_token <&8; then printf "Prompt token fixture exhausted\\n" >&2; exit 98; fi');
     promptFixture = `exec 8<'${promptTokens}'\n`;
     // Query the actual bindings on every prompt using native builtins and a per-session file instead of forking to capture their standard output.
+    // Both descriptors stay open and the file only grows, so each read returns the latest answer. Truncating it at every prompt instead makes ext4
+    // write it out on close, which on a busy disk holds the shell's prompt for seconds.
     const bindings = join(rig.root, "prompt-bindings");
+    promptFixture += `exec 5>>'${bindings}' 6<'${bindings}'\n`;
     if (name === "zsh") {
       tracedIntegration = instrument(tracedIntegration, '  [[ "$(bindkey -lL main)" == *vi* ]]',
-        `  local ave_keymap\n  bindkey -lL main >'${bindings}'\n  IFS= read -r ave_keymap <'${bindings}'\n  [[ "$ave_keymap" == *vi* ]]`);
+        `  local ave_keymap\n  bindkey -lL main >&5\n  IFS= read -r ave_keymap <&6\n  [[ "$ave_keymap" == *vi* ]]`);
       if (process.platform === "darwin") {
         // Query current traps with the native builtin as well. The focused default-prompt case retains the production pipe and its child wait.
         const traps = join(rig.root, "prompt-traps");
@@ -455,7 +461,7 @@ async function openSession(shellPath: string, rig: Rig, promptTokens?: string): 
       }
     } else {
       tracedIntegration = instrument(tracedIntegration, '  [[ "$__ave_paste" = 1 && "$(bind -v)" == *"enable-bracketed-paste on"* ]]',
-        `  local -a ave_binding_options\n  bind -v >'${bindings}'\n  mapfile -t ave_binding_options <'${bindings}'\n  [[ "$__ave_paste" = 1 && "${"${ave_binding_options[*]}"}" == *"enable-bracketed-paste on"* ]]`);
+        `  local -a ave_binding_options\n  bind -v >&5\n  mapfile -t ave_binding_options <&6\n  [[ "$__ave_paste" = 1 && "${"${ave_binding_options[*]}"}" == *"enable-bracketed-paste on"* ]]`);
     }
   }
   const fencePath = join(rig.root, "descendants-finished");
@@ -777,7 +783,8 @@ async function openSession(shellPath: string, rig: Rig, promptTokens?: string): 
 const BASH = TERMINAL_TEST_MODERN_BASH;
 const ZSH = TERMINAL_TEST_ZSH;
 const SHELLS = [ZSH, BASH].filter((path): path is string => path !== undefined);
-const SESSIONS_PER_SHELL = 1;
+// Two shorter sessions: one that has run about 1,770 of these commands can stop answering at `time x=1`, whatever ran before.
+const SESSIONS_PER_SHELL = 2;
 
 function hasBackgroundJob(command: string): boolean {
   const analysis = analyzeShell(command, "bash");

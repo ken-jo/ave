@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { API } from "typescript/unstable/sync";
-import { SyntaxKind, type Node, type SourceFile } from "typescript/unstable/ast";
+import { API } from "typescript/sync";
+import { SyntaxKind, type Node, type SourceFile } from "typescript/ast";
 import { HOSTAPI_PATH_CONTRACTS, type HostApiPath } from "../host-api-wire.js";
 
 const PUBLIC_CONTRACT = fileURLToPath(new URL("../../public-contract.ts", import.meta.url));
@@ -91,7 +91,7 @@ beforeAll(() => {
   );
   const api = new API({ cwd: workDir });
   try {
-    const snapshot = api.updateSnapshot({ openProjects: [tsconfig] });
+    const snapshot = api.createSnapshot({ openProjects: [tsconfig] });
     const sourceFile = snapshot.getProjects()[0]?.program.getSourceFile(PUBLIC_CONTRACT);
     if (!sourceFile) throw new Error(`the compiler did not load ${PUBLIC_CONTRACT}`);
     declared = declaredParameterNames(sourceFile);

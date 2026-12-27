@@ -20,6 +20,7 @@ import { launchBaseEnv, windowsProfileEnv } from "./windows-e2e-profile.js";
 import { ownSeededWindowsHome } from "./seeded-home-owner.js";
 export { withNativeFocusDiagnostics } from "./native-focus.js";
 import { resolveE2eExecutable } from "./background-electron.js";
+import { reportElectronQuit } from "./electron-quit-report.js";
 import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
 import { excludeExitingTestIds } from "./live-locator.js";
 
@@ -185,6 +186,11 @@ export function buildE2eBaseSettings(onboardingCompleted = true, locale: "ko" | 
   };
 }
 
+/** The one-time notice about idle memory work would otherwise be the first inbox entry of every fixture. */
+function withIdleMemoryNoticeSeen(settings: JsonObject): JsonObject {
+  return { ...settings, system: { idleMemoryNoticeSeen: true, ...(settings.system as JsonObject | undefined) } };
+}
+
 /** Secrets to seed into `ave-secrets.json` so the host reports a usable LLM key at boot (`ave:settings:has-api-key` → `getSecret("llm.apiKey.<provider>")`), which enables the chat composer. Before #1201 a fixture-key path resolved this implicitly; that path is gone, so e2e seeds an explicit key for every vendor (covers
  * whichever `llm.provider` a spec ends up with; default azure-foundry). Electron is launched unpackaged for these fixtures, so boot explicitly selects the development secret policy. The canonical document therefore uses the development-only plaintext encoding without weakening packaged behavior when OS encryption is unavailable. */
 export function buildE2eSecrets(liveOpenRouterKey?: string): {
@@ -305,7 +311,7 @@ export async function launchSeededElectron(opts: {
   launchArgs?: readonly string[];
   /** A disposable build root's entry; the checkout's build by default. */
   mainEntry?: string;
-  prepareHome?: (aveHome: string) => void | Promise<void>;
+  prepareHome?: (aveHome: string, userDataDir: string) => void | Promise<void>;
   /** Takes over directory cleanup and the launched app; see {@link SeededLaunchOwner}. */
   owner?: SeededLaunchOwner;
   onLaunched?: (app: ElectronApplication) => void;
@@ -331,7 +337,7 @@ export async function launchSeededElectron(opts: {
   try {
     writeFileSync(
       resolve(userDataDir, "ave-settings.json"),
-      `${JSON.stringify(opts.settings ?? buildLlmSettings(), null, 2)}\n`,
+      `${JSON.stringify(withIdleMemoryNoticeSeen(opts.settings ?? buildLlmSettings()), null, 2)}\n`,
       "utf-8",
     );
     if (opts.seedApiKey) {
@@ -364,7 +370,7 @@ export async function launchSeededElectron(opts: {
       "utf-8",
     );
 
-    await opts.prepareHome?.(aveHome);
+    await opts.prepareHome?.(aveHome, userDataDir);
     await ownSeededWindowsHome(tempHome);
     owner?.starting();
     app = await launchElectron({
@@ -422,6 +428,7 @@ export async function quitElectron(app: ElectronApplication): Promise<void> {
   if (!child) throw new Error("The native process was not registered at launch");
   const closed = closedElectronProcesses.has(child) ? Promise.resolve() : once(child, "close").then(() => {});
   const isRunning = child.exitCode === null && child.signalCode === null;
+  if (!closedElectronProcesses.has(child)) reportElectronQuit(child);
   // Explicitly terminated fixtures still drain inherited pipes without reopening disposed automation.
   if (!isRunning) {
     await closed;

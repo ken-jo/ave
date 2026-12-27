@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { PACKAGE_KINDS } from "../../src/marketplace/catalog/types.js";
 
 /**
  * The website's public contract. The app and the repository link to a few
@@ -30,13 +31,13 @@ const DOC_SLUGS = JSON.parse(
 ) as string[];
 
 describe("released plugin guidance", () => {
-  it("declares protocol 5 and the minimum for device-code authentication in both locales", () => {
+  it("declares protocol 5 and the minimum app versions in both locales", () => {
     const plugins = [...docsSource.matchAll(/^  plugins: \{[\s\S]*?^  \},?$/gmu)].map(match => match[0]);
     expect(plugins).toHaveLength(2);
-    expect(plugins[0]).toContain("Ave 0.16.0은 호스트 프로토콜 5를 사용합니다.");
-    expect(plugins[0]).toContain("기기 코드 인증처럼 0.16.0에서 추가된 기능을 사용하는 플러그인은 최소 앱 버전 0.16.0");
-    expect(plugins[1]).toContain("Ave 0.16.0 serves host protocol 5.");
-    expect(plugins[1]).toContain("such as device-code authentication, declare minimum app version 0.16.0");
+    expect(plugins[0]).toContain("Ave 0.17.0은 호스트 프로토콜 5를 사용합니다.");
+    expect(plugins[0]).toContain("0.17.0에서 추가된 기능을 사용하는 플러그인은 최소 앱 버전 0.17.0을, 기기 코드 인증까지만 사용하는 플러그인은 0.16.0");
+    expect(plugins[1]).toContain("Ave 0.17.0 serves host protocol 5.");
+    expect(plugins[1]).toContain("declare minimum app version 0.17.0. A plugin that needs nothing newer than device-code authentication declares 0.16.0");
   });
 });
 
@@ -170,9 +171,25 @@ describe("download links", () => {
     ]);
   });
 
+  it("states the macOS floor the installer enforces", () => {
+    const floor = (JSON.parse(read(resolve(root, "package.json"))) as { build: { mac: { minimumSystemVersion: string } } })
+      .build.mac.minimumSystemVersion.replace(/\.0$/u, "");
+    for (const [name, source] of [["downloads", downloadsSource], ["docs", docsSource], ["home", read(resolve(web, "lib/home.ts"))]] as const) {
+      expect(source, name).toContain(`macOS ${floor} or later`);
+      expect(source, name).toContain(`macOS ${floor} 이상`);
+    }
+  });
+
   it("names the installed app in the setup commands", () => {
     expect(downloadsSource).toContain(`command: 'sudo xattr -dr com.apple.quarantine "/Applications/Ave.app"'`);
     expect(downloadsSource).toContain('command: "chmod +x Ave-*-linux-x86_64.AppImage"');
+  });
+});
+
+describe("marketplace catalog snapshot", () => {
+  it("shows only package kinds the app accepts", () => {
+    const { counts } = JSON.parse(read(resolve(web, "lib/marketplace.json"))) as { counts: Record<string, number> };
+    expect(Object.keys(counts).filter((kind) => !(PACKAGE_KINDS as readonly string[]).includes(kind))).toEqual([]);
   });
 });
 

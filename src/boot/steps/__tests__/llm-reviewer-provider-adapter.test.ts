@@ -60,6 +60,16 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
     expect(result.costUsd).toBe(0);
   });
 
+  it("judges by the final text when the provider takes a part back", async () => {
+    const provider = makeStreamProvider([
+      { type: "text_delta", text: '{"level":' }, { type: "text_replaced", text: "" },
+      { type: "text_delta", text: '{"level":"low"}' }, { type: "message_complete", stopReason: "end_turn" },
+    ], vendor);
+    const result = await new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.reviewer)
+      .complete({ model: "gpt-5", systemPrompt: "system", userPrompt: "user" });
+    expect(result.text).toBe('{"level":"low"}');
+  });
+
   it("returns zero tokens when message_complete carries no usage", async () => {
     const provider = makeStreamProvider(
       [

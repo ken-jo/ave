@@ -119,14 +119,14 @@ export function parseTerminalNotifications(text: string): string[] {
   return messages;
 }
 
-function notifyAttention(tabId: string, message: string, label: (tabId: string) => string): void {
+function notifyAttention(tabId: string, message: string, label: (tabId: string) => string, osAllowed: () => Promise<boolean>): void {
   if (attended.has(tabId) && document.hasFocus()) return;
   order += 1;
   unread.set(tabId, { tabId, message, order });
   emit();
   // The OS is told only when the window is not where the user is looking.
   if (!document.hasFocus() && typeof Notification === "function") {
-    new Notification(label(tabId), { body: message });
+    void osAllowed().then((allowed) => { if (allowed) new Notification(label(tabId), { body: message }); }, () => {});
   }
 }
 
@@ -135,15 +135,16 @@ interface TerminalDataSource {
 }
 
 /** Scan every terminal's output for notification sequences. Mounted once per window. `label` names a terminal for the OS
- * notification. */
-export function useTerminalAttentionWatcher(terminal: TerminalDataSource | undefined, label: (tabId: string) => string): void {
+ * notification, and `osAllowed` reads the master switch for those. */
+export function useTerminalAttentionWatcher(terminal: TerminalDataSource | undefined, label: (tabId: string) => string,
+  osAllowed: () => Promise<boolean>): void {
   useEffect(() => {
     if (!terminal) return undefined;
     const tails = new Map<string, string>();
     const off = terminal.onData(({ tabId, chunk }) => {
       if (replaying.has(tabId)) return;
       const text = (tails.get(tabId) ?? "") + chunk;
-      for (const message of parseTerminalNotifications(text)) notifyAttention(tabId, message, label);
+      for (const message of parseTerminalNotifications(text)) notifyAttention(tabId, message, label, osAllowed);
       // Keep an unterminated sequence's start for the next chunk.
       const open = text.lastIndexOf("\x1b]");
       const tail = open >= 0 && !/\x07|\x1b\\/.test(text.slice(open)) ? text.slice(open) : "";
@@ -158,5 +159,5 @@ export function useTerminalAttentionWatcher(terminal: TerminalDataSource | undef
       off();
       window.removeEventListener("focus", onFocus);
     };
-  }, [terminal, label]);
+  }, [terminal, label, osAllowed]);
 }

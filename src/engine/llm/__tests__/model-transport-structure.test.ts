@@ -72,6 +72,7 @@ describe("model transport structure", () => {
     expect(inspectModelTransportStructure(production).probeSites).toEqual([
       { file: "src/engine/llm/provider-factory.ts", probe: "cfg.getRetiredModelId" },
       { file: "src/engine/llm/provider-factory.ts", probe: "config.getRetiredModelId" },
+      { file: "src/engine/llm/provider-factory.ts", probe: "config.getRetiredModelId" },
       {
         file: "src/engine/llm/vercel/fallback-chain.ts",
         probe: "retirement ? (model) => retirement.getBlockedModelId?.() ?? retirement.getRetiredModelId({ ...entry, model }) : noRetirementEvidence",
@@ -112,6 +113,16 @@ describe("model transport structure", () => {
       expect(mutate({
         "src/main/side-dispatch.ts": 'export async function send() { const { streamText } = await import("ai"); return streamText; }',
       })).toEqual(["src/main/side-dispatch.ts: loads the model SDK (ai) dynamically"]);
+    });
+
+    it("rejects a chat judge around a model the gate did not build", () => {
+      expect(mutate({
+        [ADAPTER]: (source) => replaceOnce(source, "new Experimental_DecisionLanguageModel({ model: judge })",
+          "new Experimental_DecisionLanguageModel({ model: this.sideModel })"),
+      })).toEqual([`${ADAPTER}: Experimental_DecisionLanguageModel must take the model wrapLanguageModel returned`]);
+      expect(mutate({
+        [ADAPTER]: (source) => replaceOnce(source, "model: this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),\n        middleware", "model: this.sideModel,\n        middleware"),
+      })).toContain(`${ADAPTER}: wrapLanguageModel(…) must take its model from this.resolveModel(…)`);
     });
 
     it("rejects a dispatch function named beside the telemetry registration", () => {
@@ -321,9 +332,9 @@ describe("model transport structure", () => {
     });
 
     it("rejects a chain fetch that starts to wait before its send without declaring it", () => {
-      const file = "src/main/safe-llm-fetch.ts";
+      const file = "src/main/chatgpt-plan/egress.ts";
       expect(mutate({
-        [file]: (source) => replaceOnce(source, "    const normalizedInput =", "    await Promise.resolve();\n    const normalizedInput ="),
+        [file]: (source) => replaceOnce(source, "    const method = requestMethod(input, init);", "    await Promise.resolve();\n    const method = requestMethod(input, init);"),
       })).toEqual([`${file}: a fetch that waits before its send is not declared with declareDeferredSend`]);
     });
 
@@ -331,8 +342,8 @@ describe("model transport structure", () => {
       expect(mutate({
         [CHAT_ROUTE]: (source) => replaceOnce(
           source,
-          "...(providerFetch ? { fetch: providerFetch } : {}),",
-          "fetch: async (input, init) => { await Promise.resolve(); return (providerFetch ?? fetch)(input, init); },",
+          "fetch: providerFetch,",
+          "fetch: async (input, init) => { await Promise.resolve(); return providerFetch(input, init); },",
         ),
       })).toEqual([`${CHAT_ROUTE}: a provider config carries a fetch that no reviewed constructor built`]);
     });

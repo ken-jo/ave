@@ -32,6 +32,7 @@ let project: string;
 function makeLoop(projectRoot = project): ConversationLoop {
   const llm = fakeLlmSettings({ model: "gpt-5.4" });
   const loop = new ConversationLoop({
+    providerFetch: () => fetch,
     settingsService: { get: () => llm, getSecret: () => "test-key" },
     systemPromptBuilder: { build: () => "system", setToolScope: vi.fn() },
     toolRegistry: new ToolRegistry(),

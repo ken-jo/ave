@@ -179,7 +179,7 @@ describe("unattended permission decisions", () => {
     }
   });
 
-  it.each(["strict", "auto", "allow"] as const)("requires standing project authority for a scheduled checkpointed write in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("decides a scheduled checkpointed write by standing project authority in %s, which allow does without", mode => {
     const getAmbientGrant = vi.fn(() => "*");
     const request: PermissionDecisionRequest = {
       ...write, mode,
@@ -191,7 +191,7 @@ describe("unattended permission decisions", () => {
     };
     expect(decidePermission({
       ...request, fileWrite: { ...requiredValue(write.fileWrite), headlessEdit: { targetEligible: true } },
-    })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+    })).toMatchObject(mode === "allow" ? { outcome: "allow", reasonCode: "project-write", requiresCodeCheckpoint: true } : { outcome: "deny", reasonCode: "no-approver" });
     expect(decidePermission(request)).toMatchObject({
       outcome: "allow", reasonCode: "standing-project-write-grant", requiresCodeCheckpoint: true,
     });

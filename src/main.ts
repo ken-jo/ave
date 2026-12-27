@@ -7,7 +7,7 @@ import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
 import { join } from "node:path";
 import { onLocaleChange, t } from "./i18n/index.js";
-import { installHtmlPreviewPartitionBlock } from "./main/html-preview-partition.js";
+import { installHtmlPreviewPartitionBlock, lockRenderHtmlGuest } from "./main/html-preview-partition.js";
 import { isAuthOwned } from "./main/auth-window-registry.js";
 import { syncNativeThemeSource } from "./main/window-chrome.js";
 import { isLinkOwned } from "./main/link-window-registry.js";
@@ -27,13 +27,16 @@ import { createLogger } from "./lib/logger.js";
 import { installTurnEventLoopTrace } from "./lib/event-loop-trace.js";
 import { bootstrapErrorForLog } from "./main/bootstrap-error-log.js";
 import { projectRoot } from "./main/main-paths.js";
+import { desktopProxy } from "./boot/desktop-proxy-sessions.js";
 import { applyRuntimeAppIcon, runEarlyBootEnv } from "./main/early-boot-env.js";
 import { isBackgroundWindowRuntime } from "./main/e2e-window-presentation.js";
 import { defaultAveHome, getAveHomePrivacyFailure } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
+import { windowsNativeCallsError } from "../scripts/lib/windows-locked-executable.mjs";
 import { DesktopImportError, DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "./main/startup-dependencies.js";
 import { markPreBoot } from "./main/pre-boot-timing.js";
+import { logStartStep } from "./main/start-step-log.js";
 import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { showNativeError } from "./main/desktop-approval-presentation.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
@@ -93,6 +96,9 @@ const log = createLogger("ave");
 // must not fail here, before the anchor gives the process a directory again.
 const launchCwd = execModeRequested(process.argv) ? process.cwd() : null;
 runEarlyBootEnv(launchCwd === null);
+// Watches for sessions from here on. Some exist before the settings are read and get the proxy setting then; until that point
+// the boot only shows the splash page and serves its own files, so nothing of Ave's goes out on the other route.
+desktopProxy();
 const preLockHomeUnavailable = getAveHomePrivacyFailure()?.category === "helper-unavailable";
 
 /**
@@ -133,6 +139,7 @@ const resourceStartupController = new AbortController();
 
 async function main() {
   try {
+    logStartStep("browser download policy");
     await installSideBrowserPartitionPolicy(desktopResourcePath(projectRoot));
   } catch (error) {
     if (!(error instanceof SideBrowserPolicyInstallError)) throw error;
@@ -175,21 +182,28 @@ async function main() {
     });
     const headless = bootLaunch === "headless";
     const launchHidden = !headless && !preLockHomeUnavailable && readStartupLaunchState().wasOpenedAsHidden;
+    logStartStep("main window");
     const win = createWindow({ headless, launchHidden });
+    if (win) logStartStep("splash page");
     if (win) await showStartupSplash(win);
     // A missing protected home cannot hold the host lock or store service state. Keep the window available for the restart notice.
     if (preLockHomeUnavailable) {
+      const cause = windowsNativeCallsError();
+      if (cause) throw new DesktopIpcLoadError("Could not load the native calls the home check needs", { cause });
       updateSplashStatus("shellExecution.homePrivacyHelperUnavailable");
       return null;
     }
     if (isAppQuitRequested()) return null;
     updateSplashStatus("be_main.splashCheckingCerts");
     return loadMainStartupDependencies(
-      () => import("./desktop-boot.js").catch((cause: unknown) => {
-        // The import can fail before quit but be consumed after certificate setup.
-        if (!isAppQuitRequested()) throw cause;
-        throw new DesktopImportError("Could not load desktop boot module", { cause });
-      }),
+      () => {
+        logStartStep("native modules");
+        return import("./desktop-boot.js").catch((cause: unknown) => {
+          // The import can fail before quit but be consumed after certificate setup.
+          if (!isAppQuitRequested()) throw cause;
+          throw new DesktopImportError("Could not load desktop boot module", { cause });
+        });
+      },
       // The settings file is read synchronously here because injection has to
       // happen before the first outbound request, which is well before
       // `bootstrap()` constructs SettingsService.
@@ -293,7 +307,7 @@ async function main() {
     deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
     previewWorkspaceRootRemoval, removeWorkspaceRoot, startCore,
     maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
-    createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
+    createOwnComputers, createRemoteEnvironments, createRemoteEnvironmentViews, ngrokComputerHost, createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
     stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
     reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
   } = await desktop.connections().catch((cause: unknown) => {
@@ -324,6 +338,9 @@ async function main() {
   let tailnetPairedSharingRuntime:
     | Awaited<ReturnType<typeof createTailnetPairedSharingRuntime>>
     | undefined;
+  let ownComputers: Awaited<ReturnType<typeof createOwnComputers>> | undefined;
+  // Before the hooks that createOwnComputers registers: a job that a closing way ends must not make room for one that waits.
+  registerShutdownHook("own-computer-jobs", () => ownComputers?.close());
   let tailnetPairedSharingBootstrapUnavailable = false;
   let tailnetSharingOwnerService:
     | ReturnType<typeof createTailnetSharingOwnerService>
@@ -349,6 +366,23 @@ async function main() {
       "tailnet paired sharing failed to initialize; owner controls and listener stay unavailable",
     );
   }
+  if (isAppQuitRequested()) return;
+
+  // Without Tailscale it offers the way through the tunnel only. Its own failure takes nothing else down.
+  ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime?.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(), tunnelHost: ngrokComputerHost,
+    async keepConversation(id, title) {
+      const { sessions } = services.memoryManager;
+      if (sessions.hasSessionTranscript(id)) return;
+      await sessions.saveSession(id, []);
+      await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
+    },
+    environments: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
+    createViews: createRemoteEnvironmentViews,
+  })
+    .catch((err: unknown) => {
+      log.error({ err }, "pairing own computers is unavailable");
+      return undefined;
+    });
   if (isAppQuitRequested()) return;
 
   let telegramConnectionService:
@@ -438,6 +472,7 @@ async function main() {
     createTailnetObserverConfigService({
       pairedSharingBootstrapFailed: () => tailnetPairedSharingBootstrapUnavailable,
     }),
+    ownComputers,
   );
   // Host model-list probes also write settings directly, without passing through settings IPC.
   const settingsService = services.settingsService;
@@ -452,17 +487,25 @@ async function main() {
     stopMemoryRetrievalSettingWatch();
     services.memoryManager.stopMemoryEmbeddings();
   });
+  const modelListsReadAt = () => JSON.stringify(Object.entries(settingsService.get("llm").modelListCache ?? {}).map(([route, list]) => [route, list?.fetchedAt]));
   let publishedRetirement = JSON.stringify(settingsService.get("llm").retiredProvider);
+  let publishedModelLists = modelListsReadAt();
   registerShutdownHook("model-retirement-settings", settingsService.onChanged("llm", () => {
     const retirement = JSON.stringify(settingsService.get("llm").retiredProvider);
-    if (retirement === publishedRetirement) return;
+    const modelLists = modelListsReadAt();
+    const retirementChanged = retirement !== publishedRetirement;
+    // Open windows decide on images and effort levels from the same list the engine reads.
+    if (!retirementChanged && modelLists === publishedModelLists) return;
     publishedRetirement = retirement;
-    services.refreshActiveLlmWildcard?.();
-    void services.rewireReviewerAgent?.().catch((error: unknown) => {
-      log.warn({ error }, "could not refresh reviewer after model retirement changed");
-    });
+    publishedModelLists = modelLists;
+    if (retirementChanged) {
+      services.refreshActiveLlmWildcard?.();
+      void services.rewireReviewerAgent?.().catch((error: unknown) => {
+        log.warn({ error }, "could not refresh reviewer after model retirement changed");
+      });
+    }
     void broadcastSettingsSnapshot({ settingsService, getAppWindows, getMainWindow }).catch((error: unknown) => {
-      log.warn({ error }, "could not publish model retirement settings");
+      log.warn({ error }, "could not publish model settings");
     });
   }));
 
@@ -496,6 +539,9 @@ async function main() {
     const observer = await core.startTailnetSurface({
       tailnetPairedSharingRuntime: tailnetPairedSharingBootstrapUnavailable
         ? null : tailnetPairedSharingRuntime,
+      ownComputers: ownComputers?.receiver,
+      ownComputerJobs: ownComputers?.answerJobs,
+      remoteEnvironment: ownComputers?.remoteEnvironment,
       // An own-device pairing the owner never clicked to approve is still a
       // grant, so it lands in the same audit log every other one does.
       log: (message) => log.info(message),
@@ -695,10 +741,11 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(() => {
     markPreBoot("when-ready-resolved");
     applyRuntimeAppIcon();
-    installHtmlPreviewPartitionBlock();
+    void installHtmlPreviewPartitionBlock(desktopProxy());
     void main().catch(async (error) => {
       retireWindowsDesktopPathFacts();
-      const ipcLoadFailed = error instanceof DesktopIpcLoadError;
+      // Without its native calls Ave can verify neither home nor configuration, so neither is at fault.
+      const ipcLoadFailed = error instanceof DesktopIpcLoadError || windowsNativeCallsError() !== undefined;
       if (isAppQuitRequested()) {
         // Deferred imports can outlive resource startup and its cancellation signal.
         const { signal } = resourceStartupController;
@@ -731,16 +778,14 @@ if (!gotSingleInstanceLock) {
   });
 }
 
-// render_html tool webview hardening — the <webview> element carries LLM
-// authored HTML. It loads a data: URL and must never navigate anywhere else
-// (a click on <a href="…"> would bypass the injected meta CSP by moving to a
-// new document). Deny every non-data navigation and new-window attempt on
-// any webview webContents as soon as it's created.
+// Every guest is held from its creation: a rendered page never leaves its document, and any
+// other guest is denied new windows and non-inline navigation unless its owner allows more.
 app.on("web-contents-created", (_event, contents) => {
   if (contents.getType() !== "webview") {
     installNativeEditContextMenu(contents);
     return;
   }
+  if (lockRenderHtmlGuest(contents)) return;
 
   contents.on("will-navigate", (navEvent) => {
     // Guest navigation stays within its host-owned proxy or inline document.

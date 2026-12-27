@@ -1,6 +1,7 @@
 import { fetchPublicHttpResponse } from "../../core/network-guard.js";
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
 import {
+  hasNoOwnEndpoint,
   isSelfHostedTrustedNetworkVendor,
   type LLMVendor,
 } from "../../shared/llm-vendor-defaults.js";
@@ -98,10 +99,6 @@ export function createGuardedModelProviderFetch(
   );
 }
 
-export function createPublicModelProviderFetch(baseUrl: string, fetchImpl: typeof fetch): typeof fetch {
-  return createOriginLockedProviderFetch(baseUrl, { allowPrivateNetworks: false, allowLoopback: false, allowCarrierGradeNat: false }, false, fetchImpl);
-}
-
 function createOriginLockedProviderFetch(
   baseUrl: string,
   networkAccess: ModelProviderNetworkAccess,
@@ -170,24 +167,25 @@ export function createGuardedMarketplaceProviderFetch(
   );
 }
 
-/** Select origin-locked preset or saved self-hosted fetches before vendor transport defaults. */
+/** Who set the address a request goes to: the vendor's own service, or a server the person or an installed preset configured. */
+export type ProviderEndpoint = "vendor" | "configured";
+
+/** The host transport every model provider call goes through. */
+export type ProviderFetch = (endpoint: ProviderEndpoint) => typeof fetch & {
+  /** Sends one hop without following redirects; `beforeSend` runs after the connection is made and before the headers. */
+  sendWithHandoff?(input: string, init: RequestInit, beforeSend: () => void): Promise<Response>;
+};
+
+/** Every provider gets the same host transport; presets and saved self-hosted servers add their origin lock around it. */
 export function selectProviderRuntimeFetch(args: {
   vendor: LLMVendor;
   baseUrl: string | undefined;
   providerMetadata: MarketplaceInstalledProviderPreset | undefined;
-  // This private-endpoint transport refuses other vendors and cannot serve as a general fetch.
-  llmFetch: typeof fetch | undefined;
-  // Guarded requests must use the host proxy and trust-store transport, never an ambient direct fetch.
-  networkFetch: typeof fetch;
-}): typeof fetch | undefined {
-  const { vendor, baseUrl, providerMetadata, llmFetch, networkFetch } = args;
-  const isSelfHostedDirect =
-    isSelfHostedTrustedNetworkVendor(vendor) && !providerMetadata && Boolean(baseUrl?.trim());
-  return providerMetadata && baseUrl
-    ? createGuardedMarketplaceProviderFetch(baseUrl, providerMetadata, networkFetch)
-    : isSelfHostedDirect && baseUrl
-      ? createGuardedModelProviderFetch(baseUrl, networkFetch)
-      : vendor === "azure-foundry"
-        ? llmFetch
-        : undefined;
+  providerFetch: ProviderFetch;
+}): typeof fetch {
+  const { vendor, baseUrl, providerMetadata, providerFetch } = args;
+  if (!baseUrl?.trim()) return providerFetch("vendor");
+  if (providerMetadata) return createGuardedMarketplaceProviderFetch(baseUrl, providerMetadata, providerFetch("configured"));
+  if (isSelfHostedTrustedNetworkVendor(vendor)) return createGuardedModelProviderFetch(baseUrl, providerFetch("configured"));
+  return providerFetch(hasNoOwnEndpoint(vendor) ? "configured" : "vendor");
 }

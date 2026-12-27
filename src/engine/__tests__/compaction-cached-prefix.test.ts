@@ -3,6 +3,7 @@
 // through the real Claude adapter, so "repeats" is judged on the content blocks the provider receives. The chat provider
 // is always the production FallbackProvider (each turn wraps it with its own callbacks), and one case builds it through
 // buildProvider over the real Claude adapter.
+import { stubbedGlobalProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -417,6 +418,7 @@ describe("compaction summary request on the cached prefix, through buildProvider
       getAll: () => ({}), patch: vi.fn(), getSecret: (key: string) => key === "llm.apiKey.claude" ? "sk-ant-fixture" : null, setSecret: vi.fn(), deleteSecret: vi.fn(),
     };
     const deps = makeConversationLoopDeps({
+      providerFetch: stubbedGlobalProviderFetch,
       settingsService: settings as never,
       systemPromptBuilder: new SystemPromptBuilder({ memoryManager: memory as never, toolRegistry: registry() }),
       memoryManager: memory as never,

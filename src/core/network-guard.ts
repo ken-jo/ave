@@ -449,7 +449,7 @@ export async function fetchAddressCheckedResponse(
 }
 
 /** One request, each redirect hop sent through `send` (which checks the hop), with a per-hop timeout. */
-async function followRedirects(
+export async function followRedirects(
   rawUrl: string,
   restInit: RequestInit,
   limits: { maxRedirects: number | undefined; timeoutMs: number | undefined; signal: AbortSignal | null | undefined },

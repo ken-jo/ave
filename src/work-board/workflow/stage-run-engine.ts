@@ -1666,6 +1666,8 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
               profileMode: readOnly ? "plan" : "execute",
               includeModePreamble: false,
               profileModel: profile?.model,
+              // The work item and the template's goal, which an agent may have proposed: neither the host's rules nor the output of earlier stages.
+              delegatedTask: { text: [item.title, item.detail?.trim(), stage.goal].filter(Boolean).join("\n\n"), fromOutside: false },
               ...(budget ? { maxRounds: budget.rounds } : readOnly ? { maxRounds: READ_STAGE_ROUND_BUDGET } : {}),
               ...(claimRound ? { claimRound } : {}),
               ...(prompt.taint ? { hostInputTaint: prompt.taint } : {}),
@@ -1780,8 +1782,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
   function failureOf(state: RunState, stageId: string, result: SubAgentSpawnResult): StageFailure {
     if (state.revoked.has(stageId)) return "workspace-revoked";
     if (result.stopReason === "interrupted") return "interrupted";
-    // A tool asked for approval and nobody could answer it (no approval surface): the stage fails and its gate never opens.
-    return result.stopReason === "authorization-required" || result.authorizationRequired !== undefined ? "denied-tool" : "error";
+    return "error";
   }
 
   async function launch(state: RunState, stageId: string, attempt: number, budget: StageEnvelope["budget"] | undefined, startedAt: string | undefined, pinned: TemplateVersion): Promise<void> {

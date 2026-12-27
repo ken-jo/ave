@@ -1,3 +1,4 @@
+import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import type { ChatGroupLifecycle } from "./chat-group-lifecycle.js";
 /** Boot module; shared types + event bus Event handlers live here so every boot/* module
  * publishes/subscribes on the same map. Keeps boot.ts and boot/plugins.ts in sync without a circular dependency. */
@@ -7,6 +8,7 @@ import type { PluginMarketplaceService } from "../plugins/marketplace.js";
 import type { SettingsService } from "../data/settings-store.js";
 import type { HostFetchTransport } from "../main/host-fetch-guard.js";
 import type { MemoryManager } from "../memory/memory-manager.js";
+import type { BackgroundUsageSources } from "../engine/usage-stats.js";
 import type { MemoryCaptureService } from "../memory/memory-capture-service.js";
 import type { MemorySaveNotices } from "../memory/memory-save-notices.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -102,6 +104,8 @@ export interface AppServices {
   /** The side-chat store itself. The conversation list federates it beside the main store, and a listing is a read of the STORE, not of the loop
    * that happens to hold one of its sessions. Optional on the same terms as the loop above: absent in fixtures that boot only the main conversation. */
   sideChatMemoryManager?: MemoryManager;
+  /** What the usage page counts besides the main store. Optional on the same terms. */
+  backgroundUsage?: BackgroundUsageSources;
   /** Non-primary tile lifecycle. Fixtures without it support the primary group only. */
   chatGroupLifecycle?: ChatGroupLifecycle;
   /** Primary, active and retiring loops for session ownership checks. */
@@ -132,6 +136,8 @@ export interface AppServices {
     appSessionId: string;
     origin?: "ui" | "mcp-app";
     expectedGenerationId?: string;
+    /** The plugin whose page calls, from the host's binding of that page. */
+    pagePluginId?: string;
   }) => Promise<{
     operationGrantToken: string;
     grantId: string;
@@ -220,6 +226,7 @@ export interface AppServices {
   /** Host requests use the injected system-aware transport so proxy and trust configuration are honored outside the engine.
    * Return redirects without following them so the SSRF guard can revalidate each hop. */
   singleHopNetworkFetch: HostFetchTransport;
+  providerFetch: ProviderFetch;
 }
 
 /** The pane chats' loops, one per workspace tab in a window. A loop is made on a pane's first use and dropped

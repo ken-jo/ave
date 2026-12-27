@@ -1,9 +1,9 @@
 import "../../../../test/renderer/setup.js";
 import { assert, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
-import { SettingsEditorProvider, useSettingsEditor } from "../context/SettingsEditorContext.js";
+import { SettingsEditorFieldset, SettingsEditorProvider, useSettingsEditor } from "../context/SettingsEditorContext.js";
 import { useSettingsOrchestration } from "../hooks/use-settings-orchestration.js";
 import type { AppSettings, AveApi } from "../types.js";
 import { WebTab } from "../tabs/WebTab.js";
@@ -80,7 +80,7 @@ describe("Web provider reset", () => {
     const { api } = makeMockAveApi({ settings });
     api.hasWebApiKey.mockImplementation(async (id: string) => id === "tavily");
     window.aveApi = api as never;
-    const view = render(<SettingsEditorProvider api={api as never} modifiedOnly={false}><WebSettings api={api as unknown as AveApi} /></SettingsEditorProvider>);
+    const view = render(<SettingsEditorProvider api={api as never} modifiedOnly={false}><SettingsEditorFieldset><WebSettings api={api as unknown as AveApi} /></SettingsEditorFieldset></SettingsEditorProvider>);
     return { api, view };
   }
 
@@ -100,6 +100,21 @@ describe("Web provider reset", () => {
     expect(key.value).toBe("");
     expect(key.dataset.settingId).toBe("webSearch.apiKey.duckduckgo");
     await waitFor(() => expect(key.placeholder).not.toBe(t("webTab.replaceKeyPlaceholder")));
+  });
+
+  it("keeps the key field usable while a settings broadcast reads the stored keys again", async () => {
+    const { api, view } = mount("tavily");
+    await view.findByRole("button", { name: "Tavily AI" });
+    await waitFor(() => expect(keyInput(view.container)).toBeEnabled());
+    const reads = api.hasWebApiKey.mock.calls.length;
+    let answer: (present: boolean) => void = () => {};
+    const pending = new Promise<boolean>((resolve) => { answer = resolve; });
+    api.hasWebApiKey.mockImplementation(() => pending);
+    await act(async () => { await api.updateSettings({ chat: { autoCompact: false } }); });
+    await waitFor(() => expect(api.hasWebApiKey.mock.calls.length).toBeGreaterThan(reads));
+    expect(keyInput(view.container)).toBeEnabled();
+    await act(async () => { answer(true); await pending; });
+    expect(keyInput(view.container)).toBeEnabled();
   });
 
   it("follows a provider change saved by another window", async () => {

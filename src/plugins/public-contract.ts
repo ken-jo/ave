@@ -451,8 +451,8 @@ export interface PluginAuthStatus {
  * A tool a plugin exposes — the pure MCP `Tool` object (manifest == wire, §2.1/§2.2).
  * `inputSchema`/`outputSchema` use JSON Schema dialect 2020-12 (the RC default when
  * `$schema` is omitted). Ave authoring subset of the pinned MCP `Tool`: the
- * only authorable annotation is `readOnlyHint`. It classifies the tool, never
- * grants authority for nested host effects. Other annotations are rejected.
+ * authorable annotations are `readOnlyHint` and `destructiveHint`. They classify the
+ * tool, never grant authority for nested host effects. Other annotations are rejected.
  */
 export interface Tool {
   /** LLM/UI tool name. Must match `^[a-zA-Z_][a-zA-Z0-9_]*$` (≤64). */
@@ -477,11 +477,15 @@ export interface Tool {
     required?: string[];
     additionalProperties?: boolean;
   };
-  /** Declare only tools that perform reads without mutations.
+  /** Declare `readOnlyHint` only for tools that perform reads without mutations, and
+   * `destructiveHint` for tools whose effect cannot be undone: only a written `true` counts,
+   * and it keeps the approval card when the plugin's own page calls the tool. Declaring both
+   * as `true` is refused. A manifest with `destructiveHint` sets `requires.minAppVersion` to
+   * the first release that knows it.
    * @optional
    * @additionalProperties false
    */
-  annotations?: { readOnlyHint?: boolean };
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
   /** MCP icons (2025-11-25). @optional */
   icons?: Array<{ src: string; mimeType?: string; sizes?: string }>;
   /**
@@ -797,13 +801,13 @@ export interface PluginHighlightCopy {
 }
 
 /**
- * What accepting a highlight does. Every arm is inert on its own: the host
- * performs the effect, and the two that do anything only move the user — text
- * into the visible composer, or the settings view onto a page and the section
- * within it. Nothing here runs a turn, calls a tool, or reaches the network.
+ * What accepting a proposal does. Every arm is inert on its own: the host
+ * performs the effect, and only when the user presses the card's button — it
+ * sends the sentence the card shows, or moves the settings view onto a page and
+ * the section within it.
  */
 export type PluginOnboardingAction =
-  /** Put `prompt` in the focused conversation's composer, unsent. */
+  /** Send `prompt`, shown whole on the card, as the user's message in the conversation that shows the card. */
   | { kind: "composer"; prompt: string }
   /**
    * Move the settings view to `path`: a settings tab id (`plugin-config`,
@@ -1688,7 +1692,8 @@ export interface PluginHostApi {
    * Python interpreter for a confined worker, it throws `managed-python-unverified`.
    * A changed dependency rejects with `dependency-seal-mismatch` before launch on every supported platform.
    * Reusing a workerId that is running or
-   * stopping rejects with `worker-already-running`.
+   * stopping rejects with `worker-already-running`. A request this host refuses at every
+   * start rejects with `worker-not-launchable`, before anyone is asked; do not retry.
    *
    * OPTIONAL: undefined on host builds that predate this primitive — guard with
    * `typeof hostApi.spawnWorker === "function"`, mirroring `resolveApiKey?`.

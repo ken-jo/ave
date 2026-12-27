@@ -10,21 +10,23 @@ import {
   DEFAULT_CORP_CA_COMMON_NAME,
   normalizeCorpCaCommonName,
 } from "../shared/corp-ca-common-name.js";
-import { existsSync, lstatSync, readFileSync, type BigIntStats } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, type BigIntStats } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { aveHome } from "../shared/ave-home.js";
 import { prepareAppSettingsDirectory, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
+import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, contentInventoryAccounted, ledgerSettingsNames, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isRecord } from "../shared/is-record.js";
 import { admitWindowsReparse, holdWindowsDirectory } from "../shared/windows-path-facts.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
+import { isAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
+import { namedProviderKeys, replacedProviderKeys } from "./unused-provider-keys.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
 import {
   normalizeSidePanelSplitPercent,
@@ -45,12 +47,16 @@ import {
   sanitizePluginConfigStorageId,
   type PluginConfigRecord,
 } from "../shared/plugin-config.js";
-import type { AlertSettings, RetiredPluginConfigRecord } from "../shared/alerts-types.js";
+import { DUE_SOON_KIND_KEY, type AlertSettings, type RetiredPluginConfigRecord } from "../shared/alerts-types.js";
+import { normalizeDecisionModels, type DecisionModelEntry } from "../shared/decision-model.js";
+import { normalizeOrchestratorSettings, type OrchestratorSettings } from "../shared/orchestrator.js";
+import { normalizeSafetyFilterSettings, type SafetyFilterSettings } from "../shared/safety-filter.js";
 import type { UpstreamProxySettings } from "../shared/upstream-proxy.js";
 import {
   activeLlmRouteModel,
   getLlmVendorSettings,
   isRetiredLLMVendor,
+  isRetiredLlmModelMarker,
   LLM_VENDORS,
   RETIRED_LLM_VENDOR_IDS,
   type LLMVendor,
@@ -164,6 +170,9 @@ const SYSTEM_APP_MODE_REMOVED_MIGRATION = "system-app-mode-removed";
 const BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION = "built-in-default-models-cleared";
 /** Fallback routes saved before the per-route "Use mid-conversation" mark served mid-conversation; this marks them so that continues. */
 const FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION = "fallback-chain-mid-conversation-marked";
+
+const IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION = "idle-memory-on-by-default";
+const DUE_SOON_ON_BY_DEFAULT_MIGRATION = "due-soon-on-by-default";
 const MARKETPLACE_DEFAULT_MODEL_CLEARED_MIGRATION_PREFIX = "marketplace-default-model-cleared:";
 /** Non-empty model defaults persisted by v0.14.0; independent of the live catalog. */
 const REMOVED_BUILT_IN_DEFAULT_MODELS: Readonly<Partial<Record<LLMVendor, string>>> = Object.freeze({
@@ -239,7 +248,37 @@ const KNOWN_MIGRATIONS: readonly string[] = [
   SYSTEM_APP_MODE_REMOVED_MIGRATION,
   BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION,
   FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION,
+  IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION,
+  DUE_SOON_ON_BY_DEFAULT_MIGRATION,
 ];
+
+/**
+ * Every save writes all flags, so a file from a version whose default was off holds `false` for both whether or not anyone looked.
+ * Both off is therefore read as that old default. One on is a person's choice in that section, and both values stay.
+ */
+function withIdleMemoryOnByDefault(features: FeatureFlags): { features: FeatureFlags; chosen: boolean } {
+  if (features.idlePreferenceRefresh === true || features.idleMemoryConsolidation === true) {
+    return {
+      features: {
+        ...features,
+        idlePreferenceRefresh: features.idlePreferenceRefresh === true,
+        idleMemoryConsolidation: features.idleMemoryConsolidation === true,
+      },
+      chosen: true,
+    };
+  }
+  return { features: { ...features, idlePreferenceRefresh: true, idleMemoryConsolidation: true }, chosen: false };
+}
+
+/**
+ * Turn the built-in due-date reminder on where its old default is still stored untouched. Once its row was on screen
+ * (`seenByUser`), off may be a choice and stays, as does an entry that a repair or a wider visibility switched off.
+ */
+function withDueSoonOnByDefault(alerts: AlertSettings): AlertSettings {
+  const choice = alerts.kinds[DUE_SOON_KIND_KEY];
+  if (!choice || choice.enabled || choice.seenByUser || choice.repaired || choice.escalated) return alerts;
+  return { ...alerts, kinds: { ...alerts.kinds, [DUE_SOON_KIND_KEY]: { ...choice, enabled: true, osNotification: true } } };
+}
 
 /** Preserve an explicit worker-confinement boolean; when absent, derive it only from stored osToolSandbox === true.
  * Apply on every load so downgraded writers cannot leave a stale migration marker hiding the missing field. */
@@ -496,10 +535,10 @@ export interface A2ARemoteSettings {
 /** Experimental feature flags; UI-toggleable, persisted to settings.json. Defaults are defined per flag in
  * settings-defaults.ts. Safe to add fields without migration; missing keys are treated as false at load time. */
 export interface FeatureFlags {
-  /** When true, idle IDLE_SCAN may send local preference/memory sources to the configured LLM to refresh user-preferences.md. Default false: manual only. */
+  /** When true, idle IDLE_SCAN may send local preference/memory sources to the configured LLM to refresh user-preferences.md. Default true; when false, only the manual refresh runs. */
   idlePreferenceRefresh?: boolean;
   /** When true, idle IDLE_SCAN may send eligible active global and current explicit-project raw memories to the
-   * configured LLM to update a derived long-term overview. Default false: manual consolidation remains available. */
+   * configured LLM to update a derived long-term overview. Default true; when false, only the manual consolidation runs. */
   idleMemoryConsolidation?: boolean;
   /** When true, memory recall adds cosine similarity from the local embedding model (the memory map's model, run in its
    * inference child) to BM25. Default false: recall is lexical and the model is never loaded for it. */
@@ -576,6 +615,12 @@ export interface AppSettings {
   /** Where the sandbox egress proxy sends allowed connections next. Main-owned: written only through the permissions `upstreamProxySet`
    * channel (host renderer only) via `set`, never through `patch()`, and left out of the renderer snapshot. See `src/shared/upstream-proxy.ts`. */
   upstreamProxy: UpstreamProxySettings;
+  /** Decision models the user added. Written only through the decision-model channels via `set`, never through `patch()`. */
+  decisionModels: DecisionModelEntry[];
+  /** Whether and how a new conversation gets its model by task. Written only through its own channel. */
+  orchestrator: OrchestratorSettings;
+  /** Which model reads outside tool results first, and what it holds back. */
+  safetyFilter: SafetyFilterSettings;
   /** §E2; diagnostics bundle + log retention. */
   diagnostics: DiagnosticsSettings;
   /** Visual theme and UI preferences. */
@@ -643,6 +688,9 @@ export interface SystemSettings {
   /** When launching at startup, start hidden (tray only) instead of showing the main window. The host applies this preference to
    * macOS login launches; Windows uses a --hidden launch argument. Default `false`. Only meaningful when `launchAtStartup` is `true`. */
   launchMinimized?: boolean;
+  /** The notice that Ave tidies memory while the person is away: absent until they used Ave with it in the inbox (nothing is sent
+   * before that), `false` from then on, `true` once they opened or cleared it. */
+  idleMemoryNoticeSeen?: boolean;
   /** Opt-in loopback HTTP+SSE server for the CLI / automation surface (#1409 external API, #1436 lifecycle wiring). Default OFF; the app never opens a listener socket unless the user turns this on here OR the environment sets `AVE_LOCAL_API=1`.
    * When enabled, the server binds 127.0.0.1 on an ephemeral port and requires a per-boot bearer secret (persisted for the CLI under `~/.ave/local-api/`). Independent of every other flag: it only controls whether the aux transport is started. */
   localApiServer?: boolean;
@@ -803,8 +851,30 @@ function recoveryFromSource(source: Pick<SettingsRecovery, "bytes" | "directory"
   return { ...source, needsBackup: source.bytes !== undefined, source: source.bytes === undefined ? "missing" : "readable" };
 }
 
-function recoveryMarker(repair: ReadonlyMap<string, string | null>, global: boolean) {
-  return repair.size ? Object.fromEntries(repair) : global ? true : undefined;
+function malformedSelectionField(stored: Record<string, unknown>, marketplace: MarketplaceSettings, field: "contentSelections" | "contentProviderKeyRevisions"): boolean {
+  return Object.hasOwn(stored, field) && !isDeepStrictEqual(stored[field], marketplace[field]);
+}
+
+function settingsBackups(settingsPath: string): string[] {
+  const prefix = `${basename(settingsPath)}.`;
+  return readdirSync(dirname(settingsPath))
+    .filter((name) => name.startsWith(prefix) && /^(?:corrupt|recovery)-.+\.bak$/u.test(name.slice(prefix.length)))
+    .map((name) => join(dirname(settingsPath), name));
+}
+
+/** A backup whose document or selections could not be read whole: the settings saved after it may lack selections that nothing else names. */
+function hasDamagedSettingsBackup(settingsPath: string): boolean {
+  try {
+    return settingsBackups(settingsPath).some((path) => {
+      const document: unknown = JSON.parse(readFileSync(path, "utf8"));
+      if (!isRecord(document)) return true;
+      const stored = isRecord(document.marketplace) ? document.marketplace : {};
+      const marketplace = normalizeMarketplace({ ...stored });
+      return malformedSelectionField(stored, marketplace, "contentSelections") || malformedSelectionField(stored, marketplace, "contentProviderKeyRevisions");
+    });
+  } catch {
+    return true;
+  }
 }
 
 function hasMarketplaceSelectionData(marketplace: MarketplaceSettings, ignoreEmptyMaps = false): boolean {
@@ -988,12 +1058,16 @@ export class SettingsService {
   }
   private pendingMarketplaceContent?: MarketplaceContentRecovery;
   private readonly managedMarketplace: boolean;
+  /** The load found a recovery marker and did not settle it: a save under a hold stores one again. */
+  private loadedMarker = false;
   private marketplaceSelection: MarketplaceContentSelection["status"];
   #committedMarketplaceSelectors: MarketplaceSettings["contentSelections"];
   private contentRepair = new Map<string, string | null>();
   private recoveryRecord?: ReadonlySet<string>;
   private settingsSource?: Pick<SettingsRecovery, "bytes" | "directory">;
   private settingsRecovery?: SettingsRecovery;
+  /** Where this start kept the damaged settings file that it reset. Set by the first save, which replaces that file. */
+  private damagedCopy?: string;
   private readonly settingsPath: string;
   private readonly secretsPath: string;
   private readonly secretStore: SecretDocumentStore;
@@ -1090,6 +1164,46 @@ export class SettingsService {
         // A secret-store exception can contain credential material.
         log.warn("retired vendor %s API key delete failed; retrying next boot", vendor);
       }
+    }
+  }
+
+  /** Delete the stored keys of removed marketplace providers and of addresses they no longer use. Runs after a saved removal and on every start,
+   * so a failed or interrupted delete is retried next start and never fails the removal. */
+  async deleteUnusedProviderKeys(): Promise<void> {
+    try {
+      for (const name of this.unusedProviderKeys()) {
+        if (!await this.secretStore.has(name)) continue;
+        const proof = await proveRemoval({
+          kind: "record", key: name,
+          read: () => this.secretStore.identity(),
+          erase: async (key) => { await this.secretStore.delete(key); },
+        }, () => this.unusedProviderKeys().includes(name));
+        if (proof) await removeContent(proof);
+      }
+    } catch (error) {
+      // A secret-store exception can contain credential material.
+      const reason = (error as NodeJS.ErrnoException).code ?? (error as Error).name;
+      log.warn("unused provider key delete failed (%s); retrying next start", reason);
+    }
+  }
+
+  /** A deleted key cannot be brought back: none is unused while the settings or the installed packages are in doubt, or while a copy set aside names it. */
+  private unusedProviderKeys(): string[] {
+    const source = this.settingsSource?.bytes;
+    const selection = this.getSavedMarketplaceContentSelection();
+    if (!this.managedMarketplace || !isAveHomeConfigurationOwner() || !source || selection.status !== "verified"
+      || !this.settingsRecoverySourceMatches(source)) return [];
+    const { states, settingsRevisions } = ContentLedger.settingsSnapshot(marketplaceLedgerPath(), selection, this);
+    if (!states.every((state) => state.state === "settled" ? !state.pendingRollback : state.state === "removed")) return [];
+    const replaced = replacedProviderKeys(settingsRevisions, selection.selections);
+    if (replaced.length === 0) return [];
+    try {
+      const documents = [source.toString("utf8"), ...settingsBackups(this.settingsPath).map((path) => readFileSync(path, "utf8"))];
+      const named = new Set(documents.flatMap(namedProviderKeys));
+      return replaced.filter((name) => !named.has(name));
+    } catch {
+      // What cannot be read whole may name any of them.
+      return [];
     }
   }
 
@@ -1267,6 +1381,16 @@ export class SettingsService {
     };
   }
 
+  /** Whether a package that is still installed is hidden because its files could not be verified. A removed one is not. */
+  isMarketplaceContentWithheld(kind: "provider" | "messaging-connection", name: string): boolean {
+    if (!this.managedMarketplace) return false;
+    const { hold, states } = ContentLedger.settingsSnapshot(marketplaceLedgerPath(), this.getSavedMarketplaceContentSelection(), this);
+    const own = (item: { kind: string; name: string }) => item.kind === kind && item.name === name;
+    // A hold hides every package, also one whose record cannot be read.
+    return states.some((entry) => entry.state !== "settled" && entry.state !== "removed" && own(entry.target))
+      || (hold && !states.some((entry) => entry.state === "removed" && entry.retained.some(own)));
+  }
+
   get<K extends keyof AppSettings>(key: K): AppSettings[K] {
     return structuredClone(key === "marketplace" ? this.visibleMarketplace(this.settings.marketplace) as AppSettings[K] : this.settings[key]);
   }
@@ -1299,6 +1423,10 @@ export class SettingsService {
     return key === "marketplace" ? withInstalledStateMutation(persist) : persist();
   }
 
+  getDamagedCopy(): string | undefined {
+    return this.damagedCopy;
+  }
+
   /** Observes writes after they reach disk. Callbacks must not block the writer. */
   onChanged(key: keyof AppSettings | "marketplaceContentRecoveryRequired", listener: () => void): () => void {
     let listeners = this.changeListeners.get(key);
@@ -1311,7 +1439,7 @@ export class SettingsService {
     partial: Partial<Omit<
       AppSettings,
       | "llm" | "chat" | "marketplace" | "shortcuts" | "telemetry" | "appliedMigrations"
-      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding"
+      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding" | "decisionModels" | "orchestrator" | "safetyFilter"
     >> & {
       // Each document setting is saved on its own.
       documents?: Partial<DocumentSettings>;
@@ -1446,11 +1574,6 @@ export class SettingsService {
     }
     if (partial.llm || marketplacePatch) {
       this.settings.llm = reconcileLlmModelRetirement(this.settings.llm, nextMarketplace.installedProviderPresets);
-      const previousPreset = previousSettings.llm.marketplaceProviderPresetId;
-      if (previousPreset && this.contentRepair.has(`provider:${previousPreset}`)
-        && this.settings.llm.provider === "openai-compatible" && partial.llm?.marketplaceProviderPresetId === undefined) {
-        this.settings.llm.marketplaceProviderPresetId = previousPreset;
-      }
       if (marketplacePatch
         || Object.keys(partial.llm ?? {}).some((key) => key !== "dismissedModelDeprecations")
         || !isDeepStrictEqual(previousSettings.llm.retiredProvider, this.settings.llm.retiredProvider)) {
@@ -1593,6 +1716,7 @@ export class SettingsService {
       // Launch-at-startup + launch-minimized booleans (same validate-at- boundary pattern as localApiServer: invalid → keep prior value).
       const rawLaunchAtStartup = partial.system.launchAtStartup;
       acceptField(next, "launchAtStartup", rawLaunchAtStartup, isBooleanValue, "system", PATCHED_FIELD);
+      acceptField(next, "idleMemoryNoticeSeen", partial.system.idleMemoryNoticeSeen, isBooleanValue, "system", PATCHED_FIELD);
       const rawLaunchMinimized = partial.system.launchMinimized;
       acceptField(next, "launchMinimized", rawLaunchMinimized, isBooleanValue, "system", PATCHED_FIELD);
       acceptNormalizedField(
@@ -2016,14 +2140,15 @@ export class SettingsService {
     this.secretStateChanged(key);
   }
 
-  /** Decrypt and return a stored secret value. */
-  async getSecret(key: string): Promise<string | null> {
-    if (this.isRetiredLlmCredential(key) || !this.secretReadable(key)) return null;
+  /** Decrypt and return a stored secret value. `forConversationRoute`: the read is for a conversation on a model of its own. */
+  async getSecret(key: string, options?: { forConversationRoute?: boolean }): Promise<string | null> {
+    const fenced = () => this.isRetiredLlmCredential(key, options?.forConversationRoute);
+    if (fenced() || !this.secretReadable(key)) return null;
     try {
       const credentialKey = this.providerContentCredentialKey(key);
       const value = await this.secretStore.get(credentialKey);
       // Readability may change while decryption is pending; re-check so a withheld key is never handed out.
-      return this.isRetiredLlmCredential(key) || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
+      return fenced() || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
     } catch (err) {
       log.warn("secret read failed: %s", (err as Error).message);
       throw err;
@@ -2074,9 +2199,12 @@ export class SettingsService {
     this.secretStateChanged(key);
   }
 
-  private isRetiredLlmCredential(key: string): boolean {
+  private isRetiredLlmCredential(key: string, forConversationRoute = false): boolean {
+    const { retiredProvider } = this.settings.llm;
+    // An unlisted model stops only what runs on it; a conversation on its own route has its own retirement check.
+    if (forConversationRoute && isRetiredLlmModelMarker(retiredProvider)) return false;
     // Cover every host consumer before a credential is retrieved. An accepted provider choice releases this fence.
-    return Boolean(this.settings.llm.retiredProvider)
+    return Boolean(retiredProvider)
       && (key.startsWith("llm.apiKey.") || key.startsWith("llm.marketplaceProvider."));
   }
 
@@ -2160,10 +2288,11 @@ export class SettingsService {
       if (managed) {
         this.settingsSource = { bytes: undefined, directory: recoveryDirectory };
         const { states } = ContentLedger.settingsSnapshot(marketplaceLedgerPath(), { status: "missing" }, this);
+        const { removed } = ledgerSettingsNames(marketplaceLedgerPath());
         for (const state of states) {
           if (state.state !== "withheld-ambiguous") continue;
           const key = `${state.target.kind}:${state.target.name}`;
-          if (isSettingsContentKey(key)) this.contentRepair.set(key, null);
+          if (isSettingsContentKey(key) && !removed.has(key)) this.contentRepair.set(key, null);
         }
       }
       const recovery = managed && (absentRecoveryNeeded() || this.contentRepair.size > 0 || this.recoveryRecord === undefined);
@@ -2180,10 +2309,14 @@ export class SettingsService {
     let raw: string | Buffer | undefined;
     const unreadable = (corruptDocument = false) => {
       this.settingsSource = undefined;
+      if (managed && corruptDocument) {
+        for (const key of ledgerSettingsNames(marketplaceLedgerPath()).listed) if (!this.contentRepair.has(key)) this.contentRepair.set(key, null);
+      }
       this.settingsRecovery = corruptDocument && Buffer.isBuffer(raw)
         ? { bytes: raw, needsBackup: true, directory: recoveryDirectory, absentLedger: retained ? "retained" : undefined }
         : undefined;
       const defaults = structuredClone(DEFAULT_SETTINGS);
+      defaults.appearance.language = normalizeLocale(systemLocale);
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
       return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "unreadable" }, marketplaceSelection: "unavailable" } as const;
     };
@@ -2279,19 +2412,32 @@ export class SettingsService {
       const marketplace = normalizeMarketplace(marketplaceParsed);
       this.#committedMarketplaceSelectors = structuredClone(marketplace.contentSelections);
       let marketplaceSelection: MarketplaceContentSelection["status"] = "verified";
-      const marker: unknown = managed ? stored.marketplaceContentRecoveryRequired : undefined;
+      const storedMarker: unknown = managed ? stored.marketplaceContentRecoveryRequired : undefined;
+      // Older versions stored a bare marker for any save under a hold. Unless the settings were damaged, a complete inventory settles it, in
+      // the file too: ignoring it would bring the hold back. Beside an incomplete one it can be all that holds, so it stays.
+      const settledMarker = storedMarker === true && this.recoveryRecord !== undefined
+        && !hasDamagedSettingsBackup(this.settingsPath) && contentInventoryAccounted(marketplaceLedgerPath());
+      if (settledMarker) migrationWriteBack = true;
+      const marker = settledMarker ? undefined : storedMarker;
+      this.loadedMarker = marker !== undefined;
       const markerEntries = isRecord(marker) ? Object.entries(marker) : [];
       const validMarkerEntries = markerEntries.filter(([key, id]) =>
         isSettingsContentKey(key) && (id === null || typeof id === "string" && CONTENT_INSTALL_ID.test(id)));
+      // Listed by the ledger, neither selected nor declared: the selection was lost, so the item is named instead of dropped.
+      const declared = new Set([...Object.keys(marketplace.contentSelections ?? {}),
+        ...[...marketplace.installedProviderIds, ...marketplace.installedProviderPresets.map((preset) => preset.providerId)].map((id) => `provider:${id}`),
+        ...marketplace.installedMessagingConnections.map(({ connectionId }) => `messaging-connection:${connectionId}`)]);
+      const unselected = managed && absentInventory === undefined && !pending
+        ? ledgerSettingsNames(marketplaceLedgerPath()).listed.filter((key) => !declared.has(key)) : [];
       const repair = Array.isArray(marker) && marker.length > 0 && marker.every(isSettingsContentKey)
         ? Object.fromEntries(marker.map((key) => [key, null]))
         : markerEntries.length > 0 && validMarkerEntries.length === markerEntries.length
-          ? marker as Record<string, string | null> : undefined;
+          ? marker as Record<string, string | null>
+          : marker === true && unselected.length > 0 && contentInventoryAccounted(marketplaceLedgerPath())
+            ? Object.fromEntries(unselected.map((key) => [key, null])) : undefined;
       const hasRecoveryMarker = marker !== undefined;
-      const malformedReferences = managed && Object.hasOwn(marketplaceParsed, "contentProviderKeyRevisions")
-        && !isDeepStrictEqual(marketplaceParsed.contentProviderKeyRevisions, marketplace.contentProviderKeyRevisions);
-      const malformed = malformedReferences || managed && Object.hasOwn(marketplaceParsed, "contentSelections")
-        && !isDeepStrictEqual(marketplaceParsed.contentSelections, marketplace.contentSelections);
+      const malformedReferences = managed && malformedSelectionField(marketplaceParsed, marketplace, "contentProviderKeyRevisions");
+      const malformed = malformedReferences || managed && malformedSelectionField(marketplaceParsed, marketplace, "contentSelections");
       const path = managed ? marketplaceLedgerPath() : "";
       const markerKeys = new Map(Object.entries(repair ?? {}));
       const rejectedNames = repair ? [] : Array.isArray(marker) ? marker.filter(isSettingsContentKey) : validMarkerEntries.map(([key]) => key);
@@ -2317,6 +2463,7 @@ export class SettingsService {
           sealLegacyMarketplace && !hasRecoveryMarker && this.recoveryRecord !== undefined,
           absentRecovery ? [...derived.keys()] : repair && Object.keys(repair), this.recoveryRecord)
         : undefined;
+      for (const key of unselected) invalid?.add(key);
       if (hold || invalidMetadata || invalid === null || hasRecoveryMarker && (!repair && !absentRecovery || !invalid)) {
         marketplaceSelection = "unavailable";
       }
@@ -2362,17 +2509,12 @@ export class SettingsService {
       }
       const visibleMarketplace = this.visibleMarketplace(marketplace, selection);
       const providerPresets = visibleMarketplace.installedProviderPresets;
-      const withheldRoute = managed && llm.provider === "openai-compatible" && llm.marketplaceProviderPresetId
-        && !providerPresets.some(({ providerId }) => providerId === llm.marketplaceProviderPresetId)
-        ? llm.marketplaceProviderPresetId : undefined;
       const normalizedLlm = mergeLlmPatch(
         llm,
         {},
         providerPresets,
       );
       llm = normalizedLlm;
-      // Keep the explicit route so startup cannot select a different provider when its preset is withheld.
-      if (withheldRoute) llm = { ...llm, provider: "openai-compatible", marketplaceProviderPresetId: withheldRoute };
       if (rawLlm?.compactionModel && llm.compactionModelSelection !== undefined) {
         migrationWriteBack = true;
       }
@@ -2390,6 +2532,21 @@ export class SettingsService {
       const split = withPluginWorkerConfinementSplit(normalizedFeatures);
       if (split.changed) {
         normalizedFeatures = split.features;
+        migrationWriteBack = true;
+      }
+
+      let alerts = normalizeAlertSettings(parsed.alerts, appVersion);
+      if (!appliedMigrations.includes(DUE_SOON_ON_BY_DEFAULT_MIGRATION)) {
+        alerts = withDueSoonOnByDefault(alerts);
+        appliedMigrations.push(DUE_SOON_ON_BY_DEFAULT_MIGRATION);
+        migrationWriteBack = true;
+      }
+      let idleMemoryChosen = false;
+      if (!appliedMigrations.includes(IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION)) {
+        const idle = withIdleMemoryOnByDefault(normalizedFeatures);
+        normalizedFeatures = idle.features;
+        idleMemoryChosen = idle.chosen;
+        appliedMigrations.push(IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION);
         migrationWriteBack = true;
       }
 
@@ -2427,18 +2584,21 @@ export class SettingsService {
         updates: { ...DEFAULT_SETTINGS.updates, ...parsed.updates },
         telemetry: normalizeTelemetry(parsed.telemetry),
         upstreamProxy: normalizeUpstreamProxy(parsed.upstreamProxy),
+        decisionModels: normalizeDecisionModels(parsed.decisionModels),
+        orchestrator: normalizeOrchestratorSettings(parsed.orchestrator),
+        safetyFilter: normalizeSafetyFilterSettings(parsed.safetyFilter),
         diagnostics: normalizeDiagnostics(parsed.diagnostics),
         appearance,
         webView: normalizeWebView(parsed.webView),
         documents: normalizeDocuments(parsed.documents),
         workBoard: normalizeWorkBoard(parsed.workBoard),
-        system: normalizeSystem(parsed.system),
+        system: { ...normalizeSystem(parsed.system), ...(idleMemoryChosen ? { idleMemoryNoticeSeen: true } : {}) },
         shortcuts: normalizeShortcuts(parsed.shortcuts, DEFAULT_SETTINGS.shortcuts, shortcutPlatformOf(process.platform), (dropped) => {
           log.warn(`shortcuts.bindings: dropped ${dropped.length} stored rebind(s) this build refuses: ${JSON.stringify(dropped)}`);
         }),
         plugins: {},
         pluginConfigs: { ...DEFAULT_SETTINGS.pluginConfigs, ...pluginConfigs },
-        alerts: normalizeAlertSettings(parsed.alerts, appVersion),
+        alerts,
         retiredPluginConfigs: normalizeRetiredPluginConfigs(parsed.retiredPluginConfigs),
         features: { ...DEFAULT_SETTINGS.features, ...normalizedFeatures },
         appliedMigrations,
@@ -2450,7 +2610,9 @@ export class SettingsService {
       }
       const loaded = {
         settings: result,
-        writeBack: (marketplaceSelection === "verified" || this.settingsRecovery !== undefined)
+        // Any save of a document under recovery stores the recovery marker, and a stored marker outlives the reason for it. A migration alone
+        // must not do that, nor save in the middle of a repair: it applies in memory until a start without recovery or the person's own save.
+        writeBack: (this.settingsRecovery ? hasRecoveryMarker : marketplaceSelection === "verified")
           && (needsAppearanceWriteBack || migrationWriteBack),
         mainLayout: mainLayoutAsStored(holdsSettings, parsed.system, result.system.mainLayout),
         marketplaceSelection,
@@ -2590,19 +2752,13 @@ export class SettingsService {
             });
             recovery.needsBackup = false;
             this.settingsRecovery ??= recovery;
+            if (recovery.source !== "readable") this.damagedCopy = backup;
             log.warn({ backup }, "Backed up settings for recovery");
           }
           // No yield from admission to the file write below.
           const admitted = this.applyAdmittedWrites(batch, snapshot);
           let validatedContent = contentWrites.length > 0;
           for (const stage of contentWrites) validatedContent = stage(snapshot) && validatedContent;
-          const previousPreset = this.saved.llm.marketplaceProviderPresetId;
-          if (contentWrites.length > 0 && previousPreset && snapshot.llm.provider === "openai-compatible") {
-            const key = `provider:${previousPreset}`;
-            if (this.contentRepair.has(key) && snapshot.marketplace.contentSelections?.[key] === undefined) {
-              snapshot.llm.marketplaceProviderPresetId = previousPreset;
-            }
-          }
           const content = contentWrites.length > 0 ? structuredClone({
             marketplace: snapshot.marketplace, llm: snapshot.llm, appliedMigrations: snapshot.appliedMigrations,
           }) : undefined;
@@ -2707,7 +2863,8 @@ export class SettingsService {
       : [];
     for (const [key, id] of selectionChanges) if (id !== null) repair.delete(key);
     if (repair.size > 0) omitMarketplaceContent(settings.marketplace, repair);
-    const marker = recoveryMarker(repair, !!hold || !!recovery && !recovery.absentLedger && this.isMarketplaceSelectionUnavailable());
+    const held = repair.size > 0 || !!hold || !!recovery && !recovery.absentLedger && this.isMarketplaceSelectionUnavailable();
+    const marker = repair.size ? Object.fromEntries(repair) : held && (this.loadedMarker || hasDamagedSettingsBackup(this.settingsPath)) ? true : undefined;
     const body = JSON.stringify({ ...settings, skillMemoryGeneration, marketplaceContentRecoveryRequired: marker }, null, 2);
     const repaired = selectionChanges.filter(([key, id]) => id !== null && this.recoveryRecord?.has(key)).map(([key]) => key);
     const pending = this.pendingMarketplaceContent;
@@ -2733,7 +2890,7 @@ export class SettingsService {
         recovery.bytes = bytes;
         recovery.source = "readable";
       }
-      this.settingsRecovery = marker ? recovery : undefined;
+      this.settingsRecovery = held ? recovery : undefined;
       this.contentRepair = repair;
       this.#committedMarketplaceSelectors = structuredClone(settings.marketplace.contentSelections);
       this.savedSkillMemoryGeneration = skillMemoryGeneration;

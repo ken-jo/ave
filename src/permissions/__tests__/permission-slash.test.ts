@@ -3,7 +3,7 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import {
   parsePermissionDirCommand,
@@ -484,6 +484,23 @@ describe("dispatchPermissionHooksCommand — renderer broadcast gating (FU2)", (
     expect(broadcast).not.toHaveBeenCalled();
   });
 
+  it("stops a trusted hook on 'disable', and deletes it on 'reject' only after that", async () => {
+    const opts = hooksFixture();
+    quarantineHook(opts.disabledDir, "perm-policy.sh");
+    const run = (sub: "accept" | "disable" | "reject") => dispatchPermissionHooksCommand({ verb: "hooks", sub, name: "perm-policy.sh" }, opts);
+    const running = () => existsSync(join(opts.hooksDir, "perm-policy.sh"));
+    await run("accept");
+    expect(await run("reject")).toEqual({ ok: false, error: expect.stringContaining("disable it first") });
+    expect(running()).toBe(true);
+
+    expect(await run("disable")).toMatchObject({ ok: true, verb: "disable" });
+    expect(running()).toBe(false);
+    expect(existsSync(join(opts.disabledDir, "perm-policy.sh"))).toBe(true);
+
+    expect(await run("reject")).toMatchObject({ ok: true, verb: "reject" });
+    expect(existsSync(join(opts.disabledDir, "perm-policy.sh"))).toBe(false);
+  });
+
   it("does NOT broadcast on a failed command (no-op mutation)", async () => {
     const opts = hooksFixture();
     const broadcast = vi.fn();
@@ -497,6 +514,47 @@ describe("dispatchPermissionHooksCommand — renderer broadcast gating (FU2)", (
     expect(result.ok).toBe(false);
     maybeBroadcast(result, broadcast);
     expect(broadcast).not.toHaveBeenCalled();
+  });
+});
+
+describe("/permission — a command that is not exactly right changes nothing", () => {
+  const outcome = (command: string) => dispatchPermissionSlash(`/permission ${command}`, "user-keyboard");
+
+  it.each([
+    ["mode", /missing mode/],
+    ["mode allow auto", /unknown extra argument\(s\): auto/],
+    ["rules", /usage: \/permission rules/],
+    ["rules list extra", /usage: \/permission rules/],
+    ["rules add", /add requires action allow\|deny/],
+    ["rules add ask bash(ls)", /add requires action allow\|deny/],
+    ["rules remove deny", /remove requires a pattern/],
+    // An unquoted pattern with a space must not become a shorter, broader rule.
+    ["rules add allow bash(git status)", /add takes a single pattern/],
+    ["rules add allow 'bash(git status)", /unterminated quoted argument/],
+    ["hooks", /usage: \/permission hooks/],
+    ["hooks list extra", /list takes no extra arguments/],
+    ["hooks accept", /accept requires a hook name/],
+    ["hooks accept one.sh two.sh", /accept requires a hook name/],
+    ["hooks trust one.sh", /unknown subcommand 'trust'/],
+    ["reviewer show extra", /show takes no extra arguments/],
+    ["grant everything", /unknown subcommand 'grant'/],
+  ])("refuses '/permission %s'", (command, error) => {
+    expect(outcome(command)).toEqual({ kind: "parse-error", error: expect.stringMatching(error) });
+  });
+
+  it("keeps a quoted rule pattern whole", () => {
+    expect(outcome('rules add deny "bash(git push *)"')).toEqual({
+      kind: "rules", needsModal: false, cmd: { verb: "rules", sub: "add", action: "deny", pattern: "bash(git push *)" },
+    });
+  });
+
+  it("reads an escaped quote inside a quoted path as part of the path", () => {
+    expect(outcome('dir allow "/Users/example/a \\"b\\" c"')).toMatchObject({ kind: "dir", cmd: { verb: "allow", path: '/Users/example/a "b" c' } });
+    expect(outcome('dir allow "/Users/example/a\\')).toEqual({ kind: "parse-error", error: "unterminated escape in quoted argument" });
+  });
+
+  it("refuses text that only starts like the command", () => {
+    expect(dispatchPermissionSlash("/permissions mode allow", "user-keyboard")).toMatchObject({ kind: "parse-error" });
   });
 });
 

@@ -13,6 +13,7 @@
 import { deepStrictEqual } from "node:assert";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { describeBootTimeout, listWindowsProcesses } from "./lib/packaged-boot-timeout.mjs";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
 import {
   assertDisposableSmokeGate,
@@ -48,7 +49,14 @@ import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
-import { bootReadinessTimestamp, reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
+import {
+  bootReadinessTimestamp,
+  interfaceDrawnTimestamp,
+  reachedBootReadiness,
+  readProductionLogsSince,
+  snapshotProductionLogs,
+  undrawnInterfaceFailure,
+} from "./lib/packaged-smoke-readiness.mjs";
 import { updaterObservation } from "./lib/published-updater-observation.mjs";
 import { seedRehearsalSettings, verifyRehearsalAppVersion } from "./lib/release-rehearsal-smoke.mjs";
 import { prepareNotificationRecoveryPair, resolveNotificationRecoveryArch } from "./lib/windows-notification-recovery.mjs";
@@ -72,6 +80,7 @@ const WINDOWS_TOAST_ACTIVATOR_CLSID =
 // Fixture setup, verification and restoration, including timeout margins.
 export const TOAST_PROBE_OVERHEAD_MS = 510_000;
 const TOAST_CLSID_REGISTRY_ROOT = "SOFTWARE\\Classes\\CLSID";
+const BOOT_TIMEOUT_LISTING_MS = 8_000;
 let hostedDeadline;
 
 function hostedOperationTimeout(timeoutMs) {
@@ -1991,6 +2000,7 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
       });
 
       const timer = setTimeout(async () => {
+        const timedOutAt = Date.now();
         cleanupListeners();
         try {
           const productionLog = readProductionLogsSince(homeDir, logSnapshot);
@@ -2001,11 +2011,19 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
           }
           process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${productionLog.slice(-8_000)}\n`);
           const readyAt = bootReadinessTimestamp(productionLog);
-          process.stdout.write(`[windows-installer-smoke] startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
+          process.stdout.write(`[windows-installer-smoke] startup timing: ${JSON.stringify({ launchedAt, readyAt, drawnAt: interfaceDrawnTimestamp(productionLog), durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
           if (hostedProfile && !reachedBootReadiness(productionLog)) {
+            const pending = await describeBootTimeout({
+              logText: productionLog, timedOutAt, rootPid: child.pid,
+              listProcesses: () => listWindowsProcesses(BOOT_TIMEOUT_LISTING_MS),
+            });
+            process.stdout.write(`[windows-installer-smoke] boot time-out: ${pending}\n`);
             throw new Error(`installed app did not report boot readiness within ${timeoutMs}ms`);
           }
           if (hostedProfile) process.stdout.write("[windows-installer-smoke] installed app boot readiness confirmed\n");
+          // A published app can predate the "main interface drawn" record.
+          const undrawn = hostedProfile && !process.env.PUBLISHED_VERSION ? undrawnInterfaceFailure(productionLog) : null;
+          if (undrawn) throw new Error(`installed app is ready but ${undrawn}`);
         } catch (error) {
           try {
             await stopChildProcess(child, "installed app");
@@ -2174,6 +2192,25 @@ const HOSTED_NOTIFICATION_EXTRACTION = {
   label: "notification cleanup", script: "uninstall-windows-notification-artifacts.ps1", exe: "ave-notification-cleanup.exe",
 };
 
+/**
+ * 0.17.0 is the first release with ave-git-arch.exe, ave-owner-claim.exe and ave-notification-cleanup.exe. Only the run that
+ * installs the previously published client may meet an older package; startInstalledApp checks that version in its app.asar.
+ */
+export function packagePredatesNativeHelpers(env = process.env) {
+  if (!env.AVE_PUBLISHED_UPDATER_OFFER) return false;
+  const version = /^(\d+)\.(\d+)\.\d+$/u.exec(env.AVE_REHEARSAL_VERSION ?? "");
+  if (!version) throw new Error(`Unreadable prior client version: ${env.AVE_REHEARSAL_VERSION}`);
+  return Number(version[1]) === 0 && Number(version[2]) < 17;
+}
+
+/** A package with the helper must extract it, and one from before the helper must not. */
+export function assertHelperExtraction(label, observed, env = process.env) {
+  const predates = packagePredatesNativeHelpers(env);
+  if (!observed && !predates) throw new Error(`NSIS ${label} helper extraction was not observed`);
+  if (observed && predates) throw new Error(`NSIS ${label} helper was extracted by a release that has none`);
+  if (predates) process.stdout.write(`[windows-installer-smoke] ${env.AVE_REHEARSAL_VERSION} has no ${label} helper, and none was extracted\n`);
+}
+
 function isHostedRunner() {
   return process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted";
 }
@@ -2314,7 +2351,7 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, { filt
           if (error) {
             throw new Error(`NSIS ${label} extraction capture incomplete: the ACL probe of ${directory} did not complete: ${error.message}`, { cause: error });
           }
-          if (!observedHelpers.has(directory)) throw new Error(`NSIS ${label} helper extraction was not observed`);
+          assertHelperExtraction(label, observedHelpers.has(directory));
           for (const file of [script, exe]) {
             if (existsSync(join(directory, file))) throw new Error(`NSIS ${label} extraction left ${file} in ${directory}`);
           }
@@ -2327,7 +2364,10 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, { filt
   };
 }
 
-function assertHostedGitPlacement({ installDir }) {
+export function assertHostedGitPlacement({ installDir }, env = process.env) {
+  // build/installer.nsh leaves the script's exit code and message here when Git was not placed.
+  const failure = join(installDir, "git-install-failure.txt");
+  if (existsSync(failure)) throw new Error(`Setup did not install Git: ${readFileSync(failure, "utf8").trim()}`);
   const prefix = process.arch === "arm64" ? "clangarm64" : "ucrt64";
   const gitDir = join(installDir, "git");
   // Match the pinned archive layout checked by build/install-windows-git.ps1.
@@ -2346,7 +2386,7 @@ function assertHostedGitPlacement({ installDir }) {
   if (residue.length) throw new Error(`Git staging residue: ${residue.join(", ")}`);
   const resources = join(installDir, "resources", "windows-path-kind", process.arch);
   const helpers = readdirSync(resources).sort();
-  deepStrictEqual(helpers, ["ave-owner-claim.exe", "ave-path-kind.exe"]);
+  deepStrictEqual(helpers, packagePredatesNativeHelpers(env) ? ["ave-path-kind.exe"] : ["ave-owner-claim.exe", "ave-path-kind.exe"]);
   process.stdout.write("[windows-installer-smoke] verified MinGit layout and cleanup\n");
 }
 
@@ -2657,6 +2697,19 @@ async function runInstallerPass(
         try {
           await assertNoCurrentUserProtocolHandlers("installed app launch");
           await assertRuntimeNotificationArtifacts(state.machineInstall);
+          // A given installer was downloaded, so no unpacked build sits beside it.
+          if (hostedProfile && !options.installer) {
+            const profileRoot = mkdtempSync(join(process.env.RUNNER_TEMP, "ave-nsis-profile-"));
+            state.runningApp = await startInstalledApp(
+              join(resolve(options.releaseDir), "win-unpacked", basename(state.machineInstall.installedExe)),
+              options.launchTimeoutMs,
+              { home: join(profileRoot, "ave-home"), userData: join(profileRoot, "user-data") },
+            );
+            await state.runningApp.stop();
+            state.runningApp = null;
+            await assertRuntimeNotificationArtifacts(state.machineInstall);
+            process.stdout.write("[windows-installer-smoke] unpacked start left the installed notification entry unchanged\n");
+          }
         } catch (error) {
           launchError ??= error;
           process.stderr.write(`[windows-installer-smoke] launch postcondition failed; retaining failure while verifying uninstall: ${error.message}\n`);

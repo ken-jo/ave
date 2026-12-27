@@ -1,4 +1,4 @@
-import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../../lib/permission-log.js";
 import { showNativeMessage, pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { hasUserKeyboardIntent, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
@@ -9,7 +9,7 @@ import { refreshWindowsBackgroundAdmission } from "../../permissions/windows-bac
 import { isWebSearchProvider } from "../../data/settings-normalization.js";
 /** Settings domain IPC handlers. Covers: ave:settings:*, ave:shell:open-external */
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
-import { app, ipcMain } from "electron";
+import { app, ipcMain, shell } from "electron";
 import { getIsPackaged } from "../../boot/dev-flags.js";
 import { desktopCalls, desktopNotice, wireObject } from "../../boot/desktop-loopback.js";
 import type { JsonObject } from "../../core-protocol/json.js";
@@ -57,6 +57,7 @@ import type {
 import { SettingsWriteRefusedError } from "../../data/settings-store.js";
 import type { ActiveChatModel } from "../../shared/active-chat-model.js";
 import {
+  noteSubscriptionConnection,
   resolveMainActiveChatModel,
   type ActiveChatModelSettingsReader,
   type SubscriptionConnectionReader,
@@ -73,6 +74,7 @@ import {
   type SubscriptionRuntimeStatus,
   type SubscriptionRuntimeStatusResult,
   type SubscriptionRuntimeStatusUpdatedEvent,
+  isSubscriptionRuntimeUsable,
 } from "../../shared/subscription-runtime.js";
 import {
   getSubscriptionRuntimeService,
@@ -109,9 +111,17 @@ function normalizeSubscriptionModel(value: unknown): string | undefined | null {
     : null;
 }
 
+/** Whether a settings patch says which provider or model the chat uses; a subscription selection still on its way then gives way. */
+function choosesChatModel(patch: Record<string, unknown> | undefined, saved: LLMSettings | undefined): boolean {
+  if (!patch || typeof patch !== "object") return false;
+  if (Object.hasOwn(patch, "provider") || Object.hasOwn(patch, "marketplaceProviderPresetId")) return true;
+  const block = saved && (patch.vendors as Record<string, unknown> | undefined)?.[saved.provider];
+  return typeof block === "object" && block !== null && (Object.hasOwn(block, "model") || Object.hasOwn(block, "presetModels"));
+}
+
 /** The settings shape the renderer sees. Authoritative remote route lineage (`a2aRemote`) is main-only and never projected to the renderer. The upstream proxy (`upstreamProxy`) crosses only through its own permissions channels; the validated local model location stays in main. The session indexing switch is projected only when applicable.
  * Main resolves the active model from the saved route and its connection. */
-export type RendererSettingsSnapshot = Omit<AppSettings, "a2aRemote" | "upstreamProxy" | "memoryEmbedding"> & {
+export type RendererSettingsSnapshot = Omit<AppSettings, "a2aRemote" | "upstreamProxy" | "memoryEmbedding" | "decisionModels" | "orchestrator" | "safetyFilter"> & {
   readonly activeChatModel: ActiveChatModel;
 };
 
@@ -121,7 +131,7 @@ export async function rendererSettingsSnapshot(
   isSubscriptionConnected?: SubscriptionConnectionReader,
 ): Promise<RendererSettingsSnapshot> {
   // `upstreamProxy` has its own channels (permissions upstreamProxyGet/Set).
-  const { a2aRemote: _mainOnly, upstreamProxy: _ownChannel, memoryEmbedding: _embeddingConfig, ...projected } = structuredClone(snapshot);
+  const { a2aRemote: _mainOnly, upstreamProxy: _ownChannel, memoryEmbedding: _embeddingConfig, decisionModels: _decisionModels, orchestrator: _orchestrator, safetyFilter: _safetyFilter, ...projected } = structuredClone(snapshot);
   const activeChatModel = await resolveMainActiveChatModel(settingsService, undefined, isSubscriptionConnected);
   if (process.platform === "win32") {
     if ((await refreshWindowsBackgroundAdmission("switches")).areSwitchesAvailable()) {
@@ -193,6 +203,10 @@ function activeLlmIdentity(
       provider === "openai-compatible"
         ? (llm.marketplaceProviderPresetId ?? null)
         : null,
+    // The id outlives a removal, so what is installed under it counts too.
+    marketplaceProviderPreset: provider === "openai-compatible"
+      ? installedProviderPresets?.find(({ providerId }) => providerId === llm.marketplaceProviderPresetId) ?? null
+      : null,
     model: block?.model ?? null,
     baseUrl: block?.baseUrl ?? null,
     wire: block?.wire ?? null,
@@ -205,14 +219,26 @@ function sameLlmSettings(left: LLMSettings, right: LLMSettings): boolean {
   return canonicalStringify(left) === canonicalStringify(right);
 }
 
-/** Keep main and side-chat provider instances on the same persisted settings. */
-async function refreshChatRuntimeProviders(
-  deps: Pick<IpcDeps, "conversationLoop" | "sideChatConversationLoop" | "paneChatLoops">,
-): Promise<void> {
+type ChatLoopDeps = Pick<IpcDeps, "conversationLoop" | "sideChatConversationLoop" | "paneChatLoops" | "listChatGroupLoops">;
+
+/** Every open chat once: main, side, panes and chat groups. The group list names the main chat too. */
+function chatLoops({ conversationLoop, sideChatConversationLoop, paneChatLoops, listChatGroupLoops }: ChatLoopDeps) {
+  const loops = [conversationLoop, sideChatConversationLoop, ...(paneChatLoops?.all() ?? []), ...(listChatGroupLoops?.() ?? [])];
+  return [...new Set(loops)].filter((loop) => loop !== undefined);
+}
+
+/** Keep the provider instances of every open chat on the same persisted settings. */
+async function refreshChatRuntimeProviders(deps: ChatLoopDeps): Promise<void> {
   // Refresh each binding even if another one fails. ConversationLoop clears its provider before
   // rebuilding, so this leaves no stale API-key transport live under a subscription selection.
-  const loops = [deps.conversationLoop, deps.sideChatConversationLoop, ...(deps.paneChatLoops?.all() ?? [])];
-  const results = await Promise.allSettled(loops.map(async (loop) => loop?.refreshProvider()));
+  const results = await Promise.allSettled(chatLoops(deps).map(async (loop) => {
+    try {
+      await loop.refreshProvider();
+    } catch (error) {
+      // A conversation on its own route does not run on these settings: its next turn reports the failure, the change stands.
+      if (!loop.conversationRoute) throw error;
+    }
+  }));
   const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failure) throw failure.reason;
 }
@@ -431,7 +457,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   const resolveSubscriptionRuntime = (): Promise<SubscriptionRuntimeService> =>
     getSubscriptionRuntimeService(openSubscriptionLogin, {
       audit: (event) => {
-        logPermissionEvent("subscription_runtime_warning", { sessionId: permissionLogId("subscription-runtime"), provider: permissionLogId(event.provider), outcome: permissionLogId(event.outcome) }, "warn");
+        logPermissionEvent("subscription_runtime_warning", { sessionId: permissionLogId("subscription-runtime"), provider: permissionLogId(event.provider), outcome: permissionLogId(event.outcome), reason: event.reason === undefined ? undefined : permissionLogReasonCode(event.reason) }, "warn");
       },
     });
   const runSubscriptionAction = async (
@@ -454,7 +480,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       };
     }
   };
-  const connectionByProvider = new Map<SubscriptionRuntimeId, { connected: boolean }>();
+  const connectionByProvider = new Map<SubscriptionRuntimeId, { connected: boolean; usable: boolean }>();
   const mutationsByProvider = new Map<SubscriptionRuntimeId, number>();
   const statusRequestByProvider = new Map<SubscriptionRuntimeId, number>();
   const startStatusRequest = (provider: SubscriptionRuntimeId): number => {
@@ -467,20 +493,31 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     request: number | undefined,
     result: SubscriptionRuntimeActionResult,
     notify: boolean,
+    choosingModel = false,
   ): boolean => {
     if (statusRequestByProvider.get(provider) !== request || mutationsByProvider.has(provider)) return false;
     const connected = result.ok && result.status.connection === "connected";
     const previous = connectionByProvider.get(provider);
-    if (previous?.connected === connected) return true;
-    const observation = { connected };
+    const usable = result.ok && isSubscriptionRuntimeUsable(result.status);
+    if (previous?.connected === connected && previous.usable === usable) return true;
+    const observation = { connected, usable };
     connectionByProvider.set(provider, observation);
     if (notify && previous) publishSubscriptionRuntimeStatusUpdated(provider);
     const route = settingsService.get("llm")?.activeChatRuntime;
-    if (route?.kind !== "subscription" || route.provider !== provider) return true;
+    noteSubscriptionConnection(provider, connected);
+    const servesChat = route?.kind === "subscription" && route.provider === provider;
+    if (!servesChat && (connected ? !choosingModel : previous?.connected)) {
+      // With no usable chat model, a sign-in turns "connect a provider" into "choose a model".
+      void resolveMainActiveChatModel(settingsService, undefined, deps.isSubscriptionConnected).then((active) =>
+        active.kind === "none" ? broadcastSettingsSnapshot(deps, () => connectionByProvider.get(provider) === observation) : undefined,
+      ).catch((err) => { log.warn({ err }, "Could not publish subscription status"); });
+      return true;
+    }
+    if (!servesChat) return true;
     const transition = activeChatRuntimeTransitionRevision;
     void broadcastSettingsSnapshot({
       ...deps,
-      isSubscriptionConnected: async (candidate) => candidate === provider && connected,
+      isSubscriptionConnected: async (candidate) => candidate === provider && usable,
     }, () => transition === activeChatRuntimeTransitionRevision
       && !mutationsByProvider.has(provider)
       && connectionByProvider.get(provider) === observation).catch((err) => {
@@ -494,6 +531,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       runtime: SubscriptionRuntimeService,
       runtimeId: SubscriptionRuntimeId,
     ) => Promise<SubscriptionRuntimeStatus>,
+    choosingModel = false,
   ): Promise<SubscriptionRuntimeActionResult> => {
     startStatusRequest(provider);
     mutationsByProvider.set(provider, (mutationsByProvider.get(provider) ?? 0) + 1);
@@ -505,7 +543,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       if (remaining > 0) mutationsByProvider.set(provider, remaining);
       else mutationsByProvider.delete(provider);
     }
-    publishActiveSubscriptionStatus(provider, startStatusRequest(provider), result, false);
+    publishActiveSubscriptionStatus(provider, startStatusRequest(provider), result, false, choosingModel);
     publishSubscriptionRuntimeStatusUpdated(provider);
     return result;
   };
@@ -607,12 +645,11 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       : null;
     const routeChanged = !sameActiveChatRuntime(previousLlm.activeChatRuntime, activeChatRuntime);
     if (routeChanged) {
-      // A provider selection is an authentication-boundary change. Abort both interactive loops before exposing
-      // the new selection so a prior API tool round cannot issue another request after subscription activation.
+      // A provider selection is an authentication-boundary change. Abort every loop that follows Settings before
+      // exposing the new selection so a prior API tool round cannot issue another request after subscription activation.
+      // A turn on the conversation's own route does not use this selection and keeps running.
       const reason = new Error("active chat runtime changed");
-      conversationLoop.abortCurrentTurn?.(reason);
-      deps.sideChatConversationLoop?.abortCurrentTurn?.(reason);
-      for (const paneLoop of deps.paneChatLoops?.all() ?? []) paneLoop.abortCurrentTurn?.(reason);
+      for (const loop of chatLoops(deps)) if (!loop.conversationRoute) loop.abortCurrentTurn?.(reason);
     }
     const permissionManager = conversationLoop.permissionManager;
     const reconfiguration = permissionManager?.beginChatRuntimeReviewerReconfiguration(routeChanged);
@@ -727,6 +764,20 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return envForcedSettingsPaths();
   });
 
+  let damagedCopyTold = false;
+  handleCall(CHANNELS.settings.takeDamagedCopyNotice, [], () => {
+    const tell = !damagedCopyTold && settingsService.getDamagedCopy() !== undefined;
+    if (tell) damagedCopyTold = true;
+    return tell;
+  });
+  // The page names no path: the core knows the one file this shows.
+  const damagedCopy = command(CHANNELS.settings.revealDamagedCopy, () => settingsService.getDamagedCopy() ?? null);
+  ipcMain.handle(CHANNELS.settings.revealDamagedCopy, async (e) => {
+    if (!admitHostRendererSender(e, CHANNELS.settings.revealDamagedCopy)) return UNAUTHORIZED_FRAME;
+    const path = await damagedCopy({});
+    if (path !== null) shell.showItemInFolder(path);
+  });
+
   // The whole update pipeline (main-owned refusals, validation, merge, LLM/reviewer rewire, OS reconcile, broadcast), shared by the
   // renderer channel and the app-control API so an outside write takes exactly the same path. `mainLayout` is what main checked and
   // bound for the asking window; the app-control API has none, and a layout inside the patch itself is refused.
@@ -746,6 +797,18 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     }
     if (partial && typeof partial === "object" && Object.hasOwn(partial, "memoryEmbedding")) {
       return { ok: false, error: "invalid-input" };
+    }
+    // Written only by the decision-model channels, which test a model and record consent before it is saved.
+    if (partial && typeof partial === "object" && Object.hasOwn(partial, "decisionModels")) {
+      return { ok: false, error: "decision-model-settings-main-owned" };
+    }
+    // Decides which provider reads a conversation: changed only in the app's own window.
+    if (partial && typeof partial === "object" && Object.hasOwn(partial, "orchestrator")) {
+      return { ok: false, error: "orchestrator-settings-main-owned" };
+    }
+    // Decides who reads tool results and what is held back: its own channel checks the model and the consent.
+    if (partial && typeof partial === "object" && Object.hasOwn(partial, "safetyFilter")) {
+      return { ok: false, error: "safety-filter-settings-main-owned" };
     }
     // Where the sandbox egress proxy sends allowed connections: written only through the
     // permissions upstreamProxySet channel, which validates it and keeps credentials in the secret store.
@@ -864,6 +927,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     );
     if (partial?.system?.mainLayout !== undefined) return { ok: false, error: "bad-request" };
     if (mainLayout) partial = { ...partial, system: { ...partial.system, mainLayout } };
+    if (choosesChatModel(llmPatch, prevLlm)) ++activeChatRuntimeSelectionIntentRevision;
     let switchRefused = false;
     const persistSettings = switchAdmission === undefined
       ? settingsService.patch(partial)
@@ -1149,7 +1213,8 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     }
     const selected = await pickNativeFiles({
       title: `Select ${subscriptionRuntimeDescriptor(providerValue).label} executable`,
-      properties: ["openFile", "dontAddToRecent"],
+      // The link itself, not its target: macOS would answer with the version it points to now.
+      properties: ["openFile", "dontAddToRecent", "noResolveAliases"],
       ...(process.platform === "win32"
         ? { filters: [{ name: "Executable", extensions: ["exe"] }] }
         : {}),
@@ -1281,10 +1346,14 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
         return { ok: false as const, error: "subscription-chat-unavailable" as const };
       }
       const selectionIntentRevision = ++activeChatRuntimeSelectionIntentRevision;
-      const verified = await runSubscriptionMutation(providerValue, (runtime, provider) => runtime.verify(provider));
+      // Once a newer choice was made, this one not taking is no failure to show.
+      const refused = (failure: SubscriptionRuntimeActionResult): SubscriptionRuntimeStatusResult =>
+        selectionIntentRevision === activeChatRuntimeSelectionIntentRevision ? failure : { ...failure, superseded: true };
+      // The switch below announces the chosen model itself.
+      const verified = await runSubscriptionMutation(providerValue, (runtime, provider) => runtime.verify(provider), true);
       if (!verified.ok) {
         auditSubscriptionMutation("use-for-chat", providerValue, "failed", verified.error);
-        return verified;
+        return refused(verified);
       }
       let status = verified.status;
       if (model !== undefined) {
@@ -1296,7 +1365,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
             ...(models.status ? { status: models.status } : {}),
           };
           auditSubscriptionMutation("use-for-chat", providerValue, "failed", failure.error);
-          return failure;
+          return refused(failure);
         }
         if (!models.models.some((candidate) => candidate.id === model)) {
           const failure: SubscriptionRuntimeActionResult = {
@@ -1305,7 +1374,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
             status: models.status,
           };
           auditSubscriptionMutation("use-for-chat", providerValue, "rejected", failure.error);
-          return failure;
+          return refused(failure);
         }
         status = models.status;
       }
@@ -1316,7 +1385,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
           status,
         };
         auditSubscriptionMutation("use-for-chat", providerValue, "failed", failure.error);
-        return failure;
+        return refused(failure);
       }
       if (selectionIntentRevision !== activeChatRuntimeSelectionIntentRevision) {
         // Another chat selection began while this runtime was verifying or listing models. It must not revive this older selection afterwards.
@@ -1326,7 +1395,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
           status,
         };
         auditSubscriptionMutation("use-for-chat", providerValue, "cancelled", failure.error);
-        return failure;
+        return refused(failure);
       }
       try {
         await setActiveChatRuntime({
@@ -1343,7 +1412,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
           status,
         };
         auditSubscriptionMutation("use-for-chat", providerValue, "failed", failure.error);
-        return failure;
+        return refused(failure);
       }
     },
   );

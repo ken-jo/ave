@@ -5,7 +5,7 @@ import { openInlineSettings } from './inline-settings.js';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 
-// Subscription catalogs share the model chooser and must fit its trigger and available viewport.
+// Subscription catalogs share the model chooser and must fit its trigger or, in a narrow window, the viewport.
 
 const MODEL_COUNT = 40;
 
@@ -51,7 +51,7 @@ async function gotoModelTab(w: Page): Promise<void> {
 }
 
 const MEASURE = () => {
-  const node = document.querySelector('[data-slot="select-content"]') as HTMLElement;
+  const node = document.querySelector('[data-testid="llm-tab:model-popup"]') as HTMLElement;
   const trigger = document.querySelector(
     '[data-state="open"][data-slot="select-trigger"]',
   ) as HTMLElement;
@@ -59,9 +59,9 @@ const MEASURE = () => {
   const nb = node.getBoundingClientRect();
   const tb = trigger.getBoundingClientRect();
   const pb = pane?.getBoundingClientRect() ?? null;
-  const items = [...node.querySelectorAll('[data-slot="select-item"]')].map((el) => {
+  const items = [...node.querySelectorAll('[data-model-row]')].map((el) => {
     const it = el as HTMLElement;
-    const label = it.querySelector('span.truncate') as HTMLElement | null;
+    const label = it.querySelector('[data-model-id] > span > .flex-auto') as HTMLElement | null;
     return {
       text: (it.textContent ?? '').slice(0, 50),
       right: it.getBoundingClientRect().right,
@@ -107,16 +107,17 @@ async function openSubscriptionModelPopup(
   await expect(select).toBeVisible({ timeout: 10_000 });
   await select.scrollIntoViewIfNeeded();
   await select.click();
-  await expect(w.locator('[data-slot="select-content"]')).toBeVisible({ timeout: 10_000 });
+  await expect(w.locator('[data-testid="llm-tab:model-popup"]')).toBeVisible({ timeout: 10_000 });
+  await w.locator('[data-testid="llm-tab:model-popup"] [data-tab-id="claude-code"]').click();
   await expect(
-    w.locator('[data-slot="select-content"] [data-slot="select-item"]').first(),
+    w.locator('[data-testid="llm-tab:model-popup"] [data-model-row]').first(),
   ).toBeVisible();
   await w.waitForTimeout(300);
   return w;
 }
 
 for (const width of [1200, 620]) {
-  test(`subscription model popup stays inside the settings pane @${width}`, async ({
+  test(`subscription model popup stays inside the settings pane or a narrow window @${width}`, async ({
     app,
     mainWindow,
   }) => {
@@ -129,12 +130,14 @@ for (const width of [1200, 620]) {
     expect(m.itemCount).toBeGreaterThanOrEqual(MODEL_COUNT);
     expect(m.pane).not.toBeNull();
 
-    // The chooser must align with its trigger and stay inside the settings pane.
-    expect(m.popupLeftMinusPaneLeft).toBeGreaterThanOrEqual(0);
-    expect(m.popupRightMinusPaneRight).toBeLessThanOrEqual(0);
-    expect(m.popupLeftMinusTriggerLeft).toBeGreaterThanOrEqual(-1);
-
-    expect(m.popupRightMinusWindow).toBeLessThanOrEqual(0);
+    if (width >= SETTINGS_NARROW_ENTER_WIDTH) {
+      expect(m.popupLeftMinusPaneLeft).toBeGreaterThanOrEqual(0);
+      expect(m.popupRightMinusPaneRight).toBeLessThanOrEqual(0);
+      expect(m.popupLeftMinusTriggerLeft).toBeGreaterThanOrEqual(-1);
+    }
+    // A narrow field has no room for provider tabs beside the names, so the popup is wider than the pane there.
+    expect(m.popup.left).toBeGreaterThanOrEqual(7);
+    expect(m.popupRightMinusWindow).toBeLessThanOrEqual(-7);
     expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth + 1);
 
     // Horizontal clipping makes over-wide rows inaccessible.

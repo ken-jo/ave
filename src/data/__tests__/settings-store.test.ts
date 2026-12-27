@@ -27,6 +27,9 @@ vi.mock("electron", () => ({
 }));
 
 import { SettingsService, type SystemSettings } from "../settings-store.js";
+import { resolveMainActiveChatModel } from "../../engine/turn/active-chat-model.js";
+import { buildProvider, generateText } from "../../engine/turn/provider.js";
+import type { ConversationLoopDeps } from "../../engine/turn/types.js";
 import { SecretDocumentStore } from "../secret-document-store.js";
 import { CredentialLeaseRegistry } from "../../plugins/secret-access/credential-lease-registry.js";
 import { DEFAULT_SETTINGS } from "../settings-defaults.js";
@@ -56,6 +59,7 @@ import {
 import { modelDeprecationForRoute } from "../../shared/model-deprecation.js";
 import { llmModelListCacheKey, MAX_CACHED_LLM_MODEL_IDS } from "../../shared/llm-model-list.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
+import { MAX_PINNED_MODELS, parseSubscriptionModelPin, subscriptionModelPin } from "../../shared/pinned-models.js";
 import { MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH } from "../../shared/subscription-runtime.js";
 import { routeExternalUrl } from "../../boot/steps/plugin-runtime/external-url.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -274,7 +278,7 @@ describe("SettingsService upstream proxy (main-owned)", () => {
 
   it("defaults to the system settings and is not written by patch()", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("upstreamProxy")).toEqual({ mode: "system", manualUrl: "", bypass: "", resolvesNames: false });
+    expect(service.get("upstreamProxy")).toEqual({ mode: "system", manualUrl: "", bypass: "", resolvesNames: false, widenedFrom: null });
     await service.patch({ upstreamProxy: { mode: "manual", manualUrl: "http://p.test:1" } } as never);
     expect(service.get("upstreamProxy").mode).toBe("system");
   });
@@ -284,7 +288,7 @@ describe("SettingsService upstream proxy (main-owned)", () => {
       upstreamProxy: { mode: "manual", manualUrl: " http://user:secret@proxy.test:3128 ", bypass: 7, resolvesNames: "yes" },
     }), "utf-8");
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("upstreamProxy")).toEqual({ mode: "manual", manualUrl: "http://proxy.test:3128", bypass: "", resolvesNames: false });
+    expect(service.get("upstreamProxy")).toEqual({ mode: "manual", manualUrl: "http://proxy.test:3128", bypass: "", resolvesNames: false, widenedFrom: "manual" });
     writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({ upstreamProxy: { mode: "pac" } }), "utf-8");
     expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("upstreamProxy").mode).toBe("system");
   });
@@ -293,17 +297,35 @@ describe("SettingsService upstream proxy (main-owned)", () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     const changed = vi.fn();
     service.onChanged("upstreamProxy", changed);
-    await service.set("upstreamProxy", { mode: "off", manualUrl: "", bypass: "", resolvesNames: false });
+    await service.set("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:80", bypass: "", resolvesNames: false, widenedFrom: null });
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(service.get("upstreamProxy").mode).toBe("off");
+    expect(service.get("upstreamProxy").mode).toBe("manual");
   });
 
   it.each([" * ", "\t* ", " ", "*"])("preserves bypass text %j across save and reload", async (bypass) => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    await service.set("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:80", bypass, resolvesNames: false });
+    await service.set("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:80", bypass, resolvesNames: false, widenedFrom: null });
     expect(service.get("upstreamProxy").bypass).toBe(bypass);
     const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     expect(reloaded.get("upstreamProxy").bypass).toBe(bypass);
+  });
+
+  it.each([
+    [{ mode: "off" }, { mode: "system", widenedFrom: "off" }],
+    [{ mode: "manual", manualUrl: "http://proxy.test:80" }, { mode: "manual", widenedFrom: "manual" }],
+    [{ mode: "system" }, { mode: "system", widenedFrom: null }],
+    [undefined, { mode: "system", widenedFrom: null }],
+    // Written by this version: a proxy entered here is no change to tell about.
+    [{ mode: "manual", manualUrl: "http://proxy.test:80", widenedFrom: null }, { mode: "manual", widenedFrom: null }],
+  ])("tells a person who had a sandbox-only proxy or \"off\" once, from %j", async (upstreamProxy, expected) => {
+    writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({ ...(upstreamProxy ? { upstreamProxy } : {}) }), "utf-8");
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(service.get("upstreamProxy")).toMatchObject(expected);
+    // Still pending after another setting was saved, gone once it was seen.
+    await service.patch({ diagnostics: { ...service.get("diagnostics"), logRetentionDays: 9 } });
+    expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("upstreamProxy")).toMatchObject(expected);
+    await service.set("upstreamProxy", { ...service.get("upstreamProxy"), widenedFrom: null });
+    expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("upstreamProxy")).toMatchObject({ mode: expected.mode, widenedFrom: null });
   });
 });
 
@@ -606,7 +628,7 @@ describe("SettingsService marketplace defaults", () => {
     });
   });
 
-  it("resets the active custom provider preset when the preset is uninstalled", async () => {
+  it("keeps an uninstalled preset selected, and serves nothing until another provider is chosen", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, secretPolicy: "development" });
     const preset = {
       providerId: "future-router",
@@ -662,8 +684,7 @@ describe("SettingsService marketplace defaults", () => {
     });
 
     const llm = service.get("llm");
-    expect(llm.provider).toBe(DEFAULT_LLM_VENDOR);
-    expect(llm.marketplaceProviderPresetId).toBeUndefined();
+    expect(llm).toMatchObject({ provider: "openai-compatible", marketplaceProviderPresetId: "future-router" });
     // The generic row keeps what the user saved: it was never the preset's block to scrub, and scrubbing it threw away another row's endpoint.
     expect(getLlmVendorSettings(llm.vendors, "openai-compatible").baseUrl)
       .toBe("https://generic.example/v1");
@@ -672,6 +693,19 @@ describe("SettingsService marketplace defaults", () => {
     );
     expect(await service.getSecret(marketplaceProviderPresetSecretKey("future-router")))
       .toBeNull();
+
+    await service.setSecret("llm.apiKey.openai", "openai-fixture-key");
+    await service.patch({ llm: { vendors: { openai: { model: "own-model" } } } });
+    const provider = (settingsService: SettingsService) =>
+      buildProvider({ settingsService, providerFetch: () => fetch } as unknown as ConversationLoopDeps);
+    const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, secretPolicy: "development" });
+    for (const current of [service, reloaded]) {
+      expect(await provider(current)).toBeNull();
+      expect(await resolveMainActiveChatModel(current)).toEqual({ kind: "none", reason: "no-model-selected" });
+      await expect(generateText(await provider(current), current, "summarize")).rejects.toThrow("LLM provider not configured");
+    }
+    await reloaded.patch({ llm: { provider: "openai" } });
+    expect((await provider(reloaded))?.vendor).toBe("openai");
   });
 
   it("keeps a generic custom-provider endpoint patch while a preset is active", async () => {
@@ -1659,9 +1693,9 @@ describe("SettingsService role presets", () => {
     expect(service.get("chat").autoCompact).toBe(false);
   });
 
-  it("defaults idle preference refresh off and normalizes the flag to boolean only", async () => {
+  it("defaults idle preference refresh on and normalizes the flag to boolean only", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("features")?.idlePreferenceRefresh).toBe(false);
+    expect(service.get("features")?.idlePreferenceRefresh).toBe(true);
 
     await service.patch({ features: { idlePreferenceRefresh: false } });
     expect(service.get("features")?.idlePreferenceRefresh).toBe(false);
@@ -1674,9 +1708,9 @@ describe("SettingsService role presets", () => {
     expect(service.get("features")?.idlePreferenceRefresh).toBe(true);
   });
 
-  it("defaults idle long-term-memory consolidation off and accepts booleans only", async () => {
+  it("defaults idle long-term-memory consolidation on and accepts booleans only", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("features")?.idleMemoryConsolidation).toBe(false);
+    expect(service.get("features")?.idleMemoryConsolidation).toBe(true);
 
     await service.patch({ features: { idleMemoryConsolidation: false } });
     expect(service.get("features")?.idleMemoryConsolidation).toBe(false);
@@ -1687,6 +1721,58 @@ describe("SettingsService role presets", () => {
 
     await service.patch({ features: { idleMemoryConsolidation: true } });
     expect(service.get("features")?.idleMemoryConsolidation).toBe(true);
+  });
+
+  describe("the due-date reminder in a file from a version whose default was off", () => {
+    const untouched = { enabled: false, osNotification: false, visibility: "user-visible", seenByUser: false };
+    const load = (choice?: object) => {
+      if (choice) writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({ alerts: { osNotificationsEnabled: true, kinds: { "@host:due-soon": choice } } }));
+      return new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("alerts").kinds["@host:due-soon"];
+    };
+
+    it("is switched on once where nobody has seen it", async () => {
+      expect(load(untouched)).toMatchObject({ enabled: true, osNotification: true, seenByUser: false });
+      await vi.waitFor(() => expect(readFileSync(join(userDataPath, "ave-settings.json"), "utf8")).toContain("due-soon-on-by-default"));
+      const stored = JSON.parse(readFileSync(join(userDataPath, "ave-settings.json"), "utf8"));
+      stored.alerts.kinds["@host:due-soon"] = untouched;
+      writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify(stored));
+      expect(load()).toMatchObject({ enabled: false });
+    });
+
+    it.each([{ seenByUser: true }, { repaired: true }, { escalated: true }])("stays off with %o", (mark) => {
+      expect(load({ ...untouched, ...mark })).toMatchObject({ enabled: false, osNotification: false });
+    });
+  });
+
+  describe("idle memory work in a file from a version whose default was off", () => {
+    const load = (stored: object) => {
+      writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify(stored));
+      return new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    };
+    const idle = (service: InstanceType<typeof SettingsService>) => {
+      const features = service.get("features");
+      return [features?.idlePreferenceRefresh, features?.idleMemoryConsolidation];
+    };
+
+    it("reads both off as the old default, since every save wrote both flags", () => {
+      const service = load({ features: { idlePreferenceRefresh: false, idleMemoryConsolidation: false } });
+      expect(idle(service)).toEqual([true, true]);
+      expect(service.get("system").idleMemoryNoticeSeen).toBeUndefined();
+    });
+
+    it("keeps a pair in which one is on, and owes that person no notice", () => {
+      const service = load({ features: { idlePreferenceRefresh: true, idleMemoryConsolidation: false } });
+      expect(idle(service)).toEqual([true, false]);
+      expect(service.get("system").idleMemoryNoticeSeen).toBe(true);
+    });
+
+    it("keeps off chosen after the change, across a restart", async () => {
+      await load({ features: { idlePreferenceRefresh: false, idleMemoryConsolidation: false } })
+        .patch({ features: { idlePreferenceRefresh: false, idleMemoryConsolidation: false }, system: { idleMemoryNoticeSeen: true } as SystemSettings });
+      const reopened = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+      expect(idle(reopened)).toEqual([false, false]);
+      expect(reopened.get("system").idleMemoryNoticeSeen).toBe(true);
+    });
   });
 
   it("has no memory capture mode: capture always runs, and a stored mode from an older build is dropped", async () => {
@@ -2149,11 +2235,16 @@ describe("SettingsService LLM per-vendor patching", () => {
                 contextLength: 128_000,
                 pricing: { prompt: "0", completion: "0" },
                 tags: { free: true, router: true },
+                reasoningEfforts: ["low", "high"],
+                reasoningCanBeOff: false,
+                imageInput: true,
               },
               {
                 id: "not-in-models",
                 name: "Should be pruned",
               },
+              { id: "vendor/untagged-text", outputModalities: ["text"] },
+              { id: "vendor/embedder", outputModalities: ["embeddings"], remoteHost: "models.example" },
             ],
             fetchedAt: "2026-07-06T00:00:00.000Z",
           },
@@ -2196,7 +2287,11 @@ describe("SettingsService LLM per-vendor patching", () => {
             contextLength: 128_000,
             pricing: { prompt: "0", completion: "0" },
             tags: { free: true, router: true },
+            reasoningEfforts: ["low", "high"],
+            reasoningCanBeOff: false,
+            imageInput: true,
           },
+          { id: "vendor/embedder", outputModalities: ["embeddings"], remoteHost: "models.example" },
         ],
         fetchedAt: "2026-07-06T00:00:00.000Z",
       },
@@ -3974,6 +4069,26 @@ describe("retired vendor profile migration", () => {
     await service.patch({ llm: { provider: "claude" } });
     expect(service.get("llm").provider).toBe("claude");
     expect(service.get("llm").retiredProvider).toBeUndefined();
+  });
+
+  it("loads the pinned models of an older settings file and keeps them beside a pinned subscription model", async () => {
+    writeFileSync(settingsPath, JSON.stringify({ llm: { provider: "openai", pinnedModels: ["gpt-5.4", " gpt-5.4 ", 7, "Plan Large"] } }));
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(service.get("llm").pinnedModels).toEqual(["gpt-5.4", "Plan Large"]);
+    const pinned = ["gpt-5.4", "Plan Large", subscriptionModelPin("codex", "plan-mini"), subscriptionModelPin("claude-code", "")];
+    await service.patch({ llm: { pinnedModels: pinned } });
+    const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(reloaded.get("llm").pinnedModels).toEqual(pinned);
+    expect(pinned.map(parseSubscriptionModelPin)).toEqual([
+      null, null, { provider: "codex", modelId: "plan-mini" }, { provider: "claude-code", modelId: "" },
+    ]);
+  });
+
+  it("keeps favorites beyond what a list shows, so ones of a provider that is gone do not push out new ones", async () => {
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    const pinnedModels = Array.from({ length: MAX_PINNED_MODELS + 1 }, (_, index) => `model-${index}`);
+    await service.patch({ llm: { pinnedModels } });
+    expect(service.get("llm").pinnedModels).toEqual(pinnedModels);
   });
 
   it("does not let a patch set the marker", async () => {

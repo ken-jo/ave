@@ -1,3 +1,5 @@
+import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
+import type { LeaveReason } from "../../shared/orchestrator.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserHandbacks } from "../browser-handbacks.js";
@@ -13,7 +15,8 @@ import {
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
 import { hostContextBaseline, hostPartsPatch, latestSystemPromptSha256, SKILL_MEMORY_KEY, systemPromptSha256, turnContextBaseline } from "./host-parts.js";
 import { renderTurnContext } from "../../prompts/turn-context.js";
-import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { NO_APPROVER_MESSAGE, otherPrincipalFloor } from "../../permissions/decision-pipeline.js";
+import { isUnattendedTurn, turnExtensionPolicyContext, turnFloor } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
 import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
@@ -21,7 +24,7 @@ import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendo
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
-import type { ChatInputOrigin } from "../../shared/chat-origin.js";
+import { isUntaintedToolTrustOrigin, isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RequestAnchor } from "../../tools/pipeline/rationale-control.js";
@@ -45,15 +48,18 @@ import type {
   ToolUseBlock,
 } from "../../tools/executor.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
-import { canDeferBuiltins, MAX_TOOL_SEARCH_PER_SESSION, MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
+import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
+import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
+import { withoutRepeatedTail } from "./repeated-tail.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
-import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
-import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
+import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type conversationAnswersHold, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
+import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -61,7 +67,7 @@ import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
 import { isStagedTurnSource, parseStagedEnvelope } from "../../shared/staged-origins.js";
-import { clearTurnDenials } from "../../tools/pipeline/turn-denials.js";
+import { clearTurnDenials, clearUnansweredInTurn, UNANSWERED_REPEAT_LIMIT } from "../../tools/pipeline/turn-denials.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
 import { MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
@@ -70,15 +76,16 @@ import { apiRoundLlmSettings } from "./round-llm-settings.js";
 import { planReasoning } from "../llm/reasoning-plan.js";
 import { activeModelCatalog } from "../../shared/model-catalog/active.js";
 import type { ContextWindowSource } from "../../shared/context-budget.js";
+import type { ImageTokenRoute } from "../../shared/multimodal-token-estimate.js";
+import { backgroundOutputTokenLimitWithRoom, type OutputRoomRoute } from "../llm/output-token-limit.js";
+import { estimateRequestInputProjection } from "../request-input-projection.js";
 import type { RunModelSettings } from "../../shared/run-model-settings.js";
 import {
   resolveModelPricing,
   type ModelPricingRoute,
   type ResolvedModelPricing,
-  type ServedPricingRoute,
-  type ServedRouteEvidence,
 } from "../../shared/model-pricing.js";
-import { configuredEndpointId } from "../llm/pricing.js";
+import { servedPricingRoute } from "../llm/pricing.js";
 import { resolvePricingOverrides, type PricingOverride } from "../../shared/pricing-overrides.js";
 import { isA2AQuestionInputRequiredControl } from "../../tools/agent-send.js";
 import {
@@ -88,19 +95,15 @@ import {
 } from "../a2a-agent-message-envelope.js";
 import { createSubscriptionUsageCollector, recordSubscriptionRoundTelemetry } from "./subscription-usage-telemetry.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { isConnectionFailure } from "../llm/error-classifier.js";
 import { directoryInstructionsForToolResult, liveDirectoryInstructions } from "./directory-instructions.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
 import { toolResultCaps } from "../../shared/tool-result-trim.js";
+import { conversationLlmSettings, conversationModelOverride } from "../conversation-route.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
 import type { MemoryTurnQuery } from "../../memory/memory-manager.js";
-import {
-  authorizationRequiredStateOf,
-  issueAuthorizationRequiredControl,
-  type AuthorizationRequiredControl,
-  type AuthorizationRequiredState,
-  type UnattendedTurnAuthority,
-} from "../../shared/authorization-required.js";
+import type { UnattendedTurnAuthority } from "../../shared/authorization-required.js";
 
 const log = createLogger("ave");
 
@@ -123,7 +126,6 @@ const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
-const ROUND_COMPACT_REARM_GROWTH_FACTOR = 0.25;
 // Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
 // turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
 // a 200k-token window, platform.claude.com/docs/en/build-with-claude/vision), at the same 0.8 fill as the token preflight.
@@ -131,6 +133,9 @@ const REQUEST_IMAGE_COMPACT_THRESHOLD = 80;
 // The bound itself does not depend on compaction: when compaction cannot run or leaves the request at the threshold, the
 // oldest images become the placeholder down to this count, one declared prefix break that leaves room for 10 more.
 const REQUEST_IMAGE_PLACEHOLDER_TARGET = 70;
+
+/** Conversations in which a command contacted a host or ran without isolation. */
+const loopsWithOtherCommandContent = new WeakSet<object>();
 
 export async function queryLoop(
   self: LoopContext,
@@ -156,14 +161,27 @@ export async function queryLoop(
       permissionUserIntent?: string;
       rolePrompt?: ActiveRolePrompt;
       onMemoryCaptureTaint?: (reason: "staged-guidance" | "external-tool-result") => void;
-      onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string }) => void;
+      onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; fromFileReads?: boolean }) => void;
       memoryQuery?: MemoryTurnQuery;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
       isMemoryWriteTainted?: () => boolean;
+      /** Content that is not the turn's own file reads came in; see `tookOtherContent` of {@link onlyFileReadsAddedContent}. */
+      onOtherContent?: () => void;
+      /** Rule "Work after reading": the run-turn facts of {@link onlyFileReadsAddedContent} joined with the loop's current ones. */
+      onlyFileReadsAddedContent?: (current: Pick<Parameters<typeof onlyFileReadsAddedContent>[0],
+        "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookOtherContent">) => boolean;
+      /** {@link conversationAnswersHold} joined with the loop's current facts. */
+      conversationAnswersHold?: (current: Pick<Parameters<typeof conversationAnswersHold>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin">) => boolean;
+      /** Rule "Reading in Allow mode": the run-turn facts of {@link floorComesFromFileReads} joined with the loop's current ones. */
+      floorComesFromFileReads?: (current: Pick<Parameters<typeof floorComesFromFileReads>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookExternalContent">) => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
       isMemoryExternalToolResult?: () => boolean;
+      /** Set while the conversation may still move up to the model for hard tasks. */
+      stuckWatch?: StuckWatch;
+      /** Set while the turn runs on an easy model the orchestrator chose: moves it to the hard one, true when it did. */
+      leaveEasy?: (reason: LeaveReason) => Promise<boolean>;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
@@ -174,22 +192,21 @@ export async function queryLoop(
     usage?: TokenUsage;
     stopReason?: TurnStopReason;
     inputRequired?: TurnInputRequired;
-    authorizationRequired?: AuthorizationRequiredState;
     usageByModel: TokenUsageByModel[];
     subscriptionUsage: ReturnType<typeof createSubscriptionUsageCollector>["values"];
     vendorProvider?: LLMVendor;
     vendorModel?: string;
     modelSettings?: RunModelSettings;
     finalToolSchemas: ToolSchema[];
-    promotedToolNames: string[];
+    lookedUpToolNames: string[];
   }> {
     // What history stores of an answer. A routine loop keeps its <summary> block out of the conversation; the turn's return keeps it.
     const storedText = (text: string, partial = false): string => (self.deps.stripRoutineSummary ? stripRoutineSummary(text, { partial }) : text);
-    const llmSettings = self.deps.settingsService.get("llm");
-    const modelOverride = self.deps.modelOverride;
+    const llmSettings = conversationLlmSettings(self);
+    const modelOverride = conversationModelOverride(self);
     const route = apiRouteIdentity(self.deps.settingsService, llmSettings);
     const activeRuntime: ActiveRuntimeStreamGuard = {
-      getLlm: () => self.deps.settingsService.get("llm"),
+      getLlm: () => conversationLlmSettings(self),
       onMismatch: () => self.abortCurrentTurn(new Error("active chat route became unavailable")),
     };
     const storedBlock = getLlmVendorSettings(
@@ -260,10 +277,6 @@ export async function queryLoop(
     let toolSearches = 0;
     const rebuildTurnToolSchemas = (): ToolSchema[] => {
       if (toolsWithheld) return [];
-      // A successful search can spend the last slot, and guidance can introduce a separate approval for discovery.
-      if (scope.deferredBuiltinNames && !canDeferBuiltins(toolSearches, self.sessionToolSearches, activeApprovalReasonPrefix)) {
-        for (const name of scope.deferredBuiltinNames) scope.activeToolNames.add(name);
-      }
       return withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
     };
     let toolSchemas: ToolSchema[] = rebuildTurnToolSchemas();
@@ -316,7 +329,6 @@ export async function queryLoop(
         usage?: TokenUsage;
         stopReason?: TurnStopReason;
         inputRequired?: TurnInputRequired;
-        authorizationRequired?: AuthorizationRequiredState;
       },
     ) => ({
       ...result,
@@ -334,17 +346,32 @@ export async function queryLoop(
         ? { modelSettings: turnModelSettings }
         : {}),
       finalToolSchemas: [...toolSchemas],
-      promotedToolNames: [...new Set(promotedToolNamesForTurn)],
+      lookedUpToolNames: [...new Set(lookedUpToolNamesForTurn)],
     });
     // A fallback model answered the current round: its cache is not the one the chat route keeps.
     let roundFellBack = false;
+    // Whether the turn already has something of an answer. Until then it may start over on another model.
+    let answered = false;
+    let unreachable = false;
+    let triesUsedUp = false;
+    // The turn starts over: everything above and below is bound to the route, so the loop is entered anew instead of changed.
+    const startOver = () => queryLoop(self, initialSystemPrompt, scope, callbacks, abortSignal, overlayTriggerOrigin,
+      { ...bounds, leaveEasy: undefined, stuckWatch: undefined });
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
         onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
           provider, model: params.model, catalogModel: params.catalogModel,
         }),
         onFallback: callbacks?.onFallback,
+        get givesUpOn() {
+          return bounds.leaveEasy && !answered
+            ? (error: unknown) => {
+              unreachable = isConnectionFailure(errorMessage(error));
+              return unreachable || refusesImages(errorMessage(error));
+            } : undefined;
+        },
         onStatus: (status) => {
+          if (status.phase === "attempt") triesUsedUp = status.attempt === status.maxAttempts;
           if (status.phase === "fallback") {
             turnModelSettings = undefined;
             roundFellBack = true;
@@ -430,41 +457,17 @@ export async function queryLoop(
         (self.cumulativeUsage.cacheWriteTokens ?? 0) + cacheWrite;
     };
     let pluginExpansions = 0;
-    const promotedToolNamesForTurn: string[] = [];
-    let pendingBuiltinNotice = "";
+    const lookedUpToolNamesForTurn: string[] = [];
+    const offeredTools = (): OfferedTools => ({
+      loaded: toolSchemas,
+      heldBack: toolsWithheld ? [] : self.deps.toolRegistry.getToolCatalogForScope(scope),
+      definition: (name) => toolsWithheld ? undefined : self.deps.toolRegistry.getHeldBackDefinition(name, scope),
+    });
     const searchTools = (uses: ToolUseBlock[]) => {
-      const loadedToolNames = new Set(toolSchemas.map((tool) => tool.name));
-      const outcome = handleToolSearch(uses, {
-        turnSearches: toolSearches,
-        sessionSearches: self.sessionToolSearches,
-        activeToolNames: scope.activeToolNames,
-        loadedToolNames,
-        loadedTools: toolSchemas.map(({ name, description }) => ({ name, description })),
-        catalog: self.deps.toolRegistry.getToolCatalogForScope(scope),
-      });
+      const outcome = handleToolSearch(uses, offeredTools(), toolSearches);
       toolSearches = outcome.nextTurnSearches;
-      self.sessionToolSearches = outcome.nextSessionSearches;
-      promotedToolNamesForTurn.push(...outcome.promotedToolNames);
-      if (!outcome.promotedToolNames.length) return { ...outcome, addedSchemas: 0 };
-
-      const previousCount = toolSchemas.length;
-      toolSchemas = rebuildTurnToolSchemas();
-      const addedSchemas = Math.max(0, toolSchemas.length - previousCount);
-      // Only announce schemas actually sent, excluding earlier loads and explicit matches.
-      const automatic = toolSchemas.map((tool) => tool.name).filter((name) =>
-        scope.deferredBuiltinNames?.has(name) && !loadedToolNames.has(name) && !outcome.promotedToolNames.includes(name),
-      );
-      const notice = automatic.length ? t("be_conversationLoop.builtinsLoaded", { names: automatic.join(", ") }) : "";
-      if (notice) pendingBuiltinNotice = notice;
-      for (const result of outcome.results) {
-        if (result.is_error) continue;
-        result.content = t("be_conversationLoop.searchToolLoaded", {
-          content: notice ? `${result.content} ${notice}` : result.content,
-          loadedCount: toolSchemas.length,
-          added: addedSchemas,
-        });
-      }
-      return { ...outcome, addedSchemas };
+      lookedUpToolNamesForTurn.push(...outcome.lookedUpToolNames);
+      return outcome;
     };
     let roundIndex = 0;
     // Every round assembled for send rebuilds the same memory selection; record its injected ids once for the turn.
@@ -474,6 +477,11 @@ export async function queryLoop(
       recorded: new Set<string>(),
     };
     let toolTrustOrigin = bounds.toolTrustOrigin;
+    // Kept apart from the rows: compaction can drop the row that shows it.
+    let tookOtherContent = false;
+    let tookExternalContent = false;
+    const noteOtherContent = (): void => { tookOtherContent = true; bounds.onOtherContent?.(); };
+    const onOtherCommandContent = (): void => { noteOtherContent(); loopsWithOtherCommandContent.add(self); };
     // Staged origin only tightens; non-user guidance forces remaining write, shell, and network calls to ask.
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
@@ -488,6 +496,7 @@ export async function queryLoop(
       && self.sessionKind === "main" && self.deps.headless !== true && self.deps.approvalSurface !== "unavailable"
       && bounds.unattendedAuthority === undefined && !execTurnRequested(process.argv);
     let firstBrowserResultId: string | undefined;
+    wakeSafetyFilter(self.deps);
     // Tool result rows stay built inside history.appendToolResult (the host-terminal chokepoint);
     // this only records which committed row was the round's first browser result.
     const noteFirstBrowserResult = (toolName: string | undefined, result: { meta: { messageId: string } }) => {
@@ -500,16 +509,17 @@ export async function queryLoop(
         ? bounds.a2aCausalContext
         : undefined;
     if (activeA2ACausalContext) toolTrustOrigin = "agent-message";
+    const isFloorFromFileReads = (): boolean => bounds.floorComesFromFileReads?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookExternalContent }) === true;
     const refreshExtensionPolicy = (): void => {
       const inherited = turnExtensionPolicyContext.getStore();
       const otherPrincipal = otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix) || isStagedTurnSource(stagedOrigin);
       turnExtensionPolicyContext.enterWith(Object.freeze({
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,
-        floor: inherited?.floor ?? (otherPrincipal ? { code: "other-principal" as const, reason: activeApprovalReasonPrefix ?? "This principal requires local approval for the action." } : undefined),
+        floor: turnFloor(inherited?.floor, otherPrincipal ? otherPrincipalFloor(activeApprovalReasonPrefix ?? "This principal requires local approval for the action.", isFloorFromFileReads()) : undefined),
         overlayTriggerOrigin: stagedOrigin,
       }));
-      bounds.onPermissionProvenanceChanged?.({ toolTrustOrigin, overlayTriggerOrigin: stagedOrigin, approvalReasonPrefix: activeApprovalReasonPrefix });
+      bounds.onPermissionProvenanceChanged?.({ toolTrustOrigin, overlayTriggerOrigin: stagedOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, fromFileReads: isFloorFromFileReads() });
     };
     refreshExtensionPolicy();
 
@@ -524,10 +534,7 @@ export async function queryLoop(
       self.deps.settingsService.get("chat").progressNudgeRounds;
     // Re-arm only after sufficient growth following an ineffective in-turn compaction.
     let roundCompactArmedAbove = 0;
-    const roundCompactRearmGrowth = Math.max(
-      1_000,
-      Math.floor(runtimeContextBudget.preflight * ROUND_COMPACT_REARM_GROWTH_FACTOR),
-    );
+    const roundCompactRearmGrowth = compactRearmGrowth(runtimeContextBudget.preflight);
     // Accumulate raw continuation text and reasoning; append and notify once for the final merged answer.
     let continuationsRun = 0;
     let continuationCarryText = "";
@@ -639,6 +646,9 @@ export async function queryLoop(
       browserHandbacks.acknowledge(effectiveSessionId, handbacks.filter(({ id }) => committedIds.has(id)));
     };
 
+    // An open tool round's thinking goes back with its results, except on a route that checks each block against what
+    // came before it: there a changed prefix fails every block sent, and adaptive thinking needs none.
+    const keepOpenToolRound = () => !routePrefixChecksThinking(self);
     // Turn boundary: every image still in history came from an earlier turn. It becomes a text placeholder (VS Code
     // Copilot's "[Image was previously shown to you.]"); with the tool-result clear before the turn-start preflight, the
     // only host rewrites besides compaction. Images inside this turn are kept until it ends.
@@ -650,27 +660,28 @@ export async function queryLoop(
         self.history.restore(withoutImages, "image-placeholder");
         // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
         const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
-        // An earlier turn can end with its tool round still open (the authorization-required exit adds no assistant row);
-        // that round's thinking must go back with its results.
-        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged, { keepOpenToolRound: true });
+        // An earlier turn can end with its tool round still open (one that ends with a question adds no assistant row).
+        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged, { keepOpenToolRound: keepOpenToolRound() });
         // The last request carried those images; it can no longer be repeated as a prefix, so its bytes are let go.
         self.rememberCachedChatRequest(undefined);
         decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
       }
     }
     // The system prompt keeps its bytes for the whole conversation (volatile context travels in turn context), so it
-    // changes only on a resident change. That changes the prefix of every replayed thinking block, which the provider
+    // changes only on a resident change, and the tool definitions only when the turn's scope does. That changes the prefix of every replayed thinking block, which the provider
     // then rejects or drops: stop sending them, as for any other rewrite of what earlier requests carried.
-    const withholdThinkingOnSystemChange = (branch: "turn-start" | "compaction") => {
-      if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === systemPromptSha256(systemPrompt)) return;
+    let withheldForSha: string | undefined;
+    const withholdThinkingOnPrefixChange = (branch: "turn-start" | "compaction" | "round") => {
+      const sha = systemPromptSha256(systemPrompt, toolSchemas);
+      if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === sha || sha === withheldForSha) return;
+      withheldForSha = sha;
       const first = self.history.getMessages()[0];
-      // An open tool round's thinking must go back with its results, as compaction itself keeps it; only closed rounds'
-      // blocks are withheld. A round can be open at turn start too: the authorization-required exit ends a turn on a tool
+      // A round can be open at turn start too: one that ends with a question stops on a tool
       // result without an assistant row, so the next user row joins that result. A no-op when no round is open.
-      const withheld = first ? self.history.withholdReplayedThinkingAfter(first, { keepOpenToolRound: true }) : 0;
+      const withheld = first ? self.history.withholdReplayedThinkingAfter(first, { keepOpenToolRound: keepOpenToolRound() }) : 0;
       decide({ kind: "system_prompt.changed", branch, data: { withheldThinking: withheld } });
     };
-    withholdThinkingOnSystemChange("turn-start");
+    withholdThinkingOnPrefixChange("turn-start");
     // Record the round's system prompt by hash on the newest row, before that row is first sent, whenever it differs from
     // the latest one history holds: a resumed session (or one whose stamped rows compaction removed) reads it back. A row
     // this process already sent (a turn re-run on an existing user row) is left alone, since changing its metadata would
@@ -680,7 +691,7 @@ export async function queryLoop(
     const stampSystemPrompt = () => {
       const rows = self.history.getMessages();
       const newest = rows[rows.length - 1];
-      const sha = systemPromptSha256(systemPrompt);
+      const sha = systemPromptSha256(systemPrompt, toolSchemas);
       if (newest && !self.history.wasSent(newest) && latestSystemPromptSha256(rows) !== sha) {
         self.history.updateRowMeta(newest, { systemPromptSha256: sha });
       }
@@ -715,6 +726,16 @@ export async function queryLoop(
           messages: request.messages,
           onResponse: () => commitRequestHandbacks(request),
           ...(apiRound?.modelCapabilities !== undefined ? { modelCapabilities: apiRound.modelCapabilities } : {}),
+          ...(modelSettingsBase === undefined ? {} : {
+            route: {
+              vendor: llmSettings.provider,
+              contextWindow: modelSettingsBase.contextWindow.tokens,
+              source: modelSettingsBase.contextWindow.source,
+              ...(runtimeContextBudget.baseUrl !== undefined ? { baseUrl: runtimeContextBudget.baseUrl } : {}),
+              output: modelSettingsBase.output,
+              imageTokenRoute: runtimeContextBudget.imageTokenRoute,
+            },
+          }),
           ...(abortSignal ? { abortSignal } : {}),
         });
         turnUsage = mergeFinalizeUsage(turnUsage, finalized);
@@ -755,6 +776,11 @@ export async function queryLoop(
           kept.map((entry) => entry.approvalReasonPrefix),
         );
         self.guidanceQueue = [];
+        // A helper that took in nothing but files reports what the conversation could have read itself (owner decision 2026-12-25); memory stays held.
+        if (kept.some((entry) => entry.onlyFileReads)) {
+          bounds.onMemoryCaptureTaint?.("external-tool-result");
+          if (isUntaintedToolTrustOrigin(toolTrustOrigin)) toolTrustOrigin = "file-content";
+        }
         const queuedCausalContexts = kept
           .map((entry) => entry.a2aCausalContext)
           .filter((context): context is A2AAgentCausalContext => context !== undefined);
@@ -772,9 +798,6 @@ export async function queryLoop(
           }
         }
         if (previousProvenance.stagedOrigin !== stagedOrigin || previousProvenance.toolTrustOrigin !== toolTrustOrigin || previousProvenance.activeApprovalReasonPrefix !== activeApprovalReasonPrefix) refreshExtensionPolicy();
-        if (!previousProvenance.activeApprovalReasonPrefix && activeApprovalReasonPrefix && scope.deferredBuiltinNames) {
-          toolSchemas = rebuildTurnToolSchemas();
-        }
 
         if (dropped.length > 0) {
           await self.reportGuidanceDrops(dropped, "joined-limit", callbacks);
@@ -804,7 +827,7 @@ export async function queryLoop(
           );
           if (compacted) {
             systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
-            withholdThinkingOnSystemChange("compaction");
+            withholdThinkingOnPrefixChange("compaction");
           }
         }
         // Split display roles at this same boundary, after computing permission provenance for the entire batch.
@@ -886,6 +909,7 @@ export async function queryLoop(
             toolErrors: toolErrorsRun,
           },
         });
+        if (progressNudgeBranch === "cadence") bounds.stuckWatch?.progressNote();
         toolErrorsAtLastProgressNudge = toolErrorsRun;
         roundIndexAtLastProgressNudge = roundIndex;
       }
@@ -909,13 +933,14 @@ export async function queryLoop(
           if (rendered.text !== undefined) texts.push(rendered.text);
           emitted = rendered.emitted;
         }
-        // Correct the earlier catalog on the new row without rewriting the cached request prefix.
-        if (pendingBuiltinNotice) {
-          const update = renderTurnContext([{ key: "loadedBuiltins", text: pendingBuiltinNotice, perTurn: true }]);
-          if (update.text) texts.push(update.text);
-          pendingBuiltinNotice = "";
-        }
         if (progressNudgeText !== undefined) texts.push(progressNudgeText);
+        // Results the safety filter held back and the person chose to show. As outside content they weigh on memory like the first time.
+        const shownResults = await shownResultTexts(effectiveSessionId, turnToolResultTokenCap);
+        if (lastRow && shownResults.texts.length > 0) {
+          texts.push(...shownResults.texts);
+          bounds.onMemoryCaptureTaint?.("external-tool-result");
+          noteOtherContent();
+        }
         // Skill memory grows as skills load during the turn; it is written again only when it changed.
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
         if (skillMemory && baseline[SKILL_MEMORY_KEY] !== skillMemory) {
@@ -923,9 +948,14 @@ export async function queryLoop(
           emitted = { ...emitted, [SKILL_MEMORY_KEY]: skillMemory };
         }
         const patch = lastRow ? hostPartsPatch(lastRow, texts, emitted) : undefined;
-        if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
+        if (lastRow && patch) {
+          self.history.updateRowMeta(lastRow, patch);
+          await shownResults.delivered();
+        }
         stampSystemPrompt();
       }
+      // A tool loaded, activated or dropped during the turn changes the definitions every sent block follows.
+      withholdThinkingOnPrefixChange("round");
       // Assembly is pure over history so compaction can rebuild without consuming state.
       const assembleRoundRequest = () => assembleProviderRequest(continuationPrefillText);
       const projectRound = (
@@ -955,7 +985,8 @@ export async function queryLoop(
         !self.deps.disableSessionPersistence &&
         runtimeContextBudget.preflight > 0
       ) {
-        const projected = self.lastRoundInputProjection.totalTokens;
+        const estimated = self.lastRoundInputProjection.totalTokens;
+        const projected = requestPressure(self, estimated);
         // Images stay for the whole turn, so their count, not only their tokens, can outgrow a request.
         const projectedImages = countRequestImages(requestForRound.messages);
         const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD;
@@ -989,7 +1020,7 @@ export async function queryLoop(
             });
             if (compacted) {
               systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
-              withholdThinkingOnSystemChange("compaction");
+              withholdThinkingOnPrefixChange("compaction");
               // Repair pairs again after compaction can cut between a call and its result.
               const repairedAfterCompact = self.history.repairToolPairInvariant();
               if (repairedAfterCompact.removedMessages > 0 || repairedAfterCompact.removedToolCalls > 0) {
@@ -1022,8 +1053,10 @@ export async function queryLoop(
             while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
             requestForRound = assembleRoundRequest();
             self.lastRoundInputProjection = projectRound(requestForRound.messages);
-            // Re-arm after compaction or require real growth after a no-op.
-            roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
+            // Re-arm after compaction or require real growth after a no-op. The next check has the model's count, so the estimate of the
+            // shortened request is taken to that measure.
+            roundCompactArmedAbove = roundCompactRearmGrowth
+              + (compacted ? self.lastRoundInputProjection.totalTokens * projected / Math.max(1, estimated) : projected);
           }
         }
       }
@@ -1031,7 +1064,7 @@ export async function queryLoop(
       // compaction to do above.
       const requestImages = countRequestImages(requestForRound.messages);
       if (requestImages >= REQUEST_IMAGE_COMPACT_THRESHOLD) {
-        const withheld = applyRequestImageBound(self.history, requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET);
+        const withheld = applyRequestImageBound(self.history, requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET, { keepOpenToolRound: keepOpenToolRound() });
         decide({ kind: "image.placeholder", branch: "request-bound", data: { images: requestImages, withheld } });
         while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
         requestForRound = assembleRoundRequest();
@@ -1042,7 +1075,7 @@ export async function queryLoop(
         scope,
         toolSchemas,
         self.lastRoundInputProjection,
-        promotedToolNamesForTurn,
+        lookedUpToolNamesForTurn,
       );
       const requestDiagnostics = self.buildProviderRequestDiagnostics({
         round,
@@ -1102,6 +1135,17 @@ export async function queryLoop(
         content: storedText(carryTextAtStreamStart + streamedText, true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
+      // A failed round's shown text stays above the notice that ends the turn. Not marked interrupted: nobody stopped it.
+      const keepShownText = () => {
+        const { content } = renderPartial();
+        if (content.trim() === "") return;
+        self.history.append({
+          role: "assistant",
+          content,
+          // Reuse the snapshot row ID to prevent recovery from displaying both copies.
+          ...(roundJournal ? { meta: { messageId: roundJournal.currentRoundRowId() } } : {}),
+        });
+      };
       // The rows this request carries; a row appended after assembly was not sent with it.
       const requestRows = requestForRound.messages;
       // The request as sent, kept for compaction's cached prefix once the provider reports prompt-cache use for it.
@@ -1139,24 +1183,29 @@ export async function queryLoop(
             round,
             ...(self.lastRoundInputProjection === null ? {} : { projection: self.lastRoundInputProjection }),
           },
-          onReasoningDelta: roundJournal
-            ? (text: string) => {
-                streamedThought += text;
-                roundJournal.notePartial(renderPartial);
-                callbacks?.onReasoningDelta?.(text);
-              }
-            : callbacks?.onReasoningDelta,
+          onReasoningDelta: (text: string) => {
+            answered = true;
+            streamedThought += text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onReasoningDelta?.(text);
+          },
           onTextDelta: (text: string) => {
+            answered = true;
             streamedText += text;
             roundJournal?.notePartial(renderPartial);
             callbacks?.onTextDelta?.(text);
+          },
+          onTextReplaced: (text: string) => {
+            streamedText = text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onTextReplaced?.(carryTextAtStreamStart + text);
           },
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: (request) => {
             self.lastCompactionTurn = undefined;
             requestStarted = true;
             self.history.noteRequestSent(requestRows);
-            self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt);
+            self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt, request.tools);
             roundFellBack = false;
             self.lastRequestReasoning = { identity: runtimeContextBudget.identity, kind: requestModelSettings?.reasoning?.kind };
             // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.
@@ -1202,6 +1251,7 @@ export async function queryLoop(
       // Consume prefill once; the continuation branch re-arms it only if the chain extends.
       continuationPrefillText = undefined;
       // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
+      if (stream.kind === "ok") answered = true;
       const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
       // A fallback model's cache is not the one the chat route reads, so neither the clock nor the request counts it.
       if (cacheReported && !roundFellBack && sentRequest) {
@@ -1214,6 +1264,8 @@ export async function queryLoop(
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.
       if (stream.kind === "context_error") {
+        // The easy model's window was not known, or smaller than stated.
+        if (!answered && await bounds.leaveEasy?.("too-long")) return startOver();
         log.warn(
           `queryLoop: EARLY-EXIT(context_error after token preflight) — round=${roundIndex} err="${(stream.errorMessage ?? "").slice(0, 100)}" (estimator drift suspected)`,
         );
@@ -1227,6 +1279,7 @@ export async function queryLoop(
         const userMsg =
           t("be_conversationLoop.contextErrorUserMessage");
         callbacks?.onError?.(userMsg, "context-error");
+        keepShownText();
         // Host error notices need systemNotice metadata so they cannot impersonate assistant replies.
         self.history.append({
           role: "assistant",
@@ -1256,7 +1309,6 @@ export async function queryLoop(
           `queryLoop: EARLY-EXIT(stream-error) — round=${roundIndex} userMessage="${stream.userMessage.slice(0, 100)}"`,
         );
         self.tracer.step("LLM_STREAM_ERROR", streamErrorMeta);
-
         // Drop only the rejected tool still present in schemas; each retry shrinks the finite set.
         const rejectedTool = rejectedToolNameFromError(
           stream.providerError,
@@ -1318,6 +1370,11 @@ export async function queryLoop(
           continue;
         }
 
+        // The easy model cannot answer and has said nothing: the hard one does. When that one cannot be used either, a model that could
+        // not be reached gets its usual tries.
+        const leaving = bounds.leaveEasy && !answered ? reasonToLeave(stream, { unreachable, triesUsedUp, fellBack: roundFellBack }) : undefined;
+        if (leaving && (await bounds.leaveEasy?.(leaving) || unreachable)) return startOver();
+
         if (
           self.shouldAutoCompactForRateLimit(stream) &&
           !self.rateLimitRecoveryAttempted &&
@@ -1338,10 +1395,12 @@ export async function queryLoop(
           );
           if (compacted) {
             const recoveredMessage = self.rateLimitCompactMessage(stream);
-            callbacks?.onTextDelta?.(recoveredMessage);
+            const { content: shownText } = renderPartial();
+            const addedText = shownText.trim() === "" ? recoveredMessage : `\n\n${recoveredMessage}`;
+            callbacks?.onTextDelta?.(addedText);
             self.history.append({
               role: "assistant",
-              content: recoveredMessage,
+              content: shownText + addedText,
             });
             return withServingIdentity({
               text: recoveredMessage,
@@ -1352,6 +1411,8 @@ export async function queryLoop(
           }
         }
         callbacks?.onError?.(stream.userMessage, "stream-error", stream.classification);
+        // A declined answer stays out: later requests keep being declined while its text is in them.
+        if (stream.classification !== "refusal") keepShownText();
         self.history.append({
           role: "assistant",
           content: stream.userMessage,
@@ -1404,27 +1465,34 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, toolCalls: pendingToolCalls, stopReason } = stream;
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, stopReason } = stream;
+      // From here on every reader sees the tool that was meant, never the one that passes the call on.
+      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = forwardCalls(writtenToolCalls, offeredTools(), self.history.getMessages());
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
       // This round may have reported a tighter subscription window.
       rememberCompactionTurn(subscriptionRuntime ? contextBudgetForCurrentRuntime(self) : runtimeContextBudget);
       // Keep raw continuation carry to preserve inter-chunk whitespace and exact prefill.
-      const mergedText = continuationCarryText + streamText;
-      const mergedThought = continuationCarryThought + thoughtContent;
+      const receivedText = continuationCarryText + streamText;
+      const receivedThought = continuationCarryThought + thoughtContent;
+      const cutOff = stopReason === "max_tokens" && pendingToolCalls.length === 0;
 
       // Length truncation without tools may continue; defer commit and callbacks until one merged answer ends.
       const madeProgress = streamText.length > 0 || thoughtContent.length > 0;
       const willContinue =
-        stopReason === "max_tokens" &&
-        pendingToolCalls.length === 0 &&
+        cutOff &&
         supportsLengthContinuation &&
         continuationsRun < MAX_LENGTH_CONTINUATIONS &&
         assistantRoundsRun + 1 < effectiveMaxRounds &&
         madeProgress;
+      // A model that repeats itself until the limit goes on repeating when it is handed that as the beginning of its answer.
+      // Without a further try everything received is kept.
+      const mergedText = willContinue ? withoutRepeatedTail(receivedText) : receivedText;
+      const mergedThought = willContinue ? withoutRepeatedTail(receivedThought) : receivedThought;
+      const repeatedItself = mergedText !== receivedText || mergedThought !== receivedThought;
 
-      if (stopReason === "max_tokens" && pendingToolCalls.length === 0) {
+      if (cutOff) {
         decide({
           kind: "length.continuation",
           branch: willContinue ? "continue" : "stop",
@@ -1443,23 +1511,29 @@ export async function queryLoop(
             continuationsRun,
             cap: MAX_LENGTH_CONTINUATIONS,
             carryTextChars: mergedText.length,
+            ...(repeatedItself ? { repeatedChars: receivedText.length + receivedThought.length - mergedText.length - mergedThought.length } : {}),
           },
         });
       }
 
       if (willContinue) {
-        continuationCarryText = mergedText;
-        continuationCarryThought = mergedThought;
+        // Without any answer text before the repeats the round is asked again from its start.
+        const askAgain = repeatedItself && mergedText.trim().length === 0;
+        continuationCarryText = askAgain ? "" : mergedText;
+        continuationCarryThought = askAgain ? "" : mergedThought;
+        // The screen drops the repeats too, so a stop before the next text leaves both with the same answer.
+        if (continuationCarryText !== receivedText) callbacks?.onTextReplaced?.(continuationCarryText);
         // Continue answer text verbatim; reasoning-only truncation reopens its unfinished think block.
-        continuationPrefillText =
-          mergedText.length > 0 ? mergedText : `<think>\n${mergedThought}`;
+        continuationPrefillText = askAgain ? undefined
+          : mergedText.length > 0 ? mergedText : `<think>\n${mergedThought}`;
         continuationsRun += 1;
         assistantRoundsRun += 1;
         self.tracer.step("LENGTH_CONTINUATION", {
           round: roundIndex,
           continuationsRun,
           carryTextLen: continuationCarryText.length,
-          reopenedThink: mergedText.length === 0,
+          reopenedThink: !askAgain && mergedText.length === 0,
+          askAgain,
         });
         // Continuations share roundIndex and an open UI card; firing completion here would drop later deltas.
         continue;
@@ -1489,7 +1563,10 @@ export async function queryLoop(
       });
 
       // Pending tool chains must replay signed thinking blocks with unchanged signatures.
-      const preserveThinkingBlocks = stopReason === "tool_use" && pendingToolCallsCapped.length > 0;
+      // A block that came after text or calls also needs those stored as they were.
+      const storedAsSent = !wasCapped && storedText(mergedText) === streamText;
+      const preserveThinkingBlocks = stopReason === "tool_use" && pendingToolCallsCapped.length > 0
+        && (storedAsSent || roundThinkingBlocks.every((block) => !block.textBefore && !block.callsBefore));
       const committedAssistantRow = self.history.append({
         role: "assistant",
         // A committed row supersedes its partial snapshot by sharing the same ID.
@@ -1497,7 +1574,7 @@ export async function queryLoop(
         content: wasCapped
           ? `${storedText(mergedText)}\n\n[capped at ${MAX_TOOL_CALLS_PER_ROUND} of ${pendingToolCalls.length} tool_use blocks]`
           : storedText(mergedText),
-        ...(mergedThought && { thought: mergedThought }),
+        ...(mergedThought && { thought: mergedThought, ...(thoughtVendor ? { thoughtVendor } : {}) }),
         ...(preserveThinkingBlocks && roundThinkingBlocks.length > 0 && { thinkingBlocks: roundThinkingBlocks }),
         // Persist only executed calls; live UI may still report the full intended count.
         ...(persistedToolCalls.length > 0 && { toolCalls: persistedToolCalls }),
@@ -1635,9 +1712,10 @@ export async function queryLoop(
       // Persisted results preserve replay pairing even though intercepted errors have no live tool card.
       for (const tc of pendingToolCallsCapped) {
         if (!tc.invalidInput) continue;
-        const content = t("be_conversationLoop.toolCallInvalidArguments", {
-          excerpt: tc.invalidInput.raw,
-        });
+        const cutOff = stopReason === "max_tokens" && tc === pendingToolCalls.at(-1);
+        const content = cutOff
+          ? t("be_conversationLoop.toolCallCutOff")
+          : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
         noteFirstBrowserResult(tc.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tc.id,
@@ -1647,6 +1725,7 @@ export async function queryLoop(
         }));
         allToolCalls.push({ name: tc.name, input: {}, result: content });
         refusedToolCalls += 1;
+        toolErrorsRun += 1;
         decide({
           kind: "tool_call.invalid_arguments",
           branch: tc.invalidInput.reason,
@@ -1654,11 +1733,25 @@ export async function queryLoop(
         });
       }
 
+      for (const tc of pendingToolCallsCapped) {
+        const content = callRefusals.get(tc.id);
+        if (content === undefined) continue;
+        noteFirstBrowserResult(tc.name, self.history.appendToolResult({
+          role: "tool_result", toolUseId: tc.id, toolName: tc.name, content, isError: true,
+        }));
+        allToolCalls.push({ name: tc.name, input: tc.input, result: content });
+        refusedToolCalls += 1;
+        toolErrorsRun += 1;
+        // The model's own mistake. A call that goes on is counted by its own result.
+        if (tc.via !== undefined) bounds.stuckWatch?.toolResults([{ name: tc.name, input: tc.viaInput ?? tc.input }], [{ is_error: true }]);
+        decide({ kind: "tool_call.not_passed_on", branch: tc.via === undefined ? "name" : "arguments", data: { round: roundIndex, tool: tc.name } });
+      }
+
       const advertisedToolNames = turnExtensionPolicyContext.getStore()?.unattendedStage
         ? new Set(toolSchemas.map(tool => tool.name))
         : undefined;
       const parsedToolUses: ToolUseBlock[] = pendingToolCallsCapped
-        .filter((tc) => !tc.invalidInput)
+        .filter((tc) => !tc.invalidInput && !callRefusals.has(tc.id))
         .map((tc) => ({
           id: tc.id, name: tc.name, input: tc.input,
         }));
@@ -1718,10 +1811,8 @@ export async function queryLoop(
         activeApprovalReasonPrefix,
         toolTrustOrigin,
         effectiveSessionId,
+        offeredTools(),
       );
-      const interceptedAuthorizationRequired = interceptedMetaGate.denied
-        .map((denied) => authorizationRequiredStateOf(denied.authorizationRequired))
-        .find((state): state is AuthorizationRequiredState => state !== undefined);
       refusedToolCalls += interceptedMetaGate.denied.length;
       for (const denied of interceptedMetaGate.denied) {
         self.history.append({
@@ -1813,28 +1904,21 @@ export async function queryLoop(
         });
       }
 
-      // Search promotion rebuilds schemas and synthesizes paired results before remaining execution.
+      // Lookups are answered before the remaining calls execute.
       let toolUsesForExecutor: ToolUseBlock[];
       const toolSearchesBefore = toolSearches;
-      const sessionToolSearchesBefore = self.sessionToolSearches;
       const requestedToolSearches = pluginOutcome.remaining
         .filter((toolUse) => toolUse.name === TOOL_SEARCH_TOOL).length;
       const searchOutcome = searchTools(pluginOutcome.remaining);
       toolUsesForExecutor = [...searchOutcome.remaining, ...deferredOrderedToolUses, ...unadvertisedToolUses];
-      const searchPromotedThisRound = searchOutcome.promotedToolNames.length > 0;
+      const lookedUpThisRound = searchOutcome.lookedUpToolNames.length > 0;
       if (requestedToolSearches > 0) {
         decide({
           kind: "tool_search",
-          branch: searchPromotedThisRound
-            ? "promoted"
-            : toolSearchesBefore >= MAX_TOOL_SEARCH_PER_TURN ||
-              sessionToolSearchesBefore >= MAX_TOOL_SEARCH_PER_SESSION
-              ? "cap"
-              : "none",
+          branch: lookedUpThisRound ? "found" : toolSearchesBefore >= MAX_TOOL_SEARCH_PER_TURN ? "cap" : "none",
           data: {
             requested: requestedToolSearches,
-            promoted: searchOutcome.promotedToolNames.length,
-            addedSchemas: searchOutcome.addedSchemas,
+            found: searchOutcome.lookedUpToolNames.length,
             turnSearches: toolSearches,
             cap: MAX_TOOL_SEARCH_PER_TURN,
           },
@@ -1850,33 +1934,15 @@ export async function queryLoop(
           ...(rr.is_error && { isError: true }),
         });
       }
-      for (const promoted of searchOutcome.promotedToolNames) {
-        allToolCalls.push({
-          name: TOOL_SEARCH_TOOL,
-          input: { promoted },
-          result: `loaded:${promoted}`,
-        });
+      for (const name of searchOutcome.lookedUpToolNames) {
+        allToolCalls.push({ name: TOOL_SEARCH_TOOL, input: { query: name }, result: `definition:${name}` });
       }
 
-      // Successful meta-only promotion refunds its assistant-round budget.
+      // A round that only activated an extension or looked tools up gets its assistant-round budget back.
       if (toolUsesForExecutor.length === 0) {
-        if (interceptedAuthorizationRequired) {
-          decide({
-            kind: "early_exit",
-            branch: "authorization-required",
-            reason: interceptedAuthorizationRequired.reason,
-          });
-          return withServingIdentity({
-            text: mergedText,
-            toolCalls: allToolCalls,
-            usage: turnUsage,
-            stopReason: "authorization-required",
-            authorizationRequired: interceptedAuthorizationRequired,
-          });
-        }
-        const promotedSomething =
-          pluginOutcome.activatedPluginIds.length > 0 || searchPromotedThisRound;
-        if (promotedSomething) round--;
+        const deliveredSomething =
+          pluginOutcome.activatedPluginIds.length > 0 || lookedUpThisRound;
+        if (deliveredSomething) round--;
         continue;
       }
 
@@ -1903,6 +1969,7 @@ export async function queryLoop(
           stubbedOnWire: !toolResultContentReachesWire(resultMeta),
           attached: attachedDirectoryInstructions,
           gitIgnoreVerdicts: self.gitIgnoreVerdicts,
+          folderOnly: isOwnComputerJob(bounds?.remoteControllerAuthority),
           toolResultTokenCap: turnToolResultTokenCap,
         });
         const pointerTo = toolUse?.name === "read_file" && tr.is_error !== true
@@ -1912,11 +1979,13 @@ export async function queryLoop(
         const meta = directoryInstructions
           ? { ...withPointer, directoryInstructions: directoryInstructions.attached }
           : withPointer;
+        const misfit = tr.is_error === true && tr.refusedBeforeRun !== true ? misfits.get(tr.tool_use_id) : undefined;
+        const content = misfit === undefined ? tr.content : `${tr.content}\n\n${misfit}`;
         noteFirstBrowserResult(toolUse?.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tr.tool_use_id,
           toolName: toolUse?.name,
-          content: directoryInstructions ? `${tr.content}\n\n${directoryInstructions.text}` : tr.content,
+          content: directoryInstructions ? `${content}\n\n${directoryInstructions.text}` : content,
           ...(tr.is_error && { isError: true }),
           ...("image" in tr && tr.image ? { image: tr.image } : {}),
           ...(meta ? { meta } : {}),
@@ -1924,6 +1993,10 @@ export async function queryLoop(
         appendedToolResultIds.add(tr.tool_use_id);
       };
       let pendingToolResult = Promise.resolve();
+      const conversationAnswers = bounds.conversationAnswersHold?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin })
+        ? self.conversationAnswers(bounds.onlyFileReadsAddedContent?.({ trustOrigin: isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin,
+          approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent }) === true,
+          toolTrustOrigin !== "file-content" ? undefined : isFloorFromFileReads() ? "own-reads" : "other") : undefined;
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {
@@ -1961,12 +2034,21 @@ export async function queryLoop(
           // A caller that does not report the turn's taint gets no memory writes.
           memoryWriteTainted: bounds.isMemoryWriteTainted ? bounds.isMemoryWriteTainted() : true,
           ...(bounds.isMemoryExternalToolResult?.() === true ? { memoryExternalToolResult: true as const } : {}),
+          earlierOutsideContent: () => earlierTurnsMayHoldOutsideContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name)),
           supportsA2AParentDelivery: self.deps.supportsA2AParentDelivery === true,
           approvalReasonPrefix: activeApprovalReasonPrefix,
           // Pass the turn abort signal so blocking tools honor user stop.
           a2aCausalContext: activeA2ACausalContext,
           abortSignal,
           toolResultChunkReader: (toolUseId) => self.readToolResultForChunk(toolUseId),
+          checkToolResult: createToolResultCheck({
+            deps: self.deps,
+            sessionId: bounds?.sessionIdOverride ?? self.sessionId,
+            unattended: isUnattendedTurn(bounds.sessionIdOverride ?? self.sessionId),
+            canShow: self.sessionKind === "main" && self.deps.headless !== true && (bounds.spawnDepth ?? 0) === 0,
+            findTool: (name) => self.deps.toolRegistry.findByName(name),
+            producerOf: toolResultProducerIn(self.history.getMessages()),
+          }),
           toolResultTokenCap: turnToolResultTokenCap,
           toolOutputCaptureFactory: (toolUseId) => {
             const capture = self.deps.memoryManager.sessions.startToolOutputCapture(bounds?.sessionIdOverride ?? self.sessionId, toolUseId);
@@ -1986,6 +2068,10 @@ export async function queryLoop(
             getAdditionalDirectories: () => self.getTurnAdditionalDirectories(),
             trustOrigin: toolTrustOrigin,
             otherPrincipal: otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix),
+            ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent })
+              ? { onlyFileReads: true as const } : {}),
+            ...(isFloorFromFileReads() ? { floorFromFileReads: true as const } : {}),
+            onOtherCommandContent,
             ...(bounds.remoteControllerAuthority
               ? { remoteControllerAuthority: bounds.remoteControllerAuthority }
               : {}),
@@ -1999,7 +2085,8 @@ export async function queryLoop(
             currentTaskStep: mergedText.trim().slice(0, 2048) ||
               `Assistant round ${roundIndex}: ${toolUsesForExecutor.map((tool) => tool.name).join(", ").slice(0, 2048)}`,
             onTurnDirectoryGrant: (path) => self.addTurnAdditionalDirectory(path),
-            onSessionDirectoryGrant: (path) => self.addSessionAdditionalDirectory(path),
+            onSessionDirectoryGrant: (path, work) => conversationAnswers === undefined ? self.addSessionAdditionalDirectory(path, work) : conversationAnswers.allowFolder(path, work),
+            ...(conversationAnswers === undefined ? {} : { conversationAnswers }),
           },
       } satisfies ConversationExecuteOptions;
       const orderedMetaToolHandler: InterceptedMetaToolHandler | undefined =
@@ -2012,6 +2099,7 @@ export async function queryLoop(
                 activeApprovalReasonPrefix,
                 toolTrustOrigin,
                 effectiveSessionId,
+                offeredTools(),
               );
               const denied = gated.denied[0];
               if (denied) {
@@ -2020,9 +2108,6 @@ export async function queryLoop(
                   content: denied.content,
                   is_error: true,
                   hostRefused: true,
-                  ...(denied.authorizationRequired
-                    ? { authorizationRequired: denied.authorizationRequired }
-                    : {}),
                   durationMs: 0,
                 };
               }
@@ -2183,14 +2268,22 @@ export async function queryLoop(
       if (rationaleBatch.rationaleUsage) {
         recordProviderUsage(rationaleBatch.rationaleUsage, false);
       }
-      // Memory only (owner decision 2026-12-21): external tool output blocks memory writes and capture for the rest of the turn. It does
-      // not change the permission trust origin, so the other-principal floor and its tree rows are untouched.
-      if (roundTookExternalContent(toolUsesForExecutor, (name) => self.deps.toolRegistry.findByName(name),
-        toolResultProducerIn(self.history.getMessages()))) {
-        bounds.onMemoryCaptureTaint?.("external-tool-result");
-      }
+      // External tool output blocks memory writes and capture for the rest of the turn (owner decision 2026-12-21). It does not change the
+      // permission trust origin; it only keeps the other-principal floor that "Work after reading" would lift.
+      const tookExternal = (toolUses: readonly ToolUseBlock[]): boolean => roundTookExternalContent(toolUses,
+        (name) => self.deps.toolRegistry.findByName(name), toolResultProducerIn(self.history.getMessages()));
+      const wasFromFileReads = isFloorFromFileReads();
+      if (tookExternal(toolUsesForExecutor)) bounds.onMemoryCaptureTaint?.("external-tool-result");
+      // A web or extension call the host refused before it ran mixed nothing in, so it does not count for that rule; nor does a helper's answer
+      // that holds nothing but what files gave.
+      tookExternalContent ||= tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true && toolResults[index]?.onlyFileReads !== true));
+      if (tookExternalContent
+        || turnTookMemoryContent(self.history.getMessages())
+        // The output of a command an earlier turn started.
+        || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>
+          name === "bash_output" || self.deps.toolRegistry.findByName(name)?.rereadsToolResult === true)) noteOtherContent();
       const nextTrustOrigin = nextToolTrustOrigin(toolTrustOrigin, toolUsesForExecutor, toolResults);
-      if (nextTrustOrigin !== toolTrustOrigin) {
+      if (nextTrustOrigin !== toolTrustOrigin || wasFromFileReads) {
         toolTrustOrigin = nextTrustOrigin;
         refreshExtensionPolicy();
       }
@@ -2203,7 +2296,12 @@ export async function queryLoop(
         });
       }
 
-      refusedToolCalls += toolResults.filter(result => result.hostRefused).length;
+      bounds.stuckWatch?.toolResults(toolUsesForExecutor, toolResults);
+      for (const [index, result] of toolResults.entries()) {
+        if (!result.hostRefused) continue;
+        refusedToolCalls += 1;
+        callbacks?.onToolRefused?.(toolUsesForExecutor[index]?.name ?? "");
+      }
       toolErrorsRun += toolResults.filter((tr) => tr.is_error === true).length;
 
       // Synthetic terminal results have no invocation callback; completed calls are already stored.
@@ -2235,22 +2333,20 @@ export async function queryLoop(
           stopReason: "interrupted",
         });
       }
-      const authorizationRequired = interceptedAuthorizationRequired
-        ?? toolResults
-          .map((toolResult) => authorizationRequiredStateOf(toolResult.authorizationRequired))
-          .find((state): state is AuthorizationRequiredState => state !== undefined);
-      if (authorizationRequired) {
-        decide({
-          kind: "early_exit",
-          branch: "authorization-required",
-          reason: authorizationRequired.reason,
-        });
+      const changedSomething = toolResults.some((result, index) => result.hostRefused !== true
+        && self.deps.toolRegistry.findByName(toolUsesForExecutor[index]?.name ?? "")?.category !== "read");
+      if (changedSomething) clearUnansweredInTurn();
+      const repeated = changedSomething ? undefined
+        : toolUsesForExecutor.find((_use, index) => (toolResults[index]?.unansweredRefusals ?? 0) >= UNANSWERED_REPEAT_LIMIT);
+      if (repeated && self.guidanceQueue.length === 0) {
+        decide({ kind: "early_exit", branch: "repeated-refusal", data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
+        const text = t("be_conversationLoop.endedAfterRepeatedRefusals", { name: repeated.name, count: UNANSWERED_REPEAT_LIMIT });
+        const row = self.history.append({ role: "assistant", content: text });
+        callbacks?.onTextDelta?.(text);
+        callbacks?.onAssistantRound?.({ roundIndex, text, thought: "", stopReason: "end_turn", messageId: row.meta.messageId, hasToolCalls: false });
         return withServingIdentity({
-          text: mergedText,
-          toolCalls: allToolCalls,
-          usage: turnUsage,
-          stopReason: "authorization-required",
-          authorizationRequired,
+          text, toolCalls: allToolCalls, usage: turnUsage, stopReason: "end_turn",
+          ...(refusedToolCalls === attemptedToolCalls && { allToolCallsRefused: true }),
         });
       }
       const inputRequiredControls = toolResults.flatMap((toolResult) => {
@@ -2375,6 +2471,7 @@ function toolResultMeta(
         ...(callMeta?.mcpServerId ? { mcpServerId: callMeta.mcpServerId } : {}),
         ...(callMeta?.cancelled ? { cancelled: true } : {}),
         ...("uiPayload" in result && result.uiPayload ? { uiPayload: result.uiPayload } : {}),
+        ...(callMeta?.safetyFilter ? { safetyFilter: callMeta.safetyFilter } : {}),
       }
     : undefined;
   const permissionReview = review
@@ -2390,22 +2487,6 @@ function toolResultMeta(
     ...(result.outputArtifact ? { outputArtifact: result.outputArtifact } : {}),
     ...(permissionReview ? { permissionReview } : {}),
   };
-}
-
-/**
- * A request answered from under a configured endpoint can use the primary route's report
- * only when that endpoint is the primary's own setting. A fallback that keeps the vendor
- * and model but is configured elsewhere, even on the same host or under the vendor's own
- * API path, does not qualify. A request on a vendor's default route names its canonical base.
- */
-function servedPricingRoute(evidence: ServedRouteEvidence, primaryBaseUrl: string | undefined): ServedPricingRoute {
-  if (evidence.kind === "unknown") return { kind: "unknown" };
-  const servedByPrimarySetting = primaryBaseUrl !== undefined && evidence.configuredBaseId === configuredEndpointId(primaryBaseUrl);
-  if (evidence.kind === "vendor-native") {
-    if (evidence.configuredBaseId === undefined) return { kind: "vendor-native", base: evidence.base };
-    return servedByPrimarySetting ? { kind: "vendor-native", base: primaryBaseUrl } : { kind: "vendor-native" };
-  }
-  return servedByPrimarySetting ? { kind: "report-endpoint", base: primaryBaseUrl } : { kind: "unknown" };
 }
 
 // Record API usage only with a verified serving identity.
@@ -2446,6 +2527,8 @@ export interface RoundCapFinalizeParams {
   systemPrompt: string;
   messages: GenericMessage[];
   modelCapabilities?: import("../llm/types.js").StreamTurnParams["modelCapabilities"];
+  /** The serving API route's limits; a subscription runtime owns its own. */
+  route?: OutputRoomRoute & { readonly imageTokenRoute: ImageTokenRoute };
   abortSignal?: AbortSignal;
   onResponse?: () => void;
 }
@@ -2462,13 +2545,23 @@ export async function finalizeAfterRoundCap(
   if (params.abortSignal?.aborted) return null;
 
   const messages: GenericMessage[] = [
-    ...params.messages,
+    // This request drops the tools and asks for no thinking, so blocks bound to the tool list cannot go back.
+    ...params.messages.map((row) => row.role === "assistant" && row.thinkingBlocks ? { ...row, thinkingBlocks: undefined } : row),
     { role: "user", content: t("be_conversationLoop.roundCapFinalizePrompt") },
   ];
 
+  const outputTokenLimit = params.route === undefined
+    ? FINALIZE_OUTPUT_TOKEN_LIMIT
+    : backgroundOutputTokenLimitWithRoom(FINALIZE_OUTPUT_TOKEN_LIMIT, params.route, estimateRequestInputProjection({
+      systemPrompt: params.systemPrompt,
+      messages,
+      toolSchemas: [],
+      imageTokenRoute: params.route.imageTokenRoute,
+    }, params.provider).totalTokens);
   let text = "";
   let usage: TokenUsage | undefined;
   let completed = false;
+  let cutOff = false;
   try {
     for await (const event of params.provider.streamTurn({
       model: params.model,
@@ -2476,13 +2569,16 @@ export async function finalizeAfterRoundCap(
       messages,
       ...(params.modelCapabilities !== undefined ? { modelCapabilities: params.modelCapabilities } : {}),
       // No tools: finalization reports work without extending it.
-      outputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
+      outputTokenLimit,
+      requestedOutputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
       functionId: MODEL_CALL_FUNCTION_IDS.finalize,
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     })) {
       if (event.type === "text_delta") text += event.text;
+      else if (event.type === "text_replaced") text = event.text;
       else if (event.type === "message_complete") {
         completed = true;
+        cutOff = event.stopReason === "max_tokens";
         usage = event.usage;
       }
       else if (event.type === "error") {
@@ -2502,7 +2598,8 @@ export async function finalizeAfterRoundCap(
   if (completed) params.onResponse?.();
   const trimmed = text.trim();
   if (trimmed.length === 0) return null;
-  return usage ? { text: trimmed, usage } : { text: trimmed };
+  const answer = cutOff ? `${trimmed}\n\n${t("be_conversationLoop.roundCapTextCutOff")}` : trimmed;
+  return usage ? { text: answer, usage } : { text: answer };
 }
 
 /** Prefer the final handoff, then real partial text, then a notice only when no answer exists. */
@@ -2642,259 +2739,7 @@ function handleRequestPlugin(
   };
 }
 
-// Promote catalog tools without execution; synthesize paired results and let the caller rebuild schemas.
-
-export const TOOL_SEARCH_TOOL = TOOL_SEARCH_TOOL_NAME;
-
-export { MAX_TOOL_SEARCH_PER_TURN, MAX_TOOL_SEARCH_PER_SESSION };
-
-export const MAX_TOOL_SEARCH_PROMOTIONS_PER_SEARCH = 5;
-
-export const MIN_CATALOG_MATCH_TOKEN_LENGTH = 2;
-
-interface ToolSearchCatalogEntry {
-  name: string;
-  description: string;
-}
-
-export interface ToolSearchState {
-  turnSearches: number;
-
-  sessionSearches: number;
-
-  activeToolNames: Set<string>;
-
-  loadedToolNames?: Set<string>;
-
-  loadedTools?: ToolSearchCatalogEntry[];
-
-  catalog: ToolSearchCatalogEntry[];
-}
-
-interface ToolSearchOutcome {
-  results: Array<Pick<ToolResult, "tool_use_id" | "content" | "hostRefused"> & { is_error: boolean }>;
-
-  remaining: ToolUseBlock[];
-
-  promotedToolNames: string[];
-
-  nextTurnSearches: number;
-
-  nextSessionSearches: number;
-}
-
-function uniqueStrings(values: string[]): string[] {
-  return [...new Set(values)];
-}
-
-function tokenizeQuery(query: string): string[] {
-  const normalized = query.toLowerCase().trim();
-  if (normalized.length === 0) return [];
-  return uniqueStrings([
-    normalized,
-    ...normalized.split(/[\s,.;:()[\]{}"'`/\\|]+/),
-    ...normalized.split(/[\s,.;:()[\]{}"'`/\\|_-]+/),
-  ].map((token) => token.trim()).filter((token) => token.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH));
-}
-
-function tokenizeName(name: string): string[] {
-  return name.toLowerCase().split(/[_\-\s.]+/).filter((token) => token.length > 0);
-}
-
-function entrySearchText(entry: ToolSearchCatalogEntry): string {
-  return `${entry.name} ${entry.description}`.toLowerCase();
-}
-
-// Damp common tokens with catalog-normalized IDF in [0.2, 1] while retaining a positive match floor.
-function computeIdfWeights(
-  catalog: ToolSearchCatalogEntry[],
-  queryTokens: string[],
-): Map<string, number> {
-  const weights = new Map<string, number>();
-  const total = catalog.length;
-  if (total === 0) return weights;
-  const texts = catalog.map(entrySearchText);
-  const denom = Math.log(1 + total) || 1;
-  for (const token of queryTokens) {
-    if (weights.has(token)) continue;
-    let documentFrequency = 0;
-    for (const text of texts) {
-      if (text.includes(token)) documentFrequency += 1;
-    }
-    const idf = documentFrequency > 0 ? Math.log(1 + total / documentFrequency) : Math.log(1 + total);
-    weights.set(token, Math.min(1, Math.max(0.2, idf / denom)));
-  }
-  return weights;
-}
-
-function scoreCatalogEntry(
-  query: string,
-  tokens: string[],
-  entry: ToolSearchCatalogEntry,
-  idfWeights?: Map<string, number>,
-): number {
-  const name = entry.name.toLowerCase();
-  const description = entry.description.toLowerCase();
-  const nameTokens = tokenizeName(entry.name);
-  // Exact name matches stay unweighted but must meet the minimum query length.
-  let score = name === query && query.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH ? 1_000 : 0;
-
-  for (const token of tokens) {
-    // Reject short tokens here even if a caller bypasses tokenizer filtering.
-    if (token.length < MIN_CATALOG_MATCH_TOKEN_LENGTH) continue;
-    let tokenScore = 0;
-    if (name === token) {
-      tokenScore = 700;
-    } else if (name.startsWith(token)) {
-      tokenScore = 350;
-    } else if (nameTokens.includes(token)) {
-      tokenScore = 300;
-    } else if (name.includes(token)) {
-      tokenScore = 120;
-    }
-
-    if (description.includes(token)) {
-      tokenScore += 30;
-    }
-
-    // Missing weights default to one; common catalog tokens contribute less.
-    score += tokenScore * (idfWeights?.get(token) ?? 1);
-  }
-
-  return score;
-}
-
-/** @internal Tests may exercise scorer guards independently of tokenizer filtering. */
-export { scoreCatalogEntry as _scoreCatalogEntryForTest };
-/** @internal Pure IDF test seam; import only from __tests__. */
-export { computeIdfWeights as _computeIdfWeightsForTest };
-
-function matchCatalog(
-  query: string,
-  catalog: ToolSearchCatalogEntry[],
-): ToolSearchCatalogEntry[] {
-  const normalizedQuery = query.toLowerCase().trim();
-  const tokens = tokenizeQuery(query);
-  if (tokens.length === 0) return [];
-  const idfWeights = computeIdfWeights(catalog, tokens);
-  return catalog
-    .map((entry) => ({ entry, score: scoreCatalogEntry(normalizedQuery, tokens, entry, idfWeights) }))
-    .filter((candidate) => candidate.score > 0)
-    .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
-    .slice(0, MAX_TOOL_SEARCH_PROMOTIONS_PER_SEARCH)
-    .map((candidate) => candidate.entry);
-}
-
-export function handleToolSearch(
-  toolUses: ToolUseBlock[],
-  state: ToolSearchState,
-): ToolSearchOutcome {
-  const results: ToolSearchOutcome["results"] = [];
-  const remaining: ToolUseBlock[] = [];
-  const promotedToolNames: string[] = [];
-  let turnSearches = state.turnSearches;
-  let sessionSearches = state.sessionSearches;
-
-  for (const tu of toolUses) {
-    if (tu.name !== TOOL_SEARCH_TOOL) {
-      remaining.push(tu);
-      continue;
-    }
-    const query = (tu.input as { query?: unknown })?.query;
-    if (typeof query !== "string" || query.trim().length === 0) {
-      results.push({
-        tool_use_id: tu.id,
-        content: t("be_toolSearch.queryRequired"),
-        is_error: true,
-        hostRefused: true,
-      });
-    } else if (tokenizeQuery(query).length === 0) {
-      results.push({
-        tool_use_id: tu.id,
-        content: t("be_toolSearch.queryTokenTooShort", { minLen: String(MIN_CATALOG_MATCH_TOKEN_LENGTH) }),
-        is_error: true,
-        hostRefused: true,
-      });
-    } else if (turnSearches >= MAX_TOOL_SEARCH_PER_TURN) {
-      results.push({
-        tool_use_id: tu.id,
-        content: t("be_toolSearch.turnLimitExceeded", { max: String(MAX_TOOL_SEARCH_PER_TURN), query }),
-        is_error: true,
-        hostRefused: true,
-      });
-    } else if (sessionSearches >= MAX_TOOL_SEARCH_PER_SESSION) {
-      log.warn(
-        `tool_search session cap reached (${MAX_TOOL_SEARCH_PER_SESSION}). ` +
-        `Rejecting query '${query}'.`,
-      );
-      results.push({
-        tool_use_id: tu.id,
-        content: t("be_toolSearch.sessionLimitExceeded", { max: String(MAX_TOOL_SEARCH_PER_SESSION), query }),
-        is_error: true,
-        hostRefused: true,
-      });
-    } else {
-      const normalizedQuery = query.trim().toLowerCase();
-      const loadedCatalog = state.loadedTools ?? [...(state.loadedToolNames ?? state.activeToolNames)]
-        .map((name) => ({ name, description: "" }));
-      const exactLoaded = loadedCatalog.find(
-        (tool) => tool.name.toLowerCase() === normalizedQuery,
-      );
-      if (exactLoaded) {
-        results.push({
-          tool_use_id: tu.id,
-          content: t("be_toolSearch.alreadyLoaded", { name: exactLoaded.name }),
-          is_error: false,
-        });
-      } else {
-        const matches = matchCatalog(query, state.catalog).filter(
-          (m) => !state.activeToolNames.has(m.name),
-        );
-        if (matches.length === 0) {
-          const loadedMatches = matchCatalog(query, loadedCatalog);
-          if (loadedMatches.length > 0) {
-            results.push({
-              tool_use_id: tu.id,
-              content: t("be_toolSearch.alreadyLoadedMultiple", { names: loadedMatches.map((m) => m.name).join(", ") }),
-              is_error: false,
-            });
-          } else {
-            results.push({
-              tool_use_id: tu.id,
-              content: t("be_toolSearch.noMatchFound", {
-                query,
-                catalog: state.catalog.map((c) => c.name).join(", ") || t("be_toolSearch.catalogEmpty"),
-              }),
-              is_error: true,
-            });
-          }
-        } else {
-          for (const m of matches) {
-            state.activeToolNames.add(m.name);
-            promotedToolNames.push(m.name);
-          }
-          turnSearches += 1;
-          sessionSearches += 1;
-          results.push({
-            tool_use_id: tu.id,
-            content: t("be_toolSearch.toolsPromoted", { count: String(matches.length), names: matches.map((m) => m.name).join(", ") }),
-            is_error: false,
-          });
-        }
-      }
-    }
-  }
-
-  return {
-    results,
-    remaining,
-    promotedToolNames,
-    nextTurnSearches: turnSearches,
-    nextSessionSearches: sessionSearches,
-  };
-}
-
-// Intercepted scope-mutating meta tools bypass execution and need approval for non-local-user origins.
+const TOOL_SEARCH_TOOL = TOOL_SEARCH_TOOL_NAME;
 
 interface InterceptedMetaGateResult {
   approved: ToolUseBlock[];
@@ -2902,7 +2747,6 @@ interface InterceptedMetaGateResult {
     toolUseId: string;
     toolName: string;
     content: string;
-    authorizationRequired?: AuthorizationRequiredControl;
   }>;
 }
 
@@ -2916,6 +2760,7 @@ export async function gateCrossAgentInterceptedMetaTools(
   approvalReasonPrefix: string | undefined,
   trustOrigin: ToolTrustOrigin,
   sessionId: string,
+  offered: OfferedTools,
 ): Promise<InterceptedMetaGateResult> {
   if (!approvalReasonPrefix) {
     return { approved: toolUses, denied: [] };
@@ -2924,36 +2769,13 @@ export async function gateCrossAgentInterceptedMetaTools(
   const approved: ToolUseBlock[] = [];
   const denied: InterceptedMetaGateResult["denied"] = [];
   for (const toolUse of toolUses) {
-    if (toolUse.name !== REQUEST_PLUGIN_TOOL && toolUse.name !== TOOL_SEARCH_TOOL) {
+    // A lookup is asked about only when it would bring the text of an extension or MCP server.
+    if (toolUse.name !== REQUEST_PLUGIN_TOOL && !(toolUse.name === TOOL_SEARCH_TOOL && looksUpExtension(toolUse, offered))) {
       approved.push(toolUse);
       continue;
     }
 
-    if (
-      self.deps.headless !== true
-      && self.deps.approvalSurface === "unavailable"
-      && self.currentAbortController?.signal.aborted !== true
-    ) {
-      const content =
-        "Authorization required: this cross-agent meta operation requires local approval, "
-        + "but this host has no approval surface. The turn has stopped and will not retry automatically.";
-      logPermissionEvent("cross_agent_authorization_required", { sessionId: permissionLogId(sessionId, "session") }, "warn");
-      denied.push({
-        toolUseId: toolUse.id,
-        toolName: toolUse.name,
-        content,
-        authorizationRequired: issueAuthorizationRequiredControl({
-          kind: "tool",
-          toolName: toolUse.name,
-          source: "builtin",
-          category: "meta",
-          reason: "approval-surface-unavailable",
-        }),
-      });
-      continue;
-    }
-
-    const gate = self.deps.approvalGate;
+    const gate = self.deps.headless !== true && self.deps.approvalSurface === "unavailable" ? undefined : self.deps.approvalGate;
     let failure: ApprovalFailureKind | undefined = "unavailable";
     let detail: string | undefined;
     if (gate) {
@@ -2994,7 +2816,7 @@ export async function gateCrossAgentInterceptedMetaTools(
       denied.push({
         toolUseId: toolUse.id,
         toolName: toolUse.name,
-        content: `cross-agent-approval-${failure}: ${toolUse.name}${detail === undefined ? "" : ` (${detail})`}`,
+        content: `cross-agent-approval-${failure}: ${toolUse.name}${detail !== undefined ? ` (${detail})` : failure === "unavailable" ? ` (${NO_APPROVER_MESSAGE})` : ""}`,
       });
     }
   }

@@ -10,7 +10,7 @@ export class JsonLineReader {
 
   constructor(private readonly options: {
     maxLineBytes: number;
-    onMessage: (value: unknown) => void;
+    onMessage: (value: unknown, lineBytes: number) => void;
     onError: (failure: JsonLineReadFailure) => void;
   }) {
     if (!Number.isSafeInteger(options.maxLineBytes) || options.maxLineBytes <= 0) {
@@ -45,7 +45,7 @@ export class JsonLineReader {
         this.fail("invalid-json");
         return;
       }
-      this.options.onMessage(message);
+      this.options.onMessage(message, bytes);
     }
   }
 

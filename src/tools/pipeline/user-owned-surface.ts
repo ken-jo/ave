@@ -1,3 +1,4 @@
+import { connectionOfAnswer } from "../../permissions/approval-surface-registry.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { isDirectRuleAsk } from "../../permissions/decision-pipeline.js";
 import { t } from "../../i18n/runtime.js";
@@ -83,7 +84,7 @@ async function resolveSurface(input: SurfaceInput): Promise<SurfaceResolution> {
   if (request.userOwnedSurfaceReviewFallback) return { permission, decision, answer: input.answer };
   const choice = gate.consumeUserOwnedSurfaceChoice(decision, sessionId, request.userOwnedSurface);
   if (choice === undefined) return refused(decision, "User-owned surface approval receipt is unavailable.", HOST_PROVENANCE);
-  manager.setUserOwnedSurfaceChoice(sessionId, request.userOwnedSurface, choice);
+  manager.setUserOwnedSurfaceChoice(sessionId, request.userOwnedSurface, choice, connectionOfAnswer(decision));
   if (choice !== "auto") return { permission, decision, answer: input.answer };
   permission = manager.recheckPermission(permission);
   if (permission.reviewer && permission.decision === "ask") permission = await input.review(permission);

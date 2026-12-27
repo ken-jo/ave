@@ -140,7 +140,7 @@ describe.runIf(nativePlatform)("upstream proxy through the sandbox (native)", ()
       // The environment would say otherwise; manual wins.
       process.env.HTTP_PROXY = `http://127.0.0.1:${await deadPort()}`;
       await startSandbox({
-        settings: () => ({ mode: "manual", manualUrl: `http://127.0.0.1:${upstream.port}`, bypass: "", resolvesNames: false }),
+        settings: () => ({ mode: "manual", manualUrl: `http://127.0.0.1:${upstream.port}`, bypass: "", resolvesNames: false, widenedFrom: null }),
         manualCredentials: async () => ({ username: "manual-user", password: SECRET, origin: `http://127.0.0.1:${upstream.port}` }),
       });
       const output = await runSandboxed(`${CURL} -sS -m 10 http://203.0.113.10/manual ; echo run-done`);
@@ -171,7 +171,7 @@ describe.runIf(nativePlatform)("upstream proxy through the sandbox (native)", ()
       });
       const output = await runSandboxed(`${CURL} -sS -m 10 http://203.0.113.10/pac ; ${CURL} -sS -m 10 http://203.0.113.11/socks-only ; echo run-done`);
       expect(output).toContain("UPSTREAM-OK");
-      expect(output).toContain("the system proxy settings offer no route the sandbox can use");
+      expect(output).toContain("the system proxy settings offer no route Ave can use");
       expect(upstream.requests).toEqual([{ line: "GET http://203.0.113.10/pac HTTP/1.1" }]);
       expect(asked).toEqual(["http://203.0.113.10/", "http://203.0.113.11/"]);
     } finally {

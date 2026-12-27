@@ -420,12 +420,13 @@ export const scenarios: Record<string, ScenarioEntry> = {
         if (!win) return;
         win.webContents.send('ave:update:state', { kind: 'available', version: '99.0.0' });
       });
+      await page.locator('[data-testid="toolbar-status-indicator"]').click();
       await page.locator('[data-testid="app-update-badge-available"]').waitFor({
         state: 'visible',
         timeout: 10_000,
       });
     },
-    locator: '[data-testid="app-update-badge-available"]',
+    locator: '[data-testid="toolbar-status-indicator-popover"]',
   },
   'chat-question-card': {
     topic: 'chat',

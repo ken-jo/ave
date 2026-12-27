@@ -114,7 +114,7 @@ it.each(["direct", "refreshed"] as const)("leaves the index unchanged at shutdow
   const index = join(dir, "search", "index.db");
   const before = readFileSync(index);
   enabled = false;
-  expect(await repository.searchSessionsWithCurrentPolicy("searchable")).toEqual([]);
+  expect(await repository.searchSessionsWithCurrentPolicy("searchable")).toEqual({ unanswered: "unavailable" });
   repository.closeSearchIndex();
   expect(readFileSync(index).equals(before)).toBe(true);
 });

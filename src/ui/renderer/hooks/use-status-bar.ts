@@ -144,6 +144,15 @@ export function useStatusNotices(opts: { defaultToastTtlMs?: number } = {}) {
 
   const removeToast = useCallback((id: string) => removeToastsWhere((t) => t.id === id), [removeToastsWhere]);
 
+  // The queue outlives the conversation it reports on, and a card can hold a notice for minutes. Dropped during render: an
+  // effect would first draw, announce and then fade out the old notice in the new conversation.
+  const [conversation, setConversation] = useState<string | null>(null);
+  const dropWithConversation = (id: string, next: string | null) => {
+    if (next === conversation) return;
+    setConversation(next);
+    removeToast(id);
+  };
+
   /** "Don't show again": silence this kind from now on and drop every queued notice of it. */
   const suppressToastKind = useCallback(
     (kind: string) => {
@@ -153,22 +162,26 @@ export function useStatusNotices(opts: { defaultToastTtlMs?: number } = {}) {
     [removeToastsWhere],
   );
 
-  // While a modal dialog is open the queue is held: nothing shows, nothing expires, and nothing is dropped. The modal owns
-  // the person's attention and focus; a notice drawn behind its backdrop would expire unread. The moment it closes the head
-  // shows with its full time, measured from the release. Tracked during render (not in an effect) so the first frame
-  // after the close already carries the release time and cannot schedule an already-elapsed timer.
+  // While a modal dialog is open, or an approval card stands over the composer dock that draws this queue, the queue is
+  // held: nothing shows, nothing expires, and nothing is dropped. A notice drawn behind either would expire unread. The
+  // moment it closes the head shows with its full time, measured from the release. Tracked during render (not in an effect)
+  // so the first frame after the close already carries the release time and cannot schedule an already-elapsed timer.
   const modalOpen = useModalOpen();
-  const [heldByModal, setHeldByModal] = useState(modalOpen);
+  const [covered, setCoveredState] = useState(false);
+  // Called while the owner renders: who covers the dock is known only after the conversation this queue reports on.
+  const setCovered = (next: boolean) => { if (next !== covered) setCoveredState(next); };
+  const hold = modalOpen || covered;
+  const [held, setHeld] = useState(hold);
   const [releasedAt, setReleasedAt] = useState(0);
-  if (heldByModal !== modalOpen) {
-    setHeldByModal(modalOpen);
-    if (!modalOpen) setReleasedAt(Date.now());
+  if (held !== hold) {
+    setHeld(hold);
+    if (!hold) setReleasedAt(Date.now());
   }
 
   // Only the queue head (toasts[0]) is exposed as `visibleToast`, so at most one notice is visible per queue. When the
   // head's TTL elapses (or removeToast dismisses it early), the next item in the queue becomes the new head and gets its
   // own timer, so a burst of events never renders several notices at once.
-  const visibleToast = modalOpen ? null : (toasts[0] ?? null);
+  const visibleToast = hold ? null : (toasts[0] ?? null);
   useEffect(() => {
     if (visibleToast === null || visibleToast.sticky) return;
     const shownUntil = Math.max(visibleToast.expiresAt, releasedAt + (visibleToast.ttlMs ?? defaultToastTtlMs));
@@ -212,6 +225,10 @@ export function useStatusNotices(opts: { defaultToastTtlMs?: number } = {}) {
     upsertToast,
     removeToast,
     suppressToastKind,
+    /** Tells the queue whether an approval card stands over the dock that draws it. Call it on every render of the owner. */
+    setCovered,
+    /** Drops the notice `id` when the owner turns to another conversation. Call it on every render of the owner. */
+    dropWithConversation,
     upsertPersistent,
     removePersistent,
   };

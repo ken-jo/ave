@@ -65,7 +65,7 @@ const handleFor = (streaming: boolean, entries: readonly ChatEntry[] = NO_ENTRIE
   currentSessionId: "",
   currentSessionProject: NO_PROJECT,
   loadSession: async () => false,
-  prefillComposer: () => {},
+  sendSuggestion: async () => false,
   offerComposerText: () => false,
   focusComposer: () => {},
   stageAppMessage: () => {},

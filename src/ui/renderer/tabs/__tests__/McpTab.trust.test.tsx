@@ -99,14 +99,16 @@ describe("McpTab server trust", () => {
   });
 
   it.each([
-    ["en", "Use an absolute path or a program name on PATH."],
-    ["ko", "절대 경로나 PATH에 있는 프로그램 이름을 사용하세요."],
-  ])("shows actionable reconnect guidance for a relative command in %s", async (locale, guidance) => {
+    ["en", "mcp-command-relative-path", "Use an absolute path or a program name on PATH."],
+    ["ko", "mcp-command-relative-path", "절대 경로나 PATH에 있는 프로그램 이름을 사용하세요."],
+    ["en", "mcp-command-batch-file", "Ave can't start Windows batch files (.cmd or .bat). Enter npx, or node with the full path of the tool's .js file as the first argument."],
+    ["ko", "mcp-command-batch-file", "Ave는 Windows 배치 파일(.cmd, .bat)을 실행할 수 없습니다. npx를 입력하거나, node를 입력하고 첫 번째 인수에 도구의 .js 파일 전체 경로를 넣으세요."],
+  ])("shows actionable reconnect guidance in %s for %s", async (locale, code, guidance) => {
     const previousLocale = getLocale();
     setLocale(locale);
     try {
       const mcp = install(true);
-      mcp.startServer.mockRejectedValueOnce(new Error("Error invoking remote method 'ave:mcp:start-server': Error: mcp-command-relative-path: Relative command refused."));
+      mcp.startServer.mockRejectedValueOnce(new Error(`Error invoking remote method 'ave:mcp:start-server': Error: ${code}: Command refused.`));
       render(<McpTab />);
       fireEvent.click(await screen.findByRole("button", { name: t("mcpTab.reconnect") }));
       expect(await screen.findByText(guidance)).toBeVisible();

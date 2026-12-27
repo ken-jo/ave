@@ -649,7 +649,7 @@ describe("wireReviewerAndPermissions marketplace preset endpoint binding", () =>
       toolRegistry: { setDenyRules: vi.fn() },
       permissionManager,
       settingsService,
-      llmFetch: vi.fn(),
+      providerFetch: () => vi.fn(),
       singleHopNetworkFetch: unusedNetworkFetch,
       getMainWindow: () => null,
     };
@@ -786,7 +786,7 @@ describe("wireReviewerAndPermissions self-hosted direct endpoint binding", () =>
       toolRegistry: { setDenyRules: vi.fn() },
       permissionManager,
       settingsService,
-      llmFetch: vi.fn(),
+      providerFetch: () => vi.fn(),
       singleHopNetworkFetch: unusedNetworkFetch,
       getMainWindow: () => null,
     };

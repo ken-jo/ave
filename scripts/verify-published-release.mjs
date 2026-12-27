@@ -8,6 +8,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { parse } from "yaml";
 import { MAC_FEED_FILE } from "./lib/release-channel.mjs";
 import { releaseInventory } from "./lib/release-inventory.mjs";
@@ -261,11 +262,17 @@ function checkBytes(actual, expected) {
   assert.equal(actual.sha256, expected.sha256, `SHA-256 mismatch for ${expected.name}`);
 }
 
+const CDN_ALIAS_CACHE = "public, max-age=14400, must-revalidate";
+
 function checkHeaders(response, operation) {
   const type = response.headers.get("content-type")?.split(";")[0].trim();
   assert.equal(type, operation.contentType, `Content-Type mismatch for ${operation.key}`);
   const directives = (value) => value?.toLowerCase().split(",").map((part) => part.trim()).sort();
-  assert.deepEqual(directives(response.headers.get("cache-control")), directives(operation.cacheControl), `Cache-Control mismatch for ${operation.key}`);
+  const observed = directives(response.headers.get("cache-control"));
+  // Accepted for now, may change later: the CDN's "Browser Cache TTL" of 4 hours replaces `no-cache` on the `latest/` installers.
+  // A browser can then reuse an older installer for up to 4 hours after a release. The feeds the app updates from must not be rewritten.
+  const rewritten = operation.action === "copy" && isDeepStrictEqual(observed, directives(CDN_ALIAS_CACHE));
+  if (!rewritten) assert.deepEqual(observed, directives(operation.cacheControl), `Cache-Control mismatch for ${operation.key}`);
   if (operation.contentDisposition) {
     assert.equal(response.headers.get("content-disposition"), operation.contentDisposition, `Content-Disposition mismatch for ${operation.key}`);
   }

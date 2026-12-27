@@ -12,7 +12,7 @@ import { MemoryManager } from "../../memory/memory-manager.js";
 import { turnInflightPath } from "../../memory/session-turn-journal.js";
 import * as journalStorage from "../../memory/session-turn-journal.js";
 import * as atomicFile from "../../lib/atomic-file.js";
-import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
+import { answeredModelList, fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import { historyToEntries, interruptedTurnOffer } from "../../ui/renderer/utils/history.js";
@@ -387,6 +387,32 @@ describe("mid-stream durability", () => {
     });
   });
 
+  it.each(["", "Accepted "])("shows and saves only the kept text when a provider takes a part back after prefill %j", async (prefill) => {
+    const provider = new ScriptedProvider([
+      ...(prefill ? [[
+        { type: "text_delta", text: prefill },
+        { type: "message_complete", stopReason: "max_tokens" },
+      ] satisfies StreamEvent[]] : []),
+      [
+        { type: "text_delta", text: "Kept. " }, { type: "text_delta", text: "Draft" },
+        { type: "text_replaced", text: "Kept. " }, { type: "text_delta", text: "Final" },
+        { type: "message_complete", stopReason: "end_turn" },
+      ],
+    ]);
+    const loop = buildLoop(
+      new MemoryManager({ aveDir: dir }), new ToolRegistry(), provider, fakeLlmSettings({ provider: "openai-compatible" }),
+    );
+    const frames: ChatStreamEvent[] = [];
+    const sink = legacyChatSink((_channel, event) => { frames.push(event as ChatStreamEvent); }, { streamId: 1 });
+    const result = await runStreamedTurn(loop, "write", sink, streamedKeyboardTurn(loop));
+
+    expect(frames).toContainEqual({ type: "text_replaced", streamId: 1, text: `${prefill}Kept. ` });
+    const text = `${prefill}Kept. Final`;
+    expect(result).toMatchObject({ text, stopReason: "end_turn" });
+    const reloaded = (new MemoryManager({ aveDir: dir }).sessions.loadSession(SESSION_ID) ?? []) as GenericMessage[];
+    expect(reloaded.at(-1)).toMatchObject({ role: "assistant", content: text });
+  });
+
   it("settles the same literal answer with suggestions enabled or disabled and retries only the auxiliary call", async () => {
     const chunks = ["  시작합니다. 이 답변은 후속 제안을 받을 만큼 충분히 긴 한국어 문장입니다. ", "\n<suggested_", "replies>literal</suggested_replies>", "  \n"];
     const text = chunks.join("");
@@ -520,6 +546,7 @@ describe("mid-stream durability", () => {
 
   it("aborts a held request when opt-out is saved and makes no further attempt", async () => {
     const settingsService = new SettingsService({ userDataPath: dir, encryption: unavailableSecretEncryption });
+    await settingsService.patch({ llm: { modelListCache: answeredModelList(settingsService.get("llm").provider) } });
     const started = signal();
     const fail = signal();
     const provider = new ScriptedProvider([[
@@ -563,6 +590,7 @@ describe("mid-stream durability", () => {
     llm.vendors[vendor] = { ...getLlmVendorSettings(llm.vendors, vendor), model, baseUrl, catalogModel: "azure/gpt-5.4-mini" };
     const route = systemSubagentRouteIdentity(llm, vendor);
     if (!route) throw new Error("Missing fixture deployment route");
+    llm.modelListCache = answeredModelList(llm.provider);
     llm.compactionModelSelection = { vendor, model, route };
     await settingsService.set("llm", llm);
     const llmFetch = vi.fn<typeof fetch>(async () => Response.json({
@@ -577,7 +605,7 @@ describe("mid-stream durability", () => {
       { type: "message_complete", stopReason: "end_turn" },
     ]]);
     const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), provider,
-      undefined, true, { settingsService, llmFetch });
+      undefined, true, { settingsService, providerFetch: () => llmFetch });
     const events: PlatformConversationEvent[] = [];
     const completion = deferTurnCompletion(event => { events.push(event); });
     await runStreamedTurn(loop, "Question", completion.sink, {

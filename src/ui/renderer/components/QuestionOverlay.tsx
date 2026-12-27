@@ -49,8 +49,8 @@ export function QuestionOverlay({ api, requests, onResolved, visible = true }: Q
       className="pointer-events-auto absolute inset-x-0 bottom-0 z-40 flex justify-center"
       data-testid={TEST_IDS.questionOverlay}
     >
-      {/* Keep the decision card inside the same horizontal gutter as the composer. */}
-      <div className="mx-3 mb-2 max-h-[min(360px,calc(100%_+_20dvh))] w-full min-w-0 max-w-[calc(var(--reading-column-max)-1.5rem)]">
+      {/* The composer box's own edges, which the approval card shares. */}
+      <div className="mx-3 mb-3 max-h-[min(360px,calc(100%_+_20dvh))] w-full min-w-0 max-w-[calc(var(--reading-column-max)-1.5rem)]">
         <AskUserQuestionCard
           key={current.id}
           api={api}

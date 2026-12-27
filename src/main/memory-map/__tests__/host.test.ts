@@ -38,7 +38,7 @@ describe('memory graph publication', () => {
       await writeFile(join(folder, file.name), 'model');
     }
     let savedPath = previousSlot;
-    const model = new LocalModelManager({ namespace: f.namespace, files: [file],
+    const model = new LocalModelManager({ namespace: f.namespace, files: [file], downloadFile: async () => { throw new Error("no download expected"); },
       readPath: () => savedPath, savePath: path => { savedPath = path; },
     });
     let release!: () => void;

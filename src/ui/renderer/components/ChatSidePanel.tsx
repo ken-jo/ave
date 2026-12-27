@@ -48,6 +48,7 @@ import { useTerminalAttention } from "../preview/terminal-attention.js";
 import { showActiveSurface } from "../preview/active-surface.js";
 import { GuideCue } from "../onboarding/GuideCue.js";
 import { BrowserSurfaceTools } from "./BrowserSurfaceTools.js";
+import { HtmlPageView } from "./HtmlPageView.js";
 import { navigateBrowserTabAsUser, useAgentControlledTabIds } from "../preview/agent-browser-bridge.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
 import { useVerticalSplit } from "../hooks/use-vertical-split.js";
@@ -57,7 +58,9 @@ import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { useApprovalSurface } from "../hooks/use-approval.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { useTranscriptView } from "../state/transcript-view.js";
+import { SubAgentModelLine } from "./ModelPickLine.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
+import type { SubAgentModel } from "../../../shared/subagent-events.js";
 import { historyToEntries } from "../utils/history.js";
 import { GuideReplyShownContext, GuideShownMark } from "../onboarding/GuideShownMark.js";
 import {
@@ -161,6 +164,11 @@ const SubAgentRow = memo(function SubAgentRow({
       <span className="min-w-0 flex-1 truncate font-medium" title={spawn.title}>
         {spawn.title}
       </span>
+      {spawn.model ? (
+        <span className="max-w-32 shrink-0 truncate text-tiny text-muted-foreground" title={spawn.model.name} data-testid="chat-side-panel-subagent-model">
+          {spawn.model.name}
+        </span>
+      ) : null}
       <span className={cn("shrink-0 text-tiny", subAgentStatusTone(spawn.status))}>
         {subAgentStatusLabel(spawn.status, t)}
       </span>
@@ -198,24 +206,44 @@ function subAgentTranscriptEntries(spawn: SubAgentSpawn, sourceEntries: ChatEntr
   return [{ kind: "user", text: prompt }, ...bodyEntries];
 }
 
-function transcriptEntryFingerprint(entry: ChatEntry): string {
-  return JSON.stringify(entry, (key, value) =>
-    key === "createdAt" || key === "streaming" ? undefined : value,
-  );
+/** The names a row goes by, the exact one first: a round's message, a tool group's calls, else what the row says. */
+function transcriptRowNames(entry: ChatEntry): string[] {
+  switch (entry.kind) {
+    case "assistant":
+      return [...(entry.messageId ? [`message:${entry.messageId}`] : []), `text:${entry.text}`];
+    case "tool_group":
+      return [`tools:${JSON.stringify(entry.tools.map((tool) => tool.toolUseId))}`];
+    case "user":
+      return [`user:${entry.text}`];
+    default:
+      return [JSON.stringify(entry, (key, value) => (key === "createdAt" || key === "streaming" ? undefined : value))];
+  }
 }
 
+/** The stored rows, then the live rows they do not hold yet. A stored tool group gives way to its live copy, which knows more. */
 function mergeHydratedTranscriptWithLiveTail(hydratedEntries: ChatEntry[], liveEntries: ChatEntry[]): ChatEntry[] {
   if (hydratedEntries.length === 0) return liveEntries;
   if (liveEntries.length === 0) return hydratedEntries;
-  const seen = new Set(hydratedEntries.map(transcriptEntryFingerprint));
-  const tail = liveEntries.filter((entry) => !seen.has(transcriptEntryFingerprint(entry)));
-  return tail.length > 0 ? [...hydratedEntries, ...tail] : hydratedEntries;
+  const merged = [...hydratedEntries];
+  const stored = new Map(hydratedEntries.flatMap((entry, index) => transcriptRowNames(entry).map((name) => [name, index] as const)));
+  const tail: ChatEntry[] = [];
+  // Backwards, because a thought has no name of its own: it goes with the row it led to.
+  let nextIsStored = false;
+  for (const entry of liveEntries.toReversed()) {
+    const isWritten = entry.kind === "assistant" && entry.streaming === true;
+    const at = isWritten ? undefined : stored.get(transcriptRowNames(entry)[0] ?? "");
+    const isStored: boolean = entry.kind === "reasoning" ? nextIsStored : at !== undefined;
+    if (!isStored) tail.unshift(entry);
+    else if (at !== undefined && entry.kind === "tool_group") merged[at] = entry;
+    nextIsStored = isStored;
+  }
+  return tail.length > 0 ? [...merged, ...tail] : merged;
 }
 
 type TranscriptHydration =
   | { key: string; status: "loading" }
   | { key: string; status: "failed" }
-  | { key: string; status: "loaded"; entries: ChatEntry[] };
+  | { key: string; status: "loaded"; entries: ChatEntry[]; model?: SubAgentModel };
 
 export function SubAgentTranscriptDetail({
   api,
@@ -258,7 +286,7 @@ export function SubAgentTranscriptDetail({
     }).then((result) => {
       if (cancelled) return;
       setHydrated(result.ok
-        ? { key: hydrationKey, status: "loaded", entries: historyToEntries(result.messages) }
+        ? { key: hydrationKey, status: "loaded", entries: historyToEntries(result.messages), model: result.model }
         : { key: hydrationKey, status: "failed" });
     }).catch(() => {
       // Fail closed for persisted transcript hydration. The child JSONL keyed by
@@ -292,9 +320,12 @@ export function SubAgentTranscriptDetail({
   const isHydrating = Boolean(parentSessionId && spawn.childSessionId
     && typeof getSubAgentTranscript === "function"
     && (!activeHydration || activeHydration.status === "loading"));
+  // The file knows what happened after the last frame.
+  const model = (isTerminalSpawn && activeHydration?.status === "loaded" ? activeHydration.model : undefined) ?? spawn.model;
   const isHydrationFailed = isTerminalSpawn && activeHydration?.status === "failed";
   return (
     <div ref={transcriptRoot} className="min-h-0 min-w-0 space-y-3 py-1" data-testid="chat-side-panel-subagent-transcript">
+      {model ? <SubAgentModelLine model={model} parentSessionId={parentSessionId ?? undefined} /> : null}
       {isHydrating ? (
         <div role="status" className="py-1 text-micro text-muted-foreground">
           {t("subAgentCard.transcriptLoading")}
@@ -583,6 +614,7 @@ function ContentTabView({
       </div>
     );
   }
+  if (target.kind === "html") return <HtmlPageView target={target} />;
   return (
     <div
       className={previewFillsPanel(target) ? "flex h-full min-h-0 flex-col overflow-auto p-3" : "h-full min-h-0 overflow-auto p-3"}
@@ -1066,7 +1098,8 @@ export function ChatSidePanel({
   const sideChatActive = activeTab?.kind === "side-chat" && !activeTab.content;
   const sideChatMounted = tabs.some((tab) => tab.kind === "side-chat" && !tab.content);
   // Every chat's pages, so switching chats never unloads one.
-  const browserTabs = useMemo(() => allTabs.filter((tab) => tab.kind === "browser" && tab.content !== null), [allTabs]);
+  const pageTabs = useMemo(() => allTabs.filter((tab) => tab.content !== null
+    && (tab.content.source === "browser" || targetById.get(tab.content.targetId)?.kind === "html")), [allTabs, targetById]);
   const agentControlledTabIds = useAgentControlledTabIds();
 
 
@@ -1328,8 +1361,8 @@ export function ChatSidePanel({
               onOpenActivityItemPinned={onOpenActivityItemPinned}
               onOpenActivityItemInSystemApp={onOpenActivityItemInSystemApp}
             />
-          ) : activeTab.kind === "browser" && activeTab.content ? (
-            // Drawn below, where every browser page tab stays mounted.
+          ) : pageTabs.includes(activeTab) ? (
+            // Drawn below, where every page tab stays mounted.
             null
           ) : activeTab.content ? (
             <ContentTabView api={api} sessionId={sessionId} visible={visible} tab={activeTab} targetById={targetById} composerGroupId={chatGroupId}
@@ -1390,9 +1423,9 @@ export function ChatSidePanel({
           ) : (
             <PreviewWorkspace api={api} sessionId={sessionId} visible={visible} targets={previewTargets} selectedId={selectedId} onSelect={onSelect} />
           )}
-          {browserTabs.map((tab) => {
-            // Every browser PAGE tab (one url: the agent's tabs, pages opened
-            // from the activity) stays MOUNTED, the visible one in place and the
+          {pageTabs.map((tab) => {
+            // Every PAGE tab (one url: the agent's tabs, pages opened from the
+            // activity; or a page the conversation made) stays MOUNTED, the visible one in place and the
             // others hidden beneath it: unmounting a <webview> destroys its page,
             // and an agent working in a background tab would lose its state on
             // every tab switch. Hidden with visibility (not display:none) so the

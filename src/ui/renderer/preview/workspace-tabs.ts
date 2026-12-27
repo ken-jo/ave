@@ -1,3 +1,4 @@
+import { refusedFromAfar } from "../utils/main-window-role.js";
 import type { BrowserSessionActor } from "../../../shared/browser-surface.js";
 import { requestTerminalFocus } from "./live-terminal-registry.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,6 +23,10 @@ export type WorkspaceTabKind =
   | "activity"
   // Side-chat kind is absent from the launcher until its independent conversation loop can provide a reachable body.
   | "side-chat";
+
+/** Kinds that an opened screen leaves at the computer itself. */
+export const TABS_AT_THE_COMPUTER: ReadonlySet<WorkspaceTabKind> = new Set(["browser", "file-browser", "side-chat"]);
+const tabRefusedFromAfar = (kind: WorkspaceTabKind) => TABS_AT_THE_COMPUTER.has(kind) && refusedFromAfar();
 export type WorkspaceTabMode = "ephemeral" | "pinned";
 
 /** Identity source of a content tab. The content-tab `kind` is derived from the source (`browser` → browser viewer,
@@ -37,6 +42,8 @@ export interface WorkspaceTab {
   mode: WorkspaceTabMode;
   /** `null` = launcher container tab (always pinned); non-null = content tab. */
   content: WorkspaceTabContentRef | null;
+  /** An ephemeral tab of a page that opened without a click; only the next such page replaces it. */
+  openedByItself?: true;
   /** Set on a browser tab opened for the agent's `browser_tab_new`: main's request id, echoed on the tab's bind so main can
    * tell the agent opened it. */
   agentRequestId?: string;
@@ -79,6 +86,9 @@ export interface WorkspaceTabsStore {
   /** Content routing (left-click). Opens `content` in the single ephemeral slot: reuse the tab already showing this content
    * (keeping its mode), else replace the existing ephemeral tab in-place, else append a new ephemeral tab. */
   openInEphemeral: (content: WorkspaceTabContentRef) => void;
+  /** Opens a finished page nobody clicked: activate the tab that shows it, else replace the page that opened by itself before
+   * it, else append a tab. It never takes a tab the person opened. */
+  openByItself: (content: WorkspaceTabContentRef) => void;
   /** Content routing (double-click / open-and-keep). Opens `content` as a pinned tab: reuse (and promote) an existing tab for
    * this content, else append a new pinned tab. Never touches the ephemeral slot. */
   openPinned: (content: WorkspaceTabContentRef) => void;
@@ -107,6 +117,10 @@ export interface WorkspaceTabsStore {
   openBrowserTab: (url: string) => string | null;
   /** A user's browser tab already pointed at `url`, placed right after `afterTabId`. */
   openBrowserTabAt: (url: string, afterTabId: string, active: boolean) => void;
+}
+
+function asPinned({ openedByItself: _openedByItself, ...tab }: WorkspaceTab): WorkspaceTab {
+  return { ...tab, mode: "pinned" };
 }
 
 function contentKey(ref: WorkspaceTabContentRef): string {
@@ -236,6 +250,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   }, []);
 
   const addTab = useCallback((kind: WorkspaceTabKind) => {
+    if (tabRefusedFromAfar(kind)) return;
     // Minted in the user's event, not in the updater: the id names the focus request, and an updater may run twice.
     const id = mintTabId(kind);
     if (kind === "terminal") requestTerminalFocus(id);
@@ -247,6 +262,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   }, []);
 
   const ensureContainerTab = useCallback((kind: WorkspaceTabKind) => {
+    if (tabRefusedFromAfar(kind)) return;
     setState((prev) => {
       const existing = prev.tabs.find((tab) => tab.kind === kind && tab.content === null);
       if (existing) {
@@ -264,14 +280,17 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
     if (!content) return;
     const key = contentKey(content);
     const kind = contentKind(content);
+    if (tabRefusedFromAfar(kind)) return;
     setState((prev) => {
       // R1: a tab already shows this content — activate it, keep its mode.
       const existing = prev.tabs.find((tab) => tab.content && contentKey(tab.content) === key);
       if (existing) {
+        // A page picked by the person is no longer one that merely opened by itself.
+        if (existing.openedByItself) return { ...prev, tabs: prev.tabs.map((tab) => (tab.id === existing.id ? asPinned(tab) : tab)), activeTabId: existing.id };
         return prev.activeTabId === existing.id ? prev : { ...prev, activeTabId: existing.id };
       }
       // R2: replace the single ephemeral slot in-place (same id / position).
-      const ephemeral = prev.tabs.find((tab) => tab.mode === "ephemeral");
+      const ephemeral = prev.tabs.find((tab) => tab.mode === "ephemeral" && !tab.openedByItself);
       if (ephemeral) {
         const browserUrlByTab = { ...prev.browserUrlByTab };
         delete browserUrlByTab[ephemeral.id];
@@ -290,18 +309,33 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
     });
   }, []);
 
+  const openByItself = useCallback((rawContent: WorkspaceTabContentRef) => {
+    const content = normalizeContentRef(rawContent);
+    if (!content) return;
+    const key = contentKey(content);
+    const kind = contentKind(content);
+    setState((prev) => {
+      const existing = prev.tabs.find((tab) => tab.content && contentKey(tab.content) === key);
+      if (existing) return prev.activeTabId === existing.id ? prev : { ...prev, activeTabId: existing.id };
+      const earlier = prev.tabs.find((tab) => tab.openedByItself);
+      const tab: WorkspaceTab = { id: earlier?.id ?? mintTabId(kind), kind, ordinal: 0, mode: "ephemeral", openedByItself: true, content };
+      return { ...prev, tabs: earlier ? prev.tabs.map((each) => (each === earlier ? tab : each)) : [...prev.tabs, tab], activeTabId: tab.id };
+    });
+  }, []);
+
   const openPinned = useCallback((rawContent: WorkspaceTabContentRef) => {
     const content = normalizeContentRef(rawContent);
     if (!content) return;
     const key = contentKey(content);
     const kind = contentKind(content);
+    if (tabRefusedFromAfar(kind)) return;
     setState((prev) => {
       // R1: reuse an existing tab for this content, promoting it if ephemeral.
       const existing = prev.tabs.find((tab) => tab.content && contentKey(tab.content) === key);
       if (existing) {
         return {
           ...prev,
-          tabs: prev.tabs.map((tab) => (tab.id === existing.id ? { ...tab, mode: "pinned" } : tab)),
+          tabs: prev.tabs.map((tab) => (tab.id === existing.id ? asPinned(tab) : tab)),
           activeTabId: existing.id,
         };
       }
@@ -318,7 +352,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
       if (!target || target.mode === "pinned") return prev;
       return {
         ...prev,
-        tabs: prev.tabs.map((tab) => (tab.id === id ? { ...tab, mode: "pinned" } : tab)),
+        tabs: prev.tabs.map((tab) => (tab.id === id ? asPinned(tab) : tab)),
       };
     });
   }, []);
@@ -368,7 +402,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
 
   const openBrowserTab = useCallback((rawUrl: string): string | null => {
     const url = normalizeBrowserNavigationUrl(rawUrl);
-    if (!url) return null;
+    if (!url || refusedFromAfar()) return null;
     // Taken in the user's event, outside the updater (see openAgentBrowserTab).
     const id = mintTabId("browser");
     const tab: WorkspaceTab = { id, kind: "browser", ordinal: nextOrdinalRef.current.browser++, mode: "pinned", content: null };
@@ -452,6 +486,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
       addTab,
       ensureContainerTab,
       openInEphemeral,
+      openByItself,
       openPinned,
       promoteToPinned,
       pruneContentTabs,
@@ -465,6 +500,6 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
       openBrowserTab,
       openBrowserTabAt,
     }),
-    [state, setActiveTabId, addTab, ensureContainerTab, openInEphemeral, openPinned, promoteToPinned, pruneContentTabs, closeTab, setBrowserTabUrl, releaseTab, adoptTab, hasTab, openAgentBrowserTab, openBrowserTab, openBrowserTabAt],
+    [state, setActiveTabId, addTab, ensureContainerTab, openInEphemeral, openByItself, openPinned, promoteToPinned, pruneContentTabs, closeTab, setBrowserTabUrl, releaseTab, adoptTab, hasTab, openAgentBrowserTab, openBrowserTab, openBrowserTabAt],
   );
 }

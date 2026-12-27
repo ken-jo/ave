@@ -3,6 +3,7 @@ import "../../../../../test/renderer/setup.ts";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, fireEvent } from "@testing-library/react";
 import { CustomTitleBar } from "../CustomTitleBar.js";
+import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE } from "../../../../shared/main-window-role.js";
 import { BAND_LEAD_PAD_DARWIN, RAIL_BAND_LEAD } from "../../../../shared/shell-geometry.js";
 
 const mockMinimize = vi.fn().mockResolvedValue(undefined);
@@ -95,7 +96,9 @@ describe("CustomTitleBar", () => {
       expect(controls).toHaveClass("absolute", "left-0", "top-0");
       expect(controls.className).not.toContain("ml-auto");
       expect(controls.style.getPropertyValue("-webkit-app-region") || (controls.style as unknown as Record<string, string>).WebkitAppRegion).toBe("no-drag");
-      for (const button of controls.children) expect(button).toHaveClass("w-(--chrome-window-button-width)");
+      // Under 320 CSS px (minimum width, zoomed) three 32px buttons and the tight gap replace the full lead pad.
+      expect(band).toHaveClass("max-[320px]:pl-[100px]!");
+      for (const button of controls.children) expect(button).toHaveClass("w-(--chrome-window-button-width)", "max-[320px]:w-[32px]");
     });
 
     it("starts content past the buttons and mirrors the trailing pad", () => {
@@ -129,6 +132,18 @@ describe("CustomTitleBar", () => {
       const { getByTestId, queryByTestId } = render(<CustomTitleBar />);
       expect(getByTestId("custom-titlebar")).toBeTruthy();
       expect(queryByTestId("custom-titlebar-darwin")).toBeNull();
+    });
+
+    it.each(["trailing", "leading"] as const)("leaves %s buttons out on the screen of an opened computer", (placement) => {
+      setupBridges(false, placement);
+      window.history.replaceState(null, "", `?${MAIN_WINDOW_ROLE_QUERY_KEY}=${REMOTE_MAIN_WINDOW_ROLE}`);
+      try {
+        const { getByTestId, queryByTestId } = render(<CustomTitleBar><span data-testid="content" /></CustomTitleBar>);
+        expect(getByTestId("content")).toBeVisible();
+        expect(queryByTestId("titlebar-controls")).toBeNull();
+      } finally {
+        window.history.replaceState(null, "", "/");
+      }
     });
 
     it("puts the scheme tint on the glass titlebar band", () => {

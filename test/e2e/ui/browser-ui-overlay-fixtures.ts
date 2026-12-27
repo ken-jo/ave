@@ -212,8 +212,11 @@ async function exposedControlPoint(fixture: UiLayerFixture, elementId: "action" 
     return target.executeJavaScript(`(() => { const r=document.getElementById(${JSON.stringify(input.elementId)}).getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height}; })()`);
   }, { id: fixture.targetId, elementId });
   const point = await fixture.page.evaluate(({ box, local, excluded }) => {
-    for (const localX of [local.x + 8, local.x + local.width - 8, local.x + local.width / 2]) {
-      const point = { x: box.x + localX, y: box.y + local.y + local.height / 2 };
+    const xs = [local.x + 8, local.x + local.width - 8, local.x + local.width / 2];
+    // A control that is partly covered is still usable near its upper or lower edge.
+    const ys = [local.y + local.height / 2, local.y + 6, local.y + local.height - 6];
+    for (const [localX, localY] of ys.flatMap(y => xs.map(x => [x, y] as const))) {
+      const point = { x: box.x + localX, y: box.y + localY };
       if (point.x < box.x || point.x >= box.x + box.width || point.y < box.y || point.y >= box.y + box.height
         || excluded.some(rect => point.x >= rect.x && point.x < rect.x + rect.width && point.y >= rect.y && point.y < rect.y + rect.height)) continue;
       if (document.elementFromPoint(point.x, point.y)?.closest("[data-ave-native-page]")) return point;

@@ -17,7 +17,7 @@ import type {
   StreamEvent,
   StreamTurnParams,
 } from "../llm/types.js";
-import { makeConversationPermissionDeps } from "./support/conversation-loop-fixtures.js";
+import { makeConversationPermissionDeps, registerHeldBackServer } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -63,6 +63,7 @@ function createLoop(
     approvalGate,
     approvalSurface,
     headless,
+    unattendedMcpEnabled: headless,
     memoryManager: {
       sessions: {
         saveSession: () => Promise.resolve(),
@@ -104,7 +105,7 @@ describe("A2A question control and causal propagation", () => {
     "preserves %s at the intercepted approval result and log", async (outcome) => {
       const controller = new AbortController();
       const sessionId = "recipient";
-      const toolUse = { id: "meta-call", name: "tool_search", input: {} };
+      const toolUse = { id: "meta-call", name: "tool_search", input: { query: "ledger" } };
       const surface = { isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
         if (outcome === "cancelled" && channel === IPC_APPROVAL_REQUEST) {
           queueMicrotask(() => gate.cancelPendingRequest(card.id, sessionId, "project-scope-changed"));
@@ -120,7 +121,8 @@ describe("A2A question control and causal propagation", () => {
       const self = { deps: { approvalGate: outcome === "unavailable" ? undefined : gate },
         currentAbortController: controller };
       const status = outcome === "replayed" ? "rejected" : outcome;
-      const result = await gateCrossAgentInterceptedMetaTools(self as never, [toolUse as never], "[Sub-Agent]", "agent-message", sessionId);
+      const result = await gateCrossAgentInterceptedMetaTools(self as never, [toolUse as never], "[Sub-Agent]", "agent-message", sessionId,
+        { loaded: [], heldBack: [{ name: "ledger_lookup", description: "", source: "mcp" }], definition: () => undefined });
       expect.soft(result).toEqual({ approved: [], denied: [expect.objectContaining({
         toolUseId: toolUse.id, content: expect.stringContaining(`cross-agent-approval-${status}`),
       })] });
@@ -544,6 +546,7 @@ describe("A2A question control and causal propagation", () => {
     "gates intercepted %s under A2A provenance and denies it before handling",
     async (name) => {
       const toolRegistry = new ToolRegistry();
+      registerHeldBackServer(toolRegistry);
       toolRegistry.register(createDynamicTool({
         name,
         description: name,
@@ -557,7 +560,7 @@ describe("A2A question control and causal propagation", () => {
       );
       const provider = new ScriptedProvider([
         [
-          { type: "tool_call", id: "intercepted", name, input: {} },
+          { type: "tool_call", id: "intercepted", name, input: { query: "ledger" } },
           { type: "message_complete", stopReason: "tool_use" },
         ],
         [
@@ -600,9 +603,10 @@ describe("A2A question control and causal propagation", () => {
   );
 
   it.each(["request_plugin", "tool_search"])(
-    "terminalizes intercepted %s when a foreground host has no approval surface",
+    "refuses intercepted %s and goes on when a foreground host has no approval surface",
     async (name) => {
       const toolRegistry = new ToolRegistry();
+      registerHeldBackServer(toolRegistry);
       toolRegistry.register(createDynamicTool({
         name,
         description: name,
@@ -642,17 +646,8 @@ describe("A2A question control and causal propagation", () => {
         testApprovalRequestAndWait: ReturnType<typeof vi.fn>;
       }).testApprovalRequestAndWait;
       expect(gate).not.toHaveBeenCalled();
-      expect(provider.turnsServed).toBe(1);
-      expect(result).toMatchObject({
-        stopReason: "authorization-required",
-        authorizationRequired: {
-          kind: "tool",
-          toolName: name,
-          source: "builtin",
-          category: "meta",
-          reason: "approval-surface-unavailable",
-        },
-      });
+      expect(provider.turnsServed).toBe(2);
+      expect(result).toMatchObject({ stopReason: "end_turn", allToolCallsRefused: true });
       expect(loop.getHistory().getMessages().filter((message) =>
         message.role === "tool_result" && message.toolUseId === `windowless-${name}`
       )).toHaveLength(1);
@@ -663,6 +658,7 @@ describe("A2A question control and causal propagation", () => {
     "keeps intercepted %s in the existing routine headless denial flow",
     async (name) => {
       const toolRegistry = new ToolRegistry();
+      registerHeldBackServer(toolRegistry);
       toolRegistry.register(createDynamicTool({
         name,
         description: name,
@@ -675,7 +671,7 @@ describe("A2A question control and causal propagation", () => {
       }));
       const provider = new ScriptedProvider([
         [
-          { type: "tool_call", id: `routine-${name}`, name, input: {} },
+          { type: "tool_call", id: `routine-${name}`, name, input: { query: "ledger" } },
           { type: "message_complete", stopReason: "tool_use" },
         ],
         [
@@ -705,7 +701,6 @@ describe("A2A question control and causal propagation", () => {
       expect(gate).toHaveBeenCalledOnce();
       expect(provider.turnsServed).toBe(2);
       expect(result.stopReason).toBe("end_turn");
-      expect(result.authorizationRequired).toBeUndefined();
     },
   );
 });

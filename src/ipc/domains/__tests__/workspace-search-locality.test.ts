@@ -86,13 +86,13 @@ vi.mock("../../../tools/file-tools.js", async (original) => {
   const actual = await original<typeof import("../../../tools/file-tools.js")>();
   return {
     ...actual,
-    collectFiles: vi.fn(async (...args: Parameters<typeof actual.collectFiles>) => {
+    listFileNames: vi.fn(async (...args: Parameters<typeof actual.listFileNames>) => {
       fixture.atCollect = (fixture.query?.mock.calls ?? []).map(([drive]) => String(drive).toUpperCase());
       if (fixture.redirectedFile !== undefined) {
-        return { ok: true, value: { files: [{ path: fixture.redirectedFile, relativePath: "Redirected.txt", type: "file", size: 3 }], truncated: false } };
+        return { files: [{ path: fixture.redirectedFile, relativePath: "Redirected.txt" }], truncated: false };
       }
-      if (fixture.collectRealFiles) return actual.collectFiles(...args);
-      return { ok: true, value: { files: [], truncated: false } };
+      if (fixture.collectRealFiles) return actual.listFileNames(...args);
+      return { files: [], truncated: false };
     }),
   };
 });
@@ -124,7 +124,7 @@ describe.runIf(process.platform === "win32")("workspace folder search judged onc
   it("observes each drive once for the scope, the folder and its root", async () => {
     query.mockClear();
     const handler = fixture.handlers.get(CHANNELS.workspace.searchFiles);
-    expect(await handler?.({ sender: { id: 1 } }, "notes", { folder: join(fixture.cwd, "src") })).toEqual({ ok: true, truncated: false, matches: [] });
+    expect(await handler?.({ sender: { id: 1 } }, "notes", { folder: join(fixture.cwd, "src") })).toEqual({ ok: true, truncated: false, listingCut: false, matches: [] });
     expect(fixture.atWalk.length).toBeGreaterThan(0);
     expect(fixture.atWalk).toEqual([...new Set(fixture.atWalk)]);
   });
@@ -132,7 +132,7 @@ describe.runIf(process.platform === "win32")("workspace folder search judged onc
   it("carries the checked native folder and root to collection without another drive query", async () => {
     query.mockClear();
     const handler = fixture.handlers.get(CHANNELS.workspace.searchFiles);
-    expect(await handler?.({ sender: { id: 1 } }, "notes", { folder: join(fixture.cwd, "src") })).toEqual({ ok: true, truncated: false, matches: [] });
+    expect(await handler?.({ sender: { id: 1 } }, "notes", { folder: join(fixture.cwd, "src") })).toEqual({ ok: true, truncated: false, listingCut: false, matches: [] });
     expect(fixture.atCollect.length).toBeGreaterThan(0);
     expect(fixture.atCollect).toEqual([...new Set(fixture.atCollect)]);
   });
@@ -140,7 +140,7 @@ describe.runIf(process.platform === "win32")("workspace folder search judged onc
   it("carries every admitted native root to collection without another drive query", async () => {
     query.mockClear();
     const handler = fixture.handlers.get(CHANNELS.workspace.searchFiles);
-    expect(await handler?.({ sender: { id: 1 } }, "notes")).toEqual({ ok: true, truncated: false, matches: [] });
+    expect(await handler?.({ sender: { id: 1 } }, "notes")).toEqual({ ok: true, truncated: false, listingCut: false, matches: [] });
     expect(fixture.atCollect.length).toBeGreaterThan(0);
     expect(fixture.atCollect).toEqual(fixture.atWalk);
     expect(fixture.atCollect).toEqual([...new Set(fixture.atCollect)]);
@@ -170,7 +170,7 @@ describe.runIf(process.platform === "win32")("workspace folder search judged onc
     fixture.redirectedFile = join(link, "Redirected.txt");
     try {
       const handler = fixture.handlers.get(CHANNELS.workspace.searchFiles);
-      expect(await handler?.({ sender: { id: 1 } }, "redirected")).toEqual({ ok: true, truncated: false, matches: [] });
+      expect(await handler?.({ sender: { id: 1 } }, "redirected")).toEqual({ ok: true, truncated: false, listingCut: false, matches: [] });
     } finally {
       fixture.redirectedFile = undefined;
     }
@@ -216,7 +216,7 @@ describe.runIf(process.platform === "win32")("workspace folder search judged onc
     try {
       const handler = fixture.handlers.get(CHANNELS.workspace.searchFiles);
       expect(await handler?.({ sender: { id: 1 } }, "notes")).toEqual({
-        ok: true, truncated: false, matches: [{ path, root: storedRoot, relativePath: "Notes.txt", bytes: 3 }],
+        ok: true, truncated: false, listingCut: false, matches: [{ path, root: storedRoot, relativePath: "Notes.txt", bytes: 3 }],
       });
       expect(fixture.atCollect).toEqual([workspaceDrive]);
       expect(fixture.atCollect).toEqual(fixture.atWalk);

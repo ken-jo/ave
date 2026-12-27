@@ -6,6 +6,7 @@ import { deferred } from "../../../../__tests__/support/deferred.js";
 import { requiredFixture } from "../../../../__tests__/support/required-fixture.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
 import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../../../../shared/conversation-input-limits.js";
+import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE, REMOTE_REFUSAL_EVENT } from "../../../../shared/main-window-role.js";
 import { NO_SHORTCUT_OVERRIDES } from "../../../../shared/shortcuts.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { ConversationInputCommand, ConversationInputReply, ConversationInputState } from "../../../../shared/conversation-input-command.js";
@@ -483,6 +484,31 @@ describe("after-turn composer submissions", () => {
     composer.type("x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1));
     expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
     expect(screen.getByTestId("composer-send-button")).toBeDisabled();
+  });
+
+  it("keeps a command that an opened computer refuses in the draft while an answer runs", async () => {
+    window.history.replaceState(null, "", `?${MAIN_WINDOW_ROLE_QUERY_KEY}=${REMOTE_MAIN_WINDOW_ROLE}`);
+    const refused = vi.fn();
+    window.addEventListener(REMOTE_REFUSAL_EVENT, refused);
+    try {
+      const composer = await renderBusyComposer(async () => undefined);
+      const enter = (text: string) => act(async () => {
+        fireEvent.input(composer.field(), { target: { value: text } });
+        fireEvent.keyDown(composer.field(), { key: "Enter" });
+      });
+      const added = () => composer.command.mock.calls.flatMap(([input]) => input.kind === "add" ? [input.text] : []);
+      await enter("/memory");
+      expect(refused).toHaveBeenCalledOnce();
+      expect(added()).toEqual([]);
+      expect(composer.field()).toHaveValue("/memory");
+      await enter("/load 1234");
+      await enter("/etc/hosts");
+      expect(added()).toEqual(["/load 1234", "/etc/hosts"]);
+      expect(refused).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener(REMOTE_REFUSAL_EVENT, refused);
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("does not keep pending or refused drafts after the owning session is deleted", async () => {

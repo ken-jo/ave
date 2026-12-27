@@ -28,6 +28,8 @@ export interface DeliverToParentInput {
   parentSessionId: string;
   childSessionId: string;
   message: A2AMessage;
+  /** The host's record that this report's helper took in nothing but files. */
+  onlyFileReads?: true;
 }
 
 interface DeliveryAuditInput {
@@ -69,6 +71,8 @@ export class A2ASubAgentMessageBus {
     childSessionId: string;
     messageId: string;
   }>();
+  /** Stored reports of helpers that took in nothing but files. Memory only: after a restart a report counts as an agent's message. */
+  private readonly fileReadEntryIds = new Set<string>();
 
   constructor(
     private readonly deps: {
@@ -212,6 +216,10 @@ export class A2ASubAgentMessageBus {
     return accepted;
   }
 
+  holdsOnlyFileReads(entryIds: readonly string[]): boolean {
+    return entryIds.length > 0 && entryIds.every((id) => this.fileReadEntryIds.has(id));
+  }
+
   async acknowledgeParentMailbox(
     parentSessionId: string,
     ids: readonly string[],
@@ -219,6 +227,7 @@ export class A2ASubAgentMessageBus {
     const removed = await this.deps.mailbox.acknowledge(parentSessionId, ids);
     if (removed === ids.length) {
       for (const id of ids) {
+        this.fileReadEntryIds.delete(id);
         const lease = this.ephemeralLeasesByEntryId.get(id);
         if (!lease) continue;
         this.deps.releaseEphemeralChildAddress?.(
@@ -307,6 +316,7 @@ export class A2ASubAgentMessageBus {
           : "budget-exhausted";
       return this.drop(input, reason);
     }
+    if (input.onlyFileReads) this.fileReadEntryIds.add(entry.id);
     this.auditDelivery("info", deliveryInput, "stored");
     if (canonical.emptyBody) {
       // Audit empty producer reports even when the codec supplies a host-composed body.
@@ -331,7 +341,7 @@ export class A2ASubAgentMessageBus {
       const queued = this.deps.parentLoop.queueGuidanceWithDisposition(
         wrapChildReportForParentJudgment(entry.formattedText),
         {
-          approvalReasonPrefix: entry.approvalLabel,
+          ...(input.onlyFileReads ? { onlyFileReads: true as const } : { approvalReasonPrefix: entry.approvalLabel }),
           source: { kind: "sub-agent", title: entry.childTitle },
           displayText: entry.formattedText,
           onInjected: () => this.acknowledgeParentMailbox(

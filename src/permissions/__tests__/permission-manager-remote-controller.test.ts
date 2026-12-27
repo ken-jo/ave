@@ -54,3 +54,18 @@ it("rechecks revocation after the initial decision", () => {
   current = false;
   expect(manager.recheckPermission(initial)).toMatchObject({ decision: "deny", reasonCode: "remote-controller-unbound" });
 });
+
+it("holds a job from another computer to its folder and to a shell that can hold it there", () => {
+  const job = bindRemoteControllerToSession({ kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true }, "session");
+  const context = { sessionId: "session", remoteControllerAuthority: job };
+  const shell = { ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command: "pwd", cwd: directory } };
+  manager.setMode("allow");
+  const outside = { decision: "deny", reasonCode: "own-computer-folder" };
+  expect(manager.checkDetailed("read_file", "builtin", "read", null, { ...context, outsideDirectory: true })).toMatchObject(outside);
+  expect(manager.checkDetailed("write_file", "builtin", "write", null, { ...context, outsideDirectory: true })).toMatchObject(outside);
+  expect(manager.checkDetailed("bash", "builtin", "shell", null, { ...context, ...shell })).toMatchObject(outside);
+  // A command proven to read only counts as a read, and still runs in the shell.
+  expect(manager.checkDetailed("bash", "builtin", "read", null, { ...context, ...shell })).toMatchObject(outside);
+  expect(manager.checkDetailed("bash", "builtin", "shell", null, { ...context, ...shell, shellExecution: { runsSandboxed: true } })).not.toMatchObject(outside);
+  expect(manager.checkDetailed("read_file", "builtin", "read", null, { sessionId: "session", remoteControllerAuthority: authority, outsideDirectory: true }).decision).toBe("allow");
+});

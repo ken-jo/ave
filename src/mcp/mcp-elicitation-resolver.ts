@@ -14,6 +14,7 @@ import {
   type ParsedElicitationSchema,
 } from "../shared/mcp-elicitation-schema.js";
 import { isRecord } from "../shared/is-record.js";
+import { surroundingSwitchOff } from "../plugins/switched-off-call.js";
 
 export interface ElicitResult {
   action: "accept" | "decline" | "cancel";
@@ -113,6 +114,7 @@ export function createElicitationResolverFactory(deps: {
           source: "mcp",
           createdAt: Date.now(),
           trustOrigin: "plugin-emitted",
+          abortSignal: surroundingSwitchOff(),
         });
         const admitted = admitApprovalAnswer(decision, { requestId, toolName, toolUseId: undefined });
         if (admitted?.choice !== "allow-once") return refuse(approvalFailureKind(decision) ?? "rejected");

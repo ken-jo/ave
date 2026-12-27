@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { isAbsolute, win32 } from "node:path";
 import type { Duplex } from "node:stream";
@@ -10,6 +10,7 @@ import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, isWindowsDaclAccessFlag, readWindo
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { isWindowsHelperReplyOverflow } from "./windows-path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
+import { execProcessSync } from "./sync-process.js";
 
 /** Match native ledger output to requests; this spelling key is never object identity. */
 export function windowsPathKey(path: string): string {
@@ -223,7 +224,7 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     const started = onSpawnTiming ? performance.now() : undefined;
     let reply: Buffer;
     try {
-      reply = execFileSync(helper, args, { windowsHide: true, timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input });
+      reply = execProcessSync(helper, args, { timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input });
     } finally {
       if (started !== undefined) onSpawnTiming?.("spawn-path-kind", performance.now() - started);
     }

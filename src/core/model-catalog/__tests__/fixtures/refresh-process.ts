@@ -8,12 +8,13 @@ const [, , home, writer] = process.argv;
 const send = process.send?.bind(process);
 if (!home || (writer !== "first" && writer !== "second") || !send) throw new Error("Expected a refresh writer with an IPC channel");
 
-const releaseResponse = deferred<void>();
-if (writer === "first") {
+const received = (expected: string): Promise<void> => {
+  const arrived = deferred<void>();
   process.once("message", (message) => {
-    if (message === "release-response") releaseResponse.resolve();
+    if (message === expected) arrived.resolve();
   });
-}
+  return arrived.promise;
+};
 
 dns.lookup = (async () => [{ address: "93.184.215.14", family: 4 }]) as unknown as typeof dns.lookup;
 syncBuiltinESMExports();
@@ -28,11 +29,16 @@ const reference = buildModelCatalogDocument({
 const fetchImpl = (async () => {
   await appendFile(join(home, "requests.log"), "request\n");
   if (writer === "first") {
+    const released = received("release-response");
     send("response-held");
-    await releaseResponse.promise;
+    await released;
   }
   return new Response(JSON.stringify(input));
 }) as typeof fetch;
+// Loading the modules takes most of this process's time. The parent starts the refresh once that is done.
+const started = received("refresh");
+send("ready");
+await started;
 const result = await refreshModelCatalogCache({
   fetchImpl, dir: join(home, "cache", "model-catalog"), reference,
   now: () => new Date("2026-10-12T12:00:00Z"),

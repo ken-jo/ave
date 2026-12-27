@@ -5,7 +5,7 @@
 import { readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
 
 import { parseSourceFiles, parseSourceTexts } from "../../../../scripts/lib/ts7-ast.mjs";
@@ -184,10 +184,6 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { computedCall: 1 },
     classification: "computed: one page action named by the typed browser/action request, on main's page action table; no turn entry",
   },
-  "boot/node-host-runtime.ts": {
-    sites: { computedCall: 1 },
-    classification: "computed: a Reflect.get forwarding proxy over a host runtime object; no turn entry",
-  },
   "boot/steps/plugin-runtime/host-api-factory.ts": {
     sites: { computedCall: 1 },
     classification: "computed: the plugin HostApi proxy's Reflect.get; plugins reach no turn entry through it",
@@ -264,6 +260,10 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { userKeyboardLiteral: 1 },
     classification: "the trust origin of an A2A remote action card a person approves; not a turn origin",
   },
+  "main/dispatcher-handoff.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: a Reflect.get forwarding proxy over an HTTP response handler; no turn entry",
+  },
   "main/exec-mode.ts": {
     sites: { runStreamedTurn: 2, userKeyboardLiteral: 1 },
     classification: "headless `ave exec`: the owner's command-line prompt, proven by a single-use host-minted unattended authority; it never gets the host-terminal capability",
@@ -271,6 +271,10 @@ const CLASSIFIED: Record<string, Classified> = {
   "main/platform-host.ts": {
     sites: { computedCall: 1 },
     classification: "computed: the platformHost proxy's Reflect.get over the current OS's host-operation table; no turn entry",
+  },
+  "main/provider-transport.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: a Reflect.get forwarding proxy over an HTTP response handler; no turn entry",
   },
   "main/session-goal-revival.ts": {
     sites: { runTurn: 2 },
@@ -328,6 +332,10 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { runTurn: 1 },
     classification: "headless scheduled routines: plugin-emitted, including wakes of linked or first-run reserved chats that have no open tile. These wakes withhold session authority",
   },
+  "shared/agent-setup-file.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: the agent setup file's per-field reader table, called for each named field; no turn entry",
+  },
   "shared/appearance-settings.ts": {
     sites: { computedCall: 1 },
     classification: "computed: the terminal behavior settings' per-field validator table, called for each saved field; no turn entry",
@@ -351,6 +359,10 @@ const CLASSIFIED: Record<string, Classified> = {
   "tools/browser-tools.ts": {
     sites: { computedCall: 1 },
     classification: "computed: a browser tool executor chosen by tool name from the browser executor table; no turn entry",
+  },
+  "tools/invocation-runner.ts": {
+    sites: { userKeyboardLiteral: 1 },
+    classification: "names the origins under which a person's answer for the conversation is kept, to find it again; starts no turn and gives none this origin",
   },
   "tools/pipeline/rationale-control.ts": {
     sites: { userKeyboardLiteral: 2 },

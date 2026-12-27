@@ -33,7 +33,7 @@ export function buildToolExposureMetrics(
     scope: ToolScope,
     toolSchemas: ToolSchema[],
     projection: RequestInputProjection | null,
-    promotedToolNames: readonly string[] = [],
+    lookedUpToolNames: readonly string[] = [],
   ): ToolExposureMetrics {
     const loadedEntries = toolRegistry.getToolSchemasForScope(scope);
     // Builtins deferred for an absent surface are not plugin/external exposure; they stay out of these counts.
@@ -55,7 +55,7 @@ export function buildToolExposureMetrics(
       loadedToolSourceCounts,
       deferredCatalogCount: catalogEntries.length,
       deferredCatalogSourceCounts,
-      promotedToolNames: [...new Set(promotedToolNames)],
+      lookedUpToolNames: [...new Set(lookedUpToolNames)],
       loadedPluginIds: uniqueDefined(loadedEntries.map((entry) => entry.pluginId)),
       loadedMcpServerIds: uniqueDefined(loadedEntries.map((entry) => entry.mcpServerId)),
       deferredPluginIds: uniqueDefined(catalogEntries.map((entry) => entry.pluginId)),

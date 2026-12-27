@@ -13,13 +13,14 @@ function keyEvent(over: Partial<KeyboardEvent>): Pick<KeyboardEvent, "key" | "co
   return { key: "a", code: "", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...over };
 }
 
+let keyboard: { mockRestore(): void } | undefined;
 function setPlatform(isDarwin: boolean): void {
-  (window as unknown as { avePlatform: unknown }).avePlatform = { isDarwin, windowControls: isDarwin ? "native" : "trailing" };
+  keyboard = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(isDarwin ? "Macintosh; Intel Mac OS X 10_15_7" : "Windows NT 10.0; Win64; x64");
 }
 
 afterEach(() => {
   __resetShortcutsForTest();
-  delete (window as unknown as { avePlatform?: unknown }).avePlatform;
+  keyboard?.mockRestore();
 });
 
 describe("workspace launcher shortcuts", () => {

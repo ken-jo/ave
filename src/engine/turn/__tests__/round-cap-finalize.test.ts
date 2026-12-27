@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { t } from "../../../i18n/index.js";
 import {
   finalizeAfterRoundCap,
   mergeFinalizeUsage,
   resolveRoundCapText,
 } from "../query-loop.js";
-import type { GenericMessage, StreamEvent, TokenUsage } from "../../llm/types.js";
+import type { GenericMessage, StreamEvent, StreamTurnParams, TokenUsage } from "../../llm/types.js";
 
 function provider(events: StreamEvent[]) {
   return {
@@ -21,6 +22,17 @@ const BASE = {
 };
 
 describe("finalizeAfterRoundCap", () => {
+  it("sends no signed thinking, which is bound to the tools this request leaves out", async () => {
+    const streamTurn = vi.fn(async function* (_params: StreamTurnParams) {});
+    await finalizeAfterRoundCap({
+      ...BASE,
+      messages: [...BASE.messages, { role: "assistant", content: "reading", thinkingBlocks: [{ thinking: "plan", signature: "sig" }] }],
+      provider: { streamTurn } as never,
+    });
+    expect(streamTurn.mock.calls[0]?.[0].messages[1]).toMatchObject({ content: "reading" });
+    expect(JSON.stringify(streamTurn.mock.calls[0]?.[0].messages)).not.toContain("sig");
+  });
+
   it("returns the collected hand-off text and usage", async () => {
     const usage: TokenUsage = { inputTokens: 10, outputTokens: 4 };
     const result = await finalizeAfterRoundCap({
@@ -60,6 +72,29 @@ describe("finalizeAfterRoundCap", () => {
     expect(params.messages).toHaveLength(BASE.messages.length + 1);
     expect(params.messages[0]).toEqual(BASE.messages[0]);
     expect(params.messages.at(-1)?.role).toBe("user");
+  });
+
+  it("says that a closing text was cut off at its limit", async () => {
+    const result = await finalizeAfterRoundCap({
+      ...BASE,
+      provider: provider([
+        { type: "text_delta", text: "Found the cause. Next, che" },
+        { type: "message_complete", stopReason: "max_tokens" },
+      ]),
+    });
+    expect(result?.text).toBe(`Found the cause. Next, che\n\n${t("be_conversationLoop.roundCapTextCutOff")}`);
+  });
+
+  it("adds the room the serving route has", async () => {
+    const streamTurn = vi.fn(async function* (_params: StreamTurnParams) {});
+    await finalizeAfterRoundCap({
+      ...BASE,
+      provider: { streamTurn } as never,
+      route: {
+        vendor: "claude", contextWindow: 200_000, source: "model-catalog", output: { effective: 32_000 }, imageTokenRoute: { kind: "conservative" },
+      },
+    });
+    expect(streamTurn.mock.calls[0]?.[0]).toMatchObject({ outputTokenLimit: 1_024 + 8_192, requestedOutputTokenLimit: 1_024 });
   });
 
   it("returns null on a provider error rather than surfacing a broken hand-off", async () => {

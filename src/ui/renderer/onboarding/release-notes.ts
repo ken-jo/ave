@@ -25,4 +25,14 @@ export const RELEASE_NOTES: Readonly<Record<ReleaseScenarioId, ReleaseNotes>> = 
       { titleKey: "releaseNotes.permissionsTitle", bodyKey: "releaseNotes.permissionsBody" },
     ],
   },
+  "release-0.17.0": {
+    version: "0.17",
+    items: [
+      { titleKey: "releaseNotes.messagesTitle", bodyKey: "releaseNotes.messagesBody" },
+      { titleKey: "releaseNotes.mcpTitle", bodyKey: "releaseNotes.mcpBody" },
+      { titleKey: "releaseNotes.costTitle", bodyKey: "releaseNotes.costBody" },
+      { titleKey: "releaseNotes.keepChatTitle", bodyKey: "releaseNotes.keepChatBody" },
+      { titleKey: "releaseNotes.autoMemoryTitle", bodyKey: "releaseNotes.autoMemoryBody" },
+    ],
+  },
 };

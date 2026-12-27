@@ -7,12 +7,13 @@ import {
   matchesAccelerator,
   NO_SHORTCUT_OVERRIDES,
   resolveShortcut,
+  shortcutPlatformOf,
   type ShortcutId,
   type ShortcutKeyEvent,
   type ShortcutPlatform,
   type ShortcutResolutionInput,
 } from "../../../shared/shortcuts.js";
-import { isDarwin } from "../api-client.js";
+import { keyboardPlatform } from "../utils/host-platform.js";
 import type { AppSettings } from "../types.js";
 import { type SettingsSnapshotApi, useSettingsSnapshot } from "./use-settings-snapshot.js";
 
@@ -21,7 +22,7 @@ const listeners = new Set<() => void>();
 let captureActive = false;
 
 export function rendererShortcutPlatform(): ShortcutPlatform {
-  return isDarwin() ? "darwin" : "other";
+  return shortcutPlatformOf(keyboardPlatform());
 }
 
 /** Adopt the bindings from a settings snapshot. */

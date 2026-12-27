@@ -20,6 +20,11 @@ afterEach(() => {
   vi.mocked(verifyAveScratchDir).mockReturnValue({ ok: false, path: "", reason: "absent in test" });
 });
 
+const workload = vi.hoisted(() => ({ brokered: false }));
+vi.mock("../../workload/runtime.js", async (original) => ({
+  ...await original<typeof import("../../workload/runtime.js")>(), isWorkloadBrokerActive: () => workload.brokered,
+}));
+
 describe("Operational session paths in the model context", () => {
   it("provides the default absolute store without requiring a session identity", () => {
     const home = join(tmpdir(), "session-path-default-home");
@@ -53,6 +58,16 @@ describe("Operational session paths in the model context", () => {
     expect(applicationPaths(withheld)).not.toHaveProperty("scratchDirectory");
     expect(withheld).not.toContain("scratchDirectory");
     expect(withheld).toContain("No application scratch directory is available on this host");
+  });
+
+  it("names no scratch directory of this host where commands run in a separate workload", () => {
+    vi.mocked(verifyAveScratchDir).mockReturnValue({ ok: true, path: join(tmpdir(), "ave-scratch-verified") });
+    workload.brokered = true;
+    try {
+      const prompt = makeSystemPromptBuilder().build();
+      expect(prompt).not.toContain("ave-scratch-verified");
+      expect(prompt).toContain("run in a separate workload");
+    } finally { workload.brokered = false; }
   });
 
   it("refreshes the configured store each turn instead of deriving it from shell HOME", () => {

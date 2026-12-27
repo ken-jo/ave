@@ -1,3 +1,5 @@
+import type { SubscriptionConnectionReader } from "../engine/turn/active-chat-model.js";
+import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { postNotice } from "./desktop-loopback.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -18,8 +20,8 @@ import type { BashAstValidator } from "../main/bash-ast-validator.js";
 import type { PluginRuntime } from "../plugins/runtime.js";
 import { SystemPromptBuilder } from "../prompts/system-prompt-builder.js";
 import { browserTabRegistry } from "../main/browser/browser-tab-registry.js";
-import { browserCodeHolderUnavailableReason } from "../main/browser/browser-code-holder-admission.js";
 import { t } from "../i18n/index.js";
+import { browserCodeHolderUnavailableReason } from "../main/browser/browser-code-holder-admission.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { PermissionManager } from "../permissions/permission-manager.js";
 import { readPermissionSettings } from "../permissions/permission-settings-store.js";
@@ -80,13 +82,12 @@ export function createSystemPromptBuilder(opts: {
     getAvailableSkills,
     getAppModelContext,
     getBrowserPaneGuidance,
-    getBrowserCodeIsolationGuidance,
     mcpServerGuidanceProvider,
   });
 }
 
 /** Host state, not per conversation: whether browser_execute scripts run without OS confinement on this device. */
-function getBrowserCodeIsolationGuidance(): string {
+export function browserCodeIsolationGuidance(): string {
   return browserCodeHolderUnavailableReason() === undefined ? "" : t("be_browserTools.executeUnconfinedGuidance");
 }
 
@@ -205,12 +206,13 @@ export interface ConversationDeps {
   isSkillName?: (name: string) => boolean;
   notificationService?: NotificationService;
   rewireReviewerAgent?: () => Promise<void>;
-  llmFetch?: typeof fetch;
+  providerFetch: ProviderFetch;
   networkFetch: typeof fetch;
   subscriptionProviderFactory?: (
     selection: SubscriptionChatRuntimeSelection,
     fallbackSelection?: SubscriptionChatRuntimeSelection,
   ) => LLMProvider | null;
+  isSubscriptionConnected?: SubscriptionConnectionReader;
 }
 
 export type CommonConversationServices = Pick<ConversationDeps,
@@ -225,7 +227,7 @@ export type CommonConversationServices = Pick<ConversationDeps,
   | "pluginRuntime"
   | "pluginOperationGrants"
   | "pluginOperationIdentityProvider"
-  | "llmFetch"
+  | "providerFetch"
   | "networkFetch"
   | "subscriptionProviderFactory"
   | "broadcastPermissionConfigChanged"
@@ -246,7 +248,7 @@ function projectCommonConversationServices(deps: CommonConversationServices): Co
     pluginRuntime: deps.pluginRuntime,
     pluginOperationGrants: deps.pluginOperationGrants,
     pluginOperationIdentityProvider: deps.pluginOperationIdentityProvider,
-    llmFetch: deps.llmFetch,
+    providerFetch: deps.providerFetch,
     networkFetch: deps.networkFetch,
     subscriptionProviderFactory: deps.subscriptionProviderFactory,
     broadcastPermissionConfigChanged: deps.broadcastPermissionConfigChanged,
@@ -382,6 +384,8 @@ export function createConversationLoop(deps: ConversationDeps,
 ): ConversationLoop {
   const { notificationService } = deps;
   const loop = new ConversationLoop({
+    picksModelByTask: true,
+    isSubscriptionConnected: deps.isSubscriptionConnected,
     settingsService: deps.settingsService,
     systemPromptBuilder: deps.systemPromptBuilder,
     toolRegistry: deps.toolRegistry,
@@ -420,7 +424,7 @@ export function createConversationLoop(deps: ConversationDeps,
     isSkillName: deps.isSkillName,
     notificationService: notificationService && { fire: cue => postNotice(notificationService, cue) },
     rewireReviewerAgent: deps.rewireReviewerAgent,
-    llmFetch: deps.llmFetch,
+    providerFetch: deps.providerFetch,
     networkFetch: deps.networkFetch,
     ...(deps.tracer ? { tracer: deps.tracer } : {}),
     subscriptionProviderFactory: deps.subscriptionProviderFactory,
@@ -442,6 +446,8 @@ type CallLlmOptions = {
   maxTokens?: number;
   systemPrompt?: string;
   signal?: AbortSignal;
+  /** See `GenerateTextOptions.rejectCutOff`. */
+  rejectCutOff?: boolean;
   /** Host-side call class; the wiring of each consumer sets it, never a plugin. */
   functionId?: ModelCallFunctionId;
 };
@@ -455,6 +461,7 @@ function callLlmWithOptionalOutputLimit(
   return conversationLoop.generateText(prompt, opts?.systemPrompt, opts?.signal, {
     ...(opts?.maxTokens === undefined ? {} : { outputTokenLimit: opts.maxTokens }),
     ...(opts?.functionId === undefined ? {} : { functionId: opts.functionId }),
+    ...(opts?.rejectCutOff ? { rejectCutOff: true } : {}),
   });
 }
 

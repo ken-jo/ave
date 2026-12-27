@@ -181,6 +181,9 @@ describe("subscription chat boot wiring", () => {
       outcome: "session-failed",
       requestKind: "bad\nmetadata",
     });
+    for (const reason of ["system-hook_started", "bad reason"]) {
+      options.runtimeServiceOptions.audit({ provider: "claude-code", outcome: "session-failed", reason });
+    }
 
     expect(logs.events).toEqual([
       {
@@ -197,6 +200,8 @@ describe("subscription chat boot wiring", () => {
         outcome: "session-failed",
         requestKind: undefined,
       },
+      { event: "subscription_runtime_warning", sessionId: "subscription-runtime", provider: "claude-code", outcome: "session-failed", reason: "system-hook_started" },
+      { event: "subscription_runtime_warning", sessionId: "subscription-runtime", provider: "claude-code", outcome: "session-failed" },
     ]);
   });
 });

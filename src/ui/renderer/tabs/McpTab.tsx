@@ -20,7 +20,7 @@ import { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { formatDateTime } from "../../../shared/format-time.js";
 import { errorMessage } from "../../../shared/error-message.js";
-import { MCP_COMMAND_RELATIVE_PATH, MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED, MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../../shared/mcp-error-code.js";
+import { MCP_COMMAND_BATCH_FILE, MCP_COMMAND_RELATIVE_PATH, MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED, MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../../shared/mcp-error-code.js";
 import { invokeErrorCode, invokeErrorDetail } from "../format-ipc-error.js";
 import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe-names.js";
 
@@ -36,6 +36,7 @@ function getMcpConfigError(error: unknown): string | undefined {
   if (message.includes("mcp-ancestor-unknown:")) return t("mcpTab.ancestorUnknown");
   if (message.includes(`${MCP_CONFIG_RECOVERY_REQUIRED}:`)) return t("mcpTab.configRecoveryRequired");
   if (message.includes(`${MCP_COMMAND_RELATIVE_PATH}:`)) return t("mcpTab.commandRelativePath");
+  if (message.includes(`${MCP_COMMAND_BATCH_FILE}:`)) return t("mcpTab.commandBatchFile");
   return undefined;
 }
 

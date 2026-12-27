@@ -1,4 +1,5 @@
 import { captureRoutineRun } from "../routine-run-metrics.js";
+import { tokensFromCount } from "../request-input-projection.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -185,13 +186,15 @@ it("keeps shell choice guidance current on the wire across tool rounds", async (
     expect((await loop.runTurn("Report the value.", undefined, undefined, userKeyboardTurn())).text).toBe("answer");
     expect(fetchResponse).toHaveBeenCalledTimes(2);
 
+    const systemPrompts = new Set<string>();
     for (const [index, [, init]] of fetchResponse.mock.calls.entries()) {
       const body = JSON.parse(String(init?.body)) as {
         messages: { role: string; content: string }[];
         tools: { function: { name: string; description: string } }[];
       };
-      const prompt = body.messages.find((message) => message.role === "system")?.content;
-      expect(prompt).toContain("<available-tools>");
+      const prompt = body.messages.find((message) => message.role === "system")?.content ?? "";
+      expect(prompt).not.toBe("");
+      systemPrompts.add(prompt);
       for (const [name, base, guidance] of [
         ["bash", "Run a non-interactive shell command", "Git Bash runs on the host"],
         ["powershell", "Run a non-interactive PowerShell command", "Get-Location"],
@@ -199,10 +202,11 @@ it("keeps shell choice guidance current on the wire across tool rounds", async (
         const description = body.tools.find((tool) => tool.function.name === name)?.function.description;
         expect(description).toContain(base);
         expect(description?.includes(guidance)).toBe(index === 0);
-        expect(prompt).toContain(`**${name}**: ${base}`);
+        expect.soft(prompt, `System prompt on request ${index + 1}`).not.toContain(base);
         expect.soft(prompt, `System prompt on request ${index + 1}`).not.toContain(guidance);
       }
     }
+    expect(systemPrompts.size).toBe(1);
   } finally {
     setProcessPlatform(originalPlatform);
     __resetActiveSandboxCapabilityForTest();
@@ -371,7 +375,7 @@ describe("ConversationLoop onTurnSummary", () => {
     installModelCatalog({ ...catalog, providers: {
       ...catalog.providers,
       [catalogProvider]: { models: { ...catalog.providers[catalogProvider]!.models,
-        "declared-model": { id: "declared-model", limits: { context: 128_000 } },
+        "declared-model": { id: "declared-model", limits: { context: 128_000 }, reasoning: { supported: false } },
       } },
     } });
     const settings = fakeLlmSettings({ provider: vendor, model });
@@ -796,10 +800,11 @@ describe("ConversationLoop onTurnSummary", () => {
       // A listing stored under the proxy's own address is not the configured route's listing:
       // it selects no wire and prices nothing here.
       settings.modelListCache = {
+        ...settings.modelListCache,
         [llmModelListCacheKey("openai", proxy)]: {
           vendor: "openai", baseUrl: proxy, endpoint: `${proxy}/models`, models: [model],
           modelEntries: [{ id: model, supportedParameters: ["reasoning_effort"], pricing: { prompt: "0.000003", completion: "0.000004" } }],
-          fetchedAt: "2026-10-13T00:00:00.000Z",
+          fetchedAt: new Date().toISOString(),
         },
       };
       vi.stubEnv("OPENAI_BASE_URL", proxy);
@@ -828,7 +833,7 @@ describe("ConversationLoop onTurnSummary", () => {
           [llmModelListCacheKey("openai", baseUrl)]: {
             vendor: "openai", baseUrl, endpoint: `${baseUrl}/models`, models: [model],
             modelEntries: [{ id: model, pricing: { prompt: "0.000003", completion: "0.000004" } }],
-            fetchedAt: "2026-10-13T00:00:00.000Z",
+            fetchedAt: new Date().toISOString(),
           },
         };
       }
@@ -846,7 +851,7 @@ describe("ConversationLoop onTurnSummary", () => {
         [llmModelListCacheKey("openai", baseUrl)]: {
           vendor: "openai", baseUrl, endpoint: listedAt, models: [model],
           modelEntries: [{ id: model, pricing: { prompt: "0.000003", completion: "0.000004" } }],
-          fetchedAt: "2026-10-13T00:00:00.000Z",
+          fetchedAt: new Date().toISOString(),
         },
       };
       return settings;
@@ -891,7 +896,7 @@ describe("ConversationLoop onTurnSummary", () => {
         [llmModelListCacheKey("openai", "")]: {
           vendor: "openai", endpoint: listedAt, models: [model],
           modelEntries: [{ id: model, pricing: { prompt: "0.000003", completion: "0.000004" } }],
-          fetchedAt: "2026-10-13T00:00:00.000Z",
+          fetchedAt: new Date().toISOString(),
         },
       };
       const transport = vi.fn<typeof fetch>(async () => chatAnswer(model));
@@ -974,7 +979,7 @@ describe("ConversationLoop onTurnSummary", () => {
         [llmModelListCacheKey("openai", primaryUrl)]: {
           vendor: "openai", baseUrl: primaryUrl, endpoint: `${primaryUrl}/models`, models: [model],
           modelEntries: [{ id: model, pricing: { prompt: "0.000001", completion: "0.000002" } }],
-          fetchedAt: "2026-10-13T00:00:00.000Z",
+          fetchedAt: new Date().toISOString(),
         },
       };
       const primary: LLMProvider = {
@@ -1555,11 +1560,10 @@ describe("ConversationLoop onTurnSummary", () => {
       lastRoundInputProjection: { totalTokens: number } | null;
       lastContextInputProjectionTokens: number;
     });
-    expect(summary!.tokensIn).toBe(Math.max(
-      0,
-      1_000
-        + lastRoundProjection.lastContextInputProjectionTokens
-        - (lastRoundProjection.lastRoundInputProjection?.totalTokens ?? 0),
+    expect(summary!.tokensIn).toBe(tokensFromCount(
+      1_000,
+      lastRoundProjection.lastRoundInputProjection?.totalTokens ?? 0,
+      lastRoundProjection.lastContextInputProjectionTokens,
     ));
     expect(summary).toMatchObject({ freshInputTokens: 1_000, tokensOut: 230 });
     expect(summary).toMatchObject({ cacheReadTokens: 500, cacheWriteTokens: 100 });

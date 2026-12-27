@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { parseSourceTexts } from "../../../../scripts/lib/ts7-ast.mjs";
 import { describe, expect, it, vi } from "vitest";
 import { issueHostTerminalWriteAuthority } from "../../../permissions/host-terminal-write-authority.js";

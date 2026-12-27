@@ -41,13 +41,10 @@ export interface VerifiedDocumentEngineInstallation {
   readonly extensionPath: string;
   readonly extensionSha256: string;
   assertCurrent(): void;
-  /** Rechecks the app identity, the macOS bundle seal and the pinned extension bytes. Same-user in-place writes
-   * between the recheck and process creation are outside this guarantee on every platform. */
+  /** Rechecks the app identity, the publisher named in the macOS signature and the pinned extension bytes. The macOS bundle
+   * seal is verified once, at admission: a later change inside the bundle that leaves the captured paths alone is outside this guarantee, as are
+   * same-user in-place writes between the recheck and process creation on every platform. */
   verifyBeforeSpawn(signal: AbortSignal, timing?: DocumentEngineVerificationTiming): Promise<void>;
-}
-
-interface AdmittedDocumentEngineInstallation extends VerifiedDocumentEngineInstallation {
-  verifyMacReadiness(signal: AbortSignal): Promise<void>;
 }
 
 /** Where the app was found; nothing here is trusted until it is admitted. */
@@ -56,7 +53,7 @@ interface InstalledApp { readonly root: string; readonly executable: string; rea
 /** Schema 3 records only Ave's own part: the slot holding the pinned extension. Schema 2 was the Ave-installed engine. */
 interface InstallationReceipt { schema: 2 | 3; slot: string }
 interface ReadInstallationReceipt extends InstallationReceipt { readonly identity: PathIdentity }
-interface Admission { readonly promise: Promise<AdmittedDocumentEngineInstallation>; settled: boolean }
+interface Admission { readonly promise: Promise<VerifiedDocumentEngineInstallation>; settled: boolean }
 interface DownloadPin { url: string; bytes: number; sha256?: string }
 interface PathIdentity {
   readonly path: string;
@@ -363,10 +360,9 @@ function matchesCommittedReceipt(stat: BigIntStats | undefined, identity: Atomic
     && stat.birthtimeNs === identity.birthtimeNs;
 }
 
-async function publishDocumentEngineState<T>(admission: AdmittedDocumentEngineInstallation, receipt: ReadInstallationReceipt,
+async function publishDocumentEngineState<T>(admission: VerifiedDocumentEngineInstallation, receipt: ReadInstallationReceipt,
   publish: (state: DocumentEngineInstallationState) => T, signal = new AbortController().signal): Promise<T> {
   await assertPrivateSlot(dirname(admission.extensionPath));
-  if (process.platform === "darwin") await admission.verifyMacReadiness(signal);
   signal.throwIfAborted();
   admission.assertCurrent();
   assertCurrentReceipt(receipt);
@@ -375,7 +371,7 @@ async function publishDocumentEngineState<T>(admission: AdmittedDocumentEngineIn
 }
 
 function bindInstallation(app: InstalledApp, version: string, extensionPath: string, key: string,
-  anchors: readonly PathIdentity[]): AdmittedDocumentEngineInstallation {
+  anchors: readonly PathIdentity[]): VerifiedDocumentEngineInstallation {
   const generation = lifecycleGeneration;
   const namespaceRoot = namespace.dir;
   let failure: DocumentEngineInstallError | undefined;
@@ -402,9 +398,7 @@ function bindInstallation(app: InstalledApp, version: string, extensionPath: str
       throw invalidate(new DocumentEngineInstallError("integrity-failed", "Document engine changed after verification", { cause: error }));
     }
   };
-  const verifyMacReadiness = (signal: AbortSignal): Promise<void> =>
-    assertMacAppSignature(app.root, signal, "readiness", invalidate);
-  return Object.freeze({ ...app, version, assertCurrent, verifyMacReadiness,
+  return Object.freeze({ ...app, version, assertCurrent,
     extensionPath, extensionSha256: DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256,
     async verifyBeforeSpawn(signal: AbortSignal, timing?: DocumentEngineVerificationTiming): Promise<void> {
       try {
@@ -542,7 +536,7 @@ export async function readDocumentEngineInstallationState<T>(publish: (state: Do
 }
 
 async function readSupportedInstallationState(): Promise<DocumentEngineInstallationState | {
-  installation: AdmittedDocumentEngineInstallation; receipt: ReadInstallationReceipt;
+  installation: VerifiedDocumentEngineInstallation; receipt: ReadInstallationReceipt;
 }> {
   if (transientState?.root === namespace.dir && transientState.state.phase !== "absent") {
     return { ...transientState.state };

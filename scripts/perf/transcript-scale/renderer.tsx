@@ -13,7 +13,7 @@ const nextFrame = () => new Promise<number>(resolve => requestAnimationFrame(res
 const ports: RefObject<HTMLDivElement | null>[] = [];
 const matches: number[] = [];
 const actions = {
-  isEntryStarred: () => null, onFork() {}, onReturnHere() {}, onToggleStar() {}, onRetryEffort() {}, onFeedback() {},
+  isEntryStarred: () => null, onFork() {}, onReturnHere() {}, onToggleStar() {}, onRetryEffort() {},
 };
 const edit = { editBusy: false, onEditSave() {} };
 const search = { searchOpen: false, searchMatches: matches, searchMatchSet: new Set<number>(), searchIdx: 0, searchHighlight: "" };

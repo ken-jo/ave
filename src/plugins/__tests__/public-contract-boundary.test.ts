@@ -78,7 +78,6 @@ it("limits authorable tool annotations to the read declaration", () => {
   expect(declaration.annotations).toEqual({ readOnlyHint: true });
   // @ts-expect-error This hint is outside the public contract.
   declaration.annotations = { openWorldHint: false };
-  // @ts-expect-error This hint is outside the public contract.
   declaration.annotations = { destructiveHint: true };
   // @ts-expect-error This hint is outside the public contract.
   declaration.annotations = { idempotentHint: true };

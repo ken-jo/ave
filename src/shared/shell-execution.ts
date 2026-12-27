@@ -29,6 +29,8 @@ export interface ShellCommandEvent {
   dialect: "bash" | "posix";
   /** Set on a host fault path continued past its starting directory: only write operands of this command are checked. */
   faultWritesOnly?: true;
+  /** Allow mode: folders this command surely removed before, by the path as written, with nothing since that could have put something there. */
+  removedFolders?: readonly string[];
   testExpression?: ShellTestExpression;
   inputRedirect?: ShellRedirect;
   inspectNested(
@@ -56,7 +58,8 @@ export interface ShellExecutionInspector {
   command(event: ShellCommandEvent): void;
 }
 export class ShellExecutionError extends Error {
-  constructor(message: string, readonly operand?: string) { super(message); }
+  /** `form`: the reader does not know this shell form. That alone is why it refused. */
+  constructor(message: string, readonly operand?: string, readonly form?: string) { super(message); }
 }
 
 // A drive-letter path on a local volume: device, share and mapped-drive spellings are not.
@@ -85,6 +88,18 @@ export function resolveGuestShellPath(path: string, cwd: string | null): string 
   if (cwd === null || !posix.isAbsolute(cwd)) throw new ShellExecutionError("working directory is unresolved", path);
   return posix.resolve(cwd, path);
 }
+export interface EverydayGitFacts {
+  /** Allow mode: this work needs nobody's answer. */
+  allowed: boolean;
+  /** The environment the whole command starts with. */
+  environment: Readonly<Record<string, string | undefined>>;
+  /** Whether the command can write the repository's settings (its author's name, the branch it follows); an isolated one cannot. */
+  settings: boolean;
+  /** The command would write the settings of the repository with this control folder, and cannot. */
+  onHeldSettings?: (control: string) => void;
+  /** Whether nothing lies at this path. `git checkout x` throws changes away when `x` is a file. */
+  absent: (path: string) => boolean;
+}
 export interface ShellExecutionFacts {
   dialect: "bash";
   environment: Readonly<Record<string, string | undefined>>;
@@ -96,6 +111,10 @@ export interface ShellExecutionFacts {
   guestPosixPaths?: true;
   /** Effective POSIX working directory sealed by the confirmed guest execution route. */
   guestCwd?: string;
+  /** Allow mode only: whether this folder holds no repository yet, so `git init` or `git clone` there needs nobody's answer. */
+  holdsNoRepository?: (folder: string, bare: boolean) => boolean;
+  /** What the check knows about everyday git commands in an existing repository. */
+  everydayGit?: EverydayGitFacts;
   /** Set only for an unsandboxed host route: an observed cd may still fail at execution. */
   hostCdFaults?: true;
   /** With hostCdFaults, only where no ask precedes the command: a fault path that leaves its starting directory continues and checks its writes. */
@@ -105,9 +124,33 @@ export interface ShellExecutionFacts {
 export function withHostCdFaults(facts: ShellExecutionFacts | undefined, route: "host" | "host-unasked"): ShellExecutionFacts {
   return { ...(facts ?? { dialect: "bash", environment: {} }), hostCdFaults: true, ...(route === "host-unasked" ? { hostCdFaultWrites: true as const } : {}) };
 }
+/** A variable's text, or for a loop variable the file pattern whose files it holds; every other write to it ends that. */
+class ShellVariables extends Map<string, string | undefined> {
+  #patterns: Map<string, readonly ShellWordPart[]> | undefined;
+  constructor(entries: Iterable<readonly [string, string | undefined]> = []) {
+    // The base class would call `set` before the field exists.
+    super();
+    for (const [name, value] of entries) super.set(name, value);
+  }
+  override set(name: string, value: string | undefined): this { this.#patterns?.delete(name); return super.set(name, value); }
+  override delete(name: string): boolean { this.#patterns?.delete(name); return super.delete(name); }
+  override clear(): void { this.#patterns = undefined; super.clear(); }
+  bindPattern(name: string, parts: readonly ShellWordPart[]): void {
+    this.set(name, undefined);
+    this.#patterns ??= new Map();
+    this.#patterns.set(name, parts);
+  }
+  patternOf(name: string): readonly ShellWordPart[] | undefined { return this.#patterns?.get(name); }
+  copy(): ShellVariables {
+    const copy = new ShellVariables(this);
+    if (this.#patterns) copy.#patterns = new Map(this.#patterns);
+    return copy;
+  }
+  key(): unknown[] { return [[...this].sort(), [...this.#patterns ?? []]]; }
+}
 interface ShellState {
   cwd: string | null;
-  variables: Map<string, string | undefined>;
+  variables: ShellVariables;
   arrays: Map<string, readonly (string | undefined)[] | undefined>;
   exported: Set<string>;
   functions: Map<string, ShellStatement>;
@@ -126,6 +169,8 @@ interface ShellState {
   /** A fault path past its starting directory: reads and directory checks no longer apply, writes still do. */
   faultWritesOnly?: true;
   errexit?: true;
+  /** Folders an `rm -rf` of this path removed, each with the change count at that moment. */
+  removed?: readonly { folder: string; at: number }[];
 }
 type ExitStatus = "success" | "failure" | "unknown";
 interface BreakControl { kind: "break"; levels: number; boundary: number }
@@ -146,13 +191,16 @@ export function assertStableShellEnvironmentVariable(
   }
 }
 function stateKey(state: ShellState): string {
-  return JSON.stringify([state.cwd, state.dialect, state.unicodeEscapes, state.prefixAssignmentRhs, state.inputRedirect?.source, [...state.variables].sort(), [...state.arrays].sort(), [...state.exported].sort(), [...state.readonlyVariables].sort(), [...state.unsetVariables].sort(), [...state.functions].map(([name, body]) => [name, body.source]), state.errexit, state.cdFault !== undefined, state.faultWritesOnly]);
+  return JSON.stringify([state.cwd, state.dialect, state.unicodeEscapes, state.prefixAssignmentRhs, state.inputRedirect?.source, state.variables.key(), [...state.arrays].sort(), [...state.exported].sort(), [...state.readonlyVariables].sort(), [...state.unsetVariables].sort(), [...state.functions].map(([name, body]) => [name, body.source]), state.errexit, state.cdFault !== undefined, state.faultWritesOnly, state.removed]);
 }
+/** Commands that put no existing repository, and no link to one, where a removed folder was. */
+const LEAVES_REMOVED_FOLDERS: ReadonlySet<string> = new Set(["rm", "mkdir", "git", "touch", "chmod", "chown", "ls", "cat", "head", "tail", "wc", "grep", "date", "sleep",
+  "echo", "printf", "tr", "true", "false", ":", "pwd", "cd", "test", "[", "break", "set", "export", "readonly", "unset", "read"]);
 function decline(reason: string, word?: ShellWord): never {
   throw new ShellExecutionError(reason, word?.source.raw);
 }
 function cloneState(state: ShellState): ShellState {
-  return { ...state, variables: new Map(state.variables), arrays: new Map(state.arrays), exported: new Set(state.exported), functions: new Map(state.functions), readonlyVariables: new Set(state.readonlyVariables), unsetVariables: new Set(state.unsetVariables) };
+  return { ...state, variables: state.variables.copy(), arrays: new Map(state.arrays), exported: new Set(state.exported), functions: new Map(state.functions), readonlyVariables: new Set(state.readonlyVariables), unsetVariables: new Set(state.unsetVariables) };
 }
 function standardInputRedirect(redirects: readonly ShellRedirect[], inherited?: ShellRedirect): ShellRedirect | undefined {
   let input = inherited;
@@ -173,7 +221,7 @@ function uniqueResults(results: readonly StateResult[]): StateResult[] {
 // A state limit reached by modeled cd failures alone, states differing only in working directory, is the ordinary unresolved-cwd ask.
 function declineStateLimit(reason: string, results: readonly { state: ShellState }[]): never {
   const placeless = (state: ShellState): string => {
-    const variables = new Map(state.variables);
+    const variables = state.variables.copy();
     variables.delete("PWD"); variables.delete("OLDPWD");
     return stateKey({ ...state, cwd: null, cdFault: undefined, variables });
   };
@@ -212,10 +260,24 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
   const guest = facts.guestPosixPaths === true;
   const initialCwd = guest ? typeof facts.guestCwd === "string" && /^\/(?!\/)/u.test(facts.guestCwd) && !facts.guestCwd.includes("\0")
     ? posix.normalize(facts.guestCwd) : null : cwd;
-  const initial: ShellState = { cwd: initialCwd, dialect: "bash", unicodeEscapes: facts.unicodeEscapes, prefixAssignmentRhs: facts.prefixAssignmentRhs, variables: new Map(Object.entries(facts.environment)), arrays: new Map(), exported: new Set(Object.keys(facts.environment)), functions: new Map(), readonlyVariables: new Set(), unsetVariables: new Set(), backquote: false, fromPipe: false, activeFunctions: [] };
+  const initial: ShellState = { cwd: initialCwd, dialect: "bash", unicodeEscapes: facts.unicodeEscapes, prefixAssignmentRhs: facts.prefixAssignmentRhs, variables: new ShellVariables(Object.entries(facts.environment)), arrays: new Map(), exported: new Set(Object.keys(facts.environment)), functions: new Map(), readonlyVariables: new Set(), unsetVariables: new Set(), backquote: false, fromPipe: false, activeFunctions: [] };
   initial.variables.set("PWD", initialCwd ?? undefined);
   // Filesystem effects cross process scopes; after possible mutation, pre-execution stat cannot prove a later chdir outcome. Keep this flag analysis-local.
   let filesystemMayChange = false;
+  // Counts the commands, in any branch or subshell, that could fill a removed folder again; a removal counts only while it stands still.
+  let refills = 0;
+  // `rm -rf X` as a plain statement counts as done: like the shell, the analysis goes on after `;`. A branch the script takes on its failure does not have it.
+  const removedBy = (argv: readonly (string | undefined)[], state: ShellState): { folder: string; at: number }[] => {
+    const operands = argv.slice(1);
+    const letters = operands.filter((argument) => /^-[A-Za-z]+$/u.test(argument ?? "")).join("");
+    if (state.cwd === null || operands.includes(undefined) || !/r/iu.test(letters) || !letters.includes("f")) return [];
+    const { cwd: from } = state;
+    return operands.flatMap((operand) => {
+      if (!operand || operand.startsWith("-") || /(?:^|[\\/])\.{0,2}[\\/]*$/u.test(operand.replace(/[\\/]+$/u, ""))) return [];
+      const folder = guest ? resolveGuestShellPath(operand, from) : pathResolve(from, operand);
+      return from === folder || from.startsWith(`${folder}${guest ? "/" : sep}`) ? [] : [{ folder, at: refills }];
+    });
+  };
   // Host cd forks: those taken after a possible filesystem change share one budget; the others have their own cap.
   let flaggedCdForks = 0;
   let unflaggedCdForks = 0;
@@ -253,6 +315,17 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     const absent = knownUnset || (part.operator.startsWith(":") && value === "");
     return part.operator.endsWith("-") ? absent ? "operand" : "value" : absent ? "empty" : "operand";
   };
+  // `$(mktemp -d)` names a folder nobody has yet, so in Allow mode its template stands for it: no such path exists before the command.
+  const newTemporaryFolder = (statement: ShellStatement, state: ShellState): string | undefined => {
+    const [only, ...others] = statement.kind === "sequence" ? statement.statements : [statement];
+    const body = others.length === 0 && only !== undefined ? only : statement;
+    if (facts.holdsNoRepository === undefined || body.kind !== "command" || body.assignments.length > 0 || body.redirects.length > 0 || state.functions.has("mktemp")) return undefined;
+    const [program, option, template, ...rest] = body.words.map((word) => expandWord(word, state) ?? null);
+    if (program !== "mktemp" || option !== "-d" && option !== "--directory" || rest.length > 0 || template === null) return undefined;
+    if (template !== undefined) return /^\/[^\s*?[\]]*X{6,}$/u.test(template) ? template : undefined;
+    const base = state.variables.has("TMPDIR") && !state.unsetVariables.has("TMPDIR") ? state.variables.get("TMPDIR") : "/tmp";
+    return base !== undefined && /^\/[^\s*?[\]]*$/u.test(base) ? posix.join(base, "tmp.XXXXXXXXXX") : undefined;
+  };
   const expandWord = (word: ShellWord, state: ShellState): string | undefined => {
     let output = "";
     for (const part of word.parts) {
@@ -274,12 +347,34 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         const value = choice === "operand" ? expandWord(part.operand, state) : choice === "value" ? state.variables.get(part.name) : choice === "empty" ? "" : undefined;
         if (value === undefined || (!part.quoted && /[ \t\n*?\[\]]/.test(value))) return undefined;
         output += value;
-      } else if (part.kind === "substitution" || part.kind === "arithmetic-data") {
+      } else if (part.kind === "substitution") {
+        const folder = part.process ? undefined : newTemporaryFolder(part.body, state);
+        if (folder === undefined) return undefined;
+        output += folder;
+      } else if (part.kind === "arithmetic-data") {
         return undefined;
       } else if (part.kind === "pattern") return undefined;
       else decline(part.reason, word);
     }
     return output;
+  };
+  /** A word that differs from plain text only by a file pattern: its variables are read, its pattern signs stay. */
+  const expandPatternWord = (word: ShellWord, state: ShellState): ShellWord | undefined => {
+    const patternOf = (part: ShellWordPart) => part.kind === "parameter" && part.index === undefined ? state.variables.patternOf(part.name) : undefined;
+    if (!word.parts.some((part) => part.kind === "pattern" || patternOf(part))) return undefined;
+    const parts: ShellWordPart[] = [];
+    for (const part of word.parts) {
+      if (part.kind === "pattern" || part.kind === "literal") { parts.push(part); continue; }
+      const files = patternOf(part);
+      if (files) {
+        parts.push(...files.map((file) => file.kind === "pattern" && part.kind === "parameter" && part.quoted ? { ...file, single: true as const } : file));
+        continue;
+      }
+      const value = expandWord({ ...word, parts: [part] }, state);
+      if (value === undefined) return undefined;
+      parts.push({ kind: "literal", value });
+    }
+    return { ...word, parts };
   };
   const resolveWord = (word: ShellWord, state: ShellState, depth: number, evaluation?: WordEvaluation): string | undefined => {
     inspectSubstitutions(word, state, depth, evaluation);
@@ -302,7 +397,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       throw error;
     }
     if (resolved === "" && !word.preservesEmpty) return [];
-    return [resolved === undefined ? word : literalWord(resolved, word.source)];
+    return [resolved === undefined ? expandPatternWord(word, state) ?? word : literalWord(resolved, word.source)];
   });
   const setScalar = (state: ShellState, name: string, value: string | undefined): void => {
     if (state.readonlyVariables.has(name)) decline("assignment to a readonly variable");
@@ -498,17 +593,18 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       unsetVariables: Object.freeze([...commandState.unsetVariables]),
       dialect: state.dialect,
       ...(commandState.faultWritesOnly ? { faultWritesOnly: true as const } : {}),
+      ...(commandState.removed ? { removedFolders: commandState.removed.filter(({ at }) => at === refills).map(({ folder }) => folder) } : {}),
       inputRedirect: standardInputRedirect(node.redirects, state.inputRedirect),
       ...(testAnalysis?.ok ? { testExpression: testAnalysis.expression } : {}),
       inspectNested(text, dialect, nestedContext, origin) {
         const child = cloneState(commandState);
         child.dialect = dialect;
         child.unicodeEscapes = undefined; child.prefixAssignmentRhs = undefined;
-        child.variables = new Map([...child.variables].filter(([name]) => child.exported.has(name) && !child.arrays.has(name)));
+        child.variables = new ShellVariables([...child.variables].filter(([name]) => child.exported.has(name) && !child.arrays.has(name)));
         child.arrays.clear(); child.functions.clear(); child.readonlyVariables.clear(); child.errexit = undefined;
         if (nestedContext) {
           child.cwd = nestedContext.cwd;
-          child.variables = new Map(Object.entries(nestedContext.environment));
+          child.variables = new ShellVariables(Object.entries(nestedContext.environment));
           child.exported = new Set(Object.keys(nestedContext.environment));
           child.unsetVariables = new Set(nestedContext.unsetVariables);
         }
@@ -547,6 +643,10 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     }
     if (!functionBody && (!shellBuiltin || !["echo", "printf", "tr", "true", "false", ":", "pwd", "cd", "test", "[", "break", "set", "export", "readonly", "unset", "read"].includes(verb))) {
       filesystemMayChange = true;
+    }
+    if (facts.holdsNoRepository !== undefined) {
+      if (!LEAVES_REMOVED_FOLDERS.has(head)) refills += 1;
+      else if (head === "rm" && effective.wrappers.length === 0) state.removed = [...state.removed ?? [], ...removedBy(argv, commandState)];
     }
     const knownArgv = argv.map((argument) => argument ?? "");
     if (["eval", "source", ".", "exec", "builtin", "shopt", "trap", "alias", "unalias", "pushd", "popd", "continue", "return", "shift", "getopts", "mapfile", "readarray", "let", "enable", "hash"].includes(verb)) decline(`unsupported execution-state operation: ${verb}`, effective.words[0]);
@@ -645,6 +745,8 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       if (target === undefined) decline("unresolved working-directory destination", effective.words[1]);
       if (state.cwd === null && !isAbsolute(target)) decline("working directory is unresolved", targetWord);
       const label = targetWord?.source.raw ?? head;
+      // errexit ends the shell at a failed cd outside a condition.
+      const leaves = state.errexit === true && !context.condition;
       if (guest) {
         if (physical) decline("cannot resolve working-directory destination", targetWord);
         const destination = resolveGuestShellPath(target, state.cwd);
@@ -654,7 +756,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         changed.cwd = destination;
         changed.variables.set("PWD", destination);
         // Existence and search permissions are unknown without workload filesystem access.
-        return [{ state: changed, status: "success" }, { state, status: "failure" }];
+        return leaves ? [{ state: changed, status: "success" }] : [{ state: changed, status: "success" }, { state, status: "failure" }];
       }
       const modeledTarget = modelShellPath(target, { dialect: "bash", location: state.cwd ?? undefined }).nativePath;
       if (modeledTarget === undefined) decline("working-directory namespace is unresolved", targetWord);
@@ -683,7 +785,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       const observedDirectory = observed === "directory";
       if (facts.hostCdFaults !== true) {
         // Another process can create the destination before execution.
-        return !observedDirectory || filesystemMayChange
+        return !leaves && (!observedDirectory || filesystemMayChange)
           ? [{ state: changed, status: "success" }, { state, status: "failure" }]
           : [{ state: changed, status: "success" }];
       }
@@ -692,13 +794,13 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       const success: StateResult = { state: changed, status: "success" };
       // On a fault path a directory that failed to open stays missing until something may have changed.
       if (state.cdFault?.some((missing) => within(missing, destination)) && !filesystemMayChange) {
-        const failed: StateResult[] = state.errexit && !context.condition ? [] : [{ state, status: "failure" }];
+        const failed: StateResult[] = leaves ? [] : [{ state, status: "failure" }];
         return state.cdFault.length === 1 ? failed : [success, ...failed];
       }
       // On Windows a spelling with `..` is unobserved; from a plain local-drive cwd its lexical ancestor is still the cwd's own ancestor.
       const ancestor = state.cwd !== null && within(destination, state.cwd)
         && (observedDirectory || process.platform === "win32" && observed === "unknown" && isPlainLocalDrivePath(state.cwd));
-      if (ancestor || state.errexit && !context.condition) return [success];
+      if (ancestor || leaves) return [success];
       // Every other cd forks, on a fault path too: a removed working directory keeps resolving relative operands from its old path,
       // and a directory link or a second removal can fail any later destination.
       if (filesystemMayChange) {
@@ -727,7 +829,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     if (depth > SHELL_ANALYSIS_LIMITS.depth) decline("execution analysis depth exceeded");
     try {
     switch (node.kind) {
-      case "unsupported": decline(node.reason);
+      case "unsupported": throw new ShellExecutionError(node.reason, undefined, node.form);
       case "command": return inspectCommand(node, state, depth, context);
       case "redirected": {
         markRedirectEffects(node.redirects);
@@ -748,8 +850,10 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         for (const left of walk(node.left, state, depth + 1, { ...context, condition: true })) {
           if (left.control) { results.push(left); continue; }
           const desired = node.kind === "and" ? "success" : "failure";
-          if (left.status !== desired) results.push({ state: left.state, status: desired === "success" ? "failure" : "success" });
-          if (left.status === desired || left.status === "unknown") results.push(...walk(node.right, left.state, depth + 1, context));
+          // Where the left side may have failed, its removal may not have happened.
+          const failed = left.status === "unknown" ? { ...left.state, removed: state.removed } : left.state;
+          if (left.status !== desired) results.push({ state: node.kind === "and" ? failed : left.state, status: desired === "success" ? "failure" : "success" });
+          if (left.status === desired || left.status === "unknown") results.push(...walk(node.right, node.kind === "or" ? failed : left.state, depth + 1, context));
         }
         return uniqueResults(results);
       }
@@ -758,7 +862,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         for (const condition of walk(node.condition, state, depth + 1, { ...context, condition: true })) {
           if (condition.control) { results.push(condition); continue; }
           if (condition.status !== "failure") results.push(...walk(node.consequent, condition.state, depth + 1, context));
-          if (condition.status !== "success") results.push(...walk(node.alternate, condition.state, depth + 1, context));
+          if (condition.status !== "success") results.push(...walk(node.alternate, { ...condition.state, removed: state.removed }, depth + 1, context));
         }
         return uniqueResults(results);
       }
@@ -769,7 +873,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         if (!result.length && state.cdFault) return [{ state, status: node.kind === "background" ? "success" : "unknown" }];
         return result.map((entry) => ({ state, status: node.kind === "background" ? "success" : entry.status }));
       }
-      case "negate": return walk(node.body, state, depth + 1, { ...context, condition: true }).map((result) => result.control ? result : ({ ...result, status: result.status === "success" ? "failure" : result.status === "failure" ? "success" : "unknown" }));
+      case "negate": return walk(node.body, state, depth + 1, { ...context, condition: true }).map((result) => result.control ? result : ({ state: { ...result.state, removed: state.removed }, status: result.status === "success" ? "failure" : result.status === "failure" ? "success" : "unknown" }));
       case "pipeline":
         node.statements.forEach((statement, index) => {
           const results = walk(statement, { ...cloneState(state), inputRedirect: index === 0 ? state.inputRedirect : undefined, pipeline: node.statements, fromPipe: index > 0 }, depth + 1, freshExecutionContext(context));
@@ -780,7 +884,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       case "for": {
         if (node.values === null) decline("implicit loop values are unresolved");
         const values = resolveWords(node.values, state, depth).map((word) => {
-          const value = staticShellWord(word);
+          const value = staticShellWord(word) ?? expandPatternWord(word, state)?.parts;
           if (value === undefined) decline("unresolved loop value", word);
           return value;
         });
@@ -789,9 +893,10 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         let active: StateResult[] = [{ state, status: "success" }];
         const exited: StateResult[] = [];
         for (const value of values) {
-          active = uniqueResults(active.flatMap((result) => {
+          const runBody = (from: readonly StateResult[]): StateResult[] => uniqueResults(from.flatMap((result) => {
             const next = cloneState(result.state);
-            setScalar(next, node.name, value);
+            setScalar(next, node.name, typeof value === "string" ? value : undefined);
+            if (typeof value !== "string") next.variables.bindPattern(node.name, value);
             const continuing: StateResult[] = [];
             for (const body of walk(node.body, next, depth + 1, loopContext)) {
               if (!body.control) { continuing.push(body); continue; }
@@ -799,6 +904,18 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
             }
             return continuing;
           }));
+          active = runBody(active);
+          // A pattern finds any number of files: the body runs again until it leaves no new state.
+          if (typeof value !== "string") {
+            const key = ({ state: left }: StateResult): string => stateKey(left) + JSON.stringify(left.cdFault ?? null);
+            const seen = new Set(active.map(key));
+            for (let fresh = active; fresh.length > 0;) {
+              fresh = runBody(fresh).filter((result) => !seen.has(key(result)));
+              for (const result of fresh) seen.add(key(result));
+              active = [...active, ...fresh];
+              if (seen.size > SHELL_ANALYSIS_LIMITS.states) declineStateLimit("loop authority state does not converge within the execution-state limit", active);
+            }
+          }
           if (active.length === 0) break;
         }
         return uniqueResults([...exited, ...active]);

@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { emitEvent as emitHostEvent } from "../../boot/types.js";
 import { PluginDeploymentDeniedError } from "../../plugins/deployment-guard.js";
-import { applyConfigDefaults, compileConfigSchemaValidator, listSecretKeys, stripSecretFields } from "../../plugins/config-schema.js";
+import { compileConfigSchemaValidator, findInvalidConfigOption, listSecretKeys, stripSecretFields } from "../../plugins/config-schema.js";
 import { shouldBlockPluginSecretRead, validateApiKeyLikeSecretValue } from "../../plugins/secret-shape.js";
 import { emitPluginConfigChange, SECRET_REDACTED_SENTINEL } from "../../plugins/config-change-bus.js";
 import { latestBootstrapStatus } from "../../boot/bootstrap-status.js";
@@ -146,7 +146,8 @@ function runtimeReloadFailureMessage(
     .find((card) => card.id === pluginId || card.installAliases?.includes(pluginId))
     ?.lastAttemptRefusal;
   if (result === "failed" && refusal?.attempt === "restart" && refusal.at >= attemptedAt) {
-    return `${prefix} but runtime reload refused: ${refusal.message}`;
+    // The refusal's message can hold text from the extension, which may already have read the new values.
+    return `${prefix} but runtime reload refused: ${refusal.kind}`;
   }
   return `${prefix} but runtime reload returned ${result ?? "not-loaded"}`;
 }
@@ -333,6 +334,10 @@ export async function setPluginEnabledState(deps: IpcDeps, pluginId: unknown, en
     if (message.startsWith("Plugin not found")) {
       return pluginConfigError("no-such-plugin", `unknown plugin: ${pluginId}`);
     }
+    if ((err as { code?: unknown }).code === "plugin-enable-deferred") {
+      log.info(`plugin enabled-state change waits (${pluginId}): %s`, message);
+      return pluginConfigError("enable-deferred", t("mainDialog.pluginEnableDeferred"));
+    }
     log.error(`plugin enabled-state change failed (${pluginId}): %s`, message);
     return pluginConfigError("toggle-failed", "plugin enabled state could not be changed");
   }
@@ -457,10 +462,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
     return {
       ok: true, pluginId, name: manifest.name,
-      reviewSha256: subject.declared && subject.source !== null ? store.reviewSha256(subject) : null,
+      reviewSha256: subject.declared && subject.source !== null ? subject.reviewSha256 : null,
       declared: subject.declared,
       approved: store.isApproved(subject),
-      effects: subject.effects,
+      work: subject.work,
+      allowedWork: store.allowedWork(subject),
     };
   });
 
@@ -475,8 +481,8 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     const store = deps.pluginBackgroundEffects;
     const subject = await store?.currentSubject(pluginId);
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
-    if (store.reviewSha256(subject) !== reviewSha256) return { ok: false, error: "background-effects-review-stale" };
-    // A second Allow (another window, the Review row) saves nothing new and must not restart the plugin again.
+    if (subject.reviewSha256 !== reviewSha256) return { ok: false, error: "background-effects-review-stale" };
+    // A second Allow (another window) saves nothing new and must not restart the plugin again.
     const wasApproved = store.isApproved(subject);
     try {
       store.approve(subject);
@@ -485,7 +491,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return { ok: false, error: "background-effects-update-failed" };
     }
     if (wasApproved || !deps.pluginRuntime.isPluginEnabled(pluginId)) return { ok: true, pluginId, reviewSha256 };
-    // The card only shows once the plugin runs, so its startup work was already denied; restart it to run inside the approved scope.
+    // The plugin already runs, so its startup work was denied; restart it to run inside the approved scope.
     // Not awaited: a restart also waits for the plugin's startup work. Both failures (a local build, a queued all-plugin
     // mutation) repeat on retry, so the approval stays for the next start and a notice says so. A "deferred" restart runs
     // detached in the runtime once its lease is released; its later failure is only logged there.
@@ -501,57 +507,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
         log.warn(`restart after background effect approval did not run (${pluginId})`);
         deps.notificationService?.fire({
           kind: "plugin",
-          title: t("pluginBackgroundEffectsNotice.restartFailedTitle", { name }),
-          body: t("pluginBackgroundEffectsNotice.restartFailedBody"),
+          title: t("backgroundWork.restartFailedTitle", { name }),
+          body: t("backgroundWork.restartFailedBody"),
         });
       });
     return { ok: true, pluginId, reviewSha256 };
-  });
-
-  // Boot starts installed plugins with no runtime event, so the first interactive launch lists every unapproved one at once.
-  // The first window that lists the card holds it until that window goes away, so a second window shows no copy.
-  let upgradeHolder: WebContents | undefined;
-  const upgradeOwed = command("plugins.upgradeReviewOwed", () => deps.pluginBackgroundEffects?.upgradeReviewOwed());
-  ipcMain.handle(CHANNELS.plugins.backgroundEffectsUpgradeGet, async (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsUpgradeGet)) return UNAUTHORIZED_FRAME;
-    const owed = await upgradeOwed({});
-    if (owed === undefined) return { ok: false, error: "background-effects-unavailable" };
-    if (!owed) return { ok: true, reviews: [] };
-    if (upgradeHolder && upgradeHolder.id !== e.sender.id && !upgradeHolder.isDestroyed()) {
-      return { ok: false, error: "background-effects-upgrade-elsewhere" };
-    }
-    upgradeHolder = e.sender;
-    return upgradeReviews({});
-  });
-  const upgradeReviews = command(CHANNELS.plugins.backgroundEffectsUpgradeGet, async () => {
-    const store = deps.pluginBackgroundEffects;
-    if (!store) return { ok: false, error: "background-effects-unavailable" };
-    const reviews = [];
-    // A plugin whose subject cannot be read is not known to need no card, so the renderer must not answer this list.
-    let incomplete = false;
-    for (const pluginId of deps.pluginRuntime.listPluginIds()) {
-      const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
-      if (!manifest || !deps.pluginRuntime.isPluginEnabled(pluginId)) continue;
-      const subject = await store.currentSubject(pluginId).catch(() => null);
-      if (!subject) {
-        incomplete = true;
-        continue;
-      }
-      if (!subject.declared || store.isApproved(subject)) continue;
-      reviews.push({
-        pluginId, name: manifest.name,
-        reviewSha256: subject.source === null ? null : store.reviewSha256(subject),
-        effects: subject.effects,
-      });
-    }
-    return { ok: true, reviews, ...(incomplete ? { incomplete: true } : {}) };
-  });
-
-  handleCall(CHANNELS.plugins.backgroundEffectsUpgradeDone, [], () => {
-    const store = deps.pluginBackgroundEffects;
-    if (!store) return { ok: false, error: "background-effects-unavailable" };
-    store.finishUpgradeReview();
-    return { ok: true };
   });
 
   handleCall(CHANNELS.runtime.counts, [], () => {
@@ -609,6 +569,27 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
+  /** Answers why the restart after a stored write did not happen, in fixed text: a thrown error can hold text from the extension. */
+  const restartAfterStoredWrite = async (
+    pluginId: string, manifest: ReturnType<typeof pluginRuntime.getPluginManifest>, saved: "config" | "secret",
+  ): Promise<string | undefined> => {
+    let restartError: string;
+    if (pluginRuntime.getPluginManifest(pluginId) !== manifest) {
+      restartError = `Plugin instance changed before ${saved} reload`;
+    } else {
+      const restartAttemptedAt = new Date().toISOString();
+      try {
+        const restartResult = await pluginRuntime.restartPlugin(pluginId, { skipPreparation: true });
+        if (restartResult === "started") return undefined;
+        restartError = runtimeReloadFailureMessage(pluginRuntime, pluginId, saved, restartResult, restartAttemptedAt);
+      } catch {
+        restartError = `Plugin ${saved} saved but runtime reload ended with an error`;
+      }
+    }
+    log.warn(`plugin did not restart after its ${saved} save (${pluginId}): %s`, restartError);
+    return restartError;
+  };
+
   handleCall(CHANNELS.plugins.configSet, ["pluginId", "sourceToken", "config"], async ({ pluginId, sourceToken, config }: { pluginId: string; sourceToken: unknown; config: unknown }) => {
     try {
       const canonicalId = resolveConfigPluginId(pluginId);
@@ -634,14 +615,12 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
               return pluginConfigError("plugin-config-secret-required", "Required secret must be stored before saving configuration.");
             }
           }
-          const validator = compileConfigSchemaValidator({
-            ...schema,
-            properties: Object.fromEntries(Object.entries(schema.properties).filter(([key]) => !secretKeys.has(key))),
-            required: schema.required?.filter((key) => !secretKeys.has(key)),
-          });
-          if (!validator) throw new Error("Plugin configuration schema is invalid.");
-          if (!validator(stripSecretFields(schema, applyConfigDefaults(schema, stripped)))) {
-            throw new Error("Plugin configuration does not match its schema.");
+          const invalidOption = findInvalidConfigOption(schema, stripped);
+          if (invalidOption) {
+            return {
+              ...pluginConfigError("plugin-config-save-failed", `Option '${invalidOption.key}' does not match the extension's schema.`),
+              invalidOption,
+            };
           }
         }
         const previous = settingsService.getPluginConfig(slot) ?? {};
@@ -657,20 +636,13 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
         return { manifest, savedConfig, local };
       });
       if ("ok" in persisted) return persisted;
-      if (persisted.local) return { ok: true as const, config: persisted.savedConfig };
+      const stored = { ok: true as const, config: persisted.savedConfig };
+      if (persisted.local) return stored;
+      // The values are stored from here on, so a restart that does not happen is reported beside them, never as a failed save.
       // Host config writes may restart safely; see plugins/config-restart-policy.ts.
-      if (pluginRuntime.getPluginManifest(canonicalId) !== persisted.manifest) {
-        throw new Error(`Plugin instance changed before config reload: ${pluginId}`);
-      }
-      const restartAttemptedAt = new Date().toISOString();
-      const restartResult = await pluginRuntime.restartPlugin(
-        canonicalId,
-        { skipPreparation: true },
-      );
-      if (restartResult !== "started") {
-        throw new Error(runtimeReloadFailureMessage(pluginRuntime, canonicalId, "config", restartResult, restartAttemptedAt));
-      }
-      return { ok: true as const, config: persisted.savedConfig };
+      const restartError = await restartAfterStoredWrite(canonicalId, persisted.manifest, "config");
+      if (restartError !== undefined) return { ...stored, restartError };
+      return stored;
     } catch (err) {
       return pluginConfigError("plugin-config-save-failed", (err as Error).message);
     }
@@ -745,18 +717,9 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       ) {
         return persisted;
       }
-      if (pluginRuntime.getPluginManifest(canonicalId) !== persisted.manifest) {
-        throw new Error(`Plugin instance changed before secret reload: ${safePluginId}`);
-      }
-      const restartAttemptedAt = new Date().toISOString();
-      const restartResult = await pluginRuntime.restartPlugin(
-        canonicalId,
-        { skipPreparation: true },
-      );
-      if (restartResult !== "started") {
-        throw new Error(runtimeReloadFailureMessage(pluginRuntime, canonicalId, "secret", restartResult, restartAttemptedAt));
-      }
-      return { ok: true as const };
+      // The secret is stored from here on, as in configSet.
+      const restartError = await restartAfterStoredWrite(canonicalId, persisted.manifest, "secret");
+      return restartError === undefined ? { ok: true as const } : { ok: true as const, restartError };
     } catch (err) {
       return pluginConfigError("plugin-config-secret-save-failed", (err as Error).message);
     }
@@ -979,7 +942,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (!isUsableMcpServerId(serverId) && !isBundledMcpConfigId(serverId)) throw new Error("invalid-mcp-key-clear: Invalid server credential request");
     return clearApiKey({ serverId, gesture });
   });
-  handleCall(CHANNELS.mcp.configAdd, ["config"], ({ config }: { config: unknown }) => deps.mcpManager.addConfig(config as McpServerConfig));
+  handleCall(CHANNELS.mcp.configAdd, ["config"], ({ config }: { config: unknown }) => deps.mcpManager.addConfig(config as McpServerConfig, { requested: true }));
   handleCall(CHANNELS.mcp.configSetApiKey, ["serverId", "apiKey"], async ({ serverId, apiKey }: { serverId: string; apiKey: string }) => {
     if (!checkSetApiKeyRateLimit(String(serverId))) {
       throw new Error("Rate limit exceeded: ave:mcp:config:set-api-key (5/min per server)");
@@ -989,7 +952,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       ? deps.mcpManager.setBundledApiKey(bundled.packageRef, bundled.server, apiKey)
       : deps.mcpManager.setApiKey(serverId, apiKey);
   });
-  handleCall(CHANNELS.mcp.configRemove, ["serverId"], ({ serverId }: { serverId: string }) => deps.mcpManager.removeConfig(serverId));
+  handleCall(CHANNELS.mcp.configRemove, ["serverId"], async ({ serverId }: { serverId: string }) => { await deps.mcpManager.removeConfig(serverId); });
   // Rendering has no user-action rate bucket; legitimate card mounts must not starve prompt or attachment requests.
   // Proxy-session capacity and dispose-on-unmount own reclamation.
   const readUiResource = largeCommand(CHANNELS.mcp.uiResource, async ({ serverId, uri, generationId }: { serverId: string; uri: string; generationId?: string }) => {
@@ -1051,7 +1014,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
             appSessionId,
             origin: "mcp-app",
             ...(grantTarget.expectedGenerationId
-              ? { expectedGenerationId: grantTarget.expectedGenerationId }
+              ? { expectedGenerationId: grantTarget.expectedGenerationId, pagePluginId: serverId }
               : {}),
           })
         : undefined;

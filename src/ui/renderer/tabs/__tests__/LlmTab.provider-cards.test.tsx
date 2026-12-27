@@ -3,20 +3,18 @@ import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { assert, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
-import { installMockAveApi, makeMockAveNamespace, mockJudgeGet, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
+import { installMockAveApi, makeMockAveNamespace, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { deferred } from "../../../../../test/renderer/helpers.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { llmModelListCacheKey, type LlmModelListCache, type LlmModelListRequest, type LlmModelListResult } from "../../../../shared/llm-model-list.js";
-import {
-  marketplaceProviderPresetSecretKey,
-  type MarketplaceInstalledProviderPreset,
-  type MarketplaceProviderModelDiscoveryPolicy,
-} from "../../../../shared/marketplace-package-assets.js";
+import type { MarketplaceInstalledProviderPreset, MarketplaceProviderModelDiscoveryPolicy } from "../../../../shared/marketplace-package-assets.js";
 import type { SubscriptionProviderView } from "../SubscriptionProvidersSection.js";
 import { subscriptionRuntimeDescriptor } from "../../../../shared/subscription-runtime.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import { getVendorOption } from "../../constants.js";
+import { SettingsEditorFieldset, SettingsEditorProvider } from "../../context/SettingsEditorContext.js";
+import { DEFAULT_SETTINGS } from "../../../../data/settings-defaults.js";
 import { activeLlmRouteModel, freshAllVendorBlocks, llmImageInputKey, OPENAI_COMPATIBLE_VENDOR_PRESETS } from "../../../../shared/llm-vendor-defaults.js";
 import { resolveContextWindowForRoute } from "../../../../shared/context-budget.js";
 import { supportsVision } from "../../../../engine/llm/vendor-capabilities.js";
@@ -49,19 +47,6 @@ const NO_PRESETS: readonly MarketplaceInstalledProviderPreset[] = [];
 
 /** The endpoint the custom provider is configured with. */
 const CUSTOM_ENDPOINT = "http://localhost:30000/v1";
-
-const SUMMARY_MODEL = {
-  vendor: "claude", model: "summary-model",
-  route: { vendor: "claude", baseUrl: "https://summary.example.test/v1", credentialScope: "llm.apiKey.claude" },
-} satisfies SystemSubagentModelRef;
-
-const PRESET_SUMMARY_MODEL = {
-  vendor: "openai-compatible", model: "summary-model",
-  route: {
-    vendor: "openai-compatible", baseUrl: "https://preset.example.test/v1", credentialScope: marketplaceProviderPresetSecretKey("preset-summary"),
-    marketplaceProviderPresetId: "preset-summary",
-  },
-} satisfies SystemSubagentModelRef;
 
 function preset(
   providerId: string,
@@ -459,47 +444,68 @@ async function renderTab(api: MockApi, props: TabProps = {}) {
   };
 }
 
-/** Radix menus open on pointerdown, not click. */
+/** Radix menus open on pointerdown; the model chooser's popover opens on the click after it. */
 function openMenu(trigger: HTMLElement) {
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  if (trigger.getAttribute("aria-expanded") === "false") fireEvent.click(trigger);
 }
 
-/**
- * The model chooser's contents, by the model id each row prints.
- *
- * The rendered text runs provider and id together in adjacent spans, so a
- * substring match on it can land on the wrong row; the id attribute is the
- * only unambiguous handle.
- */
-async function chooserModelIds(): Promise<string[]> {
-  if (!document.querySelector("[role='option']")) {
-    openMenu(screen.getByTestId(TEST_IDS.llmModelSelect));
+/** Runs `read` on each tab of the open chooser until it answers, and leaves that tab open; without tabs, or while a search
+ * replaces them, on what is shown. */
+function onEachTab<T>(read: () => T | undefined): T | undefined {
+  const shown = read();
+  if (shown !== undefined) return shown;
+  const tabs = [...document.querySelectorAll<HTMLElement>("[role='tablist'][aria-orientation='vertical'] [role='tab']")];
+  if (!tabs.some((tab) => tab.getAttribute("aria-selected") === "true")) return undefined;
+  for (const tab of tabs) {
+    fireEvent.click(tab);
+    const found = read();
+    if (found !== undefined) return found;
   }
-  return waitFor(() => {
-    const found = [...document.querySelectorAll<HTMLElement>("[role='option']")];
-    if (found.length === 0) throw new Error("the model chooser did not open");
-    return found.map((option) =>
-      option.querySelector("[data-model-id]")?.getAttribute("data-model-id") ?? "");
-  });
+  return undefined;
 }
 
-/** The open chooser's row for this model id. The chosen model is mirrored into the collapsed trigger as well, so the id
- * alone can land outside the list — only a match inside an option is the row. */
+const shownModelIds = () => [...document.querySelectorAll<HTMLElement>("[role='option']")].map((option) =>
+  option.querySelector("[data-model-id]")?.getAttribute("data-model-id") ?? "");
+
+/** The model ids the chooser offers over all its provider tabs, leaving the tab it opened on open. */
+async function chooserModelIds(): Promise<string[]> {
+  const trigger = screen.getByTestId(TEST_IDS.llmModelSelect);
+  if (trigger.getAttribute("aria-expanded") !== "true") openMenu(trigger);
+  await waitFor(() => assert.exists(document.querySelector("[data-model-row]")));
+  const openTab = document.querySelector<HTMLElement>("[data-tab-id][aria-selected='true']");
+  const ids: string[] = [];
+  for (const tab of document.querySelectorAll<HTMLElement>("[data-tab-id]:not([data-tab-id='favorites'])")) {
+    fireEvent.click(tab);
+    ids.push(...shownModelIds());
+  }
+  if (openTab) fireEvent.click(openTab);
+  return ids;
+}
+
+/** The open chooser's row for this model id, on whichever tab has it. The chosen model is mirrored into the collapsed trigger
+ * as well, so only a match inside an option is the row. */
 function chooserOption(modelId: string): HTMLElement {
-  const option = [...document.querySelectorAll(`[data-model-id="${modelId}"]`)]
+  const option = onEachTab(() => [...document.querySelectorAll(`[data-model-id="${modelId}"]`)]
     .map((node) => node.closest("[role='option']"))
-    .find((node): node is HTMLElement => node instanceof HTMLElement);
+    .find((node): node is HTMLElement => node instanceof HTMLElement));
   if (!option) throw new Error(`the chooser offers no ${modelId}`);
   return option;
 }
 
-/** The provider group a chooser row sits under, label included. */
+/** The provider group a chooser row sits under, by name. */
 function chooserGroupText(modelId: string): string {
-  const option = chooserOption(modelId);
-  return (option.closest("[data-model-provider]") ?? option.closest("[role='group']"))?.textContent ?? "";
+  return chooserOption(modelId).closest("[data-model-provider]")?.getAttribute("aria-label") ?? "";
 }
 
-/** Radix commits a chooser row on Enter, and only for the focused one. */
+/** A provider's section of the open tab or the search results. */
+function providerSection(providerId: string): HTMLElement {
+  const section = document.querySelector<HTMLElement>(`[data-model-provider="${providerId}"]`);
+  assert.exists(section);
+  return section;
+}
+
+/** Picks by keyboard. */
 function pickChooserOption(modelId: string) {
   const option = chooserOption(modelId);
   option.focus();
@@ -585,163 +591,6 @@ describe("LlmTab provider cards", () => {
     expect(within(menu).getByTestId("llm-tab:add-provider-item:deepseek")).toBeVisible();
   });
 
-  async function pickCompactionModel(label: string) {
-    const trigger = screen.getByTestId("compaction-model");
-    await waitFor(() => expect(trigger).toBeEnabled());
-    openMenu(trigger);
-    const option = await screen.findByRole("option", { name: new RegExp(label) });
-    fireEvent.click(option);
-  }
-
-  function offerCompactionModels(models: SystemSubagentModelRef[] = [SUMMARY_MODEL]) {
-    const readSnapshot = mockJudgeGet();
-    window.ave.permission.judgeGet = vi.fn(async () => {
-      const snapshot = await readSnapshot();
-      return {
-        ...snapshot,
-        settings: { ...snapshot.settings, model: null },
-        modelOptions: models,
-      };
-    });
-  }
-
-  it("refreshes compaction model choices after an independent evaluator change", async () => {
-    const api = makeApi();
-    const listeners = new Set<() => void>();
-    Object.assign(window.ave.permission, { onConfigChanged: vi.fn((listener: () => void) => {
-      listeners.add(listener); return () => { listeners.delete(listener); };
-    }) });
-    offerCompactionModels();
-    await renderTab(api);
-    await waitFor(() => expect(screen.getByTestId("compaction-model")).toBeEnabled());
-    offerCompactionModels([]);
-    act(() => { for (const listener of listeners) listener(); });
-    await waitFor(() => expect(window.ave.permission.judgeGet).toHaveBeenCalled());
-    openMenu(screen.getByTestId("compaction-model"));
-    await screen.findByRole("listbox");
-    expect(screen.queryByRole("option", { name: /summary-model/ })).toBeNull();
-  });
-
-  it.each(["chatgpt-plan", "claude-code", "kimi-code"] as const)("enables the compaction picker on %s", async (provider) => {
-    installSubscription([], {}, { kind: "subscription", provider });
-    const api = makeApi();
-    offerCompactionModels();
-    await renderTab(api);
-    await waitFor(() => expect(screen.getByTestId("compaction-model")).toBeEnabled());
-    await pickCompactionModel("summary-model");
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: SUMMARY_MODEL } }));
-    expect(screen.queryByTestId("compaction-model-save")).toBeNull();
-  });
-
-  it("rolls back a failed immediate compaction selection and follows authoritative broadcasts", async () => {
-    const api = makeApi();
-    offerCompactionModels();
-    await renderTab(api);
-    api.updateSettings.mockRejectedValueOnce(new Error("unavailable"));
-    await pickCompactionModel("summary-model");
-    await waitFor(() => expect(screen.getByText("압축 모델을 저장하지 못했습니다. 입력한 내용은 유지됩니다. 다시 시도하세요.")).toHaveAttribute("role", "alert"));
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent(t("compactionSettings.currentModel"));
-    await act(async () => { await api.updateSettings({ llm: { pinnedModels: [] } }); });
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent(t("compactionSettings.currentModel"));
-  });
-
-  it("saves a separate provider model and clears it to follow the current model", async () => {
-    const { api } = profileApi({}, { hasApiKey: storedKeysFor("openai") });
-    offerCompactionModels();
-    await renderTab(api);
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent(t("compactionSettings.currentModel"));
-    await pickCompactionModel("summary-model");
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: SUMMARY_MODEL } }));
-    await pickCompactionModel(t("compactionSettings.currentModel"));
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: null } }));
-  });
-
-  it("keeps a disconnected compaction model visible with an unavailable warning", async () => {
-    const { api } = profileApi({ compactionModelSelection: { vendor: "claude", model: "missing-summary" } });
-    await renderTab(api);
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent("missing-summary");
-    expect(await screen.findByTestId("compaction-model-unavailable")).toHaveTextContent("선택한 압축 모델을 사용할 수 없습니다. 사용 가능한 모델을 고르거나 현재 채팅 모델 따르기로 바꾼 뒤 압축하세요.");
-    expect(screen.queryByTestId("compaction-model-save")).toBeNull();
-  });
-
-  it("keeps the saved compaction destination when only the chat provider changes", async () => {
-    const { api } = profileApi({ provider: "openai-compatible", compactionModelSelection: PRESET_SUMMARY_MODEL });
-    offerCompactionModels([PRESET_SUMMARY_MODEL]);
-    await renderTab(api);
-    expect(await screen.findByTestId("compaction-model-destination")).toHaveTextContent("https://preset.example.test/v1");
-    await act(async () => { await api.updateSettings({ llm: { provider: "openai" } }); });
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent("summary-model");
-    expect(screen.getByTestId("compaction-model-destination")).toHaveTextContent("https://preset.example.test/v1");
-    expect(screen.queryByTestId("compaction-model-unavailable")).toBeNull();
-    expect(screen.queryByTestId("compaction-model-save")).toBeNull();
-  });
-
-  it("saves the exact destination when separate routes offer the same model", async () => {
-    const alternate = {
-      ...PRESET_SUMMARY_MODEL,
-      route: {
-        ...PRESET_SUMMARY_MODEL.route, baseUrl: "https://alternate.example.test/v1",
-        marketplaceProviderPresetId: "alternate-summary", credentialScope: marketplaceProviderPresetSecretKey("alternate-summary"),
-      },
-    };
-    const { api } = profileApi({});
-    offerCompactionModels([PRESET_SUMMARY_MODEL, alternate]);
-    await renderTab(api);
-    await pickCompactionModel("alternate.example.test");
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: alternate } }));
-    expect(screen.getByTestId("compaction-model-destination")).toHaveTextContent("https://alternate.example.test/v1");
-    expect(screen.queryByText(alternate.route.credentialScope)).toBeNull();
-  });
-
-  it("keeps a saved endpoint unavailable when another endpoint offers the same model", async () => {
-    const changed = { ...PRESET_SUMMARY_MODEL, route: { ...PRESET_SUMMARY_MODEL.route, baseUrl: "https://changed.example.test/v1" } };
-    const { api } = profileApi({ compactionModelSelection: PRESET_SUMMARY_MODEL });
-    offerCompactionModels([changed]);
-    await renderTab(api);
-    expect(await screen.findByTestId("compaction-model-unavailable")).toBeVisible();
-    expect(screen.getByTestId("compaction-model-destination")).toHaveTextContent("https://preset.example.test/v1");
-    await pickCompactionModel("changed.example.test");
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: changed } }));
-    await waitFor(() => expect(screen.queryByTestId("compaction-model-unavailable")).toBeNull());
-  });
-
-  it("shows the endpoint without URL credentials or query parameters", async () => {
-    const selected = {
-      ...SUMMARY_MODEL,
-      route: { ...SUMMARY_MODEL.route, baseUrl: "https://account:private-password@summary.example.test/v1?token=private-token#fragment" },
-    };
-    const { api } = profileApi({ compactionModelSelection: selected });
-    offerCompactionModels([selected]);
-    await renderTab(api);
-    expect(await screen.findByTestId("compaction-model-destination")).toHaveTextContent("https://summary.example.test/v1");
-    expect(document.body.textContent).not.toContain("private-password");
-    expect(document.body.textContent).not.toContain("private-token");
-  });
-
-  it("shows the configured project and location for a project-authenticated route", async () => {
-    const selected = {
-      vendor: "vertex-ai" as const, model: "summary-model",
-      route: {
-        vendor: "vertex-ai" as const, baseUrl: "", credentialScope: "llm.apiKey.vertex-ai",
-        vertexProject: "summary-project", vertexLocation: "us-central1",
-      },
-    };
-    const { api } = profileApi({ compactionModelSelection: selected });
-    offerCompactionModels([selected]);
-    await renderTab(api);
-    expect(await screen.findByTestId("compaction-model-destination")).toHaveTextContent("summary-project / us-central1");
-  });
-
-  it("keeps an unresolved legacy compaction choice visible until replaced", async () => {
-    const { api } = profileApi({ compactionModel: "legacy-summary", compactionModelRoute: '["subscription","codex"]' });
-    await renderTab(api);
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent("legacy-summary");
-    expect(await screen.findByTestId("compaction-model-unavailable")).toBeVisible();
-    await pickCompactionModel(t("compactionSettings.currentModel"));
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: null } }));
-  });
-
-
   it("enables fallback save only for a complete changed chain", async () => {
     const api = makeApi();
     const view = await renderTab(api, { fallbackOpen: true });
@@ -776,28 +625,40 @@ describe("LlmTab provider cards", () => {
     expect(setFallbackChain).toHaveBeenLastCalledWith([{ provider: "openai", model: "draft-model", midConversation: true }]);
   });
 
-  it("disables the incompatible fallback provider while a marketplace route is active", async () => {
-    const api = makeApi();
-    await renderTab(api, { fallbackOpen: true, marketplaceProviderPresetId: "fixture-preset", fallbackChain: [{ provider: "openai", model: "draft-model" }] });
+  it("shows why the custom provider cannot be a fallback while a marketplace route is active", async () => {
+    const api = profileApi({
+      vendors: { openai: { model: "gpt-5.4" }, "openai-compatible": { model: "own-model", baseUrl: "https://models.example/v1" } },
+    }, { hasApiKey: storedKeysFor("openai", "openai-compatible") }).api;
+    const setFallbackChain = vi.fn();
+    await renderTab(api, { setFallbackChain, fallbackOpen: true, marketplaceProviderPresetId: "fixture-preset", fallbackChain: [{ provider: "openai", model: "draft-model" }] });
     const fallback = screen.getByTestId("fallback-chain-section");
     expect(within(fallback).getByRole("status")).toHaveTextContent("마켓플레이스 공급자를 사용하는 동안에는 사용자 지정 공급자를 대체 모델 목록에 추가할 수 없습니다.");
-    const [providerPicker] = within(fallback).getAllByRole("combobox");
-    assert.exists(providerPicker);
-    openMenu(providerPicker);
-    expect(await screen.findByRole("option", { name: getVendorOption("openai-compatible").label })).toHaveAttribute("aria-disabled", "true");
+    const trigger = within(fallback).getByRole("combobox");
+    expect(trigger).toHaveTextContent("draft-model");
+    openMenu(trigger);
+    fireEvent.click(await screen.findByTestId("model-picker-tab:api:openai-compatible"));
+    const own = screen.getByRole("option", { name: /own-model/ });
+    expect(own).toHaveAttribute("aria-disabled", "true");
+    expect(own).toHaveTextContent(t("modelPicker.notForThisJob"));
+    fireEvent.click(own);
+    expect(setFallbackChain).not.toHaveBeenCalled();
   });
 
-  it("offers the catalog in release order in the fallback chooser without a key", async () => {
-    const api = makeApi();
-    await renderTab(api, { hasKey: false, model: "", fallbackOpen: true, fallbackChain: [{ provider: "claude", model: "" }] });
+  it("offers a connected provider's catalog in release order as fallback, and saves provider and model together", async () => {
+    const api = makeApi({ hasApiKey: storedKeysFor("claude") });
+    const setFallbackChain = vi.fn();
+    await renderTab(api, { setFallbackChain, hasKey: false, model: "", fallbackOpen: true, fallbackChain: [{ provider: "openai", model: "saved-elsewhere", midConversation: true }] });
     await settleModelListRequests();
-    const fallback = screen.getByTestId("fallback-chain-section");
-    openMenu(within(fallback).getAllByRole("combobox")[1]!);
+    const trigger = within(screen.getByTestId("fallback-chain-section")).getByRole("combobox");
+    expect(trigger).toHaveTextContent("saved-elsewhere");
+    openMenu(trigger);
+    // The saved entry keeps its place although its provider is not connected.
+    expect(screen.getByRole("option", { name: /saved-elsewhere/ })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByTestId("model-picker-tab:api:claude"));
     const ids = [...document.querySelectorAll('[role="option"] [data-model-id]')].map((node) => node.getAttribute("data-model-id"));
     expect(ids).toEqual(catalogChatModelIds("claude"));
-    expect(ids).toEqual(expect.arrayContaining(["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]));
-    expect(document.querySelector('[role="option"][aria-selected="true"]')).toBeNull();
-    expect(api.listLlmModels).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("option", { name: new RegExp(ids[0]!) }));
+    expect(setFallbackChain).toHaveBeenCalledWith([{ provider: "claude", model: ids[0], midConversation: true }]);
   });
 
   it("offers only catalog models in release order on a newly connected route", async () => {
@@ -893,7 +754,7 @@ describe("LlmTab provider cards", () => {
   it("keeps a saved selection outside the catalog without selecting a replacement", async () => {
     const { hooks } = await renderTab(makeApi({ hasApiKey: storedKeysFor("openai") }), { model: "saved-private-model" });
     expect(await chooserModelIds()).toContain("saved-private-model");
-    expect(chooserOption("saved-private-model")).toHaveAttribute("data-state", "checked");
+    expect(chooserOption("saved-private-model")).toHaveAttribute("aria-selected", "true");
     expect(hooks.selectApiVendorModel).not.toHaveBeenCalled();
   });
 
@@ -1034,6 +895,21 @@ describe("LlmTab provider cards", () => {
     await waitFor(() => expect(screen.getByTestId(TEST_IDS.llmModelSelect))
       .toHaveTextContent(t("llmTab.modelPlaceholderPickConnected")));
     expect(await chooserModelIds()).toContain(model);
+  });
+
+  it("shows no card for a selected preset that is not installed, and lets another model be chosen", async () => {
+    const model = "lab/listed-model";
+    const { api } = profileApi({ vendors: { openrouter: { model }, "openai-compatible": { baseUrl: "http://127.0.0.1:4000/v1" } } }, {
+      hasApiKey: storedKeysFor("openrouter"),
+      listLlmModels: vi.fn(() => new Promise<LlmModelListResult>(() => {})),
+    });
+    const { hooks } = await renderTab(api, { vendor: "openai-compatible", model: "", baseUrl: "http://127.0.0.1:4000/v1", hasKey: false, marketplaceProviderPresetId: "gone-router" });
+    await waitFor(() => expect(screen.getByTestId(TEST_IDS.llmModelSelect))
+      .toHaveTextContent(t("llmTab.modelPlaceholderPickConnected")));
+    expect(document.querySelector("[data-connection-row*=gone-router]")).toBeNull();
+    expect(await chooserModelIds()).toContain(model);
+    fireEvent.click(chooserOption(model));
+    expect(hooks.selectApiVendorModel).toHaveBeenCalledWith("openrouter", model);
   });
 
   it("opens the full model list when a deep link asks for the chooser", async () => {
@@ -1376,6 +1252,28 @@ describe("LlmTab provider cards", () => {
     expect(Boolean(row.queryByTestId(`llm-tab:model-reasoning:${model}`))).toBe(reasoning);
   });
 
+  it.each([
+    { reasoningEfforts: undefined, unstated: true },
+    { reasoningEfforts: ["low", "medium", "high"], unstated: false },
+  ])("marks a Claude model the catalog does not know only while its list states no levels: $reasoningEfforts", async ({ reasoningEfforts, unstated }) => {
+    const model = "claude-opus-99";
+    const { api } = profileApi({ vendors: { claude: { model } }, modelListCache: {
+      [llmModelListCacheKey("claude")]: {
+        vendor: "claude", models: [model], endpoint: "https://api.anthropic.com/v1/models",
+        modelEntries: [{ id: model, ...(reasoningEfforts ? { reasoningEfforts, imageInput: true } : {}) }], fetchedAt: new Date(0).toISOString(),
+      },
+    } }, {
+      hasApiKey: storedKeysFor("claude"),
+      listLlmModels: vi.fn(() => new Promise<LlmModelListResult>(() => {})),
+    });
+    await renderTab(api, { vendor: "claude", model });
+    expect(await chooserModelIds()).toContain(model);
+    const row = within(chooserOption(model));
+    expect(Boolean(row.queryByTestId(`llm-tab:model-reasoning-unstated:${model}`))).toBe(unstated);
+    expect(Boolean(row.queryByTestId(`llm-tab:model-reasoning:${model}`))).toBe(!unstated);
+    expect(Boolean(row.queryByTestId(`llm-tab:model-vision:${model}`))).toBe(!unstated);
+  });
+
   it("does not mark an OpenAI-compatible route, which plans no effort of its own", async () => {
     const model = "lab/unlisted-model";
     const { api } = profileApi({ vendors: { openrouter: { model } } }, {
@@ -1477,6 +1375,47 @@ describe("LlmTab provider cards", () => {
 
     const card = screen.getByTestId("llm-tab:connection:openai");
     expect(card).toContainElement(screen.getByTestId("llm-tab:save-providers"));
+  });
+
+  it("keeps a key field usable while a settings broadcast reads the stored keys again", async () => {
+    const answers: Array<ReturnType<typeof deferred<boolean>>> = [];
+    let hold = false;
+    const hasApiKey = vi.fn((vendor: string) => {
+      if (!hold) return Promise.resolve(vendor === "openai");
+      const answer = deferred<boolean>();
+      answers.push(answer);
+      return answer.promise;
+    });
+    const { api } = profileApi({ vendors: { openai: { model: "gpt-5.4" } } }, {
+      hasApiKey, getSettingsDefaults: vi.fn(async () => structuredClone(DEFAULT_SETTINGS)),
+    });
+    const editor = (reloadEpoch: number) => (
+      <SettingsEditorProvider api={api as never} modifiedOnly={false} reloadEpoch={reloadEpoch}>
+        <SettingsEditorFieldset><TabHarness api={api} props={{ vendor: "openai", model: "gpt-5.4" }} hooks={hooks} /></SettingsEditorFieldset>
+      </SettingsEditorProvider>
+    );
+    const hooks = makeHooks();
+    const view = render(editor(0));
+    fireEvent.click(await screen.findByTestId("llm-tab:connection:openai:toggle"));
+    const key = screen.getByTestId("llm-api-key-input");
+    await waitFor(() => expect(key).toBeEnabled());
+
+    hold = true;
+    await act(async () => { await api.updateSettings({ llm: { pinnedModels: [] } }); });
+    // A disabled field loses the keyboard in the browser, even when it is enabled again at once.
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    expect(key).toBeEnabled();
+    await act(async () => { for (const answer of answers.splice(0)) answer.resolve(false); });
+    expect(key).toBeEnabled();
+    await waitFor(() => expect(screen.getByTestId("llm-tab:api-key-status")).toHaveTextContent(t("llmTab.apiKeyNotSet")));
+
+    // A reload of the whole editor has no answer yet and still locks.
+    view.rerender(editor(1));
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    expect(key).toBeDisabled();
+    hold = false;
+    await act(async () => { for (const answer of answers.splice(0)) answer.resolve(true); });
+    await waitFor(() => expect(key).toBeEnabled());
   });
 
   it("gives a configured OpenAI key its own API row, apart from the subscription row", async () => {
@@ -1926,17 +1865,17 @@ describe("LlmTab grouped model search", () => {
       await user.keyboard("[ArrowDown]");
     }
     expect(await chooserModelIds()).toContain("plain-model");
-    const input = screen.getByRole("textbox", { name: t("llmTab.modelSearchAriaLabel") });
-    const list = screen.getByRole("listbox");
-    const ids = () => within(screen.getByRole("listbox")).queryAllByRole("option").map((option) =>
+    const input = screen.getByRole("searchbox", { name: t("modelPicker.searchPlaceholder") });
+    if (!user) fireEvent.click(screen.getByTestId("model-picker-tab:api:openrouter"));
+    const ids = () => within(screen.getByTestId("model-picker-list")).queryAllByRole("option").map((option) =>
       option.querySelector("[data-model-id]")?.getAttribute("data-model-id"));
     const search = (query: string) => fireEvent.change(input, { target: { value: query } });
-    return { ...result, api, input, list, ids, search };
+    return { ...result, api, input, ids, search };
   }
 
   it("groups upstream prefixes by readable labels, preserving order within each group", async () => {
-    const { list } = await openSearchCatalogue();
-    const provider = within(list).getByRole("group", { name: getVendorOption("openrouter").label });
+    await openSearchCatalogue();
+    const provider = providerSection("api:openrouter");
     for (const [vendorId, modelId] of [
       ["claude", "anthropic/claude-fixture"],
       ["gemini", "google/gemini-fixture:free"],
@@ -1946,8 +1885,8 @@ describe("LlmTab grouped model search", () => {
       expect(within(group).getAllByRole("option").some((option) =>
         option.querySelector(`[data-model-id="${modelId}"]`))).toBe(true);
     }
-    const labels = [...provider.querySelectorAll("[data-slot='select-label']")]
-      .slice(1).map((label) => label.textContent!)
+    const labels = [...provider.querySelectorAll("[data-model-group]")]
+      .map((label) => label.textContent!)
       .filter((label) => label !== t("llmTab.modelOtherGroup"));
     expect(labels).toEqual([...labels].sort((a, b) => a.localeCompare(b)));
     const group = within(provider).getByRole("group", { name: getVendorOption("openai").label });
@@ -1960,8 +1899,8 @@ describe("LlmTab grouped model search", () => {
   });
 
   it("places models without a prefix in the last subgroup labelled Other", async () => {
-    const { list, ids } = await openSearchCatalogue(false, [], undefined, [{ id: "zenith/model" }]);
-    const provider = within(list).getByRole("group", { name: getVendorOption("openrouter").label });
+    const { ids } = await openSearchCatalogue(false, [], undefined, [{ id: "zenith/model" }]);
+    const provider = providerSection("api:openrouter");
     const groups = within(provider).getAllByRole("group");
     const other = groups.at(-1)!;
     expect(other).toHaveAccessibleName(t("llmTab.modelOtherGroup"));
@@ -1969,35 +1908,35 @@ describe("LlmTab grouped model search", () => {
       .toHaveAttribute("data-model-id", "plain-model");
     expect(ids().at(-1)).toBe("plain-model");
     const labels = groups.slice(0, -1).map((group) =>
-      group.querySelector("[data-slot='select-label']")!.textContent!);
+      group.querySelector("[data-model-group]")!.textContent!);
     expect(labels).toEqual([...labels].sort((a, b) => a.localeCompare(b)));
   });
 
   it("merges equal upstream display names while preserving model order and search", async () => {
     const models = ["acme-labs/first", "acme_labs/second", "acme-labs/third"];
-    const { list, search, ids } = await openSearchCatalogue(false, [], undefined, models.map((id) => ({ id })));
-    const provider = within(list).getByRole("group", { name: getVendorOption("openrouter").label });
+    const { search, ids } = await openSearchCatalogue(false, [], undefined, models.map((id) => ({ id })));
+    const provider = providerSection("api:openrouter");
     const merged = within(provider).getByRole("group", { name: "Acme Labs" });
     expect(within(merged).getAllByRole("option").map((option) =>
       option.querySelector("[data-model-id]")?.getAttribute("data-model-id"))).toEqual(models);
     search("acme labs");
     expect(ids()).toEqual(models);
-    expect(within(provider).getAllByRole("group")).toHaveLength(1);
+    expect(within(providerSection("api:openrouter")).getAllByRole("group")).toHaveLength(1);
     search("acme_labs");
     expect(ids()).toEqual([models[1]]);
-    expect(within(provider).getByRole("group", { name: "Acme Labs" })).toBeInTheDocument();
+    expect(within(providerSection("api:openrouter")).getByRole("group", { name: "Acme Labs" })).toBeInTheDocument();
     search("third");
     expect(ids()).toEqual([models[2]]);
     search("");
-    const restored = within(provider).getByRole("group", { name: "Acme Labs" });
+    const restored = within(providerSection("api:openrouter")).getByRole("group", { name: "Acme Labs" });
     expect(within(restored).getAllByRole("option").map((option) =>
       option.querySelector("[data-model-id]")?.getAttribute("data-model-id"))).toEqual(models);
   });
 
   it("groups OpenRouter ~vendor latest aliases with the vendor and keeps their model IDs", async () => {
     const models = ["deepseek/deepseek-chat", "~deepseek/deepseek-chat-latest"];
-    const { list } = await openSearchCatalogue(false, [], undefined, models.map((id) => ({ id })));
-    const provider = within(list).getByRole("group", { name: getVendorOption("openrouter").label });
+    await openSearchCatalogue(false, [], undefined, models.map((id) => ({ id })));
+    const provider = providerSection("api:openrouter");
     expect(within(provider).queryByRole("group", { name: "~Deepseek" })).not.toBeInTheDocument();
     const group = within(provider).getByRole("group", { name: "DeepSeek" });
     expect(within(group).getAllByRole("option").map((option) =>
@@ -2015,7 +1954,7 @@ describe("LlmTab grouped model search", () => {
     await renderTab(api, { vendor, model: models[0], baseUrl: getVendorOption(vendor).baseUrlPlaceholder! });
     await settleModelListRequests();
     expect(await chooserModelIds()).toEqual([...models]);
-    const provider = screen.getByRole("group", { name: getVendorOption(vendor).label });
+    const provider = providerSection(`api:${vendor}`);
     expect(within(provider).queryAllByRole("group")).toHaveLength(0);
     expect(within(provider).getAllByRole("option")).toHaveLength(2);
   });
@@ -2035,10 +1974,12 @@ describe("LlmTab grouped model search", () => {
       });
       await settleModelListRequests();
       await chooserModelIds();
-      const flat = screen.getByRole("group", { name: getVendorOption("fireworks").label });
+      fireEvent.click(screen.getByTestId("model-picker-tab:api:fireworks"));
+      const flat = providerSection("api:fireworks");
       expect(within(flat).queryAllByRole("group")).toHaveLength(0);
       expect(within(flat).getAllByRole("option")).toHaveLength(2);
-      const grouped = screen.getByRole("group", { name: getVendorOption("together").label });
+      fireEvent.click(screen.getByTestId("model-picker-tab:api:together"));
+      const grouped = providerSection("api:together");
       for (const [label, model] of [["Acme", models[0]], ["Zenith", models[1]]] as const) {
         const group = within(grouped).getByRole("group", { name: label });
         expect(within(group).getAllByRole("option")).toHaveLength(1);
@@ -2075,16 +2016,16 @@ describe("LlmTab grouped model search", () => {
   });
 
   it("searches models across direct and gateway providers and keeps both grouping levels", async () => {
-    const { search, ids, list, hooks } = await openSearchCatalogue(true);
+    const { search, ids, hooks } = await openSearchCatalogue(true);
     search("  GPT  ");
     expect(ids()).toEqual(expect.arrayContaining([
       "gpt-direct-fixture", "openai/gpt-paid", "openai/gpt-tagged", "openai/gpt-gateway-fixture",
     ]));
     expect(ids().every((id) => id?.toLowerCase().includes("gpt"))).toBe(true);
     for (const vendor of ["openai", "openrouter", "requesty"]) {
-      expect(list.querySelector(`[data-model-provider="api:${vendor}"]`)).toHaveAccessibleName(getVendorOption(vendor).label);
+      expect(providerSection(`api:${vendor}`)).toHaveAccessibleName(`${getVendorOption(vendor).label} · ${t("modelPicker.kindApiKey")}`);
     }
-    const gateway = within(list).getByRole("group", { name: getVendorOption("requesty").label });
+    const gateway = providerSection("api:requesty");
     expect(within(gateway).getByRole("group", { name: getVendorOption("openai").label })).toBeInTheDocument();
     pickChooserOption("openai/gpt-gateway-fixture");
     await waitFor(() => expect(hooks.selectApiVendorModel).toHaveBeenCalledWith("requesty", "openai/gpt-gateway-fixture"));
@@ -2104,7 +2045,7 @@ describe("LlmTab grouped model search", () => {
     expect(hooks.selectApiVendorModel).not.toHaveBeenCalled();
     search("");
     expect(ids()).toEqual(allIds);
-    expect(chooserOption("openai/gpt-paid")).toHaveAttribute("data-state", "checked");
+    expect(chooserOption("openai/gpt-paid")).toHaveAttribute("aria-selected", "true");
   });
 
   it("matches display names, upstream labels, unknown prefixes, and gateway labels", async () => {
@@ -2148,7 +2089,6 @@ describe("LlmTab grouped model search", () => {
     const option = chooserOption("openai/gpt-paid");
     await user.hover(option);
     expect(input).toHaveFocus();
-    expect(option).toHaveClass("hover:bg-accent", "hover:text-accent-foreground");
     await user.keyboard("gpt");
     expect(input).toHaveValue("gpt");
     expect(input).toHaveFocus();
@@ -2176,28 +2116,17 @@ describe("LlmTab grouped model search", () => {
     expect(screen.getByTestId(TEST_IDS.llmModelSelect)).toHaveFocus();
   });
 
-  it("rolls back a pin when its settings write is refused", async () => {
-    const { api, list } = await openSearchCatalogue();
+  it("stars a model for the favorites tab and takes the star back when its settings write is refused", async () => {
+    const { api } = await openSearchCatalogue();
+    const star = () => screen.getByTestId("model-picker-star:api:openrouter::openai/gpt-paid");
+    fireEvent.click(star());
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { pinnedModels: ["openai/gpt-paid"] } }));
+    expect(star()).toHaveAttribute("aria-pressed", "true");
     api.updateSettings.mockResolvedValueOnce({ ok: false, error: "invalid-args" });
-    const option = within(list).getAllByRole("option").find((node) => node.querySelector('[data-model-id="openai/gpt-paid"]'));
-    assert.exists(option);
-    const pin = within(option).getByRole("button", { name: t("llmTab.modelPin") });
-    const id = pin.getAttribute("data-testid");
-    assert.exists(id);
-    fireEvent.click(pin);
-    await waitFor(() => expect(screen.getByTestId(id)).toHaveAttribute("aria-pressed", "false"));
+    fireEvent.click(star());
+    expect(star()).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() => expect(star()).toHaveAttribute("aria-pressed", "true"));
     expect(await screen.findByTestId("llm-settings-persist-error")).toHaveAttribute("role", "alert");
-  });
-
-  it("keeps matching pins first without duplicating them in provider groups", async () => {
-    const { list, search, ids } = await openSearchCatalogue(false, ["openai/gpt-tagged"]);
-    const pins = within(list).getByRole("group", { name: t("llmTab.modelPinnedGroup") });
-    expect(within(pins).getAllByRole("option")).toHaveLength(1);
-    search("free gpt");
-    expect(ids()).toEqual(["openai/gpt-tagged", "openai/gpt-fixture:free"]);
-    expect(ids().filter((id) => id === "openai/gpt-tagged")).toHaveLength(1);
-    search("google");
-    expect(within(list).queryByRole("group", { name: t("llmTab.modelPinnedGroup") })).toBeNull();
   });
 });
 
@@ -2213,6 +2142,8 @@ describe("LlmTab model chooser is the whole switch", () => {
     expect(screen.getByTestId("llm-tab:connection-blocked:claude"))
       .toHaveTextContent(/키|key|Schlüssel|clave|clé|キー|密钥/i);
     // The chooser is populated — by the provider that CAN answer, only.
+    // The menu hands focus back as it closes, which would dismiss a popover opened in the same moment.
+    await settleModelListRequests();
     const offered = await chooserModelIds();
     expect(offered).toContain("gemini-3.8-flash");
     expect(offered.some((id) => id.startsWith("claude"))).toBe(false);
@@ -2343,10 +2274,7 @@ describe("LlmTab model chooser is the whole switch", () => {
     expect(cardTitle).not.toBe("");
     expect(await chooserModelIds()).toContain("qwen-self-hosted");
 
-    // The open row, not the collapsed trigger mirroring it.
-    const column = within(chooserOption("qwen-self-hosted"))
-      .getByTestId("llm-tab:model-provider:qwen-self-hosted");
-    expect(column.textContent).toBe(cardTitle);
+    expect(chooserOption("qwen-self-hosted")).not.toHaveTextContent(/openai/i);
     expect(chooserGroupText("qwen-self-hosted")).toContain(cardTitle);
   });
 
@@ -2380,9 +2308,8 @@ describe("LlmTab model chooser is the whole switch", () => {
     });
 
     expect(await chooserModelIds()).toContain("acme-large");
-    const column = within(chooserOption("acme-large"))
-      .getByTestId("llm-tab:model-provider:acme-large");
-    expect(column.textContent).toBe("Acme Gateway");
+    expect(chooserOption("acme-large")).not.toHaveTextContent(/openai/i);
+    expect(chooserGroupText("acme-large")).toContain("Acme Gateway");
   });
 
   it("keeps an aggregator's sub-vendor on the model it serves", async () => {
@@ -2407,13 +2334,7 @@ describe("LlmTab model chooser is the whole switch", () => {
     });
 
     expect(await chooserModelIds()).toContain(ROUTED);
-    // The row offers its own saved model before any handshake, and the entry that names the sub-vendor arrives with the
-    // catalogue — so the column is read once that has landed.
-    await waitFor(() => expect(
-      within(chooserOption(ROUTED)).getByTestId(`llm-tab:model-provider:${ROUTED}`).textContent,
-    ).toBe("anthropic"));
-    // The group is still the row: the list is navigated by provider row, and only the leading column speaks for the individual
-    // model.
+    expect(chooserOption(ROUTED).closest("[role='group']")).toHaveAccessibleName(getVendorOption("claude").label);
     expect(chooserGroupText(ROUTED)).toMatch(/OpenRouter/i);
   });
 });
@@ -3934,8 +3855,8 @@ describe("subscription models in the unified chooser", () => {
     const cliDefault = t("llmTab.cliDefaultModel");
     expect(await chooserModelIds()).toEqual(expect.arrayContaining([cliDefault, "claude-sonnet-5-5"]));
     expect(chooserGroupText(cliDefault)).toMatch(/Claude/);
-    expect(screen.getAllByText("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("설정한 본인의 API 키로 청구됩니다.").length).toBeGreaterThan(0);
+    expect(chooserOption("gpt-5.4").closest("[data-model-provider]")).toHaveAccessibleDescription("설정한 본인의 API 키로 청구됩니다.");
+    expect(chooserOption(cliDefault).closest("[data-model-provider]")).toHaveAccessibleDescription("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
 
     pickChooserOption(cliDefault);
     // No model is sent: the CLI runs its own default.

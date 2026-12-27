@@ -1,3 +1,4 @@
+import { commandRefusedFromAfar } from "../components/slash-picker-data.js";
 import {
   useCallback,
   useRef,
@@ -29,15 +30,17 @@ import {
   findSessionByIdPrefix,
 } from "../../../shared/session-lookup.js";
 import type { TranslateFn } from "../../../i18n/translate.js";
+import { keepForNextComposer } from "../state/refused-conversation-drafts.js";
 import { parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
+import { chatSetup, openChatSetup } from "../utils/chat-setup.js";
 
 type Api = ReturnType<typeof getApi>;
 type ChatState = ReturnType<typeof useChatState>;
 type Sessions = ReturnType<typeof useCurrentSession>;
 type Settings = ReturnType<typeof useSettings>;
-type ComposeOutgoingFn = (raw: string) => ReturnType<typeof composeOutgoingUtil>;
+type ComposeOutgoingFn = (raw: string, attachments: Attachment[]) => ReturnType<typeof composeOutgoingUtil>;
 
 /**
  * The host answers a refused send with a resolved value, not a rejection:
@@ -90,14 +93,15 @@ export interface UseSendMessageDeps {
   /** The active route's input modalities, for the image gate. Optional: without them the catalog entry for the model's name decides. */
   llmRouteModalities?: Settings["llmRouteModalities"];
   llmReadyWithoutApiKey: Settings["llmReadyWithoutApiKey"];
-  /** Main's active chat model; null until the first snapshot. `kind: "none"` blocks the send and opens provider setup — the
-   * composer's own call to action — rather than handing the turn to a vendor default nobody chose. */
+  /** Main's active chat model; null until the first snapshot. `kind: "none"` blocks the send and opens what the
+   * composer's chip opens rather than handing the turn to a vendor default nobody chose. */
   activeChatModel: Settings["activeChatModel"];
   /** Canonical safe status and raw-image budget for the selected runtime. */
   subscriptionRuntimePolicy: Settings["subscriptionRuntimePolicy"];
   /** False until the active runtime selection has been read from settings. */
   settingsReady?: boolean;
   onOpenSettings: (tab?: string) => void;
+  onChooseModel?: () => void;
   setQuestion: Dispatch<SetStateAction<string>>;
   /** Tile-owned forward-ref cycle bridge. This hook WRITES it (`handleAskRef.current = handleAsk`) each render so the tile's
    * MCP-prompt path can read the latest handleAsk. Do NOT inline-break the cycle — the ref is the seam. */
@@ -146,7 +150,7 @@ export interface ComposerSendOptions {
   appSource?: string;
   /** The host-chrome template selection behind a plugin-prompt send; main resolves and validates it. */
   pluginPromptId?: string;
-  /** A confirmed suggestion runs independently of the composer. */
+  /** A confirmed suggestion runs independently of the composer: no draft, attachment or composer shortcut is used. */
   preserveComposer?: boolean;
   /** Notify the caller after the host accepts the send. */
   onAccepted?: () => void;
@@ -175,7 +179,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
     refreshSessions, attachments, setAttachments,
     llmVendor, llmModel, llmRouteModalities, llmReadyWithoutApiKey, activeChatModel, subscriptionRuntimePolicy,
     settingsReady = true,
-    onOpenSettings, setQuestion, handleAskRef,
+    onOpenSettings, onChooseModel, setQuestion, handleAskRef,
   } = deps;
 
   const nextRequestIdRef = useRef(0);
@@ -219,7 +223,11 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // Renderer only performs UX-level shortcuts for typed composer input. Main owns the authoritative trust-origin
       // classification.
 
-      if (mode === "default") {
+      if (mode === "default" && !opts?.preserveComposer) {
+        if (commandRefusedFromAfar(trimmed)) {
+          notifyRefused();
+          return;
+        }
         if (await handleCompactCommand(trimmed)) {
           if (debugStreamEnabled) debugLog("handleAsk", "skip:compact-command-handled");
           setQuestion("");
@@ -255,16 +263,16 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           return;
         }
       }
-      // No connected provider means no model: the draft stays put and the user lands where a provider is added.
-      if (activeChatModel?.kind === "none") {
-        onOpenSettings("llm");
-        notifyRefused();
-        return;
-      }
       // Once a subscription runtime is selected its verified chat capability is the only send gate. A stored API key belongs to
       // the inactive runtime and must never make this path sendable while login/verification is pending.
       if (subscriptionRuntimePolicy.subscriptionSelected && subscriptionRuntimePolicy.chatReady !== true) {
         onOpenSettings("llm");
+        notifyRefused();
+        return;
+      }
+      // No model to send to: the draft stays put and the user lands where the composer's chip leads.
+      if (activeChatModel?.kind === "none") {
+        openChatSetup(chatSetup(activeChatModel, false), { onChooseModel, onOpenSettings });
         notifyRefused();
         return;
       }
@@ -278,7 +286,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // provider input; normal files retain Ave's governed read-tool flow.
       // Missing/pending capability projections fail closed rather than relying
       // on an inactive API-key vendor setting.
-      const interactiveComposerSend = mode === "default";
+      const interactiveComposerSend = mode === "default" && !opts?.preserveComposer;
       const hasImageAttachment = interactiveComposerSend
         && attachments.some((attachment) => attachment.kind === "image");
       const hasFileAttachment = interactiveComposerSend
@@ -331,13 +339,13 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // left to put back. Restoring only the text would leave the draft carrying
       // `[Resource #1]` with no attachment behind it: a dangling reference that resends
       // as a marker the model cannot resolve, silently.
-      const draftAttachments = attachments;
       const clearComposer = !opts?.preserveComposer;
+      const draftAttachments = clearComposer ? attachments : [];
       if (clearComposer) setQuestion("");
       // Staged modes send the enveloped text VERBATIM — composeOutgoing's composer affordances (attachment markers, persona
       // prompt) belong to typed input only.
       const composed = mode === "default"
-        ? composeOutgoing(trimmed)
+        ? composeOutgoing(trimmed, draftAttachments)
         : composeImportedTriggerOutgoing(trimmed);
       const outgoing = composed.text;
       // The row holds the pasted text itself, as after a reload: editing it resends what the row holds.
@@ -363,6 +371,11 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         appendUserEntry(displayText, opts?.injectHint);
       }
       const pluginPromptId = mode === "plugin-prompt" ? opts?.pluginPromptId : undefined;
+      // The send resolves when its turn ends; the turn's first frame says the host took it.
+      const sendRequestId = mode === "default" ? crypto.randomUUID() : undefined;
+      const stopAdmissionWatch = sendRequestId === undefined || !opts?.onAccepted ? undefined : api.onChatStream((event) => {
+        if (event.type === "user_message" && event.sendRequestId === sendRequestId) notifyAccepted();
+      });
       try {
         const result = await api.chatSend(
           outgoing,
@@ -374,6 +387,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
             expectedSessionId: currentSessionId,
             ...(interrupt ? { interrupt: true } : {}),
             ...(pluginPromptId ? { pluginPromptId } : {}),
+            ...(sendRequestId ? { sendRequestId } : {}),
           },
         );
         const refusal = chatSendRefusal(result);
@@ -390,7 +404,9 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         if (!ownsHostStream()) return;
         notifyRefused();
         if (activeRequestRef.current !== request) return;
-        const restoreDraft = mode === "default";
+        const restoreDraft = interactiveComposerSend;
+        if (restoreDraft && err instanceof ChatSendRefusedError && err.code === "session-mismatch"
+          && keepForNextComposer(currentSessionId, q, draftAttachments)) return;
         if (currentSessionIdRef.current !== currentSessionId) {
           if (restoreDraft) {
             const parked = takeComposerDraft(currentSessionId);
@@ -444,6 +460,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           setQuestion((current) => (current.length > 0 ? current : q));
         }
       } finally {
+        stopAdmissionWatch?.();
         request.settled = true;
         const turnMatch = activeRequestRef.current === request;
         if (debugStreamEnabled) {
@@ -495,6 +512,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       subscriptionRuntimePolicy,
       settingsReady,
       onOpenSettings,
+      onChooseModel,
       setAttachments,
       setQuestion,
       t,

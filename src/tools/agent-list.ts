@@ -13,6 +13,10 @@ export interface AgentListToolDeps {
 export function createAgentListTool(deps: AgentListToolDeps): Tool {
   return createDynamicTool({
     name: "agent_list",
+    onDemand: {
+      when: t("be_onDemand.agent_list"),
+      searchWords: "helper sub-agent list running profiles 도우미 에이전트 목록",
+    },
     description: t("be_agentList.toolDescription"),
     source: "builtin",
     category: "read",

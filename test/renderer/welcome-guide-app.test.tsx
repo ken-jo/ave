@@ -83,6 +83,25 @@ describe("Welcome and Getting Started in the App", () => {
     expect(screen.getByTestId("welcome-dialog:continue")).toBeTruthy();
   });
 
+  it.each(["model-picker-connect", "model-quick-picker-more"])("stays behind the settings that %s opens from Welcome's model list", async (button) => {
+    const { api, emitTourStart, emitViewActivate } = await renderApp({ settings: {
+      ...MOCK_DEFAULT_SETTINGS,
+      activeChatModel: { kind: "none", reason: "no-model-selected" },
+      llm: { ...MOCK_DEFAULT_SETTINGS.llm, activeChatRuntime: { kind: "subscription", provider: "codex", model: "plan-large" } },
+    } });
+    await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
+    await act(async () => { emitTourStart(FIRST_BOOT_SCENARIO_ID); });
+    await act(async () => { fireEvent.click(await screen.findByTestId("welcome-dialog:choose-model")); });
+    await screen.findByTestId("model-quick-picker");
+    if (button === "model-picker-connect") await act(async () => { fireEvent.click(await screen.findByTestId("model-picker-tab:codex")); });
+    await act(async () => { fireEvent.click(await screen.findByTestId(button)); });
+    await waitFor(() => expect(document.querySelector('[data-settings-section="llm-providers"]')).not.toBeNull());
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId(TEST_IDS.welcomeDialog)).toBeNull();
+    await act(async () => { emitViewActivate("home"); });
+    expect(await screen.findByTestId("welcome-dialog:choose-model")).toBeTruthy();
+  });
+
   it.each(["guide shortcut", "Open Getting Started"] as const)("the %s on Welcome's step 2 finishes it first, then opens Getting Started in front with focus in it", async (how) => {
     const { api, emitTourStart } = await renderApp();
     await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());

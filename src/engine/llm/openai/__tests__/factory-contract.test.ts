@@ -135,7 +135,7 @@ describe("provider factory request ownership", () => {
     expect(text).not.toContain('"outputTokenLimit"');
     expect(openTextSession).toHaveBeenCalledWith(
       { kind: "subscription", provider: "codex", model: "native-selected" },
-      { tools },
+      { tools, continuation: true },
     );
     expect(provider.constructor.name).toBe("OpenAiProvider");
     expect(stop).toHaveBeenCalledOnce();

@@ -3,6 +3,7 @@ import { isTelemetryLevel, telemetryLevel, telemetryLevelFlags } from "../shared
 import { LlmProviderSettingsError } from "../shared/custom-provider.js";
 import { ACCESSIBILITY_SIGNAL_SETTING_KEYS, isAccessibilitySignalMode } from "../shared/accessibility-signals.js";
 import { isDocumentOpenMode, type DocumentSettings } from "../shared/document-settings.js";
+import { MAX_STORED_PINNED_MODELS } from "../shared/pinned-models.js";
 import { isEditorCommandSetting } from "../shared/editor-command.js";
 import { isWorkBoardToolApprovalSurface, type WorkBoardSettings } from "../shared/work-board-types.js";
 import {
@@ -38,7 +39,6 @@ import {
   type RetirementSuccessors,
 } from "../shared/alerts-types.js";
 import {
-  DEFAULT_LLM_VENDOR,
   getLlmVendorSettings,
   isLLMVendor,
   isMarketplaceEligibleLLMVendor,
@@ -155,9 +155,6 @@ function normalizeCompactionModelRoute(value: unknown): string {
 }
 
 /** Invalid subscription runtimes fall back to the API boundary without changing vendor secrets. */
-/** Cap pin lists to bound corrupted-profile rendering. */
-const MAX_PINNED_MODELS = 24;
-
 /** Keep only trimmed unique string ids in original order, within the cap. */
 function normalizePinnedModels(input: unknown): string[] {
   if (!Array.isArray(input)) return [];
@@ -169,7 +166,7 @@ function normalizePinnedModels(input: unknown): string[] {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     out.push(id);
-    if (out.length >= MAX_PINNED_MODELS) break;
+    if (out.length >= MAX_STORED_PINNED_MODELS) break;
   }
   return out;
 }
@@ -235,13 +232,8 @@ function isMarketplaceProviderPresetInstalled(
 function normalizeActiveMarketplaceProviderPresetId(
   provider: LLMVendor,
   requested: unknown,
-  installedProviderPresets: readonly MarketplaceInstalledProviderPreset[] | undefined,
 ): string | undefined {
-  if (provider !== "openai-compatible") return undefined;
-  if (!isMarketplaceProviderPresetId(requested)) return undefined;
-  return isMarketplaceProviderPresetInstalled(requested, installedProviderPresets)
-    ? requested
-    : undefined;
+  return provider === "openai-compatible" && isMarketplaceProviderPresetId(requested) ? requested : undefined;
 }
 
 function marketplaceProviderPresetForId(
@@ -358,8 +350,7 @@ function normalizeCachedModelListEntries(
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const record = raw as Partial<LlmModelListEntry>;
     const id = normalizeCachedModelListString(record.id);
-    if (!id || !allowed.has(id) || seen.has(id)) continue;
-    seen.add(id);
+    if (!id || seen.has(id)) continue;
     const entry: LlmModelListEntry = { id };
     const name = normalizeCachedModelListString(record.name);
     const provider = normalizeCachedModelListString(record.provider);
@@ -369,7 +360,11 @@ function normalizeCachedModelListEntries(
     const maxOutputTokens = normalizeCachedModelListNumber(record.maxOutputTokens);
     const inputModalities = normalizeCachedModelListStringArray(record.inputModalities);
     const outputModalities = normalizeCachedModelListStringArray(record.outputModalities);
+    // Outside the chat list only a model of another stated kind is kept.
+    if (!allowed.has(id) && (!outputModalities || outputModalities.includes("text"))) continue;
+    seen.add(id);
     const supportedParameters = normalizeCachedModelListStringArray(record.supportedParameters);
+    const reasoningEfforts = normalizeCachedModelListStringArray(record.reasoningEfforts);
     const pricing = normalizeCachedModelListPricing(record.pricing);
     const tags = normalizeCachedModelListTags(record.tags);
     if (name && name !== id) entry.name = name;
@@ -380,11 +375,16 @@ function normalizeCachedModelListEntries(
     if (maxOutputTokens !== undefined) entry.maxOutputTokens = maxOutputTokens;
     if (inputModalities) entry.inputModalities = inputModalities;
     if (outputModalities) entry.outputModalities = outputModalities;
+    const remoteHost = normalizeCachedModelListString(record.remoteHost);
+    if (remoteHost) entry.remoteHost = remoteHost;
     if (supportedParameters) entry.supportedParameters = supportedParameters;
+    if (reasoningEfforts) entry.reasoningEfforts = reasoningEfforts;
+    if (typeof record.reasoningCanBeOff === "boolean") entry.reasoningCanBeOff = record.reasoningCanBeOff;
+    if (record.imageInput === true) entry.imageInput = true;
     if (pricing) entry.pricing = pricing;
     if (tags) entry.tags = tags;
     entries.push(entry);
-    if (entries.length >= models.length) break;
+    if (entries.length >= MAX_CACHED_LLM_MODEL_IDS) break;
   }
   return entries.length > 0 ? entries : undefined;
 }
@@ -479,29 +479,20 @@ export function mergeLlmPatch(
     vendors[vendorId] = getLlmVendorSettings(vendors, vendorId);
   }
   // Coerce unknown stored providers before runtime consumers index vendor blocks.
-  const requestedProvider: LLMVendor = isLLMVendor(partial.provider)
+  const provider: LLMVendor = isLLMVendor(partial.provider)
     ? partial.provider
     : base.provider;
-  const provider = requestedProvider;
   const requestedMarketplaceProviderPresetId =
     partial.marketplaceProviderPresetId !== undefined
       ? partial.marketplaceProviderPresetId
       : base.marketplaceProviderPresetId;
-  let activeProvider = provider;
+  // A preset that is withheld or removed stays selected and serves nothing; no other provider takes its place unasked.
   const marketplaceProviderPresetId = normalizeActiveMarketplaceProviderPresetId(
     provider,
     requestedMarketplaceProviderPresetId,
-    installedProviderPresets,
   );
-  const removedActiveMarketplaceProviderPreset =
-    provider === "openai-compatible" &&
-    isMarketplaceProviderPresetId(requestedMarketplaceProviderPresetId) &&
-    !marketplaceProviderPresetId;
-  if (removedActiveMarketplaceProviderPreset) {
-    activeProvider = DEFAULT_LLM_VENDOR;
-  }
   // Clearing a preset must preserve the user's generic provider settings.
-  vendors[activeProvider] = getLlmVendorSettings(vendors, activeProvider);
+  vendors[provider] = getLlmVendorSettings(vendors, provider);
   const fallbackChain = (partial.fallbackChain ?? base.fallbackChain)
     .filter((entry) =>
       isLLMVendor(entry.provider) &&
@@ -510,12 +501,9 @@ export function mergeLlmPatch(
     // Only an explicit `true` marks a route for mid-conversation use.
     .map(({ provider, model, midConversation }) => ({ provider, model, ...(midConversation === true ? { midConversation } : {}) }));
   const isProviderSelectionAccepted = isLLMVendor(partial.provider)
-    && activeProvider === partial.provider
-    && !removedActiveMarketplaceProviderPreset
-    && (activeProvider !== "openai-compatible"
+    && (provider !== "openai-compatible"
       || !requestedMarketplaceProviderPresetId
-      || (typeof requestedMarketplaceProviderPresetId === "string"
-        && marketplaceProviderPresetId === requestedMarketplaceProviderPresetId.trim()));
+      || isMarketplaceProviderPresetInstalled(marketplaceProviderPresetId, installedProviderPresets));
   const modelListCache = normalizeLlmModelListCache(
     "modelListCache" in partial ? partial.modelListCache : base.modelListCache,
     installedProviderPresets,
@@ -523,7 +511,7 @@ export function mergeLlmPatch(
   const dismissedModelDeprecations = mergeModelDeprecationDismissals(base.dismissedModelDeprecations, partial.dismissedModelDeprecations);
   const normalized: LLMSettings = {
     activeChatRuntime,
-    provider: activeProvider,
+    provider,
     ...(marketplaceProviderPresetId ? { marketplaceProviderPresetId } : {}),
     vendors,
     streamSmoothing: base.streamSmoothing,
@@ -1003,6 +991,7 @@ export function normalizeSystem(input: unknown): SystemSettings {
   }
   const rawLaunchAtStartup = obj.launchAtStartup;
   acceptField(result, "launchAtStartup", rawLaunchAtStartup, isBooleanValue, "system", STORED_FIELD);
+  acceptField(result, "idleMemoryNoticeSeen", obj.idleMemoryNoticeSeen, isBooleanValue, "system", STORED_FIELD);
   const rawLaunchMinimized = obj.launchMinimized;
   acceptField(result, "launchMinimized", rawLaunchMinimized, isBooleanValue, "system", STORED_FIELD);
   acceptNormalizedField(
@@ -1098,6 +1087,8 @@ export function normalizeUpstreamProxy(input: unknown): UpstreamProxySettings {
   }
   if (typeof obj.bypass === "string" && obj.bypass.length <= 8192) result.bypass = obj.bypass;
   if (typeof obj.resolvesNames === "boolean") result.resolvesNames = obj.resolvesNames;
+  const before = Object.hasOwn(obj, "widenedFrom") ? obj.widenedFrom : obj.mode;
+  if (before === "off" || (before === "manual" && result.manualUrl !== "")) result.widenedFrom = before;
   return result;
 }
 

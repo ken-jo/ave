@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -33,7 +33,7 @@ describe("content absence across observers", () => {
   withSourceHostResources();
   const fixture = registerMutationAdmissionFixture();
   const cuts = ["before-bootstrap", "after-seal", "after-store-open"] as const;
-  const cases = [...payloads, { shape: "source-history" }, { shape: "source-state" }, { shape: "oauth-only" }].flatMap((evidence) =>
+  const cases = [...payloads, { shape: "source-state" }, { shape: "oauth-only" }].flatMap((evidence) =>
     cuts.map((cut) => ({ evidence, shape: evidence.shape, cut })));
 
   it.each(cases)("withholds $shape evidence discovered $cut", async ({ evidence, cut }) => {
@@ -48,16 +48,10 @@ describe("content absence across observers", () => {
       const ledger = join(packages, "ledger.json");
       const root = join(fixture.root, "marketplaces");
       const source = join(root, SOURCE_ID);
-      const current = join(source, "snapshots", `${CURRENT_PIN}.json`);
       const historical = join(source, "snapshots", `${PRIOR_PIN}.json`);
       const seedState = () => authority.writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({
         enabled: true, pinnedCommit: CURRENT_PIN,
       }));
-      const seedHistory = async () => {
-        await seedState();
-        await authority.writeAuthorityFileAtomicAtPath(current, "{}");
-        await authority.writeAuthorityFileAtomicAtPath(historical, "{}");
-      };
       const options = { userDataPath: fixture.root, sealLegacyMarketplace: true, encryption: ENCRYPTION };
       const settings = cut === "before-bootstrap" ? undefined : new SettingsService(options);
       const secrets = new SettingsService({ ...options, sealLegacyMarketplace: false });
@@ -78,7 +72,6 @@ describe("content absence across observers", () => {
           await fs.writeFile(path, file.data);
         }
       }
-      if (evidence.shape === "source-history") await seedHistory();
       if (evidence.shape === "source-state") await seedState();
       const hasOAuth = evidence.shape === "agent-plugin" || evidence.shape === "oauth-only";
       if (hasOAuth) await seed();
@@ -90,9 +83,11 @@ describe("content absence across observers", () => {
         await expect(openRetained()).rejects.toThrow();
         expect(live.content.hasRecoveryHold()).toBe(true);
       }
+      const removable = key !== undefined && !existsSync(ledger);
       const reopened = await recoveryRuntime(config, packages, manager);
       expect(reopened.view.marketplaceRecoveryPackages).toEqual(key ? [key] : []);
       expect(reopened.view.marketplaceRepairPackages).toBeUndefined();
+      expect(reopened.view.marketplaceInventoryHeld).toBe(removable ? undefined : true);
       expect(reopened.content.hasVerifiedInventory()).toBe(false);
       expect(reopened.content.hasRecoveryHold()).toBe(true);
       expect(await reopened.content.sweep()).toEqual([]);
@@ -103,7 +98,7 @@ describe("content absence across observers", () => {
         const required = { ...EMPTY_MARKETPLACE_POLICY, requiredInstalls: [
           { kind: "agent-plugin" as const, name: AGENT_NAME, source: SOURCE_ID },
         ] };
-        await expect(reopened.content.uninstall("agent-plugin", AGENT_NAME, required)).rejects.toThrow("recovery");
+        await expect(reopened.content.uninstall("agent-plugin", AGENT_NAME, required)).rejects.toThrow(removable ? "required by policy" : "recovery");
       }
       const selected = await contentLedgerOrigins(ledger, selections)();
       const readRules = vi.fn(async () => []);
@@ -116,7 +111,8 @@ describe("content absence across observers", () => {
         expect(await secrets.getSecret(OAUTH_KEY)).toBe("fixture-grant");
       }
 
-      await seedHistory();
+      await seedState();
+      await authority.writeAuthorityFileAtomicAtPath(historical, "{}");
       const sync = new SourceSyncer({ root, retainedCommits: retainedCommitsFrom([openRetained]) } as SourceSyncOptions);
       await expect((sync as unknown as { prune(id: string, pin: string, prev: null): Promise<void> }).prune(SOURCE_ID, CURRENT_PIN, null)).rejects.toThrow();
       expect(await fs.readFile(historical, "utf8")).toBe("{}");

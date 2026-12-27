@@ -8,7 +8,10 @@ import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.j
 import { useTranslation } from "../../../i18n/react.js";
 import type { SubscriptionPlanUsage } from "../../../shared/subscription-plan-usage.js";
 import { SubscriptionPlanUsageView } from "./SubscriptionPlanUsageView.js";
+import { hostPlatform } from "../utils/host-platform.js";
+import { InstallCommandRow } from "../components/InstallCommandRow.js";
 import {
+  installCommandsForPlatform,
   isSubscriptionRuntimeId,
   subscriptionRuntimeDescriptor,
   type SubscriptionConnectionState,
@@ -168,6 +171,7 @@ export const ERROR_MESSAGE_KEYS: Record<SubscriptionProviderErrorCode, string> =
   "subscription-runtime-native-required": "formatIpcError.subscriptionRuntimeNativeRequired",
   "subscription-runtime-unauthenticated": "formatIpcError.subscriptionRuntimeUnauthenticated",
   "subscription-runtime-release-metadata-unavailable": "formatIpcError.subscriptionRuntimeReleaseMetadataUnavailable",
+  "subscription-proxy-unusable": "formatIpcError.subscriptionProxyUnusable",
   "subscription-runtime-version-unsupported": "subscriptionProvidersSection.errorRuntimeVersionUnsupported",
   "subscription-runtime-incompatible": "subscriptionProvidersSection.errorRuntimeIncompatible",
   "subscription-login-in-progress": "subscriptionProvidersSection.errorLoginInProgress",
@@ -176,6 +180,11 @@ export const ERROR_MESSAGE_KEYS: Record<SubscriptionProviderErrorCode, string> =
   "subscription-logout-not-supported": "subscriptionProvidersSection.errorLogoutNotSupported",
   "subscription-chat-unavailable": "subscriptionProvidersSection.errorChatUnavailable",
   "subscription-model-not-supported": "formatIpcError.subscriptionModelNotSupported",
+  "subscription-sign-in-rejected": "be_streamCollector.subscriptionSignInRejected",
+  "subscription-usage-limit": "be_streamCollector.subscriptionUsageLimit",
+  "subscription-model-changed": "be_streamCollector.subscriptionModelChanged",
+  "subscription-request-declined": "be_streamCollector.providerRefusal",
+  "subscription-input-too-long": "be_errorClassifier.contextLengthExceeded",
   "subscription-operation-failed": "subscriptionProvidersSection.errorOperationFailed",
 };
 
@@ -255,6 +264,7 @@ export function SubscriptionAuthControls({
   const cliFound = discovered && hasRuntimeSelection && !cliNeedsUpdate && runtime !== "unavailable";
   const showGuidance = Boolean(descriptor.installGuidance)
     && (cliMissing || cliNeedsUpdate || cliNeedsNativeInstall || cliUnauthenticated || (!discovered && needsRuntimeSelection));
+  const installCommands = descriptor.installGuidance ? installCommandsForPlatform(descriptor.installGuidance, hostPlatform()) : [];
   const checking = provider.refreshPending === true || provider.busyAction === "refresh";
   // A found CLI that could not be used for another reason (a probe that failed to run, an auth status it could not read)
   // gets the same way back.
@@ -424,18 +434,17 @@ export function SubscriptionAuthControls({
           ) : null}
           {cliNeedsNativeInstall ? (
             <div className="space-y-1" data-testid={`subscription-provider:${descriptor.id}:migration-commands`}>
-              <code className="block select-all break-all rounded bg-background px-2 py-1 font-mono text-foreground">claude install</code>
-              <code className="block select-all break-all rounded bg-background px-2 py-1 font-mono text-foreground">npm uninstall -g @anthropic-ai/claude-code</code>
+              {installCommands.filter((entry) => entry.migration).map((entry) => (
+                <InstallCommandRow key={entry.commandIndex} place={{ runtimeId: descriptor.id, commandIndex: entry.commandIndex }} command={entry.command} testIdPrefix={`subscription-provider:${descriptor.id}`} />
+              ))}
             </div>
           ) : null}
           <dl className="space-y-1">
-            {descriptor.installGuidance.commands.map((entry) => (
-              <div key={entry.label}>
-                <dt className="font-medium text-foreground">{entry.label}</dt>
+            {installCommands.filter((entry) => !entry.migration).map((entry) => (
+              <div key={entry.commandIndex}>
+                <dt className="font-medium text-foreground">{entry.label ?? t("subscriptionProvidersSection.installScript")}</dt>
                 <dd>
-                  <code className="block select-all break-all rounded bg-background px-2 py-1 font-mono text-foreground">
-                    {entry.command}
-                  </code>
+                  <InstallCommandRow place={{ runtimeId: descriptor.id, commandIndex: entry.commandIndex }} command={entry.command} testIdPrefix={`subscription-provider:${descriptor.id}`} />
                 </dd>
               </div>
             ))}

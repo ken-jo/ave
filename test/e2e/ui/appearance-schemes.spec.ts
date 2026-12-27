@@ -144,19 +144,21 @@ test('all schemes keep status, line, selection and diff colors readable in the b
         }));
       } finally { probe.remove(); }
     }, [...surfaceNames, ...statusNames, 'ui-line', 'foreground', 'selection-bg', 'selection-fg']);
+    const selectionAlpha = await mainWindow.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--selection-wash-alpha')));
+    expect(selectionAlpha, `${scheme.id}: selection alpha`).toBeGreaterThan(0);
     const ratio = (a: number[], b: number[]) => {
       const x = relativeLuminance(a as [number, number, number]);
       const y = relativeLuminance(b as [number, number, number]);
       return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
     };
+    const washed = (top: string, under: string, alpha: number) => colors[top]!.map((channel, index) => channel * alpha + colors[under]![index]! * (1 - alpha));
     for (const surface of surfaceNames) {
       for (const status of statusNames) expect(ratio(colors[status]!, colors[surface]!), `${scheme.id}: ${status}/${surface}`).toBeGreaterThanOrEqual(4.5);
       expect(ratio(colors['ui-line']!, colors[surface]!), `${scheme.id}: line/${surface}`).toBeGreaterThanOrEqual(3);
+      expect(ratio(colors['selection-fg']!, washed('selection-bg', surface, selectionAlpha)), `${scheme.id}: selection/${surface}`).toBeGreaterThanOrEqual(4.5);
       for (const status of ['success', 'destructive']) {
-        const wash = colors[status]!.map((channel, index) => channel * 0.15 + colors[surface]![index]! * 0.85);
-        expect(ratio(colors.foreground!, wash), `${scheme.id}: diff ${status}/${surface}`).toBeGreaterThanOrEqual(4.5);
+        expect(ratio(colors.foreground!, washed(status, surface, 0.15)), `${scheme.id}: diff ${status}/${surface}`).toBeGreaterThanOrEqual(4.5);
       }
     }
-    expect(ratio(colors['selection-fg']!, colors['selection-bg']!), `${scheme.id}: selection`).toBeGreaterThanOrEqual(4.5);
   }
 });

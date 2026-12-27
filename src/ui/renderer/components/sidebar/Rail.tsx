@@ -82,7 +82,7 @@ export function Rail({ project, launchers, views, footer, selectedId }: RailProp
       <SelectionPlate ref={plateRef} className="rounded-nested" />
       <div className="flex flex-col items-center gap-1">{project}</div>
       <div className="mt-2 flex flex-col items-center gap-1" data-testid="sidebar-rail-launchers">{launchers}</div>
-      <div className="my-2 h-px w-6 shrink-0 bg-border" aria-hidden="true" />
+      {views ? <div className="my-2 h-px w-6 shrink-0 bg-border" aria-hidden="true" /> : null}
       <div className="flex min-h-0 flex-col items-center gap-1" data-testid="sidebar-rail-views">{views}</div>
       <div className="mt-auto flex flex-col items-center gap-1 pt-2" data-testid="sidebar-rail-footer">{footer}</div>
     </nav>

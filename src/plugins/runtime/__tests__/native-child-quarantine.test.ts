@@ -206,7 +206,8 @@ describe("native plugin child quarantine through the runtime", () => {
     routeNative(runtime, release);
     let settled = false;
     const starting = runtime.startAll().then(() => { settled = true; });
-    await vi.waitFor(() => expect(child.dispose).toHaveBeenCalledOnce());
+    await Promise.race([child.disposing, starting]);
+    expect(child.dispose).toHaveBeenCalledOnce();
     // The construct refusal has arrived, but the runtime is not told until termination is established.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(settled).toBe(false);
@@ -257,7 +258,8 @@ describe("native plugin child quarantine through the runtime", () => {
     await expect(runtime.call("native_quarantine_ping")).resolves.toBe("pong");
     // A runtime fault: the supervisor stream fails. Disposal starts but never reaches the session's onClosed.
     child.failCompletion(new Error("Supervisor stream fault"));
-    await vi.waitFor(() => expect(child.dispose).toHaveBeenCalledOnce());
+    await child.disposing;
+    expect(child.dispose).toHaveBeenCalledOnce();
     const withdrawing = deferred<void>();
     const remove = runtime.prepareRuntimeRemoval.bind(runtime);
     vi.spyOn(runtime, "prepareRuntimeRemoval").mockImplementation((...args) => {
@@ -375,7 +377,7 @@ describe("native plugin child quarantine through the runtime", () => {
     expect(confinement()).toBe("windows-mxc");
     // The child's own exit is a revocation of its authority: the marker leaves at once, before disposal settles.
     children[0]!.finish({ exitCode: 0, timedOut: false });
-    await vi.waitFor(() => expect(children[0]!.dispose).toHaveBeenCalled());
+    await children[0]!.disposing;
     expect(confinement()).toBe("not-spawned");
     // A replacement's handshake publishes its own marker; the old withdrawal cannot clear it.
     await expect(runtime.restartPlugin(PLUGIN_ID)).resolves.toBe("started");

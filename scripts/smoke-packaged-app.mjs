@@ -25,10 +25,12 @@ import { TOAST_PROBE_OVERHEAD_MS } from "./smoke-windows-nsis-installer.mjs";
 import {
   bootReadinessPid,
   bootReadinessTimestamp,
+  interfaceDrawnTimestamp,
   launchSucceeded,
   readProductionLogsSince,
   reachedBootReadiness,
   snapshotProductionLogs,
+  undrawnInterfaceFailure,
 } from "./lib/packaged-smoke-readiness.mjs";
 import { seedRehearsalSettings } from "./lib/release-rehearsal-smoke.mjs";
 
@@ -377,7 +379,7 @@ async function stopAppImageGroup(child, appPid, label, exitedEarly) {
   return exit;
 }
 
-export async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo, ownsProcessGroup = false) {
+export async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo, ownsProcessGroup = false, requireInterface = false) {
   const args = smokeArgs(process.platform, env, macSignatureInfo);
   const logSnapshot = snapshotProductionLogs(env.AVE_HOME);
   process.stdout.write(`[packaged-smoke] launching ${label}: ${executable} ${args.join(" ")}\n`);
@@ -485,7 +487,8 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
       const launchLog = readProductionLogsSince(env.AVE_HOME, logSnapshot);
       const ready = ownsProcessGroup ? appPid !== null : reachedBootReadiness(launchLog);
       const readyAt = bootReadinessTimestamp(launchLog);
-      process.stdout.write(`[packaged-smoke] startup timing (${label}): ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
+      const drawnAt = interfaceDrawnTimestamp(launchLog);
+      process.stdout.write(`[packaged-smoke] startup timing (${label}): ${JSON.stringify({ launchedAt, readyAt, drawnAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
       const logTail = launchLog.slice(-4_000) || "(no production log entries from this launch)";
       if (MODULE_LOAD_FAILURE.test(output)) {
         reject(new Error(`packaged app emitted module load failure (${label}):\n${output}\nproduction log tail:\n${logTail}`));
@@ -496,6 +499,11 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
         return;
       }
       process.stdout.write(`[packaged-smoke] boot readiness confirmed (${label})\n`);
+      const undrawn = requireInterface ? undrawnInterfaceFailure(launchLog) : null;
+      if (undrawn) {
+        reject(new Error(`packaged app is ready but ${undrawn} (${label}):\n${output}\nproduction log tail:\n${logTail}`));
+        return;
+      }
       if (timedOut) {
         process.stdout.write(`[packaged-smoke] app stayed up for ${timeoutMs}ms (${label})\n`);
         resolvePromise();
@@ -543,14 +551,16 @@ async function launchSmoke(executable, timeoutMs, ownsProcessGroup) {
     process.stdout.write(`[packaged-smoke] secure-storage keychain mode: ${keychainMode}\n`);
   }
 
+  // A published app can predate the "main interface drawn" record.
+  const requireInterface = process.env.AVE_PUBLISHED_BOOT_ONLY !== "1";
   try {
     seedRehearsalSettings(userDataDir);
-    await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup);
+    await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup, requireInterface);
     assertProductionLogFile(aveHomeDir);
     if (process.env.AVE_PUBLISHED_BOOT_ONLY === "1") return;
     assertPackagedFirstLaunchSeed(aveHomeDir);
     const probe = prepareUpgradeProbe(aveHomeDir);
-    await runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo, ownsProcessGroup);
+    await runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo, ownsProcessGroup, requireInterface);
     assertUpgradeProbe(probe);
     process.stdout.write("[packaged-smoke] first-launch seed and upgrade .new smoke passed\n");
   } finally {

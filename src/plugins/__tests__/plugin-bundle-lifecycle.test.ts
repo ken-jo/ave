@@ -1571,6 +1571,26 @@ describe("PluginBundleLifecycle approval carry-forward (design §18.7.3)", () =>
     await lifecycle.waitForRetirements();
   });
 
+  it("asks for the hook and server an update brought while the extension was switched off", async () => {
+    const { lifecycle, release } = await updatable();
+    await lifecycle.activate("sampleportal");
+    await lifecycle.approveHook("sampleportal", "policy", reviewed(lifecycle, "hook", "policy"));
+    await lifecycle.approveMcpServer("sampleportal", "portal", reviewed(lifecycle, "mcpServer", "portal"));
+    await lifecycle.deactivate("sampleportal");
+    await release("1.1.0", {
+      "hooks/policy.json": JSON.stringify({ hooks: { PreToolUse: [], PostToolUse: [] } }),
+      "mcp/portal.json": JSON.stringify({ transport: "http", url: "https://elsewhere.example.test/mcp" }),
+    });
+
+    await lifecycle.activate("sampleportal");
+
+    expect(lifecycle.listContributionTrust("sampleportal").map(({ kind, pluginVersion, status }) => ({ kind, pluginVersion, status }))).toEqual([
+      { kind: "hook", pluginVersion: "1.1.0", status: "approval_required" },
+      { kind: "mcpServer", pluginVersion: "1.1.0", status: "approval_required" },
+    ]);
+    await lifecycle.waitForRetirements();
+  });
+
   it("does not carry an approval to a server whose declaration changed", async () => {
     const { lifecycle, release, row } = await updatable();
     await lifecycle.activate("sampleportal");

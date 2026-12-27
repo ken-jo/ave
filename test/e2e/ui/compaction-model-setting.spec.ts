@@ -5,7 +5,7 @@ import type { AveApi } from '../../../src/ui/renderer/types.js';
 test.use({ seedLlmProvider: 'openai', seedLlmVendors: { openai: { model: 'gpt-5.4-mini' } } });
 
 test('compaction applies a connected route immediately and retains unavailable selections', async ({ app, mainWindow, t }, testInfo) => {
-  const settings = await openInlineSettings(app, mainWindow, 'llm');
+  const settings = await openInlineSettings(app, mainWindow, 'agent-setup');
   const picker = settings.getByTestId('compaction-model');
   await expect(picker).toBeEnabled();
   const selected = await settings.evaluate(async () => {
@@ -16,6 +16,7 @@ test('compaction applies a connected route immediately and retains unavailable s
     return model;
   });
   await picker.click();
+  await settings.getByTestId(`model-picker-tab:api:${selected.route?.vendor}`).click();
   await settings.getByRole('option').filter({ has: settings.locator('[data-model-id]', { hasText: selected.model }) }).first().click();
   await expect.poll(() => settings.evaluate(async () => {
     const api = (window as unknown as { aveApi: AveApi }).aveApi;

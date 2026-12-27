@@ -6,7 +6,7 @@ System mode selects the saved scheme matching `prefers-color-scheme` and updates
 
 ## Schemes and rendering
 
-The committed palette data lives under [`theme/schemes/`](../../src/ui/renderer/theme/schemes/). Attribution and licences ship from [`resources/licenses/appearance`](../../resources/licenses/appearance/) through the packaged resources inventory. Builds do not fetch schemes. Each scheme supplies the terminal background, foreground, cursor, selection, and sixteen ANSI colours.
+The committed palette data lives under [`theme/schemes/`](../../src/ui/renderer/theme/schemes/). Attribution and licences ship from [`resources/licenses/appearance`](../../resources/licenses/appearance/) through the packaged resources inventory. Builds do not fetch schemes. Each scheme supplies the terminal background, foreground, cursor, selection, and sixteen ANSI colours. A scheme whose terminal selection is too faint as the app's translucent text selection names another colour of its palette in `selection`; the terminal keeps its own.
 
 The theme resolver derives the UI surface ladder with OKLCH mixing. Text and line lightness are adjusted without changing the palette hue: muted and body-size status text reach 4.5:1, while `ui-line` reaches 3:1 on every text-bearing surface, and selection and diff text reach 4.5:1. The [scheme tests](../../src/ui/renderer/theme/__tests__/schemes.test.ts) verify page, card, popover, inset, secondary, accent, message, input, code, and depth surfaces. The resolver throws if the permitted text lightness cannot reach the threshold. UI components consume the existing semantic HSL tokens through Tailwind utilities rather than palette literals.
 

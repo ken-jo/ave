@@ -125,6 +125,8 @@ export interface MessageMeta {
     pluginId?: string;
     mcpServerId?: string;
     uiPayload?: import("../../mcp/types.js").McpUiPayload;
+    /** What the safety filter says about the result, for the person only. */
+    safetyFilter?: import("../../shared/safety-filter.js").SafetyFilterMark;
     /** Stopped by the user mid-flight — a deliberate halt, not a failure. */
     cancelled?: boolean;
   };
@@ -159,6 +161,9 @@ export interface MessageMeta {
    * which never stores image bytes), the wire sends a text placeholder in its place, the same either way.
    */
   imageShown?: true;
+  /** On a saved tool result: its image was still being sent when the row was saved, and image bytes are never saved. The
+   * next restore stops sending the signed thinking after the row, which was produced with the image, and drops the mark. */
+  imageNotSaved?: true;
   /**
    * How many of this user row's leading images the request sends as the text placeholder instead, because the
    * request reached its image bound. Metadata only: the row keeps its parts, the projection replaces them.
@@ -192,8 +197,8 @@ export interface MessageMeta {
    */
   hostContextState?: Record<string, string>;
   /**
-   * SHA-256 of the system prompt a request ending on this row was sent with, written when it differs from the latest
-   * one in history. A resumed session compares its first system prompt against it.
+   * SHA-256 of the system prompt and tool definitions a request ending on this row was sent with, written when it differs from the latest
+   * one in history. A resumed session compares its first request against it.
    */
   systemPromptSha256?: string;
   /** Compact boundary marker (idempotency + revert anchor) */
@@ -317,7 +322,15 @@ export interface MessageMeta {
  */
 export interface ThinkingBlock {
   thinking: string;
-  signature: string;
+  signature?: string;
+  /** Encrypted payload of a `redacted_thinking` block, which has neither text nor a signature. */
+  redactedData?: string;
+  /**
+   * How much of the row's text (characters) and how many of its tool calls the response held before this block; omitted
+   * when none. The provider checks a block against what came before it, so it goes back in the same place.
+   */
+  textBefore?: number;
+  callsBefore?: number;
 }
 
 /**
@@ -335,7 +348,7 @@ export type UserContentPart =
 
 export type GenericMessage =
   | { role: "user"; content: string | UserContentPart[]; meta?: MessageMeta }
-  | { role: "assistant"; content: string; thought?: string; thinkingBlocks?: ThinkingBlock[]; toolCalls?: ToolCallBlock[]; meta?: MessageMeta;
+  | { role: "assistant"; content: string; thought?: string; /** Who wrote `thought`, when that vendor wants it back (see `replayedReasoningContent`). */ thoughtVendor?: LLMVendor; thinkingBlocks?: ThinkingBlock[]; toolCalls?: ToolCallBlock[]; meta?: MessageMeta;
     }
   | { role: "tool_result"; toolUseId: string; toolName?: string; content: string; isError?: boolean; image?: ToolResultImage; meta?: MessageMeta;
     };
@@ -452,6 +465,10 @@ export interface ToolCallBlock {
   category?: ToolCategory;
   pluginId?: string;
   mcpServerId?: string;
+  /** The model reached this tool through call_tool, and the provider is sent the call that way again. Host-side only. */
+  via?: "call_tool";
+  /** What the model wrote to call_tool, when it was not `{ name, arguments: {…} }`. Host-side only. */
+  viaInput?: Record<string, unknown>;
   /**
    * Present only when the provider's arguments for this call were not a usable
    * object. Host-side only, like the origin fields above. `input` is `{}` in
@@ -517,6 +534,8 @@ export interface ToolSchema {
 
 export type StreamEvent =
   | { type: "text_delta"; text: string }
+  /** The whole answer text of this request so far; the provider took back a part it had already sent. */
+  | { type: "text_replaced"; text: string }
   | { type: "reasoning_delta"; text: string }
   | {
       type: "tool_call";
@@ -533,6 +552,8 @@ export type StreamEvent =
       /** Separate non-billable subscription telemetry for this provider round. */
       subscriptionUsage?: SubscriptionUsageTelemetry;
       thinkingBlocks?: ThinkingBlock[];
+      /** Set when this vendor wants the response's plain reasoning back with later requests. */
+      thoughtVendor?: LLMVendor;
     }
   | {
       type: "error";
@@ -706,6 +727,8 @@ export interface StreamTurnParams {
   onRequestControls?: (controls: RequestGenerationControls) => void;
   /** Explicit catalog identity used by this route's reasoning decision. */
   catalogModel?: string;
+  /** The first try of a caller that goes elsewhere when no connection comes about, so the client must not repeat it by itself. */
+  singleTry?: true;
   /** Client-side stream smoothing (word/char chunking via Vercel smoothStream). */
   streamSmoothing?: StreamSmoothing;
   /** Enable extended thinking / reasoning (Claude Sonnet 4.5+, Opus 4+). */
@@ -830,11 +853,7 @@ export interface ProviderConfig {
   apiKey: string;
   model?: string;
   baseUrl?: string;
-  /**
-   * Optional fetch implementation for SDK-backed providers that need the
-   * Electron main-process network stack. Production boot currently wires this
-   * only for Azure Foundry private-endpoint host mappings.
-   */
+  /** The host transport every model call goes through; a call without it is refused. */
   fetch?: typeof fetch;
   /**
    * Live retirement evidence for this route, reread on every wire attempt. A route with no listing that could prove

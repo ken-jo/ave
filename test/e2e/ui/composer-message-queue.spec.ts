@@ -140,7 +140,7 @@ test('queue reorder keeps row focus and updates accessible positions', async ({ 
   await expect(texts).toHaveText(["second queued", "first queued", "third queued"]);
 });
 
-test('focused composer outline stays inside the queue panel edges, and a narrow queue keeps its row text', async ({ mainWindow }) => {
+test('focused composer line stays inside the queue panel edges, and a narrow queue keeps its row text', async ({ mainWindow }) => {
   await mainWindow.waitForFunction(
     () => typeof (window as unknown as { __ave_message_queue_store__?: { add?: unknown } })
       .__ave_message_queue_store__?.add === "function",
@@ -155,32 +155,38 @@ test('focused composer outline stays inside the queue panel edges, and a narrow 
   const texts = panel.locator('[data-testid="message-queue-row-text"]');
   await expect(texts).toHaveCount(2);
 
-  // The focus outline is inset: its outer edge is the frame's own edge, which lines up with the queue panel above it.
+  // The focus line is the frame's own border, so its outer edge lines up with the queue panel above it.
   await mainWindow.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`).focus();
-  const outline = await mainWindow.evaluate((main) => {
+  const line = await mainWindow.evaluate((main) => {
     const frame = document.querySelector<HTMLElement>(`${main}[data-testid="composer-frame"]`);
     const queue = document.querySelector<HTMLElement>(`${main}[data-testid="message-queue-panel"]`);
     if (!frame || !queue) throw new Error("composer frame or queue panel not rendered");
     const style = getComputedStyle(frame);
     const f = frame.getBoundingClientRect();
     const q = queue.getBoundingClientRect();
-    const offset = parseFloat(style.outlineOffset);
-    const width = parseFloat(style.outlineWidth);
+    const probe = document.createElement('span');
+    probe.style.color = 'hsl(var(--ui-line))';
+    frame.append(probe);
+    const uiLine = getComputedStyle(probe).color;
+    probe.remove();
     return {
       focused: frame.matches(':focus-within'),
-      style: style.outlineStyle,
-      width,
-      outerLeft: f.left - (offset + width),
-      outerRight: f.right + (offset + width),
+      outline: style.outlineStyle,
+      width: style.borderTopWidth,
+      color: style.borderTopColor,
+      uiLine,
+      left: f.left,
+      right: f.right,
       queueLeft: q.left,
       queueRight: q.right,
     };
   }, MAIN);
-  expect(outline.focused).toBe(true);
-  expect(outline.style).not.toBe('none');
-  expect(outline.width).toBe(2);
-  expect(Math.abs(outline.outerLeft - outline.queueLeft)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs(outline.outerRight - outline.queueRight)).toBeLessThanOrEqual(0.5);
+  expect(line.focused).toBe(true);
+  expect(line.outline).toBe('none');
+  expect(line.width).toBe('1px');
+  expect(line.color).toBe(line.uiLine);
+  expect(Math.abs(line.left - line.queueLeft)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(line.right - line.queueRight)).toBeLessThanOrEqual(0.5);
 
   // A four-tile layout leaves the composer about 235 px. The panel is a size container, so constrain the dock column
   // to that width and measure the real layout: the mode chip drops to its glyph and the text keeps the width.

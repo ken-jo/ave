@@ -1,15 +1,11 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { computeComposerPlaceholder } from "../composer-placeholder.js";
 import type { SuggestedRepliesSnapshot } from "../../hooks/use-suggested-replies.js";
 
-/** The preload platform bridge the renderer reads. Absent in jsdom by default, which is the same answer a non-macOS host
- * gives, so the darwin case has to plant it rather than assume it. */
+/** jsdom names no Mac, which reads as a keyboard with Ctrl. */
 function setPlatform(isDarwin: boolean | undefined): void {
-  if (isDarwin === undefined) {
-    delete window.avePlatform;
-    return;
-  }
-  window.avePlatform = { isDarwin, windowControls: isDarwin ? "native" : "trailing" };
+  vi.restoreAllMocks();
+  if (isDarwin !== undefined) vi.spyOn(navigator, "userAgent", "get").mockReturnValue(isDarwin ? "Macintosh; Intel Mac OS X 10_15_7" : "Windows NT 10.0; Win64; x64");
 }
 
 afterEach(() => {
@@ -35,7 +31,7 @@ describe("computeComposerPlaceholder", () => {
   it("API 키 부재 시 안내 문구가 최우선", () => {
     expect(
       computeComposerPlaceholder({
-        hasApiKey: false,
+        setup: "key",
         streaming: false,
         suggestedReplies: ACTIVE,
       }),
@@ -45,28 +41,17 @@ describe("computeComposerPlaceholder", () => {
   it("shows one short placeholder while a response runs", () => {
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: true,
         suggestedReplies: EMPTY,
       }),
     ).toBe("메시지 작성");
   });
 
-  it("승인 카드가 composer 를 덮으면 큐 안내 대신 승인 대기 안내", () => {
-    expect(
-      computeComposerPlaceholder({
-        hasApiKey: true,
-        streaming: true,
-        awaitingApproval: true,
-        suggestedReplies: EMPTY,
-      }),
-    ).toBe("승인 카드에 답할 때까지 메시지는 대기합니다");
-  });
-
   it("suggested-replies 가 활성 (text != null, !dismissed) 이면 placeholder 가 빈 문자열", () => {
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: ACTIVE,
       }),
@@ -76,7 +61,7 @@ describe("computeComposerPlaceholder", () => {
   it("suggested-replies 가 dismissed 된 경우는 기본 placeholder 복귀", () => {
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: DISMISSED,
       }),
@@ -87,7 +72,7 @@ describe("computeComposerPlaceholder", () => {
     setPlatform(true);
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: EMPTY,
       }),
@@ -99,7 +84,7 @@ describe("computeComposerPlaceholder", () => {
     setPlatform(false);
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: EMPTY,
       }),
@@ -110,7 +95,7 @@ describe("computeComposerPlaceholder", () => {
     setPlatform(undefined);
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: EMPTY,
       }),
@@ -121,7 +106,7 @@ describe("computeComposerPlaceholder", () => {
     // Even in a transient mixed state, the ghost owns the textarea hint.
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: true,
         suggestedReplies: ACTIVE,
       }),

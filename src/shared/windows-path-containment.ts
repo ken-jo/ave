@@ -1,6 +1,10 @@
 import { win32 as winPath } from "node:path";
 
+// A drive path without `/`, a second colon, an empty part, or a `.` or `..` part: normalizing returns it unchanged.
+const NORMAL_DRIVE_PATH = /^[A-Za-z]:(?:\\(?!\.{1,2}(?:\\|$))[^\\/:]+)+$/u;
+
 export function foldPath(path: string): string {
+  if (NORMAL_DRIVE_PATH.test(path)) return path.toLowerCase();
   const normalized = winPath.normalize(path).replace(/[\\/]+$/, "");
   return (normalized.endsWith(":") ? `${normalized}\\` : normalized).toLowerCase();
 }

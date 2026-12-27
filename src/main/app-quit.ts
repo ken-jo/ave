@@ -33,6 +33,7 @@ import { stopWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.j
 import { stopWindowsHomeBoundaryRuns } from "../shared/ave-home.js";
 import { disposeBrowserUploads } from "./browser/browser-upload.js";
 import { closeBrowserCodeStandbys } from "./browser/browser-code-standby.js";
+import { endMxcStartWatches } from "../permissions/mxc-start-watch.js";
 import { drainMxcHolderLifetimes, sealMxcHolderLifetimeAdmission } from "../permissions/mxc-holder-lifetime.js";
 
 // How long a quit waits for running turns to record themselves as interrupted. Their rows are already on disk as they happen (the turn journal), so this
@@ -123,6 +124,7 @@ export function runShutdownHooks(): void {
   shutdownHooksRan = true;
   // Idle browser code standbys end at quit, and none starts after it.
   closeBrowserCodeStandbys();
+  endMxcStartWatches();
   for (const hook of shutdownHooks) runShutdownHook(hook);
 }
 

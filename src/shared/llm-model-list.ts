@@ -46,7 +46,15 @@ export type LlmModelListEntry = {
   maxOutputTokens?: number;
   inputModalities?: string[];
   outputModalities?: string[];
+  /** The host a local server says it passes this model's requests on to. */
+  remoteHost?: string;
   supportedParameters?: string[];
+  /** The effort levels the provider's own list states for a model it also states accepts adaptive thinking. */
+  reasoningEfforts?: string[];
+  /** Whether the provider's own list states that a request may switch the model's reasoning off. */
+  reasoningCanBeOff?: boolean;
+  /** The provider's own list states that the model takes images. Kept apart from `inputModalities`, which outranks the catalog. */
+  imageInput?: true;
   pricing?: LlmModelListPricing;
   tags?: {
     free?: boolean;
@@ -60,7 +68,9 @@ export type LlmModelListCacheEntry = {
   baseUrl?: string;
   credentialScope?: string;
   endpoint: string;
+  /** What the route lists for chat. */
   models: string[];
+  /** Metadata for `models`, then the route's models of another stated kind (embedding, decision), which `models` leaves out. */
   modelEntries?: LlmModelListEntry[];
   /** Set when this answer is the endpoint's whole list: the response carried no continuation marker and every id fit the cache. Only a complete listing
    * can prove a model gone (`resolveModelRetirement`); without it, including every entry written before this field existed, a missing id is unknown. */

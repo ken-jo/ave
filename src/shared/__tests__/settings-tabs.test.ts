@@ -139,6 +139,10 @@ describe("parseSettingsPath", () => {
   it("accepts a bare tab and reports no section", () => {
     expect(parseSettingsPath("permissions")).toEqual({ tab: "permissions" });
     expect(parseSettingsPath("remote-surfaces")).toEqual({ tab: "remote-surfaces" });
+    // Sections that moved to Agent setup open there from their old address.
+    for (const [old, section] of [["llm/llm-compaction", "llm-compaction"], ["llm/llm-memory-manager", "llm-memory-manager"], ["chat/memory-embeddings", "memory-embeddings"]] as const) {
+      expect(parseSettingsPath(old), old).toEqual({ tab: "agent-setup", section });
+    }
   });
 
   it("accepts a tab and one of its own sections", () => {

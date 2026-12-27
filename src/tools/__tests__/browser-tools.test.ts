@@ -561,6 +561,13 @@ describe("browser tools", () => {
     expect(JSON.stringify(requests[2]?.messages).split(handbackNote)).toHaveLength(2);
   });
 
+  it.each([[BROWSER_TOOL.snapshot, {}], [BROWSER_TOOL.execute, { code: "return 1" }]] as const)("%s refuses an unknown field itself, without a second note", async (name, input) => {
+    const result = await harness({}).run(name, { ...input, colour: "red" });
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("unexpected browser tool input field");
+    expect(result.output).not.toContain("[Input Note]");
+  });
+
   it("drains a Resume posted on the assembly stack before the first provider read", async () => {
     const h = harness();
     bindConversationRegistry(h.tabs);
@@ -4474,22 +4481,22 @@ describe("browser model tools wait for a browser surface", () => {
     }).modelTools;
   }
 
-  it("defers browser_search and browser_execute until the window shows a browser tab or pane", () => {
+  it("holds browser_search and browser_execute back, and shows them while the window has a browser tab or pane", () => {
     const state: { tabs: number; pane?: "browser" | "terminal" } = { tabs: 0 };
     const tools = modelTools(state);
     expect(tools.map((tool) => tool.name).sort()).toEqual([BROWSER_TOOL.execute, BROWSER_TOOL.search].sort());
-    const deferred = (sessionId: string) => tools.map((tool) => tool.deferredInSession?.(sessionId));
-    expect(deferred("host")).toEqual([true, true]);
+    const shown = (sessionId: string) => tools.map((tool) => tool.onDemand?.shownInSession?.(sessionId));
+    expect(shown("host")).toEqual([false, false]);
     // No window at all: nothing to act on yet.
-    expect(deferred("headless")).toEqual([true, true]);
+    expect(shown("headless")).toEqual([false, false]);
     state.pane = "terminal";
-    expect(deferred("host")).toEqual([true, true]);
+    expect(shown("host")).toEqual([false, false]);
     state.pane = "browser";
-    expect(deferred("host")).toEqual([false, false]);
+    expect(shown("host")).toEqual([true, true]);
     state.pane = undefined;
     state.tabs = 1;
-    expect(deferred("host")).toEqual([false, false]);
+    expect(shown("host")).toEqual([true, true]);
     // A sub-agent sees its origin's window.
-    expect(deferred("child")).toEqual([false, false]);
+    expect(shown("child")).toEqual([true, true]);
   });
 });

@@ -7,7 +7,7 @@ import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { HOME_FOLDER_REFUSED, resolveUserApprovalVerdict } from "../../../../shared/permissions-events.js";
 import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, editedRuleFor, useApprovalDecisionState } from "./ApprovalDecisionBar.js";
 import { ApprovalHelp } from "./ApprovalHelp.js";
-import { conversationAskDecisionModel, networkAnswer, networkDecisionModel, oneShotDecisionModel, ruleSaveErrorText, type ApprovalCardChoice, type ApprovalDecisionModel } from "./approval-decision.js";
+import { conversationAskDecisionModel, networkAnswer, networkDecisionModel, offeredRulesOnly, oneShotDecisionModel, ruleSaveErrorText, type ApprovalCardChoice, type ApprovalDecisionModel } from "./approval-decision.js";
 
 import { choiceOutcomeText, describeChoiceOutcome, egressBannerText, egressTargetLabel } from "./approval-choice-outcome.js";
 
@@ -126,8 +126,9 @@ function NetworkApprovalCard({
   decide: Decide;
 }): ReactElement {
   const { t } = useTranslation();
-  const model = request.explicitAskRule ? conversationAskDecisionModel(request.allowedChoices?.includes("allow-session") === true)
+  const full = request.explicitAskRule ? conversationAskDecisionModel(request.allowedChoices?.includes("allow-session") === true)
     : networkDecisionModel(payload, request.sessionId);
+  const model = request.offeredRulesOnly ? offeredRulesOnly(full) : full;
   const { answer, recording, error, warning } = useNetworkAnswer(request, decide, model);
   const state = useApprovalDecisionState(request.id);
   const [helpRequestId, setHelpRequestId] = useState<string | null>(null);

@@ -1,4 +1,5 @@
 // Keep subscription credentials, process transports, safe status projection, and shutdown within this main-process boundary.
+import { SubscriptionProxyError } from "./subscription-proxy.js";
 import { join } from "node:path";
 import type { OpenOAuthLogin } from "./oauth-login.js";
 import { claimPrivateOwnership } from "./codex-executable-location.js";
@@ -16,6 +17,7 @@ import {
   DEFAULT_SUBSCRIPTION_RUNTIME_CAPABILITIES,
   MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH,
   isSubscriptionRuntimeId,
+  isSubscriptionRuntimeProvableOnUse,
   normalizeSubscriptionUsageTelemetry,
   subscriptionRuntimeDescriptor,
   type SubscriptionChatRuntimeSelection,
@@ -55,6 +57,10 @@ import {
   type CodexConversationRuntimeOptions,
   type CodexConversationTokenUsage,
 } from "./codex-conversation-runtime.js";
+import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
+import { SUBSCRIPTION_SERVICE_FAILURE_CODES } from "./subscription-service-failure.js";
+import { isRecord } from "../shared/is-record.js";
+import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 import { catalogChatModelIds } from "../shared/model-catalog/vendor-models.js";
 import {
@@ -210,10 +216,8 @@ export class AcpSubscriptionRuntimeRegistry {
     const client = this.clients[provider];
     const previous = client.getConfiguredExecutable();
     const status = await client.setExecutable(pickerPath);
-    const canonicalPath = client.getConfiguredExecutable();
-    if (!canonicalPath) throw new Error("acp-subscription-missing-canonical-executable");
     try {
-      await this.configStore.setExecutable(provider, canonicalPath);
+      await this.configStore.setExecutable(provider, pickerPath);
     } catch (error) {
       if (previous) {
         await client.setExecutable(previous);
@@ -245,12 +249,12 @@ export class AcpSubscriptionRuntimeRegistry {
   ): Promise<AcpSubscriptionTextSession> {
     const mcpServers = validateAcpSubscriptionMcpServerConfigs(options.mcpServers);
     const directories = await this.prepareRuntime(provider);
-    const executablePath = this.clients[provider].getConfiguredExecutable();
-    if (!executablePath) throw new AcpSubscriptionRuntimeError("acp-runtime-not-configured");
+    const client = this.clients[provider];
+    if (!client.getConfiguredExecutable()) throw new AcpSubscriptionRuntimeError("acp-runtime-not-configured");
 
     const session = this.sessionClientFactory({
       provider,
-      executablePath,
+      resolveExecutable: () => client.checkedExecutable(),
       runtimeHome: directories.runtimeHome,
       workspaceDir: directories.workspaceDir,
       runtimeTempDir: directories.runtimeTempDir,
@@ -344,9 +348,6 @@ export class AcpSubscriptionRuntimeRegistry {
   }
 }
 
-const MAX_QUEUED_EVENTS = 256;
-const HOST_TOOL_ACCEPTED = "Ave accepted the host tool request and will provide its result in the next model round.";
-
 export type SubscriptionOpenAuthorizationUrl = OpenOAuthLogin;
 
 // A redacted audit observation: never include prompt, path, command, or RPC params.
@@ -354,6 +355,8 @@ export interface SubscriptionRuntimeAuditEvent {
   readonly provider: SubscriptionRuntimeId;
   readonly outcome: "host-request-rejected" | "model-fallback" | "session-failed";
   readonly requestKind?: string;
+  // A fixed code for why a session failed; never CLI output.
+  readonly reason?: string;
 }
 
 export type SubscriptionRuntimeAuditSink = (
@@ -387,6 +390,8 @@ export interface SubscriptionTextSessionOptions {
   // Settings-normalized parent selection for a transient sub-agent Codex candidate. It is considered only after the current live catalog rejects that
   // candidate; catalog lookup failures remain fail-closed.
   readonly fallbackSelection?: SubscriptionChatRuntimeSelection;
+  // A further model round of the message whose first round read the sign-in. Claude Code only: a CLI process per round must not repeat that read.
+  readonly continuation?: boolean;
 }
 
 interface CodexTextRuntimePaths {
@@ -398,7 +403,7 @@ interface CodexTextRuntimePaths {
 }
 
 // The part of the user-CLI locator the service drives; a seam for tests.
-type CodexRuntimeLocator = Pick<CodexUserRuntimeLocator, "resolve" | "lastKnownVersion" | "dispose">;
+type CodexRuntimeLocator = Pick<CodexUserRuntimeLocator, "resolve" | "lastKnownVersion">;
 
 export interface SubscriptionRuntimeServiceCreateOptions {
   readonly namespace?: FeatureNamespaceHandle;
@@ -584,6 +589,7 @@ function codexRuntimeErrorCode(
 // Maps every provider-specific failure to the stable renderer-safe union.
 export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntimeErrorCode {
   if (error instanceof SubscriptionRuntimeServiceError) return error.code;
+  if (error instanceof SubscriptionProxyError) return error.code;
   if (error instanceof ChatGptPlanRuntimeError) return error.code;
   if (error instanceof CodexUserRuntimeError) return codexRuntimeErrorCode(error.code);
   if (error instanceof CodexAppServerError) {
@@ -617,6 +623,10 @@ export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntim
       case "acp-runtime-unavailable":
       case "acp-runtime-invalid-executable":
         return "subscription-runtime-unavailable";
+      case "acp-runtime-version-unsupported":
+        return "subscription-runtime-version-unsupported";
+      case "acp-runtime-native-required":
+        return "subscription-runtime-native-required";
       case "acp-login-in-progress":
         return "subscription-login-in-progress";
       case "acp-login-failed":
@@ -630,8 +640,9 @@ export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntim
     }
   }
   if (error instanceof AcpSubscriptionSessionError) {
+    if (error.serviceFailure) return SUBSCRIPTION_SERVICE_FAILURE_CODES[error.serviceFailure];
     return error.code === "acp-session-authentication-required"
-      ? "subscription-chat-unavailable"
+      ? "subscription-sign-in-rejected"
       : "subscription-operation-failed";
   }
   if (error instanceof ClaudeCodeSubscriptionError) {
@@ -659,6 +670,20 @@ export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntim
         return "subscription-login-in-progress";
       case "claude-code-login-failed":
         return "subscription-login-failed";
+      case "claude-code-sign-in-rejected":
+        return "subscription-sign-in-rejected";
+      case "claude-code-usage-limit":
+        return "subscription-usage-limit";
+      case "claude-code-model-changed":
+        return "subscription-model-changed";
+      case "claude-code-request-declined":
+        return "subscription-request-declined";
+      case "claude-code-input-too-long":
+        return "subscription-input-too-long";
+      case "claude-code-model-unavailable":
+        return "subscription-model-not-supported";
+      case "claude-code-request-rejected":
+        return "subscription-chat-unavailable";
       default:
         return "subscription-operation-failed";
     }
@@ -684,7 +709,9 @@ function stableError(error: unknown): Error {
 // Preserve sanitized transport recovery facts; other diagnostic failures must invalidate the session safety proof and throw.
 function transportDiagnosticFailure(error: unknown): Extract<StreamEvent, { type: "error" }> | undefined {
   const providerError = projectedSubscriptionTransportDiagnosticsFromError(error);
-  return providerError && !providerError.transport
+  // A failure that the service names, such as a spent plan, is never a short rate limit.
+  const named = providerError?.classification === "rate-limit" && isRecord(error) && error.serviceFailure !== undefined;
+  return providerError && !providerError.transport && !named
     ? {
       type: "error",
       error: "Subscription runtime operation failed.",
@@ -713,68 +740,6 @@ function codexReportedSubscriptionUsage(
       : {}),
     ...(usage.modelContextWindow !== undefined ? { contextWindow: usage.modelContextWindow } : {}),
   });
-}
-
-// Bounded single-consumer bridge from callback-style Codex events.
-class SubscriptionEventQueue<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private waiter: {
-    resolve: (value: IteratorResult<T>) => void;
-    reject: (reason: Error) => void;
-  } | null = null;
-  private completed = false;
-  private failure: Error | null = null;
-
-  push(value: T): void {
-    if (this.completed || this.failure) return;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value, done: false });
-      return;
-    }
-    this.values.push(value);
-    if (this.values.length > MAX_QUEUED_EVENTS) {
-      this.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed"));
-    }
-  }
-
-  finish(): void {
-    if (this.completed || this.failure) return;
-    this.completed = true;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value: undefined as never, done: true });
-    }
-  }
-
-  fail(error: Error): void {
-    if (this.failure) return;
-    // A late native-host rejection or transport failure must invalidate a scheduled tool boundary rather than letting already-buffered events run.
-    this.completed = false;
-    this.values.length = 0;
-    this.failure = error;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.reject(error);
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: (): Promise<IteratorResult<T>> => {
-        const value = this.values.shift();
-        if (value !== undefined) return Promise.resolve({ value, done: false });
-        if (this.failure) return Promise.reject(this.failure);
-        if (this.completed) return Promise.resolve({ value: undefined as never, done: true });
-        return new Promise<IteratorResult<T>>((resolve, reject) => {
-          this.waiter = { resolve, reject };
-        });
-      },
-    };
-  }
 }
 
 class CodexSubscriptionTextSession implements SubscriptionTextSession {
@@ -820,7 +785,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
     if (this.stopped) throw new SubscriptionRuntimeServiceError("subscription-operation-failed");
     if (abortSignal?.aborted) throw abortError();
 
-    const queue = new SubscriptionEventQueue<StreamEvent>();
+    const queue = new SubscriptionEventQueue(() => new SubscriptionRuntimeServiceError("subscription-operation-failed"));
     let completed = false;
     let toolBoundary = false;
     let aborted = false;
@@ -838,8 +803,8 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         throw new SubscriptionRuntimeServiceError("subscription-operation-failed");
       }
       toolBoundary = true;
-      // Return the protocol response first, then end this remote turn. The engine executes the emitted call through its normal ToolExecutor and starts a fresh
-      // remote turn containing the Ave tool_result.
+      // End this remote turn. The engine executes the emitted call through its normal ToolExecutor and starts a fresh remote turn containing the Ave
+      // tool_result.
       setImmediate(() => {
         if (unsafeRequest) {
           queue.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed",
@@ -852,9 +817,16 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         queue.finish();
         void this.cancelActiveTurn().catch(() => undefined);
       });
-      return HOST_TOOL_ACCEPTED;
+      // An answer could let the runtime start another model request before the interrupt arrives. The interrupt ends the open call.
+      return new Promise<never>(() => undefined);
     });
 
+    const answer = new SubscriptionAnswerText();
+    const finishedItems = new Set<string>();
+    let openItem: string | null = null;
+    const pushAnswer = (events: readonly SubscriptionAnswerEvent[]) => {
+      if (!toolBoundary && !aborted) for (const event of events) queue.push(event);
+    };
     const turn = this.runtime.startTurn(
       {
         text,
@@ -865,8 +837,19 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
       },
       {
         onTextDelta: (event) => {
-          if (!toolBoundary && !aborted) queue.push({ type: "text_delta", text: event.delta });
+          if (finishedItems.has(event.itemId)) return;
+          // Codex does not announce every retry. A new message means that the open one will not be finished.
+          if (event.itemId !== openItem) pushAnswer(answer.settle(""));
+          openItem = event.itemId;
+          pushAnswer(answer.append(event.delta));
         },
+        onTextCompleted: (event) => {
+          if (finishedItems.has(event.itemId)) return;
+          finishedItems.add(event.itemId);
+          openItem = null;
+          pushAnswer(answer.settle(event.text));
+        },
+        onRequestRetried: () => pushAnswer(answer.settle("")),
         onReasoningDelta: (event) => {
           if (!toolBoundary && !aborted) queue.push({ type: "reasoning_delta", text: event.delta });
         },
@@ -904,7 +887,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
             : undefined;
           queue.push({
             type: "message_complete",
-            stopReason: "end_turn",
+            stopReason: result.stopReason ?? "end_turn",
             ...(subscriptionUsage ? { subscriptionUsage } : {}),
           });
           queue.finish();
@@ -919,7 +902,9 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         }
         queue.fail(result.status === "interrupted"
           ? abortError()
-          : stableError(result));
+          : result.serviceFailure
+            ? new SubscriptionRuntimeServiceError(SUBSCRIPTION_SERVICE_FAILURE_CODES[result.serviceFailure])
+            : stableError(result));
       },
       (error: unknown) => {
         if (aborted) {
@@ -993,11 +978,12 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     if (this.stopped) throw new SubscriptionRuntimeServiceError("subscription-operation-failed");
     if (abortSignal?.aborted) throw abortError();
 
-    const queue = new SubscriptionEventQueue<StreamEvent>();
+    const queue = new SubscriptionEventQueue(() => new SubscriptionRuntimeServiceError("subscription-operation-failed"));
     let completed = false;
     let toolBoundary = false;
     let aborted = false;
     let transportFailed = false;
+    let toolRoundDelivered = false;
     const onAbort = () => {
       if (aborted) return;
       aborted = true;
@@ -1020,9 +1006,11 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
         queue.push({ type: "tool_call", id: call.id, name: call.name, input: call.input });
         queue.push({ type: "message_complete", stopReason: "tool_use" });
         queue.finish();
+        toolRoundDelivered = true;
         void this.cancelActiveTurn().catch(() => undefined);
       });
-      return HOST_TOOL_ACCEPTED;
+      // An answer could let the agent start another model request before the cancel arrives. The cancel ends the open call.
+      return new Promise<never>(() => undefined);
     });
 
     void (async () => {
@@ -1041,6 +1029,8 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
           queue.fail(abortError());
           return;
         }
+        // The cancel that ends a delivered tool round rejects the prompt. The round may not be read to its end yet.
+        if (toolRoundDelivered && !this.isUnsafeHostRequest()) return;
         transportFailed = true;
         const diagnosticFailure = transportDiagnosticFailure(error);
         if (diagnosticFailure) {
@@ -1075,6 +1065,8 @@ type SubscriptionRuntimeCatalog = {
   models: SubscriptionRuntimeModel[];
 };
 
+type TurnProof = { readonly status: SubscriptionRuntimeStatus; readonly safetyEpoch: number };
+
 type CachedRead<T> = { readonly value: T; readonly expiresAt: number };
 
 function isSettledStatus(status: SubscriptionRuntimeStatus): boolean {
@@ -1092,13 +1084,13 @@ export class SubscriptionRuntimeService {
   private readonly cachedCatalogs = new Map<SubscriptionRuntimeId, CachedRead<SubscriptionRuntimeCatalog>>();
   private readonly readGenerationByProvider = new Map<SubscriptionRuntimeId, number>();
   private readonly mutationsInFlight = new Map<SubscriptionRuntimeId, number>();
+  private readonly turnProofs = new Map<SubscriptionRuntimeId, Promise<TurnProof>>();
   // Terminal per-instance guard for callers that retained a service reference during shutdown.
   private stopped = false;
   private stopPromise: Promise<void> | null = null;
 
   private constructor(
     private readonly codexClient: CodexAppServerClient,
-    private readonly codexRuntimeLocator: CodexRuntimeLocator,
     private readonly acpRegistry: AcpSubscriptionRuntimeRegistry,
     private readonly claudeCodeClient: ClaudeCodeSubscriptionClient,
     private readonly codexTextRuntimePaths: CodexTextRuntimePaths,
@@ -1185,7 +1177,6 @@ export class SubscriptionRuntimeService {
     });
     created = new SubscriptionRuntimeService(
       codexClient,
-      codexRuntimeLocator,
       registry,
       claudeCodeClient,
       Object.freeze({
@@ -1452,6 +1443,39 @@ export class SubscriptionRuntimeService {
     });
   }
 
+  // Turns that start together share one check: a second verify() would revoke the first turn's proof.
+  private proveForTurn(provider: SubscriptionRuntimeId): Promise<TurnProof> {
+    const running = this.turnProofs.get(provider);
+    if (running) return running;
+    const proof = this.checkAndProve(provider).finally(() => { this.turnProofs.delete(provider); });
+    this.turnProofs.set(provider, proof);
+    return proof;
+  }
+
+  private async checkAndProve(provider: SubscriptionRuntimeId): Promise<TurnProof> {
+    let safetyEpoch = this.safetyEpoch(provider);
+    let status = await this.getStatus(provider);
+    if (status.connection !== "connected") notifyStatusChanged(provider);
+    // A persisted selection survives app restart, while the in-memory safety proof intentionally does not. Re-prove only for an explicit model turn.
+    if (!status.capabilities.chat && isSubscriptionRuntimeProvableOnUse(status)) {
+      status = await this.verify(provider);
+      this.assertRunning();
+      safetyEpoch = this.safetyEpoch(provider);
+      if (status.capabilities.chat || status.connection !== "connected") notifyStatusChanged(provider);
+    } else {
+      // Only an older proof has to have outlived the read; the read itself drops one when the program's file changed.
+      this.assertSafetyEpochCurrent(provider, safetyEpoch);
+    }
+    return { status, safetyEpoch };
+  }
+
+  // The proof a further round of the same message relies on. A sign-out, a failed session or a failed status read leaves none.
+  private continuedProof(provider: SubscriptionRuntimeId): TurnProof | null {
+    if (!isClaudeCodeSubscriptionProviderId(provider)) return null;
+    const status = this.claudeCodeStatusProjection(this.claudeCodeClient.getCachedStatus());
+    return status.capabilities.chat ? { status, safetyEpoch: this.safetyEpoch(provider) } : null;
+  }
+
   // Opens one main-owned, Ave-governed session after rechecking availability.
   async openTextSession(
     selection: SubscriptionChatRuntimeSelection,
@@ -1477,22 +1501,18 @@ export class SubscriptionRuntimeService {
     ) {
       throw new SubscriptionRuntimeServiceError("subscription-chat-unavailable");
     }
-    let safetyEpoch = this.safetyEpoch(safeSelection.provider);
-    let status = await this.getStatus(safeSelection.provider);
-    if (status.connection !== "connected") notifyStatusChanged(safeSelection.provider);
-    this.assertSafetyEpochCurrent(safeSelection.provider, safetyEpoch);
-    // A persisted selection survives app restart, while the in-memory safety proof intentionally does not. Re-prove only for an explicit model turn.
-    if (!status.capabilities.chat && isConnectedAndReady(status)) {
-      status = await this.verify(safeSelection.provider);
-      this.assertRunning();
-      safetyEpoch = this.safetyEpoch(safeSelection.provider);
-      if (status.capabilities.chat || status.connection !== "connected") notifyStatusChanged(safeSelection.provider);
-    }
+    const { status, safetyEpoch } = (options.continuation ? this.continuedProof(safeSelection.provider) : null)
+      ?? await this.proveForTurn(safeSelection.provider);
     if (!status.capabilities.chat) throw new SubscriptionRuntimeServiceError("subscription-chat-unavailable");
 
     let effectiveSelection = safeSelection;
-    if (
-      (safeSelection.provider === "codex" || isClaudeCodeSubscriptionProviderId(safeSelection.provider))
+    if (isClaudeCodeSubscriptionProviderId(safeSelection.provider)) {
+      // Claude Code's model list is local; the status above already covers the account.
+      if (safeSelection.model !== undefined && !catalogChatModelIds("claude").includes(safeSelection.model)) {
+        throw new SubscriptionRuntimeServiceError("subscription-model-not-supported");
+      }
+    } else if (
+      safeSelection.provider === "codex"
       && (safeSelection.model !== undefined || safeFallbackSelection !== undefined)
     ) {
       // Persisted selections and transient sub-agent overrides bypass the renderer IPC. Re-enumerate against the current subscription-scoped catalog before
@@ -1536,10 +1556,9 @@ export class SubscriptionRuntimeService {
           ), safetyEpoch);
         }
         if (isClaudeCodeSubscriptionProviderId(effectiveSelection.provider)) {
-          const executable = await this.claudeCodeClient.verifiedRuntime();
           const paths = this.claudeCodeClient.getRuntimePaths();
           const runtime = this.createClaudeCodeConversationRuntime({
-            resolveRuntime: async () => executable,
+            resolveRuntime: () => this.claudeCodeClient.verifiedRuntime(),
             runtimeHome: paths.runtimeHome,
             workspaceDir: paths.workspaceDir,
             runtimeTempDir: paths.runtimeTempDir,
@@ -1602,7 +1621,6 @@ export class SubscriptionRuntimeService {
         this.acpRegistry.stopAll(),
         this.claudeCodeClient.stop(),
       ]);
-      await this.codexRuntimeLocator.dispose();
     })();
     return this.stopPromise;
   }
@@ -1676,6 +1694,8 @@ export class SubscriptionRuntimeService {
     status: { readonly runtime: SubscriptionRuntimeState; readonly connection: SubscriptionConnectionState },
   ): void {
     if (isConnectedAndReady(status)) return;
+    // Signed in but unproven contradicts no proof: a read like this must not cancel the one a turn is making.
+    if (!this.safelyVerified.has(provider) && isSubscriptionRuntimeProvableOnUse({ runtime: status.runtime, connection: status.connection })) return;
     // A cached projection carries the proof; only losing one makes it stale.
     if (this.safelyVerified.has(provider)) this.invalidateCachedReads(provider);
     this.revokeSafety(provider);
@@ -1777,9 +1797,10 @@ export class SubscriptionRuntimeService {
     this.emitAudit({ provider, outcome: "host-request-rejected", requestKind });
   }
 
-  private sessionFailed(provider: SubscriptionRuntimeId): void {
+  private sessionFailed(provider: SubscriptionRuntimeId, error: unknown): void {
     this.invalidateSafety(provider);
-    this.emitAudit({ provider, outcome: "session-failed" });
+    const reason = error instanceof ClaudeCodeSubscriptionError ? error.reason : undefined;
+    this.emitAudit({ provider, outcome: "session-failed", ...(reason === undefined ? {} : { reason }) });
   }
 
   private emitAudit(event: SubscriptionRuntimeAuditEvent): void {
@@ -1821,7 +1842,7 @@ export class SubscriptionRuntimeService {
           await session.cancelActiveTurn();
         } catch (error) {
           if (this.safetyEpochIsCurrent(session.provider, safetyEpoch)) {
-            this.sessionFailed(session.provider);
+            this.sessionFailed(session.provider, error);
           }
           throw stableError(error);
         }
@@ -1834,7 +1855,7 @@ export class SubscriptionRuntimeService {
           await session.stop();
         } catch (error) {
           if (this.safetyEpochIsCurrent(session.provider, safetyEpoch)) {
-            this.sessionFailed(session.provider);
+            this.sessionFailed(session.provider, error);
           }
           throw stableError(error);
         }
@@ -1878,7 +1899,7 @@ export class SubscriptionRuntimeService {
     } catch (error) {
       // User cancellation is an expected lifecycle event, not evidence that a previously verified subscription runtime became unsafe or unavailable.
       if (!isAbortError(error) && this.safetyEpochIsCurrent(session.provider, safetyEpoch)) {
-        this.sessionFailed(session.provider);
+        this.sessionFailed(session.provider, error);
       }
       throw stableError(error);
     }

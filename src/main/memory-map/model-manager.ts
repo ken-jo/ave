@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { renameDirectoryOnce } from '../../lib/transient-fs-lock-retry.js';
 import { openFeatureNamespace, type FeatureNamespaceHandle } from '../storage/feature-namespace.js';
 import { modelFolderIdentity } from './model-folder-identity.js';
-import { MODEL_FILES, LOCAL_MODEL_REVISION, modelFileUrl, type ModelFile } from './model-manifest.js';
+import { MODEL_FILES, LOCAL_MODEL_REVISION, type ModelFile } from './model-manifest.js';
 import type { MemoryModelStatus, MemoryModelError as ModelErrorCode } from '../../shared/memory-model.js';
 
 const MODEL_SLOT_PARENT = 'multilingual-e5-small';
@@ -61,7 +61,7 @@ export async function verifyModelFolder(folder: string, files: readonly ModelFil
 interface ModelManagerOptions {
   namespace?: FeatureNamespaceHandle;
   files?: readonly ModelFile[];
-  downloadFile?: (name: string, signal: AbortSignal) => Promise<Response>;
+  downloadFile: (name: string, signal: AbortSignal) => Promise<Response>;
   readPath: () => string | undefined;
   savePath: (path: string) => void | Promise<void>;
   onProgress?: (status: MemoryModelStatus) => void;
@@ -194,9 +194,7 @@ export class LocalModelManager {
       this.publish({ status: 'downloading', receivedBytes: 0, totalBytes: this.files.reduce((n, f) => n + f.bytes, 0), completedFiles: 0, totalFiles: this.files.length });
       for (const file of this.files) {
         signal.throwIfAborted();
-        const response = await (this.options.downloadFile
-          ? this.options.downloadFile(file.name, signal)
-          : fetch(modelFileUrl(file.name), { signal, redirect: 'follow' }));
+        const response = await this.options.downloadFile(file.name, signal);
         if (!response.ok || !response.body) throw new MemoryModelError('model-download-failed');
         const handle = await this.namespace.createFile(`${name}/${file.name}`);
         const hash = createHash('sha256');

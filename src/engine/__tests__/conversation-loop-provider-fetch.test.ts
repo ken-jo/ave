@@ -4,7 +4,7 @@ import type { LLMSettings } from "../../data/settings-store.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { llmModelListCacheKey, type LlmModelListCache } from "../../shared/llm-model-list.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
-import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import type { LLMProvider, LLMVendor, ProviderConfig } from "../llm/types.js";
 
@@ -23,6 +23,7 @@ async function loadProviderLoop(vendor: LLMVendor) {
 
 function makeLoopDeps(toolRegistry: ToolRegistry) {
   return {
+    providerFetch: unusedProviderFetch,
     systemPromptBuilder: { build: () => "system" },
     toolRegistry,
     memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
@@ -59,7 +60,8 @@ async function collectStream(iterable: AsyncIterable<unknown>,
     });
     settings.vendors["azure-foundry"].baseUrl =
       "https://aif.example.openai.azure.com/openai/v1/";
-    const llmFetch = vi.fn() as unknown as typeof fetch;
+    const hostFetch = vi.fn() as unknown as typeof fetch;
+    const providerFetch = vi.fn(() => hostFetch);
 
     await new ConversationLoop({
       settingsService: {
@@ -67,7 +69,7 @@ async function collectStream(iterable: AsyncIterable<unknown>,
         getSecret: () => "test-key",
       },
       ...makeLoopDeps(toolRegistry),
-      llmFetch,
+      providerFetch,
     } as unknown as ConstructorParameters<typeof ConversationLoop>[0]).whenProviderReady();
 
     expect(createProvider).toHaveBeenCalledWith(
@@ -76,12 +78,13 @@ async function collectStream(iterable: AsyncIterable<unknown>,
         apiKey: "test-key",
         model: "gpt-5.4-mini",
         baseUrl: "https://aif.example.openai.azure.com/openai/v1/",
-        fetch: llmFetch,
+        fetch: hostFetch,
       }),
     );
+    expect(providerFetch).toHaveBeenCalledWith("configured");
   });
 
-  it("does not pass the injected fetch to non-Azure providers", async () => {
+  it("passes the same host transport to a built-in vendor", async () => {
     const { createProvider, ConversationLoop } = await loadProviderLoop("openai");
 
     const toolRegistry = new ToolRegistry();
@@ -90,7 +93,8 @@ async function collectStream(iterable: AsyncIterable<unknown>,
       model: "gpt-5.4-mini",
     });
     settings.vendors.openai.baseUrl = "https://proxy.example.test/v1";
-    const llmFetch = vi.fn() as unknown as typeof fetch;
+    const hostFetch = vi.fn() as unknown as typeof fetch;
+    const providerFetch = vi.fn(() => hostFetch);
 
     await new ConversationLoop({
       settingsService: {
@@ -98,22 +102,19 @@ async function collectStream(iterable: AsyncIterable<unknown>,
         getSecret: () => "test-key",
       },
       ...makeLoopDeps(toolRegistry),
-      llmFetch,
+      providerFetch,
     } as unknown as ConstructorParameters<typeof ConversationLoop>[0]).whenProviderReady();
 
-    expect(createProvider).toHaveBeenCalledWith(
-      expect.not.objectContaining({
-        fetch: llmFetch,
-      }),
-    );
     expect(createProvider).toHaveBeenCalledWith(
       expect.objectContaining({
         vendor: "openai",
         apiKey: "test-key",
         model: "gpt-5.4-mini",
         baseUrl: "https://proxy.example.test/v1",
+        fetch: hostFetch,
       }),
     );
+    expect(providerFetch).toHaveBeenCalledWith("vendor");
   });
 
   it("creates OpenAI-compatible providers without an API key when a base URL is configured", async () => {
@@ -294,7 +295,7 @@ async function collectStream(iterable: AsyncIterable<unknown>,
       },
       ...makeLoopDeps(toolRegistry),
       // Supply the host transport so the guarded-fetch assertions exercise the real boundary.
-      networkFetch: unusedNetworkFetch,
+      providerFetch: unusedProviderFetch,
     } as unknown as ConstructorParameters<typeof ConversationLoop>[0]).whenProviderReady();
 
     const providerConfig = createProvider.mock.calls[0]?.[0];
@@ -531,7 +532,7 @@ async function collectStream(iterable: AsyncIterable<unknown>,
     const provider = await buildProvider({
       settingsService: { get: () => settings, getSecret },
       modelOverride: "fixture-primary",
-      networkFetch: unusedNetworkFetch,
+      providerFetch: unusedProviderFetch,
     } as unknown as Parameters<typeof buildProvider>[0]);
     assert(provider);
     const outcome = collectStream(provider.streamTurn({

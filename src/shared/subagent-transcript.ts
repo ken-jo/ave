@@ -1,4 +1,5 @@
 import type { SerializedHistoryMessage } from "./chat-history.js";
+import type { SubAgentModel } from "./subagent-events.js";
 
 /** An owner-scoped read of one persisted child transcript. */
 export interface SubAgentTranscriptRequest {
@@ -16,5 +17,6 @@ export type SubAgentTranscriptResult =
       title?: string;
       spawnId?: string;
       originToolUseId?: string;
+      model?: SubAgentModel;
     }
   | { ok: false; error?: string };

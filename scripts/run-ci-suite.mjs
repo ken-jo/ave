@@ -143,8 +143,7 @@ function traceableInputs(changes, trackedTests) {
 }
 
 // Follow helper readers and match paths before opening them to retain deleted or renamed targets.
-function testNamesChangedPath(test, changedPaths, readText) {
-  const fixtureChanged = changedPaths.some((path) => path.includes("/fixtures/"));
+function testReaches(test, readText, matches) {
   const seen = new Set();
   const pending = [test];
   while (pending.length > 0) {
@@ -153,9 +152,8 @@ function testNamesChangedPath(test, changedPaths, readText) {
     seen.add(path);
     const text = readText(path);
     if (typeof text !== "string") continue;
-    if (fixtureChanged && FIXTURE_DIRECTORY_LITERAL.test(text)) return true;
     const named = namedRepositoryPaths(path, text);
-    if (changedPaths.some((changed) => named.some((name) => namesChangedPath(name, changed)))) return true;
+    if (matches(text, named)) return true;
     for (const name of named) {
       const base = name.replace(MODULE_EXTENSION, "");
       for (const candidate of [name, ...HELPER_EXTENSIONS.flatMap((ext) => [`${base}${ext}`, `${base}/index${ext}`])]) {
@@ -168,14 +166,39 @@ function testNamesChangedPath(test, changedPaths, readText) {
   return false;
 }
 
+function testNamesChangedPath(test, changedPaths, readText) {
+  const fixtureChanged = changedPaths.some((path) => path.includes("/fixtures/"));
+  return testReaches(test, readText, (text, named) => (fixtureChanged && FIXTURE_DIRECTORY_LITERAL.test(text)) ||
+    changedPaths.some((changed) => named.some((name) => namesChangedPath(name, changed))));
+}
+
+/**
+ * Benchmarks run by hand. Nothing outside the directory imports them except the suites that name it, so a pull request
+ * runs those suites for a benchmark instead of the full suite. test/scripts/run-ci-suite.test.ts fails on any other importer.
+ */
+export const BENCHMARK_DIRECTORY = "scripts/perf/";
+
+const isBenchmarkEdit = ({ path, status, oldMode, newMode }) => path.startsWith(BENCHMARK_DIRECTORY) && isCanonicalGitPath(path) &&
+  newMode === "100644" && (status === "A" || (status === "M" && oldMode === newMode));
+
+// The benchmarks import each other, so a suite that names any of them runs for all of them.
+export function testNamesBenchmarks(test, readText) {
+  return testReaches(test, readText, (text, named) => text.includes(BENCHMARK_DIRECTORY.slice(0, -1)) ||
+    named.some((name) => namesChangedPath(name, BENCHMARK_DIRECTORY)));
+}
+
 // Related-test discovery returns null on failure, not an empty successful result.
 // Integration bases retain the best traced selection when coverage is uncertain.
-export function selectCiTests({ changes, trackedTests, mustRunTests, readText, discoverRelated, selectCatalog, baseRef }) {
+export function selectCiTests({ changes: allChanges, trackedTests, mustRunTests, readText, discoverRelated, selectCatalog, baseRef }) {
+  const changes = allChanges.filter((change) => !isBenchmarkEdit(change));
+  const benchmarks = allChanges.length - changes.length;
   const integrationBase = typeof baseRef === "string" && baseRef.startsWith("integration/");
   const testOnly = isTestOnlyDiff(changes);
   const scoped = integrationBase || testOnly;
   const fullReasons = [];
-  let fast = selectFastSourceChecks(changes);
+  let fast = changes.length === 0 && benchmarks > 0
+    ? { eligible: true, testFiles: [], relatedFiles: [], messageCatalogEntries: [] }
+    : selectFastSourceChecks(changes);
   if (!fast.eligible) {
     if (!scoped) return full(fast.reason);
     if (!testOnly) fullReasons.push(fast.reason);
@@ -244,7 +267,7 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
     const namesChange = testOnly || helper || spec
       ? testNamesChangedPath(test, changedPaths, readText)
       : changedPaths.some((changed) => namedRepositoryPaths(test, text).some((path) => namesChangedPath(path, changed)));
-    if (namesChange) textReaders.push(test);
+    if (namesChange || (benchmarks > 0 && testNamesBenchmarks(test, readText))) textReaders.push(test);
   }
 
   const traced = new Set([...fast.testFiles, ...related, ...textReaders]);
@@ -347,8 +370,9 @@ export function planCiSuite(eventName, { headRef, baseRef } = {}) {
   if (changes.reason) {
     return full(changes.reason);
   }
+  const changedPaths = [...new Set(changes.entries.map(({ path }) => path))];
   if (changes.entries.some(({ status }) => /^[RC]/u.test(status))) {
-    return full("the pull request renames or copies files");
+    return { ...full("the pull request renames or copies files"), changedPaths };
   }
   const testOnlyFiles = testOnlyFilesForDiff(changes.entries);
   const trackedTests = trackedVitestFiles();
@@ -394,17 +418,23 @@ export function planCiSuite(eventName, { headRef, baseRef } = {}) {
   });
   const rule = isCategoryMergeToMain(headRef, baseRef)
     ? (isTestOnlyDiff(changes.entries) ? "test-only category merge" : "category merge: affected checks") : `pull request into ${baseRef}`;
-  return { ...plan, reason: `${rule}; ${plan.reason}`, ...(traced && { tracedEvent: eventName }) };
+  return { ...plan, reason: `${rule}; ${plan.reason}`, ...(traced && { tracedEvent: eventName }), changedPaths };
 }
 
-// Only pull requests proven renderer-only omit native regression runners. Unknown
-// paths, broad plans and every other event retain all platforms.
+const RENDERER_DIRECTORIES = ["src/ui/renderer/", "src/components/", "src/i18n/messages/"];
+
+/** Whether every path is renderer code or message text, which no native test runs. */
+export function isRendererOnly(paths) {
+  return paths.length > 0 && paths.every((path) => path !== "src/ui/renderer/types.ts" && RENDERER_DIRECTORIES.some((prefix) => path.startsWith(prefix)));
+}
+
+// Only pull requests proven renderer-only omit native regression runners, however many
+// tests they reach. Unknown paths and every other event retain all platforms.
 export function platformChecksRequired(eventName, plan, changes, baseRef) {
   if (eventName !== "pull_request" || !Array.isArray(changes) || changes.some(({ status }) => /^[RC]/u.test(status))) return true;
   // A selected suite may require a platform job outside the integration shortcut.
   if (baseRef?.startsWith("integration/")) return plan.testOnlyFiles !== undefined;
-  if (plan.mode === "full" || changes.length === 0) return true;
-  return changes.some(({ path }) => path === "src/ui/renderer/types.ts" || !["src/ui/renderer/", "src/components/", "src/i18n/messages/"].some((prefix) => path.startsWith(prefix)));
+  return !isRendererOnly(changes.map(({ path }) => path));
 }
 
 function describeRun(plan, coverage) {

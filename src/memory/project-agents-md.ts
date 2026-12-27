@@ -197,7 +197,8 @@ function chainDirectories(top: string, bottom: string): string[] {
  * directory on the chain has a usable file. Never throws for the expected filesystem cases. */
 export function discoverProjectAgentsMd(
   projectRoot: string,
-  opts: { maxTotalBytes?: number; homeDir?: string } = {},
+  /** `folderOnly`: `projectRoot` is all there is; nothing above it is read or imported, also when it lies inside a repository. */
+  opts: { maxTotalBytes?: number; homeDir?: string; folderOnly?: boolean } = {},
 ): ProjectAgentsMd {
   return withLocalityDecision(() => {
     const maxTotalBytes = opts.maxTotalBytes ?? PROJECT_AGENTS_MD_MAX_TOTAL_BYTES;
@@ -205,7 +206,8 @@ export function discoverProjectAgentsMd(
     const canonicalProject = canonical(root);
     // A root that does not exist yet is watched itself, so its creation is noticed.
     if (!canonicalProject) return { projectRoot: root, layers: [], totalBytes: 0, watchedPaths: [root] };
-    const top = repositoryRoot(canonicalProject, opts.homeDir !== undefined ? canonical(opts.homeDir) : canonicalHome());
+    const top = opts.folderOnly ? canonicalProject
+      : repositoryRoot(canonicalProject, opts.homeDir !== undefined ? canonical(opts.homeDir) : canonicalHome());
     const seen = new Set<string>();
     const watched = new Set<string>();
     const found = chainDirectories(top, canonicalProject)
@@ -283,7 +285,7 @@ export async function discoverDirectoryInstructions(
   projectRoot: string,
   targetPath: string,
   attached: { has(relativePath: string): boolean },
-  opts: { homeDir?: string; gitIgnoreVerdicts?: GitIgnoreVerdicts } = {},
+  opts: { homeDir?: string; gitIgnoreVerdicts?: GitIgnoreVerdicts; folderOnly?: boolean } = {},
 ): Promise<ProjectAgentsMdLayer[]> {
   const scope = withLocalityDecision(() => {
     const canonicalProject = canonical(resolve(projectRoot));
@@ -300,7 +302,8 @@ export async function discoverDirectoryInstructions(
     if (!canonicalTarget || canonicalTarget === canonicalProject || !isWithin(canonicalProject, canonicalTarget)) {
       return undefined;
     }
-    const top = repositoryRoot(canonicalProject, opts.homeDir !== undefined ? canonical(opts.homeDir) : canonicalHome());
+    const top = opts.folderOnly ? canonicalProject
+      : repositoryRoot(canonicalProject, opts.homeDir !== undefined ? canonical(opts.homeDir) : canonicalHome());
     return { canonicalProject, canonicalTarget, top };
   });
   if (scope === undefined) return [];

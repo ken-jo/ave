@@ -1,6 +1,7 @@
 /** Share IDs only when multiple surfaces need them; component-local IDs remain literals. */
 export const TEST_IDS = {
   allowSessionButton: "allow-session-button",
+  appShell: "app-shell",
   approvalDock: "approval-dock",
   approvalDockQueueDepth: "approval-dock-queue-depth",
   approvalLaneCard: "approval-lane-card",

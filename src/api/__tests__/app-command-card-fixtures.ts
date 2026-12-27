@@ -20,7 +20,7 @@ export interface CardHostState {
   busy: Set<string>;
   system: { projectLabels: Record<string, string>; pinnedProjectRoots: string[]; archivedProjectRoots: string[] };
   counts: { streamingSessions: number; pathGrants: number; routines: number; detachableSessions: number };
-  plugin: { id: string; name: string; version: string; enabled: boolean; installed: boolean };
+  plugin: { id: string; name: string; version: string; enabled: boolean; enableKept?: boolean; installed: boolean };
 }
 
 /** Protects the test home, registers `<parent>/alice-app` as an additional project root and returns its path. */
@@ -81,7 +81,7 @@ export function cardHost() {
       }),
     },
     pluginRuntime: {
-      listPluginCards: () => (state.plugin.installed ? [{ id: state.plugin.id, name: state.plugin.name, version: state.plugin.version, loadStatus: "loaded" }] : []),
+      listPluginCards: () => (state.plugin.installed ? [{ id: state.plugin.id, name: state.plugin.name, version: state.plugin.version, loadStatus: "loaded", enableKept: state.plugin.enableKept }] : []),
       isPluginEnabled: (id: string) => id === state.plugin.id && state.plugin.enabled,
     },
     toolRegistry: {},

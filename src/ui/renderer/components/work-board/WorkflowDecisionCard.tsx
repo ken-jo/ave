@@ -106,6 +106,9 @@ export function WorkflowDecisionCard({ review, itemId, stageName, api, onChanged
           {review.evidence.files.map(file => <li key={file.path}>{stageDisplayName(file.path)} · {file.stageIds.map(stageDisplayName).join(", ")}</li>)}
         </ul>}
         {review.evidence.excerpt && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words">{revealHiddenCharacters(review.evidence.excerpt, { lineBreaks: false })}</pre>}
+        {/* An excerpt means something else is told: a merge still open in the folder, or git's own refusal. */}
+        {review.canOpenFolder && review.evidence.reason === "merge-conflict" && !review.evidence.excerpt
+          && <p>{t("workflowTemplates.joinResolveHint")}</p>}
         <div className="flex flex-wrap gap-2">
           {review.canOpenFolder && <Button type="button" size="sm" variant="outline" disabled={disabled}
             {...workBoardDecisionProps(WORK_BOARD.openJoin, itemId, review.binding)}

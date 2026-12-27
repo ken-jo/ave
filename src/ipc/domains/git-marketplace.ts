@@ -45,6 +45,7 @@ import { withPluginInstallLock } from "../../plugins/install-lifecycle.js";
 import { readPayloadFiles } from "../../plugins/contribution-approval-digest.js";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../../plugins/marketplace-artifact-limits.js";
 import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
+import { backgroundEffectSubject } from "../../plugins/plugin-background-effects.js";
 import { resolveUpdateCheckEnabled } from "../../plugins/update-detector.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
@@ -148,6 +149,13 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
       recordDigest: item.recordDigest,
     })),
     running: (name) => bundles().getActive(name) !== undefined,
+    switchedOff: (name) => !deps.pluginRuntime.isPluginEnabled(name),
+    pendingStart: (name) => deps.pluginRuntime.pendingPluginStart(name),
+    backgroundWork: async (name, staged) => {
+      const store = deps.pluginBackgroundEffects;
+      const subject = await store?.currentSubject(name);
+      return store && subject ? { work: subject.work, allowed: store.isApproved({ ...subject, ...staged }) } : null;
+    },
     install: async (plan, options) => {
       const pluginId = plan.name;
       if (pluginRuntime.resolvePluginInstallIdIfKnown(pluginRuntime.resolvePluginId(pluginId)) === null) {
@@ -157,18 +165,26 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
       return withPluginInstallLock(pluginId, async () => {
         await lifecycle.ensureInstallStateReady(pluginId);
         const consents = (options.componentConsents ?? []).map((consent) => ({ kind: consent.component, localId: consent.localId, approvalDigest: consent.approvalDigest }));
-        const install = () => pluginMarketplace.installGitPlugin(plan, {
+        const { backgroundConsent } = options;
+        const installPackage = () => pluginMarketplace.installGitPlugin(plan, {
           stage: options.stage,
           switchSource: options.switchSource,
           ...(options.reviewedAppVersion ? { reviewedAppVersion: options.reviewedAppVersion } : {}),
           ...(options.signal ? { signal: options.signal } : {}),
           ...(options.assertConsent ? { assertConsent: options.assertConsent } : {}),
           ...(options.unattended ? { unattended: true } : {}),
+          ...(options.requiredByPolicy ? { requiredByPolicy: true } : {}),
           ...(options.reviewedDependencies ? { reviewedDependencies: options.reviewedDependencies } : {}),
-          activatePreparedArtifact: (prepared) => pluginRuntime.activatePreparedArtifact<string>(prepared),
+          activatePreparedArtifact: (prepared) => pluginRuntime.activatePreparedArtifact<string>({
+            ...prepared,
+            afterSwitchedOffCommit: () => deps.pluginBackgroundEffects?.moveTo(backgroundEffectSubject(prepared.manifest, prepared.registryEntry, true)),
+          }),
         });
+        const install = () => backgroundConsent !== undefined && deps.pluginBackgroundEffects
+          ? deps.pluginBackgroundEffects.withInstallConsent(pluginId, backgroundConsent, installPackage)
+          : installPackage();
         const result = consents.length > 0 ? await bundles().withComponentConsents(pluginId, consents, install) : await install();
-        if (!pluginRuntime.listPluginIds().includes(result.pluginId)) {
+        if (!pluginRuntime.listPluginIds().includes(result.pluginId) && pluginRuntime.isPluginEnabled(result.pluginId)) {
           throw new Error(`atomic git install committed without active runtime: ${result.pluginId}`);
         }
         gated(() => {
@@ -786,8 +802,11 @@ export function registerGitMarketplaceHandlers(
   handle(channels.packageDetail, (service, [key]) => service.detail(packageKey(key)));
   handle(channels.installPlan, (service, [request]) => service.planInstall(planRequest(request)));
   handle(channels.updatePlan, (service, [key]) => service.planUpdate(packageKey(key)));
-  handle(channels.installExecute, async (service, [planId, consents]) => {
-    const result = await service.executeInstall(text(planId, "planId", 64), componentConsents(consents), true);
+  handle(channels.installExecute, async (service, [planId, consents, shownBackgroundWork]) => {
+    if (shownBackgroundWork !== undefined && !(typeof shownBackgroundWork === "string" && SHA256.test(shownBackgroundWork))) {
+      throw new InvalidRequest("the shown background work is not a sha256");
+    }
+    const result = await service.executeInstall(text(planId, "planId", 64), componentConsents(consents), true, shownBackgroundWork);
     // Skip the version left by manual rollback so the next apply check cannot undo it.
     if (result.action.action === "replace" && result.action.direction === "downgrade" && result.action.from !== null) {
       await skipVersion(deps, result.key, result.action.from);

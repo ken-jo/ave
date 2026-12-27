@@ -1,10 +1,14 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { readFileSync } from "node:fs";
+import { attachApprovalSurface } from "../../main/approval-surfaces.js";
+import { runWithAgentObservationTurn } from "../../tools/agent-observation-context.js";
+import { approvalSurfaceRegistry, updateApprovalSurface } from "../approval-surface-registry.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
-import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { bindRemoteControllerToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import "../../__tests__/support/trusted-powershell.js";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import {
+  admitApprovalAnswer,
   ApprovalFreshIdentityRequiredError,
   ApprovalGate,
   approvalAnswererAuditToken,
@@ -43,6 +47,7 @@ import {
   makeTestPolicy,
 
 } from "./test-helpers.js";
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { setLocale, t } from "../../i18n/runtime.js";
 import { loadLocaleMessages } from "../../i18n/messages/index.js";
@@ -167,6 +172,17 @@ describe("ApprovalGate", () => {
     expect(fields).toEqual(worded ? { reasonCode: "sandbox-unavailable" } : {});
   });
 
+  // The sandbox floor asks in place of the one it hides; the card still gets the hidden one and a secret read.
+  it("sends what the sandbox floor hides on a shell card", () => {
+    const pipelineRequest = {
+      floor: { code: "sandbox-unavailable" as const, reason: t("shellExecution.gitBashHostApproval") },
+      competingFloor: { code: "protected-path" as const, reason: "The target is not known." }, secretRead: true,
+    };
+    const result = { reasonCode: "sandbox-unavailable", pipelineRequest };
+    expect(approvalReasonFields(result, { fileTarget: false, shell: true })).toEqual({ shellReasons: [{ code: "uncertain-target" }, { code: "secret-read" }] });
+    expect(approvalReasonFields(result, { fileTarget: false })).toEqual({});
+  });
+
   // Every code the decision pipeline can put on an ordinary card reaches the renderer, which words it; a user-owned surface's codes go to that card.
   const pipelineSource = readFileSync("src/permissions/decision-pipeline.ts", "utf8");
   const pipelineCardCodes = [...new Set([
@@ -174,9 +190,9 @@ describe("ApprovalGate", () => {
     ...[...pipelineSource.matchAll(/(?:askHuman|applyMode)\(request, "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
     ...[...pipelineSource.matchAll(/outcome: "ask", reasonCode: "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
   ])].filter((code) => !code.startsWith("user-owned-surface-"));
-  it.each(pipelineCardCodes.filter((code) => !["protected-path", "project-escape", "secret-read", "file-write"].includes(code)))(
+  it.each(pipelineCardCodes.filter((code) => code !== "file-write"))(
     "sends the %s reason code to the renderer on a shell card", (reasonCode) => {
-      const fields = approvalReasonFields({ reasonCode }, { fileTarget: false });
+      const fields = approvalReasonFields({ reasonCode }, { fileTarget: false, shell: true });
       expect(fields).toEqual({ reasonCode });
       const wc = makeMockWebContents();
       const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
@@ -808,6 +824,21 @@ describe("ApprovalGate", () => {
     expect(sent.exactRecordAllowed).toBe(recordable);
     expect(gate.getRequestSnapshot(req.id)?.durableApprovalRecordAllowed).toBe(recordable);
     gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "deny-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
+    await pending;
+  });
+
+  it("reads whose conversation keeps the answer as it is stored, and tells the card nothing of it", async () => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(wc));
+    let conversation: string | undefined = "conversation";
+    const req = makeRequest({ sessionId: "helper", answerSessionId: () => conversation });
+    const pending = gate.requestAndWait(req);
+    const [sent] = sentApprovalCards<ApprovalRequest>(wc);
+    expect(sent).not.toHaveProperty("answerSessionId");
+    expect(gate.getRequestSnapshot(req.id)).toMatchObject({ sessionId: "helper", answerSessionId: "conversation" });
+    conversation = undefined;
+    expect(gate.getRequestSnapshot(req.id)?.answerSessionId).toBe("helper");
+    gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "deny-once", nonce: sent?.nonce, hmac: sent?.hmac }, testSurface(wc));
     await pending;
   });
 
@@ -2115,5 +2146,189 @@ describe("pending session approval summary", () => {
       await pending;
       expect(gate.pendingSessionApproval("child-session")).toBeNull();
     } finally { gate.disposeAll(); await pending; }
+  });
+});
+
+describe("a conversation shown on a paired computer", () => {
+  const sessionId = "shown-elsewhere";
+  function setup() {
+    const [desk, laptop] = [makeMockWebContents(), makeMockWebContents()];
+    const attached = attachApprovalSurface(laptop as never, -9_001, { connection: remoteConnectionFixture().authority });
+    updateApprovalSurface({ kind: "surface/focused", surface: testSurface(desk) });
+    updateApprovalSurface({ kind: "attach", sessionId, surface: attached.surface });
+    const gate = new ApprovalGate(approvalSurfaceRegistry.resolve, undefined, 1_000);
+    onTestFinished(() => {
+      gate.disposeAll();
+      updateApprovalSurface({ kind: "release", sessionId });
+      updateApprovalSurface({ kind: "surface/focused", surface: null });
+      attached.detach();
+    });
+    const answer = (from: ReturnType<typeof testSurface>, card: ApprovalRequest | undefined) => {
+      if (!card) throw new Error("No card was shown");
+      return gate.resolveWithFreshIdentity(
+      card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac, ...(card.userOwnedSurface && { userOwnedSurfaceChoice: "allow" }) } as ApprovalDecision, { surface: from, frame: "main" },
+      );
+    };
+    return { desk, laptop, gate, answer, office: testSurface(desk), away: attached.surface };
+  }
+  const answerer = (decision: ApprovalDecision, requestId: string) => admitApprovalAnswer(decision, { requestId, toolName: "agent_spawn", toolUseId: undefined })?.answerer;
+  const settled = (contents: ReturnType<typeof makeMockWebContents>) => contents.send.mock.calls.filter(([channel]) => channel === IPC_APPROVAL_SETTLED).length;
+
+  it("shows a shell card's reasons there", async () => {
+    const { laptop, gate } = setup();
+    const shellReasons = [{ code: "secret-read", names: ["/work/project/.env"] }] as const;
+    void gate.requestAndWait(makeRequest({ id: "reasons-afar", sessionId, toolName: "bash", reasonCode: "secret-read", shellReasons })).catch(() => undefined);
+    expect(sentApprovalCards<ApprovalRequest>(laptop).at(-1)).toMatchObject({ reasonCode: "secret-read", shellReasons });
+  });
+
+  it("asks there and not at the desk, also for a tab of the person, and records who answered", async () => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waiting = gate.requestAndWait(makeRequest({ id: "from-afar", sessionId, userOwnedSurface: "browser" }));
+    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
+    expect(sentApprovalCards(desk)).toEqual([]);
+    await expect(answer(office, card)).resolves.toBeFalsy();
+    await answer(away, card);
+    expect(answerer(await waiting, "from-afar")).toBe("paired-computer");
+  });
+
+  /** A host command on Windows: in Git Bash beside working isolation, or in either shell without any. */
+  function hostCommand(toolName: "bash" | "powershell", authority: RemoteControllerAuthority | undefined): RequestInput {
+    const gitBash = toolName === "bash";
+    const plan = buildHostShellExecutionPlan({
+      platform: "win32", requestedSandbox: true, ...(gitBash && { shellSubstrate: "mxc" as const, homePrivacyVerified: true }),
+      activeCapability: gitBash
+        ? { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture", confines: { filesystem: true, process: true, network: true } }
+        : { kind: "none", confidence: "verified", platform: "win32", reason: "fixture", confines: { filesystem: false, process: false, network: false } },
+      ...(gitBash && { bashInterpreter: { cmd: "bash.exe", windowsFlavor: "msys" as const, shellArgs: () => [] } }),
+    });
+    expect(plan.fallbackReason === "git-bash-host").toBe(gitBash);
+    const binding: HostShellExecutionPermitBinding = Object.freeze({
+      plan, planIdentity: plan.identity, toolName, toolUseId: "host-command", command: "node --version", requestedCwd: undefined,
+      executionCwd: process.cwd(), resolvedCwd: process.cwd(), cwdIdentity: captureShellWorkingDirectoryIdentity(process.cwd()),
+      timeoutSeconds: 30, executionMode: "default", justification: undefined, runInBackground: false, allowedDirectories: Object.freeze([]),
+    });
+    const directory = createShellApprovalDirectory(binding);
+    onTestFinished(() => directory.dispose());
+    return makeRequest({
+      id: "host-command", sessionId, toolName, toolCategory: "shell", args: { command: binding.command, cwd: undefined, timeoutSeconds: 30 },
+      hostShellExecutionPermitBinding: binding, processCwd: { directory }, trustOrigin: "tailnet-surface",
+      ...(authority && { remoteControllerAuthority: bindRemoteControllerToSession(authority, sessionId) }),
+    });
+  }
+
+  const askedOver = remoteConnectionFixture().authority;
+  const conversationAllow = { shellConversationSubject: "subject", shellConversationPolicyEpoch: "epoch", gitBashRuleEnvironment: {} };
+  it.each<[string, () => RequestInput]>([
+    ["a Git Bash command", () => ({ ...hostCommand("bash", askedOver), ...conversationAllow })],
+    ["a Git Bash command of a turn started at the desk", () => ({ ...hostCommand("bash", undefined), ...conversationAllow, trustOrigin: "llm-tool-arg" })],
+    ["a Git Bash command of a turn that read a file", () => ({ ...hostCommand("bash", askedOver), ...conversationAllow, trustOrigin: "file-content" })],
+    ["a command without any isolation", () => hostCommand("powershell", askedOver)],
+    ["the person's own tab", () => makeRequest({ id: "host-command", sessionId, userOwnedSurface: "browser" })],
+  ])("shows there the card of the desk for %s", async (_what, request) => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waiting = gate.requestAndWait(request());
+    const [there] = sentApprovalCards<ApprovalRequest>(laptop);
+    expect(sentApprovalCards(desk)).toEqual([]);
+    updateApprovalSurface({ kind: "attach", sessionId, surface: office });
+    gate.refreshRecipients();
+    const [here] = sentApprovalCards<ApprovalRequest>(desk);
+    const { offeredRulesOnly, noSavedAllow, ...same } = there ?? {} as ApprovalRequest;
+    expect(same).toEqual(here);
+    expect([offeredRulesOnly, noSavedAllow]).toEqual([true, here?.toolCategory === "shell" ? true : undefined]);
+    updateApprovalSurface({ kind: "attach", sessionId, surface: away });
+    gate.refreshRecipients();
+    await answer(away, there);
+    await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
+  });
+
+  it.each<[string, RemoteControllerAuthority | undefined]>([
+    ["a phone", remoteConnectionFixture({ phone: true }).authority],
+    ["a chat bridge", makePlatformBridgeAuthority()],
+    ["a job of another computer", { kind: "own-computer", actorId: "own-computer:laptop", computer: "laptop", isCurrent: () => true }],
+    ["a remote origin without its authority", undefined],
+  ])("asks nobody for a Git Bash command of %s, also while the conversation is shown there", async (_from, authority) => {
+    const { desk, laptop, gate } = setup();
+    const decision = await gate.requestAndWait(hostCommand("bash", authority));
+    expect(isHostApprovalRejectedDecision(decision)).toBe(true);
+    expect([...sentApprovalCards(desk), ...sentApprovalCards(laptop)]).toEqual([]);
+  });
+
+  it("asks at the desk for what belongs to no conversation, and takes no answer from there", async () => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waiting = gate.requestAndWait(makeRequest({ id: "mode-change", toolName: "/permission mode", toolCategory: "meta" }));
+    const [card] = sentApprovalCards<ApprovalRequest>(desk);
+    expect(sentApprovalCards(laptop)).toEqual([]);
+    expect(gate.listPendingRendererRequests(away)).toEqual([]);
+    await expect(answer(away, card)).resolves.toBeFalsy();
+    await answer(office, card);
+    await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
+  });
+
+  it("keeps the start of an extension without isolation at the desk, and says there that it waits", async () => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waits = () => gate.waitsAtThisComputer((id) => id === sessionId);
+    const start = { id: "row", label: "Extension", kind: "mcp-stdio", cause: "no-backend" };
+    const waiting = gate.requestAndWait(makeRequest({
+      id: "extension", sessionId, kind: "extension-start", toolName: "extension_start", source: undefined, args: { isolation: "none", starts: [start] },
+      allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false, forceExplicit: true,
+    }));
+    const [card] = sentApprovalCards<ApprovalRequest>(desk);
+    expect(card?.id).toBe("extension");
+    expect(sentApprovalCards(laptop)).toEqual([]);
+    expect(waits()).toBe(true);
+    await expect(answer(away, card)).resolves.toBeFalsy();
+    updateApprovalSurface({ kind: "attach", sessionId, surface: office });
+    gate.refreshRecipients();
+    expect(waits()).toBe(false);
+    expect(settled(desk)).toBe(0);
+    gate.disposeAll();
+    await waiting;
+  });
+
+  it("offers there every allow for an extension tool that declares itself a shell", async () => {
+    const { laptop, gate, answer, away } = setup();
+    const waiting = gate.requestAndWait(makeRequest({ id: "extension-shell", sessionId, toolName: "run_job", source: "plugin", toolCategory: "shell" }));
+    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
+    expect(card?.noSavedAllow).toBeUndefined();
+    expect(gate.connectionHolding("extension-shell", away)).toBeUndefined();
+    await answer(away, card);
+    await waiting;
+  });
+
+  it("asks there for the input that an extension wants during a turn", async () => {
+    const { desk, laptop, gate, answer, away } = setup();
+    const waiting = runWithAgentObservationTurn({ sessionId, turnId: "turn" }, () =>
+      gate.requestAndWait(makeRequest({ id: "input", category: "agent-action", kind: "agent-action", source: "mcp" })));
+    await vi.waitFor(() => expect(sentApprovalCards(laptop)).toHaveLength(1));
+    expect(sentApprovalCards(desk)).toEqual([]);
+    expect(gate.waitsAtThisComputer((id) => id === sessionId)).toBe(false);
+    await answer(away, sentApprovalCards<ApprovalRequest>(laptop)[0]);
+    await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
+  });
+
+  it("names the conversation whose turn asks for something that belongs to none", async () => {
+    const { desk, gate } = setup();
+    const waiting = runWithAgentObservationTurn({ sessionId, turnId: "turn" }, () => gate.requestAndWait(makeRequest({ id: "input" })));
+    await vi.waitFor(() => expect(sentApprovalCards(desk)).toHaveLength(1));
+    expect(gate.waitsAtThisComputer((id) => id === sessionId)).toBe(true);
+    expect(gate.waitsAtThisComputer((id) => id === "another")).toBe(false);
+    gate.disposeAll();
+    await waiting;
+  });
+
+  it("moves a waiting card with its conversation: the old screen loses it before the new one can answer", async () => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waiting = gate.requestAndWait(makeRequest({ id: "moving", sessionId }));
+    const [shown] = sentApprovalCards<ApprovalRequest>(laptop);
+    const { offeredRulesOnly, ...card } = shown ?? {} as ApprovalRequest;
+    expect(offeredRulesOnly).toBe(true);
+    updateApprovalSurface({ kind: "attach", sessionId, surface: office });
+    gate.refreshRecipients();
+    expect(settled(laptop)).toBe(1);
+    expect(sentApprovalCards<ApprovalRequest>(desk)).toEqual([card]);
+    await expect(answer(away, card)).resolves.toBeFalsy();
+    await answer(office, card);
+    expect(answerer(await waiting, "moving")).toBe("desk");
+    expect(settled(desk)).toBe(1);
   });
 });

@@ -292,8 +292,8 @@ it('keeps a stored pause across runtime evidence withdrawal without opening SQLi
       expect(await switches()).toBe(false);
       await repository.saveSession(sessionId, [{ role: 'user', content: 'Saved after pause' }]);
       await repository.searchIndexIdle();
-      expect.soft(await repository.searchSessionsWithCurrentPolicy('Indexed before pause')).toEqual([]);
-      expect.soft(await repository.searchSessionsWithCurrentPolicy('Saved after pause')).toEqual([]);
+      expect.soft(await repository.searchSessionsWithCurrentPolicy('Indexed before pause')).toEqual({ unanswered: 'unavailable' });
+      expect.soft(await repository.searchSessionsWithCurrentPolicy('Saved after pause')).toEqual({ unanswered: 'unavailable' });
       expect(openIndex).not.toHaveBeenCalled();
     } finally {
       openIndex.mockRestore();

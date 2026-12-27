@@ -320,11 +320,15 @@ interface SeatbeltProfileInput {
 export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
   readonly proxyPort: number;
   readonly allowLocalPorts?: boolean;
+  /** Absent `.git` folders this one command may create. */
+  readonly newRepositories?: readonly string[];
 }): string {
   let profile = buildSeatbeltProfile(input, input.proxyPort);
   if (input.allowLocalPorts) {
     profile += '(allow network-bind network-inbound (local ip "*:*"))\n';
   }
+  // Last, so that it stands above the rules for every `.git`; create and unlink are named because those rules name them.
+  for (const path of input.newRepositories ?? []) profile += `(allow file-write* file-write-create file-write-unlink (subpath ${seatbeltQuotedString(path)}))\n`;
   return assertSeatbeltProfileSize(profile, "Container shell");
 }
 

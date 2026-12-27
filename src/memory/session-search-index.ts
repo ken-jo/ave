@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createRequire } from "node:module";
 import { createLogger } from "../lib/logger.js";
 import type { SessionKind } from "../shared/session-lookup.js";
+import { SESSION_SEARCH_LIMIT } from "../shared/session-search.js";
 import type BetterSqlite3 from "better-sqlite3";
 import { isMissingPathError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
 
@@ -63,7 +64,6 @@ export interface SessionSearchIndexHit {
   sessionKind: SessionKind;
 }
 
-const DEFAULT_LIMIT = 50;
 const SNIPPET_TOKENS = 20;
 // Trigram MATCH needs three code points; use literal LIKE for two-character queries.
 const TRIGRAM_MIN_CODEPOINTS = 3;
@@ -240,7 +240,7 @@ export class SessionSearchIndex {
     if (cpLen < 2) return [];
     try {
       const kind = options.kind ?? "main";
-      const limit = options.limit ?? DEFAULT_LIMIT;
+      const limit = options.limit ?? SESSION_SEARCH_LIMIT;
       const useLike = cpLen < TRIGRAM_MIN_CODEPOINTS; // exactly 2 code points
 
       const clauses: string[] = [];

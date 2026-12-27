@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import { basename, isAbsolute, resolve } from "node:path";
 import {
-  authorizationRequiredStateForOutput,
   issueUnattendedTurnAuthority,
 } from "../shared/authorization-required.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -26,8 +25,8 @@ export const EXEC_LOCKED_EXIT_CODE = 75;
 // Exit code for a turn that ended asking the operator a question.
 const EXEC_INPUT_REQUIRED_EXIT_CODE = 2;
 
-// Exit code for an unavailable local authorization surface (`EX_NOPERM`).
-export const EXEC_AUTHORIZATION_REQUIRED_EXIT_CODE = 77;
+// Exit code when nothing could run at all: every tool call was refused, at least one because nobody could approve it (`EX_NOPERM`).
+export const EXEC_NOTHING_ALLOWED_EXIT_CODE = 77;
 
 // Exit code for a turn that failed, or a boot that never reached the turn.
 export const EXEC_FAILURE_EXIT_CODE = 1;
@@ -355,20 +354,14 @@ function stripOneTrailingNewline(text: string): string {
   return text;
 }
 
-function exitCodeForTurnResult(result: TurnResult): number {
-  if (
-    authorizationRequiredStateForOutput(result.authorizationRequired) !== undefined
-    || result.stopReason === "authorization-required"
-  ) {
-    return EXEC_AUTHORIZATION_REQUIRED_EXIT_CODE;
-  }
+function exitCodeForTurnResult(result: TurnResult, unanswered: boolean): number {
   if (result.inputRequired !== undefined || result.stopReason === "input-required") {
     return EXEC_INPUT_REQUIRED_EXIT_CODE;
   }
   if (result.stopReason !== undefined && FAILED_TURN_STOP_REASONS.has(result.stopReason)) {
     return EXEC_FAILURE_EXIT_CODE;
   }
-  return 0;
+  return unanswered && result.allToolCallsRefused ? EXEC_NOTHING_ALLOWED_EXIT_CODE : 0;
 }
 
 async function applySecret(deps: ExecDeps, request: ExecSecretRequest): Promise<number> {
@@ -448,14 +441,19 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
       await import("../ipc/handlers/chat-stream.js");
     const { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } = await import("../permissions/decision-pipeline.js");
     const { headlessNoApproverNotice } = await import("../tools/headless-denial-notice.js");
+    let unanswered = false;
     const sink = (event: PlatformConversationEvent) => {
       if (request.output === "stream-json") {
         deps.stdout.write(`${JSON.stringify(event)}\n`);
       } else if (event.kind === "privacy.redacted") {
         deps.stderr.write(`exec: personal data redaction replaced ${event.count} item(s) in the prompt\n`);
-      } else if (event.kind === "tool.completed" && event.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) {
+      }
+      // The turn goes on after a refusal and may still end well, so the refusals are listed here for either output.
+      if (event.kind === "tool.completed" && event.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) {
+        unanswered = true;
         deps.stderr.write(`${HEADLESS_HOST_RULE_REQUIRED_MESSAGE}\n`);
       } else if (event.kind === "tool.completed" && event.hostDenial === "no-approver") {
+        unanswered = true;
         const { hostDenialReason, result } = event.ownerDetail;
         deps.stderr.write(`${hostDenialReason ? result : headlessNoApproverNotice(event.tool.name, event.tool.source)}\n`);
       }
@@ -474,26 +472,10 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
       ? await runWithSkillMemoryOwnerInput(prompt, run)
       : await run();
     if (request.output === "json") {
-      // An authorization terminal is a control response, not a normal model result. Do not serialize `toolCalls`: they contain raw command/tool arguments and
-      // are unnecessary for an operator to resume safely.
-      const authorizationRequired = authorizationRequiredStateForOutput(
-        result.authorizationRequired,
-      );
-      const authorizationTerminal =
-        result.stopReason === "authorization-required" ||
-        authorizationRequired !== undefined;
-      const output = authorizationTerminal
-        ? {
-            stopReason: "authorization-required" as const,
-            ...(authorizationRequired === undefined
-              ? {}
-              : { authorizationRequired }),
-          }
-        : result;
-      deps.stdout.write(`${JSON.stringify(output)}\n`);
+      deps.stdout.write(`${JSON.stringify(result)}\n`);
     }
     if (skillMemory && boundProjectRoot && result.stopReason === "end_turn"
-      && !result.inputRequired && !result.authorizationRequired) {
+      && !result.inputRequired) {
       await skillMemory.queueUnattended({
         sessionId: deps.conversationLoop.getSessionId(),
         projectRoot: boundProjectRoot,
@@ -502,7 +484,7 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
         flushBeforeExit: !request.keepAlive,
       });
     }
-    return exitCodeForTurnResult(result);
+    return exitCodeForTurnResult(result, unanswered);
   } catch (err) {
     deps.stderr.write(`exec: turn failed: ${errorMessage(err)}\n`);
     return EXEC_FAILURE_EXIT_CODE;

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 let dir: string;
@@ -162,7 +162,7 @@ describe("MemoryManager long-term-memory consolidation", () => {
     const overview = memoryManager.getPromptLongTermMemoryOverview({ projectRoot: "C:\\workspace\\alpha" });
     expect(overview).toContain("GLOBAL-OVERVIEW-MARKER");
     expect(overview).toContain("PROJECT-OVERVIEW-MARKER");
-    expect(estimateTokens(overview)).toBeLessThanOrEqual(400);
+    expect(budgetTokens(overview)).toBeLessThanOrEqual(400);
   });
 
   it("rejects a snapshot whose fingerprint is not the lowercase digest this manager mints", async () => {

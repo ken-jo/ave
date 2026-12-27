@@ -28,12 +28,27 @@ export function setWorkBoardProjectScope(contents: WebContents, root: unknown, o
   return true;
 }
 
-export function workBoardProjectAllows(contents: WebContents | undefined, root: string | undefined): boolean {
-  if (!contents || contents.isDestroyed()) return false;
+/** The project this page's board shows, or undefined once the page that chose it is gone. */
+export function workBoardProjectOf(contents: WebContents | undefined): string | undefined {
+  if (!contents || contents.isDestroyed()) return undefined;
   const scope = scopes.get(contents);
-  if (!scope || scope.frame !== contents.mainFrame) return false;
+  return scope && scope.frame === contents.mainFrame ? scope.project.projectRoot : undefined;
+}
+
+/** Whether a board that shows `shown` may read what belongs to `root`. */
+export function isShownWorkBoardProject(shown: string | undefined, root: string | undefined): boolean {
+  if (shown === undefined) return false;
   const resolved = resolveAuthorizedWorkspaceProject(root);
-  return resolved.authorized && projectRootEquals(resolved.project?.projectRoot, scope.project.projectRoot);
+  return resolved.authorized && projectRootEquals(resolved.project?.projectRoot, shown);
+}
+
+/** Whether the page's board still shows the project a reply was made for, and still may. */
+export function stillShowsWorkBoardProject(contents: WebContents | undefined, shown: string | undefined): boolean {
+  return shown !== undefined && workBoardProjectOf(contents) === shown && isShownWorkBoardProject(shown, shown);
+}
+
+export function workBoardProjectAllows(contents: WebContents | undefined, root: string | undefined): boolean {
+  return isShownWorkBoardProject(workBoardProjectOf(contents), root);
 }
 
 export function findWorkBoardProjectRecipient(

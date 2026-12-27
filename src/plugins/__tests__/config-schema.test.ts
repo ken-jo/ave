@@ -14,6 +14,7 @@ import {
   pluginSecretKey,
   stripSecretFields,
   compileConfigSchemaValidator,
+  findInvalidConfigOption,
 } from "../config-schema.js";
 import {
   emitPluginConfigChange,
@@ -246,6 +247,25 @@ describe("US-B2 / US-B6 — config-schema helpers", () => {
     });
     expect(stripped).toEqual({ enabled: true, maxRetries: 5 });
     expect("apiKey" in stripped).toBe(false);
+  });
+
+  it("checks what the user stores, not an optional option left at the extension's own default", () => {
+    const options: PluginConfigSchema = {
+      properties: {
+        every: { type: "integer", minimum: 1, default: 6 },
+        baseUrl: { type: "string", format: "uri", default: "" },
+        code: { type: "string", pattern: "^[0-9]+$", default: "none" },
+      },
+    };
+    expect(findInvalidConfigOption(options, { every: 7 })).toBeNull();
+    // The settings form also sends the other options' defaults along.
+    expect(findInvalidConfigOption(options, { every: 7, code: "none" })).toBeNull();
+    expect(findInvalidConfigOption(options, { every: 0 })).toEqual({ key: "every" });
+    expect(findInvalidConfigOption(options, { baseUrl: "not a url" })).toEqual({ key: "baseUrl", format: "uri" });
+    expect(findInvalidConfigOption(options, { baseUrl: "https://stt.example/v1" })).toBeNull();
+    // A required option has to be right, whoever wrote its value.
+    expect(findInvalidConfigOption({ ...options, required: ["baseUrl"] }, { every: 7 })).toEqual({ key: "baseUrl", format: "uri" });
+    expect(findInvalidConfigOption({ properties: { name: { type: "string" } }, required: ["name"] }, {})).toEqual({ key: "name" });
   });
 
   it("compileConfigSchemaValidator accepts and rejects against bounds", () => {

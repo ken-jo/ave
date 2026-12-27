@@ -34,6 +34,15 @@ describe("useInputStatusRow", () => {
     expect(result.current.vendorModel).toBe("");
   });
 
+  it("asks for a model instead of naming the default vendor when nothing is chosen", async () => {
+    const settings = fakeAppSettings({
+      llm: { provider: "openai", vendors: { openai: { model: "" } } },
+      activeChatModel: { kind: "none", reason: "no-model-selected" },
+    });
+    const { result } = renderHook(() => useInputStatusRow(apiWith(settings)));
+    await waitFor(() => expect(result.current.vendorModel).toBe(t("modelPicker.choose")));
+  });
+
   it("names the vendor and model when one is active (control)", async () => {
     const settings = fakeAppSettings({ llm: { provider: "openai", vendors: { openai: { model: "gpt-5.4" } } } });
     const { result } = renderHook(() => useInputStatusRow(apiWith(settings)));
@@ -129,6 +138,22 @@ describe("composer model routing", () => {
     const { result } = renderHook(() => useInputStatusRow(api));
     await waitFor(() => expect(result.current.activeChatModel).toEqual(settings.activeChatModel));
     expect(api.hasApiKey).not.toHaveBeenCalled();
+  });
+
+  it("names an installed provider package by its own name with the model chosen for it", async () => {
+    const preset = {
+      providerId: "example-gateway", label: "Example Gateway", baseUrl: "https://gateway.example.test/v1",
+      defaultModel: "example-model", modelOptions: ["example-model"], requiresApiKey: true,
+    };
+    const active = { kind: "api" as const, vendor: "openai-compatible" as const, model: "chosen", marketplaceProviderPresetId: preset.providerId };
+    const settings = fakeAppSettings({
+      llm: { provider: "openai-compatible", marketplaceProviderPresetId: preset.providerId,
+        vendors: { "openai-compatible": { model: "", presetModels: { [preset.providerId]: "chosen" } } } },
+      marketplace: { installedProviderPresets: [preset] },
+      activeChatModel: active,
+    });
+    const { result } = renderHook(() => useInputStatusRow(apiWith(settings)));
+    await waitFor(() => expect(result.current.vendorModel).toBe("Example Gateway · chosen"));
   });
 
   it("updates the active model on settings broadcasts without querying credentials", async () => {

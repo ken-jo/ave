@@ -1,3 +1,4 @@
+import { refusedFromAfar } from "../utils/main-window-role.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import {
@@ -34,7 +35,7 @@ export function useSearch(
     const onKey = (e: KeyboardEvent) => {
       if (matchesShortcut("app.search", e)) {
         e.preventDefault();
-        setOpen(true);
+        if (!refusedFromAfar()) setOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);

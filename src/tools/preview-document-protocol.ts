@@ -30,13 +30,14 @@ export const DOCUMENT_PARSE_MESSAGES: Readonly<Record<ParseError, string>> = Obj
   busy: "Another document preview is active. Try again shortly.",
   superseded: "A newer document preview replaced this request.",
   "parse-limit": "Document parsing exceeded its resource budget.",
+  "parse-timeout": "Document parsing took too long. Try again shortly, or try a smaller file.",
   "read-failed": "Document parser failed its internal contract.",
 });
 
 export const DOCUMENT_PARSE_READY = "ave-document-ready\n";
 
-export function isDocumentParseError(value: unknown): value is Exclude<ParseError, "busy" | "superseded"> {
-  return typeof value === "string" && value !== "busy" && value !== "superseded"
+export function isDocumentParseError(value: unknown): value is Exclude<ParseError, "busy" | "superseded" | "parse-timeout"> {
+  return typeof value === "string" && value !== "busy" && value !== "superseded" && value !== "parse-timeout"
     && Object.hasOwn(DOCUMENT_PARSE_MESSAGES, value);
 }
 

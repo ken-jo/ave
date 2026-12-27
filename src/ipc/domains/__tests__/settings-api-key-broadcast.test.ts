@@ -86,6 +86,7 @@ function makeDeps(appWindows: ReturnType<typeof makeWindow>[], vendorBaseUrl?: s
       replaceLlm: vi.fn(async (llm: unknown) => llm),
       getSecret: vi.fn(() => null),
       hasStoredSecret: vi.fn(() => false),
+      isMarketplaceContentWithheld: vi.fn(() => false),
       setSecret: vi.fn(async () => undefined),
       deleteSecret: vi.fn(async () => undefined),
     },
@@ -1445,6 +1446,10 @@ describe("main-owned settings fields on ave:settings:update", () => {
     ["appliedMigrations", "applied-migrations-main-owned"],
     // Where sandbox egress goes next: only the permissions upstreamProxySet channel (validated, credentials to the secret store) writes it.
     ["upstreamProxy", "upstream-proxy-settings-main-owned"],
+    // A decision model is saved only after its test and the answer about consent.
+    ["decisionModels", "decision-model-settings-main-owned"],
+    // Which model answers a conversation: only the app's own window changes it, on a click.
+    ["orchestrator", "orchestrator-settings-main-owned"],
   ])("refuses a patch that names %s and writes nothing", async (field, error) => {
     const deps = makeDeps([makeWindow()]);
     const { registerSettingsHandlers } = await import("../settings.js");

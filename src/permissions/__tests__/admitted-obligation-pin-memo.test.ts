@@ -16,6 +16,7 @@ vi.unmock("../../shared/windows-drive-locality.js");
 setWindowsDriveQueryForTest(localDrive);
 
 const failNextPin = vi.hoisted(() => ({ armed: false }));
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const counted = (await import("../../__tests__/support/windows-helper-spawns.js")).countingChildProcess(actual);

@@ -21,6 +21,7 @@ import {
   WORK_BOARD,
   WORK_APPROVALS,
   SETTINGS,
+  LOCAL_MODELS,
   OVERLAY_V1,
   ALERTS,
 } from "../shared/ipc-channels.js";
@@ -36,6 +37,7 @@ export {
   WORK_BOARD,
   WORK_APPROVALS,
   SETTINGS,
+  LOCAL_MODELS,
   OVERLAY_V1,
   ALERTS,
 };
@@ -104,6 +106,9 @@ export const CHANNELS = {
     guide: "ave:chat:guide",
     queueInput: "ave:chat:queue-input",
     queueUpdated: "ave:chat:queue-updated",
+    conversationModel: "ave:chat:conversation-model",
+    conversationModelSet: "ave:chat:conversation-model-set",
+    conversationModelChanged: "ave:chat:conversation-model-changed", // event main→renderer
     abort: "ave:chat:abort",
     // Host-renderer-only lifecycle controls, scoped to the preload-bound conversation.
     listShellTasks: "ave:chat:list-shell-tasks",
@@ -146,6 +151,8 @@ export const CHANNELS = {
     branchFromCheckpoint: "ave:chat:branch-from-checkpoint",
     // A closed tile lets go of its conversation. INTERNAL (mutating).
     groupRelease: "ave:chat:group-release",
+    groupMoved: "ave:chat:group-moved",
+    waitsAtComputer: "ave:chat:waits-at-computer",
     getVerbatimToolResult: "ave:chat:get-verbatim-tool-result",
     getSubAgentTranscript: "ave:chat:get-sub-agent-transcript",
     getWriteDiff: "ave:chat:get-write-diff",
@@ -217,9 +224,6 @@ export const CHANNELS = {
     add: "ave:starred:add",
     remove: "ave:starred:remove",
   },
-  feedback: {
-    submit: "ave:feedback:submit",
-  },
   askUserQuestion: {
     respond: "ave:ask-user-question:respond",
     // The questions still waiting, read by a renderer that (re)loaded after
@@ -246,8 +250,6 @@ export const CHANNELS = {
     contributionTrustSet: "ave:plugins:contribution-trust:set",
     backgroundEffectsGet: "ave:plugins:background-effects:get",
     backgroundEffectsApprove: "ave:plugins:background-effects:approve",
-    backgroundEffectsUpgradeGet: "ave:plugins:background-effects:upgrade-get",
-    backgroundEffectsUpgradeDone: "ave:plugins:background-effects:upgrade-done",
     directoryReadGrants: "ave:plugins:directory-read-grants",
     /** Trusted-renderer, AVE_E2E-only bundle generation observation. */
     e2eBundleSnapshot: "ave:plugins:e2e:bundle-snapshot",
@@ -291,6 +293,47 @@ export const CHANNELS = {
     revokePairing: "ave:tailnet-sharing:revoke-pairing",
     // Main → renderer only. Carries no data; consumers pull a fresh safe snapshot.
     changed: "ave:tailnet-sharing:changed",
+  },
+  // Local-owner-only pairing of the owner's own computers. INTERNAL for the same reasons as tailnetSharing.
+  // Between main and the window without a picture that works for a computer which opened this one.
+  remoteEnvironment: {
+    call: "ave:remote-environment:call",
+    result: "ave:remote-environment:result",
+    event: "ave:remote-environment:event",
+  },
+  ownComputers: {
+    snapshot: "ave:own-computers:snapshot",
+    ask: "ave:own-computers:ask",
+    cancel: "ave:own-computers:cancel",
+    allow: "ave:own-computers:allow",
+    decline: "ave:own-computers:decline",
+    cut: "ave:own-computers:cut",
+    // The way over ngrok: open for a chosen time, paired with a one-time key.
+    openNgrok: "ave:own-computers:open-ngrok",
+    closeNgrok: "ave:own-computers:close-ngrok",
+    newNgrokKey: "ave:own-computers:new-ngrok-key",
+    dropNgrokKey: "ave:own-computers:drop-ngrok-key",
+    connectNgrok: "ave:own-computers:connect-ngrok",
+    noticedNgrok: "ave:own-computers:noticed-ngrok",
+    // Shows a paired computer as a work environment, in a window of its own.
+    open: "ave:own-computers:open",
+    allowEnvironment: "ave:own-computers:allow-environment",
+    declineEnvironment: "ave:own-computers:decline-environment",
+    // Which paired computer may hand work to this one, and in which folders.
+    allowWork: "ave:own-computers:allow-work",
+    endWork: "ave:own-computers:end-work",
+    // A job another computer handed over, stopped here.
+    stopJob: "ave:own-computers:stop-job",
+    undoJob: "ave:own-computers:undo-job",
+    // Jobs handed over from a conversation here.
+    giveWork: "ave:own-computers:give-work",
+    givenJobs: "ave:own-computers:given-jobs",
+    stopGivenJob: "ave:own-computers:stop-given-job",
+    closeGivenJob: "ave:own-computers:close-given-job",
+    leaveWork: "ave:own-computers:leave-work",
+    askNow: "ave:own-computers:ask-now",
+    // Main → renderer only. Carries no data.
+    changed: "ave:own-computers:changed",
   },
   // Local-owner-only Tailnet observer configuration. INTERNAL for the same
   // reasons as tailnetSharing: `apply` decides whether a listener comes up at
@@ -337,6 +380,17 @@ export const CHANNELS = {
     status: "ave:cli-command:status",
     install: "ave:cli-command:install",
     remove: "ave:cli-command:remove",
+  },
+  // Local-owner-only link sharing of one artifact. INTERNAL: it opens a public address, so only a click in the app window may
+  // drive it; no Local API, CLI, MCP or tailnet caller, tool or rendered page can.
+  artifactShare: {
+    snapshot: "ave:artifact-share:snapshot",
+    start: "ave:artifact-share:start",
+    stop: "ave:artifact-share:stop",
+    stopOther: "ave:artifact-share:stop-other",
+    ngrokInstalled: "ave:artifact-share:ngrok-installed",
+    // Main → renderer only. Carries no data; the window reads a fresh snapshot.
+    changed: "ave:artifact-share:changed",
   },
   // Local-owner-only arming of the desk-armed away answerer. INTERNAL for the
   // same reasons as the two above, and additionally because arming is the one
@@ -566,6 +620,9 @@ export const CHANNELS = {
     // Which settings the boot environment is currently forcing ON. A read of
     // presence only — never the value of any variable.
     envForcedSettings: "ave:settings:env-forced",
+    // The copy of a damaged settings file that this start reset: whether to say so (true once), and showing the copy in its folder.
+    takeDamagedCopyNotice: "ave:settings:damaged-copy:take-notice",
+    revealDamagedCopy: "ave:settings:damaged-copy:reveal",
     deleteApiKey: "ave:settings:delete-api-key",
     listLlmModels: "ave:settings:list-llm-models",
     subscriptionRuntimeStatus: "ave:settings:subscription:status",
@@ -654,6 +711,7 @@ export const CHANNELS = {
   app: {
     info: "ave:app:info",
     relaunch: "ave:app:relaunch",
+    errorReportContext: "ave:app:error-report-context",
   },
   approval: {
     request: "ave:approval:request",
@@ -707,7 +765,6 @@ export const CHANNELS = {
     close: "window:close",
     maximizedChanged: "window:maximizedChanged",
     fullscreenChanged: "window:fullscreenChanged",
-    openHtmlPreview: "ave:window:open-html-preview",
   },
   dev: {
     setPreflightOverride: "ave:dev:setPreflightOverride",
@@ -983,6 +1040,18 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [PERMISSIONS.dirDispatch]: "required",
   [PERMISSIONS.reviewerDispatch]: "required",
   [PERMISSIONS.judgeSet]: "required",
+  [SETTINGS.decisionModelAdd]: "required",
+  [SETTINGS.decisionModelCheck]: "required",
+  [SETTINGS.decisionModelRemove]: "required",
+  [SETTINGS.orchestratorSet]: "required",
+  [LOCAL_MODELS.download]: "required",
+  [LOCAL_MODELS.cancel]: "required",
+  [LOCAL_MODELS.remove]: "required",
+  [SETTINGS.safetyFilterSet]: "required",
+  [SETTINGS.agentSetupExport]: "required",
+  [SETTINGS.agentSetupImport]: "required",
+  [SETTINGS.heldResultAnswer]: "required",
+  [CHANNELS.chat.conversationModelSet]: "required",
   [PERMISSIONS.recentlyDeniedRerun]: "required",
   [PERMISSIONS.hookTrustReview]: "required",
   [PERMISSIONS.approvalSentenceSelect]: "required",
@@ -999,6 +1068,27 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.tailnetSharing.createCurrentConversationShare]: "required",
   [CHANNELS.tailnetSharing.revokeShare]: "required",
   [CHANNELS.tailnetSharing.revokePairing]: "required",
+  [CHANNELS.ownComputers.ask]: "required",
+  [CHANNELS.ownComputers.cancel]: "required",
+  [CHANNELS.ownComputers.allow]: "required",
+  [CHANNELS.ownComputers.decline]: "required",
+  [CHANNELS.ownComputers.cut]: "required",
+  [CHANNELS.ownComputers.openNgrok]: "required",
+  [CHANNELS.ownComputers.closeNgrok]: "required",
+  [CHANNELS.ownComputers.newNgrokKey]: "required",
+  [CHANNELS.ownComputers.dropNgrokKey]: "required",
+  [CHANNELS.ownComputers.connectNgrok]: "required",
+  [CHANNELS.ownComputers.noticedNgrok]: "required",
+  [CHANNELS.ownComputers.allowWork]: "required",
+  [CHANNELS.ownComputers.endWork]: "required",
+  // Only text the person sends counts as theirs on the other computer.
+  [CHANNELS.ownComputers.giveWork]: "required",
+  [CHANNELS.ownComputers.stopJob]: "required",
+  [CHANNELS.ownComputers.undoJob]: "required",
+  [CHANNELS.ownComputers.stopGivenJob]: "required",
+  [CHANNELS.ownComputers.closeGivenJob]: "required",
+  [CHANNELS.ownComputers.leaveWork]: "required",
+  [CHANNELS.ownComputers.askNow]: "required",
   // Enabling the observer, moving its port, or widening its scope is an owner
   // decision made at this keyboard, exactly like a share.
   [CHANNELS.tailnetObserver.apply]: "required",
@@ -1023,6 +1113,9 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   // Installing or removing the `ave` command changes the user PATH: same rule.
   [CHANNELS.cliCommand.install]: "required",
   [CHANNELS.cliCommand.remove]: "required",
+  // Opening a public address: same rule. Stopping one's own share needs no gesture.
+  [CHANNELS.artifactShare.start]: "required",
+  [CHANNELS.artifactShare.stopOther]: "required",
   // Steering or stopping a running work-board execution is the local user's
   // own action (permission-decision-tree.md S→T): a consumed keyboard gesture,
   // refused without one rather than downgraded to another principal.

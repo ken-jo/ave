@@ -1,4 +1,5 @@
 // This route requires project/location and service-account credentials rather than an API key.
+import { unusedNetworkFetch } from "../../../../__tests__/support/network-fetch-stubs.js";
 import { describe, it, expect, vi } from "vitest";
 import { collectStreamEvents as collect } from "./test-helpers.js";
 import { noRetirementEvidence } from "../../model-wire-gate.js";
@@ -34,7 +35,7 @@ describe("VercelUnifiedProvider vertex-ai", () => {
       "vertex-ai",
       "",
       undefined,
-      undefined,
+      unusedNetworkFetch,
       { vertexProject: "my-proj", getRetiredModelId: noRetirementEvidence },
     );
 
@@ -87,7 +88,7 @@ describe("VercelUnifiedProvider vertex-ai", () => {
       "vertex-ai",
       "",
       undefined,
-      undefined,
+      unusedNetworkFetch,
       { vertexProject: "p1", vertexLocation: "europe-west4", getRetiredModelId: noRetirementEvidence },
     );
 
@@ -133,7 +134,7 @@ describe("VercelUnifiedProvider vertex-ai", () => {
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("vertex-ai", "", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("vertex-ai", "", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     const events = await collect(
       provider.streamTurn({

@@ -1,3 +1,6 @@
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
+import type { RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import type { ToolTrustOrigin } from "../../tools/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -117,6 +120,47 @@ describe("ending a conversation's session scope", () => {
     expect(decision("child-2")).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
     endSessionScopedPermissions("root", manager);
     expect(decision("child-1")).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+  });
+
+  it("keeps a floor grant given over a remote connection with that connection", () => {
+    const manager = new PermissionManager(join(dir, "permissions.json"));
+    manager.setMode("allow");
+    const plan = buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, executionMode: "host",
+      activeCapability: { kind: "none", confidence: "verified", platform: "linux", reason: "unavailable" }, unavailableSandboxRequiresAsk: true });
+    const [laptop, later, phone] = [remoteConnectionFixture(), remoteConnectionFixture({ share: "later" }), remoteConnectionFixture({ phone: true })];
+    const decision = (connection?: ReturnType<typeof remoteConnectionFixture>, trustOrigin: ToolTrustOrigin = "llm-tool-arg", sessionId = "root") =>
+      manager.checkDetailed("bash", "builtin", "shell", null, { ...plain("printf ready", sessionId), hostShellExecutionPlan: plan, trustOrigin,
+        ...(connection && { remoteControllerAuthority: connection.in(sessionId) }) }).reasonCode;
+    manager.addFloorSessionGrant("root", { code: "sandbox-unavailable" }, laptop.authority);
+    const allowed = () => [decision(laptop), decision(laptop, "file-content"), decision(laptop, "agent-message"), decision()];
+    expect(allowed()).toEqual(Array(4).fill("floor-session-allow"));
+    expect([decision(later), decision(phone), decision(laptop, "llm-tool-arg", "other"), decision(undefined, "llm-tool-arg", "other")])
+      .toEqual(Array(4).fill("sandbox-unavailable"));
+    laptop.pairing.current = false;
+    expect(decision()).toBe("sandbox-unavailable");
+    laptop.pairing.current = true;
+    endSessionScopedPermissions("root", manager);
+    expect(decision(laptop)).toBe("sandbox-unavailable");
+  });
+
+  it.each([
+    ["rule", (manager: InstanceType<typeof PermissionManager>, connection: RemoteControllerAuthority) => manager.addSessionRule("root", "Bash(printf ready)", connection)],
+    ["choice for the person's own tabs and terminal", (manager: InstanceType<typeof PermissionManager>, connection: RemoteControllerAuthority) =>
+      manager.setUserOwnedSurfaceChoice("root", "host-terminal", "allow", connection)],
+  ])("ends a conversation %s given over a remote connection with that connection", (_kind, give) => {
+    const manager = new PermissionManager(join(dir, "permissions.json"));
+    manager.setMode("strict");
+    const laptop = remoteConnectionFixture();
+    const held = (connection?: ReturnType<typeof remoteConnectionFixture>) => {
+      const remoteControllerAuthority = connection?.in("root");
+      return manager.getUserOwnedSurfaceChoice("root", "browser", remoteControllerAuthority) === "allow"
+        || manager.checkDetailed("bash", "builtin", "shell", null, { ...plain("printf ready", "root"), ...(remoteControllerAuthority && { remoteControllerAuthority }) }).decision === "allow";
+    };
+    expect(held(laptop)).toBe(false);
+    give(manager, laptop.authority);
+    expect([held(laptop), held(), held(remoteConnectionFixture({ share: "later" })), held(remoteConnectionFixture({ phone: true }))]).toEqual([true, true, false, false]);
+    laptop.pairing.current = false;
+    expect(held()).toBe(false);
   });
 
   it("ends the whole tree when its root conversation is deleted", async () => {

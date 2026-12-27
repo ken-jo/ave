@@ -1,6 +1,7 @@
 import { chatSurface } from "./chat-surface.js";
 import type React from "react";
-import { KeyRound, ShieldQuestion, Store } from "lucide-react";
+import { useRef, useState } from "react";
+import { Brain, CircleAlert, KeyRound, ShieldQuestion, Store } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
@@ -14,6 +15,7 @@ import { NoticeLiveRegion, NoticeToast, StatusBar, type StatusBarProps } from ".
 import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
+import { enterOpensSetup, openChatSetup, type ChatSetup } from "../utils/chat-setup.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
 import type { RefusedConversationDraft } from "../state/refused-conversation-drafts.js";
@@ -43,6 +45,10 @@ export interface ChatComposerDockProps {
   dockColumnClass: string;
   /** Next-send notices belong inside the composer's reading column, above its frame. */
   notices?: React.ReactNode;
+  /** Who does the work: this computer, or another one that takes it. */
+  workerChoice?: React.ReactNode;
+  /** Another computer does the next message, so the model chosen here has no say in it. */
+  givesWork?: boolean;
   /** Empty conversation: offer the new-chat project selector. The composer itself stays bottom-docked whether or
    * not the conversation is empty — there is no centered placement and no descent on first send. */
   emptyConversation?: boolean;
@@ -89,6 +95,8 @@ export interface ChatComposerDockProps {
   plugins: PluginEntry[];
   onSelectPlugin: (viewKey: string) => void;
   hasApiKey: boolean | null;
+  setup: ChatSetup | null;
+  onChooseModel?: (() => void) | undefined;
   /** Opens the settings window on a tab. Used by the no-key chip. */
   onOpenSettings: (tab?: string) => void;
   viewMode: ViewModeState | null;
@@ -137,6 +145,8 @@ export interface ChatComposerDockProps {
   onOpenApprovalQueue?: () => void;
   /** Approvals this conversation's turn is parked on; the band above the queue names them. */
   pendingApprovals: readonly ApprovalRequest[];
+  /** A card for this conversation waits at the computer that is opened here. */
+  waitsAtComputer?: boolean;
   askQuestions: AskUserQuestionRequest[];
   onResolveAskQuestion: (id: string) => void;
   /** Active project — drives the empty-state project selector trigger label. */
@@ -272,6 +282,8 @@ export function resolveComposerRuntimeGates({
 export function ChatComposerDock({
   dockColumnClass,
   notices,
+  workerChoice,
+  givesWork = false,
   emptyConversation = false,
   workflowApi,
   api,
@@ -311,6 +323,8 @@ export function ChatComposerDock({
   plugins,
   onSelectPlugin,
   hasApiKey,
+  setup,
+  onChooseModel,
   onOpenSettings,
   viewMode,
   streaming,
@@ -347,6 +361,7 @@ export function ChatComposerDock({
   onOpenPermissions,
   onOpenApprovalQueue,
   pendingApprovals,
+  waitsAtComputer = false,
   askQuestions,
   onResolveAskQuestion,
   activeProject,
@@ -384,15 +399,14 @@ export function ChatComposerDock({
     llmModel,
     llmRouteModalities,
   });
-  const composerInputDisabled = sessionChangePending || viewMode !== null || (hasApiKey === false && (
+  const composerInputDisabled = sessionChangePending || viewMode !== null || (!givesWork && hasApiKey === false && (
     runtimeUnavailable
     || runtimePending
     || !question.trimStart().startsWith("/")
   ));
   const composerSendDisabled = composerSubmitBlocked
-    || !attachmentInputsReady
     || composerInputDisabled
-    || draftHasUnsupportedAttachment;
+    || (!givesWork && (!attachmentInputsReady || draftHasUnsupportedAttachment));
   // The Enter mode applies only while a turn runs and the opposite action is wired; otherwise Enter and Alt+Enter both send.
   const busyEnterModeNow = streaming && onSendOtherMode ? busyEnterMode : undefined;
   const composerReadOnly = sessionChangePending && !acceptsPendingDraft;
@@ -419,7 +433,7 @@ export function ChatComposerDock({
       data-composer-surface="main"
     >
       <div className={`${dockColumnClass} px-3`} data-testid="composer-queue-dock">
-        <ApprovalWaitingBand pendingApprovals={pendingApprovals} />
+        {waitsAtComputer ? <WaitsAtComputer /> : null}
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
@@ -450,7 +464,7 @@ export function ChatComposerDock({
             the dock's overflow handling cannot clip the composer edge. */}
         {/* The column clips (`overflow-x-hidden` makes its y `auto`), so the frame keeps its focus outline's reach
             (2px plus a 2px offset) inside it on every side: `mx-3` and `mb-2` at the sides and bottom, `pt-1` on top. */}
-        <div className={`relative mx-3 mb-2 ${hasApiKey === false || (emptyConversation && onNewChatForProject) ? "pt-9" : "pt-1"}`}>
+        <div className={`relative mx-3 mb-2 ${setup !== null || (emptyConversation && onNewChatForProject) ? "pt-9" : "pt-1"}`}>
           {/* Empty-state project selector — attached directly above the
               composer card, in the reserved strip it shares with the no-key
               chip. Offered only while the conversation is empty: a project is
@@ -475,15 +489,16 @@ export function ChatComposerDock({
               project selector occupies. Absolutely positioned + popover-based,
               so it adds no layout height (it replaced a transcript card that
               did claim height).
-              `hasApiKey` here is App's `effectiveLlmReady`, which already ORs in
-              `llmReadyWithoutApiKey` — a keyless-ready session never shows it,
-              and `null` (probe unresolved) stays silent. */}
-          {hasApiKey === false ? (
+              `chatSetup` stays silent for a keyless-ready session and while the
+              probe is unresolved. */}
+          {setup !== null ? (
             <div
               className="absolute right-0 top-0 z-20"
               data-testid="composer-api-key-chip-slot"
             >
               <ComposerApiKeyChip
+                setup={setup}
+                onChooseModel={onChooseModel}
                 onOpenSettings={onOpenSettings}
                 subscriptionRuntimePolicy={subscriptionRuntimePolicy}
                 subscriptionUnavailableProvider={subscriptionUnavailableProvider}
@@ -515,6 +530,9 @@ export function ChatComposerDock({
           inlinePlugins={plugins}
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
+          {...(enterOpensSetup(setup) && !sessionChangePending && viewMode === null && !runtimeUnavailable && !runtimePending
+            ? { onEnterWhileDisabled: () => { openChatSetup(setup, { onChooseModel, onOpenSettings }); } } : {})}
+          covered={pendingApprovals.length > 0}
           textareaDisabled={sessionChangePending && !departurePending && !currentSessionId && !acceptsPendingDraft}
           readOnly={composerReadOnly}
           isInputLocked={isInputLocked}
@@ -524,17 +542,18 @@ export function ChatComposerDock({
           onWarning={onComposerWarning}
           onImageAttachmentUnavailable={onImageAttachmentUnavailable}
           onImageAttachmentLimitExceeded={onImageAttachmentLimitExceeded}
-          placeholder={departurePending && composerReadOnly ? t("composerPlaceholder.openingConversation") : computeComposerPlaceholder({
-            hasApiKey,
+          placeholder={departurePending && composerReadOnly ? t("composerPlaceholder.openingConversation") : givesWork ? t("givenWork.placeholder") : computeComposerPlaceholder({
+            setup,
             streaming,
-            awaitingApproval: pendingApprovals.length > 0,
             suggestedReplies,
             subscriptionUnavailable: runtimeUnavailable,
             subscriptionPending: runtimePending,
           })}
         />
         {draftImagesRejectedByModel && <ComposerVisionUnsupportedHint llmModel={llmModel} />}
+        {workerChoice}
         <InputActionBar
+          {...(givesWork ? { sendLabel: t("givenWork.give") } : {})}
           statusSlot={
             <ComposerStatusRow
               key={currentSessionId}
@@ -573,7 +592,7 @@ export function ChatComposerDock({
             ? "runtime-pending"
             : (!imagesEnabled && !filesEnabled)
             ? "subscription-unsupported"
-            : hasApiKey === false ? "no-api-key" : "limit"}
+            : hasApiKey === false && setup !== null ? setup : "limit"}
           attachDisabledSubscriptionProvider={
             runtimeImageAttachmentProvider ?? runtimeFileAttachmentProvider
           }
@@ -620,68 +639,86 @@ export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }
   );
 }
 
-/**
- * The dock strip for a turn parked on an approval. It sits in the tile whose
- * conversation asked, beside the queue it explains: the approval card is drawn
- * in that tile's own overlay lane, away from the composer, so the dock alone
- * would show a turn that has simply stopped moving and a queue that never
- * drains. Its frame follows the queue card below it; the icon carries the warning state.
- */
-function ApprovalWaitingBand({ pendingApprovals }: { pendingApprovals: readonly ApprovalRequest[] }) {
+/** On the screen of an opened computer: the turn waits for an answer that is given only there, so no card stands here. */
+function WaitsAtComputer() {
   const { t } = useTranslation();
-  if (pendingApprovals.length === 0) return null;
-  const tools = [...new Set(pendingApprovals.map((req) => req.toolName))].join(", ");
   return (
     <div
       role="status"
       aria-live="polite"
       className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-micro text-foreground`}
-      data-testid="approval-waiting-band"
-      data-tool-names={tools}
+      data-testid="waits-at-computer"
       data-signal="approval"
     >
       <ShieldQuestion className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
-      <span className="min-w-0 truncate">{t("chatView.approvalWaitingBand", { tools })}</span>
+      <span className="min-w-0 truncate">{t("chatView.waitsAtComputer")}</span>
     </div>
   );
 }
 
 interface ComposerApiKeyChipProps {
+  setup: ChatSetup;
+  onChooseModel?: (() => void) | undefined;
   subscriptionPendingProvider?: string;
   subscriptionRuntimePolicy?: SubscriptionRuntimeUiPolicy;
   onOpenSettings: (tab?: string) => void;
   subscriptionUnavailableProvider?: string;
 }
 
-/** Show credential setup only for resolved false readiness; keyless-ready and pending-probe states must not flash a login
- * prompt. */
+/** Names what is missing before a message can be sent (`chatSetup`) and leads to where it is set right. */
 export function ComposerApiKeyChip({
+  setup,
+  onChooseModel,
   onOpenSettings,
   subscriptionUnavailableProvider,
   subscriptionRuntimePolicy,
   subscriptionPendingProvider,
 }: ComposerApiKeyChipProps) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const leaving = useRef(false);
+  /** The page these buttons open hides the chip, so the popover closes first and focus does not go back to the chip. */
+  const leave = (go: () => void) => {
+    leaving.current = true;
+    setOpen(false);
+    go();
+  };
   const subscriptionUnavailable = subscriptionRuntimePolicy
     ? subscriptionRuntimePolicy.chatUnavailable
     : subscriptionUnavailableProvider !== undefined;
   const subscriptionPending = subscriptionRuntimePolicy ? subscriptionRuntimePolicy.chatPending : subscriptionPendingProvider !== undefined;
   const subscriptionIssue = subscriptionUnavailable || subscriptionPending;
+  const chipClass = "inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-secondary px-2.5 py-1 text-dense text-secondary-foreground transition-colors hover:bg-muted";
+  if (setup === "model" && !subscriptionIssue) {
+    return (
+      <button
+        type="button"
+        data-testid="composer-model-needed-chip"
+        className={chipClass}
+        onClick={() => { openChatSetup(setup, { onChooseModel, onOpenSettings }); }}
+      >
+        <Brain className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+        {t("chatView.modelNeededTitle")}
+      </button>
+    );
+  }
+  const withheld = setup === "provider-withheld" && !subscriptionIssue;
+  const ChipIcon = withheld ? CircleAlert : KeyRound;
   const title = subscriptionPending
     ? t("subscriptionProvidersSection.statusChecking")
     : subscriptionUnavailable
     ? t("formatIpcError.subscriptionChatUnavailable")
-    : t("chatView.noApiKeyTitle");
+    : t(withheld ? "chatView.providerWithheldTitle" : "chatView.noApiKeyTitle");
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={(next) => { leaving.current = false; setOpen(next); }}>
       <PopoverTrigger asChild>
         <button
           type="button"
-          data-testid={subscriptionIssue ? "composer-subscription-runtime-chip" : "composer-api-key-chip"}
-          className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-secondary px-2.5 py-1 text-dense text-secondary-foreground transition-colors hover:bg-muted"
+          data-testid={subscriptionIssue ? "composer-subscription-runtime-chip" : withheld ? "composer-provider-withheld-chip" : "composer-api-key-chip"}
+          className={chipClass}
         >
-          <KeyRound className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <ChipIcon className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
           {title}
         </button>
       </PopoverTrigger>
@@ -690,28 +727,31 @@ export function ComposerApiKeyChip({
         side="bottom"
         sideOffset={6}
         className="w-[17rem] p-1"
+        onCloseAutoFocus={(event) => { if (leaving.current) event.preventDefault(); }}
         data-testid="composer-api-key-popover"
       >
         <p className="px-2 pb-1 pt-1.5 text-dense leading-snug text-muted-foreground">
-          {subscriptionIssue ? title : t("chatView.noApiKeyDescription")}
+          {subscriptionIssue ? title : t(withheld ? "gitMarketplace.state.withheld" : "chatView.noApiKeyDescription")}
         </p>
-        <button
+        {withheld ? null : <button
           type="button"
           data-testid="composer-api-key-chip:settings"
-          onClick={() => onOpenSettings("llm")}
+          onClick={() => { leave(() => { onOpenSettings("llm"); }); }}
           className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-body-sm text-secondary-foreground transition-colors hover:bg-muted"
         >
           <KeyRound className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           {t("chatView.openSettingsButton")}
-        </button>
+        </button>}
         {!subscriptionIssue ? <button
           type="button"
           data-testid="composer-api-key-chip:marketplace"
-          onClick={() => onOpenSettings("marketplace")}
+          onClick={() => {
+            leave(() => { if (withheld) openChatSetup(setup, { onOpenSettings }); else onOpenSettings("marketplace"); });
+          }}
           className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-body-sm text-secondary-foreground transition-colors hover:bg-muted"
         >
           <Store className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          {t("chatView.openMarketplaceButton")}
+          {t(withheld ? "chatView.checkInMarketplaceButton" : "chatView.openMarketplaceButton")}
         </button> : null}
       </PopoverContent>
     </Popover>

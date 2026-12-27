@@ -1,8 +1,8 @@
 import "../../../../test/renderer/setup.js";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { t } from "../../../i18n/runtime.js";
 import { PluginConfigTab } from "../tabs/PluginConfigTab.js";
-import { PluginBackgroundEffectsPrompt } from "../dialogs/PluginBackgroundEffectsPrompt.js";
 import { PluginConfigSchemaForm } from "../tabs/PluginConfigSchemaForm.js";
 import { takeUpdateReview } from "../tabs/git-marketplace/update-review-request.js";
 import { makePluginCard } from "./support/plugin-card.js";
@@ -136,8 +136,8 @@ afterEach(() => {
 });
 
 describe("PluginConfigTab", () => {
-  it.each(["MacIntel", "Linux x86_64"])("skips the Doctor capability query on %s", (platform) => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue(platform);
+  it.each(["Macintosh", "X11; Linux x86_64"])("skips the Doctor capability query on %s", (platform) => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(platform);
     const sandboxCapability = vi.fn(async () => ({}));
     Object.assign(window.ave, { permission: { sandboxCapability } });
 
@@ -147,7 +147,7 @@ describe("PluginConfigTab", () => {
   });
 
   it("shows the Windows home permissions Doctor entry even when no plugins are installed", async () => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
     stubPluginCards(vi.fn(async () => []));
     const path = "C:\\Users\\example\\.ave";
     const explicitSid = "S-1-5-21-1000";
@@ -254,6 +254,26 @@ describe("PluginConfigTab", () => {
     expect(await screen.findByText("검토한 뒤 이 패키지가 바뀌었습니다. 다시 검토하세요.")).toBeInTheDocument();
     expect(screen.queryByText("meeting:notes changed since it was reviewed")).toBeNull();
     await waitFor(() => expect(listPluginContributionTrust).toHaveBeenCalledTimes(2));
+  });
+
+  it("lists the components that wait for approval as soon as the extension is switched on", async () => {
+    let active = false;
+    const row = {
+      kind: "hook" as const, pluginId: "meeting", pluginVersion: "2.0.0", generationId: "a".repeat(64),
+      localId: "audit", fingerprint: "b".repeat(64), approvalDigest: "c".repeat(64), status: "approval_required" as const,
+    };
+    setRendererApi({
+      listPluginCards: vi.fn(async () => [makePluginCard({ active, runtimeLoaded: active, loadStatus: active ? "loaded" : "disabled" })]),
+      listPluginContributionTrust: vi.fn(async () => ({ ok: true as const, rows: active ? [row] : [] })),
+      setPluginEnabled: vi.fn(async () => { active = true; return { ok: true as const }; }),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+
+    render(<PluginConfigTab />);
+    fireEvent.click(await screen.findByTestId("plugin-config:enabled-toggle:meeting"));
+
+    const trust = await screen.findByTestId("plugin-config:contribution-trust:meeting");
+    expect(within(trust).getByRole("button", { name: "승인" })).toBeInTheDocument();
   });
 
   it("surfaces thrown contribution trust IPC failures", async () => {
@@ -1121,6 +1141,35 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
     expect(screen.getByTestId("pcfg:with-schema:endpoint:save")).toBeInTheDocument();
   });
 
+  it("says which option was refused and why", async () => {
+    const configSchema = { properties: { endpoint: { type: "string" as const, format: "uri" as const, title: "Endpoint", default: "" } } };
+    const set = vi.fn(async () => ({
+      ok: false as const, error: "plugin-config-save-failed", invalidOption: { key: "endpoint", format: "uri" },
+    }));
+    Object.defineProperty(window, "ave", {
+      value: { pluginConfig: {
+        get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: configSchema, config: {} })), set,
+        listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
+      } },
+      writable: true,
+      configurable: true,
+    });
+    stubPluginCards(vi.fn(async () => [makePluginCard({ id: "with-schema", configSchema })]));
+    Object.defineProperty(window, "aveHost", {
+      value: { takePluginMarketplaceApi: () => null },
+      writable: true,
+      configurable: true,
+    });
+    render(<PluginConfigTab />);
+    // The form is built anew once the settings source is known.
+    await waitFor(() => expect(screen.getByLabelText(/^Endpoint/)).toBeEnabled());
+    fireEvent.change(screen.getByLabelText(/^Endpoint/), { target: { value: "nowhere" } });
+    fireEvent.click(screen.getByTestId("pcfg:with-schema:endpoint:save"));
+    const reason = "Endpoint: uri 형식이어야 합니다.";
+    await waitFor(() => expect(screen.getAllByText(reason).some((shown) => shown.getAttribute("role") === "alert")).toBe(true));
+    expect(set).toHaveBeenCalledExactlyOnceWith("with-schema", "installed", { endpoint: "nowhere" });
+  });
+
   it("falls back to the legacy raw key/value editor when manifest has NO configSchema", async () => {
     // Use the original mock from the outer `beforeEach`. Re-install here explicitly because this describe block does not share
     // the parent's hooks.
@@ -1147,6 +1196,88 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
   });
 });
 
+describe("PluginConfigTab — option saves in a row", () => {
+  type Answer = "stored" | "stored, not restarted" | "refused";
+  /** A host that stores the whole option set it is sent, once the test answers the write. */
+  function host() {
+    const configSchema = { properties: { first: { type: "string" as const }, second: { type: "string" as const } } };
+    const store: { config: Record<string, unknown> } = { config: { first: "a", second: "b" } };
+    const answers: Array<(answer: Answer) => Promise<void>> = [];
+    const set = vi.fn((_id: string, _source: string, config: Record<string, unknown>) => new Promise((resolve) => {
+      answers.push(async (answer) => act(async () => {
+        if (answer !== "refused") store.config = config;
+        resolve(answer !== "refused" ? { ok: true, config, ...(answer === "stored" ? {} : { restartError: "still stopping" }) } : { ok: false, error: "plugin-config-save-failed" });
+      }));
+    }));
+    Object.assign(window.ave, { pluginConfig: {
+      get: async (id: string) => ({ ok: true, sourceToken: "installed", schema: configSchema, config: id === "options" ? store.config : {} }), set,
+    } });
+    stubPluginCards(vi.fn(async () => [makePluginCard({ id: "options", name: "Options", configSchema }), makePluginCard({ id: "other", name: "Other", configSchema })]));
+    return { store, answers, set };
+  }
+  const input = (key: string) => document.getElementById(`pcfg:options:${key}`) as HTMLInputElement;
+  const saveButton = (key: string) => screen.getByTestId(`pcfg:options:${key}:save`);
+  async function openPage() {
+    const page = render(<PluginConfigTab initialPluginId="options" />);
+    await waitFor(() => { expect(input("first")).toBeEnabled(); expect(input("second")).toHaveValue("b"); });
+    return page;
+  }
+
+  it.each([["stored", { first: "a2", second: "b2" }], ["stored, not restarted", { first: "a2", second: "b2" }], ["refused", { first: "a", second: "b2" }]] as const)(
+    "sends the second option with the answered state of the first (%s)", async (answer, stored) => {
+      const { store, answers } = host();
+      await openPage();
+      fireEvent.change(input("first"), { target: { value: "a2" } });
+      fireEvent.change(input("second"), { target: { value: "b2" } });
+      fireEvent.click(saveButton("first"));
+      fireEvent.click(saveButton("second"));
+      fireEvent.keyDown(input("second"), { key: "Enter" });
+      await answers[0](answer);
+      expect(input("second")).toHaveValue("b2");
+      if (answers.length === 1) fireEvent.click(saveButton("second"));
+      await answers[1]("stored");
+      expect(store.config).toEqual(stored);
+    });
+
+  it("shows the stored value and says that the extension did not restart", async () => {
+    const { store, answers } = host();
+    await openPage();
+    fireEvent.change(input("first"), { target: { value: "a2" } });
+    fireEvent.click(saveButton("first"));
+    await answers[0]("stored, not restarted");
+    expect(await screen.findByText(t("pluginConfigTab.savedNotRestarted"))).toBeInTheDocument();
+    expect(screen.queryByText(t("pluginConfigTab.errorSave"))).toBeNull();
+    expect(store.config.first).toBe("a2");
+    expect(input("first")).toHaveValue("a2");
+  });
+
+  it.each(["another extension", "another page"])("waits for the running save after coming back from %s", async (left) => {
+    const { store, answers, set } = host();
+    const page = await openPage();
+    fireEvent.change(input("first"), { target: { value: "a2" } });
+    fireEvent.click(saveButton("first"));
+    if (left === "another page") {
+      page.unmount();
+      await openPage();
+    } else {
+      fireEvent.click(screen.getByText("Other"));
+      await waitFor(() => expect(document.getElementById("pcfg:other:first")).toBeEnabled());
+      fireEvent.click(screen.getByText("Options"));
+      await waitFor(() => expect(input("first")).toBeEnabled());
+    }
+    fireEvent.change(input("second"), { target: { value: "b2" } });
+    expect(saveButton("second")).toBeDisabled();
+    fireEvent.keyDown(input("second"), { key: "Enter" });
+    expect(set).toHaveBeenCalledTimes(1);
+    await answers[0]("stored");
+    await waitFor(() => expect(saveButton("second")).toBeEnabled());
+    expect(input("first")).toHaveValue("a2");
+    fireEvent.click(saveButton("second"));
+    await answers[1]("stored");
+    expect(store.config).toEqual({ first: "a2", second: "b2" });
+  });
+});
+
 describe("PluginConfigTab — auth UI", () => {
   it("shows a runtime stopping card on a fresh mount without a local toggle", async () => {
     const setPluginEnabled = vi.fn();
@@ -1160,7 +1291,7 @@ describe("PluginConfigTab — auth UI", () => {
       const toggle = await screen.findByTestId("plugin-config:enabled-toggle:meeting");
       expect(toggle).toBeDisabled();
       expect(toggle).toHaveAttribute("aria-busy", "true");
-      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent("중지 중… 진행 중인 호출이 끝날 때까지 기다리고 있습니다.");
+      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent(/^중지 중…$/);
       expect(screen.queryByText(/unconfirmed; retry/)).toBeNull();
       fireEvent.click(toggle);
       expect(setPluginEnabled).not.toHaveBeenCalled();
@@ -1198,7 +1329,7 @@ describe("PluginConfigTab — auth UI", () => {
     const expectStopping = () => {
       expect(screen.getByTestId("plugin-config:enabled-toggle:meeting")).toBeDisabled();
       expect(screen.getByTestId("plugin-config:enabled-toggle:meeting")).toHaveAttribute("aria-busy", "true");
-      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent("중지 중… 진행 중인 호출이 끝날 때까지 기다리고 있습니다.");
+      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent(/^중지 중…$/);
     };
     expectStopping();
     vi.useFakeTimers();
@@ -1280,7 +1411,7 @@ describe("PluginConfigTab — auth UI", () => {
     });
   });
 
-  it("enables without a card of its own, then the shared card follows the running plugin and the Review row reopens it", async () => {
+  it("lists what an enabled extension does by itself and allows it with one button, with no dialog", async () => {
     let enabled = false;
     let approved = false;
     const started = new Set<(payload: { pluginId: string }) => void>();
@@ -1301,9 +1432,8 @@ describe("PluginConfigTab — auth UI", () => {
     const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => enabled
       ? {
         ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: hash, declared: true, approved,
-        effects: {
-          ownStorage: true as const, networkDestinations: ["api.example.test"], alertKinds: ["digest"], suggestionSources: [], llm: false, workers: false,
-        },
+        work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [{ id: "digest", label: { en: "Morning digest" } }], suggestions: [], llm: false, workers: false },
+        allowedWork: null,
       }
       : { ok: false as const, error: "background-effects-unavailable" });
     const approvePluginBackgroundEffects = vi.fn(async (input: { pluginId: string; reviewSha256: string }) => {
@@ -1343,36 +1473,31 @@ describe("PluginConfigTab — auth UI", () => {
       configurable: true,
     });
 
-    render(<><PluginBackgroundEffectsPrompt /><PluginConfigTab /></>);
+    render(<PluginConfigTab />);
 
     fireEvent.click(await screen.findByTestId("plugin-config:enabled-toggle:digest-plugin"));
     await waitFor(() => expect(setPluginEnabled).toHaveBeenCalledWith("digest-plugin", true));
-    expect(screen.queryByTestId("plugin-background-effects-dialog")).toBeNull();
     act(() => { for (const listener of started) listener({ pluginId: "digest-plugin" }); });
-    let dialog = await screen.findByTestId("plugin-background-effects-dialog");
-    expect(within(dialog).getByText("api.example.test")).toBeInTheDocument();
-    expect(within(dialog).getByText("digest")).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
-    await waitFor(() => expect(screen.queryByTestId("plugin-background-effects-dialog")).toBeNull());
+    const row = await screen.findByTestId("plugin-config:background-work:digest-plugin");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(row).toHaveTextContent("api.example.test");
+    expect(row).toHaveTextContent("Morning digest");
+    expect(row).toHaveTextContent("아직 허용하지 않아 멈춰 있습니다.");
     expect(approvePluginBackgroundEffects).not.toHaveBeenCalled();
-
-    const row = await screen.findByTestId("plugin-config:background-effects:digest-plugin");
-    fireEvent.click(within(row).getByRole("button", { name: "검토" }));
-    dialog = await screen.findByTestId("plugin-background-effects-dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "허용" }));
-    await waitFor(() => expect(approvePluginBackgroundEffects).toHaveBeenCalledWith({ pluginId: "digest-plugin", reviewSha256: hash }));
-    await waitFor(() => expect(screen.queryByTestId("plugin-config:background-effects:digest-plugin")).toBeNull());
+    fireEvent.click(within(row).getByRole("button", { name: "허용" }));
+    await waitFor(() => expect(row).toHaveTextContent("허용됨"));
+    expect(approvePluginBackgroundEffects).toHaveBeenCalledExactlyOnceWith({ pluginId: "digest-plugin", reviewSha256: hash });
+    expect(within(row).queryByRole("button")).toBeNull();
   });
 
-  it("shows the background effects review for the selected plugin once its manifest changes", async () => {
+  it("asks again in the selected extension's settings once what it does by itself changes", async () => {
     let approved = true;
     let refresh: (() => void) | undefined;
     const cards = vi.fn(async () => [makePluginCard({ id: "digest-plugin", name: "Digest Plugin", description: "Morning digest" })]);
     const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => ({
       ok: true as const, pluginId, reviewSha256: approved ? "a".repeat(64) : "b".repeat(64), declared: true, approved,
-      effects: {
-        ownStorage: true as const, networkDestinations: ["api.example.test"], alertKinds: [], suggestionSources: [], llm: false, workers: false,
-      },
+      work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [], suggestions: [], llm: true, workers: false },
+      allowedWork: approved ? null : { networkHosts: [], networkReason: null, alerts: [], suggestions: [], llm: true, workers: false },
     }));
     Object.defineProperty(window, "ave", {
       value: {
@@ -1405,19 +1530,21 @@ describe("PluginConfigTab — auth UI", () => {
 
     await screen.findByTestId("plugin-config:enabled-toggle:digest-plugin");
     await waitFor(() => expect(getPluginBackgroundEffects).toHaveBeenCalledWith("digest-plugin"));
-    expect(screen.queryByTestId("plugin-config:background-effects:digest-plugin")).toBeNull();
+    const row = await screen.findByTestId("plugin-config:background-work:digest-plugin");
+    expect(row).toHaveTextContent("허용됨");
     approved = false;
     act(() => refresh?.());
-    expect(await screen.findByTestId("plugin-config:background-effects:digest-plugin")).toBeInTheDocument();
+    expect(await within(row).findByRole("button", { name: "허용" })).toBeEnabled();
+    expect(row).toHaveTextContent("새로 추가된 작업은 아직 허용하지 않아 멈춰 있습니다.");
+    expect(within(row).getByTestId("background-work:new").closest("li")).toHaveTextContent("api.example.test");
   });
 
-  it("says why an unapproved plugin from an unpinned source cannot be reviewed, and offers no review", async () => {
+  it("says why an extension from an unknown source cannot be allowed, and offers no button", async () => {
     const cards = vi.fn(async () => [makePluginCard({ id: "digest-plugin", name: "Digest Plugin", description: "Morning digest" })]);
     const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => ({
       ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: null, declared: true, approved: false,
-      effects: {
-        ownStorage: true as const, networkDestinations: ["api.example.test"], alertKinds: [], suggestionSources: [], llm: false, workers: false,
-      },
+      work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [], suggestions: [], llm: false, workers: false },
+      allowedWork: null,
     }));
     Object.defineProperty(window, "ave", {
       value: {
@@ -1444,8 +1571,8 @@ describe("PluginConfigTab — auth UI", () => {
 
     render(<PluginConfigTab />);
 
-    const row = await screen.findByTestId("plugin-config:background-effects:digest-plugin");
-    expect(row).toHaveTextContent("출처가 고정되지 않았습니다. 마켓플레이스에서 다시 설치하세요.");
+    const row = await screen.findByTestId("plugin-config:background-work:digest-plugin");
+    expect(row).toHaveTextContent("설치 출처를 확인할 수 없어 허용할 수 없습니다. 마켓플레이스에서 다시 설치하세요.");
     expect(within(row).queryByRole("button")).toBeNull();
   });
 
@@ -1508,6 +1635,43 @@ describe("PluginConfigTab — auth UI", () => {
     await waitFor(() => {
       expect(screen.getByTestId("plugin-config:enabled-toggle:retired-plugin")).toHaveAttribute("data-state", "checked");
     });
+  });
+
+  it("shows a kept switch-on as on and waiting, and a click takes it back", async () => {
+    const pending = (enableKept: boolean) => makePluginCard({
+      active: false, runtimeLoaded: false, loadStatus: enableKept ? "disabled" : "failed", enableKept,
+    });
+    const cards = vi.fn(async (): Promise<PluginCardSummary[]> => [pending(false)]);
+    let refresh!: () => void;
+    const setPluginEnabled = vi.fn(async (_pluginId: string, enabled: boolean) => {
+      cards.mockResolvedValue([pending(enabled)]);
+      refresh();
+      return enabled ? { ok: false, error: "enable-deferred", message: t("mainDialog.pluginEnableDeferred") } : { ok: true };
+    });
+    setRendererApi({
+      listPluginCards: cards,
+      setPluginEnabled,
+      onPluginRuntimeUpdated: (listener: () => void) => {
+        refresh = listener;
+        return () => undefined;
+      },
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    const toggle = () => screen.getByTestId("plugin-config:enabled-toggle:meeting");
+    expect(await screen.findByTestId("plugin-config:enabled-toggle:meeting")).toHaveAttribute("data-state", "unchecked");
+
+    fireEvent.click(toggle());
+    expect(await screen.findByTestId("plugin-config:enable-kept:meeting")).toHaveTextContent(t("mainDialog.pluginEnableDeferred"));
+    await waitFor(() => expect(toggle()).not.toBeDisabled());
+    expect(toggle()).toHaveAttribute("data-state", "checked");
+    expect(screen.getByTestId("plugin-config:row-status:meeting")).toHaveTextContent(t("pluginConfigTab.statusStopping"));
+    expect(screen.getByTestId("plugin-config:detail-status:meeting")).toHaveTextContent(t("pluginConfigTab.statusStopping"));
+
+    fireEvent.click(toggle());
+    await waitFor(() => expect(screen.queryByTestId("plugin-config:enable-kept:meeting")).toBeNull());
+    expect(toggle()).toHaveAttribute("data-state", "unchecked");
+    expect(setPluginEnabled.mock.calls).toEqual([["meeting", true], ["meeting", false]]);
   });
 
   it("does not render an active-state switch for failed plugins", async () => {
@@ -1797,6 +1961,54 @@ it("opens a requested plugin under the existing anchor and updates its unseen ba
   await waitFor(() => expect(screen.queryByTestId("alert-unseen:meeting")).toBeNull());
 });
 
+describe("PluginConfigTab — stopping state", () => {
+  const occurrencesOutsideList = () => screen.getAllByText("중지 중…")
+    .filter((element) => !element.closest('[data-testid^="plugin-config:row:"]'));
+
+  it("shows a stopping extension once in the detail card and announces it", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async (): Promise<PluginCardSummary[]> => [makePluginCard({
+        active: false, runtimeLoaded: false, loadStatus: "disabled" as const, stopping: true,
+      })]),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    const badge = await screen.findByTestId("plugin-config:detail-status:meeting");
+    expect(occurrencesOutsideList()).toHaveLength(1);
+    expect(within(badge).getByRole("status")).toHaveTextContent(/^중지 중…$/);
+  });
+
+  it("replaces the loaded badge while a switch-off is running", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async (): Promise<PluginCardSummary[]> => [makePluginCard({ active: true, runtimeLoaded: true })]),
+      setPluginEnabled: vi.fn(() => new Promise(() => undefined)),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    const toggle = await screen.findByTestId("plugin-config:enabled-toggle:meeting");
+    fireEvent.click(toggle);
+    const badge = screen.getByTestId("plugin-config:detail-status:meeting");
+    expect(badge).toHaveTextContent(/^중지 중…$/);
+    expect(within(badge).getByRole("status")).toBeInTheDocument();
+    expect(occurrencesOutsideList()).toHaveLength(1);
+  });
+
+  it("keeps the explanation beside the stopping badge when switching on is waiting", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async (): Promise<PluginCardSummary[]> => [makePluginCard({
+        active: false, runtimeLoaded: false, loadStatus: "disabled" as const, enableKept: true,
+      })]),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    expect(await screen.findByTestId("plugin-config:enable-kept:meeting")).toHaveAttribute("role", "status");
+    const badge = screen.getByTestId("plugin-config:detail-status:meeting");
+    expect(badge).toHaveTextContent(/^중지 중…$/);
+    expect(within(badge).queryByRole("status")).toBeNull();
+    expect(occurrencesOutsideList()).toHaveLength(1);
+  });
+});
+
 /** The Doctor's arm and confinement, and a running plugin's refused attempt (`docs/history/plugin-hostapi-protocol-migration.md` §9.8
  * A1, decisions 51 and 52). */
 describe("PluginConfigTab — where a plugin runs, and a refused attempt", () => {
@@ -1905,6 +2117,17 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
     expect(screen.queryByTestId("plugin-config:doctor-panel:meeting") !== null).toBe(doctor);
   });
 
+  it.each([
+    ["failed", "이 익스텐션이 제때 멈추지 않아 Ave가 종료했습니다. 다시 쓰려면 껐다가 켜 주세요."],
+    ["disabled", "이 익스텐션이 제때 멈추지 않아 Ave가 종료했습니다."],
+  ] as const)("says that a %s plugin did not stop in time, without repair advice", async (loadStatus, text) => {
+    showCards([{ ...base, id: "meeting", loadStatus, endedAtStopLimit: true }]);
+    render(<PluginConfigTab />);
+    const line = await screen.findByTestId("plugin-config:ended-at-stop-limit:meeting");
+    expect(line.textContent?.trim()).toBe(text);
+    expect(screen.queryByTestId("plugin-config:doctor-panel:meeting")).toBeNull();
+  });
+
   it("shows no quarantine line for a plugin that is not quarantined", async () => {
     showCards([{ ...base, id: "meeting", loadStatus: "failed" as const }]);
     render(<PluginConfigTab />);
@@ -1985,7 +2208,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       const live = liveCards(loaded);
       const set = vi.fn(async () => {
         live.record({ ...loaded, lastAttemptRefusal: refusalOf("restart", "declares no served protocol") });
-        return { ok: false as const, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: declares no served protocol" };
+        return { ok: true as const, config: {}, restartError: "Plugin config saved but runtime reload refused: declares no served protocol" };
       });
       Object.defineProperty(window, "ave", { value: { pluginConfig: { get: mockGet, set } }, writable: true, configurable: true });
       stubPluginCards(live.cards);
@@ -2020,7 +2243,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       const live = liveCards(withSchema);
       const set = vi.fn(async () => {
         live.record({ ...withSchema, lastAttemptRefusal: refusalOf("restart", "schema save refused") });
-        return { ok: false as const, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: schema save refused" };
+        return { ok: true as const, config: {}, restartError: "Plugin config saved but runtime reload refused: schema save refused" };
       });
       Object.defineProperty(window, "ave", {
         value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: withSchema.configSchema, config: {} })), set, setSecret: vi.fn(), listSecretKeys: vi.fn(async () => ({ ok: true, sourceToken: "installed" as const, keys: [] })) } },
@@ -2044,7 +2267,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       const live = liveCards(withSecret);
       const setSecret = vi.fn(async () => {
         live.record({ ...withSecret, lastAttemptRefusal: refusalOf("restart", "secret save refused") });
-        return { ok: false as const, error: "plugin-config-secret-save-failed", message: "Plugin secret saved but runtime reload refused: secret save refused" };
+        return { ok: true as const, restartError: "Plugin secret saved but runtime reload refused: incompatible-host-protocol" };
       });
       Object.defineProperty(window, "ave", {
         value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: withSecret.configSchema, config: {} })), set: vi.fn(), setSecret, listSecretKeys: vi.fn(async () => ({ ok: true, sourceToken: "installed" as const, keys: [] })) } },
@@ -2058,6 +2281,8 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       fireEvent.click(screen.getByTestId("pcfg:meeting:apiKey:save"));
       await waitFor(() => expect(setSecret).toHaveBeenCalledWith("meeting", "installed", "apiKey", "sk-live"));
       expect(await screen.findByTestId("plugin-config:row-refusal:meeting")).toHaveTextContent("마지막 재시작 거부됨: secret save refused");
+      expect(await screen.findByText(t("pluginConfigTab.savedNotRestarted"))).toBeInTheDocument();
+      expect(screen.getByTestId("pcfg:meeting:apiKey:input")).toHaveValue("");
     });
 
     it("keeps a newer card list when an older read answers after it", async () => {
@@ -2069,7 +2294,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
         .mockImplementationOnce(() => new Promise((resolve) => { answerOlderRead = resolve; }))
         .mockResolvedValue([loaded]);
       const set = vi.fn()
-        .mockResolvedValueOnce({ ok: false, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: older" })
+        .mockResolvedValueOnce({ ok: true, config: { apiKey: "abc" }, restartError: "Plugin config saved but runtime reload refused: older" })
         .mockResolvedValue({ ok: true, config: { apiKey: "abc" } });
       Object.defineProperty(window, "ave", { value: { pluginConfig: { get: mockGet, set } }, writable: true, configurable: true });
       stubPluginCards(cards);

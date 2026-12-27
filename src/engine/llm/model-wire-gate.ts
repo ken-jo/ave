@@ -26,13 +26,14 @@ export function gateModelFetch(
   fetchImpl: typeof fetch | undefined,
   getRetiredModelId: () => string | undefined,
 ): typeof fetch {
+  // The ambient fetch ignores the configured proxy, so a route without the host transport is refused, never sent directly.
+  if (!fetchImpl) throw new Error("model transport requires the host provider fetch");
   const gateSend: SendWrapper = (send) => (input, init) => {
     const model = getRetiredModelId();
     return model === undefined ? send(input, init) : Promise.reject(new RetiredModelError(model));
   };
-  const rebuild = fetchImpl ? deferredSendRebuilders.get(fetchImpl) : undefined;
+  const rebuild = deferredSendRebuilders.get(fetchImpl);
   // Checked on entry as well, so a route already retired spends no address lookup or token read.
   if (rebuild) return gateSend(rebuild(gateSend));
-  // The ambient fetch is read per request, as the SDK does when it is given none.
-  return gateSend((input, init) => (fetchImpl ?? globalThis.fetch)(input, init));
+  return gateSend(fetchImpl);
 }

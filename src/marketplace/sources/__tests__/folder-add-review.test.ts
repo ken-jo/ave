@@ -962,7 +962,7 @@ it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wro
     const ledger = join(packages, "ledger.json");
     const envelope = JSON.parse(await readFile(ledger, "utf8"));
     expect(envelope).toMatchObject(process.platform === "win32"
-      ? { version: 3, selectionPublication: "write-through" } : { version: 2 });
+      ? { version: 3, selectionPublication: "write-through" } : { version: 3, selectionPublication: "rename" });
     const origin = envelope.packages[0].origin;
     const entry = join(item.dir, "skills", "healthy", "SKILL.md");
     switch (tamper) {
@@ -1009,7 +1009,7 @@ it("preserves an eligible legacy v1 receipt through a current ledger write and r
   if (!legacy) throw new Error("Expected recovered legacy receipt");
   await ledger.put(legacy);
   expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toMatchObject({
-    ...(process.platform === "win32" ? { version: 3, selectionPublication: "write-through" } : { version: 2 }),
+    ...(process.platform === "win32" ? { version: 3, selectionPublication: "write-through" } : { version: 3, selectionPublication: "rename" }),
     packages: [{ origin: { agentPluginReceipt: { provenance: "legacy-v1" } } }] });
   expect((await (await open()).load()).loaded).toHaveLength(1);
 });
@@ -1038,7 +1038,7 @@ it("recovers the previous folder projection from an interrupted install journal"
   }
   await ledger.recoverPendingInstall();
   expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual(process.platform === "win32"
-    ? { version: 3, packages: [previous], retainedEntries: [candidate], selectionPublication: "rename" } : { version: 2, packages: [previous] });
+    ? { version: 3, packages: [previous], retainedEntries: [candidate], selectionPublication: "rename" } : { version: 3, selectionPublication: "rename", packages: [previous] });
   const reopened = await open();
   expect((await reopened.load()).loaded).toHaveLength(1);
 });

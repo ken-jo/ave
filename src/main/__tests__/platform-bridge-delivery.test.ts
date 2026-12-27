@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { getLocale, loadLocaleMessages, setLocale, t } from "../../i18n/index.js";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -16,6 +17,9 @@ import {
   type SharedConversationEventEnvelope,
   type SharedConversationSnapshot,
 } from "../../engine/shared-conversation-projection.js";
+
+import { ClaudeCodeStream } from "../claude-code-stream.js";
+import { coalesceTelegramDeliveryQueue } from "../telegram-platform-adapter.js";
 
 const CONVERSATION_ID = "private-main-conversation";
 
@@ -578,5 +582,60 @@ describe("PlatformBridgeDeliveryAdapter", () => {
     expect(wire).not.toContain("chain-of-thought");
     expect(wire).not.toContain("secret.txt");
     expect(wire).not.toContain(CONVERSATION_ID);
+  });
+
+  it.each([
+    { name: "retried", phone: "again whole answer", abandoned: "first part ", corrected: "again whole answer" },
+    { name: "resumed", phone: "done block again whole answer", abandoned: "done block second ", corrected: "done block again whole answer" },
+    { name: "repeatedWhole", phone: "non-stream answer", abandoned: "first part ", corrected: "non-stream answer" },
+  ])("shows the corrected answer of a $name Claude reply on the phone page and in Telegram", async ({ name, phone, abandoned, corrected }) => {
+    const recorded = JSON.parse(readFileSync(
+      new URL("./fixtures/claude-code-partial-stream-2.1.351.json", import.meta.url), "utf8",
+    )) as Record<string, Record<string, unknown>[]>;
+    const records = recorded[name] ?? [];
+    const timeline = createPlatformConversationTimeline();
+    const store = createSharedConversationProjectionStore(timeline);
+    store.start();
+    const firstSend = deferred<void>();
+    const sent: string[] = [];
+    const adapter = createPlatformBridgeDeliveryAdapter({
+      transport: {
+        send: async (_channel: string, message) => {
+          if (message.kind === "text") sent.push(message.text);
+          else await firstSend.promise;
+        },
+      },
+      coalesceQueuedMessages: coalesceTelegramDeliveryQueue,
+    });
+    const channel = adapter.openChannel("telegram:bridge", CONVERSATION_ID);
+    channel.attach(store, () => ({ busy: true }));
+    const publish = (value: Parameters<typeof timeline.publish>[0]["event"]) =>
+      timeline.publish({ conversationId: CONVERSATION_ID, event: value });
+    publish({ kind: "turn.started" });
+    const stream = new ClaudeCodeStream([]);
+    stream.accept({ type: "system", subtype: "init", session_id: records[0]?.session_id, tools: [], mcp_servers: [] });
+    for (const record of records) {
+      for (const output of stream.accept(record)) {
+        if (output.type === "text_delta") publish({ kind: "assistant.text.delta", text: output.text });
+        if (output.type === "text_replaced") publish({ kind: "assistant.text.replaced", ownerDetail: { text: output.text } });
+      }
+    }
+    firstSend.resolve();
+    await channel.waitForIdle();
+
+    expect(store.snapshot(CONVERSATION_ID, { busy: false }).assistantText).toBe(phone);
+    expect(sent.join("")).toBe(`${abandoned}\n\n${t("be_platformBridge.answerRestarted")}\n\n${corrected}`);
+  });
+
+  it("keeps a replaced answer within the text bound and keeps its newest end", async () => {
+    const { sent, adapter } = recordingAdapter({ maxTextChars: 100 });
+    const channel = adapter.openChannel("telegram:bounded", CONVERSATION_ID);
+    channel.enqueueEvent(event(1, { kind: "assistant.text.replaced", text: `${"x".repeat(200)}end` }));
+    await channel.waitForIdle();
+
+    expect(sent).toHaveLength(1);
+    const [message] = sent;
+    expect(message?.kind === "text" ? message.text : "").toMatch(/^\n\nAve: .*\n\nx+end$/);
+    expect(message?.kind === "text" ? message.text.length : 0).toBe(100);
   });
 });

@@ -5,10 +5,11 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
-import { isDirectRuleAsk, isProjectFileEdit, permissionFloorCode } from "../permissions/decision-pipeline.js";
+import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
+import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
-import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, browserExactOriginAdmissionDenial, isBrowserActionTool, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -61,6 +62,7 @@ import {
   findPowerShellAstPathViolationInDecision,
   containedPreCardParseWanted,
   prepareContainedPowerShellVariableRead,
+  containedVariableOperandViolation,
   parsePowerShellAstBeforeCard,
   type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
@@ -93,6 +95,9 @@ import { PermissionManager, requiredTier, type PermissionCheckResult } from "../
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
+  isRemoteConnection,
+  isRemoteUserOrigin,
+  isOwnComputerJob,
   remoteControllerOriginOf,
 } from "../shared/chat-origin.js";
 import {
@@ -103,7 +108,8 @@ import {
 } from "../permissions/approval-persistence-guard.js";
 import { isRationaleEligible, RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
 import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalTargetFor, approvalTargetAbsence, HOST_PROVENANCE, isAnsweredApprovalDenial, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision, type DecisionProvenance } from "../permissions/approval-gate.js";
-import { answeredPermission, approvalFailureOutcome as getApprovalFailureOutcome, hostRefusalOfApproval, hostShutdownDenial, isSelectedRefusal, refusal, userAbortRefusal } from "./pipeline/approval-outcome.js";
+import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
+import { answeredPermission, approvalFailureOutcome as getApprovalFailureOutcome, extensionSwitchedOffRefusal, hostRefusalOfApproval, hostShutdownDenial, isSelectedRefusal, refusal, userAbortRefusal } from "./pipeline/approval-outcome.js";
 import {
   buildPermissionEvaluationContext,
   type PermissionEvaluationContext,
@@ -164,7 +170,6 @@ import {
 import { createLogger } from "../lib/logger.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
 import { t } from "../i18n/index.js";
-import { issueAuthorizationRequiredControl } from "../shared/authorization-required.js";
 // ── Pipeline units — behavior-preserving extractions.
 // This runner owns preparation/path policy and composes the extracted
 // LOW/MEDIUM-risk helpers. Authorization and execution/finalization are
@@ -190,7 +195,7 @@ import {
 // invocation-authorization.ts. The shared initial state and abort terminal
 // live in invocation-context.ts.
 import { createInvocationContext, returnUserAbort } from "./pipeline/invocation-context.js";
-import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn } from "./pipeline/turn-denials.js";
+import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn, noteUnansweredInTurn } from "./pipeline/turn-denials.js";
 import type { RationaleHostRuntime } from "./pipeline/rationale-orchestrator.js";
 import type { RationaleExecutorControlOutcome } from "./pipeline/rationale-pr1-contract.js";
 import {
@@ -504,17 +509,20 @@ async function runToolInvocationAttempt(
       turnMessageId,
       memoryWriteTainted,
       memoryExternalToolResult,
+      earlierOutsideContent,
       supportsA2AParentDelivery,
       approvalReasonPrefix,
-      abortSignal,
+      abortSignal: callerAbortSignal,
       a2aCausalContext,
       toolResultChunkReader,
+      checkToolResult,
       toolResultTokenCap,
       toolOutputCaptureFactory,
       permissionContext: providedPermissionContext,
       executionCwd: requestedExecutionCwd,
       pluginAuthLifecycle,
     } = opts;
+    let abortSignal = callerAbortSignal;
     const permissionContext = providedPermissionContext && services.approvalGate === undefined
       ? { ...providedPermissionContext, approvalSurface: "unavailable" as const }
       : providedPermissionContext;
@@ -643,10 +651,11 @@ async function runToolInvocationAttempt(
       args: AuditToolCallArgs,
     ): Promise<void> => {
       const registeredTool = services.toolRegistry.findByName(toolUse.name);
+      const fromOtherController = permissionContext?.remoteControllerAuthority !== undefined && !isRemoteConnection(permissionContext.remoteControllerAuthority);
       const invocationRef = registeredTool && permissionContext?.trustOrigin && makeRecentlyDeniedInvocationRef(toolUse.input, {
         cwd: executionCwd, toolUseId: toolUse.id,
         pluginId: registeredTool.pluginId, mcpServerId: registeredTool.mcpServerId,
-        replayOrigin: { trustOrigin: permissionContext.trustOrigin, remoteController: permissionContext.remoteControllerAuthority !== undefined,
+        replayOrigin: { trustOrigin: permissionContext.trustOrigin, remoteController: fromOtherController,
           otherPrincipal: permissionContext.otherPrincipal === true || approvalReasonPrefix !== undefined || permissionContext.floor?.code === "other-principal" || isStagedTurnSource(overlayTriggerOrigin),
           ...(isStagedTurnSource(overlayTriggerOrigin) ? { overlayTriggerOrigin: overlayTriggerOrigin! } : {}),
         },
@@ -662,7 +671,9 @@ async function runToolInvocationAttempt(
           const result = await services.executeReplay({ ...toolUse, id: randomUUID(), input: structuredClone(inputSnapshot) }, {
             sessionId, executionCwd, replayRootBinding, approvalReasonPrefix,
             ...(invocationRef.replayOrigin!.overlayTriggerOrigin === undefined ? {} : { overlayTriggerOrigin: invocationRef.replayOrigin!.overlayTriggerOrigin }),
-            permissionContext: { ...permissionContext!, trustOrigin: invocationRef.replayOrigin!.trustOrigin, otherPrincipal: invocationRef.replayOrigin!.otherPrincipal, headless: false, ownerUnattended: false, approvalSurface: undefined, manualRerun: true },
+            permissionContext: { ...permissionContext!,
+              // The person at this computer runs it again; the owner's connection that sent it may have ended.
+              ...(fromOtherController ? {} : { remoteControllerAuthority: undefined }), trustOrigin: invocationRef.replayOrigin!.trustOrigin, otherPrincipal: invocationRef.replayOrigin!.otherPrincipal, headless: false, ownerUnattended: false, approvalSurface: undefined, manualRerun: true },
           });
           if ("is_error" in result && result.is_error) throw new Error("The manual rerun was denied or failed");
           return result;
@@ -691,7 +702,7 @@ async function runToolInvocationAttempt(
       const selectedRefusal = isSelectedRefusal(selected) ? selected : undefined;
       const denial = selectedRefusal
         ?? (cause === "host-shutdown" ? hostShutdownDenial()
-          : cause === "user-abort" ? userAbortRefusal()
+          : cause === "user-abort" ? isExtensionSwitchedOffAbort(abortSignal?.reason) ? extensionSwitchedOffRefusal() : userAbortRefusal()
           : refusal(detail, HOST_PROVENANCE));
       const kind: TerminalDenyKind = selectedRefusal?.reasonCode === "approval-cancelled" || (selectedRefusal === undefined && cause !== "error") ? "cancelled" : "denied";
       const hostSource = resolvedTool?.source ?? "builtin";
@@ -731,6 +742,8 @@ async function runToolInvocationAttempt(
           tool.pluginGeneration.pluginId,
           tool.pluginGeneration.generationId,
         );
+        // A card the call leaves behind, the one of its rationale included, ends with it.
+        if (generationLease.switchedOff) abortSignal = services.invocationTerminal.bindAbortSignal(generationLease.switchedOff);
       } catch (error) {
         const durationMs = Date.now() - startTime;
         const reason = `Plugin generation admission denied: ${
@@ -826,7 +839,8 @@ async function runToolInvocationAttempt(
     // because the question is "did a wired PermissionManager ask for reads to
     // be re-fenced": with none wired there is no policy asking for it, which is
     // also the setting's shipped value.
-    const blockReadsOutsideWorkingDirectories =
+    const jobFolderOnly = isOwnComputerJob(permissionContext?.remoteControllerAuthority);
+    const blockReadsOutsideWorkingDirectories = jobFolderOnly ||
       services.permissionManager?.getBlockReadsOutsideWorkingDirectories() === true;
     meta.source = source;
     meta.category = invocationCategory;
@@ -961,7 +975,7 @@ async function runToolInvocationAttempt(
     // connection. Recheck before any pre-hook, path prompt, or approval can
     // retain authority after the owner has removed that specific share.
     // Direct ToolExecutor.execute calls bypass runTurn normalization; a transport-origin label never authenticates its caller.
-    if (!isRemoteControllerBoundToSession(permissionContext.remoteControllerAuthority, sessionId) || ((permissionContext.trustOrigin === "tailnet-surface" || permissionContext.trustOrigin === "platform-bridge") && permissionContext.remoteControllerAuthority === undefined)) {
+    if (!isRemoteControllerBoundToSession(permissionContext.remoteControllerAuthority, sessionId) || (isRemoteUserOrigin(permissionContext.trustOrigin) && permissionContext.remoteControllerAuthority === undefined)) {
       const reason = "remote-controller-revoked";
       const msg = t("be_executor.permBlockDeny", {
         name: toolUse.name,
@@ -992,6 +1006,7 @@ async function runToolInvocationAttempt(
               ?? permissionContext?.additionalDirectories
               ?? [],
             executionCwd,
+            jobFolderOnly,
           ),
         })
       : toolUse.input;
@@ -1675,9 +1690,21 @@ async function runToolInvocationAttempt(
       windowsNativeInvocation: undefined,
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
+      newRepositories: { controls: [] },
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };
+    if (isBrokerGuestRoutePlan(executionRoutePlan) && hostShellToolName === "bash" && hostShellInput !== undefined && services.permissionManager?.getMode?.() === "allow") {
+      const capability = await acquireConfiguredBrokerCapability();
+      if (capability !== null) {
+        const { guestRepositoryFacts } = await import("./guest-new-repository.js");
+        const guest = await guestRepositoryFacts({
+          capability, command: hostShellInput.command, cwd: executionRoutePlan.cwd, executionCwd, toolUseId: toolUse.id, signal: abortSignal,
+        });
+        invocationPermissionContext.guestHoldsNoRepository = guest.holdsNoRepository;
+        invocationPermissionContext.guestPathIsAbsent = guest.isAbsent;
+      }
+    }
     if ((checkFileAttendance || checkShellAttendance()) &&
         services.approvalGate?.hasUnresponsiveToolApprovalRecipient?.(approvalSessionId) === true) {
       const reasonCode = "approval-recipient-unresponsive";
@@ -1857,6 +1884,7 @@ async function runToolInvocationAttempt(
           userOwnedBrowser: userOwnedBrowserScopeOf(tool, approvalMemory),
           agentBrowser: agentBrowserScopeOf(tool, approvalMemory),
           ...(terminalScope !== undefined ? { hostTerminalTurn: terminalScope, trustOrigin: invocationPermissionContext.trustOrigin } : {}),
+          outsideDirectory: true,
           ...(invocationCategory === "read" && blockReadsOutsideWorkingDirectories ? { admissionDenial: { code: "read-boundary", reason: "This read is outside the configured allowed directories." } } : {}),
           ...(invocationCategory === "shell" ? { ...(shellSubject ? { ruleSubject: shellSubject } : {}), hostShellExecutionPlan: hostShellExecutionPlan ?? hostTerminalFloorPlan,
             shellEscalated: true,
@@ -1870,7 +1898,7 @@ async function runToolInvocationAttempt(
             ruleSubject: scopedRuleSubjectFor(tool, finalInput, executionCwd, canonicalTargets),
             fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false },
           }),
-          ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: { code: "other-principal" as const, reason: "This action requires the user's approval." } } : {}),
+          ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: otherPrincipalFloor("This action requires the user's approval.", approvalReasonPrefix ? undefined : invocationPermissionContext.floorFromFileReads) } : {}),
         });
       });
       let directoryPermission: PermissionCheckResult;
@@ -1906,12 +1934,16 @@ async function runToolInvocationAttempt(
       if (directoryPermission.decision === "allow") return { allowed: true, approvedDirectory: outOfAllowedTarget.realPath, scope: "turn", permissionResult: directoryPermission,
         ...(rationaleResumeContext === undefined ? {} : { pendingRationale: true as const }) };
       if (directoryPermission.decision === "deny") {
-        const msg = directoryPermission.reason;
+        const unanswered = isNoApproverDenial(directoryPermission.reasonCode);
+        const msg = unanswered ? unansweredRefusal(directoryPermission.reason, { ...directoryPermission, outsideFolders: true }) : directoryPermission.reason;
+        if (unanswered) {
+          emitToolStart(callbacks, toolUse.name, finalInput, meta);
+          callbacks?.onToolEnd?.(toolUse.name, unansweredNotice(toolUse.name, source, { ...directoryPermission, outsideFolders: true }, undefined), true,
+            { ...meta, hostDenial: "no-approver", hostDenialReason: "no-approver" }, undefined, Date.now() - startTime);
+        }
         await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, directoryPermission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
-        return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs: Date.now() - startTime,
-          ...(directoryPermission.reasonCode === "no-approver" && !headless && invocationPermissionContext.approvalSurface === "unavailable"
-            ? { authorizationRequired: issueAuthorizationRequiredControl({ kind: "tool", toolName: toolUse.name, source, category: invocationCategory, reason: "approval-surface-unavailable" }) } : {}),
-        }) };
+        return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true,
+          ...(unanswered ? { refusedBeforeRun: true as const, unansweredRefusals: noteUnansweredInTurn(source, toolUse, executionCwd) } : {}), durationMs: Date.now() - startTime }) };
       }
       dirLayerResult = directoryPermission;
       const directoryRequestId = behavior?.requestId ?? randomUUID();
@@ -2085,7 +2117,7 @@ async function runToolInvocationAttempt(
               context: invocationPermissionContext,
               sandboxAttestation: { ...(ownerPluginSandboxRoot ? { ownerPluginSandboxRoot } : {}) },
               mcpServerId: tool.mcpServerId, workerId: tool.workerId, pluginId: tool.pluginId, hostShellExecutionPlan,
-            }).verdict, dirLayerResult.forceModal === true, permissionFloorCode(dirLayerResult.reasonCode))
+            }).verdict, dirLayerResult.forceModal === true, permissionFloorCode(dirLayerResult.reasonCode), dirLayerResult.pipelineRequest?.competingFloor?.code)
           : undefined;
         const approvalRequest = {
           ...(commandRoute === undefined ? {} : { commandRoute }),
@@ -2097,9 +2129,12 @@ async function runToolInvocationAttempt(
             admitApprovalAnswer(answer, { requestId: directoryRequestId, toolName: toolUse.name, toolUseId: toolUse.id });
             services.invocationTerminal.selectRationaleDenial(answer, dirLayerResult.reason);
           } }),
+          ...(invocationPermissionContext.conversationAnswers && grantedWork !== undefined
+            ? { answerSessionId: () => invocationPermissionContext.conversationAnswers?.sessionIds().at(-1) } : {}),
           ...((dirLayerResult.forceModal === true)
             ? {
-                allowedChoices: ["allow-once", "deny-once"] as const,
+                allowedChoices: grantedWork === "edit" && dirLayerResult.pipelineRequest?.conversationOffered
+                  ? ["allow-once", "allow-session", "deny-once"] as const : ["allow-once", "deny-once"] as const,
                 durableApprovalRecordAllowed: false as const,
                 forceExplicit: true as const,
               }
@@ -2124,7 +2159,7 @@ async function runToolInvocationAttempt(
           createdAt: Date.now(),
           target: approvalTargetFor(outOfAllowedTarget.filePath, outOfAllowedTarget.realPath),
           ...approvalTargetAbsence(toolUse.name, source, { filePath: outOfAllowedTarget.filePath }, executionCwd),
-          ...approvalReasonFields(dirLayerResult, { fileTarget: invocationCategory !== "shell", folderCard: true }),
+          ...approvalReasonFields(dirLayerResult, { fileTarget: invocationCategory !== "shell", shell: invocationCategory === "shell", commandText: { command: finalInput.command, powerShell: isCanonicalPowerShellTool(tool) }, folderCard: true }),
           ownerUnattended: invocationPermissionContext.ownerUnattended,
           ...(dirLayerResult.forceModal === true ? { forceExplicit: true as const } : {}),
           sensitivePathPattern: requestSensitivePathPattern,
@@ -2412,8 +2447,8 @@ async function runToolInvocationAttempt(
     const prepareApprovedDirectories = (additions: readonly string[]): (() => void) => {
       const fresh = invocationPermissionContext.getAdditionalDirectories?.() ?? baseAdditionalDirectories;
       const roots = [...fresh, ...invocationDirectoryGrants, ...additions];
-      const allowed = buildAllowedScope(roots, executionCwd);
-      const runtime = buildRuntimeAllowedDirectories(roots, executionCwd);
+      const allowed = buildAllowedScope(roots, executionCwd, jobFolderOnly);
+      const runtime = buildRuntimeAllowedDirectories(roots, executionCwd, jobFolderOnly);
       const shell = hostShellExecutionPermitBinding ? canonicalizeHostShellAllowedDirectories(runtime) : undefined;
       return () => {
         for (const path of additions) invocationDirectoryGrants.add(path);
@@ -2439,12 +2474,19 @@ async function runToolInvocationAttempt(
       const fresh: readonly string[] =
         invocationPermissionContext.getAdditionalDirectories?.()
         ?? baseAdditionalDirectories;
-      invocationAllowedScope = buildAllowedScope([...fresh, ...invocationDirectoryGrants], executionCwd);
+      invocationAllowedScope = buildAllowedScope([...fresh, ...invocationDirectoryGrants], executionCwd, jobFolderOnly);
       invocationRuntimeAllowedDirectories = buildRuntimeAllowedDirectories(
         [...fresh, ...invocationDirectoryGrants],
         executionCwd,
+        jobFolderOnly,
       );
     };
+
+    // What a card of this call is about: creating and editing files is one work, a patch that deletes and any other file tool its own.
+    const patchDeletes = approvalMemory?.kind === "key" && approvalMemory.key.startsWith("apply_patch-delete:");
+    const grantedWork = isCanonicalBashTool(tool) || isCanonicalPowerShellTool(tool) ? "command"
+      : !isCanonicalFileTool(tool) || invocationCategory !== "write" ? undefined
+      : patchDeletes ? "apply_patch-delete" : isProjectFileEdit({ name: tool.name, source }) ? "edit" : tool.name;
 
     // Propagate the user's grant lifetime choice up to the conversation
     // loop. The local `applyApprovedDirectory` only widens the *current*
@@ -2472,7 +2514,9 @@ async function runToolInvocationAttempt(
       // The workspace lifecycle already audited and committed the persistent grant.
       if (scope === "always") return;
       const { onSessionDirectoryGrant, onTurnDirectoryGrant } = invocationPermissionContext;
-      const commit = scope === "session" ? onSessionDirectoryGrant ?? onTurnDirectoryGrant : onTurnDirectoryGrant;
+      const commit = scope === "session" && onSessionDirectoryGrant
+        ? (directory: string) => grantedWork === undefined ? onSessionDirectoryGrant(directory) : onSessionDirectoryGrant(directory, grantedWork)
+        : onTurnDirectoryGrant;
       if (!commit) {
         log.warn(`[permission-scope] ${scope} grant for ${approvedDirectory} will not survive this tool call; no callback is wired`);
       }
@@ -2588,7 +2632,7 @@ async function runToolInvocationAttempt(
             const commands = isPowerShellStartupPinned() && !isWindowsContainerShell(hostShellExecutionPlan) ? extractShellCommands(finalInput) : [];
             if (commands.length > 0) {
               const enclosing = hostShellExecutionPlan?.substrate === "mxc" && hostShellExecutionPlan.platform === "darwin"
-                && blockReadsOutsideWorkingDirectories
+                && blockReadsOutsideWorkingDirectories && !jobFolderOnly
                 ? await discoverEnclosingRepository(executionCwd, resolvedCwd, abortSignal) : undefined;
               shellPathViolation = await findPowerShellCommandPathViolation(commands, resolvedCwd, executionCwd,
                 invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, enclosing?.root);
@@ -2616,9 +2660,13 @@ async function runToolInvocationAttempt(
             && containedPreCardParseWanted(finalInput.command, resolvedCwd)) {
             // The tool refuses a dynamic path operand after consent on this route, so an attended request is refused before its card.
             // The approved run takes this parse instead of launching its own.
-            const parsed = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);
+            // A variable operand the text proves needs no parser, so the answer does not change with the parser's speed.
+            const proven = containedVariableOperandViolation(finalInput.command, resolvedCwd, executionCwd,
+              invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories);
+            const parsed = proven === undefined
+              ? await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal) : undefined;
             preCardPowerShellParse = parsed;
-            const violation = parsed === undefined ? null : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
+            const violation = parsed === undefined ? proven : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
               parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command, undefined, undefined,
               invocationPermissionContext.windowsNativeInvocation));
             // Only an operand the parser leaves unresolved, or a pipeline target or command that comes from a variable or a subexpression;
@@ -2649,7 +2697,7 @@ async function runToolInvocationAttempt(
           const facts = hostTerminalCommand !== undefined ? withHostCdFaults(undefined, "host-unasked")
             : hostShellAnalysisFacts(preparedShellInvocation, hostShellExecutionPlan);
           const enclosing = hostShellToolName === "bash" && hostShellExecutionPlan?.substrate === "mxc"
-            && hostShellExecutionPlan.platform === "darwin" && blockReadsOutsideWorkingDirectories
+            && hostShellExecutionPlan.platform === "darwin" && blockReadsOutsideWorkingDirectories && !jobFolderOnly
             ? await discoverEnclosingRepository(executionCwd,
               resolveHostShellWorkingDirectory(executionCwd, typeof pathPolicyInput.cwd === "string" ? pathPolicyInput.cwd : undefined),
               abortSignal) : undefined;
@@ -2832,7 +2880,9 @@ async function runToolInvocationAttempt(
         invocationPermissionContext.shellAnalysisLimited = true;
         if (directoryAuthorization?.permission.pipelineRequest?.shellAnalysisLimited !== true) directoryAuthorization = undefined;
       } else if (bashResult.decision === "deny") {
-        const msg = t("be_executor.bashAstBlock", { reason: bashResult.reason ?? "", patternId: bashResult.patternId ?? "" })
+        const msg = bashResult.unknownForm !== undefined
+          ? t("be_executor.bashAstUnknownForm", { form: bashResult.unknownForm, patternId: bashResult.patternId ?? "" })
+          : t("be_executor.bashAstBlock", { reason: bashResult.reason ?? "", patternId: bashResult.patternId ?? "" })
           + buildPolicyDenialGuidance({
             rule: `bash-ast/${bashResult.patternId ?? "unnamed"}`,
             operand: bashResult.operand,
@@ -2967,6 +3017,16 @@ async function runToolInvocationAttempt(
           effect: canonicalFileTool !== undefined ? canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) : requiredTier(invocationCategory) };
       });
     });
+    // A guest's file has no host target. With nobody here to ask, an edit is judged by the guest path it spells.
+    const guestFolder = brokeredFileRouteSelected && invocationPermissionContext.headless === true && isProjectFileEdit({ name: tool.name, source })
+      ? brokeredFileCapability : undefined;
+    let guestEditPaths: readonly string[] = [];
+    if (guestFolder !== undefined) {
+      const { resolveBrokeredWorkloadPath } = await import("../workload/runtime.js");
+      try { guestEditPaths = declaredPaths.map((path) => resolveBrokeredWorkloadPath(guestFolder, path)); }
+      catch { return await denyUnresolvedFileTargets("Cannot resolve write target"); }
+      invocationPermissionContext.paths = guestEditPaths.map((path) => ({ lexical: path, canonical: path, runtimePath: path, effect: "write" as const }));
+    }
     if (canonicalFileTool?.name === "delete_file") {
       const criticalTarget = canonicalTargets.map((target) => criticalDeleteTargetFor({ lexical: target.filePath, canonical: target.canonicalPath }, [executionCwd])).find((target) => target !== undefined);
       if (criticalTarget) invocationPermissionContext.floor = { code: "critical-delete", reason: "Deleting this root requires a fresh human approval.", target: criticalTarget };
@@ -3062,7 +3122,11 @@ async function runToolInvocationAttempt(
       // in-project write is not rejected by the matching form's lowercased drive
       // letter. The matching form stays on the membership test above.
       : insideProject ? await isCodeCheckpointAvailable(await Promise.all(canonicalTargets.map((target) => checkpointMutationIdentity(target.filePath)))) : undefined;
-    const fileWritePolicy = isCanonicalFileTool(tool) && invocationCategory === "write" ? { insideProject, checkpointAvailable, directoryApproved: false } : undefined;
+    const fileWritePolicy = isCanonicalFileTool(tool) && invocationCategory === "write" ? {
+      insideProject: insideProject || guestFolder !== undefined && guestEditPaths.length > 0
+        && guestEditPaths.every((path) => path.startsWith(`${guestFolder.workload.cwd.replace(/\/$/u, "")}/`)),
+      checkpointAvailable, directoryApproved: false,
+    } : undefined;
 
     // A saved Edit scope grants only the sealed file targets of this call.
     // It never becomes a session directory grant or widens a plugin's scope.
@@ -3113,6 +3177,7 @@ async function runToolInvocationAttempt(
           allowedDirectories: invocationAllowedScope.directories,
           effect: pathEffect,
           blockReadsOutsideWorkingDirectories,
+          folderOnly: jobFolderOnly,
         });
         return { scopeTargets, pathScope };
       });
@@ -3128,6 +3193,25 @@ async function runToolInvocationAttempt(
       const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed,
         realPath: scopeTargets.find((target) => target.filePath === outOfAllowed.filePath)?.runtimePath ?? outOfAllowed.canonicalPath };
       if (!outOfAllowedTarget) {
+        // The person allowed this work in this folder, or to this file, for the conversation; the later checks alone would ask about it again.
+        const answers = invocationPermissionContext.conversationAnswers;
+        if (fileWritePolicy && answers && invocationPermissionContext.headless !== true && !sessionAuthorityWithheld(sessionId, ...answers.sessionIds())) {
+          const granted = answers.folders().filter((grant) => grant.work === grantedWork).map((grant) => grant.directory);
+          fileWritePolicy.directoryApproved = granted.length > 0 && withLocalityDecision(() => {
+            const directories = sanitizeAllowedDirectories(granted);
+            return scopeTargets.every((target) => isPathAllowed(target.canonicalPath, { directories }));
+          });
+          if (grantedWork === "edit" && approvalMemory?.kind === "key") {
+            // An answer is kept under the origin the turn had when it was given; after a file read only a card that may be answered so is.
+            const kept = answers.sessionIds().flatMap((answeredIn) => (["llm-tool-arg", "user-keyboard", "file-content"] as const).map((origin) => ({ answeredIn, origin })));
+            for (const { answeredIn, origin } of kept) {
+              const answer = await lookupUserDecision(tool.name, canonicalStringify(finalInput), source, origin,
+                approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), executionCwd, answeredIn).catch(() => null);
+              if (answer?.decision === "deny") { fileWritePolicy.directoryApproved = false; break; }
+              if (answer?.scope === "session") fileWritePolicy.directoryApproved = true;
+            }
+          }
+        }
         // A read the directory list would have refused leaves no prompt and
         // no grant behind it, so the audit row is the only record that the
         // asymmetry — not a user authorization — is what admitted it.
@@ -3169,9 +3253,12 @@ async function runToolInvocationAttempt(
           directoryAuthorization = { permission: resolution.permissionResult, humanApproved: resolution.humanApproved,
             ...(resolution.pendingRationale ? { pendingRationale: true, requestHumanApproval: resolution.requestHumanApproval } : {}) };
         }
-         if (isWindows) {
+        // A card that is forced keeps nothing but the answer for the conversation, where it offered one.
+        const keepsGrant = !resolution.pendingRationale && invocationPermissionContext.manualRerun !== true
+          && (resolution.permissionResult?.forceModal !== true || resolution.scope === "session");
+        if (isWindows) {
            const prepare = () => prepareApprovedDirectories([resolution.approvedDirectory, ...[...canonicalTargets, ...scopeTargets].map(target => target.runtimePath)]);
-           if (!resolution.pendingRationale && resolution.permissionResult?.forceModal !== true && invocationPermissionContext.manualRerun !== true) {
+           if (keepsGrant) {
              const denied = await propagateGrantScope(resolution.approvedDirectory, resolution.scope,
                resolution.permissionResult?.provenance ?? RULE_PROVENANCE, resolution.directorySeal, abortSignal, prepare);
              if (denied) return denied;
@@ -3180,7 +3267,7 @@ async function runToolInvocationAttempt(
              catch { return await denyFileTargets(changedTargetReason); }
            }
          } else {
-          if (!resolution.pendingRationale && resolution.permissionResult?.forceModal !== true && invocationPermissionContext.manualRerun !== true) {
+          if (keepsGrant) {
             const denied = await propagateGrantScope(resolution.approvedDirectory, resolution.scope, resolution.permissionResult?.provenance ?? RULE_PROVENANCE, resolution.directorySeal);
             if (denied) return denied;
             if (!grantStillSealed(resolution.directorySeal)) return await denyFileTargets(changedTargetReason);
@@ -3206,7 +3293,10 @@ async function runToolInvocationAttempt(
 
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
       toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
-      approvalReasonPrefix, overlayTriggerOrigin, remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined,
+      approvalReasonPrefix, overlayTriggerOrigin,
+      // The owner over their remote connection reads as at this computer, and a job from their own computer reads on in its folder.
+      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
+        && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
@@ -3470,8 +3560,11 @@ async function runToolInvocationAttempt(
       turnMessageId,
       memoryWriteTainted,
       memoryExternalToolResult,
+      earlierOutsideContent,
       a2aCausalContext,
       toolResultChunkReader,
+      checkToolResult,
+      turnAbortSignal: callerAbortSignal,
       toolResultTokenCap,
       toolOutputCaptureFactory,
       executionCwd,

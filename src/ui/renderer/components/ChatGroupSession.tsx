@@ -4,7 +4,8 @@ import type { SideChatOpenRequest } from "./SideChatView.js";
 import type { RewindMode } from "../../../shared/code-rewind.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { getRefusedDrafts, subscribeToRefusedDrafts, takeRefusedDraft } from "../state/refused-conversation-drafts.js";
 import { isComposerDraftEmpty, parkComposerDraft, offerComposerText as offerComposerTextTo } from "../state/composer-draft-store.js";
 import type { ResolvedOutputTokenLimit, RouteInputModalities } from "../../../shared/context-budget.js";
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
@@ -15,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { sessionDisplayTitle } from "../../../shared/suggestions-session.js";
+import { ConversationModelContext, useConversationEnvironment, useConversationModel } from "../hooks/use-conversation-model.js";
 import { ChatContextProvider, type ChatContextValue } from "../context/ChatContext.js";
 import { ChatView } from "../ChatView.js";
 import type { ComposerHandle } from "./Composer.js";
@@ -60,8 +62,10 @@ import { McpPromptArgsDialog } from "../dialogs/McpPromptArgsDialog.js";
 import { AgentPluginPromptArgsDialog } from "../dialogs/AgentPluginPromptArgsDialog.js";
 import { formatAgentPluginTemplatePrompt, type AgentPluginTemplatePrompt } from "../../../shared/agent-plugin-prompt.js";
 import type { AveApi } from "../types.js";
+import type { Attachment } from "../types/attachments.js";
 import type { McpPromptEntry } from "./slash-picker-data.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
+import { requestModelPicker } from "../utils/model-picker-request.js";
 import type { SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { ProcessingDisplayLevel } from "../../../shared/processing-display-level.js";
@@ -184,12 +188,17 @@ export interface ChatGroupEnvironment {
   onProjectError: React.ComponentProps<typeof ChatView>["onProjectError"];
 }
 
+/** A conversation that is open on `computer`, null for the computer Ave itself runs on. */
+export interface HeldConversation { sessionId: string; computer: string | null }
+
 export interface CreatedChat {
   history: LiveChatHistory;
   opening?: NewChatOpening;
 }
 
 export interface ChatGroupSessionProps {
+  /** The conversation this tile showed until another computer took it. */
+  takenConversation?: HeldConversation;
   createdChat?: CreatedChat;
   newChatDeparturePending?: boolean;
   newChatNotice?: React.ComponentProps<typeof ChatView>["newChatNotice"];
@@ -264,7 +273,7 @@ const MID_TURN_LIST_READS = 3;
 
 export function ChatGroupSession({
   chatGroupId, api: windowApi, registry, env, children, panelOpen, focused, hidden,
-  paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, isNewChatDepartureLocked, newChatFocus, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
+  paneHidden, takenConversation, createdChat, newChatDeparturePending = false, newChatNotice, isNewChatDepartureLocked, newChatFocus, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
 }: ChatGroupSessionProps) {
   const { t } = useTranslation();
 
@@ -279,6 +288,10 @@ export function ChatGroupSession({
   );
   const onProjectError = env.onProjectError;
   const [bindingNotice, setBindingNotice] = useState<ToastItem | null>(null);
+  const [heldElsewhere, setHeldElsewhere] = useState<HeldConversation | null>(takenConversation ?? null);
+  const [waitsAtComputer, setWaitsAtComputer] = useState(false);
+  useEffect(() => api.onChatWaitsAtComputer?.(({ waiting }) => setWaitsAtComputer(waiting)), [api]);
+  const reportHeldElsewhere = useCallback((sessionId: string, computer: string) => setHeldElsewhere({ sessionId, computer }), []);
   const reportChatNewRefused = useCallback((error: string, retry?: () => void) => {
     if (!retry) {
       onProjectError?.("new-chat", error);
@@ -360,11 +373,12 @@ export function ChatGroupSession({
   // pushed here is about THIS conversation — an attachment the composer
   // refused, a provider swap mid-turn, a pre-turn compaction — so it is held
   // by the tile and can never appear in the tile beside it. The window's news
-  // (host notifications and installs) stays in the bell; see `useWindowNotices`.
+  // (host notifications and installs) stays in the notices history; see `useWindowNotices`.
   const {
     persistent: tileNoticePersistent, visibleToast: tileNoticeVisible, pendingCount: tileNoticePending,
     pushToast: pushTileNotice, upsertToast: upsertTileNotice, removeToast: removeTileNotice,
     upsertPersistent: upsertTilePersistent, removePersistent: removeTilePersistent,
+    setCovered: setTileNoticesCovered, dropWithConversation: dropTileNoticeWithConversation,
   } = useStatusNotices();
   const announceProviderFallback = useCallback((message: string) => {
     // One stable id: a second swap in the same turn replaces the notice instead of queueing behind the first.
@@ -392,6 +406,7 @@ export function ChatGroupSession({
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const unsentQueueInputReader = useRef<(() => boolean) | null>(null);
+  const sendSuggestionRef = useRef<((text: string) => Promise<boolean>) | null>(null);
   const pendingAttachments = useRef(0);
   const attachmentNCounter = useRef(0);
 
@@ -418,7 +433,11 @@ export function ChatGroupSession({
     freshProject: freshTileProject,
     onChatNewRefused: reportChatNewRefused,
     focusSessionHolder: env.focusChatGroup,
+    onHeldElsewhere: reportHeldElsewhere,
   });
+  const conversationModel = useConversationModel(api, currentSessionId);
+  // What the composer shows and measures by: the conversation's own model where it has one, else the window's.
+  const chatEnv = useConversationEnvironment(api, env, conversationModel);
   // The tile's own conversation decides the project its panels read files from (plan D1): the window's selection only stands
   // in until the tile holds a conversation. A conversation without a root belongs to the 기본 프로젝트.
   const conversationProject = useMemo(() => {
@@ -436,6 +455,7 @@ export function ChatGroupSession({
   useLayoutEffect(() => {
     currentSessionIdRef.current = currentSessionId;
   }, [currentSessionId]);
+  dropTileNoticeWithConversation("provider-fallback", currentSessionId);
 
   const initialOpening = useRef(createdChat?.opening);
   const opening = initialOpening.current;
@@ -521,7 +541,8 @@ export function ChatGroupSession({
   }, [currentSessionId, focused, hidden, newChatFocus, sessionChangePending]);
 
   const composeOutgoing = useCallback(
-    (raw: string) => composeOutgoingUtil({ raw, activePreset: env.activePreset, attachments }),
+    (raw: string, sent: Attachment[] = attachments) =>
+      composeOutgoingUtil({ raw, activePreset: env.activePreset, attachments: sent }),
     [env.activePreset, attachments],
   );
   // This is the same trimmed draft the send path composes. Both pre-send surfaces consume it, so pasted text, file paths,
@@ -536,32 +557,32 @@ export function ChatGroupSession({
     () => estimateOutgoingUserMessageTokens(
       composedDraft.text,
       composedDraft.attachments,
-      env.llmImageTokenRoute,
+      chatEnv.llmImageTokenRoute,
     ),
-    [composedDraft, env.llmImageTokenRoute],
+    [composedDraft, chatEnv.llmImageTokenRoute],
   );
 
   const { usedTokens, contextBudget, effectiveBudget, contextOverflowPct, tpmLimit, tpmPct, isTpmOverflow } =
     useContextBudget({
       entries,
-      contextWindow: env.llmContextWindow,
-      ...(env.llmInputLimit !== undefined ? { inputLimit: env.llmInputLimit } : {}),
-      llmVendor: env.subscriptionRuntimeSelected ? undefined : env.llmVendor,
-      llmModel: env.subscriptionRuntimeSelected ? undefined : env.llmModel,
+      contextWindow: chatEnv.llmContextWindow,
+      ...(chatEnv.llmInputLimit !== undefined ? { inputLimit: chatEnv.llmInputLimit } : {}),
+      llmVendor: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmVendor,
+      llmModel: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmModel,
       draftTokenEstimate,
-      enabled: env.apiUsageProjectionAvailable,
+      enabled: chatEnv.apiUsageProjectionAvailable,
     });
 
   const { costEstimate, costBadgeClass } = useCostEstimate({
     entries,
     draft: composedDraft,
-    llmVendor: env.subscriptionRuntimeSelected ? undefined : env.llmVendor,
-    llmModel: env.subscriptionRuntimeSelected ? undefined : env.llmModel,
-    imageRoute: env.llmImageTokenRoute,
-    ...(env.subscriptionRuntimeSelected || env.llmRoutePricing === undefined ? {} : { pricingRoute: env.llmRoutePricing }),
-    maxOutputTokens: env.maxOutputTokens,
-    outputLimitSource: env.maxOutputTokensSource,
-    enabled: env.apiUsageProjectionAvailable,
+    llmVendor: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmVendor,
+    llmModel: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmModel,
+    imageRoute: chatEnv.llmImageTokenRoute,
+    ...(chatEnv.subscriptionRuntimeSelected || chatEnv.llmRoutePricing === undefined ? {} : { pricingRoute: chatEnv.llmRoutePricing }),
+    maxOutputTokens: chatEnv.maxOutputTokens,
+    outputLimitSource: chatEnv.maxOutputTokensSource,
+    enabled: chatEnv.apiUsageProjectionAvailable,
   });
   // An interrupting send is the user's own stop of the running turn: that turn's closing frames stay silent, unless the host
   // refuses the send and the turn goes on.
@@ -582,6 +603,7 @@ export function ChatGroupSession({
     () => Boolean(currentSessionId) && !isInputLocked() && currentSessionId === currentSessionIdRef.current && !isSessionChangePending(currentSessionId),
     [currentSessionId, isSessionChangePending, isInputLocked],
   );
+  const onChooseModel = useCallback(() => { requestModelPicker(currentSessionId); }, [currentSessionId]);
   const { handleAsk: sendMessage } = useSendMessage({
     api, t, streaming, currentSessionId, currentSessionIdRef, canSend, checkApiKey: env.checkApiKey, composeOutgoing,
     appendUserEntry, dropUserEntry, resetStreamAccumulators,
@@ -589,12 +611,12 @@ export function ChatGroupSession({
     markLastAssistantInterrupted: markInterruptedBySend, unmarkLastAssistantInterrupted: unmarkInterruptedBySend,
     appendSystemEntry, setErrorWithThought, handleCompactCommand, sessionLoad, applyLoadedSession,
     refreshSessions: env.refreshSessions, attachments, setAttachments,
-    llmVendor: env.llmVendor, llmModel: env.llmModel, llmRouteModalities: env.llmRouteModalities,
-    llmReadyWithoutApiKey: env.chatReadyWithoutApiKey,
-    activeChatModel: env.activeChatModel,
+    llmVendor: chatEnv.llmVendor, llmModel: chatEnv.llmModel, llmRouteModalities: chatEnv.llmRouteModalities,
+    llmReadyWithoutApiKey: chatEnv.chatReadyWithoutApiKey,
+    activeChatModel: chatEnv.activeChatModel,
     settingsReady: env.settingsLoaded,
-    subscriptionRuntimePolicy: env.subscriptionRuntimePolicy,
-    onOpenSettings: env.onOpenSettings, setQuestion, handleAskRef,
+    subscriptionRuntimePolicy: chatEnv.subscriptionRuntimePolicy,
+    onOpenSettings: env.onOpenSettings, onChooseModel, setQuestion, handleAskRef,
   });
   // A send empties the composer before main answers, and a refused one puts the draft back: what the attachments hold in
   // main is given back only once the send has settled without them returning.
@@ -630,10 +652,38 @@ export function ChatGroupSession({
     statusRemovePersistent: removeTilePersistent,
   });
 
-  const handleLoadSession = useCallback(
-    (sessionId: string) => sessionLoad(sessionId, applyLoadedSession),
-    [sessionLoad, applyLoadedSession],
-  );
+  const handleLoadSession = useCallback(async (sessionId: string) => {
+    const loaded = await sessionLoad(sessionId, applyLoadedSession);
+    if (loaded) setHeldElsewhere(null);
+    return loaded;
+  }, [sessionLoad, applyLoadedSession]);
+  // Whoever goes on in this tile does not want the other conversation here.
+  useEffect(() => { if (streaming) setHeldElsewhere(null); }, [streaming]);
+  // Sent from here while the conversation went to another computer: it was not taken there, and this tile's composer has it again.
+  const takenSessionId = takenConversation?.sessionId ?? "";
+  const unsent = useSyncExternalStore(subscribeToRefusedDrafts, () => getRefusedDrafts(takenSessionId));
+  const [notSent, setNotSent] = useState(false);
+  useEffect(() => {
+    const [next] = unsent;
+    if (!next || !currentSessionId || currentSessionId === takenSessionId) return;
+    const draft = takeRefusedDraft(takenSessionId, next.id, false);
+    if (!draft) return;
+    setQuestion((current) => [current, draft.question].filter(Boolean).join("\n\n"));
+    setAttachments((current) => current.length > 0 ? current : draft.attachments);
+    setNotSent(true);
+    if (takenConversation) setHeldElsewhere(takenConversation);
+  }, [unsent, currentSessionId, takenSessionId, takenConversation, setQuestion, setAttachments]);
+  const heldNotice = useMemo((): ToastItem | null => heldElsewhere && {
+    id: `held-${heldElsewhere.sessionId}`, severity: "info", expiresAt: Infinity, sticky: true, kind: "conversation-elsewhere",
+    message: [
+      heldElsewhere.computer === null ? t("chatGroup.openAtOpenedComputer") : t("chatGroup.openElsewhere", { computer: heldElsewhere.computer }),
+      ...(notSent ? [t("chatGroup.messageNotSent")] : []),
+    ].join(" "),
+    action: {
+      label: t("chatGroup.bringHere"),
+      run: () => { void sessionLoad(heldElsewhere.sessionId, applyLoadedSession, true).then((moved) => { if (!moved) setHeldElsewhere(heldElsewhere); }); },
+    },
+  }, [heldElsewhere, notSent, sessionLoad, applyLoadedSession, t]);
 
   const handleLoadSessionAndRefresh = useCallback(async (sessionId: string) => {
     const loaded = await handleLoadSession(sessionId);
@@ -767,18 +817,6 @@ export function ChatGroupSession({
     }
   }, [api]);
 
-  const handleFeedback = useCallback(
-    async (messageIdx: number, rating: "up" | "down", reason?: string) => {
-      if (!api.submitFeedback) return;
-      try {
-        await api.submitFeedback({
-          sessionId: currentSessionId, messageIndex: messageIdx, rating, reason,
-        });
-      } catch { /* no-op */ }
-    },
-    [api, currentSessionId],
-  );
-
   const handleImportAndLoad = useCallback(async () => {
     const sessionId = await env.onImport();
     if (!sessionId) return;
@@ -872,7 +910,8 @@ export function ChatGroupSession({
           if (!isCurrent()) return false;
           let created: Awaited<ReturnType<typeof api.chatNew>>;
           try {
-            created = options?.preserveResumeTarget ? await api.chatNew(project, { preserveResumeTarget: true }) : await api.chatNew(project);
+            created = options?.preserveResumeTarget ? await api.chatNew(project, { preserveResumeTarget: true })
+              : options?.keepsPickedModel ? await api.chatNew(project, { keepsPickedModel: true }) : await api.chatNew(project);
           } catch {
             invalidateSession();
             const restored = await reconcileHeldSession(applyLoadedSession, options?.onBindingRead);
@@ -1062,6 +1101,7 @@ export function ChatGroupSession({
   // settle slot while a view covers it. Never both — one card, one place.
   const routed = hidden && !paneHidden;
   const pendingApprovals = useMemo(() => routed ? [] : drawnApprovals, [routed, drawnApprovals]);
+  setTileNoticesCovered(pendingApprovals.length > 0);
   const composerAskQuestions = routed ? [] : drawnAskQuestions;
   const settleApprovalHead = routed ? drawnApprovals[0] ?? null : null;
   // Both cards sit at the same z-index, so DOM order is the stacking order: the question first, the approval after it — the
@@ -1117,10 +1157,11 @@ export function ChatGroupSession({
     const unanswered = turnEnd.ownedApprovals.filter(
       (req) => req.category === "tool" && req.sessionId === turnEnd.currentSessionId,
     );
-    if (unanswered.length === 0) return;
-    const tools = [...new Set(unanswered.map((req) => req.toolName))].join(", ");
+    // From another computer the turn can end before this window hears that its answer arrived.
+    const dropped = turnEnd.dropSettled(unanswered.map((req) => req.id));
+    if (dropped.length === 0) return;
+    const tools = [...new Set(unanswered.filter(({ id }) => dropped.includes(id)).map((req) => req.toolName))].join(", ");
     turnEnd.appendSystemEntry(turnEnd.t("chatView.approvalUnansweredNotice", { tools }));
-    turnEnd.dropSettled(unanswered.map((req) => req.id));
   }), [api]);
 
   // The project home's continue-chat start offers text here; a draft the user left is never replaced (offerComposerText).
@@ -1144,10 +1185,7 @@ export function ChatGroupSession({
     currentSessionId,
     currentSessionProject,
     loadSession: async (sessionId: string) => (await handleLoadSessionAndRefresh(sessionId)) !== false,
-    prefillComposer: (text) => {
-      if (resetInputRef.current) stagedAppDraftRef.current = { text };
-      else setQuestion(text);
-    },
+    sendSuggestion: async (text) => await sendSuggestionRef.current?.(text) ?? false,
     offerComposerText,
     focusComposer: () => setComposerFocusRequest({}),
     stageAppMessage: (text, source) => {
@@ -1237,7 +1275,9 @@ export function ChatGroupSession({
     entries, streaming, editBusy,
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
     publishSideChatSurface: setSideChatSurface,
-    hasApiKey: env.effectiveLlmReady, settingsLoaded: env.settingsLoaded,
+    hasApiKey: chatEnv.effectiveLlmReady, settingsLoaded: env.settingsLoaded,
+    activeChatModel: chatEnv.activeChatModel,
+    onChooseModel,
     onOpenSettings: env.onOpenSettings,
     onOpenMemory: env.onOpenMemory,
     onOpenRoutine: env.onOpenRoutine,
@@ -1246,29 +1286,29 @@ export function ChatGroupSession({
     composerFocusRequest,
     ...search,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
-    llmContextWindow: env.llmContextWindow, llmInputLimit: env.llmInputLimit,
+    llmContextWindow: chatEnv.llmContextWindow, llmInputLimit: chatEnv.llmInputLimit,
     autoCompactEnabled: env.autoCompactEnabled,
     tpmLimit, tpmPct, isTpmOverflow,
-    usageAvailable: env.apiUsageProjectionAvailable,
+    usageAvailable: chatEnv.apiUsageProjectionAvailable,
     rolePresets: env.rolePresets, activePreset: env.activePreset,
     activePresetId: env.activePresetId, setActivePresetId: env.setActivePresetId,
-    subscriptionRuntimePolicy: env.subscriptionRuntimePolicy,
-    subscriptionImageAttachmentProvider: env.subscriptionImageAttachmentProvider,
-    subscriptionFileAttachmentProvider: env.subscriptionFileAttachmentProvider,
-    subscriptionUnavailableProvider: env.subscriptionUnavailableProvider,
-    subscriptionPendingProvider: env.subscriptionPendingProvider,
+    subscriptionRuntimePolicy: chatEnv.subscriptionRuntimePolicy,
+    subscriptionImageAttachmentProvider: chatEnv.subscriptionImageAttachmentProvider,
+    subscriptionFileAttachmentProvider: chatEnv.subscriptionFileAttachmentProvider,
+    subscriptionUnavailableProvider: chatEnv.subscriptionUnavailableProvider,
+    subscriptionPendingProvider: chatEnv.subscriptionPendingProvider,
     attachments, setAttachments, attachmentNCounter,
     enableThinkingChat: env.enableThinkingChat,
     processingDisplayLevel: env.processingDisplayLevel,
     busyEnterMode: env.busyEnterMode,
-    reasoningAvailable: env.chatReasoningAvailable,
+    reasoningAvailable: chatEnv.chatReasoningAvailable,
     toggleThinking: env.toggleThinking, costEstimate, costBadgeClass,
-    activeVendor: env.apiUsageProjectionAvailable ? env.llmVendor : undefined,
-    llmVendor: env.llmVendor, llmModel: env.llmModel, llmRouteModalities: env.llmRouteModalities,
-    llmImageTokenRoute: env.llmImageTokenRoute,
+    activeVendor: chatEnv.apiUsageProjectionAvailable ? chatEnv.llmVendor : undefined,
+    llmVendor: chatEnv.llmVendor, llmModel: chatEnv.llmModel, llmRouteModalities: chatEnv.llmRouteModalities,
+    llmImageTokenRoute: chatEnv.llmImageTokenRoute,
   }), [
     entries, streaming, editBusy,
-    question, composerDraft, currentSessionId, hidden, env, search, memoryFix, dismissMemoryFix, composerFocusRequest,
+    question, composerDraft, currentSessionId, hidden, env, chatEnv, onChooseModel, search, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     tpmLimit, tpmPct, isTpmOverflow,
     attachments, setAttachments, costEstimate, costBadgeClass,
@@ -1285,6 +1325,7 @@ export function ChatGroupSession({
     handleEditSave(index, text, transcriptView), [handleEditSave, transcriptView]);
 
   const content = (
+    <ConversationModelContext.Provider value={conversationModel}>
     <ChatContextProvider value={chatContextValue}>
       {/* Getting Started's first reply counts an answer this transcript draws only while the view draws this tile (not
           Settings or another view routed over it, nor a tile the tree hides). */}
@@ -1300,7 +1341,9 @@ export function ChatGroupSession({
         isSubmitLocked={isSubmitLocked}
         acceptsPendingDraft={acceptsPendingDraft}
         unsentQueueInputReader={unsentQueueInputReader}
-        newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) } : undefined)}
+        sendSuggestionRef={sendSuggestionRef}
+        newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) }
+          : heldNotice ? { visibleToast: heldNotice, onToastDismiss: () => setHeldElsewhere(null) } : undefined)}
         composerRef={composerRef}
         trackStaging={trackStaging}
         chatGroupId={chatGroupId}
@@ -1309,7 +1352,7 @@ export function ChatGroupSession({
         restoreAppDraft={restoreAppDraft}
         onAsk={(q, intent, opts) => {
           // The fix card has done its job once the request is sent; keeping it would refocus the composer on every return.
-          if (memoryFix?.sessionId === currentSessionId) setMemoryFix(null);
+          if (!opts?.preserveComposer && memoryFix?.sessionId === currentSessionId) setMemoryFix(null);
           const appSource = opts?.appSource;
           if (appSource) {
             const envelope = formatAppMessageEnvelope(q, appSource);
@@ -1335,7 +1378,6 @@ export function ChatGroupSession({
         onAbort={handleAbort}
         onQueueInterrupt={handleQueueInterrupt}
         onGuide={handleGuide}
-        onFeedback={handleFeedback}
         subAgentSpawns={subAgentSpawns}
         loadedSkills={loadedSkills}
         hasAskQuestions={composerAskQuestions.length > 0}
@@ -1343,6 +1385,7 @@ export function ChatGroupSession({
         onResolveAskQuestion={dismissAskQuestion}
         approvalSentenceInterceptSubmit={env.approvalSentenceInterceptSubmit}
         pendingApprovals={pendingApprovals}
+        waitsAtComputer={waitsAtComputer}
         busyEnterMode={env.busyEnterMode}
         sideChatPendingAnswer={sideChatPendingAnswer}
         sideChatWorking={sideChat?.streaming ?? false}
@@ -1400,6 +1443,7 @@ export function ChatGroupSession({
         />
       )}</HoldWhileClosing>
     </ChatContextProvider>
+    </ConversationModelContext.Provider>
   );
 
   // A turn's end re-reads it (the agent may have added or changed an item), and so does coming back from the schedule panel.

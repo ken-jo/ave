@@ -28,6 +28,7 @@ function deps(activeChatRuntime: ActiveChatRuntime | undefined, options: {
   const getSecret = vi.fn((key: string) => key === "llm.apiKey.openai" ? options.apiKey ?? null : null);
   return {
     deps: {
+      providerFetch: () => fetch,
       settingsService: {
         get: vi.fn((key: string) => key === "llm"
           ? {

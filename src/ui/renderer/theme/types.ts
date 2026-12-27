@@ -12,6 +12,9 @@ export interface ColorScheme {
   name: string;
   shell: ResolvedShell;
   terminal: TerminalPalette;
+  /** The palette colour the app's text selection washes with, where `selectionBackground` is too close to the ground to be
+   * seen at that strength. The terminal paints `selectionBackground` opaque under its own colours, so it keeps that one. */
+  selection?: keyof TerminalPalette;
 }
 /** Renderer-only status colours for the glass sidebar, with paired ink for filled badges. */
 export type GlassStatusTokens = Pick<ThemeTokens,

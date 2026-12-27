@@ -28,7 +28,7 @@ function Assert-MutationProtectedPath([System.IO.FileSystemInfo]$item) {
     path = $path
     relativePath = if ($path.Equals($installRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
       '.'
-    } elseif ($path.StartsWith("$installRoot", [System.StringComparison]::OrdinalIgnoreCase)) {
+    } elseif ($path.StartsWith("$installRoot\", [System.StringComparison]::OrdinalIgnoreCase)) {
       $path.Substring($installRoot.Length + 1)
     } else {
       $item.Name

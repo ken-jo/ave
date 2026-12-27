@@ -37,17 +37,18 @@ for (const locale of ["en", "ko"] as const) {
       const select = page.getByTestId(TEST_IDS.llmModelSelect);
       await expect(select).toBeVisible();
       await select.click();
-      const popup = page.locator('[data-slot="select-content"]');
+      const popup = page.locator('[data-testid="llm-tab:model-popup"]');
       const subscription = popup.locator('[data-model-billing="claude-code"]').first();
       const apiKey = popup.locator('[data-model-billing="api:openai"]').first();
+      await popup.getByTestId("model-picker-tab:claude-code").click();
       await expect(subscription).toHaveText(locale === "en"
         ? "Billed to your own Claude subscription, not an API key."
         : "API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
+      await page.screenshot({ path: testInfo.outputPath("subscription-model-billing.png") });
+      await popup.getByTestId("model-picker-tab:api:openai").click();
       await expect(apiKey).toHaveText(locale === "en"
         ? "Billed to your configured API key."
         : "설정한 본인의 API 키로 청구됩니다.");
-      await subscription.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: testInfo.outputPath("subscription-model-billing.png") });
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("llm-tab:model-billing")).toBeVisible();
     } finally {

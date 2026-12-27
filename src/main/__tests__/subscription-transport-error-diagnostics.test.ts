@@ -32,7 +32,7 @@ describe("subscription transport error diagnostics", () => {
   });
 
   it.each([
-    [401, "authentication"], [429, "rate-limit"], [504, "timeout"], [503, "server"], [400, "unknown"],
+    [401, "authentication"], [504, "timeout"], [503, "server"], [400, "unknown"],
   ])("retains only diagnostic status %i as %s without changing retry signals", (statusCode, kind) => {
     const projected = projectSubscriptionTransportErrorDiagnostics({
       error: { statusCode, message: "account=secret prompt=private", path: "/private/file" },
@@ -108,6 +108,18 @@ describe("subscription transport error diagnostics", () => {
       messagePreview: "context window exceeded",
     });
     expect(JSON.stringify(projected)).not.toContain(rawDetail);
+  });
+
+  it.each([
+    [{ statusCode: 429, message: "private detail" }, {}],
+    [{ message: "Too many requests. Please try again in 3.5s. private detail" }, { retryAfterSeconds: 3.5 }],
+    [{ statusCode: 429, message: "private detail", data: { retry_after: 90 } }, { retryAfterSeconds: 90 }],
+    [{ error: { message: "private detail", codexErrorInfo: "rateLimitExceeded" } }, {}],
+  ])("projects a short rate limit with its named time (%j)", (error, named) => {
+    const projected = projectSubscriptionTransportErrorDiagnostics(error, "turn-completion");
+    expect(projected).toMatchObject({ providerCode: "subscription-rate-limit", classification: "rate-limit", rateLimit: { kind: "unknown", ...named } });
+    expect(projectedSubscriptionTransportDiagnosticsFromError({ providerError: projected })).toEqual(projected);
+    expect(JSON.stringify(projected)).not.toContain("private");
   });
 
   it("projects bounded TPM facts and excludes unrecognised remote errors", () => {

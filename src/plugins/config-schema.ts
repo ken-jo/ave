@@ -3,7 +3,9 @@
 import * as AjvModule from "ajv";
 import * as AddFormatsModule from "ajv-formats";
 import type { ValidateFunction } from "ajv";
+import { isDeepStrictEqual } from "node:util";
 import type { PluginConfigSchema, PluginConfigSchemaProperty } from "./types.js";
+import type { InvalidPluginConfigOption } from "../shared/plugin-config.js";
 import { createLogger } from "../lib/logger.js";
 const log = createLogger("plugin-config-schema");
 
@@ -94,6 +96,29 @@ export function applyConfigDefaults(
     }
   }
   return out;
+}
+
+/**
+ * The first option that keeps `saved` (without secrets) from being stored, or null. An optional option left at its default is not
+ * checked: the extension declared that value, it is handed over the same way at start, and the user cannot repair it here.
+ */
+export function findInvalidConfigOption(
+  schema: PluginConfigSchema,
+  saved: Record<string, unknown>,
+): InvalidPluginConfigOption | null {
+  const secretKeys = listSecretKeys(schema);
+  const required = (schema.required ?? []).filter((key) => !secretKeys.has(key));
+  const properties = Object.fromEntries(Object.entries(schema.properties).filter(([key]) => !secretKeys.has(key)));
+  const validator = compileConfigSchemaValidator({ ...schema, properties, required });
+  if (!validator) throw new Error("Plugin configuration schema is invalid.");
+  const checked = Object.fromEntries(Object.entries(applyConfigDefaults({ ...schema, properties }, saved)).filter(([key, value]) =>
+    required.includes(key) || !Object.hasOwn(properties, key) || !isDeepStrictEqual(value, properties[key].default)));
+  if (validator(checked)) return null;
+  const error = validator.errors?.[0];
+  const key = error?.keyword === "required" && error.instancePath === "" ? String(error.params.missingProperty)
+    : error?.instancePath.split("/")[1]?.replaceAll("~1", "/").replaceAll("~0", "~");
+  if (!key) throw new Error("Plugin configuration does not match its schema.");
+  return { key, ...(error?.keyword === "format" && { format: String(error.params.format) }) };
 }
 
 /** Strip secret fields at IPC as defense in depth against accidental cleartext settings writes. */

@@ -1,4 +1,6 @@
 // Accepted and never are terminal; later defers only until the next launch. Select in main so multiple windows cannot independently propose the same unanswered item.
+import { routeInput } from "../core/route-input.js";
+import { stripLeadingSlash } from "../shared/slash-sanitizer.js";
 import { openFeatureNamespace } from "./storage/feature-namespace.js";
 import type {
   PluginOnboardingAction,
@@ -127,6 +129,12 @@ interface RankedProposal extends PendingOnboardingProposal {
   priority: number;
 }
 
+// Accepting sends the sentence as the user's typed message, so an extension must not have it run as a command.
+function readsAsCommand(action: PluginOnboardingAction): boolean {
+  return action.kind === "composer"
+    && (routeInput(action.prompt).route === "command" || stripLeadingSlash(action.prompt) !== action.prompt);
+}
+
 // Track answeredThisLaunch separately so later cannot be re-asked within the same run.
 export function pendingOnboardingProposals(
   sources: readonly OnboardingProposalSource[],
@@ -140,6 +148,7 @@ export function pendingOnboardingProposals(
       const stored = state.answers[candidate.key]?.disposition;
       if (stored === "accepted" || stored === "never") return;
       if (answeredThisLaunch.has(candidate.key)) return;
+      if (readsAsCommand(candidate.action)) return;
       ranked.push(candidate);
     };
 

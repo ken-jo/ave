@@ -20,10 +20,13 @@ export function decideCheckpointedProjectWrite(request: PermissionDecisionReques
 
 export function decideHeadlessProjectWrite(request: PermissionDecisionRequest): PermissionPipelineDecision {
   const edit = request.fileWrite?.headlessEdit;
-  if (edit?.targetEligible && edit.projectGrant !== undefined && request.ruleAnalysisAsk === undefined && !request.exfiltration && !request.secretRead) {
+  // Allow mode needs no saved grant inside the working folder and the allowed folders (owner decision 2026-12-24).
+  if (edit?.targetEligible && (edit.projectGrant !== undefined || request.mode === "allow") && request.ruleAnalysisAsk === undefined && !request.exfiltration && !request.secretRead) {
     const checkpointed = request.unattended === undefined ? decideCheckpointedProjectWrite(request) : undefined;
     if (checkpointed) return checkpointed;
-    return { outcome: "allow", reasonCode: "standing-project-write-grant", reason: edit.projectGrant };
+    return edit.projectGrant === undefined
+      ? { outcome: "allow", reasonCode: "project-write", reason: "Allow mode edits files in the working and allowed folders." }
+      : { outcome: "allow", reasonCode: "standing-project-write-grant", reason: edit.projectGrant };
   }
   return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
 }

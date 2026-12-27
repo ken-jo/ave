@@ -62,9 +62,12 @@ const { execute, helper, startHost, openHelper, closeHelper, verifyHelper, start
   spawnDrive: vi.fn(),
 }));
 vi.mock("../../boot.js", () => ({ bootstrap: startHost }));
+vi.mock("../../boot/desktop-environment-proxy.js", () => ({ applyEnvironmentProxy: async () => {} }));
+vi.mock("../../boot/desktop-proxy-sessions.js", () => ({ desktopProxy: () => ({}) }));
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => ({}) }));
 vi.mock("../../main/app-state.js", () => ({ isAppQuitRequested: () => false }));
 vi.mock("../../main/host-instance-lock.js", () => ({ acquireHostInstanceLock: async () => {} }));
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(), execFileSync: execute, spawnSync: spawnDrive,
 }));
@@ -1609,7 +1612,7 @@ describe("Windows desktop facts lease", () => {
   });
 
   async function setupHomeWrite() {
-    const { facts, home } = await setup(false);
+    const { facts, home, read, pin } = await setup(false);
     const { bindAveHomeAuthority } = await import("../ave-home-authority.js");
     vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "verified-image");
     const child = new BootChild();
@@ -1629,7 +1632,8 @@ describe("Windows desktop facts lease", () => {
       home._resetAveHomePrivacyForTest();
       await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
     };
-    return { home, child, allowed, root, seal, bindAveHomeAuthority, close };
+    const asks = { configuration: read, answer: () => facts.withSharedWindowsPathFacts(pin) };
+    return { facts, home, child, allowed, root, seal, bindAveHomeAuthority, close, asks, pin };
   }
 
   it("shares one helper across home effects and reads the root again before each write", async () => {
@@ -1645,10 +1649,14 @@ describe("Windows desktop facts lease", () => {
       setReply(child, JSON.stringify([MISSING]));
       expect(first).toThrow(home.WindowsAveHomeDaclRefusedError);
       expect(home.getAveHomePrivacyDiagnostic()?.category).toBe("read-back-failed");
+      const report = vi.fn();
+      home.setAveHomeWriteCheckFailureReporter(report);
       setReply(child, "", 4);
       expect(second).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+      expect(report.mock.calls).toEqual([[{ kind: "exit", status: 4 }]]);
       setReply(child, JSON.stringify([allowed]));
       second();
+      expect(report).toHaveBeenCalledOnce();
       expect(home.getAveHomePrivacyDiagnostic()).toBeUndefined();
       expect(startProcess).toHaveBeenCalledOnce();
       expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
@@ -1681,6 +1689,119 @@ describe("Windows desktop facts lease", () => {
         .toEqual([{ sid, explicit: true, ...(outcome === "named" ? { account } : {}) }]);
       expect(child.write).toHaveBeenCalledOnce();
       expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--dacl", "--access", root], expect.anything());
+    } finally {
+      await close();
+    }
+  });
+
+  it.each(["configuration", "answer"] as const)("asks every %s path question again through one helper, with the one-shot answers and refusals", async scope => {
+    const { child, root, close, asks: { [scope]: read }, pin } = await setupHomeWrite();
+    const outcome = (ask: () => unknown): unknown => {
+      try { return ask(); } catch (error) { return error instanceof Error ? { message: error.message, code: (error as NodeJS.ErrnoException).code } : error; }
+    };
+    const rows = [DIRECTORY, { ...DIRECTORY, fileId: "replaced" }, MISSING, DIRECTORY];
+    try {
+      for (const row of rows) {
+        const payload = JSON.stringify([row]);
+        setReply(child, payload);
+        execute.mockReturnValueOnce(Buffer.from(payload));
+        expect(outcome(read)).toEqual(outcome(pin));
+      }
+      setReply(child, "", 4);
+      execute.mockImplementationOnce(() => { throw Object.assign(new Error("exit"), { status: 4 }); });
+      expect(outcome(read)).toEqual(outcome(pin));
+      setReply(child, "[{}]");
+      execute.mockReturnValueOnce(Buffer.from("[{}]"));
+      expect(outcome(read)).toEqual(outcome(pin));
+      // Only the comparison reads outside the scope used a helper of their own.
+      expect(execute).toHaveBeenCalledTimes(rows.length + 2);
+      expect(startProcess).toHaveBeenCalledOnce();
+      expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+        .toEqual(Array(rows.length + 2).fill(["--pin", root]));
+    } finally {
+      await close();
+    }
+  });
+
+  it.each((["configuration", "answer"] as const).flatMap(scope => ["framing", "helper exit", "timeout", "pipe error"].map(fault => [scope, fault] as const)))("answers a path question (%s) with a one-shot helper after %s", async (scope, fault) => {
+    const { child, root, close, asks: { [scope]: read } } = await setupHomeWrite();
+    try {
+      setReply(child, JSON.stringify([DIRECTORY]));
+      expect(read()[0]?.exists).toBe(true);
+      child.respond = () => {
+        if (fault === "framing") child.chunks.push(Buffer.from("wrong\r\n"));
+        if (fault === "helper exit") child.killed = true;
+        if (fault === "timeout") throw Object.assign(new Error("Fixture timeout"), { code: "ETIMEDOUT" });
+        if (fault === "pipe error") throw new Error("Fixture pipe failure");
+      };
+      expect(execute).not.toHaveBeenCalled();
+      expect(read()[0]?.exists).toBe(false);
+      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", root], expect.anything());
+      expect(child.killed).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+
+  it.each(["configuration", "answer"] as const)("answers a path question (%s) with a one-shot helper once the app is closing", async scope => {
+    const { root, close, asks: { [scope]: read } } = await setupHomeWrite();
+    await close();
+    startProcess.mockClear();
+    expect(read()[0]?.exists).toBe(false);
+    expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", root], expect.anything());
+    expect(startProcess).not.toHaveBeenCalled();
+  });
+
+  it("asks through the shared helper only inside the scope, across its awaits", async () => {
+    const { facts, child, root, close, pin } = await setupHomeWrite();
+    try {
+      setReply(child, JSON.stringify([DIRECTORY]));
+      execute.mockReturnValue(Buffer.from(JSON.stringify([MISSING])));
+      let resume = (): void => {};
+      const paused = new Promise<void>(done => { resume = done; });
+      const save = facts.withSharedWindowsPathFacts(async () => {
+        const before = pin();
+        await paused;
+        return [before, pin()].map(rows => rows[0]?.exists);
+      });
+      expect(pin()[0]?.exists).toBe(false);
+      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", root], expect.anything());
+      resume();
+      expect(await save).toEqual([true, true]);
+      expect(child.write).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      await close();
+    }
+  });
+
+  it("keeps refusing a holder start inside an answer once the app is closing", async () => {
+    const { facts, close, pin } = await setupHomeWrite();
+    await close();
+    expect(() => facts.withSharedWindowsPathFacts(() => facts.withWindowsRuntimePathFacts(pin))).toThrow();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("answers a stalled path question of an answer with a one-shot helper in the time left", async () => {
+    const { child, root, close, asks: { answer } } = await setupHomeWrite();
+    const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
+    const budget = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    try {
+      setReply(child, JSON.stringify([DIRECTORY]));
+      expect(answer()[0]?.exists).toBe(true);
+      const port = workers.at(-1)?.port.peer;
+      if (!port) throw new Error("Expected a connected runtime port");
+      vi.spyOn(port, "postMessage").mockImplementationOnce(() => {});
+      let now = 1_000;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.spyOn(Atomics, "wait").mockImplementationOnce((_state, _index, _value, timeout) => {
+        now += timeout ?? budget;
+        return "timed-out";
+      });
+      execute.mockReturnValueOnce(Buffer.from(JSON.stringify([MISSING])));
+      expect(answer()[0]?.exists).toBe(false);
+      expect(child.killed).toBe(true);
+      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", root], expect.objectContaining({ timeout: budget / 2 }));
     } finally {
       await close();
     }

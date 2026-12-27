@@ -1,3 +1,4 @@
+import { releases } from "@/lib/changelog";
 import { homeCopy, type Section } from "@/lib/home";
 import type { Locale } from "@/lib/i18n";
 import { pkg } from "@/lib/marketplace";
@@ -47,7 +48,9 @@ export function Home({ locale }: { locale: Locale }) {
                   {c.hero.docs}
                 </a>
               </p>
-              <p className="hello-note">{c.hero.note}</p>
+              <p className="hello-note">
+                {c.hero.version(releases()[0]!.name.replace(/^v/u, ""))} · {c.hero.note}
+              </p>
             </div>
             <HelloStage demo={c.hero.demo} />
           </div>

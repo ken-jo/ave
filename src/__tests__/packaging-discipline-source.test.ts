@@ -317,8 +317,8 @@ describe("installer smoke and packaging discipline", () => {
     expect(smokeScript).toContain("snapshotProductionLogs(env.AVE_HOME)");
     expect(smokeScript).toContain("readProductionLogsSince(env.AVE_HOME, logSnapshot)");
     expect(smokeScript).toContain("launchSucceeded({ ready, timedOut, code, signal })");
-    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup)');
-    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo, ownsProcessGroup)');
+    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup, requireInterface)');
+    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo, ownsProcessGroup, requireInterface)');
     expect(smokeScript).toContain("assertPackagedFirstLaunchSeed");
     expect(smokeScript).toContain("assertUpgradeProbe");
     expect(smokeScript).toContain("expectedSeededMarkdownFiles");
@@ -1630,14 +1630,19 @@ describe("installer smoke and packaging discipline", () => {
     const command = workflow.jobs["build-and-test"].steps[0].run as string;
     return spawnWorkflow("bash", ["-e", "-c", mockShardJobs + command], {
       encoding: "utf8",
-      env: { ...process.env, ...env },
+      env: { ...process.env, WINDOWS_SHARDS: "[1,2]", MACOS_SHARDS: "[1]", ...env },
     });
   }
 
   const completedShard = (shard: number, conclusion = "success") => ({
     name: `Vitest shard ${shard}`, status: "completed", conclusion,
   });
-  const jobEvidence = (jobs: ReturnType<typeof completedShard>[]) => JSON.stringify([{ total_count: jobs.length, jobs }]);
+  const nativeShards = [["Windows tests", 1], ["Windows tests", 2], ["macOS permission path tests", 1]]
+    .map(([name, shard]) => ({ name: `${name} (${shard})`, status: "completed", conclusion: "success" }));
+  const jobEvidence = (vitest: ReturnType<typeof completedShard>[], native = nativeShards) => {
+    const jobs = [...vitest, ...native];
+    return JSON.stringify([{ total_count: jobs.length, jobs }]);
+  };
 
   it("requires individual Linux shard conclusions in the aggregate", () => {
     const { jobs } = parseYaml(readRepoFile(".github/workflows/ci.yml"));

@@ -1,3 +1,4 @@
+import { bindRemoteControllerToSession, type OwnComputerAuthority } from "../shared/chat-origin.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../lib/permission-log.js";
 /** Spawn isolated child history with scoped tools, a host-assigned round budget, labeled approval prompts, and streamed status.
  * Only an opted-in workflow stage can expose agent_spawn inside a child loop. */
@@ -15,7 +16,10 @@ import { endShellSession } from "../tools/shell-tools.js";
 import { endSessionScopedPermissions } from "../permissions/session-scope-end.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
 import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
+import type { ChatRouteRef } from "../shared/chat-route.js";
+import { chatRouteModelName, conversationModelOverride } from "./conversation-route.js";
 import type {
+  DelegatedTask,
   TurnCallbacks,
   TurnInputRequired,
   TurnStopReason,
@@ -29,7 +33,8 @@ import { createReadToolResultChunkTool } from "../tools/tool-result-chunk.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "../permissions/stage-workspace-binding.js";
 import { isUnattendedReadTool } from "../tools/base.js";
 import type { Tool } from "../tools/base.js";
-import type { ToolRegistry } from "../tools/registry.js";
+import type { ConversationAnswers } from "../tools/executor-contract.js";
+import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../tools/registry.js";
 import { type MemoryManager } from "../memory/memory-manager.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -85,10 +90,6 @@ import type { A2AAgentMailboxEntry } from "./a2a-agent-message-mailbox.js";
 import { parseWorkBoardOriginSessionId, workBoardOriginSessionId } from "../shared/work-board-types.js";
 import { hasControlChars } from "../shared/display-safe-text.js";
 import {
-  authorizationRequiredStateForOutput,
-  type AuthorizationRequiredState,
-} from "../shared/authorization-required.js";
-import {
   formatParentDirective,
   formatUserSteerDirective,
   hasUnsafeDirectiveControlChars,
@@ -125,15 +126,18 @@ import {
   subAgentRunStatusFromTaskState,
   type A2AProjectedTaskState,
 } from "../shared/a2a.js";
-import type {
-  SessionActivity,
-  SessionActivitySnapshot,
-  SubAgentRunStatus,
-  SubAgentSuspension,
+import {
+  type SessionActivity,
+  type SessionActivitySnapshot,
+  storedSubAgentModel,
+  type SubAgentModel,
+  type SubAgentRunStatus,
+  type SubAgentSuspension,
 } from "../shared/subagent-events.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
 import { admittedUnattendedStage, endUnattendedStage, inheritUnattendedStage, registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
+import { holdJobShellToFolder } from "../permissions/own-computer-job-shell.js";
 import { createToolEffectResolver, unattendedEnvelopeTool } from "../permissions/tool-effect-evidence.js";
 import type { StageEnvelope } from "../shared/workflow-template-types.js";
 const log = createLogger("ave");
@@ -217,6 +221,8 @@ export interface SubAgentSpawnInput {
   /** The task the PARENT wrote, before any agent-profile body is rendered around it. Only a caller that can vouch for that sets it, and only a run that has it can have its child's approvals routed to its parent. Separate from `instructions`
    * because `instructions` is what the CHILD is given, which for a profile spawn is the profile body followed by the task. A judgement made against the profile body is a judgement against a role description that justifies almost anything. */
   parentAuthoredTask?: string;
+  /** Picks the sub-agent's model by its task. Set only by callers whose sub-agents take part in that choice. */
+  delegatedTask?: DelegatedTask;
   /** Authorized project root inherited from the spawning conversation/work item. */
   projectRoot?: string;
   /** Human-readable project name paired with the project root. */
@@ -230,6 +236,8 @@ export interface SubAgentSpawnInput {
   includeModePreamble?: boolean;
   /** Trusted host execution mode; never accepted from the child model. */
   background?: boolean;
+  /** Host-only: what the person allowed in the conversation this run helps; absent for work of a phone, another computer, a schedule or a template. */
+  conversationAnswers?: ConversationAnswers;
   /** Host-only: the instructions quote data that came from files, so the child's first turn starts at that trust origin. */
   hostInputTaint?: "file-content";
   /** Host-only: marks the child as one stage of an unattended workflow run. Minted by the stage scheduler, never by a model or a renderer. */
@@ -238,6 +246,8 @@ export interface SubAgentSpawnInput {
   stageOutputTool?: Tool;
   /** Host-only run-failure report tool bound to this stage. Offered only to an unattended stage whose linked envelope lists it. */
   stageFailureTool?: Tool;
+  /** Host-only: a job the owner wrote on another of their computers. The run acts as that remote user, not as an agent's child. */
+  ownComputer?: OwnComputerAuthority;
   /** Host-only lifetime and policy binding for descendants of an opted-in stage. */
   stageSubAgents?: { stageName: string; runKey: string; max: number };
 }
@@ -256,7 +266,7 @@ interface StageSubAgentScope {
 }
 
 type StageSubAgentInput = Pick<SubAgentSpawnInput,
-  "title" | "instructions" | "spawnId" | "toolUseId" | "toolScope" | "profileModel" | "profileMode"> & {
+  "title" | "instructions" | "spawnId" | "toolUseId" | "toolScope" | "profileModel" | "profileMode" | "delegatedTask"> & {
     approvalProvenance?: SubAgentApprovalProvenance | null;
   };
 
@@ -265,6 +275,7 @@ export interface SubAgentActivityUpdate {
    * overwrites the spawn's entries with this array rather than appending. Already DLP-masked at the accumulator source. */
   entries: ChatEntry[];
   toolCallCount: number;
+  model?: SubAgentModel;
 }
 
 export interface SubAgentSpawnResult {
@@ -287,7 +298,6 @@ export interface SubAgentSpawnResult {
   stopReason?: import("./turn/types.js").TurnStopReason;
   /** Live, host-issued authorization terminal from the child loop. This field is intentionally not reconstructed from persisted metadata:
    * process-local issuer identity is what lets the trusted agent_spawn builtin propagate it without accepting child text or stored JSON as authority. */
-  authorizationRequired?: AuthorizationRequiredState;
   /** A resumable terminate-and-return wait. Budget and question waits share the same mechanism; the typed reason tells the caller how to continue. */
   suspension?: SubAgentSuspension;
   /** Temporary compatibility alias derived from suspension. `true` when the child hit its host-assigned round budget (stopReason "round-cap") before producing a natural end_turn; i.e. the sub-agent ran out of rounds with WORK STILL PENDING. `summary` then holds the PARTIAL output (last assistant text), not a finished answer. This is distinct
@@ -298,6 +308,8 @@ export interface SubAgentSpawnResult {
   resumeRefusal?: "invalid" | "exhausted";
   /** The child's tool trust origin when its turn ended. Absent when the turn did not report one; a caller must then assume the worst. */
   endTrustOrigin?: import("../tools/types.js").ToolTrustOrigin;
+  /** A helper of the conversation whose one run took in nothing but files, by the host's own record. Absent for a resumed run: what an earlier run read is not known here. */
+  onlyFileReads?: true;
 }
 
 /** SOT for "can this persisted child be resumed": the resume gate in `resumeWithPolicy` accepts only INPUT_REQUIRED, and it consumes this same predicate. `agent_list` advertises resumability through
@@ -320,6 +332,7 @@ export interface SubAgentSpawnCallbacks {
    * assistant round). Carries the full `ChatEntry[]` snapshot so the consumer swaps the whole child transcript. */
   onActivity?: (update: SubAgentActivityUpdate) => void;
   onError?: (message: string) => void;
+  onToolRefused?: (toolName: string) => void;
   /** Finalize synchronously publishes result and terminal notification at most once.
    * Interrupt requests may mark cancellation earlier but must not publish an outcome before the child unwinds. */
   onTerminal?: (result: SubAgentSpawnResult) => void;
@@ -578,6 +591,7 @@ interface TrackedSubAgentRun {
   error?: string;
   stopReason?: import("./turn/types.js").TurnStopReason;
   suspension?: SubAgentSuspension;
+  onlyFileReads?: true;
   abort?: () => void;
   /** Renderer-facing completion observer, held here rather than threaded through the dozen call sites that
    * finalize a run. `finalizeRun` clears it as it fires, which is what makes the terminal frame single-shot. */
@@ -691,14 +705,21 @@ const SUB_AGENT_TOOL_BLOCKLIST = new Set<string>([
   // Changing the parent's memory is not a child's job (a sub-agent turn is never keyboard-attributed); reads stay available.
   "memory_delete",
 ]);
+/** What a job from another computer may use: tools whose reads the host can hold to its folder, and the web. Everything else, extensions
+ * and MCP servers included, reads by its own rules, or belongs to this computer's settings, memory, conversations and screen. */
+const OWN_COMPUTER_JOB_TOOLS = new Set<string>([
+  "read_file", "read_document", "view_image", "list_files", "glob_files", "grep_files",
+  "write_file", "edit_file", "multi_edit", "apply_patch", "copy_path", "move_file", "delete_file", "extract_archive",
+  "bash", "powershell", "bash_output", "bash_kill", "web_search", "web_fetch", "session_tasks", TOOL_SEARCH_TOOL_NAME, CALL_TOOL_NAME,
+]);
 
 /** Refuse before running a turn when resume count or cumulative rounds reach their ceiling; repeated resumes must not bypass the per-turn budget. */
 const MAX_RESUMES = 3;
 const CUMULATIVE_ROUNDS_BUDGET_MULTIPLIER = 4;
 const MAX_TRACKED_RUNS = 100;
-/** Minimum spacing between activity emissions driven by reasoning deltas. Every emission serializes the WHOLE child transcript over IPC, and reasoning deltas arrive at token rate; forwarding one per delta would send
+/** Minimum spacing between activity emissions driven by reasoning and text deltas. Every emission serializes the WHOLE child transcript over IPC, and reasoning deltas arrive at token rate; forwarding one per delta would send
  * the entire snapshot hundreds of times per round for text the user reads as a spinner. ~100ms is below the threshold at which streaming stops looking continuous while cutting the emission count by orders of magnitude. */
-const REASONING_STREAM_EMIT_INTERVAL_MS = 100;
+const STREAM_EMIT_INTERVAL_MS = 100;
 
 /** Rate-limit `emit` to one call per `intervalMs`, leading and trailing. Leading, so the panel reacts to the first delta at once rather than after a blank interval. Trailing, so the last delta before a pause is never the one dropped; a coalescer
  * without it leaves the visible thought truncated whenever the model stops mid-interval. `cancel()` drops a pending trailing call, which round boundaries use so their own unthrottled emission is the final word rather than racing a stale snapshot behind it. */
@@ -815,6 +836,14 @@ function buildChildSessionId(originSessionId?: string): string {
 function originSessionTag(originSessionId: string): string {
   return sha256Hex(originSessionId).slice(0, 8);
 }
+
+/** What a sub-agent's session file keeps of its model, so that a continued one stays on it. */
+const routeToKeep = (child: ConversationLoop) => ({ chatRoute: child.nextConversationRoute, modelPick: child.modelPick });
+
+const modelOf = (child: ConversationLoop): SubAgentModel => ({
+  name: conversationModelOverride(child) ?? chatRouteModelName(child.deps.settingsService, child.conversationRoute),
+  ...(child.modelPick ? { pick: child.modelPick } : {}),
+});
 
 /** Resolve model overrides against the active provider; null retains its model and explicit IDs need catalog support.
  * Subscription candidates require independent main-owned live-catalog validation before transport. */
@@ -978,7 +1007,7 @@ export function makeSubAgentApprovalAdapter<T extends ApprovalPort & PendingAnsw
       ...safeReq,
       // Child provenance makes the gate require explicit consent. A regular host-shell ask
       // must carry the matching one-shot choices while retaining its exact native binding.
-      ...(provenance !== null && safeReq.hostShellExecutionPermitBinding !== undefined &&
+      ...(provenance !== null && safeReq.answerSessionId === undefined && safeReq.hostShellExecutionPermitBinding !== undefined &&
         !safeReq.forceExplicit && safeReq.allowedChoices === undefined
         ? { forceExplicit: true, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false }
         : {}),
@@ -1295,6 +1324,11 @@ export class SubAgentRunner {
     }
   }
 
+  /** Whether every one of these mailbox entries is the report of a helper that took in nothing but files. Not known after a restart. */
+  holdsOnlyFileReads(entryIds: readonly string[]): boolean {
+    return this.deps.messageBus?.holdsOnlyFileReads(entryIds) === true;
+  }
+
   /** Retire a durable mailbox report only when the parent has read that run's published completion; polling and delivery must remain single-shot. */
   async peekParentMailbox(parentSessionId: string): Promise<ParentMailboxEntry[]> {
     const bus = this.deps.messageBus;
@@ -1452,9 +1486,16 @@ export class SubAgentRunner {
    * the same session would each load the same pre-increment metadata, run, and last-writer-wins the counter (a lost update that defeats MAX_RESUMES). This in-memory map fail-closes the second concurrent resume of the same id. Single main-process, so a Map keyed on the session id is sufficient; no cross-process contention. */
   private readonly inFlight = new Map<string, InFlightResumeAttempt>();
   private readonly trackedRuns = new Map<string, TrackedSubAgentRun>();
+  /** Snapshots whose report holds nothing but what files gave; see {@link SubAgentSpawnResult.onlyFileReads}. Kept off the snapshot, which the model reads. */
+  private readonly fileReadReports = new WeakSet<SubAgentRunSnapshot>();
 
   private readonly activeChildren = new Map<string, ActiveSubAgentChild>();
   private readonly stageSubAgentScopes = new Map<string, StageSubAgentScope>();
+
+  /** A sub-agent or a work-board stage is running a turn. */
+  hasRunningChild(): boolean {
+    return [...this.activeChildren.values()].some((child) => child.loop.hasActiveTurn());
+  }
 
   /** The conversation that spawned a running child, while it runs; the session whose scope the child
    * inherits (terminal_read reads the parent's window). Undefined for a session that is not a live child. */
@@ -1653,6 +1694,16 @@ export class SubAgentRunner {
           : {}),
       },
     };
+  }
+
+  /** What decides the model of a sub-agent after its profile: what the person picked for the parent conversation, then the task. A
+   * model that a judge chose for the parent is no pick. Without either it runs on the model in Settings. */
+  private modelSourceOf({ delegatedTask, profileModel, originSessionId }: SubAgentSpawnInput):
+    { picked: ChatRouteRef | undefined } | { delegatedTask: DelegatedTask } | undefined {
+    if (!delegatedTask || profileModel) return undefined;
+    const parent = originSessionId === undefined ? undefined : this.deps.parentDeps.memoryManager.sessions.loadSessionMetadata(originSessionId);
+    if (parent?.modelPick?.pinned) return { picked: parent.chatRoute };
+    return parent?.subAgentsOnHard ? undefined : { delegatedTask };
   }
 
   /** Authorize downward directives from host-written spawn ownership, never transcript claims; nested parents are refused.
@@ -2074,6 +2125,10 @@ export class SubAgentRunner {
     return this.snapshotRun(run);
   }
 
+  reportsOnlyFileReads(run: SubAgentRunSnapshot): boolean {
+    return this.fileReadReports.has(run);
+  }
+
   /** Only terminalReportPublished may retire a mailbox report; terminal task state can precede the actual result.
    * Record read and delivery independently so polling before enqueue cannot lose or duplicate the report. */
   private markTerminalReportRead(run: TrackedSubAgentRun): void {
@@ -2252,6 +2307,7 @@ export class SubAgentRunner {
         .filter(isGenericMessage)
         .map(hideUnhydratedToolResultStub)
         .map(serializeHistoryMessage);
+      const model = meta ? storedSubAgentModel(meta) : undefined;
       return {
         ok: true as const,
         childSessionId: id,
@@ -2259,6 +2315,7 @@ export class SubAgentRunner {
         ...(meta?.subAgentTitle ? { title: meta.subAgentTitle } : {}),
         ...(meta?.spawnId ? { spawnId: meta.spawnId } : {}),
         ...(meta?.originToolUseId ? { originToolUseId: meta.originToolUseId } : {}),
+        ...(model ? { model } : {}),
       };
     };
 
@@ -2312,7 +2369,7 @@ export class SubAgentRunner {
     const pendingApproval = run.status === "running"
       ? this.deps.parentDeps.approvalGate?.pendingSessionApproval?.(run.childSessionId)
       : null;
-    return {
+    const snapshot: SubAgentRunSnapshot = {
       ...(run.spawnId ? { spawnId: run.spawnId } : {}),
       childSessionId: run.childSessionId,
       title: run.title,
@@ -2329,6 +2386,8 @@ export class SubAgentRunner {
       ...(run.stopReason !== undefined ? { stopReason: run.stopReason } : {}),
       ...(run.suspension !== undefined ? { suspension: run.suspension } : {}),
     };
+    if (run.onlyFileReads) this.fileReadReports.add(snapshot);
+    return snapshot;
   }
 
   private trackRun(args: {
@@ -2433,7 +2492,10 @@ export class SubAgentRunner {
     if (workBoardItemId !== null) void this.cleanupFinalizedStage(run.childSessionId, workBoardItemId);
     // Ask `updateRun` whether it took the patch: on refusal the summary, error, and transcript above never reached the run either, and only a landed result is a report a reader can be told it
     // has already seen. This is also what separates a finished run from one that merely READS terminal while it unwinds; an abort request and the pre-await terminal claim both get there first.
-    if (run.taskState === taskState) run.terminalReportPublished = true;
+    if (run.taskState === taskState) {
+      run.terminalReportPublished = true;
+      if (result.onlyFileReads) run.onlyFileReads = true;
+    }
     // The renderer frame leaves from HERE, inside the step that publishes the terminal state, and never from the caller that later awaits the run. Between those two points a parent polling `agent_status` used to be able to read `done` and answer from it while the sub-agent panel still showed the run as live.
     // Emitting synchronously after the state write closes that window: no other code can observe the run between the two lines. Fired even when the patch was refused: the frame reports the outcome the runner is returning to its caller, and a run whose result the state machine turned away still has to stop drawing as live.
     const onTerminal = run.onTerminal;
@@ -2541,6 +2603,7 @@ export class SubAgentRunner {
     stageFailureTool?: Tool;
     stageSpawnEnabled?: boolean;
     parentStage?: { registry: ToolRegistry; activePluginIds: ReadonlySet<string> };
+    ownComputer?: boolean;
   }): {
     childDeps: ConversationLoopDeps;
     grantedScope: PersistedSubAgentToolScope;
@@ -2570,7 +2633,7 @@ export class SubAgentRunner {
             !SUB_AGENT_TOOL_BLOCKLIST.has(name) && name !== "agent_send");
     const scopedRegistry = registry.createScopedView(baseToolNames.filter(name => {
       const tool = registry.findByName(name);
-      if (!tool || !allowedByLane(tool)) return false;
+      if (!tool || !allowedByLane(tool) || (args.ownComputer && !(tool.source === "builtin" && OWN_COMPUTER_JOB_TOOLS.has(name)))) return false;
       return args.parentStage === undefined || tool.source !== "plugin"
         || (tool.pluginId !== undefined && args.parentStage.activePluginIds.has(tool.pluginId));
     }));
@@ -2637,6 +2700,8 @@ export class SubAgentRunner {
     const childSystemPromptBuilder = this.deps.parentDeps.systemPromptBuilder.createIsolated({
       memoryManager: this.deps.subAgentMemoryManager,
       toolRegistry: scopedRegistry,
+      // Skills, extensions and MCP servers are not offered to such a job, so it does not hear of them either.
+      ...(args.ownComputer ? { getAvailableSkills: undefined, getPluginCards: undefined, mcpServerGuidanceProvider: undefined, projectInstructionsFolderOnly: true } : {}),
     });
 
     const childDeps: ConversationLoopDeps = {
@@ -2745,6 +2810,33 @@ export class SubAgentRunner {
     return await run;
   }
 
+  /** A job from another of the owner's computers, in a conversation of its own that belongs to no other one here. */
+  async runOwnComputerJob(
+    /** `id` is a UUID: it stands where a child names the conversation that started it, and names the turn, so that its edits can be undone. */
+    job: { readonly id: string; readonly title: string; readonly text: string; readonly projectRoot: string; readonly authority: OwnComputerAuthority },
+    callbacks: SubAgentSpawnCallbacks,
+  ): Promise<SubAgentSpawnResult> {
+    let release: (() => void) | undefined;
+    try {
+      return await this.runSpawn({
+        title: job.title, instructions: job.text, toolScope: { kind: "parent-all" }, originSessionId: job.id,
+        projectRoot: job.projectRoot, background: true, ownComputer: job.authority,
+      }, {
+        ...callbacks,
+        onLinked: (link) => {
+          release = holdJobShellToFolder(link.childSessionId, job.projectRoot);
+          callbacks.onLinked?.(link);
+        },
+      });
+    } finally {
+      release?.();
+    }
+  }
+
+  stopOwnComputerJob(jobId: string, childSessionId: string): void {
+    this.interruptRun(childSessionId, jobId);
+  }
+
   /** Host-only A2A ingress. The remote-controlled request is intentionally limited to message text; profile,
    * tools, project, handler, origin, and execution provenance all come from the host binding or are minted here. */
   async spawnFromA2AWire(
@@ -2826,16 +2918,24 @@ export class SubAgentRunner {
   private buildTurnCallbacks(args: {
     transcript: SubAgentTranscriptAccumulator;
     emitActivity: () => void;
-    reasoningStreamEmitter: ReturnType<typeof createCoalescedEmitter>;
+    streamEmitter: ReturnType<typeof createCoalescedEmitter>;
     onToolEnd: () => void;
     onAssistantRound: NonNullable<TurnCallbacks["onAssistantRound"]>;
     callbacks: SubAgentSpawnCallbacks | undefined;
   }): TurnCallbacks {
-    const { transcript, emitActivity, reasoningStreamEmitter } = args;
+    const { transcript, emitActivity, streamEmitter } = args;
     return {
       onReasoningDelta: (text) => {
         transcript.onReasoningDelta(text);
-        reasoningStreamEmitter.schedule();
+        streamEmitter.schedule();
+      },
+      onTextDelta: (text) => {
+        transcript.onTextDelta(text);
+        streamEmitter.schedule();
+      },
+      onTextReplaced: (text) => {
+        transcript.onTextReplaced(text);
+        streamEmitter.schedule();
       },
       onLlmStatus: (status) => {
         if (transcript.onLlmStatus(status)) emitActivity();
@@ -2856,15 +2956,17 @@ export class SubAgentRunner {
       onAssistantRound: (round) => {
         args.onAssistantRound(round);
         // The completed round supersedes any queued mid-stream snapshot.
-        reasoningStreamEmitter.cancel();
+        streamEmitter.cancel();
         transcript.onAssistantRound(
           round.thought,
           round.text,
           round.stopReason,
           round.hasToolCalls,
+          round.messageId,
         );
         emitActivity();
       },
+      onToolRefused: (name) => args.callbacks?.onToolRefused?.(name),
       onError: (message) => {
         args.callbacks?.onError?.(maskSubAgentText(message));
       },
@@ -2880,10 +2982,10 @@ export class SubAgentRunner {
     ok: boolean;
     failureReason: string | undefined;
     stopReason: TurnStopReason | undefined;
-    authorizationRequired: AuthorizationRequiredState | undefined;
     inputRequired: TurnInputRequired | undefined;
     suspensionSessionId: string;
     endTrustOrigin?: import("../tools/types.js").ToolTrustOrigin;
+    onlyFileReads?: boolean;
   }): SubAgentSpawnResult {
     return {
       summary: args.summary,
@@ -2895,9 +2997,7 @@ export class SubAgentRunner {
       ...(args.ok ? {} : { error: args.failureReason ?? args.summary }),
       ...(args.stopReason ? { stopReason: args.stopReason } : {}),
       ...(args.endTrustOrigin ? { endTrustOrigin: args.endTrustOrigin } : {}),
-      ...(args.authorizationRequired
-        ? { authorizationRequired: args.authorizationRequired }
-        : {}),
+      ...(args.onlyFileReads ? { onlyFileReads: true as const } : {}),
       ...(args.ok && args.stopReason === "round-cap"
         ? {
             suspension: createBudgetSuspension(args.suspensionSessionId),
@@ -3023,7 +3123,8 @@ export class SubAgentRunner {
           toolScope: linkedLane && !linkedLane.readOnly && !linkedLane.isolation.proven ? DENY_ALL_TOOL_SCOPE : input.toolScope,
           title: input.title,
           profileModel: input.profileModel,
-          includeAgentSend: true,
+          includeAgentSend: input.ownComputer === undefined,
+          ownComputer: input.ownComputer !== undefined,
           unattendedStage: input.unattendedStage !== undefined,
           unattendedEnvelope: linkedLane && (linkedLane.readOnly || linkedLane.isolation.proven) ? linkedLane.envelope : undefined,
           unattendedReadOnly: linkedLane?.readOnly,
@@ -3058,6 +3159,9 @@ export class SubAgentRunner {
             return { projectRoot: stageRoot, projectName: name ?? projectBasename(stageRoot), isDefault: false };
           };
         }
+        // The other projects of this computer are not part of what was permitted.
+        if (input.ownComputer) childDeps.getAdditionalDirectories = () => [];
+        childDeps.helpedConversation = input.conversationAnswers;
         const child = new ConversationLoop(childDeps);
         childForAbort = child;
         child.initializeConversation(
@@ -3070,7 +3174,7 @@ export class SubAgentRunner {
             : childDeps.getDefaultProject?.(),
         );
         if (
-          executionPolicy
+          (executionPolicy || input.ownComputer)
           && !projectRootEquals(child.getSessionProjectRoot(), input.projectRoot)
         ) {
           throw new Error(
@@ -3080,10 +3184,15 @@ export class SubAgentRunner {
         // Bind persistence and tracing to the addressable child id before work.
         child.replaceSessionIdentity(childSessionId);
         // Inherit the parent route. A workflow route names the run project and resolves its window when a card is asked.
-        updateApprovalSurface({ kind: "inherit", sessionId: childSessionId, parentSessionId: input.originSessionId });
+        updateApprovalSurface(input.ownComputer
+          ? { kind: "attach-focused", sessionId: childSessionId }
+          : { kind: "inherit", sessionId: childSessionId, parentSessionId: input.originSessionId });
         child.sessionKind = "subagent";
         child.rebindTracer();
-        return { ok: true as const, modeResult, cappedRounds, grantedScope, child };
+        const modelSource = this.modelSourceOf(input);
+        // Its provider is awaited below, and a turn that cannot use it names the model.
+        if (modelSource && "picked" in modelSource) void child.restoreConversationRoute(modelSource.picked, { pinned: true }).catch(() => undefined);
+        return { ok: true as const, modelSource, modeResult, cappedRounds, grantedScope, child };
       } catch (error) {
         return { ok: false as const, error };
       }
@@ -3104,7 +3213,7 @@ export class SubAgentRunner {
       return result;
     }
 
-    const { modeResult, cappedRounds, grantedScope, child } = setupResult;
+    const { modelSource, modeResult, cappedRounds, grantedScope, child } = setupResult;
     // Persist resume metadata alongside the child JSONL before provider validation and the first turn, into the SAME isolated subagent namespace (child loop's MemoryManager). run-turn's saveSession writes the JSONL; this writes the .meta.json sibling. `sessionKind: "subagent"` lets listing/rotation distinguish sub-agent sessions from
     // main/routine. `grantedScope` is the grant as RESOLVED, encoded by the one codec that writes this field, and is the exact set a resume must re-scope to; permission is frozen at spawn, not re-granted on resume. `resumeCount`/`cumulativeRounds` init to 0 for the resume-loop guards. No resume logic here; this is metadata foundation.
     const spawnMetadata: Parameters<MemoryManager["sessions"]["saveSessionMetadata"]>[1] = {
@@ -3163,7 +3272,7 @@ export class SubAgentRunner {
         spawnMetadata,
       );
       initialMetadataPersisted = true;
-      checkpointChild.release = await trackCodeCheckpointChild(input.originSessionId);
+      checkpointChild.release = await trackCodeCheckpointChild(input.originSessionId, input.conversationAnswers !== undefined);
       if (
         executionPolicy
         && !this.hasAuthoritativeA2AWireProjectBinding(
@@ -3211,6 +3320,7 @@ export class SubAgentRunner {
       terminalResult: SubAgentSpawnResult,
     ): Parameters<MemoryManager["sessions"]["saveSessionMetadata"]>[1] => ({
       ...spawnMetadata,
+      ...routeToKeep(child),
       cumulativeRounds: terminalResult.turnCount,
       subAgentTaskState: projectSubAgentResultState(terminalResult),
       subAgentSuspensionReason: terminalResult.suspension?.reason,
@@ -3312,7 +3422,7 @@ export class SubAgentRunner {
     }
 
     if (child.providerPending) await child.whenProviderReady();
-    if (!child.hasProvider()) {
+    if (!child.hasProvider() && !child.conversationRoute) {
       const message = "sub-agent: LLM provider not configured";
       callbacks?.onError?.(maskSubAgentText(message));
       return await persistFinalResult(this.buildFailureResult(childSessionId, message));
@@ -3337,11 +3447,12 @@ export class SubAgentRunner {
       callbacks?.onActivity?.({
         entries,
         toolCallCount: totalToolCalls,
+        model: modelOf(child),
       });
     };
-    const reasoningStreamEmitter = createCoalescedEmitter(
+    const streamEmitter = createCoalescedEmitter(
       emitActivity,
-      REASONING_STREAM_EMIT_INTERVAL_MS,
+      STREAM_EMIT_INTERVAL_MS,
     );
     // Track whether the child loop completed cleanly. Starts false; flips true only after `runTurn` returns without throwing.
     // The catch leaves it false so the error text surfaced as `summary` is reported as a FAILED spawn, never a completed run.
@@ -3349,8 +3460,8 @@ export class SubAgentRunner {
     let failureReason: string | undefined;
     let childStopReason: import("./turn/types.js").TurnStopReason | undefined;
     let childEndTrustOrigin: import("../tools/types.js").ToolTrustOrigin | undefined;
+    let childOnlyFileReads = false;
     let childInputRequired: TurnInputRequired | undefined;
-    let childAuthorizationRequired: AuthorizationRequiredState | undefined;
 
     // Prepend the mode preamble (posture + auto-skill recommendation) to the instructions. The
     // preamble is empty for the default mode, leaving the profile body to drive the sub-agent unchanged.
@@ -3383,7 +3494,7 @@ export class SubAgentRunner {
         this.buildTurnCallbacks({
           transcript,
           emitActivity,
-          reasoningStreamEmitter,
+          streamEmitter,
           onToolEnd: () => { totalToolCalls += 1; },
           onAssistantRound: (round) => {
             assistantRounds += 1;
@@ -3400,12 +3511,14 @@ export class SubAgentRunner {
           claimRound,
           sessionIdOverride: childSessionId,
           spawnDepth: stageParent ? 2 : 1,
+          ...(modelSource && "delegatedTask" in modelSource ? modelSource : {}),
           ...(stageScope ? { stageSubAgents: true as const } : {}),
           ...(executionPolicy
             ? { approvalReasonPrefix: executionPolicy.approvalReasonPrefix }
             : {}),
           // A host caller that quoted file data into the instructions starts the child at that origin; nothing else replaces the default.
-          inputOrigin: executionPolicy?.inputOrigin ?? input.hostInputTaint ?? "llm-tool-arg",
+          inputOrigin: executionPolicy?.inputOrigin ?? (input.ownComputer ? "own-computer" : input.hostInputTaint ?? "llm-tool-arg"),
+          ...(input.ownComputer ? { remoteControllerAuthority: bindRemoteControllerToSession(input.ownComputer, childSessionId), userMessageId: input.originSessionId } : {}),
           // A clean end dispatches SubagentStop inside the run, where a deliberate block continues the child; the finally then skips it.
           subagentStop: {
             ...(input.spawnId !== undefined ? { agentId: input.spawnId } : {}),
@@ -3421,10 +3534,8 @@ export class SubAgentRunner {
       lastText = result.text;
       childStopReason = result.stopReason;
       childEndTrustOrigin = result.endTrustOrigin;
+      childOnlyFileReads = result.onlyFileReads === true;
       childInputRequired = result.inputRequired;
-      childAuthorizationRequired = authorizationRequiredStateForOutput(
-        result.authorizationRequired,
-      );
       ok = isSuccessfulSubAgentStopReason(childStopReason, childInputRequired);
       if (stageParent && (childStopReason === "round-cap" || childStopReason === "input-required")) {
         ok = false;
@@ -3447,7 +3558,7 @@ export class SubAgentRunner {
     } finally {
       // A run aborted mid-stream has deltas with no round boundary behind them, so a queued trailing emission could
       // still land after this run has gone terminal. Drop it here rather than let an activity frame trail the terminal one.
-      reasoningStreamEmitter.cancel();
+      streamEmitter.cancel();
       if (stageScope) {
         this.stageSubAgentScopes.delete(childSessionId);
         stageScope.stop.abort();
@@ -3482,7 +3593,7 @@ export class SubAgentRunner {
       failureReason,
       stopReason: childStopReason,
       endTrustOrigin: childEndTrustOrigin,
-      authorizationRequired: childAuthorizationRequired,
+      onlyFileReads: childOnlyFileReads,
       inputRequired: childInputRequired,
       suspensionSessionId: child.sessionId,
     });
@@ -3502,6 +3613,7 @@ export class SubAgentRunner {
     originSessionId?: string,
     spawnId?: string,
     background = false,
+    conversationAnswers?: ConversationAnswers,
   ): Promise<SubAgentSpawnResult> {
     return await this.resumeWithPolicy(
       resumeId,
@@ -3511,6 +3623,8 @@ export class SubAgentRunner {
       originSessionId,
       spawnId,
       background,
+      undefined,
+      conversationAnswers,
     );
   }
 
@@ -3764,6 +3878,7 @@ export class SubAgentRunner {
     spawnId?: string,
     background = false,
     executionPolicy?: SubAgentExecutionPolicy,
+    conversationAnswers?: ConversationAnswers,
   ): Promise<SubAgentSpawnResult> {
     // In-flight lock: fail-closed if a resume for THIS session is already running. Checked before any load so
     // two concurrent resumes cannot both read the same pre-increment metadata (lost-update on the counters).
@@ -3810,6 +3925,7 @@ export class SubAgentRunner {
       spawnId,
       background,
       executionPolicy,
+      conversationAnswers,
       attempt,
     ));
     attempt.promise = runPromise;
@@ -3832,6 +3948,7 @@ export class SubAgentRunner {
     spawnId: string | undefined,
     background: boolean,
     executionPolicy: SubAgentExecutionPolicy | undefined,
+    conversationAnswers: ConversationAnswers | undefined,
     attempt: InFlightResumeAttempt & { releaseCheckpointChild?: () => void },
   ): Promise<SubAgentSpawnResult> {
     const cancellation = new AbortController();
@@ -4085,6 +4202,7 @@ export class SubAgentRunner {
       includeAgentSend: true,
     });
 
+    childDeps.helpedConversation = conversationAnswers;
     child = new ConversationLoop(childDeps);
     child.replaceSessionIdentity(resumeId);
     // Rebuild the live route for this identity without carrying a window through suspension.
@@ -4092,7 +4210,7 @@ export class SubAgentRunner {
     child.sessionKind = "subagent";
     child.rebindTracer();
     if (child.providerPending) await child.whenProviderReady();
-    if (!child.hasProvider()) {
+    if (!child.hasProvider() && !meta.chatRoute) {
       return await finishAuthorizedFailure(
         "sub-agent resume: LLM provider not configured",
       );
@@ -4102,7 +4220,7 @@ export class SubAgentRunner {
         'sub-agent resume: failed to load session history for "' + resumeId + '"',
       );
     }
-    attempt.releaseCheckpointChild = await trackCodeCheckpointChild(originSessionId ?? meta.originSessionId);
+    attempt.releaseCheckpointChild = await trackCodeCheckpointChild(originSessionId ?? meta.originSessionId, conversationAnswers !== undefined);
     if (
       executionPolicy
       && !projectRootEquals(child.getSessionProjectRoot(), meta.projectRoot)
@@ -4267,16 +4385,16 @@ export class SubAgentRunner {
       callbacks?.onActivity?.({
         entries,
         toolCallCount: totalToolCalls,
+        model: modelOf(child),
       });
     };
-    const reasoningStreamEmitter = createCoalescedEmitter(
+    const streamEmitter = createCoalescedEmitter(
       emitActivity,
-      REASONING_STREAM_EMIT_INTERVAL_MS,
+      STREAM_EMIT_INTERVAL_MS,
     );
     let ok = false;
     let failureReason: string | undefined;
     let childInputRequired: TurnInputRequired | undefined;
-    let childAuthorizationRequired: AuthorizationRequiredState | undefined;
     let childStopReason: import("./turn/types.js").TurnStopReason | undefined;
 
     try {
@@ -4285,7 +4403,7 @@ export class SubAgentRunner {
         this.buildTurnCallbacks({
           transcript,
           emitActivity,
-          reasoningStreamEmitter,
+          streamEmitter,
           onToolEnd: () => { totalToolCalls += 1; },
           onAssistantRound: (round) => {
             assistantRounds += 1;
@@ -4319,9 +4437,6 @@ export class SubAgentRunner {
       lastText = turnResult.text;
       childInputRequired = turnResult.inputRequired;
       childStopReason = turnResult.stopReason;
-      childAuthorizationRequired = authorizationRequiredStateForOutput(
-        turnResult.authorizationRequired,
-      );
       ok = isSuccessfulSubAgentStopReason(childStopReason, childInputRequired);
       if (!ok) {
         failureReason = subAgentStopFailureReason(childStopReason, lastText, "resume");
@@ -4332,7 +4447,7 @@ export class SubAgentRunner {
       failureReason = message;
     } finally {
       // Same reason as the spawn path: an abort mid-stream leaves deltas with no round boundary to cancel their queued emission.
-      reasoningStreamEmitter.cancel();
+      streamEmitter.cancel();
       unregisterResumeChild();
     }
     if (transcript.finish()) emitActivity();
@@ -4345,7 +4460,6 @@ export class SubAgentRunner {
       ok,
       failureReason,
       stopReason: childStopReason,
-      authorizationRequired: childAuthorizationRequired,
       inputRequired: childInputRequired,
       suspensionSessionId: resumeId,
     });
@@ -4376,6 +4490,7 @@ export class SubAgentRunner {
       + (result.ok && persistedResumeReason === "question" ? 1 : 0);
     const metadataForResult = (terminalResult: SubAgentSpawnResult) => ({
       ...meta,
+      ...routeToKeep(child),
       sessionKind: "subagent" as const,
       budgetResumeCount: nextBudgetResumeCount,
       questionAnswerCount: nextQuestionAnswerCount,

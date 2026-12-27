@@ -54,7 +54,7 @@ vi.mock("../sandbox-write-policy.js", async original => {
   const actual = await original<typeof import("../sandbox-write-policy.js")>();
   return { ...actual, buildMandatorySandboxWritePolicy: vi.fn((roots: Parameters<typeof actual.buildMandatorySandboxWritePolicy>[0]) => ({
     allowWrite: roots.map(entry => typeof entry === "string" ? entry : entry.path),
-    denyWrite: ["C:\\holder\\data\\.envrc"], narrowedWriteRoots: [],
+    denyWrite: ["C:\\holder\\data\\.envrc"], windowsOwnWorktreeConfigs: [], narrowedWriteRoots: [],
     closedGitContainers: [{ path: "C:\\holder\\data\\.git\\modules", openStores: ["C:\\holder\\data\\.git\\modules\\sub"] }],
   })) };
 });

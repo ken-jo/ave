@@ -1,3 +1,4 @@
+import { CutOffAnswerError } from "../shared/cut-off-answer.js";
 import * as fs from "node:fs/promises";
 import { errorMessage } from "../shared/error-message.js";
 import * as path from "node:path";
@@ -122,6 +123,19 @@ export function parseSummary(text: string): ParsedCompactSummary {
   };
 }
 
+/** Keeps the whole lines of a summary that was cut off, and says in each section the cut reached that it is not complete.
+ * Null when no section has any, as after a model that spent the limit on thinking. */
+function summaryFromCutOffText(text: string): ParsedCompactSummary | null {
+  const whole = text.slice(0, Math.max(0, text.lastIndexOf("\n")));
+  const { sections } = parseSummary(whole);
+  const last = (Object.keys(sections) as SummarySectionName[]).at(-1);
+  if (last === undefined) return null;
+  const note = t("be_structuredCompact.sectionCutOff");
+  sections[last] = `${sections[last]}\n${note}`;
+  for (const header of SUMMARY_TEMPLATE_HEADERS_V1) sections[header] ??= note;
+  return { templateVersion: 1, sections };
+}
+
 function deepFreeze<T>(obj: T): T {
   if (obj === null || obj === undefined) return obj;
   if (typeof obj !== "object") return obj;
@@ -171,7 +185,8 @@ function withCompactSummaryInLatestBoundary(
   return messages;
 }
 
-/** Ensure forked or legacy history carries its summary in one boundary row; repeated application is inert. */
+/** Ensure forked or legacy history carries its summary in one boundary row; repeated application is inert. A row added or
+ * rewritten in front of the others changes what their signed thinking was produced after, so they lose it. */
 export function withSummaryBoundary(
   messages: GenericMessage[],
   source: { compactNum: number; summary: string | undefined; trigger?: "auto-compact" | "manual"; createdAt?: string },
@@ -179,7 +194,8 @@ export function withSummaryBoundary(
   const summary = source.summary;
   if (summary === undefined || summary.length === 0) return messages;
   if (messages.some((m) => m.role === "user" && m.meta?.compactBoundary === true)) {
-    return withCompactSummaryInLatestBoundary(messages, summary);
+    const migrated = withCompactSummaryInLatestBoundary(messages, summary);
+    return migrated === messages ? messages : withoutReplayedReasoning(migrated, true);
   }
   const createdAt = source.createdAt === undefined ? Number.NaN : new Date(source.createdAt).getTime();
   const boundaryRow: GenericMessage = {
@@ -198,7 +214,7 @@ export function withSummaryBoundary(
       },
     },
   };
-  return [boundaryRow, ...messages];
+  return [boundaryRow, ...withoutReplayedReasoning(messages, true)];
 }
 
 const MAX_PARSE_RETRY = 1;
@@ -222,6 +238,9 @@ export interface CompactRecapReviewer {
     options?: {
       systemPrompt?: string;
       signal?: AbortSignal;
+      maxTokens?: number;
+      /** Reject with `CutOffAnswerError` when the answer ended at its output limit. */
+      rejectCutOff?: boolean;
       /** Send the summary request after this cached prefix (CompactionCachedPrefix.request) instead of on its own. */
       cachedPrefix?: unknown;
     },
@@ -285,6 +304,8 @@ export interface CompactWithBoundaryArgs {
   wireRoute: WireEstimateRoute;
   /** The digest budget and tokenizer belong to the summarizer. Fit and preservation use the chat route. */
   summaryInputTokens?: number;
+  /** The summary's output limit on the route that writes it (getSummaryOutputLimit); absent, the recap limit applies. */
+  summaryMaxTokens?: number;
   summaryWireRoute?: WireEstimateRoute;
   requireStructuredSummary?: boolean;
   /** Keep the accepted question and its following guidance in the current turn. */
@@ -475,6 +496,7 @@ export async function compactWithBoundary(
     abortSignal,
     focus,
     summaryInputTokens,
+    summaryMaxTokens,
     summaryWireRoute = wireRoute,
     keepRecentScheduleRuns = SCHEDULE_RUNS_KEPT_VERBATIM,
     cachedPrefix,
@@ -546,6 +568,8 @@ export async function compactWithBoundary(
 
   let summary: ParsedCompactSummary | null = null;
   let lastRawText = "";
+  // A summary cut at its output limit loses its last sections, open blockers and unsafe actions first, so it is asked for once more.
+  let wasCutOff = false;
   let summaryInput: CompactSummaryInput | undefined;
   // The cached-prefix request first: the rows the prefix carries are read from the cache, the rest as digest lines.
   const prefixPlan = cachedPrefix ? planCachedPrefixSummary(cachedPrefix, projected, buildProviderMessages(toPreserve)) : undefined;
@@ -564,6 +588,7 @@ export async function compactWithBoundary(
           compactNum,
           abortSignal,
           ...(focus !== undefined ? { focus } : {}),
+          ...(summaryMaxTokens !== undefined ? { summaryMaxTokens } : {}),
           cachedPrefix: { instruction, request: cachedPrefix.request },
         });
         lastRawText = text;
@@ -577,6 +602,7 @@ export async function compactWithBoundary(
         }
       } catch (error) {
         if (abortSignal?.aborted) throw error;
+        wasCutOff = error instanceof CutOffAnswerError;
         log.warn(`compact: cached-prefix summary failed (${errorMessage(error)}); sending the digest alone`);
       }
     }
@@ -609,14 +635,29 @@ export async function compactWithBoundary(
     lastRawText = "";
     const parseRetries = args.requireStructuredSummary ? 0 : MAX_PARSE_RETRY;
     for (let attempt = 0; attempt <= parseRetries; attempt++) {
-      const text = await callSummaryLLM({
-        memoryReviewer,
-        conversationText,
-        compactNum,
-        abortSignal,
-        ...(focus !== undefined ? { focus } : {}),
-        ...(summaryInputTokens !== undefined ? { summaryInputTokens } : {}),
-      });
+      let text: string;
+      try {
+        text = await callSummaryLLM({
+          memoryReviewer,
+          conversationText,
+          compactNum,
+          abortSignal,
+          ...(focus !== undefined ? { focus } : {}),
+          ...(summaryMaxTokens !== undefined ? { summaryMaxTokens } : {}),
+          ...(summaryInputTokens !== undefined ? { summaryInputTokens } : {}),
+        });
+      } catch (error) {
+        if (args.requireStructuredSummary || !(error instanceof CutOffAnswerError)) throw error;
+        lastRawText = error.text;
+        if (wasCutOff || attempt === parseRetries) {
+          summary = summaryFromCutOffText(error.text);
+          // Nothing to keep: the history stays, rather than being replaced by a note.
+          if (!summary) throw error;
+          break;
+        }
+        wasCutOff = true;
+        continue;
+      }
       lastRawText = text;
       const parsed = parseSummary(text);
       if (args.requireStructuredSummary ? parsed.raw === undefined : !parsed.raw) {
@@ -982,6 +1023,7 @@ async function callSummaryLLM(args: {
   abortSignal?: AbortSignal;
   focus?: string;
   summaryInputTokens?: number;
+  summaryMaxTokens?: number;
   /** Prefix the prompt with this instruction and send it after the cached prefix (see CompactionCachedPrefix). */
   cachedPrefix?: { instruction: string; request: unknown };
 }): Promise<string> {
@@ -1013,6 +1055,8 @@ async function callSummaryLLM(args: {
   }
   return (await args.memoryReviewer.review("recap", filledPrompt, {
     systemPrompt: t("be_structuredCompact.callSummarySystemPrompt"),
+    rejectCutOff: true,
+    ...(args.summaryMaxTokens !== undefined && { maxTokens: args.summaryMaxTokens }),
     ...(args.abortSignal !== undefined && { signal: args.abortSignal }),
     ...(args.cachedPrefix !== undefined && { cachedPrefix: args.cachedPrefix.request }),
   })).trim();

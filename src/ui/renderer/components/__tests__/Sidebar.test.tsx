@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { registerProjectListRefresh } from "../../utils/project-list-signal.js";
@@ -1364,6 +1364,17 @@ describe("Sidebar rail", () => {
     restore();
   });
 
+  it("leaves out what another computer cannot use of this one", () => {
+    const before = window.location.href;
+    window.history.replaceState(null, "", "/?aveWindow=remote");
+    onTestFinished(() => window.history.replaceState(null, "", before));
+    const { getByTestId, queryByTestId, restore } = renderSidebar();
+    expect([...getByTestId("sidebar-rail").querySelectorAll("button")].map((button) => button.dataset.testid))
+      .toEqual(["sidebar-project-button", "sidebar-new-chat", "sidebar-terminal"]);
+    expect(queryByTestId("sidebar-card-memory")).toBeNull();
+    restore();
+  });
+
   it("lists the project button, the launchers, the views, then search and settings", () => {
     const { getByTestId, restore } = renderSidebar({ projectSelection: { kind: "root", root: OTHER_APP.projectRoot }, selectedProject: OTHER_APP });
     const order = [...getByTestId("sidebar-rail").querySelectorAll("button")].map((button) => button.dataset.testid);
@@ -1573,9 +1584,11 @@ describe("Sidebar current-row scoping", () => {
   });
 });
 
+const terminalLabel = () => "terminal";
+const osAllowed = async () => true;
 /** Mounts the window's terminal attention watcher on a fake terminal, as App does. */
 function Watch({ terminal }: { terminal: Parameters<typeof useTerminalAttentionWatcher>[0] }) {
-  useTerminalAttentionWatcher(terminal, () => "terminal");
+  useTerminalAttentionWatcher(terminal, terminalLabel, osAllowed);
   return null;
 }
 

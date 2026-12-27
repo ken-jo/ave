@@ -505,7 +505,7 @@ describe("refusals nobody answered", () => {
       permissionContext: { trustOrigin: "plugin-emitted", additionalDirectories: [project] },
     });
     const reason = "Nobody can approve this request; do not retry.";
-    expect(result).toMatchObject({ is_error: true, content: reason });
+    expect(result).toMatchObject({ is_error: true, content: expect.stringContaining(reason) });
     await expect(readFile(join(outside, "gateless.txt"))).rejects.toThrow();
     expect(await ledger("no-folder-gate")).toEqual([expect.objectContaining({
       decision: "deny", trustOrigin: "unknown",

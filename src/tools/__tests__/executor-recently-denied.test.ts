@@ -1,3 +1,4 @@
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
@@ -300,14 +301,18 @@ describe("executor denial history and manual rerun", () => {
     expect(current.execute).not.toHaveBeenCalled();
   });
 
-  it.each(["live", "persisted"] as const)("preserves an other-principal turn and its one-time-only floor in a %s rerun", async (kind) => {
+  it.each([["live", "this computer"], ["persisted", "this computer"], ["live", "a remote connection"], ["persisted", "a remote connection"]] as const)(
+    "preserves an other-principal turn and its one-time-only floor in a %s rerun of a call from %s", async (kind, from) => {
     const current = await subject();
+    const laptop = remoteConnectionFixture();
     const memory = new MemoryManager({ aveDir: join(current.storageRoot, "saved-memory") });
     await memory.sessions.saveSession(SESSION_ID, [{ role: "assistant", content: "", toolCalls: [{
       id: "initial-denied-call", name: "send_probe", input: current.input, source: "builtin", category: "network",
     }] }]);
     await memory.sessions.saveSessionMetadata(SESSION_ID, { projectRoot: current.root });
-    await current.denyHeadless({ trustOrigin: "agent-message", otherPrincipal: true });
+    await current.denyHeadless({ trustOrigin: "agent-message", otherPrincipal: true,
+      ...(from === "a remote connection" && { remoteControllerAuthority: laptop.in(SESSION_ID) }) });
+    laptop.pairing.current = false;
     const history = kind === "live" ? current.history : makeRecentlyDeniedStore(current.historyFile);
     if (kind === "persisted") history.setReplayResolver(createRecentlyDeniedReplayResolver({ memoryManager: memory,
       toolRegistry: current.registry, executeAll: current.executor.executeAll.bind(current.executor),

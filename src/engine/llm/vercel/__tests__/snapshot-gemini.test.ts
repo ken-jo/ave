@@ -1,3 +1,4 @@
+import { unusedNetworkFetch } from "../../../../__tests__/support/network-fetch-stubs.js";
 import { describe, it, expect, vi } from "vitest";
 import { collectStreamEvents as collect, streamFromArray as fromArray } from "./test-helpers.js";
 import type { StreamEvent } from "../../types.js";
@@ -260,7 +261,7 @@ describe("VercelUnifiedProvider gemini — adapter smoke (mocked ai.streamText)"
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("gemini", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("gemini", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     const events: StreamEvent[] = [];
     for await (const ev of provider.streamTurn({
@@ -300,7 +301,7 @@ describe("VercelUnifiedProvider gemini — adapter smoke (mocked ai.streamText)"
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("gemini", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("gemini", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
     const ac = new AbortController();
 
     const events: StreamEvent[] = [];
@@ -344,7 +345,7 @@ describe("VercelUnifiedProvider gemini — adapter smoke (mocked ai.streamText)"
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("gemini", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("gemini", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     const events: StreamEvent[] = [];
     for await (const ev of provider.streamTurn({

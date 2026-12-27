@@ -1,5 +1,6 @@
 // Plans describe substrates, not authorization. Bind proof privately to one final action and consume it before plain-host spawn.
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { withSharedWindowsPathFacts } from "../shared/windows-boot-path-facts.js";
 import type { ChildProcess } from "node:child_process";
 import { isAbsolute, resolve as pathResolve } from "node:path";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
@@ -196,7 +197,7 @@ export function mintHostShellExecutionPermit(input: {
   binding: HostShellExecutionPermitBinding;
 }): HostShellExecutionPermit | undefined {
   const record = process.platform === "win32"
-    ? withLocalityDecision(() => authorizeHostShellExecutionPermit(input))
+    ? withSharedWindowsPathFacts(() => withLocalityDecision(() => authorizeHostShellExecutionPermit(input)))
     : authorizeHostShellExecutionPermit(input);
   if (record === undefined) return undefined;
   const permit = Object.freeze({}) as HostShellExecutionPermit;
@@ -252,7 +253,7 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
   if (input.requireSavedHeadlessRule ? allowRuleAuthorization?.headlessPlan !== input.plan : allowRuleAuthorization?.headlessPlan !== undefined) return undefined;
   if (!requiresExplicitHostShellApproval(input.plan, input.binding.toolName) && !policyApproved && !input.requireSavedHeadlessRule) return undefined;
   // On a plan under the sandbox-unavailable floor a saved rule stands in for fresh consent only as the exact-rule pass issued on this very plan
-  // (tree T:151); policy records are made only after a human card. A pass proof answers no other plan.
+  // (decision tree, "No-confinement floor"); policy records are made only after a human card. A pass proof answers no other plan.
   if (allowRuleAuthorization !== undefined && (requiresUnsandboxedShellAsk(input.plan)
     ? !exactRulePassesUnsandboxedShellAsk(input.plan) || allowRuleAuthorization.floorPlanIdentity !== input.plan.identity
     : allowRuleAuthorization.floorPlanIdentity !== undefined)) return undefined;
@@ -292,7 +293,7 @@ export function consumeHostShellExecutionPermitForSpawn(input: {
   const record = permits.get(input.permit);
   if (record === undefined) return undefined;
   permits.delete(input.permit);
-  const valid = withLocalityDecision(() => {
+  const valid = withSharedWindowsPathFacts(() => withLocalityDecision(() => {
     const allowedDirectories = typeof input.allowedDirectories === "function" ? input.allowedDirectories() : input.allowedDirectories;
     const executable = record.allowRuleAuthorization?.gitBashExecutable;
     return (
@@ -316,7 +317,7 @@ export function consumeHostShellExecutionPermitForSpawn(input: {
       ) &&
       (executable === undefined || executable.environment === input.shellEnvironment && gitBashExecutableCurrent(executable))
     );
-  });
+  }));
   if (!valid) {
     if (record.allowRuleAuthorization?.headlessPlan !== undefined) throw new HeadlessHostRuleRequiredError();
     return undefined;
@@ -400,8 +401,7 @@ export async function withHostShellExecutionHandoff<T>(
       if (!inputsCurrent || record === undefined || hold === undefined) return undefined;
       const executable = record.allowRuleAuthorization?.gitBashExecutable;
       if ((record.allowRuleAuthorization !== undefined && !isShellAllowRulePolicyCurrent(record.allowRuleAuthorization)) ||
-        (executable !== undefined && !gitBashExecutableCurrent(executable)) ||
-        !isHostShellSpawnDirectoryCurrent(record)) {
+        !withSharedWindowsPathFacts(() => (executable === undefined || gitBashExecutableCurrent(executable)) && isHostShellSpawnDirectoryCurrent(record))) {
         if (record.allowRuleAuthorization?.headlessPlan !== undefined) throw new HeadlessHostRuleRequiredError();
         return undefined;
       }

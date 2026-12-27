@@ -23,6 +23,8 @@ export type ChatInputOrigin =
   | "tailnet-surface"
   /** Verified paired webhooks carry separate controller authority and cannot inherit grants from another transport. */
   | "platform-bridge"
+  /** A job the owner wrote on another of their paired computers; carries that pairing as its authority. */
+  | "own-computer"
   | "queue-auto";
 
 /** Only the command port mints authority; actor ids are digests rather than raw remote logins. */
@@ -53,6 +55,8 @@ export interface TailnetControllerAuthority {
   readonly pairedShare?: TailnetPairingShareBinding;
   /** Host-private final-boundary revocation check for paired shares. */
   readonly pairedShareGuard?: TailnetPairedShareGuard;
+  /** The owner in the window that another of their paired computers opened, not at a phone or a share. Set by the host when that window enters. */
+  readonly remoteConnection?: true;
 }
 
 export interface PlatformBridgeBinding {
@@ -81,7 +85,32 @@ export interface PlatformBridgeAuthority {
   readonly bridgeGuard: PlatformBridgeGuard;
 }
 
-export type RemoteControllerAuthority = TailnetControllerAuthority | PlatformBridgeAuthority;
+/** The owner at another of their computers, for one job. In force only as long as the pairing is. */
+export interface OwnComputerAuthority {
+  readonly kind: "own-computer";
+  readonly actorId: `own-computer:${string}`;
+  /** Its name, for the person who is asked here. */
+  readonly computer: string;
+  /** The pairing is neither cut off nor expired. */
+  readonly isCurrent: () => boolean;
+}
+
+export type RemoteControllerAuthority = TailnetControllerAuthority | PlatformBridgeAuthority | OwnComputerAuthority;
+
+/** The person there answers cards as at this computer (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24). */
+export function isRemoteConnection(authority: RemoteControllerAuthority | undefined): authority is TailnetControllerAuthority & { readonly pairedShare: TailnetPairingShareBinding } {
+  return authority?.kind === "tailnet-controller" && authority.remoteConnection === true && authority.pairedShare !== undefined;
+}
+
+/** Input origins of a remote user; none of them counts without its bound authority. */
+/** A job from another of the owner's computers: it reaches the permitted folder and nothing else on this computer. */
+export function isOwnComputerJob(authority: RemoteControllerAuthority | undefined): boolean {
+  return authority?.kind === "own-computer";
+}
+
+export function isRemoteUserOrigin(origin: string | undefined): boolean {
+  return origin === "tailnet-surface" || origin === "platform-bridge" || origin === "own-computer";
+}
 
 /** Malformed, partial, revoked, or failing paired authority denies; missing guards never imply a durable share. */
 function isTailnetPairedShareCurrent(
@@ -108,6 +137,7 @@ export function isRemoteControllerAuthorityCurrent(
     return isTailnetPairedShareCurrent(authority);
   }
   try {
+    if (authority.kind === "own-computer") return authority.isCurrent() === true;
     return authority.bridgeGuard.isCurrent(authority.bridgeBinding) === true;
   } catch {
     return false;
@@ -241,7 +271,7 @@ export function isUserKeyboardOrigin(origin: ChatInputOrigin): boolean {
 
 /** A tool invocation's trust origin carries no content provenance: the arguments are the model's own (`llm-tool-arg`) or the user's
  * keyboard. Any staged, agent, file or surface origin is a taint. */
-export function isUntaintedToolTrustOrigin(origin: ChatInputOrigin): origin is "llm-tool-arg" | "user-keyboard" {
+export function isUntaintedToolTrustOrigin(origin: string): origin is "llm-tool-arg" | "user-keyboard" {
   return origin === "llm-tool-arg" || origin === "user-keyboard";
 }
 

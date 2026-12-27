@@ -7,7 +7,7 @@ export type ShellWordPart =
   | { kind: "parameter"; name: string; quoted: boolean; index?: number | "@" }
   | { kind: "parameter-choice"; name: string; operator: "-" | ":-" | "+" | ":+"; operand: ShellWord; quoted: boolean }
   | { kind: "arithmetic-data"; variables: readonly string[] }
-  | { kind: "pattern"; value: string }
+  | { kind: "pattern"; value: string; /** One file that a loop found with the pattern, in quotes. */ single?: true }
   | { kind: "substitution"; body: ShellStatement; process: boolean; backquotes: boolean; quoted: boolean }
   | { kind: "unknown"; reason: string };
 export interface ShellWord { source: ShellSpan; parts: readonly ShellWordPart[]; preservesEmpty: boolean }
@@ -45,7 +45,7 @@ export type ShellStatement =
   | { kind: "if"; source: ShellSpan; condition: ShellStatement; consequent: ShellStatement; alternate: ShellStatement }
   | { kind: "while"; source: ShellSpan; condition: ShellStatement; body: ShellStatement; until: boolean }
   | { kind: "function"; source: ShellSpan; name: string; body: ShellStatement }
-  | { kind: "unsupported"; source: ShellSpan; reason: string; redirected?: { body: ShellStatement; redirects: readonly ShellRedirect[] } };
+  | { kind: "unsupported"; source: ShellSpan; reason: string; form: string; redirected?: { body: ShellStatement; redirects: readonly ShellRedirect[] } };
 
 export type ShellAnalysis = { ok: true; program: ShellStatement; totalTokens?: number } | { ok: false; reason: string };
 export interface PreparedShellAnalysis { readonly command: string; readonly analysis: ShellAnalysis }
@@ -72,6 +72,7 @@ export function displayShellWord(word: ShellWord): string {
 export function shellWordHasSingleField(word: ShellWord): boolean {
   return word.parts.every((part) => {
     if (part.kind === "literal" || part.kind === "unicode-escaped" || part.kind === "arithmetic-data") return true;
+    if (part.kind === "pattern") return part.single === true;
     if (part.kind === "parameter") return part.quoted && part.index !== "@" && part.name !== "@";
     if (part.kind === "substitution") return part.quoted && !part.process;
     if (part.kind === "parameter-choice") return part.quoted && shellWordHasSingleField(part.operand);
@@ -134,7 +135,8 @@ function span(node: ShellSyntaxNode, source: ShellSource): ShellSpan {
   return { start, end, raw: source.text.slice(from, to) };
 }
 function unsupported(node: ShellSyntaxNode, source: ShellSource): ShellStatement {
-  return { kind: "unsupported", source: span(node, source), reason: `Unsupported shell syntax: ${node.Type ?? "statement"}` };
+  const type = node.Type ?? "statement";
+  return { kind: "unsupported", source: span(node, source), reason: `Unsupported shell syntax: ${type}`, form: node.Select ? "SelectClause" : type };
 }
 export function analyzeShell(command: string, dialect: "bash" | "posix" = "bash", workLimits?: ShellParserLimits): ShellAnalysis {
   try {
@@ -190,7 +192,7 @@ function lowerStatement(node: ShellSyntaxNode, source: ShellSource): ShellStatem
       // Inherited input needs descriptor and consumption provenance; support only fixed output descriptors until execution owns that proof.
       if (redirects.some((redirect) => ![">", ">>", ">|", ">&", "&>", "&>>"].includes(value(redirect, "Op"))
         || (redirect.N && !/^0*[1-9][0-9]*$/.test(value(child(redirect, "N"), "Value"))))) {
-        return { kind: "unsupported", source: location, reason: "Unsupported compound input or dynamic descriptor redirection",
+        return { kind: "unsupported", source: location, reason: "Unsupported compound input or dynamic descriptor redirection", form: "CompoundInput",
           redirected: { body: statement, redirects: redirects.map(redirect => lowerRedirect(redirect, source)) } };
       }
       statement = { kind: "redirected", source: location, body: statement, redirects: redirects.map((redirect) => lowerRedirect(redirect, source)) };
@@ -204,7 +206,7 @@ function lowerCommandNode(node: ShellSyntaxNode, source: ShellSource): ShellStat
   const location = span(node, source);
   switch (node.Type) {
     case "CallExpr":
-      return { kind: "command", source: location, words: children(node, "Args").map((word) => lowerWord(word, source)),
+      return { kind: "command", source: location, words: children(node, "Args").flatMap((word) => braceExpandedWords(word, source) ?? [lowerWord(word, source)]),
         assignments: children(node, "Assigns").map((assignment) => lowerAssignment(assignment, source)),
         assignmentScope: children(node, "Args").length ? "command" : "current", redirects: [] };
     case "Block": return sequence(children(node, "Stmts"), source, location);
@@ -237,7 +239,7 @@ function lowerCommandNode(node: ShellSyntaxNode, source: ShellSource): ShellStat
       const loop = child(node, "Loop");
       if (node.Select || loop.Type !== "WordIter") return unsupported(node, source);
       return { kind: "for", source: location, name: value(child(loop, "Name"), "Value"),
-        values: loop.InPos ? children(loop, "Items").map((word) => lowerWord(word, source)) : null,
+        values: loop.InPos ? children(loop, "Items").flatMap((word) => braceExpandedWords(word, source) ?? [lowerWord(word, source)]) : null,
         body: sequence(children(node, "Do"), source, location) };
     }
     case "IfClause": return lowerConditional(node, source);
@@ -318,6 +320,22 @@ function lowerRedirect(node: ShellSyntaxNode, source: ShellSource): ShellRedirec
   if ([">&", "<&"].includes(operator) && target === undefined) throw new ShellAnalysisError("Unresolved descriptor redirect");
   return { source: location, effect: operator.startsWith("<") && operator !== "<>" ? "read" : "write",
     descriptor, ...(fileDescriptor === undefined ? {} : { fileDescriptor }), ...(descriptor ? { descriptorTarget: target } : { target: word }) };
+}
+const MAX_BRACE_WORDS = 64;
+/** The words a brace list of plain literal text stands for, in the shell's order; anything else stays one unknown word. */
+function braceExpandedWords(node: ShellSyntaxNode, source: ShellSource): ShellWord[] | undefined {
+  const location = span(node, source);
+  if (source.dialect !== "bash" || !source.braceWords.has(`${location.start}:${location.end}`) || !/^[\w./:@%+=,{}-]+$/u.test(location.raw)) return undefined;
+  let values = [""];
+  for (const piece of location.raw.split(/(\{[^{}]*\})/u)) {
+    // One item is no list: the shell reads `{a..c}` as a sequence and `{a}` as it stands.
+    const items = piece.startsWith("{") && piece.endsWith("}") ? piece.slice(1, -1).split(",") : [piece];
+    if (/[{}]/u.test(items.join("")) || piece.startsWith("{") && items.length < 2) return undefined;
+    values = values.flatMap((value) => items.map((item) => value + item));
+    if (values.length > MAX_BRACE_WORDS) return undefined;
+  }
+  // The shell drops a word that ends up empty.
+  return values.includes("") ? undefined : values.map((value) => literalWord(value, { ...location, raw: value }));
 }
 type WordContext = "unquoted" | "double" | "assignment" | "heredoc" | "literal";
 function lowerWord(node: ShellSyntaxNode, source: ShellSource, context: WordContext = "unquoted"): ShellWord {

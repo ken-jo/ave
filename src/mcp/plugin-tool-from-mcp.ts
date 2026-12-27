@@ -20,7 +20,7 @@ export interface DiscoveredMcpTool {
   name: string;
   description?: string;
   inputSchema: Record<string, unknown>;
-  annotations?: { readOnlyHint?: boolean };
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
   _meta?: Record<string, unknown>;
 }
 
@@ -72,12 +72,17 @@ export function mcpToolToPluginTool(
   // Ignore wire category; effective risk is derived by the host for each invocation.
   const annotations = tool.annotations;
   if (annotations !== undefined && (annotations === null || typeof annotations !== "object"
-      || Array.isArray(annotations) || Object.keys(annotations).some((key) => key !== "readOnlyHint"))) {
-    throw new Error(`Plugin tool '${tool.name}' has unsupported annotations; only readOnlyHint is allowed`);
+      || Array.isArray(annotations) || Object.keys(annotations).some((key) => key !== "readOnlyHint" && key !== "destructiveHint"))) {
+    throw new Error(`Plugin tool '${tool.name}' has unsupported annotations; only readOnlyHint and destructiveHint are allowed`);
   }
-  const readOnlyHint = annotations?.readOnlyHint;
-  if (annotations !== undefined && Object.hasOwn(annotations, "readOnlyHint") && typeof readOnlyHint !== "boolean") {
-    throw new Error(`Plugin tool '${tool.name}' has invalid readOnlyHint; expected a boolean`);
+  for (const key of ["readOnlyHint", "destructiveHint"] as const) {
+    if (annotations !== undefined && Object.hasOwn(annotations, key) && typeof annotations[key] !== "boolean") {
+      throw new Error(`Plugin tool '${tool.name}' has invalid ${key}; expected a boolean`);
+    }
+  }
+  const { readOnlyHint, destructiveHint } = annotations ?? {};
+  if (readOnlyHint === true && destructiveHint === true) {
+    throw new Error(`Plugin tool '${tool.name}' declares both readOnlyHint and destructiveHint`);
   }
   const readOnly = readOnlyHint === true
     && Object.values(operationPolicy?.operations ?? {}).every(
@@ -98,7 +103,10 @@ export function mcpToolToPluginTool(
     modelVisible: readToolSurfaces(tool.name, meta).includes("model"),
     jsonSchema: tool.inputSchema,
     mcpReadOnlyHint: readOnly,
-    effectAnnotations: readOnlyHint === undefined ? undefined : Object.freeze({ readOnlyHint }),
+    effectAnnotations: readOnlyHint === undefined && destructiveHint === undefined ? undefined : Object.freeze({
+      ...(readOnlyHint === undefined ? {} : { readOnlyHint }),
+      ...(destructiveHint === undefined ? {} : { destructiveHint }),
+    }),
     unattendedEffect: readOnly ? "safe" : "unknown",
     isReadOnly: () => readOnly,
     execute: async (rawInput, ctx) => {

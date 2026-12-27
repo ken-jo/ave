@@ -242,7 +242,7 @@ export function buildHostShellExecutionPlan(input: WindowsGitBashHostInputs & {
   unavailableCauses?: readonly SandboxStartFailureCause[];
   // Boot got no answer from the home privacy helper: every route above that would run unconfined is blocked instead, so no approval runs it.
   unconfinedShellDenied?: boolean;
-  // Boot published a positive Ave home privacy result. Only then may an exact saved rule pass the no-confinement floor (tree T:151); absent means unverified.
+  // Boot published a positive Ave home privacy result. Only then may an exact saved rule pass the no-confinement floor (decision tree, "No-confinement floor"); absent means unverified.
   homePrivacyVerified?: boolean;
   // The container start check that decides the shell route has not settled.
   shellStartPending?: boolean;

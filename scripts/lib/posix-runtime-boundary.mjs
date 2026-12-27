@@ -4,7 +4,7 @@ import {
   isNamedImports, isNamespaceImport,
   isLiteralTypeNode, isNoSubstitutionTemplateLiteral, isPropertyAssignment, isPropertySignatureDeclaration,
   isStringLiteral, isVariableDeclaration,
-} from "typescript/unstable/ast";
+} from "typescript/ast";
 
 const RUNTIME_PACKAGE = "@anthropic-ai/sandbox-runtime";
 // These loaders take installed native paths or a validated plugin entry, not arbitrary package specifiers.

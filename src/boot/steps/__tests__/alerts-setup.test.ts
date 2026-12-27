@@ -1,3 +1,4 @@
+import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBootHostFixture, createDesktopHostFixture, createPluginWindowsFixture } from "../../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
@@ -225,6 +226,26 @@ describe("setupAlerts", () => {
     await ctx.alertsService.flush();
   }, 2_000);
 
+  it("inherited options leave what the host prepared in place", async () => {
+    const { ctx } = context();
+    const { runtime, config, stop } = await startPreparedRuntime("fixturemail");
+    try {
+      vi.mocked(ctx.pluginRuntime.setConfigOverride).mockImplementation((id, next) => runtime.setConfigOverride(id, next));
+      installed = [{ name: "fixturemail", version: "1.0.0", sourceId: "ave", originCommit: null }];
+      disposers.push(await setupAlerts(ctx));
+      records = { retiredfixture: { config: { senders: ["original"] }, enabled: true, sourceId: "ave", retiredAtAppVersion: "0.12.0",
+        successors: { plugins: [{ pluginId: "fixturemail" }], hostKinds: [] }, consumedBy: [],
+      } };
+      await ctx.alertsService.register("fixturemail", { configInherits: [{ pluginId: "retiredfixture", from: "senders", to: "allowed" }] });
+      await ctx.alertsService.flush();
+      expect(ctx.settingsService.getPluginConfig("fixturemail")).toEqual({ allowed: ["original"] });
+      await expect(runtime.restartPlugin("fixturemail", { skipPreparation: true })).resolves.toBe("started");
+      await expect(config()).resolves.toEqual({ allowed: ["original"], preparedTool: "/prepared/tool" });
+    } finally {
+      await stop();
+    }
+  });
+
   it("keeps consent committed when the Settings notification cannot reach the window", async () => {
     const { ctx, send } = context();
     disposers.push(await setupAlerts(ctx));
@@ -365,7 +386,7 @@ describe("setupAlerts", () => {
     await ctx.alertsService.flush();
   });
 
-  it("delivers the host deadline through the pipeline with no plugin after the user enables it", async () => {
+  it("delivers the host deadline through the pipeline with no plugin, and not while the user has it off", async () => {
     const { ctx, send, touchSessionTranscript } = context();
     disposers.push(await setupAlerts(ctx));
     const now = Date.now();
@@ -376,6 +397,7 @@ describe("setupAlerts", () => {
     };
     const store = { list: async () => ({ status: "ok" as const, items: [item] }) };
     const raise = (input: Parameters<typeof ctx.alertsService.raise>[1]) => ctx.alertsService.raise("@host", input);
+    await ctx.alertsService.setKind("@host:due-soon", { enabled: false });
     await scanAndRaiseDueSoon(store, now, raise);
     expect(ctx.alertsService.listOpen()).toEqual([]);
     await ctx.alertsService.setKind("@host:due-soon", { enabled: true });

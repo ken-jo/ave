@@ -5,7 +5,7 @@ import { THEME_TOKEN_NAMES, THEME_SURFACE_NAMES } from "../../../shared/theme-to
 import type { ThemeTokens, ThemeSurfaces } from "../../../shared/theme-tokens.js";
 import { hexToLinear, hexToOklch, linearToOklch, mixOklch, oklchToHex } from "./oklch.js";
 import { requireScheme } from "./schemes/index.js";
-import { STATIC_DESIGN_TOKENS } from "./design-tokens.js";
+import { SELECTION_WASH_ALPHA, STATIC_DESIGN_TOKENS } from "./design-tokens.js";
 import type { ColorScheme, GlassStatusTokens, ResolvedTheme } from "./types.js";
 
 /** Relative luminance contrast of concrete sRGB colors. */
@@ -30,6 +30,13 @@ function hexToTriple(hex: string): string {
   let hue = delta === 0 ? 0 : max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
   hue = (hue * 60 + 360) % 360;
   return `${hue.toFixed(4)} ${(saturation * 100).toFixed(4)}% ${(light * 100).toFixed(4)}%`;
+}
+
+/** `top` painted at `amount` over an opaque `under`. */
+function blend(top: string, under: string, amount: number): string {
+  return `#${[1, 3, 5].map((offset) => Math.round(
+    Number.parseInt(top.slice(offset, offset + 2), 16) * amount + Number.parseInt(under.slice(offset, offset + 2), 16) * (1 - amount),
+  ).toString(16).padStart(2, "0")).join("")}`;
 }
 
 /** Keep the hue while finding the nearest lightness that clears every surface. */
@@ -387,8 +394,11 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   const status = Object.fromEntries(Object.entries({ destructive: palette.red, warning: palette.yellow, success: palette.green, info: palette.blue, emphasis: palette.yellow })
     .map(([key, color]) => [key, readableColor(color, surfaces, 4.5, dark, `${scheme.id}/${key}`)]));
   const uiLine = readableColor(mix(dark ? 0.54 : 0.52), surfaces, 3, dark, `${scheme.id}/ui-line`);
-  const selectionForeground = readableColor(foreground, [palette.selectionBackground], 4.5,
-    contrastRatio("#ffffff", palette.selectionBackground) > contrastRatio("#000000", palette.selectionBackground), `${scheme.id}/selection`);
+  // Text is drawn straight on a surface or on an added or removed line's wash over it.
+  const diffGrounds = ["success", "destructive"].flatMap((state) => surfaces.map((surface) => blend(status[state]!, surface, 0.15)));
+  const selectionBackground = palette[scheme.selection ?? "selectionBackground"];
+  const selectionForeground = readableColor(foreground,
+    [...surfaces, ...diffGrounds].map((ground) => blend(selectionBackground, ground, SELECTION_WASH_ALPHA)), 4.5, dark, `${scheme.id}/selection`);
   const readableOn = (color: string) => contrastRatio("#ffffff", color) >= contrastRatio("#111111", color) ? "#ffffff" : "#111111";
   // Status text shares these colours with icons, so require body-text contrast too.
   const glassHex = Object.fromEntries(Object.entries(status)
@@ -423,7 +433,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     border, input: border, ring: foreground, "ui-line": uiLine,
     "message-user-fg": foreground, overlay: "#000000",
     "focus-ring": foreground, "link-fg": foreground,
-    "selection-bg": palette.selectionBackground, "selection-fg": selectionForeground,
+    "selection-bg": selectionBackground, "selection-fg": selectionForeground,
     // The keycap's lip is its only edge, and it must stay a step apart from the keycap ground; it keeps the 18% step.
     "kbd-bg": mix(0.065), "kbd-border": mix(0.18), "code-fg": foreground,
     // A code block's edge is the base border, stepped only where its own ground sits too close to it.
@@ -458,10 +468,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   if (contrastRatio(colors["signal-foreground"], signal) < 4.5) throw new Error(`Unreadable signal badge: ${scheme.id}`);
   // File-change marks (created/deleted/modified files, session files, file references and the selected row) wash their
   // palette hue over the surface for the badge, and keep the hue as text readable on that wash and on every surface.
-  const washOver = (color: string, amount: number) => `#${[1, 3, 5].map((offset) => Math.round(
-    Number.parseInt(color.slice(offset, offset + 2), 16) * amount
-    + Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * (1 - amount),
-  ).toString(16).padStart(2, "0")).join("")}`;
+  const washOver = (color: string, amount: number) => blend(color, surfaceHex.surface, amount);
   colors["signal-wash"] = washOver(signal, 0.10);
   if (contrastRatio(foreground, colors["signal-wash"]) < 4.5) throw new Error(`Unreadable signal pill: ${scheme.id}`);
   // The selected row is computed first: its change counts are drawn straight on it, so every mark must clear it too.
@@ -480,15 +487,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
         `${scheme.id}/file-session-fg`)
       : readable;
   }
-  for (const state of ["success", "destructive"]) {
-    for (const surface of surfaces) {
-      const washed = "#" + [1, 3, 5].map((offset) => Math.round(
-        Number.parseInt(colors[state]!.slice(offset, offset + 2), 16) * 0.15
-        + Number.parseInt(surface.slice(offset, offset + 2), 16) * 0.85,
-      ).toString(16).padStart(2, "0")).join("");
-      if (contrastRatio(foreground, washed) < 4.5) throw new Error(`Unreadable diff text: ${scheme.id}/${state}`);
-    }
-  }
+  if (diffGrounds.some((ground) => contrastRatio(foreground, ground) < 4.5)) throw new Error(`Unreadable diff text: ${scheme.id}`);
   // The selection plate (SelectionPlate): the hover ground, `accent`, where it stands a step from both the plane it sits on
   // and the glass rail's opaque fallback (`surface`); otherwise the nearest step from `accent` that does, toward the foreground first. The
   // raise gradient cannot be the plate: in a light scheme its top is the plane itself. Like the depth grounds, the plate backs

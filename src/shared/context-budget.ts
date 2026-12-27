@@ -40,6 +40,12 @@ function reservedUsableContext(contextWindow: number): number {
   return Math.max(contextWindow - 40_000, Math.floor(contextWindow * 0.8));
 }
 
+/** The output limit of a compaction summary: an eighth of the window, from 1,200 to 4,000 tokens. The rest is for the request,
+ * which can be 1.6 times its estimate in dense Korean. An unknown window may be a small local model's, so it gets the least. */
+export function getSummaryOutputLimit(contextWindow: number, source: ContextWindowSource | "subscription-fallback"): number {
+  return source === "fallback" ? 1_200 : Math.min(4_000, Math.max(1_200, Math.floor(contextWindow / 8)));
+}
+
 /** A valid prompt cap independently bounds usable capacity even when the context window is larger. */
 function promptCap(inputLimit: number | undefined): number {
   return typeof inputLimit === "number" && Number.isSafeInteger(inputLimit) && inputLimit > 0 ? inputLimit : Number.POSITIVE_INFINITY;
@@ -142,7 +148,8 @@ export function resolveModelRetirement(params: {
     && listingJudgesRetirement(params.vendor, params.baseUrl)
     && listingCanProveRetirement(listing, hit.model.releaseDate)) {
     const wanted = model.toLowerCase();
-    if (!listing.models.some((id) => id.toLowerCase() === wanted)) return "unlisted";
+    const listed = [...listing.models, ...(listing.modelEntries ?? []).map((entry) => entry.id)];
+    if (!listed.some((id) => id.toLowerCase() === wanted)) return "unlisted";
   }
   return hit?.model.status === "deprecated" ? "catalog-deprecated" : undefined;
 }
@@ -266,11 +273,14 @@ export interface ResolvedInputModalities {
   readonly catalogEntry?: string;
 }
 
-/** Input precedence: user image choice or named entry, endpoint report, then catalog. Missing or empty reports never imply vision support. */
+/** Input precedence: user image choice or named entry, endpoint report, catalog, then the list's bare image statement. Missing or empty
+ * reports never imply vision support. */
 export function resolveInputModalities(params: {
   vendor: string;
   model: string;
   reported?: readonly string[];
+  /** The endpoint's list states only that the model takes images; it speaks for a model the catalog does not know. */
+  reportedImageInput?: boolean;
   catalogModel?: string;
   /** Implicit model matches require endpoint identity. */
   baseUrl?: string;
@@ -283,7 +293,9 @@ export function resolveInputModalities(params: {
     ? { input, source: "model-catalog", catalogEntry: `${hit.provider}/${hit.id}` }
     : reported && reported.length > 0
       ? { input: reported, source: "provider-reported" }
-      : hit && input ? { input, source: "model-catalog", catalogEntry: `${hit.provider}/${hit.id}` } : undefined;
+      : hit && input
+        ? { input, source: "model-catalog", catalogEntry: `${hit.provider}/${hit.id}` }
+        : params.reportedImageInput ? { input: ["text", "image"], source: "provider-reported" } : undefined;
   if (params.imageInput !== undefined) {
     const otherInputs = (resolved?.input ?? []).filter((modality) => modality !== "image");
     return { input: params.imageInput ? [...otherInputs, "image"] : otherInputs, source: "vendor-setting" };
@@ -380,6 +392,8 @@ export type ResolvedReasoningSupport =
       readonly source: "endpoint-report";
       /** The parameter the endpoint reported; absent when only a reasoning price says it reasons. */
       readonly control?: ReportedReasoningControl;
+      /** The effort levels the endpoint's list states for adaptive thinking; it names no parameter with them. */
+      readonly efforts?: readonly string[];
     }
   | {
       readonly supported: boolean;
@@ -391,10 +405,13 @@ export type ResolvedReasoningSupport =
 
 export interface ReportedReasoningFacts {
   readonly supportedParameters?: readonly string[];
+  readonly reasoningEfforts?: readonly string[];
   readonly pricing?: { readonly internalReasoning?: string };
 }
 
-/** Reasoning precedence: named entry, reported parameter or price, then established catalog identity; missing parameters are not denial. */
+/** Reasoning precedence: named entry, reported parameter or price, established catalog identity, then reported effort
+ * levels; missing parameters are not denial. Reported levels come last because the catalog also states what they leave
+ * out (numeric budgets, interleaving): they speak only for a model the catalog does not know yet. */
 export function resolveReasoningSupport(params: {
   vendor: string;
   model: string;
@@ -421,13 +438,29 @@ export function resolveReasoningSupport(params: {
   if (control !== undefined || params.reported?.pricing?.internalReasoning !== undefined) {
     return { supported: true, source: "endpoint-report", ...(control !== undefined ? { control } : {}) };
   }
-  return fromCatalog;
+  if (fromCatalog) return fromCatalog;
+  const reportedEfforts = params.reported?.reasoningEfforts;
+  return reportedEfforts?.length ? { supported: true, source: "endpoint-report", efforts: reportedEfforts } : undefined;
+}
+
+/** Whether a request may switch reasoning off: the endpoint's list, then the catalog's switch or levels. Undefined when
+ * neither says it, as for a model that is only known to reason. */
+export function resolveReasoningCanBeOff(params: {
+  vendor: string; model: string; reported?: boolean; catalogModel?: string; baseUrl?: string;
+}): boolean | undefined {
+  if (params.reported !== undefined) return params.reported;
+  const stated = catalogModelFor(params.vendor, params.model, params.catalogModel, params.baseUrl)?.model.reasoning;
+  return stated?.toggle === true ? true : stated?.effort?.includes("none");
 }
 
 /** Capability facts resolved for one route; absent fields stay unknown. */
 export interface RouteModelCapabilities extends RouteInputModalities {
   readonly toolCall?: ResolvedToolCallSupport;
   readonly reasoning?: ResolvedReasoningSupport;
+  readonly reasoningCanBeOff?: boolean;
+  /** The endpoint's list states that the model answers in a given JSON schema. The catalog does not decide it: it
+   * describes the model, and an endpoint without the schema form refuses the request. */
+  readonly answersInSchema?: true;
 }
 
 export interface RouteContextWindow extends ResolvedContextWindow, RouteModelCapabilities {
@@ -516,6 +549,7 @@ export function resolveContextWindowForRoute(
     model,
     imageInput: llmRouteImageInput(block, model, address.credentialScope),
     ...(entry?.inputModalities !== undefined ? { reported: entry.inputModalities } : {}),
+    ...(entry?.imageInput ? { reportedImageInput: true } : {}),
     ...(catalogModel !== undefined ? { catalogModel } : {}),
     ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
   });
@@ -530,6 +564,13 @@ export function resolveContextWindowForRoute(
     vendor: llm.provider,
     model,
     ...(entry !== undefined ? { reported: entry } : {}),
+    ...(catalogModel !== undefined ? { catalogModel } : {}),
+    ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
+  });
+  const reasoningCanBeOff = resolveReasoningCanBeOff({
+    vendor: llm.provider,
+    model,
+    ...(entry?.reasoningCanBeOff !== undefined ? { reported: entry.reasoningCanBeOff } : {}),
     ...(catalogModel !== undefined ? { catalogModel } : {}),
     ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
   });
@@ -552,6 +593,8 @@ export function resolveContextWindowForRoute(
     ...(inputModalities !== undefined ? { inputModalities } : {}),
     ...(toolCall !== undefined ? { toolCall } : {}),
     ...(reasoning !== undefined ? { reasoning } : {}),
+    ...(reasoningCanBeOff !== undefined ? { reasoningCanBeOff } : {}),
+    ...(entry?.supportedParameters?.includes("structured_outputs") ? { answersInSchema: true as const } : {}),
     imageTokenRoute,
   };
 }

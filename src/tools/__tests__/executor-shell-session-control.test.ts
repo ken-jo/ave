@@ -18,6 +18,9 @@ import { deferred } from "../../__tests__/support/deferred.js";
 
 withSourceHostResources();
 
+/** The answer before the note that the commands in these calls are not a field of bash_kill. */
+const statusOf = (result: { content: unknown }): unknown => JSON.parse(String(result.content).split("\n\n[Input Note]\n")[0] ?? "");
+
 describe("ToolExecutor background shell session control", () => {
   let dir: string;
   let executor: ToolExecutor;
@@ -123,7 +126,7 @@ describe("ToolExecutor background shell session control", () => {
       expect(stop).not.toHaveBeenCalled();
       const result = await kill("owner");
       expect(result.is_error).toBeFalsy();
-      expect(JSON.parse(String(result.content))).toMatchObject({ shellId, status: "killed" });
+      expect(statusOf(result)).toMatchObject({ shellId, status: "killed" });
       expect(stop).toHaveBeenCalledOnce();
     } finally {
       outcome.resolve({ status: "killed", cleanupUnverified: false, exitCode: null });
@@ -140,7 +143,7 @@ describe("ToolExecutor background shell session control", () => {
       });
 
       expect(result.is_error).toBeFalsy();
-      expect(JSON.parse(String(result.content))).toMatchObject({ shellId, status: "killed" });
+      expect(statusOf(result)).toMatchObject({ shellId, status: "killed" });
       expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
       expect(backgroundShellManager.read("owner", shellId)?.status).toBe("killed");
     },
@@ -156,7 +159,7 @@ describe("ToolExecutor background shell session control", () => {
       syncBuiltinESMExports();
       const result = await kill("owner", { [field]: "echo changed > .git/config" });
       expect(result.is_error).toBeFalsy();
-      expect(JSON.parse(String(result.content))).toMatchObject({ shellId, status: "killed" });
+      expect(statusOf(result)).toMatchObject({ shellId, status: "killed" });
       expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
       expect(backgroundShellManager.read("owner", shellId)?.status).toBe("killed");
       expect(spawn).not.toHaveBeenCalled();
@@ -174,7 +177,7 @@ describe("ToolExecutor background shell session control", () => {
       syncBuiltinESMExports();
       const result = await kill("owner", { [field]: "echo changed > $UNRESOLVED_SESSION_WRITE_TARGET" });
       expect(result.is_error, String(result.content)).toBeFalsy();
-      expect(JSON.parse(String(result.content))).toMatchObject({ shellId, status: "killed" });
+      expect(statusOf(result)).toMatchObject({ shellId, status: "killed" });
       expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
       expect(backgroundShellManager.read("owner", shellId)?.status).toBe("killed");
       expect(spawn).not.toHaveBeenCalled();

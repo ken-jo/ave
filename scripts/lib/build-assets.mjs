@@ -14,6 +14,12 @@ export const BUILD_ASSETS = Object.freeze([
     category: "floating-dock",
   },
   {
+    src: "src/remote-environment-relay.html",
+    out: "dist/src/remote-environment-relay.html",
+    label: "remote-environment-relay.html",
+    category: "remote-environment",
+  },
+  {
     src: "src/audio-capture-window.html",
     out: "dist/src/audio-capture-window.html",
     label: "audio-capture-window.html",

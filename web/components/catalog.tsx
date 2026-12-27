@@ -40,7 +40,7 @@ export function ProviderList({ locale, copy }: { locale: Locale; copy: NonNullab
   );
 }
 
-const KIND_ORDER = ["plugin", "agent-plugin", "mcp", "skill", "agent", "provider", "theme", "language"];
+const KIND_ORDER = ["plugin", "agent-plugin", "mcp", "skill", "agent", "provider", "language"];
 
 /** Plugins page: the official catalog by kind, with the names of a few packages of each. */
 export function CatalogSection({ copy }: { copy: NonNullable<FeaturePage["catalog"]> }) {

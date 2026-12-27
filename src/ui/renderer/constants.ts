@@ -101,10 +101,9 @@ export const ALL_VENDORS: VendorOption[] = LLM_VENDORS.map((id) => ({
   },
 }));
 
-export const VENDORS = [...ALL_VENDORS];
 
 export function getVendorOption(vendorId: string): VendorOption {
-  return ALL_VENDORS.find((vendor) => vendor.id === vendorId) ?? VENDORS[0]!;
+  return ALL_VENDORS.find((vendor) => vendor.id === vendorId) ?? ALL_VENDORS[0]!;
 }
 
 export function visibleVendorsFor(): VendorOption[] {
@@ -130,7 +129,10 @@ export function getReasoningDepths(outputTokenLimit?: number, route?: {
   vendor: LLMVendor; model: string; baseUrl?: string; catalogModel?: string; reasoning?: ResolvedReasoningSupport;
 }) {
   const plan = route ? planReasoning({ ...route, enableThinking: true, budgetTokens: 8_000, request: { hasTools: false } }) : undefined;
-  const acceptsMax = route ? catalogModelFor(route.vendor, route.model, route.catalogModel, route.baseUrl)?.model.reasoning?.effort?.includes("max") === true : false;
+  const reportedEfforts = route?.reasoning?.source === "endpoint-report" ? route.reasoning.efforts : undefined;
+  const acceptsMax = route
+    ? (reportedEfforts ?? catalogModelFor(route.vendor, route.model, route.catalogModel, route.baseUrl)?.model.reasoning?.effort)?.includes("max") === true
+    : false;
   const qualitative = plan?.kind === "openai-effort" || plan?.kind === "anthropic-adaptive"
     || (plan?.kind === "endpoint-reasoning" && plan.control !== "include_reasoning");
   const rungs = qualitative ? REASONING_EFFORT_RUNGS.filter((rung) => rung.key !== "max" || acceptsMax)
@@ -181,9 +183,3 @@ export const EXEC_MODE_OPTIONS: { value: ExecutionMode; readonly label: string; 
     get description() { return t("constants.execModeAllowDesc"); },
   },
 ];
-
-// Keep in sync with src/tools/render-html.ts — the server already clamps, but reloaded history could deliver forged/NaN
-// values and we must not trust them at render time.
-export const RENDER_HTML_MIN_HEIGHT = 80;
-export const RENDER_HTML_MAX_HEIGHT = 1200;
-export const RENDER_HTML_DEFAULT_HEIGHT = 400;

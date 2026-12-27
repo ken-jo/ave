@@ -42,6 +42,7 @@ const h = vi.hoisted(() => ({
   resolvePowerShell: vi.fn(() => null),
   provenPowerShell: vi.fn(),
   proofState: vi.fn(),
+  endProof: vi.fn(),
   adoptProof: vi.fn(() => true),
   assertHolderRuntime: vi.fn(),
   assertLauncherPin: vi.fn(),
@@ -107,6 +108,7 @@ vi.mock("../../permissions/rules/windows-installation-proof-client.js", async (o
   ...await original<typeof import("../../permissions/rules/windows-installation-proof-client.js")>(),
   provenWindowsInstallation: h.provenPowerShell,
   windowsInstallationProofState: h.proofState,
+  endWindowsInstallationProof: h.endProof,
 }));
 vi.mock("../../shared/verified-executable.js", async (original) => ({
   ...await original<typeof import("../../shared/verified-executable.js")>(),
@@ -142,8 +144,8 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
 
 vi.mock("../../main/windows-process-token.js", () => ({ windowsTokenInformation: () => h.token }));
 import { stdioRoute } from "../../mcp/stdio-route.js";
-import { initSandboxGate, warmContainedPowerShellParser } from "../steps/sandbox-init.js";
-import { WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS } from "../../permissions/rules/windows-installation-proof-client.js";
+import { initSandboxGate, startContainedPowerShellCheck } from "../steps/sandbox-init.js";
+import { adoptOfferedWindowsInstallation, offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
@@ -229,6 +231,7 @@ beforeEach(() => {
   h.startProbe.mockReset();
   h.provenPowerShell.mockReset().mockResolvedValue(null);
   h.proofState.mockReset().mockReturnValue(undefined);
+  h.endProof.mockReset();
   h.adoptProof.mockReset().mockReturnValue(true);
   h.startProbe.mockResolvedValue({ state: "available", windowsBuild: "10.0.26300.9711" });
   h.assertHolderRuntime.mockReset().mockImplementation(() => { throw new MxcCapabilityUnavailableError("Holder assets unavailable"); });
@@ -348,8 +351,9 @@ it.each([
         expect.soft(discardIndex).not.toHaveBeenCalled();
       }
       if (absent || inactive) {
-        expect.soft(await main.searchSessionsWithCurrentPolicy("boot evidence")).toHaveLength(0);
-        expect.soft(await isolated.searchSessionsWithCurrentPolicy("detachment evidence")).toHaveLength(0);
+        const unanswered = { unanswered: absent ? "off" : "unavailable" };
+        expect.soft(await main.searchSessionsWithCurrentPolicy("boot evidence")).toEqual(unanswered);
+        expect.soft(await isolated.searchSessionsWithCurrentPolicy("detachment evidence")).toEqual(unanswered);
         expect(openIndex).not.toHaveBeenCalled();
       } else {
         expect(await main.searchSessionsWithCurrentPolicy("boot evidence")).toHaveLength(1);
@@ -407,7 +411,7 @@ it.each([
     const discardIndex = vi.spyOn(SessionSearchIndex.prototype, "discard");
     try {
       await repository.verifyOrRebuildSearchIndex();
-      expect.soft(await repository.searchSessionsWithCurrentPolicy("indexed before refusal")).toEqual([]);
+      expect.soft(await repository.searchSessionsWithCurrentPolicy("indexed before refusal")).toEqual({ unanswered: "unavailable" });
       await repository.saveSession(sessionId, [{ role: "user", content: "changed after refusal" }]);
       await repository.saveSessionMetadata(sessionId, { projectRoot, title: "Changed title" });
       await expect(repository.detachSessionsFromProject(projectRoot)).resolves.toBe(1);
@@ -503,7 +507,7 @@ it.each(["failed", "refused"] as const)("keeps progress and other reads responsi
         get: (key: keyof typeof DEFAULT_SETTINGS) => DEFAULT_SETTINGS[key],
         hasStoredSecret: async () => false,
       };
-      const memoryMap = createMemoryMapRuntime({ settingsService, singleHopNetworkFetch: vi.fn() } as unknown as IpcDeps, vi.fn());
+      const memoryMap = createMemoryMapRuntime({ settingsService, providerFetch: () => vi.fn() } as unknown as IpcDeps, vi.fn());
       const inventories = h.detectMxc.mock.calls.length + h.checkDeps.mock.calls.length;
       expect((await rendererSettingsSnapshot(settingsService as unknown as IpcDeps["settingsService"])).features ?? {})
         .not.toHaveProperty("sessionIndexingWithoutContainment");
@@ -515,7 +519,7 @@ it.each(["failed", "refused"] as const)("keeps progress and other reads responsi
       answer.resolve(outcome === "failed" ? Promise.reject(new Error("native answer failed"))
         : { state: "unavailable", reason: "powershell-start-failed", windowsBuild: "10.0.26300.9711" });
       await verify;
-      expect(await search).toEqual([]);
+      expect(await search).toEqual({ unanswered: "unavailable" });
       expect(openIndex).toHaveBeenCalledTimes(0);
       expect(updateIndex).toHaveBeenCalledTimes(0);
       expect(discardIndex).toHaveBeenCalledTimes(0);
@@ -547,7 +551,7 @@ it("refuses index work still waiting for a native answer when the store closes, 
       await repository.saveSession(sessionId, [{ role: "user", content: "saved before closing" }]);
       const search = repository.searchSessionsWithCurrentPolicy("saved before closing");
       repository.closeSearchIndex();
-      expect(await search).toEqual([]);
+      expect(await search).toEqual({ unanswered: "unavailable" });
       expect(existsSync(join(dir, "sessions", ".search-repair.json"))).toBe(true);
       answer.resolve(MXC_OK);
       await repository.searchIndexIdle();
@@ -586,7 +590,7 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
       await main.saveSession(duringId, [{ role: "user", content: "new transcript evidence" }]);
       await empty.saveSession(duringId, [{ role: "user", content: "new transcript evidence" }]);
       await Promise.all([main.searchIndexIdle(), empty.searchIndexIdle()]);
-      expect.soft(await main.searchSessionsWithCurrentPolicy("retained evidence")).toEqual([]);
+      expect.soft(await main.searchSessionsWithCurrentPolicy("retained evidence")).toEqual({ unanswered: "unavailable" });
       expect.soft(readFileSync(index).equals(originalIndex)).toBe(true);
       expect.soft(existsSync(emptyIndex)).toBe(false);
       expect.soft(openIndex).not.toHaveBeenCalled();
@@ -956,7 +960,7 @@ it.each([
       hasStoredSecret: async () => false,
     };
     const resolveScope = vi.fn(() => { throw new Error("unexpected local build"); });
-    const memoryMap = createMemoryMapRuntime({ settingsService, singleHopNetworkFetch: vi.fn() } as unknown as IpcDeps, resolveScope);
+    const memoryMap = createMemoryMapRuntime({ settingsService, providerFetch: () => vi.fn() } as unknown as IpcDeps, resolveScope);
     const generalSettings = await rendererSettingsSnapshot(settingsService as unknown as IpcDeps["settingsService"]);
     const embeddingSettings = await memoryMap.settingsGet();
     expect.soft(Object.hasOwn(generalSettings.features ?? {}, "sessionIndexingWithoutContainment")).toBe(Boolean(available));
@@ -1035,83 +1039,112 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(h.startProbe).toHaveBeenCalledOnce();
   });
 
-  it("proves the contained parser's PowerShell installation in the worker once shells settle in containers, then adopts it", async () => {
+  // The walk and the comparison are both asked of the worker no other installation uses.
+  const OWN_WORKER_POWERSHELL = { ...POWERSHELL, ownWorker: true };
+  const ADOPTION_LOG = "PowerShell installation check adopted for the first container command";
+
+  it("starts the installation proof beside the container probe and adopts it only when a container command asks", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     let settle!: (value: typeof MXC_OK) => void;
     h.startProbe.mockReturnValue(new Promise(resolve => { settle = resolve; }));
     h.proofState.mockReturnValue({ state: "pending" });
-    h.provenPowerShell.mockResolvedValueOnce(null).mockResolvedValueOnce({ identity: "system-volume:powershell" });
     await initSandboxGate(harness.context(true, false));
-    await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
-    await new Promise(resolve => setImmediate(resolve));
-    expect(h.provenPowerShell).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledExactlyOnceWith([OWN_WORKER_POWERSHELL]));
+    // The walk is done before shells settle, so nothing but the design keeps settling from adopting it.
+    h.proofState.mockReturnValue({ state: "ready", elapsedMs: 7 });
+    h.provenPowerShell.mockResolvedValue({ identity: "system-volume:powershell" });
     settle(MXC_OK);
-    await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
-      { elapsedMs: expect.any(Number), proven: true }, "boot: PowerShell parser warm-up finished",
-    ));
+    await vi.waitFor(() => expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc" }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    // Settling shells looks at nothing again and hands nothing over.
+    expect(h.provenPowerShell).toHaveBeenCalledOnce();
+    expect(h.adoptProof).not.toHaveBeenCalled();
+    // Its snapshot is still needed, so the worker stays until the adoption.
+    expect(h.endProof).not.toHaveBeenCalled();
+    await Promise.all([adoptOfferedWindowsInstallation(), adoptOfferedWindowsInstallation()]);
+    // The two commands share the one look made after they asked; a later command makes none.
+    await adoptOfferedWindowsInstallation();
     expect(h.provenPowerShell).toHaveBeenCalledTimes(2);
-    expect(h.provenPowerShell).toHaveBeenCalledWith([POWERSHELL]);
+    expect(h.provenPowerShell).toHaveBeenLastCalledWith([OWN_WORKER_POWERSHELL]);
+    await vi.waitFor(() => expect(h.endProof).toHaveBeenCalledExactlyOnceWith(OWN_WORKER_POWERSHELL));
     expect(h.adoptProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL.executable, POWERSHELL.roots, "system-volume:powershell");
+    expect(h.logger.debug).toHaveBeenCalledWith({ elapsedMs: expect.any(Number), proven: true }, ADOPTION_LOG);
     expect(h.resolvePowerShell).not.toHaveBeenCalled();
-    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc" });
   });
 
-  it("keeps timers running while the installation proof is pending", async () => {
-    h.detectMxc.mockResolvedValue(MXC_OK);
-    let release!: () => void;
-    const released = new Promise<void>(resolve => { release = resolve; });
+  it("keeps timers running while a command waits for the pending proof", async () => {
     h.proofState.mockReturnValue({ state: "pending" });
-    h.provenPowerShell.mockImplementation(async () => { await released; return { identity: "system-volume:powershell" }; });
-    await initSandboxGate(harness.context(true, false));
-    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledOnce());
+    const adopting = startContainedPowerShellCheck()?.adopt();
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(h.adoptProof).not.toHaveBeenCalled();
-    release();
-    await vi.waitFor(() => expect(h.adoptProof).toHaveBeenCalledOnce());
+    h.proofState.mockReturnValue({ state: "ready", elapsedMs: 7 });
+    h.provenPowerShell.mockResolvedValue({ identity: "system-volume:powershell" });
+    await adopting;
+    expect(h.adoptProof).toHaveBeenCalledOnce();
     expect(h.resolvePowerShell).not.toHaveBeenCalled();
   });
 
   it.each([
-    { label: "a refused or stale installation", state: { state: "refused", elapsedMs: 7 } },
-    { label: "a worker failure or timeout", state: undefined },
-  ])("adopts nothing after $label", async ({ state }) => {
-    h.detectMxc.mockResolvedValue(MXC_OK);
+    { label: "a refused installation", state: { state: "refused", elapsedMs: 7 }, looks: 1 },
+    { label: "a worker failure or timeout", state: undefined, looks: 1 },
+    { label: "a tree that changed since the walk", state: { state: "ready", elapsedMs: 7 }, looks: 2 },
+  ])("adopts nothing after $label and ends the wait", async ({ state, looks }) => {
     h.proofState.mockReturnValue(state);
-    await initSandboxGate(harness.context(true, false));
-    await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
-      { elapsedMs: expect.any(Number), proven: false }, "boot: PowerShell parser warm-up finished",
-    ));
-    expect(h.provenPowerShell).toHaveBeenCalledOnce();
+    await startContainedPowerShellCheck()?.adopt();
+    expect(h.logger.debug).toHaveBeenCalledWith({ elapsedMs: expect.any(Number), proven: false }, ADOPTION_LOG);
+    expect(h.provenPowerShell).toHaveBeenCalledTimes(looks);
     expect(h.adoptProof).not.toHaveBeenCalled();
-    expect(h.resolvePowerShell).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.endProof).toHaveBeenCalledExactlyOnceWith(OWN_WORKER_POWERSHELL));
   });
 
-  it("stops waiting for a proof still pending past the proof timeout", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "Date", "performance"] });
+  it("adopts nothing and settles when the look itself fails", async () => {
+    h.proofState.mockReturnValue({ state: "ready", elapsedMs: 7 });
+    h.provenPowerShell.mockRejectedValue(new Error("proof client failed"));
+    await expect(startContainedPowerShellCheck()?.adopt()).resolves.toBeUndefined();
+    expect(h.adoptProof).not.toHaveBeenCalled();
+  });
+
+  it("waits for a walk of any length and adopts its verdict", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       h.proofState.mockReturnValue({ state: "pending" });
-      h.provenPowerShell.mockResolvedValue(null);
-      const warming = warmContainedPowerShellParser();
-      await vi.advanceTimersByTimeAsync(WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS + 1_000);
-      expect(h.logger.debug).toHaveBeenCalledWith({ elapsedMs: expect.any(Number), proven: false }, "boot: PowerShell parser warm-up finished");
-      await warming;
-      const calls = h.provenPowerShell.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(h.provenPowerShell).toHaveBeenCalledTimes(calls);
-      expect(h.adoptProof).not.toHaveBeenCalled();
+      let settled = false;
+      const adopting = startContainedPowerShellCheck()?.adopt().then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(settled).toBe(false);
+      expect(h.endProof).not.toHaveBeenCalled();
+      h.proofState.mockReturnValue({ state: "ready", elapsedMs: 120_000 });
+      h.provenPowerShell.mockResolvedValue({ identity: "system-volume:powershell" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await adopting;
+      expect(h.adoptProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL.executable, POWERSHELL.roots, "system-volume:powershell");
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("makes no installation proof when shells settle outside containers", async () => {
+  it("offers no adoption when shells settle outside containers", async () => {
+    const earlier = vi.fn(async () => {});
+    offerWindowsInstallationAdoption(earlier);
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.startProbe.mockResolvedValue({ state: "unavailable", reason: "powershell-start-failed", detail: "nonzero-exit", windowsBuild: "10.0.26300.9711" });
     await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "approved-host", mxc: { state: "unavailable" } }));
-    await new Promise(resolve => setTimeout(resolve, 20));
-    expect(h.provenPowerShell).not.toHaveBeenCalled();
+    await adoptOfferedWindowsInstallation();
+    expect(earlier).toHaveBeenCalledOnce();
+    expect(h.provenPowerShell).toHaveBeenCalledOnce();
+    expect(h.adoptProof).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.endProof).toHaveBeenCalledExactlyOnceWith(OWN_WORKER_POWERSHELL));
     expect(h.resolvePowerShell).not.toHaveBeenCalled();
+  });
+
+  it("makes no installation proof when only extensions start a container probe", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.assertHolderRuntime.mockImplementation(() => {});
+    await initSandboxGate({ ...harness.context(false, true), host: createBootHostFixture({ isPackaged: true }) });
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc" }));
+    expect(h.startProbe).toHaveBeenCalledOnce();
+    expect(h.provenPowerShell).not.toHaveBeenCalled();
   });
 
   it("skips the container start probe when only extensions asked for confinement", async () => {

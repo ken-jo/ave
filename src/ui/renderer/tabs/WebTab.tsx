@@ -150,24 +150,29 @@ export function WebTab(props: WebTabProps) {
   // A mount's first read may take the answer the editor holds for the current settings view; a later one follows a change
   // (a key saved here, a provider switch, a broadcast) and asks the store again.
   const presenceReadsRef = useRef(0);
+  // As in the model tab: only a read with no answer yet for this reload is loading, because loading locks the editor's fields.
+  const presenceAnsweredForRef = useRef<{ epoch: number | undefined } | null>(null);
+  const reloadEpoch = editor?.reloadEpoch;
   useEffect(() => {
     let active = true; let revision = 0;
     const read = async (): Promise<Readonly<Record<string, boolean>>> => Object.fromEntries(await Promise.all(WEB_PROVIDERS.filter((provider) => provider.needsKey).map(async (provider) => { const present = await api.hasWebApiKey(provider.id); if (typeof present !== "boolean") throw new Error("Invalid credential presence response"); return [provider.id, present] as const; })));
     const refresh = async (fresh: boolean) => {
-      const request = ++revision; setPresenceLoading(true);
+      const request = ++revision;
+      const answered = presenceAnsweredForRef.current;
+      if (answered === null || answered.epoch !== reloadEpoch) setPresenceLoading(true);
       try {
         const presence = editorCache ? await editorCache.load(WEB_CREDENTIAL_PRESENCE_CACHE_KEY, read, { fresh }) : await read();
-        if (active && presenceKeyRef.current === presenceKey && request === revision) { setKeyPresence(presence); setPresenceError(undefined); }
+        if (active && presenceKeyRef.current === presenceKey && request === revision) { setKeyPresence(presence); setPresenceError(undefined); presenceAnsweredForRef.current = { epoch: reloadEpoch }; }
       } catch { if (active && presenceKeyRef.current === presenceKey && request === revision) setPresenceError(t("settingsEditor.secretPresenceFailed")); }
       finally { if (active && presenceKeyRef.current === presenceKey && request === revision) setPresenceLoading(false); }
     };
     const fresh = presenceReadsRef.current++ > 0;
     const held = fresh ? undefined : editorCache?.peek<Readonly<Record<string, boolean>>>(WEB_CREDENTIAL_PRESENCE_CACHE_KEY);
-    if (held) { setKeyPresence((current) => current === held ? current : held); setPresenceError(undefined); setPresenceLoading(false); }
+    if (held) { setKeyPresence((current) => current === held ? current : held); setPresenceError(undefined); setPresenceLoading(false); presenceAnsweredForRef.current = { epoch: reloadEpoch }; }
     else void refresh(fresh);
     const unsubscribe = api.onSettingsUpdated(() => void refresh(true));
     return () => { active = false; unsubscribe(); };
-  }, [api, editorCache, presenceKey, t]);
+  }, [api, editorCache, presenceKey, reloadEpoch, t]);
   useSettingsControls(WEB_PROVIDERS.filter((provider) => provider.needsKey).map((provider) => ({
     id: `webSearch.apiKey.${provider.id}`, section: "web-api-key", label: `${provider.label} · ${t("webTab.apiKeyStaticTitle")}`,
     modified: keyPresence[provider.id] === true, loading: presenceLoading, loadError: presenceError,

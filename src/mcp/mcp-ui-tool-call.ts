@@ -54,7 +54,7 @@ interface PluginToolCallRuntime {
   callFromApp(
     method: string,
     payload?: unknown,
-    options?: Partial<McpAppToolInvocation>,
+    options?: Partial<McpAppToolInvocation> & { pagePluginId?: string },
   ): Promise<unknown>;
 }
 
@@ -78,8 +78,9 @@ export function createLoopbackToolCallSource(deps: LoopbackToolCallDeps): McpSer
     resolveOperationGrantTarget: (_serverId, toolName, args) =>
       operationGrantTarget(deps.findTool(toolName), args),
     // Use app dispatch, never panel dispatch; this path cannot claim a user gesture.
-    callTool: (_serverId, toolName, args, invocation) =>
-      deps.runtime.callFromApp(toolName, args, invocation),
+    // The page's plugin is the server id its card is bound to, never a name the page gives.
+    callTool: (serverId, toolName, args, invocation) =>
+      deps.runtime.callFromApp(toolName, args, { ...invocation, pagePluginId: serverId }),
   };
 }
 

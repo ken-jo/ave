@@ -162,6 +162,8 @@ async function closeMcpServer(server: Server): Promise<void> {
   await new Promise<void>((resolveClose) => {
     try {
       server.close(() => resolveClose());
+      // A tool call can stay unanswered until the runtime ends; it must not delay the stop.
+      server.closeAllConnections();
     } catch {
       resolveClose();
     }

@@ -1,7 +1,8 @@
-import { accessSync, type BigIntStats, constants, type Dir, existsSync, lstatSync, opendirSync, openSync, readdirSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
+import { accessSync, type BigIntStats, constants, type Dir, type Dirent, existsSync, lstatSync, opendirSync, openSync, readdirSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
 import { resolve, sep, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type DriveIdentity, queryDriveIdentity } from "./windows-drive-locality.js";
+import { windowsPathKindHelperTimeoutIn } from "./windows-path-kind-errors.js";
 import { classifyWindowsSpelling, normalizeWindowsPathSpelling, windowsVolumeRoot } from "./windows-path-spelling.js";
 
 /*
@@ -24,6 +25,9 @@ class Decision {
   readonly drives = new Map<string, DriveIdentity>();
   failure?: { error: unknown; drive: string };
   readonly memos = new Map<object, Map<string, unknown>>();
+  /** What `withSharedLookups` read in this decision, by lookup and exact path. A failed lookup is an answer too. */
+  readonly readings = new Map<string, { value: unknown } | { error: unknown }>();
+  sharesLookups = false;
   // A decision opened by a single lookup outside any running decision; it serves only the synchronous run that opened it.
   open = true;
   constructor(readonly detached = false, readonly resourcePath?: string) {}
@@ -33,6 +37,7 @@ class Decision {
     this.drives.clear();
     for (const memo of this.memos.values()) memo.clear();
     this.memos.clear();
+    this.readings.clear();
   }
 
   assertUsable(): void {
@@ -107,6 +112,7 @@ export function withLocalityDecision<T>(fn: () => T, decision?: LocalityDecision
       return result;
     } finally {
       active = previous;
+      if (previous === undefined) chosen.readings.clear();
     }
   }
   if (!(chosen instanceof Decision) || chosen.detached || !chosen.open || (active !== undefined && chosen !== active)) {
@@ -128,6 +134,44 @@ export function withLocalityDecision<T>(fn: () => T, decision?: LocalityDecision
     active = previous;
     if (previous === undefined) chosen.close();
   }
+}
+
+function withLookupSharing<T>(shares: boolean, fn: () => T): T {
+  return withLocalityDecision(() => {
+    const decision = currentDecision();
+    const previous = decision.sharesLookups;
+    decision.sharesLookups = shares;
+    try { return fn(); }
+    finally { decision.sharesLookups = previous; }
+  });
+}
+
+/**
+ * Runs `fn` with each lstat, readlink, realpath and existence lookup of a path made once: a repeat within the same decision
+ * gets the first answer or the first error. Every rule still runs in full, and nothing read here outlives the decision.
+ */
+export function withSharedLookups<T>(fn: () => T): T {
+  return withLookupSharing(true, fn);
+}
+
+/** Runs `fn` on live lookups inside `withSharedLookups`: for opening a file, and for a value kept beyond the decision. */
+export function withLiveLookups<T>(fn: () => T): T {
+  return withLookupSharing(false, fn);
+}
+
+function lookup<T>(name: string, verdict: LocalPathVerdict, route: boolean, read: (path: string) => T): T {
+  const path = use(verdict, route);
+  const decision = verdict.decision as Decision;
+  if (!decision.sharesLookups) return read(path);
+  const key = `${name}\0${path}`;
+  let reading = decision.readings.get(key);
+  if (reading === undefined) {
+    try { reading = { value: read(path) }; }
+    catch (error) { reading = { error }; }
+    decision.readings.set(key, reading);
+  }
+  if ("error" in reading) throw reading.error;
+  return reading.value as T;
 }
 
 function currentDecision(): Decision {
@@ -221,7 +265,11 @@ function driveIdentity(drive: string, decision: Decision): DriveIdentity {
         ? queryDriveIdentity(drive)
         : queryDriveIdentity(drive, decision.resourcePath);
       if (!identity.local && identity.unavailable !== undefined) {
-        throw Object.assign(refused(identity.root), { cause: identity.unavailable });
+        const inTime = windowsPathKindHelperTimeoutIn(identity.unavailable) ? " in time" : "";
+        throw Object.assign(refused(identity.root), {
+          message: `Ave could not check${inTime} whether drive ${drive} is on this computer, so it did not use it.`,
+          cause: identity.unavailable,
+        });
       }
     } catch (error) {
       if (typeof error === "object" && error !== null) driveQueryFailures.set(error, drive);
@@ -475,6 +523,8 @@ function missingEntry(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
+export type LocalEntry = Dirent;
+
 /** Lookups, each of the path its verdict names. */
 export const localFs = {
   access(verdict: LocalPathVerdict, mode: number): void {
@@ -484,19 +534,19 @@ export const localFs = {
     localFs.access(verdict, constants.X_OK);
   },
   lstat(verdict: LocalPathVerdict): Stats | undefined {
-    return lstatSync(use(verdict, false), { throwIfNoEntry: false });
+    return lookup("lstat", verdict, false, path => lstatSync(path, { throwIfNoEntry: false }));
   },
   lstatBigint(verdict: LocalPathVerdict): BigIntStats | undefined {
     return lstatSync(use(verdict, false), { bigint: true, throwIfNoEntry: false });
   },
   readlink(verdict: LocalPathVerdict): string {
-    return readlinkSync(use(verdict, false));
+    return lookup("readlink", verdict, false, path => readlinkSync(path));
   },
   realpath(verdict: LocalPathVerdict): string {
     return realpathSync(use(verdict, true));
   },
   realpathNative(verdict: LocalPathVerdict): string {
-    return realpathSync.native(use(verdict, true));
+    return lookup("realpath", verdict, true, path => realpathSync.native(path));
   },
   stat(verdict: LocalPathVerdict): Stats {
     return statSync(use(verdict, true));
@@ -505,10 +555,13 @@ export const localFs = {
     return statSync(use(verdict, true), { bigint: true });
   },
   exists(verdict: LocalPathVerdict): boolean {
-    return existsSync(use(verdict, true));
+    return lookup("exists", verdict, true, path => existsSync(path));
   },
   readdir(verdict: LocalPathVerdict): string[] {
     return readdirSync(use(verdict, true));
+  },
+  entries(verdict: LocalPathVerdict): Dirent[] {
+    return readdirSync(use(verdict, true), { withFileTypes: true });
   },
   opendir(verdict: LocalPathVerdict): Dir {
     return opendirSync(use(verdict, true));

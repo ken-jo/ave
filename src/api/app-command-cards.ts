@@ -217,7 +217,7 @@ export async function resolveProjectRemove(
 export function resolvePlugin(ipc: IpcDeps, pluginId: string, command: "plugin.disable" | "plugin.uninstall"): Resolution {
   const card = handlePluginCards(ipc).find((entry) => entry.id === pluginId);
   if (!card) return { ok: false, error: "not-found" };
-  const enabled = ipc.pluginRuntime.isPluginEnabled(pluginId);
+  const enabled = ipc.pluginRuntime.isPluginEnabled(pluginId) || card.enableKept === true;
   if (command === "plugin.disable" && !enabled) return { ok: false, error: APP_COMMAND_INVALID_ARGS, message: "the plugin is already off" };
   return {
     ok: true,

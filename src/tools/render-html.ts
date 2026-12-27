@@ -6,9 +6,6 @@ import { createDynamicTool, type Tool } from "./base.js";
 import { t } from "../i18n/index.js";
 
 export const MAX_HTML_BYTES = 200_000;
-export const DEFAULT_HEIGHT = 400;
-export const MAX_HEIGHT = 1200;
-export const MIN_HEIGHT = 80;
 
 const CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="` +
@@ -25,7 +22,6 @@ const CSP_META =
 export interface RenderHtmlResult {
   kind: "ave.render_html";
   title?: string;
-  height: number;
   html: string;
   warnings: string[];
 }
@@ -33,9 +29,14 @@ export interface RenderHtmlResult {
 export function createRenderHtmlTool(): Tool {
   return createDynamicTool({
     name: "render_html",
+    onDemand: {
+      when: t("be_onDemand.render_html"),
+      searchWords: "chart graph plot diagram visual visualize dashboard table page html widget infographic 차트 그래프 그림 도표 시각화 대시보드 화면 페이지",
+    },
     description: t("be_renderHtml.toolDescription"),
     source: "builtin",
     category: "read",
+    resultReadAsJson: true,
     isReadOnly: () => true,
     jsonSchema: {
       type: "object",
@@ -48,10 +49,6 @@ export function createRenderHtmlTool(): Tool {
         title: {
           type: "string",
           description: t("be_renderHtml.propTitleDescription"),
-        },
-        height: {
-          type: "integer",
-          description: t("be_renderHtml.propHeightDescription", { default: DEFAULT_HEIGHT, min: MIN_HEIGHT, max: MAX_HEIGHT }),
         },
       },
     },
@@ -76,18 +73,12 @@ export function createRenderHtmlTool(): Tool {
       const rawTitle = typeof args.title === "string" ? args.title.trim() : "";
       const title = rawTitle ? rawTitle.slice(0, 60) : undefined;
 
-      const rawHeight = Number(args.height);
-      const height = Number.isFinite(rawHeight)
-        ? Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Math.floor(rawHeight)))
-        : DEFAULT_HEIGHT;
-
       const { sanitized, warnings } = sanitizeHtml(rawHtml);
       const wrapped = wrapWithCsp(sanitized, title);
 
       const result: RenderHtmlResult = {
         kind: "ave.render_html",
         title,
-        height,
         html: wrapped,
         warnings,
       };
@@ -164,7 +155,7 @@ export function wrapWithCsp(body: string, title?: string): string {
     '<meta charset="utf-8">' +
     `<title>${safeTitle}</title>` +
     // Keep font-family aligned with src/shared/host-font-stack.ts.
-    '<style>html,body{margin:0;padding:8px;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;color:#e5e7eb;background:transparent;}</style>' +
+    '<style>html,body{margin:0;padding:8px;box-sizing:border-box;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;}</style>' +
     "</head><body>" +
     body +
     "</body></html>"

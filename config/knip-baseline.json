@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "knipVersion": "6.50.0",
+  "knipVersion": "6.57.0",
   "entries": [
     {
       "type": "devDependencies",
@@ -161,11 +161,6 @@
       "type": "exports",
       "file": "src/plugins/installed-entry-fs.ts",
       "name": "deferTombstoneRemoval"
-    },
-    {
-      "type": "exports",
-      "file": "src/shared/a2a-wire.ts",
-      "name": "A2A_VERSION_HEADER"
     },
     {
       "type": "exports",
@@ -666,11 +661,6 @@
       "type": "types",
       "file": "src/shared/a2a-wire.ts",
       "name": "A2AErrorInfo"
-    },
-    {
-      "type": "types",
-      "file": "src/shared/a2a-wire.ts",
-      "name": "A2AHostErrorDefinition"
     },
     {
       "type": "types",

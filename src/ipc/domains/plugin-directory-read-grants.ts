@@ -5,6 +5,7 @@ import {
   declaredPluginDirectoryReadWorker, loadVerifiedPluginDirectoryReadRoot, samePluginDirectoryReadPrincipal,
 } from "../../permissions/plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError } from "../../permissions/plugin-directory-read-grant-types.js";
+import { getExtensionBackendPlan } from "../../permissions/sandbox-capability.js";
 import { withPluginInstallLock } from "../../plugins/install-lifecycle.js";
 import type { PluginDirectoryReadSettingsResult } from "../../shared/plugin-directory-read-settings.js";
 import type { IpcDeps } from "../types.js";
@@ -23,7 +24,7 @@ export async function handlePluginDirectoryReadGrants(
     let approvalUnavailable: PluginDirectoryReadGrantError["code"] | undefined;
     if (records.some(record => record.revocationPending)) {
       approvalUnavailable = "plugin-read-root-revocation-pending";
-    } else if (declaredWorker !== undefined || records.length > 0) {
+    } else if (getExtensionBackendPlan()?.readiness !== "off" && (declaredWorker !== undefined || records.length > 0)) {
       try {
         workerId = (await runtime.directoryReadApprovalSubject(pluginId)).principal.workerId;
       } catch (error) {

@@ -1,8 +1,10 @@
+import { t } from "../../../i18n/index.js";
 import { STAGE_REPORT_FAILURE_TOOL } from "../../../shared/workflow-template-types.js";
 import { emptyStageEnvelope } from "../../../work-board/workflow/__tests__/stage-fixtures.js";
 import { trackPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { captureWorkBoardTestGesture, invokeWithWorkBoardTestKey, pressWorkBoardTestKey, workBoardTestSender } from "../../../__tests__/support/work-board-ipc.js";
 import { beforeEach, expect, it, vi } from "vitest";
+import * as Ajv2020Module from "ajv/dist/2020.js";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +17,15 @@ import { futureIso } from "../../../main/__tests__/routines-fixture.js";
 import { registerRoutineHandlers } from "../routines.js";
 import { WorkflowTemplateStore } from "../../../main/workflow-template-store.js";
 import { ToolRegistry } from "../../../tools/registry.js";
+import { createCallTool } from "../../../tools/call-tool.js";
+import { toolInputErrors } from "../../../tools/input-schema.js";
+import { createToolSearchTool } from "../../../tools/tool-search.js";
+import { createWorkflowTemplateProposeTool } from "../../../tools/workflow-template-propose.js";
+import { ConversationLoop } from "../../../engine/conversation-loop.js";
+import { makeBasicConversationLoopDeps, said, toolRound } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { patchLoopProvider } from "../../../engine/__tests__/support/subagent-loop-fixtures.js";
+import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
+import { resolveAuthorizedWorkspaceProject } from "../../../main/project-root-authorization.js";
 import { isValidToolName } from "../../../tools/types.js";
 import { graphHashOf, WorkflowTemplateError } from "../../../work-board/template-graph.js";
 import { registerWorkBoardHandlers } from "../work-board.js";
@@ -136,6 +147,65 @@ it("registers a host-owned template proposal tool with a valid tool name", () =>
   expect(tool?.pluginId).toBeUndefined();
 });
 
+interface ModelSchema { properties: Record<string, ModelSchema>; items: ModelSchema; required: string[]; maxLength?: number; maxItems?: number }
+
+// Every form the tool description names: parallel stages, both automatic gates, an outward effect behind a human gate,
+// an envelope whose owner fields stay empty, and a setup command repeated in the commands of the all-tools stage.
+const shortsDraft = {
+  name: "Shorts",
+  description: "Publish one short video a day",
+  scope: { kind: "all" },
+  stages: [
+    { id: "research", name: "Research topics", goal: "Find one topic", inputs: [], toolScope: "read", allowSubAgents: false, gate: { type: "auto", pass: { kind: "stage_ok" } } },
+    { id: "script", name: "Script", goal: "Write the script", inputs: ["research"], toolScope: "read", allowSubAgents: false, gate: { type: "auto", pass: { kind: "model_verdict" } } },
+    { id: "assets", name: "Assets", goal: "Generate the assets", inputs: ["research"], toolScope: "all", allowSubAgents: true, gate: { type: "auto", pass: { kind: "stage_ok" } },
+      outputs: ["assets/**"], envelope: { ...reportEnvelope, writePaths: ["assets/**"] } },
+    { id: "assemble", name: "Assemble", goal: "Assemble the video", inputs: ["script", "assets"], toolScope: "read", allowSubAgents: false, gate: { type: "auto", pass: { kind: "stage_ok" } },
+      inputFiles: [{ from: "stage", stageId: "assets" }] },
+    { id: "publish", name: "Review and publish", goal: "Publish after the user agrees", inputs: ["assemble"], toolScope: "read", allowSubAgents: false, gate: { type: "human" },
+      requestedOutputs: [{ kind: "publish-post", toolName: "publish_video", owner: "plugin", ownerId: "com.example.video" }] },
+  ],
+  edges: [{ from: "research", to: "script" }, { from: "research", to: "assets" }, { from: "script", to: "assemble" }, { from: "assets", to: "assemble" }, { from: "assemble", to: "publish" }],
+  setupCommands: reportEnvelope.commands,
+};
+
+it("shows the model a short schema that still names every field, choice and limit a first proposal can hit", async () => {
+  await withTemplateProposal(async ({ propose }) => {
+    const registry = proposalRegistry(new WorkflowTemplateStore(join(tmpdir(), "unused-templates.json")));
+    const schema = registry.getVisibleTools().find(entry => entry.name === proposalToolName)?.toJsonSchema() as ModelSchema;
+    const text = JSON.stringify(schema);
+    expect(text).not.toContain("pattern");
+    expect(text.length).toBeLessThan(4_600);
+    const stage = schema.properties.stages.items; const envelope = stage.properties.envelope;
+    expect(schema.required).toEqual(["name", "scope", "stages", "edges"]);
+    expect(stage.required).toEqual(["id", "name", "goal", "inputs", "toolScope", "allowSubAgents", "gate"]);
+    expect(envelope.required).toEqual(Object.keys(envelope.properties));
+    for (const field of ["tools", "network", "mcpGenerationTools", "pluginGenerationTools"]) expect(envelope.properties[field], field).toEqual({ type: "array", maxItems: 0, items: { type: "string" } });
+    expect([schema.properties.name.maxLength, stage.properties.name.maxLength, stage.properties.goal.maxLength, schema.properties.stages.maxItems]).toEqual([60, 40, 400, 12]);
+    const accepts = new Ajv2020Module.Ajv2020({ strict: false }).compile(schema);
+    for (const draft of [reportDraft, reportWithEnvelope, shortsDraft]) {
+      expect(accepts(draft), draft.name).toBe(true);
+      expect((await propose(draft)).isError, draft.name).toBe(false);
+    }
+  });
+});
+
+it("still refuses at run time what the short schema no longer spells out, and names the field", async () => {
+  await withTemplateProposal(async ({ propose }) => {
+    const withStage = (change: object) => ({ ...reportDraft, stages: [{ ...reportDraft.stages[0], ...change }, reportDraft.stages[1]] });
+    for (const [draft, field] of [
+      [{ ...reportDraft, name: "  " }, "name"],
+      [withStage({ name: "\t" }), "stages.0.name"],
+      [{ ...reportDraft, description: "x".repeat(8193) }, "description"],
+      [withStage({ inputFiles: Array.from({ length: 65 }, () => ({ from: "project", paths: ["notes/**"] })) }), "stages.0.inputFiles"],
+      [withStage({ outputs: Array.from({ length: 33 }, (_, i) => `out-${i}`) }), "stages.0.outputs"],
+    ] as const) {
+      const result = await propose(draft);
+      expect([result.isError, JSON.parse(result.output)]).toEqual([true, { error: "invalid-input", field }]);
+    }
+  });
+});
+
 it("holds a valid draft with the graph hash and saves nothing before confirmation", async () => {
   await withTemplateProposal(async ({ event, path, store, propose }) => {
     const draft = reportWithEnvelope;
@@ -204,6 +274,37 @@ it.each([
     expect(result.isError).toBe(true);
     expect(JSON.parse(result.output)).toEqual({ error: "invalid-input", field: `stages.1.envelope.${field}` });
     await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+it.each([
+  ["prose", "stages.1.inputs.0", { inputs: ["Notes the user picks at run time"] }],
+  ["the id of a stage that does not come first", "stages.1.inputs", { inputs: ["later"] }],
+] as const)("tells the model what a stage's inputs take when a draft holds %s", async (_label, field, change) => {
+  await withTemplateProposal(async ({ propose }) => {
+    const result = await propose({ ...reportDraft, stages: [reportDraft.stages[0], { ...reportDraft.stages[1], ...change }] });
+    expect(result.isError).toBe(true);
+    const expected = t("be_workflowTemplates.stageInputsDescription");
+    expect(JSON.parse(result.output)).toEqual({ error: "invalid-input", field, expected });
+    const tool = proposalRegistry(new WorkflowTemplateStore(join(tmpdir(), "unused-templates.json"))).getVisibleTools().find(entry => entry.name === proposalToolName);
+    expect(tool?.toJsonSchema()).toMatchObject({ properties: { stages: { items: { properties: { inputs: { type: "array", description: expected } } } } } });
+  });
+});
+
+it("offers the model no stage kind, which the app sets", () => {
+  const tool = proposalRegistry(new WorkflowTemplateStore(join(tmpdir(), "unused-templates.json"))).getVisibleTools().find(entry => entry.name === proposalToolName);
+  const schema = tool?.toJsonSchema();
+  expect(schema).toHaveProperty("properties.stages.items.properties.gate");
+  expect(schema).not.toHaveProperty("properties.stages.items.properties.kind");
+});
+
+it("still judges a stage kind that a draft brings", async () => {
+  await withTemplateProposal(async ({ propose }) => {
+    const [first, ...rest] = reportDraft.stages;
+    const refused = await propose({ ...reportDraft, stages: [{ ...first, kind: "plan", gate: { type: "auto", pass: { kind: "stage_ok" } } }, ...rest] });
+    expect(refused).toMatchObject({ isError: true, output: JSON.stringify({ error: "invalid-input", field: "stages.0.kind" }) });
+    const accepted = await propose({ ...reportDraft, stages: [{ ...first, kind: "plan", toolScope: "read", gate: { type: "human" } }, ...rest] });
+    expect(accepted.isError).toBe(false);
   });
 });
 
@@ -638,3 +739,27 @@ it("unreadable template storage leaves ordinary project lists and calendars avai
     display.mockRestore();
   }
 }));
+
+it("takes a field that the schema leaves out through call_tool as on a direct call, once the model has read the definition", async () => {
+  const draft = { ...reportDraft, scope: { kind: "project", projectRoot: "/project/example" } };
+  const answer = (through: boolean) => withTemplateProposal(async ({ store }) => {
+    vi.mocked(resolveAuthorizedWorkspaceProject).mockReturnValue({ authorized: true, project: { projectRoot: "/project/example" } } as ReturnType<typeof resolveAuthorizedWorkspaceProject>);
+    const propose = vi.spyOn(store, "propose");
+    const registry = new ToolRegistry();
+    registry.register(createToolSearchTool());
+    registry.register(createCallTool());
+    const tool = createWorkflowTemplateProposeTool(store);
+    expect(toolInputErrors(tool.toJsonSchema(), draft)).not.toEqual([]);
+    registry.register(tool);
+    const rounds = [toolRound("look", "tool_search", { query: proposalToolName }),
+      through ? toolRound("draft", "call_tool", { name: proposalToolName, arguments: draft }) : toolRound("draft", proposalToolName, draft), said("done")];
+    patchLoopProvider({ vendor: "openai", async *streamTurn() { yield* rounds.shift() ?? []; } });
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registry }));
+    await loop.runTurn("go", {}, undefined, userKeyboardTurn());
+    const row = loop.getHistory().getMessages().find((message) => message.role === "tool_result" && message.toolUseId === "draft");
+    return { failed: row?.role === "tool_result" && row.isError === true, content: String(row?.content).replace(/"proposalId":"[^"]*"/, ""), drafts: propose.mock.calls.map(([, taken]) => taken) };
+  });
+  const direct = await answer(false);
+  expect(direct).toMatchObject({ failed: false, content: expect.stringContaining("pending-confirmation"), drafts: [{ scope: draft.scope }] });
+  expect(await answer(true)).toEqual(direct);
+});

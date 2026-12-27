@@ -20,10 +20,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { ShareArtifactButtons } from "../artifact-share/ShareArtifactButtons.js";
 import { Badge } from "../../../components/ui/badge.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
-import { wrapRenderHtmlInlineFrameDocument } from "../../../shared/render-html-preview.js";
 import { AVE_SIDE_BROWSER_PARTITION } from "../../../shared/side-browser.js";
 import { isBrowserBlankBootstrap } from "../../../shared/browser-tools.js";
 import { validateExternalUrl } from "../../../shared/external-url.js";
@@ -38,6 +38,7 @@ import { PageDocumentPreview } from "../preview/PageDocumentPreview.js";
 import { TextDocumentPreview } from "../preview/TextDocumentPreview.js";
 import { FileEditDiff } from "./FileEditDiff.js";
 import { ToolPayloadBlock } from "./ToolPayloadBlock.js";
+import { HtmlPageView } from "./HtmlPageView.js";
 import { McpAppView } from "./McpAppView.js";
 import { WebSurfaceSlot } from "./WebSurfaceLayer.js";
 import { bindGuestToTab } from "../preview/agent-browser-bridge.js";
@@ -282,7 +283,7 @@ export function PreviewBody({
                 : "";
 
   if (target.kind === "html") {
-    return <BrowserDocumentViewer target={target} />;
+    return <HtmlPageView target={target} />;
   }
 
   if (target.kind === "diff") {
@@ -307,6 +308,7 @@ export function PreviewBody({
         <div className="flex flex-wrap gap-2">
           <OpenInDefaultAppButton path={target.path} />
           <CopyButton value={rawText} />
+          <ShareArtifactButtons title={target.title} content={() => ({ kind: "image", dataUrl: target.dataUrl })} />
         </div>
       </div>
     );
@@ -367,31 +369,6 @@ export function PreviewBody({
     </div>
   );
 }
-
-export function BrowserDocumentViewer({ target }: { target: Extract<ChatPreviewTarget, { kind: "html" }> }) {
-  const srcDoc = useMemo(
-    () => wrapRenderHtmlInlineFrameDocument(target.payload.html, { allowScripts: true }),
-    [target.payload.html],
-  );
-
-  return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background" data-testid="chat-side-panel-browser-viewer">
-      <div className="flex min-h-9 shrink-0 items-center gap-2 border-b bg-muted/(--opacity-muted) px-3 text-dense text-muted-foreground">
-        <Code2 className="h-3.5 w-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{target.payload.title ?? target.title}</span>
-      </div>
-      <iframe
-        data-testid="chat-side-panel-browser-frame"
-        title={target.payload.title ?? target.title}
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
-        srcDoc={srcDoc}
-        className="block min-h-0 w-full flex-1 border-0 bg-background"
-      />
-    </div>
-  );
-}
-
 
 export function UrlDocumentViewer({
   api,

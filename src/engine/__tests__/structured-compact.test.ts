@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   SUMMARY_TEMPLATE_HEADERS_V1,
   SUMMARY_TEMPLATE_PROMPT_V1,
@@ -18,6 +18,10 @@ import type { GenericMessage } from "../llm/types.js";
 import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { t } from "../../i18n/runtime.js";
 import { estimateMessagesTokens, estimateTokens } from "../auto-compact.js";
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
+import { getPreflightThreshold, getSummaryOutputLimit } from "../../shared/context-budget.js";
+import { countHangul } from "../../shared/token-estimate.js";
+import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 let originalAveHome: string | undefined;
@@ -541,6 +545,27 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     expect(prompts.every((prompt) => estimateTokens(prompt) <= 7_200)).toBe(true);
   });
 
+  it.each([8_000, 16_000, 32_000, 128_000])("fits a dense Korean request and its summary in a %s-token window", async (window) => {
+    const requests: Array<{ tokens: number; maxTokens: number | undefined }> = [];
+    // 0.67 tokens for each Korean character and 0.3 for any other: above Ave's own estimate, near what real tokenizers give.
+    const tokens = (text: string) => countHangul(text) * 0.67 + (text.length - countHangul(text)) * 0.3;
+    const memoryReviewer: CompactRecapReviewer = { review: async (_task, prompt, options) => {
+      requests.push({ tokens: tokens(prompt + (options?.systemPrompt ?? "")), maxTokens: options?.maxTokens });
+      return makeFullSummaryText();
+    } };
+    const line = "결제 모듈의 재시도 횟수는 세 번이며 간격은 이 초입니다. 연결 풀이 고갈된 것으로 보여 크기를 늘리고 다시 시험하겠습니다.";
+    const messages: GenericMessage[] = Array.from({ length: Math.ceil(window / 20) }, (_, i) => (
+      { role: i % 2 === 0 ? "user" : "assistant", content: `${i}. ${line}` }));
+    const summaryMaxTokens = getSummaryOutputLimit(window, "provider-reported");
+    await compactWithBoundary({ prefixCheckedThinking: true, wireRoute: { imageRoute: { kind: "openai" } }, buildProviderMessages, messages, memoryReviewer,
+      preserveRecentTokens: 200, sessionId: `window-${window}`, preflightTokens: getPreflightThreshold(window), summaryMaxTokens, compactNum: 1 });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.maxTokens).toBe(summaryMaxTokens);
+    // An 8,000 window was already over by a little at 1,200; it must only stay as it was.
+    if (window === 8_000) expect(summaryMaxTokens).toBe(1_200);
+    else expect((requests[0]?.tokens ?? Infinity) + summaryMaxTokens).toBeLessThanOrEqual(window);
+  });
+
   it("refuses an over-budget recap before calling a too-small summarizer", async () => {
     let called = false;
     const memoryReviewer: CompactRecapReviewer = { review: async () => { called = true; return makeFullSummaryText(); } };
@@ -711,6 +736,56 @@ describe("compactWithBoundary — recap reviewer integration", () => {
       "현재 질문",
     ]);
     expect(preservedSummaries).toEqual([4, 5, 6, 7, 8]);
+  });
+
+  describe("a summary cut off at its output limit", () => {
+    const full = makeFullSummaryText();
+    const cut = `${full.slice(0, full.indexOf("## Open Blockers"))}## Open Blo`;
+    const compact = (answers: Array<string | Error>, extra: { requireStructuredSummary?: boolean } = {}) => {
+      const review = vi.fn<CompactRecapReviewer["review"]>(async () => {
+        const answer = answers.shift();
+        if (typeof answer !== "string") throw answer ?? new Error("no more answers");
+        return answer;
+      });
+      return { review, result: compactWithBoundary({
+        prefixCheckedThinking: true, wireRoute: { imageRoute: { kind: "openai" } }, buildProviderMessages, messages: makeLongHistory(50),
+        memoryReviewer: { review }, preserveRecentTokens: 200, sessionId: "test-sess", preflightTokens: 100_000, compactNum: 2, ...extra,
+      }) };
+    };
+
+    it("is asked for again, and the whole one is used", async () => {
+      const { review, result } = compact([new CutOffAnswerError(cut), full]);
+      expect((await result).boundary?.structuredSummary).toEqual(parseSummary(full));
+      expect(review).toHaveBeenCalledTimes(2);
+      expect(review.mock.calls[0]?.[2]).toMatchObject({ rejectCutOff: true });
+    });
+
+    it("keeps its whole sections after a second cut and says which ones are missing", async () => {
+      const { review, result } = compact([new CutOffAnswerError(cut), new CutOffAnswerError(cut)]);
+      const { boundary } = await result;
+      expect(review).toHaveBeenCalledTimes(2);
+      expect(boundary?.structuredSummary.raw).toBeUndefined();
+      const text = renderBoundaryAsPreamble(requiredFixture(boundary));
+      expect(text).toContain("auth refactor");
+      for (const missing of ["Open Blockers", "Unsafe Pending Actions", "Last Tool Boundary"]) {
+        expect(text).toContain(`## ${missing}\n${t("be_structuredCompact.sectionCutOff")}`);
+      }
+      expect(text).not.toContain("## Open Blo\n");
+    });
+
+    it("fails where only a whole summary is accepted", async () => {
+      await expect(compact([new CutOffAnswerError(cut)], { requireStructuredSummary: true }).result).rejects.toThrow("cut off");
+    });
+
+    it.each([
+      ["thinking used the whole limit", ""],
+      ["no section had begun", "첫 줄\n둘째 줄 중"],
+      ["the first heading was just written", "## Goal\n배포 전"],
+    ])("fails after a second cut that left no section, so the history stays: %s", async (_case, text) => {
+      const { review, result } = compact([new CutOffAnswerError(text), new CutOffAnswerError(text)]);
+      await expect(result).rejects.toBeInstanceOf(CutOffAnswerError);
+      expect(review).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("retries parse failure once, then graceful raw fallback", async () => {

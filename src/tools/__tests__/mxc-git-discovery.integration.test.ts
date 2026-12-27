@@ -100,6 +100,20 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
 
   const timeout = { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
 
+  it("runs after an allowed folder was deleted, and writes there again once it is back", timeout, async ({ skip }) => {
+    await ready(skip);
+    const [project, allowed] = [join(base, "deleted-folder-project"), join(base, "deleted-folder-allowed")];
+    for (const folder of [project, allowed]) mkdirSync(folder);
+    const write = (folder: string) => run(project, `Set-Content -LiteralPath ${quotePowerShell(join(folder, "a.txt"))} -Value x -ErrorAction Stop`, [allowed]);
+    expect((await write(allowed)).isError).toBe(false);
+    rmSync(allowed, { recursive: true });
+    expect((await write(project)).isError).toBe(false);
+    expect(existsSync(join(project, "a.txt"))).toBe(true);
+    mkdirSync(allowed);
+    expect((await write(allowed)).isError).toBe(false);
+    expect(existsSync(join(allowed, "a.txt"))).toBe(true);
+  });
+
   it.for(["stray profile-root marker", "initialized profile-root repository", "ancestor containing a relocated Ave home", "repository below the profile"] as const)(
     "blocks a %s", timeout, async (layout, { skip }) => {
       await ready(skip);
@@ -229,6 +243,36 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     const packs = await run(repo, "Set-Content -LiteralPath .git\\objects\\info\\packs -Value P");
     expect(packs.isError, packs.output).toBe(false);
     expect(existsSync(join(repo, ".git", "objects", "info", "packs"))).toBe(true);
+  });
+
+  it("runs ordinary git with per-worktree configuration on and its file absent, and refuses creating or writing that file", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const repo = join(base, "worktree-config");
+    const file = join(repo, ".git", "config.worktree");
+    mkdirSync(repo);
+    git(repo, "init", "-q");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "seed");
+    git(repo, "config", "extensions.worktreeConfig", "true");
+    const status = await run(repo, "git status; exit $LASTEXITCODE");
+    expect(status.metadata?.returncode, status.output).toBe(0);
+    expect(status.output).not.toMatch(/permission denied|unable to access|config\.worktree/iu);
+    writeFileSync(join(repo, "notes.txt"), "notes\n");
+    const add = await run(repo, "git add notes.txt; exit $LASTEXITCODE");
+    expect(add.metadata?.returncode, add.output).toBe(0);
+    const commit = await run(repo,
+      "git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m contained; exit $LASTEXITCODE");
+    expect(commit.metadata?.returncode, commit.output).toBe(0);
+    expect(execFileSync("git", ["log", "-1", "--format=%s"], { cwd: repo, encoding: "utf8" }).trim()).toBe("contained");
+    expect(existsSync(file)).toBe(false);
+    const created = await run(repo, "Set-Content -LiteralPath .git\\config.worktree -Value x -ErrorAction Stop");
+    expect(created.isError, created.output).toBe(true);
+    // Refused at the write itself, not created and quarantined afterwards.
+    expect(created.output).not.toContain(WATCHED_ROW_VIOLATION);
+    expect(existsSync(file)).toBe(false);
+    writeFileSync(file, "# fixture\n");
+    const written = await run(repo, "Set-Content -LiteralPath .git\\config.worktree -Value x -ErrorAction Stop");
+    expect(written.isError, written.output).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("# fixture\n");
   });
 
   async function expectGitVersion(project: string): Promise<void> {

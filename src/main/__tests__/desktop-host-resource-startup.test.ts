@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { helperImage } from "../../__tests__/support/windows-helper-image.js";
 import type { BootHost } from "../../boot/host-runtime.js";
 import type { HostResources } from "../host-resources.js";
+import { DesktopProxy } from "../../boot/desktop-proxy.js";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
 
 const io = vi.hoisted(() => ({
@@ -16,6 +17,8 @@ const io = vi.hoisted(() => ({
   realpath: vi.fn(),
   acquireHostInstanceLock: vi.fn(async () => {}),
   sharedBootstrap: vi.fn(),
+  appendFile: vi.fn(),
+  systemLanguages: vi.fn(() => ["en"]),
 }));
 
 vi.unmock("../../shared/windows-drive-locality.js");
@@ -28,6 +31,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
     ...fs,
+    appendFileSync: io.appendFile,
     accessSync: (file: Parameters<typeof fs.accessSync>[0], mode?: number) => (
       typeof file === "string" && file.endsWith("ave-path-kind.exe") ? io.accessHelper(file) : fs.accessSync(file, mode)
     ),
@@ -43,15 +47,30 @@ vi.mock("../../../scripts/lib/windows-locked-executable.mjs", async original => 
   ...await original<typeof import("../../../scripts/lib/windows-locked-executable.mjs")>(),
   lockWindowsExecutable: io.lockHelper,
 }));
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", () => ({ execFile: vi.fn(), spawnSync: io.spawnHelper }));
+const notification = vi.hoisted(() => ({
+  created: vi.fn(),
+  isSupported: vi.fn(() => true),
+  handleActivation: vi.fn(),
+}));
 vi.mock("electron", () => ({
+  Notification: class {
+    static isSupported = notification.isSupported;
+    static handleActivation = notification.handleActivation;
+    constructor() { notification.created(); }
+    show() {}
+    on() {}
+  },
   app: {
     isPackaged: false,
+    commandLine: { hasSwitch: () => false },
     getPath: () => "C:\\profile",
-    getPreferredSystemLanguages: () => ["en"],
+    getPreferredSystemLanguages: io.systemLanguages,
+    on: vi.fn(),
   },
   powerMonitor: {},
-  session: { fromPartition: vi.fn() },
+  session: { fromPartition: vi.fn(), defaultSession: { setProxy: vi.fn(async () => undefined) } },
 }));
 vi.mock("../host-instance-lock.js", () => ({ acquireHostInstanceLock: io.acquireHostInstanceLock }));
 vi.mock("../../boot.js", () => ({ bootstrap: io.sharedBootstrap }));
@@ -129,7 +148,7 @@ describe("desktop host resource startup", () => {
     });
     const primary = window(1);
     const secondary = window(2);
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     try {
       registerMainWindow(primary as never, "primary");
       registerMainWindow(secondary as never, "secondary");
@@ -157,6 +176,31 @@ describe("desktop host resource startup", () => {
     }
   });
 
+  it.each([
+    { start: "isolated", home: "C:\\Temp\\ave-copy", used: false },
+    { start: "normal", home: undefined, used: true },
+  ])("creates the OS notification presenter in a packaged $start start: $used", async ({ home, used }) => {
+    vi.stubEnv("AVE_HOME", home);
+    const { app } = await import("electron");
+    Object.defineProperty(app, "isPackaged", { value: true });
+    const { createDesktopBootHost } = await import("../../boot/desktop-host-runtime.js");
+    const { NotificationService } = await import("../notification-service.js");
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
+    try {
+      const { desktop } = host;
+      if (!desktop) throw new Error("Missing desktop host");
+      expect(await desktop.initializeNotificationPresenter()).toBe(used);
+      const service = new NotificationService({
+        ...desktop.notificationOptions, getMainWindow: () => null, isReady: () => true, isTestEnv: () => false, isAnyWindowFocused: () => false,
+      });
+      service.fire({ kind: "system", title: "title", body: "body" });
+      const calls = used ? 1 : 0;
+      expect(notification.isSupported).toHaveBeenCalledTimes(calls);
+      expect(notification.handleActivation).toHaveBeenCalledTimes(calls);
+      expect(notification.created).toHaveBeenCalledTimes(calls);
+    } finally { await host.close(); }
+  });
+
   it("routes retirement through the shared partition owner during unattended cleanup", async () => {
     const { app, session } = await import("electron");
     Object.defineProperty(app, "isPackaged", { value: true });
@@ -172,7 +216,7 @@ describe("desktop host resource startup", () => {
       clearStorageData: async () => { order.push("clear"); },
     } as unknown as Electron.Session);
     vi.mocked(clearAuthPartition).mockImplementation(async () => { order.push("reserve"); });
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     try {
       const { desktop } = host;
       if (!desktop) throw new Error("Missing desktop host");
@@ -195,7 +239,7 @@ describe("desktop host resource startup", () => {
     io.helperBytes.mockReturnValue(helperImage("independently supplied executable"));
     io.lstat.mockClear();
 
-    const start = vi.fn(() => createDesktopBootHost(PROJECT_ROOT));
+    const start = vi.fn(() => createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined)));
     const boot = async () => (await start()).close();
     await expect(boot()).rejects.toThrow(/Windows folder classifier/u);
     expect(io.spawnHelper).not.toHaveBeenCalled();
@@ -237,6 +281,26 @@ describe("desktop host resource startup", () => {
     expect(io.realpath).toHaveBeenCalledBefore(io.sharedBootstrap);
   });
 
+  it("writes each start step to the log file before the step runs", async () => {
+    vi.stubEnv("AVE_LOG_FILE", "1");
+    const events: string[] = [];
+    io.appendFile.mockImplementation((_path: string, line: string) => { events.push((JSON.parse(line) as { msg: string }).msg); });
+    io.acquireHostInstanceLock.mockImplementationOnce(async () => { events.push("lock"); });
+    io.systemLanguages.mockImplementationOnce(() => { events.push("languages"); return ["en"]; });
+    io.accessHelper.mockImplementationOnce(() => { events.push("drive query"); });
+    io.sharedBootstrap.mockImplementationOnce(async () => { events.push("boot"); });
+    const { app } = await import("electron");
+    Object.defineProperty(app, "isPackaged", { value: true });
+    const { bootstrap } = await import("../../desktop-boot.js");
+    await bootstrap(PROJECT_ROOT, null, () => null, "interactive");
+    expect(events).toEqual([
+      "start step: instance lock", "lock",
+      "start step: system language", "languages",
+      "start step: first drive query", "drive query",
+      "start step: host boot", "boot",
+    ]);
+  });
+
   it.each([false, true])("builds the desktop host without global resources (packaged: %s)", async (isPackaged) => {
     if (!isPackaged) vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", BUILT_HELPER_SHA256);
     const { app } = await import("electron");
@@ -249,7 +313,7 @@ describe("desktop host resource startup", () => {
     io.realpath.mockImplementation((path: string) => path === lexical ? canonical : path);
 
     io.lstat.mockClear();
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     const match = (path: string) => protectedControlEntryFor(path, undefined, { inspectHostFiles: false });
     try {
       const root = isPackaged ? PACKAGED_RESOURCES : win32.join(PROJECT_ROOT, "resources");
@@ -271,7 +335,7 @@ describe("desktop host resource startup", () => {
     Object.defineProperty(app, "isPackaged", { value: true });
     io.accessHelper.mockImplementationOnce(() => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); });
     io.lstat.mockClear();
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     try {
       expect(io.accessHelper).toHaveBeenCalledExactlyOnceWith(win32.join(PACKAGED_RESOURCES, "windows-path-kind", process.arch, "ave-path-kind.exe"));
       expect(io.spawnHelper).not.toHaveBeenCalled();
@@ -318,7 +382,7 @@ describe("desktop host resource startup", () => {
     io.lstat.mockClear();
     io.readlink.mockClear();
 
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     try {
       expect(io.lstat).toHaveBeenCalledWith(junction, { throwIfNoEntry: false });
       if (refusal === "incomplete") expect(io.readlink).not.toHaveBeenCalled();
@@ -347,6 +411,8 @@ describe("desktop host resource startup", () => {
     vi.stubEnv("AVE_SECRET_KEY_FILE", key);
     io.realpath.mockImplementation((path: string) => path === key ? physical : path);
 
+    // Loading the module pins the WindowsApps folder; only checks made by the host start count here.
+    io.lstat.mockClear();
     const host = await createNodeBootHost({ userDataPath: "C:\\profile", resourcePath: PACKAGED_RESOURCES, isPackaged: true, keyFilePath: key });
     try {
       expect(io.accessHelper.mock.calls).toEqual([[binary], [binary]]);

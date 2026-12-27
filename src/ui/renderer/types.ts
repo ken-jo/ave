@@ -16,11 +16,12 @@ import type { MemorySaveResultEvent, MemoryUndoResult } from "../../shared/memor
 import type { TurnReviewResult } from "../../shared/turn-change-review.js";
 import type { ShellTask, ShellTaskAction, ShellTaskActionResult } from "../../shared/shell-tasks.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
+import type { SessionSearchUnanswered } from "../../shared/session-search.js";
 import type { AdminPolicyDiagnostic } from "../../shared/policy-editability.js";
 // Types extracted from src/renderer.tsx.
 // Pure type declarations — no React runtime, no hook state, no side effects.
 
-import type { UpstreamProxyPatch, UpstreamProxyView } from "../../shared/upstream-proxy.js";
+import type { ProxyCheckResult, UpstreamProxyPatch, UpstreamProxyView } from "../../shared/upstream-proxy.js";
 import type { PluginUiExtensionView } from "../../shared/plugin-ui-view.js";
 import type { PluginInstallResultPayload } from "../../contract/app-contract.js";
 import type { ChatStreamEvent, ChatEntry } from "../../lib/chat-stream-state.js";
@@ -39,7 +40,7 @@ import type { SerializedHistoryMessage } from "../../shared/chat-history.js";
 import type { LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import type { AttachFileRejectReason } from "../../shared/attachment-rejection.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
-import type { PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
+import type { InvalidPluginConfigOption, PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
 import type {
   SubscriptionLoginMethod,
   SubscriptionRuntimeActionResult,
@@ -51,6 +52,7 @@ import type {
   SubscriptionRuntimeStatusUpdatedEvent,
 } from "../../shared/subscription-runtime.js";
 import type { ChatSendInputOrigin, ChatSendOptions } from "../../shared/chat-origin.js";
+import type { OwnComputersApi } from "../../shared/own-computers.js";
 import type { TailnetSharingOwnerApi } from "../../shared/tailnet-sharing.js";
 import type { TailnetObserverConfigApi } from "../../shared/tailnet-observer-config.js";
 import type { GitMarketplaceApi, PackageUpdateView } from "../../shared/git-marketplace.js";
@@ -60,6 +62,7 @@ import type { GitRuntimeApi } from "../../shared/git-runtime.js";
 import type { InstalledContentApi } from "../../shared/installed-content.js";
 import type { TelegramConnectionOwnerApi } from "../../shared/telegram-connection.js";
 import type { CliCommandApi } from "../../shared/cli-command.js";
+import type { ArtifactShareApi } from "../../shared/artifact-share.js";
 import type { RolePreset } from "../../data/role-presets.js";
 import type {
   AssistantAgentSummary,
@@ -73,8 +76,6 @@ import type {
 } from "../../shared/native-context-menu.js";
 import type { ModelCatalogIpcResult } from "../../shared/model-catalog/types.js";
 import type {
-  OpenHtmlPreviewWindowPayload,
-  OpenHtmlPreviewWindowResult,
 } from "../../shared/render-html-preview.js";
 import type { SessionTaskItem } from "../../shared/session-tasks.js";
 import type { SessionGoal } from "../../shared/session-goal.js";
@@ -111,10 +112,10 @@ import type {
 // Plugin / hook trust rows and perf stats are the host row types.
 import type { PluginPerfStats } from "../../plugins/runtime/index.js";
 import type { PluginContributionTrustRow } from "../../plugins/plugin-bundle-lifecycle.js";
-import type { PluginBackgroundEffects } from "../../plugins/plugin-background-effects.js";
+import type { PluginBackgroundWork } from "../../shared/plugin-background-work.js";
 import type { HookTrustRow } from "../../hooks/hook-trust-commands.js";
 import type { HookTrustListResult, HookTrustReviewRequest, HookTrustReviewResult } from "../../shared/hook-trust-review.js";
-export type { PluginPerfStats, PluginContributionTrustRow, PluginBackgroundEffects, HookTrustRow };
+export type { PluginPerfStats, PluginContributionTrustRow, HookTrustRow };
 
 // Usage aggregates come from the engine/IPC owners; only the renderer-side
 // derived shapes (UsagePerX, UsageTrendPt, UsageConv) are declared here.
@@ -176,6 +177,8 @@ export type PluginCardSummary = {
   loadStatus?: "loaded" | "preparing" | "failed" | "disabled";
   /** Retirement is in progress; a failed attempt clears this flag. */
   stopping?: boolean;
+  /** Present while the process of a switched-off plugin has not ended; true when a switch-on is kept until it has. */
+  enableKept?: boolean;
   /** Whether the plugin's tools are currently exposed to the model. */
   active?: boolean;
   /** Whether an active immutable plugin generation is currently instantiated. */
@@ -218,6 +221,8 @@ export type PluginCardSummary = {
   /** Quarantined until host restart; cannot restart. `grantsRetained`: a quarantined sandbox grant incarnation still
    * holds its folder access, even for folders removed since. */
   lifecycleQuarantined?: { grantsRetained: boolean };
+  /** The previous process did not stop within its limit and was ended. A failed card needs switching off and on. */
+  endedAtStopLimit?: boolean;
   retryStartAvailable?: boolean;
   restarting?: boolean;
   /** Marketplace request slugs that should collapse onto this installed plugin. */
@@ -287,7 +292,7 @@ type SubscriptionUsageSummaryShape = {
   sources: Record<SubscriptionUsageSource, SubscriptionUsageTotals>;
 };
 
-export type UsageSummaryShape = Pick<UsageSummary, "auditIncomplete" | "topConversationsByTokens"> & {
+export type UsageSummaryShape = Pick<UsageSummary, "auditIncomplete" | "topConversationsByTokens"> & Partial<Pick<UsageSummary, "background">> & {
   today: UsageTotals;
   thisWeek: UsageTotals;
   thisMonth: UsageTotals;
@@ -435,6 +440,7 @@ export type AvePreloadApi = {
     action: RemoteA2AActionCall;
   };
   tailnetSharing: TailnetSharingOwnerApi;
+  ownComputers: OwnComputersApi;
   tailnetObserver: TailnetObserverConfigApi;
   /** Git marketplace runtime: status, managed install, install progress. */
   gitRuntime: GitRuntimeApi;
@@ -446,6 +452,8 @@ export type AvePreloadApi = {
   telegramConnection: TelegramConnectionOwnerApi;
   /** Settings › Local API: install or remove the `ave` command. */
   cliCommand: CliCommandApi;
+  /** Share an artifact by link. */
+  artifactShare: ArtifactShareApi;
 
   notifyPluginTheme: (payload: {
     bundleId: string;
@@ -455,12 +463,35 @@ export type AvePreloadApi = {
   getSettings: () => Promise<AppSettings>;
   getSettingsDefaults: () => Promise<AppSettings>;
   openSettingsFile: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Whether and how a new conversation gets its model by task. */
+  orchestrator: () => Promise<import("../../shared/orchestrator.js").OrchestratorReadResult>;
+  orchestratorSet: (settings: import("../../shared/orchestrator.js").OrchestratorSettings) => Promise<import("../../shared/orchestrator.js").OrchestratorSetResult>;
+  /** Which model reads outside tool results first, and what it holds back. */
+  safetyFilter: () => Promise<import("../../shared/safety-filter.js").SafetyFilterRead>;
+  safetyFilterSet: (settings: import("../../shared/safety-filter.js").SafetyFilterSettings) => Promise<import("../../shared/safety-filter.js").SafetyFilterSet>;
+  /** Saves the agent setup where the person says, without keys, addresses or consents. */
+  agentSetupExport: () => Promise<import("../../shared/agent-setup-file.js").AgentSetupExport>;
+  /** Reads a setup file the person picks. Nothing changes until the page writes it. */
+  agentSetupImport: () => Promise<import("../../shared/agent-setup-file.js").AgentSetupImport>;
+  heldResult: (result: { sessionId: string; id: string }) => Promise<import("../../shared/safety-filter.js").HeldResultRead>;
+  /** Show the model a result that was held back, once, or keep it hidden. */
+  heldResultAnswer: (result: { sessionId: string; id: string; answer: "shown" | "kept" }) => Promise<import("../../shared/safety-filter.js").HeldResultRead>;
+  /** The route a row of the model list has now, with the address its messages go to. */
+  chatRoute: (choice: import("../../shared/orchestrator.js").ConversationModelChoice) => Promise<import("../../shared/orchestrator.js").ChatRouteResult>;
+  decisionModels: () => Promise<import("../../shared/decision-model.js").DecisionModelsReadResult>;
+  /** Test the model with a fixed harmless question and save it when it answers. */
+  decisionModelAdd: (model: import("../../shared/decision-model.js").DecisionModelDraft) => Promise<import("../../shared/decision-model.js").DecisionModelAddResult>;
+  decisionModelCheck: (ref: import("../../shared/decision-model.js").DecisionModelRef) => Promise<import("../../shared/decision-model.js").DecisionModelCheckResult>;
+  decisionModelRemove: (ref: import("../../shared/decision-model.js").DecisionModelRef, use: import("../../shared/decision-model.js").DecisionUse) => Promise<import("../../shared/decision-model.js").DecisionModelRemoveResult>;
   pickSettingsDirectory: () => Promise<{ ok: true; path: string | null } | { ok: false; error: string }>;
   updateSettings: (patch: DeepPartial<Omit<AppSettings, "llm"> & {
     llm: Omit<AppSettings["llm"], "modelListCache">;
   }>) => Promise<SettingsUpdateResult>;
   /** Settings paths the boot environment is forcing ON; presence only, never values. */
   envForcedSettings: () => Promise<readonly string[]>;
+  /** True once in a run that reset a damaged settings file. */
+  takeDamagedSettingsNotice: () => Promise<unknown>;
+  revealDamagedSettings: () => Promise<unknown>;
   /** Hosts `telemetry.endpoint` may point at. Read-only: the bound, not a setting. */
   telemetryAllowedHosts: () => Promise<readonly string[]>;
   onSettingsUpdated: (handler: (settings: AppSettings) => void) => () => void;
@@ -495,7 +526,7 @@ export type AvePreloadApi = {
   subscriptionAcknowledgeNotice: (provider: SubscriptionRuntimeId) => Promise<SubscriptionRuntimeActionResult>;
   subscriptionLogout: (provider: SubscriptionRuntimeId) => Promise<SubscriptionRuntimeActionResult>;
   subscriptionListModels: (provider: SubscriptionRuntimeId) => Promise<SubscriptionRuntimeModelsResult>;
-  subscriptionUseForChat: (provider: SubscriptionRuntimeId, model?: string) => Promise<SubscriptionRuntimeActionResult>;
+  subscriptionUseForChat: (provider: SubscriptionRuntimeId, model?: string) => Promise<SubscriptionRuntimeStatusResult>;
   subscriptionUseApiForChat: () => Promise<
     | { ok: true }
     | { ok: false; error: SubscriptionRuntimeErrorCode }
@@ -595,6 +626,7 @@ export type AvePreloadApi = {
     >;
   };
   documentEngine: DocumentEngineApi;
+  localModels: import("../../shared/local-models.js").LocalModelsApi;
   /** Open an http(s) URL in the system browser. Main-side rejects any other scheme. */
   openExternalUrl: (url: string) => Promise<{
     ok: boolean;
@@ -643,6 +675,10 @@ export type AvePreloadApi = {
   chatNew: (project?: { projectRoot?: string; projectName?: string }, options?: import("../../shared/chat-history-types.js").ChatNewOptions) => Promise<import("../../shared/chat-history-types.js").ChatNewReply>;
   chatSessions: (opts?: SessionListQuery) => Promise<SessionListResult>;
   /** Conversation rows or pins changed outside this renderer (the app-control API); refetch the list and pins. */
+  /** On the screen of a paired computer: whether this conversation waits for a card that is answered at the opened one. */
+  onChatWaitsAtComputer?: (handler: (state: { waiting: boolean }) => void) => () => void;
+  /** A tile of this window lost its conversation to another computer, or got one from there: what it shows has to be read again. */
+  onChatGroupMoved?: (handler: (moved: import("../../shared/chat-history-types.js").ChatGroupMoved) => void) => () => void;
   onChatSessionsChanged: (handler: () => void) => () => void;
   /** Conversations deleted outside this renderer (the app-control API); close what showed them, as a sidebar delete does. */
   onChatSessionsDeleted: (handler: (event: import("../../shared/app-control-events.js").ChatSessionsDeletedEvent) => void) => () => void;
@@ -668,6 +704,11 @@ export type AvePreloadApi = {
    * the primary group refuses it.
    */
   chatGroupRelease: () => Promise<{ ok: boolean; released?: boolean; error?: string }>;
+  /** The model of this group's conversation, why it was picked, and the person's own choice for it. */
+  chatConversationModel: () => Promise<import("../../shared/conversation-model.js").ConversationModelReadResult>;
+  chatConversationModelSet: (request: import("../../shared/conversation-model.js").ConversationModelRequest) => Promise<import("../../shared/conversation-model.js").ConversationModelSetResult>;
+  onChatConversationModelChanged: (h: () => void) => () => void;
+  /** `cause`: the orchestrator moved the conversation up; without one, the model could not be reached. */
   onChatFallback: (h: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
   /** Resolves to the refusal reply, never a history, when main refuses the sender. */
   chatGetHistory: () => Promise<LiveChatHistoryReply>;
@@ -712,11 +753,16 @@ export type AvePreloadApi = {
   >;
   /** `focus` steers what the summary keeps (`/compact <focus>`). */
   chatCompact: (focus?: string) => Promise<{ compacted: boolean; compactedAt: string | null; summary: string; removedMessageCount: number }>;
-  chatSessionResume: (sessionId: string) => Promise<{
+  /** `take` also brings a conversation here that is open on a paired computer or in a tile this page no longer has. */
+  chatSessionResume: (sessionId: string, options?: { take: boolean }) => Promise<{
     ok: boolean; compacted: boolean; compactedAt: string | null; removedMessageCount: number;
     error?: string;
     /** On `session-open-in-other-group`: the chat group whose loop holds the session. */
     holderChatGroupId?: string;
+    /** On the same refusal: the paired computer that has it open. */
+    heldBy?: string;
+    /** The live conversation came from another tile; this tile is told to read itself again. */
+    moved?: boolean;
   }>;
   // Checkpoint view and explicit branch actions.
   // Note: enter/branch return discriminated unions without `ok`; exit follows the
@@ -749,7 +795,6 @@ export type AvePreloadApi = {
     sessionId: string,
     toolUseId: string,
   ) => Promise<import("../../shared/line-diff.js").WriteDiffRecord | null>;
-  submitFeedback: (payload: { sessionId: string; messageIndex: number; rating: "up" | "down"; reason?: string }) => Promise<{ ok: boolean; error?: string }>;
   starredList: () => Promise<Array<{ id: string; sessionId: string; messageIndex: number; role: string; text: string; starredAt: string }>>;
   starredAdd: (entry: { sessionId?: string; messageIndex: number; role: string; text: string }) => Promise<{ ok: boolean; entry?: { id: string; sessionId: string; messageIndex: number; role: string; text: string; starredAt: string } }>;
   starredRemove: (opts: { id?: string; sessionId?: string; messageIndex?: number }) => Promise<{ ok: boolean }>;
@@ -768,7 +813,7 @@ export type AvePreloadApi = {
   memoryUpdateIndexIfUnchanged: (expectedContent: string, nextContent: string) => Promise<boolean>;
   memoryUpdateIndexSections: (sections: { urgentMemory?: string; references?: string }) => Promise<unknown>;
   memoryListSessions: (opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }>>;
-  memorySearchSessions: (q: string, opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }>>;
+  memorySearchSessions: (q: string, opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }> | SessionSearchUnanswered>;
   memoryGetAgentsMd: () => Promise<import("../../shared/agents-md-contract.js").AgentsMdGetResult>;
   memoryUpdateAgentsMd: (baseline: string, content: string) => Promise<import("../../shared/agents-md-contract.js").AgentsMdSaveResult>;
   memoryGetUserPrefs: () => Promise<string>;
@@ -823,9 +868,9 @@ export type AvePreloadApi = {
     | { ok: true; pluginId: string; localId: string; kind: "hook" | "mcpServer"; approved: boolean }
     | { ok: false; error: string; message?: string }
   >;
-  /** What the running plugin may do outside a tool call; `reviewSha256` is null when there is nothing a card could approve. */
+  /** What the running plugin does by itself; `allowedWork` is the part already allowed, and `reviewSha256` is null when nothing can allow it (nothing declared, or no pinned source). */
   getPluginBackgroundEffects: (pluginId: string) => Promise<
-    | { ok: true; pluginId: string; name: string; reviewSha256: string | null; declared: boolean; approved: boolean; effects: PluginBackgroundEffects }
+    | { ok: true; pluginId: string; name: string; reviewSha256: string | null; declared: boolean; approved: boolean; work: PluginBackgroundWork; allowedWork: PluginBackgroundWork | null }
     | { ok: false; error: string }
   >;
   /** Approve the reviewed background effects; a source or scope that changed since review answers `background-effects-review-stale`. */
@@ -833,16 +878,6 @@ export type AvePreloadApi = {
     | { ok: true; pluginId: string; reviewSha256: string }
     | { ok: false; error: string }
   >;
-  /**
-   * The first interactive launch's one card: every enabled plugin whose declared scope is not approved (`reviewSha256` is null
-   * for an unpinned source). Empty once the card was answered; `incomplete` when a plugin could not be read, so it is not answered.
-   */
-  getPluginBackgroundEffectsUpgrade: () => Promise<
-    | { ok: true; reviews: Array<{ pluginId: string; name: string; reviewSha256: string | null; effects: PluginBackgroundEffects }>; incomplete?: true }
-    | { ok: false; error: string }
-  >;
-  /** The first-launch card was answered (each Allow, or Later); later launches show no card. */
-  finishPluginBackgroundEffectsUpgrade: () => Promise<{ ok: true } | { ok: false; error: string }>;
   /**
    * Toggle a plugin active/inactive. Disable retires and unloads the active
    * generation; re-enable re-verifies the receipt and activates a fresh one.
@@ -1190,6 +1225,10 @@ export type AvePreloadApi = {
 
   getModelCatalog: () => Promise<ModelCatalogIpcResult>;
 
+  /** System facts and reduced log lines for a problem report the person posts themselves. */
+  getErrorReportContext: (scope: import("../../shared/error-report.js").ErrorReportScope, at?: number)
+    => Promise<import("../../shared/error-report.js").ErrorReportContextResult>;
+
   getAppInfo: () => Promise<{
     version: string;
     electronVersion: string;
@@ -1249,10 +1288,6 @@ export type AvePreloadApi = {
   onNotificationClicked?: (h: (payload: NotificationClickPayload) => void) => () => void;
   notifyClick?: (payload: NotificationClickPayload) => Promise<{ ok: boolean }>;
 
-  // ─── Main-window management ─────────────────────────────────────────────
-  window?: {
-    openHtmlPreview: (payload: OpenHtmlPreviewWindowPayload) => Promise<OpenHtmlPreviewWindowResult>;
-  };
   /**
    * Dev tools bridge — only useful in non-production NODE_ENV. Renderer
    * floating panel uses these to adjust token preflight threshold at
@@ -1462,10 +1497,10 @@ export type AvePermissionApi = {
   /** Read-only: the upstream proxy setting (no credential values) and the effective upstream for https://example.com. */
   updateSecuritySettings: (patch: import("../../shared/security-settings.js").SecuritySettingsPatch) => Promise<AppSettings | IpcErrorResult>;
   upstreamProxyGet: () => Promise<UpstreamProxyView | IpcErrorResult>;
-  /** MUTATING: change the upstream proxy setting; resolves to the new view or a refusal. */
+  /** MUTATING: change the proxy setting; resolves to the new view, or to a check's result with `checkOnly`, or a refusal. */
   upstreamProxySet: (patch: UpstreamProxyPatch) => Promise<
     /** `credentialsRemoved`: the stored credentials belonged to the previous proxy and were removed. */
-    | { ok: true; view: UpstreamProxyView; credentialsRemoved?: true }
+    | { ok: true; view: UpstreamProxyView; credentialsRemoved?: true; check?: ProxyCheckResult }
     | { ok: false; error: string; message: string }
     | IpcErrorResult
   >;
@@ -1526,8 +1561,9 @@ export type AvePluginConfigApi = {
     | { ok: false; error: string; message?: string }
   >;
   set: (pluginId: string, sourceToken: PluginConfigSourceToken, config: Record<string, unknown>) => Promise<
-    | { ok: true; config: PluginConfigRecord }
-    | { ok: false; error: string; message?: string }
+    /** `restartError`: the values are stored, but the extension did not restart with them. */
+    | { ok: true; config: PluginConfigRecord; restartError?: string }
+    | { ok: false; error: string; message?: string; invalidOption?: InvalidPluginConfigOption }
   >;
   /** Fetch the manifest's declarative settings schema. */
   getSchema: (pluginId: string) => Promise<
@@ -1540,7 +1576,8 @@ export type AvePluginConfigApi = {
    * stale cleartext mirror from `pluginConfigs`.
    */
   setSecret: (pluginId: string, sourceToken: PluginConfigSourceToken, key: string, value: string) => Promise<
-    | { ok: true }
+    /** `restartError`: the secret is stored, but the extension did not restart. It never holds text from the extension. */
+    | { ok: true; restartError?: string }
     | { ok: false; error: string; message?: string }
   >;
 
@@ -1731,7 +1768,6 @@ export type AveMcpApi = {
 export type RenderHtmlPayload = {
   kind: "ave.render_html";
   title?: string;
-  height: number;
   html: string;
   warnings?: string[];
 };
@@ -1916,10 +1952,12 @@ export interface AveWorkspaceApi {
   /**
    * Composer `@file` autocomplete. Only the query crosses; main walks the
    * current roots, applies the Layer-0 sensitive filter and the read-scope guard. With `folder` (the folder view's
-   * "find in this folder") main searches that one folder of a registered root and matches file names only.
+   * "find in this folder") main searches that one folder of a registered root and matches file names only. `box` names the
+   * search box: its next search cancels the one still running, which then finds nothing.
+   * `truncated`: more files match than are returned, or the listing was cut. `listingCut`: only the latter.
    */
-  searchFiles: (query: string, options?: { folder: string }) => Promise<
-    | { ok: true; matches: WorkspaceFileMatch[]; truncated: boolean }
+  searchFiles: (query: string, options?: { folder?: string; box?: string }) => Promise<
+    | { ok: true; matches: WorkspaceFileMatch[]; truncated: boolean; listingCut: boolean }
     | { ok: false; error: "unauthorized" | "invalid-query" | "settings-unreadable" | "folder-not-allowed" }
   >;
   /**
@@ -1984,6 +2022,8 @@ export interface AveUiApi {
 
 /** The preload platform bridge (`window.avePlatform`). */
 export type AvePlatformApi = {
+  /** The system of the computer this Ave runs on, also in the window of an opened computer. */
+  platform: NodeJS.Platform;
   isDarwin: boolean;
   /** Where the window buttons sit (`shared/shell-geometry.ts`). */
   windowControls: WindowControlsPlacement;

@@ -190,6 +190,27 @@ test("rejects a missing digest, corrupt bytes, invalid URL and alias headers", a
   await assert.rejects(readBytes(new Response("toolong"), 4), /exceeds 4/u);
 });
 
+test("accepts the CDN's four-hour browser cache on the latest installers only", async (t) => {
+  const rewrite = (operation, value) => {
+    const mock = fixture();
+    const path = `${FEED.origin}/${operation.key}`;
+    const served = mock.routes.get(path);
+    mock.routes.set(path, async (...args) => {
+      const response = await served(...args);
+      const headers = new Headers(response.headers);
+      headers.set("Cache-Control", value);
+      return new Response(response.body, { headers });
+    });
+    return verify(t, mock.reader);
+  };
+  const { operations } = INVENTORY.r2;
+  const alias = operations.find((operation) => operation.action === "copy");
+  const feed = operations.find((operation) => operation.action === "put" && !operation.immutable);
+  await rewrite(alias, "public, max-age=14400, must-revalidate");
+  await assert.rejects(rewrite(alias, "public, max-age=31536000, must-revalidate"), /Cache-Control mismatch/u);
+  await assert.rejects(rewrite(feed, "public, max-age=14400, must-revalidate"), /Cache-Control mismatch/u);
+});
+
 test("follows only public asset redirects and never supplies their transport with the API token", async () => {
   const { reader, routes, current } = fixture();
   const { browser_download_url: asset } = current.assets[0];

@@ -19,9 +19,10 @@ import { WorkflowUnattendedMark } from "./WorkflowUnattendedMark.js";
 import { emptyWorkflowDraft } from "./WorkflowTemplateEditor.js";
 import { WorkflowTemplateDetails } from "./workflow-template-details.js";
 import { stageDisplayName, WorkflowStageGraph } from "./workflow-template-graph.js";
+import { hostPlatform } from "../../utils/host-platform.js";
 
 function projectRootEquals(left: string | undefined, right: string | undefined): boolean {
-  return nativeProjectRootEquals(left, right, window.navigator.platform === "Win32");
+  return nativeProjectRootEquals(left, right, hostPlatform() === "win32");
 }
 
 const WORKFLOW_EXAMPLES = {

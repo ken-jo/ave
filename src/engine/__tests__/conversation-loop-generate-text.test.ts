@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
+import { finalizeAfterRoundCap } from "../turn/query-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams,
 } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
-import { MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT } from "../llm/output-token-limit.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { BACKGROUND_OUTPUT_ROOM_TOKENS, MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT } from "../llm/output-token-limit.js";
+import { generateTextForRoute, generateTextOnCachedPrefix } from "../turn/provider.js";
+import { getPreflightThreshold, getSummaryOutputLimit } from "../../shared/context-budget.js";
+import { budgetTokens, estimateTokens } from "../../shared/token-estimate.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
 class FakeProvider implements LLMProvider {
@@ -97,6 +100,18 @@ describe("ConversationLoop.generateText", () => {
     expect(result).toBe("안녕하세요");
   });
 
+  it("returns the final text when the provider takes a part back", async () => {
+    const events: StreamEvent[] = [
+      { type: "text_delta", text: "draft" },
+      { type: "text_replaced", text: "" },
+      { type: "text_delta", text: "answer" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ];
+    await expect(buildLoop(new FakeProvider(events)).generateText("prompt")).resolves.toBe("answer");
+    await expect(finalizeAfterRoundCap({ provider: new FakeProvider(events), model: "m", systemPrompt: "s", messages: [] }))
+      .resolves.toMatchObject({ text: "answer" });
+  });
+
   it("결과의 선후행 공백을 trim 한다", async () => {
     const provider = new FakeProvider([
       { type: "text_delta", text: "  답변" },
@@ -154,7 +169,10 @@ describe("ConversationLoop.generateText", () => {
       outputTokenLimit: MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT * 2,
     });
 
-    expect(provider.lastParams?.outputTokenLimit).toBe(MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT);
+    expect(provider.lastParams).toMatchObject({
+      requestedOutputTokenLimit: MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT,
+      outputTokenLimit: MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT + BACKGROUND_OUTPUT_ROOM_TOKENS,
+    });
   });
 
   it("bounds a non-Vercel stream and treats its own output-cap abort as completion", async () => {
@@ -165,10 +183,80 @@ describe("ConversationLoop.generateText", () => {
       outputTokenLimit: 12,
     });
 
-    expect(provider.lastParams?.outputTokenLimit).toBe(12);
+    expect(provider.lastParams?.outputTokenLimit).toBe(12 + BACKGROUND_OUTPUT_ROOM_TOKENS);
     expect(provider.streamClosed).toBe(true);
     expect(provider.observedOutputLimitAbort).toBe(true);
-    expect(estimateTokens(result)).toBeLessThanOrEqual(12);
+    expect(budgetTokens(result)).toBeLessThanOrEqual(12);
+  });
+
+  it.each([
+    ["a cloud model the model data does not list", { provider: "claude", model: "claude-not-listed-yet" }, 40, 800 + 8_192],
+    ["a local model with an 8k window", { provider: "ollama", contextWindow: 8_192 }, 40, 800 + 1_024],
+    ["a local model with a 4k window", { provider: "ollama", contextWindow: 4_096 }, 40, 800 + 512],
+    ["a long input on an 8k window", { provider: "ollama", contextWindow: 8_192 }, 16_000, 8_192 - 6_405],
+    ["an input that leaves less than the wanted length", { provider: "ollama", contextWindow: 8_192 }, 32_000, 800],
+    ["a model whose own output limit is lower", { provider: "openai", model: "gpt-4-turbo" }, 40, 4_096],
+    ["an output limit the person set", { provider: "openai", outputTokenLimit: 2_000 }, 40, 2_000],
+    ["an output limit the person set below the wanted length", { provider: "openai", outputTokenLimit: 500 }, 40, 800],
+    ["a local server with an unknown window", { provider: "ollama" }, 40, 800],
+    ["a local server at its default address", { provider: "lmstudio", baseUrl: "" }, 40, 800],
+    ["a local server whose loaded window may be smaller than the model's", { provider: "ollama", catalogModel: "openai/gpt-4o" }, 40, 800],
+    ["a server on the person's network with an unknown window", { provider: "openai-compatible", baseUrl: "http://192.168.0.20:8000/v1" }, 40, 800],
+  ] as const)("sends an answer of 800 tokens with the room there is: %s", async (_case, route, promptLength, sent) => {
+    const { provider: vendor, ...block } = route;
+    const settings = fakeLlmSettings({ provider: vendor });
+    Object.assign(settings.vendors[vendor], { model: "some-model" }, block);
+    const llm = settings as unknown as Parameters<typeof generateTextForRoute>[1];
+    const provider = new FakeProvider([{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }]);
+    await generateTextForRoute(provider, llm, "x".repeat(promptLength), "system", undefined, { outputTokenLimit: 800 });
+    // A fallback model has other limits, so it is asked for the wanted length alone.
+    expect(provider.lastParams).toMatchObject({ outputTokenLimit: sent, requestedOutputTokenLimit: 800 });
+  });
+
+  it.each([
+    ["leaves a compaction that fills a 32k window its margin for dense text", 32_000, 0, "x"],
+    ["leaves the same margin when the digest is Korean", 32_000, 0, "결제 모듈의 재시도 횟수는 세 번이다. "],
+    ["leaves the same margin when the digest is a table of numbers", 32_000, 0, "| 4,812.50 | 97.3% |\n"],
+    ["gives a compaction that fills a 200k window the full room", 200_000, BACKGROUND_OUTPUT_ROOM_TOKENS, "x"],
+  ])("%s", async (_case, contextWindow, room, unit) => {
+    const settings = fakeLlmSettings({ provider: "claude" });
+    Object.assign(settings.vendors.claude, { model: "claude-not-listed-yet", contextWindow });
+    const provider = new FakeProvider([{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }]);
+    const wanted = getSummaryOutputLimit(contextWindow, "vendor-setting");
+    // A digest takes up to 90% of the prompt size at which a turn compacts.
+    const digest = unit.repeat(Math.floor(getPreflightThreshold(contextWindow) * 0.9 / (estimateTokens(unit.repeat(1_000)) / 1_000)));
+    await generateTextForRoute(provider, settings as unknown as Parameters<typeof generateTextForRoute>[1], digest, "system", undefined,
+      { outputTokenLimit: wanted, rejectCutOff: true, strictLength: true });
+    expect(provider.lastParams).toMatchObject({ outputTokenLimit: wanted + room, requestedOutputTokenLimit: wanted });
+  });
+
+  it("keeps a whole answer that only runs past the wanted length, unless the length is strict", async () => {
+    const text = "word ".repeat(80).trim();
+    const loop = () => buildLoop(new FakeProvider([{ type: "text_delta", text }, { type: "message_complete", stopReason: "end_turn" }]));
+    const options = { outputTokenLimit: 50, rejectCutOff: true };
+    await expect(loop().generateText("prompt", "system", undefined, options)).resolves.toBe(text);
+    await expect(loop().generateText("prompt", "system", undefined, { ...options, strictLength: true }))
+      .rejects.toMatchObject({ name: "CutOffAnswerError" });
+  });
+
+  it("rejects an answer the provider ended at its limit when the caller needs a whole one", async () => {
+    const events: StreamEvent[] = [{ type: "text_delta", text: "- 결론부터\n- 금요일" }, { type: "message_complete", stopReason: "max_tokens" }];
+    await expect(buildLoop(new FakeProvider(events)).generateText("prompt", "system", undefined, { outputTokenLimit: 1_600, rejectCutOff: true }))
+      .rejects.toMatchObject({ name: "CutOffAnswerError", text: "- 결론부터\n- 금요일" });
+    await expect(buildLoop(new FakeProvider(events)).generateText("prompt", "system", undefined, { outputTokenLimit: 1_600 })).resolves.toContain("금요일");
+    await expect(buildLoop(new OutputCapAbortProvider()).generateText("prompt", "system", undefined, { outputTokenLimit: 5, rejectCutOff: true, strictLength: true }))
+      .rejects.toMatchObject({ name: "CutOffAnswerError" });
+  });
+
+  it("carries the cut-off request through both compaction transports", async () => {
+    const events: StreamEvent[] = [{ type: "text_delta", text: "## Goal\n보고서" }, { type: "message_complete", stopReason: "max_tokens" }];
+    const provider = new FakeProvider(events);
+    const llm = fakeLlmSettings({ model: "gpt-5.4-mini" }) as unknown as Parameters<typeof generateTextForRoute>[1];
+    const cut = { name: "CutOffAnswerError", text: "## Goal\n보고서" };
+    await expect(generateTextOnCachedPrefix(provider, llm,
+      { systemPrompt: "system", messages: [], tools: [], model: "gpt-5.4-mini" }, "summarize", undefined, 4_000, undefined, true)).rejects.toMatchObject(cut);
+    await expect(generateTextForRoute(provider, llm, "summarize", "system", undefined,
+      { outputTokenLimit: 4_000, rejectCutOff: true })).rejects.toMatchObject(cut);
   });
 
   it("still throws when the caller-owned signal aborts a capped generation", async () => {

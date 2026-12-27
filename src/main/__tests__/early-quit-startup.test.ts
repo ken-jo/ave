@@ -40,6 +40,7 @@ vi.mock("../../tools/shell-tools.js", () => ({
 vi.mock("../../permissions/os-sandbox.js", () => ({ releaseSandboxForExit: () => releaseSandbox() }));
 vi.mock("../host-instance-lock.js", () => ({ acquireHostInstanceLock: () => acquireHostInstanceLock() }));
 vi.mock("../../boot.js", () => ({ bootstrap: () => bootstrapHost() }));
+vi.mock("../../boot/desktop-environment-proxy.js", () => ({ applyEnvironmentProxy: async () => {} }));
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => createDesktopBootHost() }));
 
 function services(): AppServices {

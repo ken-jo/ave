@@ -14,14 +14,14 @@ import type { AppSettings, DeepPartial } from "../types.js";
 /** One switch: the settings path it writes, and the text that explains it. */
 interface GateRow {
   readonly path: "system.localApiServer"
-    | "features.a2aLoopbackServer"
-    | "features.a2aRemoteRouting"
-    | "features.a2aRemoteReceiver";
+    | "features.a2aLoopbackServer";
   readonly testId: string;
   readonly labelKey: string;
   readonly hintKey: string;
 }
 
+/** Remote agent routing and receiving have no switch here: they need a hub that is no longer run. Saved values and environment
+ * overrides still apply. */
 const ROWS: readonly GateRow[] = Object.freeze([
   {
     path: "system.localApiServer",
@@ -35,18 +35,6 @@ const ROWS: readonly GateRow[] = Object.freeze([
     labelKey: "localApiSurfaces.a2aLoopbackLabel",
     hintKey: "localApiSurfaces.a2aLoopbackHint",
   },
-  {
-    path: "features.a2aRemoteRouting",
-    testId: "local-api-surfaces-a2a-remote-routing",
-    labelKey: "localApiSurfaces.a2aRemoteRoutingLabel",
-    hintKey: "localApiSurfaces.a2aRemoteRoutingHint",
-  },
-  {
-    path: "features.a2aRemoteReceiver",
-    testId: "local-api-surfaces-a2a-remote-receiver",
-    labelKey: "localApiSurfaces.a2aRemoteReceiverLabel",
-    hintKey: "localApiSurfaces.a2aRemoteReceiverHint",
-  },
 ] as const);
 
 type GateState = Record<GateRow["path"], boolean>;
@@ -54,8 +42,6 @@ type GateState = Record<GateRow["path"], boolean>;
 const ALL_OFF: GateState = Object.freeze({
   "system.localApiServer": false,
   "features.a2aLoopbackServer": false,
-  "features.a2aRemoteRouting": false,
-  "features.a2aRemoteReceiver": false,
 });
 
 /**
@@ -71,10 +57,6 @@ function patchFor(path: GateRow["path"], value: boolean): DeepPartial<AppSetting
       return { system: { localApiServer: value } };
     case "features.a2aLoopbackServer":
       return { features: { a2aLoopbackServer: value } };
-    case "features.a2aRemoteRouting":
-      return { features: { a2aRemoteRouting: value } };
-    case "features.a2aRemoteReceiver":
-      return { features: { a2aRemoteReceiver: value } };
   }
 }
 
@@ -141,8 +123,6 @@ export function LocalApiSurfacesSection() {
       const nextGates = {
         "system.localApiServer": settings.system?.localApiServer === true,
         "features.a2aLoopbackServer": settings.features?.a2aLoopbackServer === true,
-        "features.a2aRemoteRouting": settings.features?.a2aRemoteRouting === true,
-        "features.a2aRemoteReceiver": settings.features?.a2aRemoteReceiver === true,
       };
       if (authorityRevision.current === 0) { latestGates.current = nextGates; setGates(nextGates); }
       setError(null);
@@ -162,8 +142,6 @@ export function LocalApiSurfacesSection() {
     latestGates.current = {
       "system.localApiServer": settings.system?.localApiServer === true,
       "features.a2aLoopbackServer": settings.features?.a2aLoopbackServer === true,
-      "features.a2aRemoteRouting": settings.features?.a2aRemoteRouting === true,
-      "features.a2aRemoteReceiver": settings.features?.a2aRemoteReceiver === true,
     };
     setGates((current) => pendingGate.current === null ? { ...latestGates.current }
       : { ...latestGates.current, [pendingGate.current]: current[pendingGate.current] });

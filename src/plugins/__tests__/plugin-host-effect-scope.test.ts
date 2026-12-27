@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { HostApiGenerationScope } from "../plugin-host-effect-scope.js";
 import type { PluginRuntimeGenerationAccess } from "../plugin-host-generation.js";
+import { surroundingSwitchOff } from "../switched-off-call.js";
 
 function generationAccess(activeGenerationId: { current: string }): PluginRuntimeGenerationAccess {
   return {
@@ -52,6 +53,18 @@ describe("HostApiGenerationScope", () => {
     scope.publish();
     await api.config.set("mode", "remote");
     expect(set).toHaveBeenCalledWith("mode", "remote");
+  });
+
+  it("lets a tool call made by a callback end with the extension's switch-off", async () => {
+    const scope = new HostApiGenerationScope("sampleportal");
+    const access = generationAccess({ current: "g1" });
+    const { signal } = new AbortController();
+    vi.mocked(access.acquireExact).mockResolvedValue({ generation: {} as never, switchedOff: signal, release: vi.fn() });
+    scope.bindGeneration(access, "g1");
+    scope.publish();
+    let seen: AbortSignal | undefined;
+    await scope.wrapCallback(() => { seen = surroundingSwitchOff(); })();
+    expect(seen).toBe(signal);
   });
 
   it("admits callbacks only for the exact active generation and disposes exact resources", async () => {

@@ -41,6 +41,20 @@ describe("extension folder read settings", () => {
     expect(screen.getByText(t("pluginDirectoryRead.active"))).toBeVisible();
   });
 
+  it.each([
+    { confinement: "off", approvalUnavailable: undefined },
+    { confinement: "on", approvalUnavailable: "plugin-read-root-holder-unavailable" as const },
+  ])("shows the section without a running holder only with confinement $confinement", async ({ approvalUnavailable }) => {
+    const request = vi.fn(async (): Promise<PluginDirectoryReadSettingsResult> => ({
+      ok: true, workerId: null, rows: [], ...(approvalUnavailable ? { approvalUnavailable } : {}),
+    }));
+    render(<PluginDirectoryReadGrants pluginId="indexer" request={request} />);
+    await waitFor(() => expect(request).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryAllByText(t("pluginDirectoryRead.title"))).toHaveLength(approvalUnavailable ? 1 : 0);
+    expect(screen.queryAllByText(t("pluginDirectoryRead.plugin-read-root-holder-unavailable"))).toHaveLength(approvalUnavailable ? 1 : 0);
+  });
+
   it("shows the failed restart when the runtime refresh arrives before the action response", async () => {
     let notify: ((payload: { pluginId: string }) => void) | undefined;
     const approval = deferred<PluginDirectoryReadSettingsResult>();

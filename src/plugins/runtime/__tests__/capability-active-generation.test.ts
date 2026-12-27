@@ -587,6 +587,27 @@ export default async function createPlugin() {
     await expect(runtime.call(consumer.toolName)).resolves.toBe("pong");
   });
 
+  it.each([true, false])("reports the start of a provider and its blocked consumer as pending until it ends (succeeds: %s)", async (succeeds) => {
+    const consumer = await writePlugin({ id: "pending-consumer", requires: { capabilities: ["calendar-source"] } });
+    const provider = await writePlugin({ id: "pending-provider", capabilities: ["calendar-source"] });
+    await writeRegistry([consumer, provider]);
+    const preparation = deferredGate();
+    const runtime = makeRuntime(false, {
+      preparePluginStart: ({ pluginId }) => pluginId === provider.id ? preparation.promise : undefined,
+    });
+    await runtime.startAll();
+    const starts = [provider.id, consumer.id].map((id) => runtime.pendingPluginStart(id));
+    expect(starts).toEqual([expect.any(Promise), expect.any(Promise)]);
+
+    if (succeeds) preparation.resolve();
+    else preparation.reject(new Error("provider preparation failed"));
+    await Promise.all(starts);
+    for (const { id } of [provider, consumer]) {
+      expect(runtime.pendingPluginStart(id)).toBeNull();
+      expect(runtime.listPluginCards().find((card) => card.id === id)).toMatchObject({ active: succeeds });
+    }
+  });
+
   it("returns from cold restartAll while a provider prepares, then admits its consumer", async () => {
     const consumer = await writePlugin({
       id: "restart-preparing-provider-consumer",

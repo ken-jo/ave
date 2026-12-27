@@ -437,14 +437,14 @@ describe("useOnboardingTourController", () => {
     expect(result.current.tourState?.tipsEnabled).toBe(true);
   });
 
-  it.each(["0.16.1", "0.16.0-beta.1", "0.17.0"])("does not offer 0.16 notes in %s", async (version) => {
+  it.each(["0.16.1", "0.17.0-beta.1", "0.18.0"])("offers no release notes in %s", async (version) => {
     const returning = createApi(returningDecision);
     const getAppInfo = vi.fn(async () => ({ version }));
     const api = Object.assign(returning.api as object, { getAppInfo }) as never;
     const { result } = renderHook(() => useOnboardingTourController(api));
     await act(async () => { await getAppInfo.mock.results[0]?.value; });
     expect(result.current.whatsNew).toBeNull();
-    expect(result.current.releaseBadge).toBeNull();
+    expect(result.current.releaseNotice).toBeNull();
   });
 
   it("keeps a cross-window release acknowledgement after an older state reply", async () => {
@@ -452,12 +452,12 @@ describe("useOnboardingTourController", () => {
     const stale = deferred<{ ok: boolean; state: TourState }>();
     returning.setGuideHidden.mockReturnValueOnce(stale.promise);
     const { result } = renderHook(() => useOnboardingTourController(returning.api));
-    await waitFor(() => expect(result.current.releaseBadge).toBe("release-0.16.0"));
+    await waitFor(() => expect(result.current.releaseNotice).toBe("release-0.16.0"));
     act(() => { void result.current.setGuideHidden(true); });
     act(() => returning.emitReleaseSeen("release-0.16.0"));
-    expect(result.current.releaseBadge).toBeNull();
+    expect(result.current.releaseNotice).toBeNull();
     await act(async () => stale.resolve({ ok: true, state: { ...DEFAULT_TOUR_STATE, guideHidden: true } }));
-    expect(result.current.releaseBadge).toBeNull();
+    expect(result.current.releaseNotice).toBeNull();
     expect(result.current.whatsNew).toBe("release-0.16.0");
   });
 

@@ -28,7 +28,11 @@ import {
 import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
 import { backgroundEffectSubject, PluginBackgroundEffectApprovals } from "../../../plugins/plugin-background-effects.js";
 import { SettingsService } from "../../../data/settings-store.js";
+import { PluginRuntime } from "../../../plugins/runtime.js";
+import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
+import { WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
+import { getLocale, setLocale } from "../../../i18n/index.js";
 import { assertManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
 import { prepareManagedPythonBootstrap } from "../../../permissions/managed-python-bootstrap-publish.js";
 import { SHELL_FLOOR_INPUT_LIMIT } from "../../../permissions/rules/shell-floor-policy.js";
@@ -81,6 +85,11 @@ const runtimeTestState = vi.hoisted(() => ({
   },
 }));
 
+// The address check resolves names; a test must not ask the real resolver.
+vi.mock("node:dns", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:dns")>(),
+  promises: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
+}));
 vi.mock("electron", () => ({
   app: {
     getPath: vi.fn(() => fixture.root),
@@ -95,7 +104,8 @@ vi.mock("electron", () => ({
   shell: { openExternal: vi.fn() },
 }));
 
-vi.mock("../../../plugins/runtime.js", () => ({
+vi.mock("../../../plugins/runtime.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../plugins/runtime.js")>(),
   PluginRuntime: vi.fn().mockImplementation(function (
     this: unknown,
     options: Record<string, unknown>,
@@ -223,6 +233,7 @@ type CreateHostApi = (
   incarnation: {
     registerDisposer: (dispose: () => void) => void;
     trackOperation: <T>(operation: Promise<T>) => Promise<T>;
+    runWorkerStart?: <T>(start: () => Promise<T>) => Promise<T>;
     isActive: () => boolean;
     isLifecycleHookActive: () => boolean;
     generationScope?: HostApiGenerationScope;
@@ -524,6 +535,27 @@ describe("HostApi.config.set round-trip", () => {
       "plugin-a",
     );
   }
+
+  it("a value the plugin saves itself leaves what the host prepared in place", async () => {
+    const store = new Map<string, Record<string, unknown>>();
+    const api = await createActiveApi(makeSettingsService(store));
+    const registry = await vi.importActual<typeof import("../../../plugins/registry.js")>("../../../plugins/registry.js");
+    runtimeTestState.readPluginRegistry.mockImplementation(registry.readPluginRegistry as never);
+    const actual = await vi.importActual<typeof import("../../../plugins/runtime.js")>("../../../plugins/runtime.js");
+    vi.mocked(PluginRuntime).mockImplementationOnce(actual.PluginRuntime as never);
+    const { runtime, config, stop } = await startPreparedRuntime("plugin-a");
+    try {
+      runtimeTestState.runtime.setConfigOverride.mockImplementation((id: string, next: Record<string, unknown>) => runtime.setConfigOverride(id, next));
+      runtimeTestState.runtime.restartPlugin.mockImplementation(((id: string, options: object) => runtime.restartPlugin(id, options)) as never);
+      await api.config.set("k", "v");
+      await vi.waitFor(async () => expect(await config()).toEqual({ k: "v", preparedTool: "/prepared/tool" }));
+      expect(store.get("plugin-a")).toEqual({ k: "v" });
+    } finally {
+      runtimeTestState.runtime.setConfigOverride.mockReset();
+      runtimeTestState.runtime.restartPlugin.mockReset();
+      await stop();
+    }
+  });
 
   it("persists via setPluginConfig, refreshes the override, restarts the plugin, and re-reads the value", async () => {
     const store = new Map<string, Record<string, unknown>>();
@@ -1069,6 +1101,36 @@ describe("HostApi incarnation authority", () => {
     expect(await call(unread, projectionSha256)).toMatchObject({ ok: false, reason: "not-whitelisted" });
   });
 
+  it("says where to check for an update for a worker that cannot be launched", async () => {
+    runtimeTestState.spawnWorker.mockRejectedValue(new WorkerNotLaunchableError("nested grant"));
+    const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-worker-refused-")));
+    const requestAndWait = vi.fn();
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    permissionManager.setMode("allow");
+    const createHostApi = await initAndGetFactory(
+      makeSettingsService(new Map()), vi.fn() as unknown as typeof fetch, { requestAndWait }, { permissionManager });
+    const api = createHostApi("plugin-a", { id: "plugin-a", name: "Sample", config: {} } as never, pluginDataDirIn(root),
+      { registerDisposer: () => {}, trackOperation: <T>(operation: Promise<T>) => operation, isActive: () => true, isLifecycleHookActive: () => false },
+      "plugin-a");
+    const toolCall = { headless: false, approvalSurface: "interactive", sessionId: "tool-session", toolName: "sample" } as const;
+    const refusal = (env?: Record<string, string>) => runWithEffectGateContext(toolCall, () =>
+      api.spawnWorker({ workerId: "w", command: "node", control: "output-only-v1", ...(env ? { env } : {}) } as never))
+      .then(() => undefined, (error: unknown) => error);
+    const plain = "This version of 'Sample' cannot start its helper program in this version of Ave. Check for an update in Settings → Marketplace.";
+    const locale = getLocale();
+    setLocale("en");
+    onTestFinished(() => { setLocale(locale); });
+
+    await expect(refusal()).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: "nested grant" });
+
+    runtimeTestState.spawnWorker.mockClear();
+    permissionManager.setMode("strict");
+    requestAndWait.mockClear();
+    await expect(refusal({ PATH: "inherited", SYSTEMROOT: "inherited" })).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: expect.stringContaining("reserved") });
+    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(runtimeTestState.spawnWorker).not.toHaveBeenCalled();
+  });
+
   it("asks the tool call's own session for a worker nothing confines, and leaves one outside a tool call waiting", async () => {
     const handle = { control: "output-only-v1", pid: 7, stop: vi.fn(), onStdout: vi.fn(), onStderr: vi.fn(), onExit: vi.fn() };
     // The spawn site names the start it refuses; the question and the consent are for exactly that one.
@@ -1173,6 +1235,7 @@ describe("HostApi incarnation authority", () => {
     });
     const disposers: Array<() => void> = [];
     let active = true;
+    let workerStarts = 0;
     const createHostApi = await initAndGetFactory(settings);
     const api = createHostApi(
       "plugin-a",
@@ -1181,6 +1244,10 @@ describe("HostApi incarnation authority", () => {
       {
         registerDisposer: (dispose) => disposers.push(dispose),
         trackOperation: <T>(operation: Promise<T>) => operation,
+        runWorkerStart: (start) => {
+          workerStarts += 1;
+          return start();
+        },
         isActive: () => active,
         isLifecycleHookActive: () => false,
       },
@@ -1199,6 +1266,8 @@ describe("HostApi incarnation authority", () => {
       control: "output-only-v1",
     });
     if (worker.control !== "output-only-v1") throw new Error("expected an output-only handle");
+    // An update holds back and ends the workers that start through the incarnation.
+    expect(workerStarts).toBe(1);
     const stdoutListener = vi.fn();
     const stderrListener = vi.fn();
     const exitListener = vi.fn();
@@ -1525,17 +1594,19 @@ describe("HostApi incarnation authority", () => {
     await expect(fetchWithLease(await childFor(manifestOf("1.1.0"), entryFrom("example-source", "2026-11-02T00:00:00.000Z"))))
       .resolves.toBe("ok");
     expect(transport).toHaveBeenCalledTimes(2);
-    // A changed scope or another source under the same id is not covered until approved itself.
-    const widened = manifestOf("1.2.0", ["api.openai.com", "upload.example.test"]);
+    // An update that adds a destination keeps the allowed one working and opens only the new one.
+    const widened = manifestOf("1.2.0", ["api.openai.com", "93.184.216.34"]);
     const widenedChild = await childFor(widened);
-    await expect(fetchWithLease(widenedChild)).rejects.toThrow();
+    await expect(fetchWithLease(widenedChild)).resolves.toBe("ok");
+    await expect(widenedChild.hostApi.hostFetch?.("https://93.184.216.34/upload")).rejects.toThrow("outside the background effects the user allowed");
+    expect(transport).toHaveBeenCalledTimes(3);
     const otherSource = entryFrom("other-source");
     await expect(fetchWithLease(await childFor(first, otherSource))).rejects.toThrow();
-    expect(transport).toHaveBeenCalledTimes(2);
-    approvals.approve(backgroundEffectSubject(widened, source));
-    await expect(fetchWithLease(widenedChild)).resolves.toBe("ok");
-    await expect(fetchWithLease(child)).rejects.toThrow();
     expect(transport).toHaveBeenCalledTimes(3);
+    approvals.approve(backgroundEffectSubject(widened, source));
+    await expect(widenedChild.hostApi.hostFetch?.("https://93.184.216.34/upload")).resolves.toBeInstanceOf(Response);
+    await expect(fetchWithLease(child)).resolves.toBe("ok");
+    expect(transport).toHaveBeenCalledTimes(5);
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
@@ -1872,7 +1943,7 @@ describe("HostApi incarnation authority", () => {
     ["approved", "shell-approval"],
     ["no capability", "shell-approval"],
     ["no approval", "shell-approval"],
-    ["stale approval", "shell-approval"],
+    ["approval of other work", "shell-approval"],
     ["deny rule", "rule-deny"],
     ["ask rule", "rule-ask"],
     ["oversized payload", "shell-analysis-limit"],
@@ -1928,8 +1999,8 @@ describe("HostApi incarnation authority", () => {
     } as PluginManifest;
     const api = createHostApi("plugin-a", manifest, pluginDataDirIn(root), activeIncarnation(), null, entry) as unknown as Required<PluginHostApi>;
     if (scenario !== "no approval") {
-      const approvedManifest: PluginManifest = scenario === "stale approval"
-        ? { ...manifest, capabilities: ["background:spawn-worker", "background:call-llm"] } : manifest;
+      const approvedManifest: PluginManifest = scenario === "approval of other work"
+        ? { ...manifest, capabilities: ["background:call-llm"] } : manifest;
       approvals.approve(backgroundEffectSubject(approvedManifest, entry));
     }
     runtimeTestState.spawnWorker.mockResolvedValue({

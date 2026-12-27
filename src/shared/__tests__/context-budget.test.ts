@@ -10,6 +10,7 @@ import {
   resolveModelContextWindow,
   resolveModelRetirement,
   resolveOutputTokenLimit,
+  resolveReasoningCanBeOff,
   resolveReasoningSupport,
   resolveRouteModelRetirement,
 } from "../context-budget.js";
@@ -887,6 +888,7 @@ describe("context limits behind a custom endpoint", () => {
       inputModalities: expect.objectContaining({ source: "model-catalog", catalogEntry: "openai/gpt-5.2" }),
       toolCall: expect.objectContaining({ source: "model-catalog", catalogEntry: "openai/gpt-5.2" }),
       reasoning: expect.objectContaining({ supported: true, source: "model-catalog", catalogEntry: "openai/gpt-5.2" }),
+      reasoningCanBeOff: true,
       imageTokenRoute: { kind: "openai" },
     });
   });
@@ -1093,6 +1095,15 @@ describe("resolveReasoningSupport — one answer for the chooser and the engine"
       .toMatchObject({ source: "endpoint-report", control: "reasoning_effort" });
     expect(resolveReasoningSupport({ vendor: "openai", model: "gpt-5.4" }))
       .toMatchObject({ supported: true, source: "model-catalog", catalogEntry: "openai/gpt-5.4", efforts: expect.arrayContaining(["high"]) });
+  });
+
+  it("knows from the list, or else from the catalog, whether reasoning can be switched off", () => {
+    const canBeOff = (vendor: "openai" | "openrouter", model: string, reported?: boolean) =>
+      resolveReasoningCanBeOff({ vendor, model, ...(reported === undefined ? {} : { reported }) });
+    // By its levels, by its switch, and not stated: no levels, no reasoning, no entry.
+    expect([canBeOff("openai", "gpt-5.4"), canBeOff("openai", "gpt-5-mini"), canBeOff("openrouter", "anthropic/claude-haiku-4.5")]).toEqual([true, false, true]);
+    expect(["deepseek/deepseek-r1", "amazon/nova-pro-v1", "lab/unlisted"].map((model) => canBeOff("openrouter", model))).toEqual([undefined, undefined, undefined]);
+    expect([canBeOff("openai", "gpt-5.4", false), canBeOff("openai", "gpt-5-mini", true)]).toEqual([false, true]);
   });
 
   it("puts the route's report on the resolved route", () => {

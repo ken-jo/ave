@@ -60,7 +60,7 @@ describe("VercelUnifiedProvider — reasoning_effort 'none' clamp (#1574)", () =
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
     await collect(
       provider.streamTurn({
         model,
@@ -116,7 +116,7 @@ describe("provider protocol for a reasoning model on a tool turn", () => {
     }));
     try {
       const { VercelUnifiedProvider } = await import("../adapter.js");
-      const provider = new VercelUnifiedProvider("openai", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+      const provider = new VercelUnifiedProvider("openai", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
       await collect(provider.streamTurn({
         model: "gpt-6.1-sol",
         systemPrompt: "sys",
@@ -176,7 +176,7 @@ describe("VercelUnifiedProvider — stream idle ceiling (#1574)", () => {
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     const events: StreamEvent[] = [];
     const drain = (async () => {
@@ -234,7 +234,7 @@ describe("VercelUnifiedProvider openai — L1/L2/L3 (mocked streamText)", () => 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     const events = await collect(
       provider.streamTurn({
@@ -297,7 +297,7 @@ describe("VercelUnifiedProvider openai — L1/L2/L3 (mocked streamText)", () => 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     const events = await collect(
       provider.streamTurn({
@@ -381,7 +381,7 @@ describe("VercelUnifiedProvider openai — L1/L2/L3 (mocked streamText)", () => 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     const events = await collect(
       provider.streamTurn({
@@ -542,7 +542,7 @@ describe("VercelUnifiedProvider openai — L1/L2/L3 (mocked streamText)", () => 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({
@@ -591,7 +591,7 @@ describe("VercelUnifiedProvider openai — L1/L2/L3 (mocked streamText)", () => 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("openai", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({
@@ -650,7 +650,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
     const provider = new VercelUnifiedProvider(
       "openai-compatible",
       "k",
-      "https://example.test/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://example.test/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     const events = await collect(
@@ -714,7 +714,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
       "openai-compatible",
       "",
       "https://stale.example/v1",
-      undefined,
+      unusedNetworkFetch,
       { getRetiredModelId: noRetirementEvidence },
       providerMetadata,
     );
@@ -770,7 +770,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
     const provider = new VercelUnifiedProvider(
       "openrouter",
       "or-key",
-      "https://openrouter.ai/api/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://openrouter.ai/api/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     await collect(
@@ -819,7 +819,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
     const provider = new VercelUnifiedProvider(
       "openai-compatible",
       "k",
-      "https://example.test/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://example.test/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     // Per-request toggles isolate concurrent users with opposite settings.
@@ -879,7 +879,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
     const provider = new VercelUnifiedProvider(
       "openai-compatible",
       "k",
-      "https://example.test/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://example.test/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     for (const thinkingBudgetTokens of [1024, 32_000]) {
@@ -934,7 +934,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
     const provider = new VercelUnifiedProvider(
       "openai-compatible",
       "k",
-      "https://example.test/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://example.test/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
     await collect(
       provider.streamTurn({
@@ -982,7 +982,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
       const provider = new VercelUnifiedProvider(
         vendor,
         "k",
-        "https://gateway.example/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+        "https://gateway.example/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
       );
 
       await collect(
@@ -1026,7 +1026,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
     const provider = new VercelUnifiedProvider(
       "openai-compatible",
       "k",
-      "https://example.test/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://example.test/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     await collect(
@@ -1079,7 +1079,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
     const provider = new VercelUnifiedProvider(
       "openai-compatible",
       "k",
-      "https://example.test/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://example.test/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     await collect(
@@ -1111,7 +1111,7 @@ describe("VercelUnifiedProvider openai-compatible", () => {
     const provider = new VercelUnifiedProvider(
       "openai-compatible",
       "k",
-      "http://router.example/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+      "http://router.example/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     const events = await collect(
@@ -1206,7 +1206,7 @@ describe("custom endpoint request protocol", () => {
     const provider = new VercelUnifiedProvider(
       "openai",
       "test-key",
-      "https://proxy.example/v1", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://proxy.example/v1", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     await collect(
@@ -1267,7 +1267,7 @@ describe("VercelUnifiedProvider — sampling params removed (CTRL simplification
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider(vendor, "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider(vendor, "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({

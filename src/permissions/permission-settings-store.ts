@@ -785,6 +785,25 @@ async function mutateAllowedDirectoriesPersist(
   return result;
 }
 
+const workspaceRootRemovedListeners = new Set<() => void>();
+
+/** Called at once after a root left the active list, before its clean-up. */
+export function onWorkspaceRootRemoved(listener: () => void): () => void {
+  workspaceRootRemovedListeners.add(listener);
+  return () => { workspaceRootRemovedListeners.delete(listener); };
+}
+
+function notifyWorkspaceRootRemoved(): void {
+  for (const listener of workspaceRootRemovedListeners) {
+    try {
+      listener();
+    } catch (err) {
+      // The clean-up of the removed root must still run.
+      log.error({ err }, "a listener failed after a workspace root was removed");
+    }
+  }
+}
+
 // Append a directory to `permissions.additionalDirectories`. Persists via writePermissionSettings. De-duplicates by exact string. Returns the post-add list (caller may show in toast).
 export async function addAllowedDirectoryPersist(
   dir: string,
@@ -818,12 +837,14 @@ export async function removeAllowedDirectoryPersist(
   dir: string,
   pathOverride?: string,
 ): Promise<string[]> {
-  return mutateAllowedDirectoriesPersist((list) => {
+  const remaining = await mutateAllowedDirectoriesPersist((list) => {
     const targetKey = allowedDirectoryKey(dir);
     return list.filter((entry) =>
       targetKey === null ? entry !== dir : allowedDirectoryKey(entry) !== targetKey,
     );
   }, pathOverride);
+  notifyWorkspaceRootRemoved();
+  return remaining;
 }
 
 export interface BeginWorkspaceRootRemovalResult {
@@ -906,6 +927,7 @@ export async function beginWorkspaceRootRemovalPersist(
     }
     result = { intent, activeDirectories, created: !existingIntent };
   }));
+  if (result !== null) notifyWorkspaceRootRemoved();
   return result;
 }
 

@@ -14,7 +14,7 @@ import { EffectBoundaryDeniedError } from "../../../permissions/effect-enforceme
 import { DependencyLaunchUnsupportedError, DependencySealMismatchError, ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../../permissions/mxc-extension-errors.js";
 import { PluginDeviceAuthError } from "../../../auth/plugin-device-auth-error.js";
 import { WorkerControlFailedError } from "../../../permissions/worker-stdio-control.js";
-import { WorkerAlreadyRunningError } from "../../../permissions/worker-spawn.js";
+import { WorkerAlreadyRunningError, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
 import { ManifestIntegrityError } from "../../../permissions/manifest-integrity.js";
 import { PluginRuntimeDetachedOperationError } from "../../runtime/detached-operation.js";
 import { CredentialLeaseError } from "../../secret-access/credential-lease-registry.js";
@@ -488,6 +488,11 @@ const ERROR_TRIGGERS: Readonly<Record<Exclude<HostApiWireErrorCode, "protocol-ve
   "worker-already-running": {
     trigger: "a worker id that is already running or stopping",
     overrides: { spawnWorker: throwing(() => new WorkerAlreadyRunningError("golden-invoker", "golden")) },
+    provoke: throughStub("spawnWorker"),
+  },
+  "worker-not-launchable": {
+    trigger: "a worker whose declared grants this host refuses at every start",
+    overrides: { spawnWorker: throwing(() => new WorkerNotLaunchableError("host-only reason", "This version of 'Golden' cannot start its helper program in this version of Ave.")) },
     provoke: throughStub("spawnWorker"),
   },
   "credential-conflict": {

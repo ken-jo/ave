@@ -14,9 +14,11 @@ import { ConversationShellRouteChangedError } from "./host-shell-execution-plan-
 // folder grant, a shell permit, terminal typing, a remembered effect grant, a remembered allow) takes that object and spends it,
 // once per kind of use.
 // The kinds an action needs are named when its card is opened; the answer can be spent on no other kind.
+import { connectionOfAnswer } from "./approval-surface-registry.js";
 import { decidePermission, isDirectRuleAsk } from "./decision-pipeline.js";
 import type { PermissionCheckResult, PermissionManager } from "./permission-manager.js";
 import type { ApprovalDecision, ApprovalGate, ApprovalRequestInput } from "./approval-gate.js";
+import { withSharedWindowsPathFacts } from "../shared/windows-boot-path-facts.js";
 
 /** The policy a card was opened under. */
 export interface AnswerEpochs { readonly epoch: string; readonly contextEpoch: string }
@@ -253,7 +255,7 @@ export async function saveStandingAnswerRule(card: PendingAnswerCard, decision: 
   if (bound.directAsk && decision.choice === "allow-session") {
     assertSaveCurrent?.();
     const saved = bound.gate.hasHumanApprovalAnswer?.(decision) === true && bound.askSubject !== undefined && bound.sessionId !== undefined &&
-      bound.manager.rememberAskRuleAnswer?.(verdict.proof, bound.action, bound.askSubject, bound.sessionId) === true;
+      bound.manager.rememberAskRuleAnswer?.(verdict.proof, bound.action, bound.askSubject, bound.sessionId, connectionOfAnswer(decision)) === true;
     if (!saved) {
       standingAnswers.delete(verdict.proof);
       return { saved: false, refusal: "Conversation approval no longer matches this invocation." };
@@ -281,7 +283,7 @@ function judgeCard(card: PendingAnswerCard, bound: BoundCard, decision: Approval
   if (!policyStands) return refused;
   let fresh: PermissionCheckResult;
   try {
-    fresh = bound.check();
+    fresh = withSharedWindowsPathFacts(() => bound.check());
   } catch {
     return { kind: "recheck-failed", reason: "Permission recheck failed during approval." };
   }

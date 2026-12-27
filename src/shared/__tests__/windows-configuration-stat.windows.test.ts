@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { closeSync, fstatSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
@@ -10,6 +10,13 @@ import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries }
 
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 const paths = useTempPaths("configuration-stat-", "settings.json");
+
+/** The file system stamps two changes within one step of its clock alike. Return once a new change gets a later stamp. */
+function passClockStep(path: string, stamp: bigint): void {
+  const probe = `${path}.clock`;
+  do writeFileSync(probe, "");
+  while (statSync(probe, { bigint: true }).ctimeNs <= stamp);
+}
 
 describe.skipIf(process.platform !== "win32")("configuration handle identity", () => {
   it("maps the native identity and change clock and detects file mutations", () => {
@@ -43,6 +50,7 @@ describe.skipIf(process.platform !== "win32")("configuration handle identity", (
       expect(handles).toBeDefined();
       expect(handles?.matches()).toBe(true);
     } finally { handles?.close(); }
+    passClockStep(path, before.ctimeNs);
     execFileSync(win32SystemBinary("icacls"), [path, "/grant", "*S-1-1-0:(R)", "/q"], { windowsHide: true, stdio: "pipe" });
     const acl = observe("acl-only");
     expect(acl.dev).toBe(before.dev);
@@ -57,6 +65,7 @@ describe.skipIf(process.platform !== "win32")("configuration handle identity", (
     const swapped = observe("rename-swap");
     expect(swapped.dev === acl.dev && swapped.ino === acl.ino && swapped.ctimeNs === acl.ctimeNs).toBe(false);
     expect(swapped.ino).not.toBe(acl.ino);
+    passClockStep(path, swapped.ctimeNs);
     writeFileSync(path, "rewritten content");
     const rewritten = observe("content-rewrite");
     expect(rewritten.dev).toBe(swapped.dev);

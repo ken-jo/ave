@@ -39,11 +39,11 @@ import { createPermissionPathEvidence, PROTECTED_ROOT_ENTRIES, resolvePathForPol
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { archiveProgram, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
+import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
-import { resolveGuestShellPath, type ShellExecutionFacts } from "../../shared/shell-execution.js";
+import { resolveGuestShellPath, type EverydayGitFacts, type ShellExecutionFacts } from "../../shared/shell-execution.js";
 import { platformHost } from "../../main/platform-host.js";
 
 class SharedPowerShellContext extends PowerShellAnalysisContext {
@@ -150,6 +150,15 @@ class PsUnreadable extends Error {}
 
 const GROUP_CLOSER: Record<PsGroup["open"], ")" | "}"> = { "(": ")", "$(": ")", "@(": ")", "{": "}", "@{": "}" };
 const WORD_END = /[\s;|&(){},'"]/;
+const NULL_VARIABLE_SET = /\$\{?(?:\w+:)?null\}?\s*(?:(?:[-+*/%]|\?\?)?=(?!=)|\+\+|--|in\b)|(?:^|[^\w-])(?:set-variable|new-variable|sv|nv)(?![\w-])|(?:^|[^\w])variable:/iu;
+
+/**
+ * PowerShell compiles `$null` as a constant and sends a redirect with an empty target to its null pipe, so `> $null` names no file.
+ * A command that tries to set `$null` keeps the reading of any other variable.
+ */
+export function mayDiscardToPowerShellNull(source: string): boolean {
+  return !NULL_VARIABLE_SET.test(source);
+}
 const MAX_DEPTH = 32;
 
 const UNSUPPORTED_ESCAPE = "unsupported escape";
@@ -170,6 +179,8 @@ class Lexer {
   private grammarRecords = 0;
   // Complete command tokens remain usable for positive effects after refusal.
   readonly readable: PsCommand[] = [];
+  private nullRedirects: boolean | undefined;
+  private readonly nullRedirectSpans: { start: number; end: number }[] = [];
   private quoteScanStart = 0;
   private quoteDelimiterUnproven = false;
   private rootPartial: PsToken[] = [];
@@ -251,6 +262,7 @@ class Lexer {
         continue;
       }
       if (char === ">") {
+        if (this.skipNullRedirect(tokens)) continue;
         this.analysis.facts.set("unproven-redirection", true);
         this.index += next === ">" ? 2 : 1;
         // Stream merges name another stream, not a filesystem target.
@@ -334,10 +346,15 @@ class Lexer {
 
   private parseGroup(open: PsGroup["open"]): PsGroup {
     const start = this.index;
+    const firstSpan = this.nullRedirectSpans.length;
     this.index += open.length;
     const body = this.parseBody(GROUP_CLOSER[open]).map((pipeline) => ({ ...pipeline, container: open }));
     if (open !== "@{" && body.some((pipeline) => pipeline.key !== undefined)) throw new PsUnreadable("unsupported assignment target");
-    return { kind: "group", raw: this.source.slice(start, this.index), open, body };
+    // The native reading of a group judges its text, which must name no more targets than its body does.
+    let raw = "";
+    let from = start;
+    for (const span of this.nullRedirectSpans.slice(firstSpan)) { raw += this.source.slice(from, span.start); from = span.end; }
+    return { kind: "group", raw: raw + this.source.slice(from, this.index), open, body };
   }
 
   private parseSingleQuoted(): PsWord {
@@ -407,6 +424,25 @@ class Lexer {
     }
     if (reason !== undefined) this.analysis.facts.set("lexer-flagged", true);
     return { ...word(this.source.slice(start, this.index), text, true, nested), reason };
+  }
+
+  /**
+   * Reads past a redirect to the bare `$null` that follows a command, with the stream number glued to it. Only one that stands
+   * after unescaped white space is read so: inside a word `>` is an ordinary character, and `one>$null` is an argument.
+   */
+  private skipNullRedirect(tokens: PsToken[]): boolean {
+    const before = /(?<!`)[ \t\r\n]([1-6*]?)$/.exec(this.source.slice(Math.max(0, this.index - 3), this.index));
+    if (!before) return false;
+    const redirect = />>?[ \t]*\$null(?=$|[ \t\r\n;|)}]|&&)/iy;
+    redirect.lastIndex = this.index;
+    if (!redirect.test(this.source)) return false;
+    this.nullRedirects ??= mayDiscardToPowerShellNull(this.source);
+    const stream = before[1] !== "";
+    if (!this.nullRedirects || tokens.length < (stream ? 2 : 1)) return false;
+    if (stream) tokens.pop();
+    this.nullRedirectSpans.push({ start: stream ? this.index - 1 : this.index, end: redirect.lastIndex });
+    this.index = redirect.lastIndex;
+    return true;
   }
 
   private parseBareword(): PsWord {
@@ -830,21 +866,23 @@ interface StaticProgram {
 
 function optionName(text: string): string { return normalizeDashes(text).toLowerCase(); }
 
-function readOnlyPatternArgv(command: PsCommand, analysis: PowerShellAnalysisContext): readonly string[] | undefined {
+/** The words of a command whose only unread words are wildcards: a filter of Get-ChildItem, or a path whose folder is written out. */
+function patternArgv(command: PsCommand, analysis: PowerShellAnalysisContext): readonly string[] | undefined {
   const head = command.tokens[0];
   if (head?.kind !== "word" || head.quoted || head.nested.length !== 0 || head.adjacent
-    || canonicalName(literalWordValue(head) ?? "") !== "get-childitem") return undefined;
+    || literalWordValue(head) === undefined) return undefined;
+  const lists = canonicalName(literalWordValue(head) ?? "") === "get-childitem";
   const argv = command.tokens.map(literalWordValue);
   let changed = false;
   for (let index = 1; index < argv.length; index++) {
     if (argv[index] !== undefined) continue;
     const previous = command.tokens[index - 1];
     const token = command.tokens[index]!;
-    const namedValue = previous?.kind === "word" && !previous.quoted
+    const namedValue = lists && previous?.kind === "word" && !previous.quoted
       && /^-(?:filter|include|exclude)$/iu.test(previous.raw);
-    const inline = token.kind === "word" && !token.quoted
+    const inline = lists && token.kind === "word" && !token.quoted
       ? /^-(filter|include|exclude):(.*)$/iu.exec(token.raw) : null;
-    const value = namedValue ? wildcardWordValue(token) : inline ? wildcardText(inline[2]!) : undefined;
+    const value = namedValue ? wildcardWordValue(token) : inline ? wildcardText(inline[2]!) : previous?.kind === "word" && /^-l/iu.test(previous.raw) ? undefined : writtenFolderWildcard(token);
     if (value === undefined || token.kind !== "word" || token.nested.length !== 0
       || token.adjacent || token.reason !== undefined) return undefined;
     argv[index] = inline ? "-" + inline[1] + ":" + value : value;
@@ -917,7 +955,7 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
         const permissionPatternArgv = only?.stages.length === 1 && only.assign.length === 0
           && !only.compound && only.key === undefined && only.container === undefined
           && analysis.facts.get("unproven-comment") !== true
-          && analysis.facts.get("unproven-background") !== true ? readOnlyPatternArgv(command, analysis) : undefined;
+          && analysis.facts.get("unproven-background") !== true ? patternArgv(command, analysis) : undefined;
         const stage: StaticStage = { command, argv, visible: command.tokens.map((token) => token.kind === "word" ? token.text : undefined), raw,
           name: argv[0] === undefined ? undefined : canonicalName(argv[0]), fedByPipeline: stageIndex > 0, pipelineId,
           proof: verified?.(argv, raw) ?? proveStaticArgv(argv, "powershell", raw, analysis.visits),
@@ -1292,6 +1330,47 @@ function staticProgramFor(parsed: ParsedPowerShellCommand): StaticProgram {
   return program;
 }
 
+export interface PowerShellTextWord { readonly text: string; readonly literal?: string }
+
+/**
+ * Every command the text holds, nested ones included. `assigned` is present when each statement may be a quoted assignment
+ * or one plain command; it names the assigned variables. Undefined when the text cannot be read exactly.
+ */
+export function readPowerShellTextCommands(command: string): {
+  commands: readonly (readonly PowerShellTextWord[])[];
+  assigned?: readonly string[];
+} | undefined {
+  const { analysisLimited, syntax } = parsePowerShellCommand(command);
+  const redirected = syntax.pipelines === null && syntax.reason === UNSUPPORTED_REDIRECTION;
+  const pipelines = redirected ? syntax.permissionPipelines : syntax.pipelines;
+  if (analysisLimited || !pipelines) return undefined;
+  const commands: PowerShellTextWord[][] = [];
+  const visit = (body: readonly PsPipeline[]): void => {
+    for (const { stages } of body) for (const { tokens } of stages) {
+      const operator = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
+      const words = operator ? tokens.slice(1) : tokens;
+      if (words[0]?.kind === "word" && !words[0].quoted) {
+        commands.push(words.map((token) => {
+          const literal = literalWordValue(token);
+          return { text: token.raw, ...(literal === undefined ? {} : { literal }) };
+        }));
+      }
+      for (const token of tokens) {
+        if (token.kind === "word") token.nested.forEach(visit);
+        // A hashtable entry is a key and a value, not a command.
+        else if (token.open !== "@{") visit(token.body);
+      }
+    }
+  };
+  visit(pipelines);
+  const plain = !redirected && pipelines.every(({ stages: [stage, ...rest], assign }) => {
+    const first = stage?.tokens[0];
+    return rest.length === 0 && first?.kind === "word" && !first.quoted && first.raw !== "&" && first.raw !== "."
+      && (assign.length === 0 || stage?.tokens.some(({ raw }) => /['"]/u.test(raw)) === true);
+  });
+  return { commands, ...(plain ? { assigned: pipelines.flatMap(({ assign }) => assign) } : {}) };
+}
+
 export function _recordPowerShellLexesForTest(): { readonly lexed: readonly string[]; stop(): void } {
   const lexed: string[] = [];
   const previous = powerShellLexObserver;
@@ -1651,7 +1730,7 @@ export function inspectPowerShellPermissionPaths(
   return withLocalityDecision(() => inspectPowerShellPermissionPathsInDecision(...args));
 }
 
-function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {
+function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   credentialStore: string | null;
@@ -1659,6 +1738,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   evidenceLimitExceeded?: true;
   /** A stage runs git init or git clone. */
   createsRepository?: true;
+  /** Nothing but everyday git work and the creation of repositories, by the rules of Allow mode. */
+  gitWorkOnly?: true;
 } {
   const parsed = asPowerShellCommand(input);
   budget.tokens.count += parsed.context.visits.grammarRecords;
@@ -1670,7 +1751,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const initialDirectory = inspectHostFiles || posix.isAbsolute(cwd) && !cwd.includes("\0") ? cwd : null;
   const shellFacts = (directory: string | null, values: Readonly<Record<string, string | undefined>>): ShellExecutionFacts => ({
     dialect: "bash", environment: values,
-    ...(!inspectHostFiles ? { guestPosixPaths: true as const, guestCwd: directory ?? undefined } : {}),
+    ...(!inspectHostFiles ? { guestPosixPaths: true as const, guestCwd: directory ?? undefined } : {}), holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit,
   });
   const evidenceForPath = createPermissionPathEvidence(cwd, undefined, { inspectHostFiles });
   const redirectFacts = parsed.facts.get("filesystem-redirections") as readonly PsRedirection[] | undefined;
@@ -1699,15 +1780,26 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   let createsRepository = fallback?.createsRepository === true;
   // Earlier stages may change environment or location; only an isolated stage can use the launch snapshot.
   const stages: PermissionStage[] = evidencePipelines ? permissionStages(evidencePipelines, program) : program.stages.map(stage => ({ stage, conditional: false }));
-  const stageEnvironment = stages.length === 1 ? environment : {};
+  // A variable an earlier stage, or the command around this one, assigned has a value nobody knows here.
+  const assigned = stages.flatMap(({ stage: { command } }) => /^\$(?:env:|\{env:)(\w+)/iu.exec((assignmentStage.get(command) ?? command).tokens[0]?.raw ?? "")?.[1] ?? []);
+  const unknown = [...Object.keys(environment).filter((name) => environment[name] === undefined), ...assigned];
+  const stageEnvironment: Readonly<Record<string, string | undefined>> = stages.length === 1 ? environment : Object.fromEntries(unknown.map((name) => [name, undefined]));
   // Names this command defines as an alias or function can run a cmdlet, so their arguments may be provider paths.
   const inlineCommandNames = inlineDefinedCommandNames(stages.map(({ stage }) => stage));
+  let gitWorkOnly = fallback === undefined && parsed.syntax.pipelines !== null && stages.length > 0 && assigned.length === 0 && (redirectFacts ?? []).length === 0;
   let currentDirectory: string | null = initialDirectory;
+  const listings: FolderListings = new Map();
   const add = (binding: FilesystemArgumentBinding, effect: "read" | "write", deleting = false, literalPath = false, directory = currentDirectory) => {
     // The FileSystem provider qualifier names the same file, so the remainder gets the ordinary floor checks.
     let value = binding.value.replace(/^(?:(?:Microsoft\.PowerShell\.Core\\)?FileSystem::)+/i, "");
     if (effect === "write" && (binding.dynamic || !literalPath && /[*?\[\]]/.test(value))) {
       unknownProtectedWrite ??= "The shell write target may resolve to a protected path.";
+    }
+    // A wildcard in a written folder is a file of that folder and each protected name it finds there; a redirect has no folder here.
+    const pattern = inspectHostFiles && directory !== null && !literalPath && !binding.dynamic && namesWrittenFolder(value) ? wildcardFilePattern(value) : undefined;
+    if (pattern) {
+      for (const file of protectedFilesFound(pattern, directory, listings, effect === "write")) add({ value: file, dynamic: false }, effect, deleting, true, directory);
+      value = pattern.folder + pattern.name + pattern.tail;
     }
     if (!isPowerShellFilesystemSyntax(value)) {
       unproven = true;
@@ -1789,7 +1881,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     for (const redirect of redirectFacts ?? []) {
       if (redirect.commandTokens !== (assignmentStage.get(parsedStage.command) ?? parsedStage.command).tokens) continue;
       const binding = permissionArgumentBinding(redirect.target, stageEnvironment);
-      if (binding) add(binding, "write");
+      if (binding && (binding.dynamic || !/[*?[\]]/.test(binding.value))) add(binding, "write");
       else unknownProtectedWrite ??= "The shell redirection target may resolve to a protected path.";
     }
     // A literal call target has the same filesystem and credential effects as
@@ -1822,8 +1914,13 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (credential === true || (credential instanceof RegExp && credential.test(stage.visible.filter((value): value is string => value !== undefined).join(" ")))) {
       credentialStore ??= "Host credential store access";
     }
+    // A tilde inside a bare word is no home folder: `HEAD~1` is a revision. A word with a path separator stays unread.
+    const revisions = stage.argv.map((value, index) => value ?? (/^[\w.^-]+~[\w.^~-]*$/u.test(stage.raw[index] ?? "") ? stage.raw[index] : undefined));
+    let gitWork = /^(?:cd|Set-Location)$/iu.test(stage.raw[0] ?? "") || isProvenGitRead(revisions);
     const implicitWrite = inspectImplicitGitWriteTargets(stage.argv, currentDirectory, stageEnvironment, (path, _label, directory, effect) => add({ value: path, dynamic: false }, effect, false, false, directory), undefined,
-      { inspectHostFiles, onRepositoryCreation: () => { createsRepository = true; } });
+      { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, written: stage.raw, onRepositoryCreation: () => { createsRepository = true; },
+        onGitWork: () => { gitWork = stage.raw[0] === "git"; } });
+    gitWorkOnly &&= gitWork && (isProvenGitRead(revisions) ? revisions : stage.argv).every((value, index) => value !== undefined || CURRENT_BRANCH.test(stage.raw[index] ?? ""));
     unknownProtectedWrite ??= implicitWrite;
     if (stage.proof.kind === "static-complete" && stage.proof.dataOnly) continue;
     // The archive programs are native binaries whose output options the native archive grammar owns.
@@ -1853,6 +1950,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
         unknownProtectedWrite ??= native.unknownProtectedWrite;
         createsRepository ||= native.createsRepository === true;
+        if (native.unresolvedFile) gitWorkOnly = false;
       }
       if (currentDirectory === null) unknownProtectedWrite ??= inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
       continue;
@@ -1930,7 +2028,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (stage.argv.some((value) => value === undefined)) unproven = true;
   }
   return { paths, unproven, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
-    ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}) };
+    ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}),
+    ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
 export function inspectPowerShellCommand(input: PowerShellCommandInput, cwd?: string, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, executionPlan?: HostShellExecutionPlan, context?: ShellFloorContext): ShellFloorSignals {
@@ -1961,6 +2060,16 @@ const PARAMETER_TOKEN = /^-([A-Za-z_?][\w-]*)(:?)([\s\S]*)$/;
 function traversalValue(token: PsToken | undefined): PowerShellTraversalValue {
   const value = token === undefined ? undefined : literalWordValue(token) ?? wildcardWordValue(token);
   return value === undefined ? { kind: "dynamic" } : { kind: "literal", value };
+}
+
+/** No home, variable, provider or drive-relative spelling, whose folder the text does not give. */
+function namesWrittenFolder(path: string): boolean {
+  return !/^(?:~|\$|[a-z]:(?![\\/])|[^\\/]{2,}:)/iu.test(path) && isPowerShellFilesystemSyntax(path);
+}
+
+function writtenFolderWildcard(token: PsToken): string | undefined {
+  const value = wildcardWordValue(token);
+  return value !== undefined && namesWrittenFolder(value) && wildcardFilePattern(value) ? value : undefined;
 }
 
 // The host AST passes an unquoted wildcard word as a literal; keep the same view so both layers agree.

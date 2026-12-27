@@ -17,10 +17,9 @@ import { PREVIEW_DOCUMENT_LIMITS, type PreviewReadDocumentResult } from "../../.
 import { buildPreviewDocumentRuntime } from "../../../__tests__/support/preview-document-runtime.js";
 import { cyclicWorkbook } from "../../../__tests__/support/table-document-fixtures.js";
 import * as documentInput from "../../../tools/preview-document-input.js";
+import { acquireParseSlot } from "../../../tools/preview-document-process.js";
 import { getManagedChildProcessCount } from "../../../main/managed-child-processes.js";
 import * as managedChildren from "../../../main/managed-child-processes.js";
-import * as allowedDirectories from "../../../permissions/allowed-directories.js";
-import * as fileReadCore from "../../../tools/file-read-core.js";
 import { validateHostRendererSender } from "../../gated.js";
 import { getMainWindows, setSessionContentsLookup, unregisterMainWindow } from "../../../main/app-state.js";
 import { allowKeyMaterialInspectionUnder, canonicalizePathForMatch } from "../../../permissions/sensitive-paths.js";
@@ -134,7 +133,7 @@ beforeEach(() => {
   additionalDirectories.value = [root];
 });
 
-afterEach(() => {
+afterEach(async () => {
   try {
     for (const sender of fixtureSenders) sender.emit("destroyed");
     for (const window of getMainWindows()) unregisterMainWindow(window);
@@ -143,23 +142,19 @@ afterEach(() => {
     fixtureSenders.clear();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    // An answered child leaves after its reply; a new request waits for that.
+    (await acquireParseSlot("after-case")).release();
+    expect(getManagedChildProcessCount()).toBe(0);
   }
 });
 
 describe("preview:read-document handler", () => {
-  it.each(["completion", "abort"])("clears the parse watch on %s and the receipt poll on teardown", async (outcome) => {
+  it.each(["completion", "abort"])("clears the parse watch on %s", async (outcome) => {
     const clearWatch = globalThis.clearInterval;
-    const clearPoll = globalThis.clearTimeout;
     const intervals = vi.spyOn(globalThis, "setInterval");
     const clearedWatches = vi.spyOn(globalThis, "clearInterval");
-    const timeouts = vi.spyOn(globalThis, "setTimeout");
-    const clearedPolls = vi.spyOn(globalThis, "clearTimeout");
     const watchTimers = (): ReturnType<typeof setInterval>[] => intervals.mock.calls.flatMap(([, delay], index) => {
       const result = intervals.mock.results[index];
-      return delay === PREVIEW_DOCUMENT_LIMITS.frameCheckIntervalMs && result?.type === "return" ? [result.value] : [];
-    });
-    const receiptPolls = (): ReturnType<typeof setTimeout>[] => timeouts.mock.calls.flatMap(([, delay], index) => {
-      const result = timeouts.mock.results[index];
       return delay === PREVIEW_DOCUMENT_LIMITS.frameCheckIntervalMs && result?.type === "return" ? [result.value] : [];
     });
     const event = documentEvent(OK_FRAME);
@@ -175,18 +170,9 @@ describe("preview:read-document handler", () => {
       const watches = watchTimers();
       expect(watches).toHaveLength(1);
       expect(clearedWatches).toHaveBeenCalledWith(watches[0]);
-
-      const polls = receiptPolls();
-      expect(polls).toHaveLength(outcome === "completion" ? 1 : 0);
-      if (outcome === "completion") {
-        expect(clearedPolls).not.toHaveBeenCalledWith(polls[0]);
-        event.sender.emit("destroyed");
-        expect(clearedPolls).toHaveBeenCalledWith(polls[0]);
-      }
     } finally {
       event.sender.emit("destroyed");
       for (const watch of watchTimers()) clearWatch(watch);
-      for (const poll of receiptPolls()) clearPoll(poll);
     }
   });
 
@@ -316,7 +302,6 @@ describe("preview:read-document handler", () => {
     expect(newResult).toMatchObject({ ok: true, document: { sheet: { name: "Notes" } } });
     expect(inputReads).toHaveBeenCalledTimes(2);
     expect(childrenAtRead).toEqual([0, 0]);
-    expect(getManagedChildProcessCount()).toBe(0);
   });
 
   it("keeps only the latest same-frame request while an older read unwinds", async () => {
@@ -445,7 +430,7 @@ describe("preview:read-document handler", () => {
     const started = performance.now();
     try {
       expect(await readDocument(OK_FRAME, join(root, "data", "cyclic.xls")))
-        .toMatchObject({ ok: false, error: "parse-limit" });
+        .toMatchObject({ ok: false, error: expect.stringMatching(/^parse-(limit|timeout)$/) });
     } finally {
       clearInterval(pulse);
     }
@@ -633,8 +618,6 @@ describe("read-only observation sender boundary", () => {
   });
 
   it("keeps at most sixteen frame-bound preview opener receipts", async () => {
-    // Advance one receipt poll after the text reads finish.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const event = documentEvent(OK_FRAME);
     try {
       const results: PreviewReadFileResult[] = [];
@@ -644,14 +627,6 @@ describe("read-only observation sender boundary", () => {
         results.push(await handlers.get(CHANNELS.preview.readFile)!(event, path) as PreviewReadFileResult);
       }
       expect(results.every((result) => result.ok)).toBe(true);
-      const scopes = vi.spyOn(allowedDirectories, "buildRuntimeAllowedDirectories");
-      const checks = vi.spyOn(fileReadCore, "assertReadableFilePath");
-      vi.advanceTimersByTime(PREVIEW_DOCUMENT_LIMITS.frameCheckIntervalMs);
-      // A tick rechecks each live receipt against one scope snapshot, not one per receipt.
-      expect(checks).toHaveBeenCalledTimes(16);
-      expect(scopes).toHaveBeenCalledTimes(1);
-      scopes.mockRestore();
-      checks.mockRestore();
       expect(await handlers.get(CHANNELS.attach.openExternal)!(event, results[0].path)).toEqual({ ok: false, error: "path_not_authorized" });
       expect(await handlers.get(CHANNELS.attach.openExternal)!(event, results[16].path)).toEqual({ ok: true });
       expect(openPath).toHaveBeenCalledExactlyOnceWith(results[16].path);

@@ -150,9 +150,9 @@ describe("main.ts — single-instance gate on app.whenReady", () => {
     const prefix = source.slice(start, source.indexOf("if (isAppQuitRequested())", start));
     class SideBrowserPolicyInstallError extends Error {}
     // Execute the actual entry-point policy barrier without importing the entry point's app-wide side effects.
-    const run = new Function("installSideBrowserPartitionPolicy", "SideBrowserPolicyInstallError", "desktopResourcePath", "projectRoot", "log", "bootstrapErrorForLog",
+    const run = new Function("installSideBrowserPartitionPolicy", "SideBrowserPolicyInstallError", "desktopResourcePath", "projectRoot", "log", "bootstrapErrorForLog", "logStartStep",
       `return async function () { ${prefix}\n return "bootstrapped"; }`);
-    const boot = (install: () => Promise<void>) => run(install, SideBrowserPolicyInstallError, () => "/resources", "/project", { error: () => {} }, (error: unknown) => error)();
+    const boot = (install: () => Promise<void>) => run(install, SideBrowserPolicyInstallError, () => "/resources", "/project", { error: () => {} }, (error: unknown) => error, () => {})();
     const failure = new Error("session unavailable");
     await expect(boot(async () => { throw failure; })).rejects.toBe(failure);
     await expect(boot(async () => { throw new SideBrowserPolicyInstallError(); })).resolves.toBe("bootstrapped");

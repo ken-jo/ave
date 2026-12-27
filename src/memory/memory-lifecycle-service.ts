@@ -6,10 +6,12 @@ import type { MemoryManager, NoteEntry, ProjectScopedMemoryOptions } from "./mem
 import type { MemoryReviewerCallOptions } from "./memory-reviewer-service.js";
 import type { MemoryUsageSummary } from "./memory-usage-log.js";
 import { MIN_MEMORY_EXPIRY_MS } from "./memory-write-decision.js";
+import { sha256Text } from "./session-repository.js";
 
 const log = createLogger("memory-lifecycle");
 
 const DEFAULT_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const UNCHANGED_REVIEW_MS = 7 * 24 * 60 * 60 * 1000;
 /** The newest memories in one scope that one pass shows the model; older ones wait for a later pass. */
 const MAX_LIFECYCLE_NOTES = 30;
 const MAX_LIFECYCLE_NOTE_CHARS = 400;
@@ -24,7 +26,7 @@ export interface MemoryLifecycleReviewer {
 
 type LifecycleStore = Pick<MemoryManager,
   | "listExpiredManagedMemories" | "listManagedMemoriesInScope" | "retireMemoryById" | "setMemoryExpiresAt"
-  | "readLifecycleLastRun" | "recordLifecycleRun">;
+  | "readLifecycleLastRun" | "recordLifecycleRun" | "idleWork">;
 
 export interface MemoryLifecycleServiceOptions {
   memoryManager: LifecycleStore;
@@ -59,11 +61,12 @@ export class MemoryLifecycleService {
   constructor(private readonly deps: MemoryLifecycleServiceOptions) {}
 
   /** Idle entry point: the global scope and the current project, each at most once per interval. */
-  async runOnIdle(project?: ProjectScopedMemoryOptions): Promise<void> {
+  async runOnIdle(project?: ProjectScopedMemoryOptions, signal?: AbortSignal): Promise<void> {
     if (this.running) return;
     const scopes: ProjectScopedMemoryOptions[] = [{}, ...(project?.projectRoot ? [{ projectRoot: project.projectRoot }] : [])];
     const work = (async () => {
       for (const scope of scopes) {
+        if (signal?.aborted) return;
         const now = this.now().getTime();
         // The cadence is stored with the memories, so a restart does not start a fresh pass on every boot.
         const last = this.deps.memoryManager.readLifecycleLastRun(scope);
@@ -77,7 +80,7 @@ export class MemoryLifecycleService {
           continue;
         }
         try {
-          const result = await this.runPass(scope);
+          const result = await this.runPass(scope, signal);
           log.info("memory lifecycle pass: expired=%d retired=%d expirySet=%d%s", result.expiredRetired, result.retired,
             result.expirySet, result.refused ? ` refused=${result.refused}` : "");
         } catch (error) {
@@ -93,20 +96,30 @@ export class MemoryLifecycleService {
     }
   }
 
-  async runPass(scope: ProjectScopedMemoryOptions): Promise<MemoryLifecyclePassResult> {
+  async runPass(scope: ProjectScopedMemoryOptions, signal?: AbortSignal): Promise<MemoryLifecyclePassResult> {
     const result: MemoryLifecyclePassResult = { expiredRetired: 0, retired: 0, expirySet: 0 };
     for (const entry of this.deps.memoryManager.listExpiredManagedMemories(scope)) {
       if (entry.pinned || !entry.id) continue;
       try {
-        await this.deps.memoryManager.retireMemoryById(entry.id, scope, { reason: "expired", decidedBy: "expired" }, "assistant");
+        const { retiredFile } = await this.deps.memoryManager.retireMemoryById(entry.id, scope, { reason: "expired", decidedBy: "expired" }, "assistant");
+        await this.recordRetired(scope, entry.id, retiredFile);
         result.expiredRetired += 1;
       } catch (error) {
         log.warn("expired memory not retired: %s", (error as Error).message);
       }
     }
 
-    const notes = this.deps.memoryManager.listManagedMemoriesInScope(scope).slice(0, MAX_LIFECYCLE_NOTES);
+    const { idleWork } = this.deps.memoryManager;
+    // A memory the person brought back stays: it is not offered again.
+    const kept = idleWork.keptMemoryIds();
+    const notes = this.deps.memoryManager.listManagedMemoriesInScope(scope)
+      .filter((note) => note.id !== undefined && !kept.has(note.id.toLowerCase())).slice(0, MAX_LIFECYCLE_NOTES);
     if (notes.length < 2) return result;
+    // Age is a reason to retire, so unchanged memories are looked at again, but once a week and not on every pass.
+    const source = `retirement:${scope.projectRoot ?? "global"}`;
+    const fingerprint = sha256Text(JSON.stringify([Math.floor(this.now().getTime() / UNCHANGED_REVIEW_MS),
+      notes.map((note) => [note.id, note.content, note.expiresAt, note.pinned])]));
+    if (idleWork.isHandled(source, fingerprint)) return result;
     const usage = this.deps.readUsage ? await this.deps.readUsage().catch((error: unknown) => {
       log.warn("memory usage not read: %s", (error as Error).message);
       return undefined;
@@ -115,6 +128,7 @@ export class MemoryLifecycleService {
     try {
       raw = await this.deps.memoryReviewer.review("retirement", buildRetirementPrompt(notes, usage, this.now()), {
         systemPrompt: "Return exactly the requested JSON object and nothing else.",
+        ...(signal ? { signal } : {}),
       });
     } catch (error) {
       // External boundary: without an answer nothing is retired, which is the safe outcome.
@@ -126,9 +140,10 @@ export class MemoryLifecycleService {
 
     for (const item of answer.retire) {
       try {
-        await this.deps.memoryManager.retireMemoryById(item.id, scope, {
+        const { retiredFile } = await this.deps.memoryManager.retireMemoryById(item.id, scope, {
           reason: item.reason, decidedBy: "memory-manager", ...(item.supersededBy ? { supersededBy: item.supersededBy } : {}),
         }, "assistant");
+        await this.recordRetired(scope, item.id, retiredFile);
         result.retired += 1;
       } catch (error) {
         log.warn("memory not retired: %s", (error as Error).message);
@@ -136,18 +151,31 @@ export class MemoryLifecycleService {
     }
     for (const item of answer.expire) {
       try {
+        const previous = notes.find((note) => note.id?.toLowerCase() === item.id)?.expiresAt;
         await this.deps.memoryManager.setMemoryExpiresAt(item.id, item.expiresAt, scope);
+        await idleWork.add({
+          kind: "expiry", memoryId: item.id, expiresAt: item.expiresAt, ...scopeOf(scope), ...(previous ? { previous } : {}),
+        });
         result.expirySet += 1;
       } catch (error) {
         log.warn("memory expiry not set: %s", (error as Error).message);
       }
     }
+    if (answer.retire.length + answer.expire.length === 0) await idleWork.markHandled(source, fingerprint);
     return result;
+  }
+
+  private async recordRetired(scope: ProjectScopedMemoryOptions, memoryId: string, retiredFile: string): Promise<void> {
+    await this.deps.memoryManager.idleWork.add({ kind: "retired", memoryId, retiredFile, ...scopeOf(scope) });
   }
 
   private now(): Date {
     return this.deps.now?.() ?? new Date();
   }
+}
+
+function scopeOf(scope: ProjectScopedMemoryOptions): { projectRoot?: string } {
+  return scope.projectRoot ? { projectRoot: scope.projectRoot } : {};
 }
 
 function buildRetirementPrompt(notes: readonly NoteEntry[], usage: MemoryUsageSummary | undefined, now: Date): string {

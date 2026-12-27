@@ -116,7 +116,7 @@ The inventory includes helper classifiers and execution-time refusals because mo
 | G05 | `src/tools/guarded-file-transfer.ts:85`, `:211`, `:249`; `src/tools/archive-entry-reader.ts:124` | Both endpoints and reached archive/tree entries checked; member traversal, overlapping roots, links, invalid destinations refuse. | S1 invalid/archive structure, S2 escape, S4 all touched boundaries; E descriptor/link race checks remain. | B04, G03; no first-target-only allow. |
 | G06 | `src/tools/invocation-execution.ts:858`, `:879`, `:923` | Late breaker turns prior allows into forced once or deny; human allow resumes automation. | S6 ordinary card, keep remainder of turn human-only; S7 response. Abort remains terminal. | C17, I03/I04. |
 | G07 | `src/tools/invocation-execution.ts:730` | Canonical fetch rechecks network rules per reached URL; denies redirects to unapproved destination. | E destination validity/rule recheck; new approval need re-enters S1/S4 network request. | F01, H05/H06. |
-| G08 | `src/tools/invocation-execution.ts:1048`, `:1471` | Runtime authorization-required result becomes terminal no-surface error and audit. | S4 sandbox escalation → S5, headless deny + no retry; R record; E handler cannot replay prior allow. | D08, G04. |
+| G08 | `src/tools/invocation-execution.ts:1048`, `:1471` | An effect refused for want of an approver becomes an error the model sees, and an audit row. | S4 sandbox escalation → S5, headless deny + no retry; R record; E handler cannot replay prior allow. | D08, G04. |
 
 ## MCP, plugin and egress decisions
 
@@ -404,7 +404,7 @@ Persisted history references: [resolver](../../src/permissions/reviewer/recently
 
 The normal merge of origin/main `7e26a6df5` includes terminal work #308 and was committed and pushed in `8e3ad3521`. The original 97 baseline mappings are preserved; these 13 records identify additional bounded regions rather than a disjoint function or branch count.
 
-Physical user PTY typing remains O. Agent `terminal_run` remains an agent tool call: central admission, deny rules, genuine forced floors, ask rules and the shared user-owned-surface choice precede exact native recipient, turn, cwd, lease and PTY effect checks. The owner-approved replacement policy is in [resolved conflicts 2 and 7](../architecture/permission-decision-tree.md#resolved-conflicts-with-existing-invariants-lead-decision-2026-10-30-from-inventory-review). Browser and terminal share one choice within an exact conversation, with no persistence or child inheritance (owner decision 2026-11-02).
+Physical user PTY typing remains O. Agent `terminal_run` remains an agent tool call: central admission, deny rules, genuine forced floors, ask rules and the shared user-owned-surface choice precede exact native recipient, turn, cwd, lease and PTY effect checks. The owner-approved replacement policy is in [the shared surface choice](../architecture/permission-decision-tree.md#shared-surface-choice). Browser and terminal share one choice within an exact conversation, with no persistence or child inheritance (owner decision 2026-11-02).
 
 | ID | Current source anchor | Disposition and retained authority | Test reference |
 | --- | --- | --- | --- |

@@ -215,6 +215,8 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["settings", CHANNELS.settings.update, [{}]],
   ["settings", CHANNELS.settings.setApiKey, ["anthropic", "k"]],
   ["settings", CHANNELS.settings.hasApiKey, ["claude"]],
+  ["settings", CHANNELS.settings.takeDamagedCopyNotice, []],
+  ["settings", CHANNELS.settings.revealDamagedCopy, []],
   ["chat", CHANNELS.starred.list, []],
   ["settings", CHANNELS.shell.openExternal, ["https://example.com/"]],
   // Plugin management — the host settings screen, not the plugin bridge.
@@ -244,6 +246,7 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   // Host identity + runtime versions. Read-only, but the response carries
   // `userDataPath` and is returned unprojected.
   ["app", CHANNELS.app.info, []],
+  ["app", CHANNELS.app.errorReportContext, [{ scope: "current" }]],
   // Work board items drive agent runs.
   ["work-board", WORK_BOARD.list, [{}]],
   ["work-board", WORK_BOARD.run, [{}]],
@@ -311,7 +314,6 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["dev", CHANNELS.dev.getPreflightStatus, []],
   // Window controls belong to the registered host BrowserWindow.
   ["window", CHANNELS.window.minimize, []],
-  ["window", CHANNELS.window.openHtmlPreview, [{ html: "<p>x</p>" }]],
   // The update scheduler's status and *Check now* (design §18.9): a check syncs every source.
   ["git-marketplace", CHANNELS.gitMarketplace.updatesStatus, []],
   ["git-marketplace", CHANNELS.gitMarketplace.updatesCheck, []],
@@ -433,7 +435,7 @@ describe("host-renderer-only IPC channels", () => {
 
     test.each(table)("%s %s does not refuse the host renderer", async (domain, channel, args) => {
       // These channels admit only a registered app window's main frame.
-      const event = domain === "chat" || domain === "preview" || domain === "tour" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
+      const event = domain === "chat" || domain === "preview" || domain === "tour" || domain === "work-board" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
         || channel === CHANNELS.workspace.readForEdit || channel === CHANNELS.workspace.saveEdit
         ? registeredHostEvent() : hostFrameEvent();
       if (channel === CHANNELS.preview.documentOpenAck) Object.assign(event.sender, { mainFrame: event.senderFrame });

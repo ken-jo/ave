@@ -114,6 +114,32 @@ describe("notice rules", () => {
     expect(result.current.visibleToast).toBeNull();
   });
 
+  it("(d) holds notices while an approval card covers the dock, and shows them with their full time after it", async () => {
+    const { result, rerender } = renderHook(({ covered }) => {
+      const notices = useStatusNotices({ defaultToastTtlMs: 1000 });
+      notices.setCovered(covered);
+      return notices;
+    }, { initialProps: { covered: false } });
+    act(() => {
+      result.current.pushToast({ severity: "warning", message: "switched provider" });
+    });
+    expect(result.current.visibleToast?.message).toBe("switched provider");
+    rerender({ covered: true });
+    expect(result.current.visibleToast).toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    rerender({ covered: false });
+    await act(async () => {
+      vi.advanceTimersByTime(900);
+    });
+    expect(result.current.visibleToast?.message).toBe("switched provider");
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(result.current.visibleToast).toBeNull();
+  });
+
   it("(d) counts a real dialog as open only while its content is shown", () => {
     const { rerender } = render(<Probe open={false} />);
     expect(screen.getByTestId("modal-open").textContent).toBe("false");

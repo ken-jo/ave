@@ -8,13 +8,13 @@ import { OnboardingDialogKindContext, registerOpenModal } from "./modal-presence
  * Modal v1 — solid card surface
  * ─────────────────────────────────────────────────────────────────────────
  *  Centered modals use a solid `bg-card` body so body text remains readable
- *  against the dimmed + blurred overlay behind. The earlier "glass" variant
+ *  against the dimmed overlay behind. The earlier "glass" variant
  *  (`bg-action-view/5`) only worked for OverlayCard which floats directly
  *  over the chat surface — over a darkened backdrop, the 5% accent tint
  *  let the dim bleed through and washed out the content.
  *
  *  Visual contract:
- *    - DialogOverlay: themed --overlay backdrop + soft blur
+ *    - DialogOverlay: themed --overlay backdrop, dim only
  *    - DialogContent: solid `bg-card` + subtle accent border so the modal
  *      still picks up the bundle accent without sacrificing legibility.
  *      OverlayCard keeps its own glass styling (still applies to routine
@@ -104,11 +104,14 @@ const DialogOverlay = React.forwardRef<
   // Radix gives the overlay an inline `pointer-events: auto`; an exiting overlay must not take the pointer (Motion: never
   // block input), and the inline style outranks the stylesheet, so the closed state is set here.
   const open = React.useContext(DialogOpenContext);
+  // The dim is the same everywhere because it is only a dim. A backdrop blur is painted over the sharp original, so on the
+  // translucent glass surfaces (rail, sidebar, title band) the text shows through its own blur, and a live page's native
+  // view below this document is not blurred at all.
   return (
     <DialogPrimitive.Overlay
       ref={ref}
       className={cn(
-        "ave-dialog-overlay fixed inset-0 z-50 bg-[hsl(var(--overlay)/0.72)] backdrop-blur-sm",
+        "ave-dialog-overlay fixed inset-0 z-50 bg-[hsl(var(--overlay)/0.72)]",
         className,
       )}
       style={open ? style : { ...style, pointerEvents: "none" }}
