@@ -355,6 +355,27 @@ function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
 }
 
 describe("memory retrieval — hybrid ranking", () => {
+  it("keeps a corroborated current match instead of a long history tail and abstains on weak long inputs", async () => {
+    const provider: MemoryEmbeddingProvider = {
+      id: "local-margin", dimensions: 2, minSimilarity: 0.82, maxSimilarityGap: 0.05, languageMargin: 0.04,
+      embed: async (texts, _signal, purpose) => texts.map((text) => {
+        if (purpose === "query") return Float32Array.of(1, 0);
+        const score = text.includes("Falcon") ? 0.83 : 0.825;
+        return Float32Array.of(score, Math.sqrt(1 - score ** 2));
+      }),
+    };
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => provider } } });
+    await save(memory, "Falcon", "The coastal route.");
+    await save(memory, "Wren", "The forest route.");
+    const options = { previousTurns: ["Wren ".repeat(180), "Wren ".repeat(180)] };
+    await memory.prepareMemoryQuery("Falcon", options);
+    await memory.startMemoryEmbeddingBackfill();
+    expect(titles(memory.selectRelevantMemories("Falcon", options))).toEqual(["Falcon"]);
+    const unrelated = Array.from({ length: 80 }, (_, i) => `the constellation${i}`).join(" ");
+    await memory.prepareMemoryQuery(unrelated);
+    expect(titles(memory.selectRelevantMemories(unrelated))).toEqual([]);
+  });
+
   it("measures the cosine window against visible notes and keeps the absolute floor", async () => {
     const provider: MemoryEmbeddingProvider = {
       id: "local-test", dimensions: 2, minSimilarity: 0.8, maxSimilarityGap: 0.03,
