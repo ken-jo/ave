@@ -433,6 +433,19 @@ describe("a message the easy model cannot take", () => {
 });
 
 describe("an easy model that cannot be reached", () => {
+  it("does not switch models after a tool call followed by a length refusal", async () => {
+    const { models, openLoop, script } = host();
+    script.push([
+      { type: "tool_call", id: "call-0", name: "read_item", input: { id: "a" } },
+      { type: "error", error: "This model's maximum context length is 4096 tokens" },
+    ]);
+    const loop = await openLoop();
+    const result = await send(loop, "Do it.");
+    expect(models).toEqual([EASY]);
+    expect(result.stopReason).toBe("context-error");
+    expect(loop.modelPick?.raised).toBeUndefined();
+  });
+
   // Ports that hold the number of a refusal, a limit or a missing model.
   it.each([["first", 1234], ["later", 1234], ["first", 4290], ["first", 4010], ["later", 41300], ["later", 14040]] as const,
   )("hands the %s message to the hard one after one try, and the conversation stays there (port %i)", async (when, port) => {
