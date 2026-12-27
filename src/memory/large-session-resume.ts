@@ -78,7 +78,8 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
   for await (const { row, start, length } of records(path, version, signal)) {
     if (isScheduleRunRecord(row)) {
       const valid = storedSchedule(row);
-      if (!valid || (scheduleBytes += length) > 8 * MIB) throw new Error("Invalid or oversized session schedule history");
+      scheduleBytes += length;
+      if (!valid || scheduleBytes > 8 * MIB) throw new Error("Invalid or oversized session schedule history");
       schedules.push(valid);
       continue;
     }
@@ -92,7 +93,10 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
       tail = [];
       tailBytes = 0;
     }
-    if (tail && (tailBytes += length) <= MAX_ROW) tail.push({ row, start });
+    if (tail) {
+      tailBytes += length;
+      if (tailBytes <= MAX_ROW) tail.push({ row, start });
+    }
   }
   if (!count || tailBytes > MAX_ROW) throw new RangeError("Session has no bounded resume context");
   async function* source() {

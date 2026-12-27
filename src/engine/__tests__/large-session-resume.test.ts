@@ -17,8 +17,8 @@ const id = "08001f8f-a6f5-4bb9-820d-df1e8366af93";
 
 async function fixture(withBoundary = true) {
   const dir = mkdtempSync(join(tmpdir(), "ave-large-resume-"));
-  const file = join(dir, "sessions", id + ".jsonl");
-  const snapshot = (n: number) => join(dir, "sessions", ".checkpoints", id, n + ".jsonl");
+  const file = join(dir, "sessions", `${id}.jsonl`);
+  const snapshot = (n: number) => join(dir, "sessions", ".checkpoints", id, `${n}.jsonl`);
   const sessions = new SessionRepository({ aveDir: dir });
   onTestFinished(async () => { sessions.closeSearchIndex(); await cleanupTmpDir(dir); });
   // Exercise the actual reader, file lock, checkpoint and journal with a small threshold.
@@ -28,9 +28,9 @@ async function fixture(withBoundary = true) {
     { role: "user", content: "saved question" },
     { role: "assistant", content: "saved answer" },
   ], { compactNum: 2, summary: "stored summary" });
-  rows.forEach((m, i) => { m.meta = { ...m.meta, messageId: "original-" + i }; });
+  rows.forEach((m, i) => { m.meta = { ...m.meta, messageId: `original-${i}` }; });
   const original = withBoundary ? rows : rows.slice(1);
-  const source = [{ role: "user", content: "한".repeat(350000) }, ...original].map(row => JSON.stringify(row)).join("\r\n") + "\n";
+  const source = `${[{ role: "user", content: "한".repeat(350000) }, ...original].map(row => JSON.stringify(row)).join("\r\n")}\n`;
   writeFileSync(file, source);
   const requests: { messages: GenericMessage[]; promptCacheKey?: string }[] = [];
   const open = async () => {
@@ -70,7 +70,7 @@ describe("large session resume", () => {
     const earlier = sessions.archivedHistoryBefore(id, reopened.getHistory().getMessages()[0]);
     expect(earlier).toBeTruthy();
     expect(sessions.loadHistoryPage(id, earlier)?.messages).toMatchObject([{ role: "user", content: "한".repeat(350000) }]);
-    expect(() => sessions.loadHistoryPage(id, earlier + "x")).toThrow("Stale");
+    expect(() => sessions.loadHistoryPage(id, `${earlier}x`)).toThrow("Stale");
     expect(reopened.getHistory().getMessages().map(m => m.content)).toEqual([
       ...rows.map(m => m.content), "new question", "new answer",
     ]);
@@ -91,7 +91,7 @@ describe("large session resume", () => {
     await expect(prepareLargeResume(loop, id, AbortSignal.abort())).rejects.toThrow();
     appendFileSync(file, "\n");
     await expect(prepareLargeResume(loop, id, new AbortController().signal)).rejects.toThrow("changed");
-    expect(readFileSync(file, "utf8") === source + "\n").toBe(true);
+    expect(readFileSync(file, "utf8") === `${source}\n`).toBe(true);
     expect(existsSync(snapshot(2))).toBe(false);
     expect(requests).toHaveLength(0);
   });

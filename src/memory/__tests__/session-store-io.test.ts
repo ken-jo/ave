@@ -147,7 +147,7 @@ it("pages complete turns on the ordinary open path without reading the full tran
   truncateSync(path, LARGE_SESSION_BYTES);
   const text = "한글🙂".repeat(30_000);
   const rows = [
-    ...Array.from({ length: 64 }, (_, i) => ({ role: "user", content: "turn " + i })),
+    ...Array.from({ length: 64 }, (_, i) => ({ role: "user", content: `turn ${i}` })),
     { role: "user", content: "start" },
     { role: "assistant", content: "", toolCalls: [{ id: "a", name: "read_file", input: {} }] },
     { kind: "schedule-run" },
@@ -155,7 +155,7 @@ it("pages complete turns on the ordinary open path without reading the full tran
     { role: "user", content: "notice", meta: { withinTurn: true } },
     { role: "assistant", content: "end" },
   ];
-  appendFileSync(path, "\n" + rows.map(row => JSON.stringify(row)).join("\r\n"));
+  appendFileSync(path, `\n${rows.map(row => JSON.stringify(row)).join("\r\n")}`);
   const deps = {
     memoryManager: { sessions },
     conversationLoop: {
@@ -169,13 +169,14 @@ it("pages complete turns on the ordinary open path without reading the full tran
   const saved = handleChatSessionHistory(deps, ID);
   expect(saved.messages.map(m => m.content)).toEqual(["start", "", text, "notice", "end"]);
   expect(handleChatGetHistory(deps).messages).toEqual(saved.messages);
-  const before = saved.historyPage!.before!;
+  const before = saved.historyPage?.before;
+  if (!before) throw new Error("Expected earlier history");
   const older = handleChatSessionHistory(deps, ID, before);
   expect(older.messages).toHaveLength(32);
   expect(older.messages[0].content).toBe("turn 32");
-  expect(older.messages.at(-1)!.index).toBeLessThan(saved.messages[0].index);
-  expect(older.messages.at(-1)!.messageId).not.toBe(saved.messages[0].messageId);
-  expect(handleChatSessionHistory(deps, ID, "x" + before).ok).toBe(false);
+  expect(older.messages.at(-1)?.index).toBeLessThan(saved.messages[0].index);
+  expect(older.messages.at(-1)?.messageId).not.toBe(saved.messages[0].messageId);
+  expect(handleChatSessionHistory(deps, ID, `x${before}`).ok).toBe(false);
   appendFileSync(path, "\n");
   expect(handleChatSessionHistory(deps, ID, before).ok).toBe(false);
   truncateSync(path, 0);

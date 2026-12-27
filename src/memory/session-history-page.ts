@@ -28,7 +28,7 @@ export function historyRevision(sessionId: string, file: BigIntStats) {
 }
 
 export function historyCursor(source: string, offset: number) {
-  return offset + "." + hash("sha256", source + ":" + offset);
+  return `${offset}.${hash("sha256", `${source}:${offset}`)}`;
 }
 
 /**
