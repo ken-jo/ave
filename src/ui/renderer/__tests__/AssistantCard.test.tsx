@@ -1,8 +1,8 @@
 import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
-import { AssistantCard } from "../components/AssistantCard.js";
+import { AnswerForCopy, AssistantCard } from "../components/AssistantCard.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { PaneChatNavigationProvider } from "../context/PaneChatNavigationContext.js";
 
@@ -229,6 +229,72 @@ describe("AssistantCard — live vs restored systemNotice (Issue #2113)", () => 
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("streaming Markdown", () => {
+  const opening = `[earlier][target]\n\n${"word ".repeat(900)}\n\n`;
+  const show = (text: string, streaming = true) => (
+    <TooltipProvider><AssistantCard entry={makeEntry({ text, streaming })} /></TooltipProvider>
+  );
+  const body = (container: HTMLElement) => {
+    const element = container.querySelector<HTMLElement>('[data-testid="assistant-message-body"]');
+    if (!element) throw new Error("Expected an assistant message");
+    return element;
+  };
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("uses the latest whole document at a fixed deadline, including references defined after tables and fences", () => {
+    vi.useFakeTimers();
+    const start = `${opening}| first | second |`;
+    const view = render(show(start));
+    const table = `${start}\n| --- | --- |\n| a | b |\n\n`;
+    view.rerender(show(`${table}\`\`\`\nunclosed`));
+    act(() => { vi.advanceTimersByTime(50); });
+    const complete = `${table}\`\`\`\nunclosed\n\`\`\`\n\n[target]: https://example.invalid/`;
+    view.rerender(show(complete));
+    expect(body(view.container).querySelector("table")).toBeNull();
+    act(() => { vi.advanceTimersByTime(30); });
+    const answer = body(view.container);
+    expect(answer.querySelectorAll("td")).toHaveLength(2);
+    expect(answer.querySelector("pre code")?.textContent).toContain("unclosed");
+    expect(answer.querySelector("a")?.getAttribute("href")).toBe("https://example.invalid/");
+    const fresh = render(show(complete));
+    expect(answer.innerHTML).toBe(body(fresh.container).innerHTML);
+  });
+
+  it("applies replacements immediately and never lets a timer overwrite the final GFM document", () => {
+    vi.useFakeTimers();
+    const view = render(show(opening));
+    view.rerender(show(`${opening}discard this`));
+    const revised = `${opening}**replacement**`;
+    view.rerender(show(revised));
+    expect(body(view.container).querySelector("strong")?.textContent).toBe("replacement");
+    const final = `${revised}\n\n~~latest~~\n\n![blocked](https://example.invalid/image.png)`;
+    view.rerender(show(final));
+    const copy = render(<AnswerForCopy entry={makeEntry({ text: final, streaming: true })} />);
+    expect(copy.container.querySelector("del")?.textContent).toBe("latest");
+    view.rerender(show(final, false));
+    const answer = body(view.container);
+    expect(answer.querySelector("del")?.textContent).toBe("latest");
+    expect(answer.querySelector("img")).toBeNull();
+    const fresh = render(show(final, false));
+    expect(answer.innerHTML).toBe(body(fresh.container).innerHTML);
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(answer.innerHTML).toBe(body(fresh.container).innerHTML);
+  });
+
+  it("keeps short streaming links clamped only while incomplete and flushes on interruption", () => {
+    vi.useFakeTimers();
+    const view = render(show("[docs](https://example.invalid"));
+    expect(body(view.container).innerHTML).not.toContain("example.invalid");
+    view.rerender(show("[docs](https://example.invalid/)"));
+    expect(body(view.container).querySelector("a")?.getAttribute("href")).toBe("https://example.invalid/");
+    view.rerender(show(opening));
+    const text = `${opening}last words`;
+    view.rerender(show(text));
+    view.rerender(<TooltipProvider><AssistantCard entry={makeEntry({ text, interrupted: true })} /></TooltipProvider>);
+    expect(body(view.container).textContent).toContain("last words");
+  });
 });
 
 describe("AssistantCard — fenced code block header", () => {

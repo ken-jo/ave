@@ -16,7 +16,7 @@ import { resolveDependencies } from "../dependency-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { raceWithAbort, raceWithTimeout } from "../../shared/abortable-deadline.js";
 import type { ValidateFunction } from "ajv";
-import { readPluginRegistry, readPluginRegistryState, repeatLockedRegistrySave, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
+import { readPluginRegistry, readPluginRegistrySnapshot, repeatLockedRegistrySave, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
 import { isTrustedRegistryManifestPath } from "../registry-manifest-trust.js";
 import { createLogger } from "../../lib/logger.js";
 import { isDevModeUnlocked } from "../../boot/dev-flags.js";
@@ -1057,7 +1057,7 @@ class SessionActivationTracker {
 // Use the shared registry-manifest trust predicate so boot and runtime accept the same paths.
 
 /** Refused registry rows remain diagnostic cards but never enter the executable load plan. */
-export type RegistryLoadRefusal = {
+type RegistryLoadRefusal = {
   pluginId: string;
   /** The resolved candidate, for the diagnostic the user is shown. Never read. */
   manifestPath: string;
@@ -1065,11 +1065,15 @@ export type RegistryLoadRefusal = {
 };
 
 /** Report untrusted registry rows through onRefused so boot can retain diagnostic cards. */
-export async function resolveManifestLoadPlan(opts: {
+type RegistryLoadOptions = {
+  initialLoad?: boolean;
+  onRefused?: (refusal: RegistryLoadRefusal) => void;
+};
+
+export async function resolveManifestLoadPlan(opts: RegistryLoadOptions & {
   manifestPaths: string[];
   registryPath?: string;
   pluginsRoot?: string;
-  onRefused?: (refusal: RegistryLoadRefusal) => void;
 }): Promise<ManifestLoadPlan[]> {
   const plans: ManifestLoadPlan[] = opts.manifestPaths.map((manifestPath) => ({
     manifestPath,
@@ -1079,7 +1083,12 @@ export async function resolveManifestLoadPlan(opts: {
     if (plans.length > 0) return plans;
     throw new Error("Either manifestPaths or registryPath must be provided.");
   }
-  const registry = await readPluginRegistry(opts.registryPath);
+  // Start without extensions on a damaged registry, but let reloads fail before retiring running plugins.
+  const registry = opts.initialLoad ? await readPluginRegistrySnapshot(opts.registryPath) : await readPluginRegistry(opts.registryPath);
+  if (!registry) {
+    log.error(`no extension was loaded: the record of installed extensions cannot be read (${opts.registryPath})`);
+    return [];
+  }
   plans.push(
     ...registry.plugins.flatMap((entry) => {
       if (entry.pendingUpdate) {
@@ -2175,12 +2184,12 @@ abstract class PluginRuntimeState {
     return this.pluginUiRevisions.get(pluginId) ?? this.markPluginUiRevision(pluginId);
   }
 
-  protected async resolveManifestLoadPlanInternal(onRefused?: (refusal: RegistryLoadRefusal) => void): Promise<ManifestLoadPlan[]> {
+  protected async resolveManifestLoadPlanInternal(options: RegistryLoadOptions = {}): Promise<ManifestLoadPlan[]> {
     return resolveManifestLoadPlan({
       manifestPaths: this.manifestPaths,
       registryPath: this.registryPath,
       pluginsRoot: this.pluginsRoot,
-      onRefused,
+      ...options,
     });
   }
 
@@ -5820,12 +5829,10 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     await this.replayPendingDirectoryReadRevocations();
     // Untrusted-path refusals never enter the load plan; create a diagnostic stub without overwriting a genuine load.
     const untrustedRegistryRows: RegistryLoadRefusal[] = [];
-    // A record that cannot be read must not keep the app from opening: nothing loads, and the file stays as it is for the user to fix.
-    const unreadable = this.registryPath !== undefined && (await readPluginRegistryState(this.registryPath)) === "unreadable";
-    if (unreadable) log.error(`no extension was loaded: the record of installed extensions cannot be read (${this.registryPath})`);
-    const loadPlan = unreadable ? [] : await this.resolveManifestLoadPlanInternal(
-      (refusal) => untrustedRegistryRows.push(refusal),
-    );
+    const loadPlan = await this.resolveManifestLoadPlanInternal({
+      initialLoad: true,
+      onRefused: (refusal) => untrustedRegistryRows.push(refusal),
+    });
     for (const refusal of untrustedRegistryRows) {
       this.markUntrustedManifestPath(refusal);
     }

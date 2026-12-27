@@ -30,7 +30,7 @@ export interface ParentMailboxEntry {
 
 interface PersistedParentMailbox {
   version: typeof MAILBOX_VERSION;
-  entries: ParentMailboxEntry[];
+  entries: readonly ParentMailboxEntry[];
 }
 
 type ParentMailboxLoadDiagnosticReason =
@@ -310,7 +310,9 @@ export class SubAgentMessageMailbox {
       if (loaded.cleanupFailed) {
         throw new Error("mailbox-cleanup-failed");
       }
-      const draft = structuredClone(loaded.state);
+      // Enqueue and peek clone at the boundary. Internal entries are never edited,
+      // so a failed write can discard just the replacement array.
+      const draft = { ...loaded.state };
       const { value, changed } = await operation(draft);
       if (changed) {
         await this.namespace.writeJson(MAILBOX_FILE, draft);
@@ -327,9 +329,10 @@ export class SubAgentMessageMailbox {
   }
   enqueue(entry: ParentMailboxEntry): Promise<ParentMailboxEnqueueResult> {
     return this.mutate<ParentMailboxEnqueueResult>(async (state) => {
+      const key = semanticMessageKey(entry);
       const duplicate = state.entries.some(
         (candidate) => candidate.id === entry.id
-          || semanticMessageKey(candidate) === semanticMessageKey(entry),
+          || (candidate.parentSessionId === entry.parentSessionId && semanticMessageKey(candidate) === key),
       );
       if (duplicate) {
         return { value: { ok: false, reason: "duplicate-message" } as const, changed: false };
@@ -356,13 +359,12 @@ export class SubAgentMessageMailbox {
         return { value: { ok: false, reason: "mailbox-char-budget" } as const, changed: false };
       }
 
-      const trackedParents = new Set(state.entries.map((candidate) => candidate.parentSessionId));
-      if (!trackedParents.has(entry.parentSessionId)
-        && trackedParents.size >= MAX_TRACKED_PARENT_MAILBOXES) {
+      if (existing.length === 0 && state.entries.length >= MAX_TRACKED_PARENT_MAILBOXES
+        && new Set(state.entries.map((candidate) => candidate.parentSessionId)).size >= MAX_TRACKED_PARENT_MAILBOXES) {
         return { value: { ok: false, reason: "tracked-parent-budget" } as const, changed: false };
       }
 
-      state.entries.push(structuredClone(entry));
+      state.entries = [...state.entries, structuredClone(entry)];
       return { value: { ok: true } as const, changed: true };
     });
   }

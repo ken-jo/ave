@@ -135,7 +135,7 @@ vi.mock("../../../plugins/plugin-paths.js", () => ({
 
 vi.mock("../../../plugins/registry.js", () => ({
   readPluginRegistry: runtimeTestState.readPluginRegistry,
-  readPluginRegistryState: async () => "readable",
+  readPluginRegistrySnapshot: runtimeTestState.readPluginRegistry,
 }));
 
 vi.mock("../plugin-runtime/grant-evidence.js", () => ({

@@ -257,6 +257,29 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 1500): Promise<vo
 }
 
 describe("MemoryManager.searchSessions", () => {
+  it("scopes two-character substring hits before applying the limit and keeps their insertion order", () => {
+    const index = new SessionSearchIndex(dir);
+    expect(index.open()).toBe(true);
+    try {
+      const row = { content: "잠시 후 머지됨 aB", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main", projectRoot: "work" } as const;
+      index.writeRebuiltSessions(() => [
+        { ...row, sessionId: "outside", projectRoot: "other" },
+        { ...row, sessionId: "automation", sessionKind: "routine" as const, routineId: "daily" },
+        { ...row, sessionId: "first" },
+        { ...row, sessionId: "unscoped", projectRoot: "" },
+        { ...row, sessionId: "second" },
+      ]);
+      for (const text of ["머지", "지됨", "Ab"]) {
+        const scope = { projectRoot: "work", limit: 2 };
+        expect(index.query(text, scope).map(hit => hit.sessionId)).toEqual(["first", "second"]);
+        expect(index.query(text, { ...scope, includeUnscoped: true }).map(hit => hit.sessionId)).toEqual(["first", "unscoped"]);
+        expect(index.query(text, { ...scope, kind: "routine", routineId: "daily" }).map(hit => hit.sessionId)).toEqual(["automation"]);
+      }
+    } finally {
+      index.close();
+    }
+  });
+
   it("returns empty array when no sessions exist", () => {
     const results = mm.sessions.searchSessions("hello");
     expect(results).toEqual([]);
@@ -532,6 +555,33 @@ describe("MemoryManager.saveImportedSession", () => {
 });
 
 describe("MemoryManager.searchSessions — index maintenance", () => {
+  it("rechecks the remembered row after a reopen, a concurrent replacement and a duplicate repair", () => {
+    const index = new SessionSearchIndex(dir);
+    const other = new SessionSearchIndex(dir);
+    expect(index.open()).toBe(true);
+    expect(other.open()).toBe(true);
+    try {
+      const row = { content: "needle", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main", sessionId: "original" } as const;
+      index.upsertSession(row);
+      expect(index.hasSession(row.sessionId)).toBe(true);
+      index.close();
+      other.writeRebuiltSessions(() => [{ ...row, sessionId: "different" }]);
+      expect(index.open()).toBe(true);
+      expect(index.hasSession(row.sessionId)).toBe(false);
+      other.upsertSession(row);
+      expect(index.hasSession(row.sessionId)).toBe(true);
+      other.writeRebuiltSessions(() => [row, { ...row, sessionId: "different" }, row]);
+      expect(index.hasSession(row.sessionId)).toBe(true);
+      index.upsertSession(row);
+      expect(index.rowCount()).toBe(2);
+      other.deleteSession(row.sessionId);
+      expect(index.hasSession(row.sessionId)).toBe(false);
+    } finally {
+      index.close();
+      other.close();
+    }
+  });
+
   it("removes a deleted session's row from the search index (no orphan hit)", async () => {
     const id = "20000000-0000-4000-8000-000000000001";
     await mm.sessions.saveSession(id, [{ role: "user", content: "ephemeral keyword body" }]);

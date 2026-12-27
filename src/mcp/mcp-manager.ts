@@ -742,9 +742,13 @@ export class McpManager {
     return servers;
   }
 
-  async connectAll(): Promise<{ connected: string[]; failed: Array<{ id: string; error: string }> }> {
+  async connectAll({ boot = false }: { boot?: boolean } = {}): Promise<{ connected: string[]; failed: Array<{ id: string; error: string }> }> {
     const shutdown = this.oauthShutdownGeneration;
-    const { servers: configs, loaded } = await this.withConfigFileLock(() => this.loadConfigFile());
+    const { servers: configs, loaded } = await this.withConfigFileLock(() => this.loadConfigFile(boot));
+    // A stopped boot cannot reconcile grants. Only Windows reconciles an empty selection on startup.
+    if (boot && (shutdown !== this.oauthShutdownGeneration || (configs.length === 0 && process.platform !== "win32"))) {
+      return { connected: [], failed: [] };
+    }
     if (loaded) await this.reconcileOAuthCredentials(configs);
     else log.warn("MCP server configuration was not loaded from its file; stored authorization cleanup skipped");
 

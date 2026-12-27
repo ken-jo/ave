@@ -3,7 +3,7 @@ import { ReportProblemButton } from "./ReportProblem.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
-import { memo, useMemo } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -37,6 +37,40 @@ function splitLegacyInterruptTail(text: string): { text: string; hadMarker: bool
 
 /** Safe overrides plus a fenced-code header (language + copy). */
 const ASSISTANT_MARKDOWN_COMPONENTS = { ...MARKDOWN_SAFE_COMPONENTS, pre: MarkdownCodeBlock };
+const Markdown = memo(ReactMarkdown);
+
+// A later definition can change a link at the very start of the answer. Keep whole-document GFM parsing, but
+// combine consecutive appends to long answers. Replacements, notices, copies and the final answer never wait.
+const LONG_ANSWER_CHARS = 4_096;
+const STREAM_FRAME_MS = 64;
+
+function useAnswerFrame(text: string, streaming: boolean): string {
+  const batch = streaming && text.length >= LONG_ANSWER_CHARS;
+  const previous = useRef<string | undefined>(undefined);
+  const publishedAt = useRef(0);
+  const [frame, setFrame] = useState<string>();
+  useLayoutEffect(() => {
+    const prior = previous.current;
+    previous.current = batch ? text : undefined;
+    if (!batch) {
+      if (prior !== undefined) setFrame(undefined);
+      return;
+    }
+    const publish = () => {
+      publishedAt.current = performance.now();
+      setFrame(text);
+    };
+    const remaining = STREAM_FRAME_MS - (performance.now() - publishedAt.current);
+    if (prior === undefined || !text.startsWith(prior) || remaining <= 0) {
+      publish();
+      return;
+    }
+    // Keep the same deadline as deltas arrive. Cleanup cancels an older pending suffix before publishing an edit.
+    const timer = setTimeout(publish, remaining);
+    return () => clearTimeout(timer);
+  }, [batch, text]);
+  return batch && frame !== undefined && text.startsWith(frame) ? frame : text;
+}
 
 function AssistantCardImpl({
   entry,
@@ -82,6 +116,7 @@ function AssistantCardImpl({
   const markdownText = noticePane
     ? t("assistantCard.conversationOpenInPane", { surface: noticePane.name })
     : answer;
+  const frame = useAnswerFrame(markdownText, !!entry.streaming && !isSystemNotice && !wasInterrupted && entry.phase !== "status");
   const hasRenderableText = markdownText.trim().length > 0;
   const hasHeaderTitle = title.trim().length > 0;
   const showHeader = actions !== undefined || isSystemNotice || wasInterrupted || (entry.streaming && hasHeaderTitle);
@@ -187,7 +222,7 @@ function AssistantCardImpl({
         data-testid="assistant-message-body"
       >
         {entry.answerSucceeded && hasRenderableText ? <GuideShownMark key={entry.messageId} milestone="reply" shown /> : null}
-        <AnswerMarkdown text={markdownText} streaming={entry.streaming} components={ASSISTANT_MARKDOWN_COMPONENTS} />
+        <AnswerMarkdown text={frame} streaming={entry.streaming} components={ASSISTANT_MARKDOWN_COMPONENTS} />
       </div>
 
       {noticePane ? (
@@ -210,9 +245,9 @@ function answerMarkdown(text: string, route: AssistantEntry["route"]): string {
 }
 
 function AnswerMarkdown({ text, streaming, components }: { text: string; streaming?: boolean; components: Components }) {
-  return <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS} urlTransform={markdownUrlTransform} components={components}>
+  return <Markdown remarkPlugins={MARKDOWN_REMARK_PLUGINS} urlTransform={markdownUrlTransform} components={components}>
     {streaming ? clampDanglingMarkdownLink(text) : text}
-  </ReactMarkdown>;
+  </Markdown>;
 }
 
 /** An answer as formatted text for a copy, without the controls of its card. */

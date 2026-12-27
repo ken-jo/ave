@@ -322,8 +322,6 @@ vi.mock("../../mcp/mcp-governance.js", () => ({
 }));
 vi.mock("../../mcp/mcp-manager.js", () => ({
   McpManager: class {
-    // One configured server, so boot reaches connectAll and its position in the order is observable.
-    loadFromConfig = vi.fn(async () => [{ id: "boot-order-stdio", transport: "stdio" }] as unknown[]);
     connectAll = vi.fn(async () => {
       h.rec("mcpConnectAll");
     });

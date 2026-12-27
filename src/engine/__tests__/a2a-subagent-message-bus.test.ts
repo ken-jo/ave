@@ -1454,6 +1454,31 @@ function createPersistedBusFixture(
 }
 
 describe("SubAgentMessageMailbox durability and bounds", () => {
+  it("isolates queued messages and publishes only successful writes in order", async () => {
+    const namespace = createInMemoryNamespace();
+    const mailbox = new SubAgentMessageMailbox(namespace.handle);
+    const first = makeCanonicalMailboxEntry("first", "original");
+    const second = makeCanonicalMailboxEntry("second", "next");
+    const other = makeCanonicalMailboxEntry("third", "other", "another-parent", "worker", "first");
+    await expect(mailbox.enqueue(first)).resolves.toEqual({ ok: true });
+    first.message.parts[0] = { text: "changed by sender" };
+    const [peeked] = await mailbox.peek("parent-session");
+    if (!peeked) throw new Error("Expected a pending message");
+    peeked.message.parts[0] = { text: "changed by reader" };
+    namespace.rejectNextWrite();
+    const failed = mailbox.acknowledge("parent-session", ["first"]);
+    const append = mailbox.enqueue(second);
+    await expect(failed).rejects.toThrow("mailbox-write-failed");
+    await expect(append).resolves.toEqual({ ok: true });
+    await expect(mailbox.enqueue(other)).resolves.toEqual({ ok: true });
+    await expect(mailbox.enqueue({ ...other, id: "fourth" })).resolves.toMatchObject({ reason: "duplicate-message" });
+    await expect(mailbox.enqueue({ ...second, id: "third", parentSessionId: "unrelated" })).resolves.toMatchObject({ reason: "duplicate-message" });
+    expect(namespace.getWriteCount()).toBe(4);
+    const reloaded = new SubAgentMessageMailbox(namespace.handle);
+    await expect(reloaded.peek("parent-session")).resolves.toEqual([makeCanonicalMailboxEntry("first", "original"), second]);
+    await expect(reloaded.peek("another-parent")).resolves.toEqual([other]);
+  });
+
   it("survives a new mailbox instance and persists acknowledgement", async () => {
     const namespace = createInMemoryNamespace();
     const first = new SubAgentMessageMailbox(namespace.handle);

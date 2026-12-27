@@ -43,7 +43,7 @@ export interface A2AAgentMailboxEntry {
 
 interface PersistedA2AAgentMailbox {
   version: typeof MAILBOX_VERSION;
-  entries: A2AAgentMailboxEntry[];
+  entries: readonly A2AAgentMailboxEntry[];
   trees: A2ATreeCounter[];
 }
 
@@ -345,7 +345,9 @@ export class A2AAgentMessageMailbox {
     const run = this.mutationTail.then(async () => {
       const loaded = await this.load();
       if (loaded.cleanupFailed) throw new Error("agent-mailbox-cleanup-failed");
-      const draft = structuredClone(loaded.state);
+      // Counters change in place. Entries are cloned on arrival and delivery,
+      // and only their array is replaced on enqueue or acknowledgement.
+      const draft = { ...loaded.state, trees: loaded.state.trees.map((tree) => ({ ...tree })) };
       const { value, changed } = await operation(draft);
       if (changed) {
         await this.namespace.writeJson(MAILBOX_FILE, draft);
@@ -380,11 +382,10 @@ export class A2AAgentMessageMailbox {
             };
           }
           let evictionIndex = -1;
+          const pendingOrigins = new Set(state.entries.map((entry) => entry.envelope.originSessionId));
           for (let index = 0; index < state.trees.length; index += 1) {
             const candidateOriginSessionId = state.trees[index]!.originSessionId;
-            const hasPendingMessage = state.entries.some((entry) =>
-              entry.envelope.originSessionId === candidateOriginSessionId);
-            if (hasPendingMessage) continue;
+            if (pendingOrigins.has(candidateOriginSessionId)) continue;
 
             let active: boolean;
             try {
@@ -451,15 +452,17 @@ export class A2AAgentMessageMailbox {
 
   enqueue(entry: A2AAgentMailboxEntry): Promise<A2AAgentMailboxEnqueueResult> {
     return this.mutate<A2AAgentMailboxEnqueueResult>(async (state) => {
+      const recipient = entry.envelope.recipientChildSessionId;
+      const key = semanticKey(entry);
       const duplicate = state.entries.some((candidate) =>
-        candidate.id === entry.id || semanticKey(candidate) === semanticKey(entry));
+        candidate.id === entry.id
+        || (candidate.envelope.recipientChildSessionId === recipient && semanticKey(candidate) === key));
       if (duplicate) {
         return { value: { ok: false, reason: "duplicate-message" } as const, changed: false };
       }
       if (entry.formattedText.length > GUIDE_MAX_CHARS) {
         return { value: { ok: false, reason: "message-too-long" } as const, changed: false };
       }
-      const recipient = entry.envelope.recipientChildSessionId;
       const existing = state.entries.filter((candidate) =>
         candidate.envelope.recipientChildSessionId === recipient);
       if (existing.length >= GUIDE_MAX_ENTRIES) {
@@ -475,7 +478,7 @@ export class A2AAgentMessageMailbox {
       ) {
         return { value: { ok: false, reason: "mailbox-char-budget" } as const, changed: false };
       }
-      state.entries.push(structuredClone(entry));
+      state.entries = [...state.entries, structuredClone(entry)];
       return { value: { ok: true } as const, changed: true };
     });
   }
