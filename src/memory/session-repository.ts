@@ -1469,10 +1469,9 @@ export class SessionRepository {
       for (const file of sessionFiles) {
         const stem = file.replace(".jsonl", "");
         if (!UUID_RE.test(stem)) continue;
-        // Keep one index handle across the bulk rebuild.
+        // The index starts empty. Skip transcripts that disappeared after enumeration.
         const input = this.sessionSearchInput(stem, this.readSessionMetadataForSearch(stem));
         if (input) this.searchIndex.upsertSession(input);
-        else this.searchIndex.deleteSession(stem);
       }
       log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
     } finally {
