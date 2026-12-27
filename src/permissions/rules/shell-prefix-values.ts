@@ -3,9 +3,12 @@ import { canonicalPowerShellName } from "./powershell-command-policy.js";
 
 // Shell executable identities used for hidden-code and floor inspection.
 export const SHELLS = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "csh", "tcsh", "pwsh", "powershell", "pwsh-preview", "cmd", "busybox"];
+// A single positional operand names a script file for these interpreters. Other interpreters
+// can take source code or even a remote database name in the same position.
+export const FILE_INTERPRETERS = ["python", "python2", "python3", "pypy", "pypy3", "ipython", "node", "nodejs"];
 // Interpreters run code the matcher cannot read. Runners retain their own complete prefixes so an explicit rule can name the intended invocation.
 export const INTERPRETERS = [
-  "python", "python2", "python3", "pypy", "pypy3", "ipython", "node", "nodejs", "deno", "bun", "tsx", "ts-node",
+  ...FILE_INTERPRETERS, "deno", "bun", "tsx", "ts-node",
   "zx", "qjs", "perl", "ruby", "irb", "php", "lua", "luajit", "osascript", "Rscript", "R", "julia", "tclsh",
   "wish", "expect", "awk", "gawk", "mawk", "nawk", "jshell", "groovy", "scala", "racket", "guile", "elixir",
   "erl", "escript", "runghc", "swift", "sqlite3", "psql", "mysql", "dc", "gdb", "lldb",

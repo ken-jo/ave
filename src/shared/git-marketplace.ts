@@ -274,8 +274,34 @@ export interface McpRuntimeView {
   command: string | null;
   args: string[];
   url: string | null;
-  env: Array<{ name: string; secret: boolean; required: boolean }>;
+  /** Fixed by the package; a secret the person enters is named in `signIn`. */
+  env: Array<{ name: string; value: string }>;
+  signIn: {
+    kind: "none" | "api-key" | "oauth" | "sso";
+    /** The environment variable or header that carries the key. */
+    keyName: string | null;
+    settings: Array<{ name: string; value: string[] }>;
+  };
+  privateNetworks: boolean;
   usesDataDir: boolean;
+}
+
+/** The part of the install window that a person's press approves. */
+export interface McpInstallReviewView {
+  next: McpRuntimeView;
+  /** Null when nothing is installed or `beforeUnknown`. */
+  before: McpRuntimeView | null;
+  /** The installed settings are not the ones the package recorded. */
+  beforeUnknown: boolean;
+  changed: boolean;
+  /** Unchanged lines may be left out. */
+  changesOnly: boolean;
+  /** Null for a server that runs elsewhere; `blocked`: isolation is required and not available. */
+  isolation: "off" | "on" | "asks" | "blocked" | null;
+  /** The press approves the server. */
+  approves: boolean;
+  /** The person reviews the new definition in Settings; false together with `approves` where a policy lists the server. */
+  needsReview: boolean;
 }
 
 export interface PackageDetailView {
@@ -325,7 +351,7 @@ export interface InstallPlanView {
   /** How the host starts hook and stdio server programs, read when this review plan was issued. */
   startConfinement: ComponentStartConfinement;
   rungs: RungView[];
-  mcp: McpRuntimeView | null;
+  mcp: McpInstallReviewView | null;
   /** Show excluded top-level folder entries; git has no exclusions here. */
   notInstalled: string[];
   /** What the extension does by itself, read from the bytes this plan installs; null when it declares nothing. */
@@ -411,7 +437,7 @@ export interface DirectMcpPreviewView {
   expiresAt: string;
   name: string;
   version: string;
-  runtime: McpRuntimeView;
+  review: McpInstallReviewView;
   options: { packages: number; remotes: number };
 }
 

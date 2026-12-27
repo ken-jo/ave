@@ -7,6 +7,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
 import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
+import { mcpIsolationCardFact } from "./pipeline/mcp-isolation-card-fact.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -174,7 +175,7 @@ import { t } from "../i18n/index.js";
 // This runner owns preparation/path policy and composes the extracted
 // LOW/MEDIUM-risk helpers. Authorization and execution/finalization are
 // delegated to their named stages below.
-import { extractTargetFilePaths, shellPathPolicyViolation, withPathFieldDefaults } from "./pipeline/path-extraction.js";
+import { extractTargetFilePaths, isRecursiveCopyRefusal, shellPathPolicyViolation, withPathFieldDefaults } from "./pipeline/path-extraction.js";
 import { withHostRouteRequirement } from "./host-route-requirement.js";
 import { canonicalFilePathEffect, scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { hasShellCommandArgument } from "../shared/shell-command-fields.js";
@@ -2177,6 +2178,7 @@ async function runToolInvocationAttempt(
                 ),
               }
             : { executionPlan: hostShellExecutionPlanAudit }),
+          ...mcpIsolationCardFact(tool),
           evaluationContext: makeDirectoryEvaluationContext({
             pathFields: reviewerPathFields,
             targetFilePaths: [outOfAllowedTarget.filePath],
@@ -2720,16 +2722,19 @@ async function runToolInvocationAttempt(
           } catch (error) {
             return await returnExecutionRouteFailure(error);
           }
-          // On the host the tool repeats this parse after consent. An unknown operand takes the
-          // analysis-limit floor, which admits it; any other unresolved shape is refused before a card.
-          if (hostShellToolName !== "powershell" || executionRoutePlan?.route === "disposable-container" || shellPathViolation.parserFailed ||
-            !isWindows || hostShellExecutionPlan?.mode !== "plain") break;
-          if (shellPathViolation.unresolvedOperand) {
-            invocationPermissionContext.shellAnalysisLimited = true;
-            invocationPermissionContext.shellUnresolvedOperand = true;
-            if (directoryAuthorization?.permission.pipelineRequest?.shellAnalysisLimited !== true) directoryAuthorization = undefined;
-            break;
-          }
+          if (executionRoutePlan?.route === "disposable-container") break;
+          if (hostShellToolName === "powershell") {
+            // On the host the tool repeats this parse after consent. An unknown operand takes the
+            // analysis-limit floor, which admits it; any other unresolved shape is refused before a card.
+            if (shellPathViolation.parserFailed || !isWindows || hostShellExecutionPlan?.mode !== "plain") break;
+            if (shellPathViolation.unresolvedOperand) {
+              invocationPermissionContext.shellAnalysisLimited = true;
+              invocationPermissionContext.shellUnresolvedOperand = true;
+              if (directoryAuthorization?.permission.pipelineRequest?.shellAnalysisLimited !== true) directoryAuthorization = undefined;
+              break;
+            }
+          } else if (hostShellToolName !== "bash" || typeof finalInput.command !== "string" ||
+            !isRecursiveCopyRefusal(finalInput.command, shellPathViolation)) break;
         }
         if (shellPathViolation.kind === "analysis-limit") {
           invocationPermissionContext.shellAnalysisLimited = true;

@@ -86,10 +86,10 @@ const previousAveHome = process.env.AVE_HOME;
 const configPath = join(testDir, "servers.json");
 const registerRuntimeApproval = vi.fn();
 const unregisterRuntimeApproval = vi.fn();
-const replaceRuntimeApprovals = vi.fn();
-const prepareRuntimeApprovals = vi.fn((predecessors, approvals) => ({
+const publishRuntimeApprovals = vi.fn();
+const prepareRuntimeApprovals = vi.fn(() => ({
   assertAdmitted: () => {},
-  publish: () => replaceRuntimeApprovals(predecessors, approvals),
+  publish: publishRuntimeApprovals,
 }));
 const scopedRuntimeApproval = vi.fn(() => ({
   applyToolNamespace: (_serverId: string, toolName: string) => toolName,
@@ -100,7 +100,6 @@ function manager(registry = new ToolRegistry()): McpManager {
     {
       registerRuntimeApproval,
       unregisterRuntimeApproval,
-      replaceRuntimeApprovals,
       prepareRuntimeApprovals,
       scopedRuntimeApproval,
       policyFingerprintApproval: () => null,
@@ -247,12 +246,14 @@ describe("plugin-owned MCP projections", () => {
       [projection],
       trust,
     );
+    expect(prepareRuntimeApprovals).toHaveBeenCalledWith([], [projection.approval]);
+    expect(publishRuntimeApprovals).not.toHaveBeenCalled();
     mgr.publishBundledGeneration(prepared);
+    expect(publishRuntimeApprovals).toHaveBeenCalledTimes(1);
     expect(mgr.getServerState(projection.serverId)).toEqual(expect.objectContaining({
       status: "connected",
       registeredTools: ["mcp_portal_read"],
     }));
-    expect(replaceRuntimeApprovals).toHaveBeenCalledWith([], [projection.approval]);
     expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ servers: [] });
   });
 

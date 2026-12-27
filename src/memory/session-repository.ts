@@ -388,6 +388,8 @@ export interface SessionMetadata {
   modelPick?: ModelPick;
   /** The person keeps the sub-agents of this conversation on the model in Settings. */
   subAgentsOnHard?: true;
+  /** A resumed conversation keeps its tool list stable even if a server went away. */
+  extensionToolsHeldBack?: true;
 }
 
 function asTerminalA2ATaskState(value: unknown): A2AProjectedTaskState | undefined {
@@ -842,6 +844,7 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     chatRoute: isChatRouteRef(raw.chatRoute) ? raw.chatRoute : undefined,
     modelPick: normalizeModelPick(raw.modelPick),
     subAgentsOnHard: raw.subAgentsOnHard === true ? true : undefined,
+    extensionToolsHeldBack: raw.extensionToolsHeldBack === true ? true : undefined,
     archivedAt: typeof raw.archivedAt === "string" ? raw.archivedAt : undefined,
     unreadSince: typeof raw.unreadSince === "string" ? raw.unreadSince : undefined,
     paneTabId: typeof raw.paneTabId === "string" && raw.paneTabId.length > 0 ? raw.paneTabId : undefined,

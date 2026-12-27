@@ -28,6 +28,8 @@ export interface ShellFloorSignals {
   ordinaryAsk?: string;
   analysisLimited?: true;
   exactLiteralEvaluation?: true;
+  /** Only the direct executable lacks a grammar. This is still unproven for rules and host execution. */
+  unregisteredProgramOnly?: true;
   /** Limited only by the protected-write backstop: the path reading still runs, so a protected write it resolves keeps its own floor. */
   protectedWriteBackstop?: true;
 }

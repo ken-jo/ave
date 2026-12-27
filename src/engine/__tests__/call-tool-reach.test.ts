@@ -7,11 +7,10 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { createToolSearchTool } from "../../tools/tool-search.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
-import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { SubAgentRunner } from "../subagent-runner.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
-import { makeBasicConversationLoopDeps, makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, makeTurnJournalStore, ENOUGH_TO_HOLD_BACK } from "./support/conversation-loop-fixtures.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 
 const previousLocale = getLocale();
@@ -51,7 +50,7 @@ function start(calls: { name: string; input: Record<string, unknown> }[], extra:
   toolRegistry.register(createCallTool());
   toolRegistry.register(tool("record_read"));
   // Over the exposure limit, so that extension tools are not in the list.
-  for (let index = 0; index < EAGER_TOOL_EXPOSURE_CEILING; index++) toolRegistry.register(tool(`filler_${index}`));
+  for (let index = 0; index < ENOUGH_TO_HOLD_BACK; index++) toolRegistry.register(tool(`filler_${index}`));
   for (const each of extra) toolRegistry.register(each);
   const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, ...deps }));
   const results = () => loop.getHistory().getMessages().flatMap((row) => row.role === "tool_result" ? [String(row.content)] : []);

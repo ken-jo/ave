@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpServerConfig } from "../../../mcp/types.js";
 import { PluginArtifactStore } from "../../../plugins/plugin-artifact-store.js";
 import type { ResolvedMcpServer } from "../../resolve/mcp.js";
-import { assertInstalledMcpFilesIntact, McpInstaller, mcpInstallOrigins } from "../mcp-installer.js";
+import { assertInstalledMcpFilesIntact, installedMcpFolders, McpInstaller, mcpInstallOrigins } from "../mcp-installer.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import { AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../../shared/ave-home.js";
 import { hasMarketplaceInstallInFlight } from "../install-lifecycle.js";
@@ -38,16 +38,20 @@ class FakeManager {
   validateConfig(config: McpServerConfig) {
     return this.blocked.has(config.id) ? { valid: false as const, reason: `Unapproved server: '${config.id}'`, layer: 1 } : { valid: true as const };
   }
+  policyFileRefuses() { return true; }
+  serverLimitReached() { return null; }
+  async reviewInstall() { return { isolation: "off" as const, approves: true, needsReview: false, inUse: false }; }
+  async matchesInstallRecord() { return true; }
   async getConfigs() {
     return [...this.configs.values()];
   }
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }) {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void> }) {
     if (this.failNextAdd) {
       this.failNextAdd = false;
       throw new Error("connect refused");
     }
     if (this.configs.has(config.id) && !transaction?.replaceExisting) throw new Error(`${config.id} exists`);
-    await transaction?.afterSave();
+    await transaction?.afterSave?.();
     this.configs.set(config.id, config);
     const warning = this.disconnectedNextAdd;
     this.disconnectedNextAdd = null;
@@ -137,8 +141,8 @@ describe("McpInstaller", () => {
       installUnbound: () => installer.installUnbound("weather", { transport: "http", url: "https://weather.example/mcp" }),
       uninstall: () => installer.uninstall("notes", { removeData: true }),
     };
-    const reads = ["baseline", "admit", "list"];
-    const internal = ["serial", "dataDir", "configFor", "write", "owned", "swapConfig", "apply", "register"];
+    const reads = ["baseline", "admit", "review", "list"];
+    const internal = ["serial", "runtimeOf", "dataDir", "configFor", "admitConfig", "write", "owned", "swapConfig", "apply", "register"];
     expect(Object.getOwnPropertyNames(McpInstaller.prototype).filter((name) => name !== "constructor").sort())
       .toEqual([...reads, ...internal, ...Object.keys(mutators)].sort());
     setAppRelaunchRequested(true);
@@ -208,7 +212,7 @@ describe("McpInstaller", () => {
     const held = new Promise<void>((resolve) => { release = resolve; });
     const started = new Promise<void>((resolve) => { entered = resolve; });
     vi.spyOn(manager, "addConfig").mockImplementationOnce(async (_config, transaction) => {
-      await transaction?.afterSave(); entered(); await held; return { connected: true };
+      await transaction?.afterSave?.(); entered(); await held; return { connected: true };
     });
     const pending = installer.install(resolved("1.0.0"), { switchSource: false });
     try {
@@ -235,6 +239,47 @@ describe("McpInstaller", () => {
     expect((await stat(join(home, "mcp-data", "notes"))).isDirectory()).toBe(true);
     expect(await installer.list()).toEqual([{ kind: "mcp", name: "notes", version: "1.0.0", sourceId: "acme", originCommit: SNAPSHOT }]);
     expect(await mcpInstallOrigins(recordsPath())()).toEqual([{ kind: "mcp", name: "notes", sourceId: "acme", commit: SNAPSHOT }]);
+  });
+
+  it.each([["with its own files", { files: serverZip("#!/bin/sh\n") }], ["started by npx", {}]])(
+    "names the folders of an installed package %s, and of no other server", async (_kind, options) => {
+      await installer.install(resolved("1.0.0", options), { switchSource: false });
+      const config = manager.configs.get("notes");
+      if (!config) throw new Error("not installed");
+      const data = join(home, "mcp-data", "notes");
+      // Windows hands on the program folder with the verified package.
+      const program = "files" in options && process.platform !== "win32" ? { program: join(home, "mcp", "notes") } : {};
+      await expect(installedMcpFolders(home, config)).resolves.toEqual({ data, ...program });
+      // Added by hand: under another name, then under the package's name while its record is still there, then after its removal.
+      await expect(installedMcpFolders(home, { ...config, id: "mine" })).resolves.toBeUndefined();
+      await expect(installedMcpFolders(home, { id: "notes", transport: "stdio", command: "node", args: ["mine.js"] })).resolves.toBeUndefined();
+      await installer.uninstall("notes", { removeData: false });
+      expect(existsSync(data)).toBe(true);
+      await expect(installedMcpFolders(home, config)).resolves.toBeUndefined();
+    });
+
+  it("leaves a server whose id no package can have alone when the install records do not parse", async () => {
+    await installer.install(resolved("1.0.0"), { switchSource: false });
+    await writeFile(recordsPath(), "{not json");
+    await expect(installedMcpFolders(home, { id: "My Server", transport: "stdio", command: "node", args: ["mine.js"] })).resolves.toBeUndefined();
+  });
+
+  it("names the data folder for the starts an install makes itself: the first, an update and its roll-back", async () => {
+    const starts: unknown[] = [];
+    const add = manager.addConfig.bind(manager);
+    vi.spyOn(manager, "addConfig").mockImplementation(async (config, transaction) => {
+      starts.push([config.transport === "stdio" && config.args, await installedMcpFolders(home, config)]);
+      return add(config, transaction);
+    });
+    const start = (version: string) => {
+      const { runtime } = resolved(version);
+      return [runtime.transport === "stdio" && runtime.args, { data: join(home, "mcp-data", "notes") }];
+    };
+    await installer.install(resolved("1.0.0"), { switchSource: false });
+    manager.failNextAdd = true;
+    await expect(installer.install(resolved("2.0.0"), { switchSource: false })).rejects.toThrow("connect refused");
+    // Windows replaces the server in one step and has nothing to start again.
+    expect(starts).toEqual([start("1.0.0"), start("2.0.0"), ...(process.platform === "win32" ? [] : [start("1.0.0")])]);
   });
 
   it("refuses to mark executable a zip entry that extraction did not write as named, and registers nothing", async () => {

@@ -40,6 +40,24 @@ describe("historyToEntries", () => {
     expect(JSON.stringify(entries)).not.toContain("host re-prompt");
   });
 
+  it("keeps consecutive rounds separate when a host exits after reasoning but before any answer", () => {
+    const entries = historyToEntries([
+      historyMessage("user", 0, "Start"),
+      historyMessage("assistant", 1, "First answer", { thought: "First plan", createdAt: 1_000 }),
+      historyMessage("assistant", 2, "", {
+        thought: "Next plan", interrupted: true, interruptedBy: "host-exit", createdAt: 2_000,
+      }),
+    ]);
+
+    expect(entries).toMatchObject([
+      { kind: "user", text: "Start" },
+      { kind: "reasoning", text: "First plan", streaming: false },
+      { kind: "assistant", text: "First answer", createdAt: 1_000 },
+      { kind: "reasoning", text: "Next plan", streaming: false },
+      { kind: "assistant", text: "", createdAt: 2_000, interrupted: true, interruptedBy: "host-exit" },
+    ]);
+  });
+
   it("replays persisted assistant rounds with the same turn/work shape as live streaming", () => {
     const entries = historyToEntries([
       { index: 0, role: "user", content: "검색해서 정리해줘" },
@@ -739,5 +757,70 @@ describe("staged prompt turn start: a Continue replays the trailing row", () => 
   it("draws a new card when the same prompt runs again after an answered turn", () => {
     const answered = historyToEntries([historyMessage("user", 0, envelope), historyMessage("assistant", 1, "answer")]);
     expect(cards(applyUserMessageFrame(answered, frame))).toHaveLength(2);
+  });
+});
+
+describe("historyToEntries tool-row replay edge cases", () => {
+  it("coalesces adjacent tool rounds and splits the tail group when a sibling reuses an id", () => {
+    const entries = historyToEntries([
+      historyMessage("user", 0, "run"),
+      historyMessage("assistant", 1, "", { toolCalls: [{ id: "same", name: "first", input: {} }] }),
+      historyMessage("assistant", 2, "", {
+        toolCalls: [
+          { id: "other", name: "second", input: {} },
+          { id: "same", name: "third", input: {} },
+        ],
+      }),
+      historyMessage("tool_result", 3, "res-second", { toolUseId: "other", toolName: "second" }),
+      historyMessage("tool_result", 4, "res-third", { toolUseId: "same", toolName: "third" }),
+    ]);
+
+    expect(entries).toMatchObject([
+      { kind: "user", text: "run" },
+      { kind: "tool_group", groupId: "hist-tools-1", status: "running", tools: [{ toolUseId: "same", name: "first", status: "running" }] },
+      {
+        kind: "tool_group",
+        groupId: "hist-tools-2",
+        status: "done",
+        tools: [
+          { toolUseId: "other", name: "second", status: "done", result: "res-second" },
+          { toolUseId: "same", name: "third", status: "done", result: "res-third" },
+        ],
+      },
+    ]);
+  });
+
+  it("updates earlier non-tail groups and deduplicates ask_user_question answers", () => {
+    const entries = historyToEntries([
+      historyMessage("assistant", 1, "", { toolCalls: [{ id: "early", name: "slow_op", input: {} }] }),
+      historyMessage("user", 2, "follow-up"),
+      historyMessage("assistant", 3, "", {
+        toolCalls: [{ id: "ask-dup", name: "ask_user_question", input: { questions: [{ summaryHint: "Pick", choices: ["A", "B"] }] } }],
+      }),
+      historyMessage("tool_result", 4, JSON.stringify({ answers: [{ choice: "A" }] }), { toolUseId: "ask-dup", toolName: "ask_user_question" }),
+      historyMessage("tool_result", 5, JSON.stringify({ answers: [{ choice: "B" }] }), { toolUseId: "ask-dup", toolName: "ask_user_question" }),
+      historyMessage("tool_result", 6, "early-ok", { toolUseId: "early", toolName: "slow_op" }),
+    ]);
+
+    expect(entries[0]).toMatchObject({ groupId: "hist-tools-1", status: "done", tools: [{ toolUseId: "early", status: "done", result: "early-ok" }] });
+    expect(entries.filter((e) => e.kind === "ask_user_answer")).toHaveLength(1);
+    expect(entries.find((e) => e.kind === "ask_user_answer")).toMatchObject({
+      sourceToolUseId: "ask-dup",
+      rows: [{ label: "Pick", value: "선택: A" }],
+    });
+  });
+
+  it("keeps overlapping duplicate toolUseIds separate and marks their permission review ambiguous", () => {
+    const entries = historyToEntries([
+      historyMessage("assistant", 1, "", { toolCalls: [{ id: "dup", name: "read_file", input: { n: 1 } }] }),
+      historyMessage("assistant", 2, "", { toolCalls: [{ id: "dup", name: "read_file", input: { n: 2 } }] }),
+      historyMessage("tool_result", 3, "first-out", { toolUseId: "dup", toolName: "read_file", permissionReview: { status: "reviewing", reason: "first" } }),
+      historyMessage("tool_result", 4, "second-out", { toolUseId: "dup", toolName: "read_file", permissionReview: { status: "auto_approved", reason: "second" } }),
+    ]);
+
+    expect(entries.filter((e) => e.kind === "tool_group")).toHaveLength(2);
+    expect(entries.filter((e) => e.kind === "permission_review")).toMatchObject([
+      { groupId: "", toolUseId: "dup", status: "auto_approved", reason: "second" },
+    ]);
   });
 });

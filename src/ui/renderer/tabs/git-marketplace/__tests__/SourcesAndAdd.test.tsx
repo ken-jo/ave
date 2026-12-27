@@ -418,13 +418,18 @@ function serverJsonPreview(select: { package?: number } | undefined) {
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
         name: "weather",
         version: "0.5.0",
-        runtime: {
-          transport: "stdio",
-          command: select?.package === 1 ? "docker" : "npx",
-          args: ["weather-mcp"],
-          url: null,
-          env: [{ name: "WEATHER_KEY", secret: true, required: true }],
-          usesDataDir: true,
+        review: {
+          next: {
+            transport: "stdio",
+            command: select?.package === 1 ? "docker" : "npx",
+            args: ["weather-mcp"],
+            url: null,
+            env: [{ name: "REGION", value: "eu" }],
+            signIn: { kind: "api-key", keyName: "WEATHER_KEY", settings: [] },
+            privateNetworks: false,
+            usesDataDir: true,
+          },
+          before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true, needsReview: false,
         },
         options: { packages: 2, remotes: 0 },
       },
@@ -460,7 +465,10 @@ describe("DirectInstallView", () => {
     const shown = await screen.findByTestId("git-marketplace:direct:server-json:preview");
     expect(fake.market.previewDirectMcp).toHaveBeenCalledWith({ serverJson: '{"name":"weather"}' });
     expect(shown).toHaveTextContent("npx weather-mcp");
-    expect(shown).toHaveTextContent("WEATHER_KEY (비밀) (필수)");
+    expect(shown).toHaveTextContent('REGION="eu"');
+    expect(shown).toHaveTextContent("API 키 WEATHER_KEY");
+    expect(shown).toHaveTextContent("이 컴퓨터에서 프로그램을 격리하지 않고 실행합니다.");
+    expect(shown).toHaveTextContent("설치하면 이 서버의 사용을 승인합니다.");
 
     fireEvent.click(within(shown).getByRole("button", { name: "패키지 2" }));
     await waitFor(() => expect(screen.getByTestId("git-marketplace:direct:server-json:preview")).toHaveTextContent("docker weather-mcp"));

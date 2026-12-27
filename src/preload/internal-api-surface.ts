@@ -496,6 +496,8 @@ export function buildInternalApiSurface() {
     ipcRenderer.invoke(CHANNELS.plugins.setEnabled, pluginId, enabled),
   retryPluginStart: async (pluginId: string): Promise<import("../contract/app-contract.js").PluginRetryStartResult> =>
     ipcRenderer.invoke(CHANNELS.plugins.retryStart, pluginId),
+  getPluginRegistryState: async (): Promise<{ state: import("../contract/app-contract.js").PluginRegistryState }> =>
+    ipcRenderer.invoke(CHANNELS.plugins.registryState),
   listPluginContributionTrust: async (pluginId?: string) =>
     ipcRenderer.invoke(CHANNELS.plugins.contributionTrustList, pluginId),
   setPluginContributionTrust: async (input: {

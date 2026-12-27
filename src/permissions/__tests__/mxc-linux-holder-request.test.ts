@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -70,6 +70,33 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     expect(offline.process.commandLine).not.toContain("--proxy-bridge");
     expect(offline.process.commandLine).not.toContain("--env");
     expect(offline.process.commandLine).toMatch(/^'.*apply-seccomp' '--ready-fd' '4' '--close-other-fds' '--' '\/usr\/bin\/node' 'server.js'$/u);
+  });
+
+  it("opens a package's data folder for writing under the denied Ave home, not its neighbour or their parent", async () => {
+    const parent = join(home, ".ave", "mcp-data");
+    const own = join(parent, "own");
+    const neighbour = join(parent, "neighbour");
+    for (const path of [own, neighbour]) mkdirSync(path, { recursive: true });
+    // Its link into the neighbour's folder opens nothing.
+    symlinkSync(neighbour, join(own, "link"));
+    const { grants } = await grantsFor({ allowWrite: [own] });
+    expect(grants.readwrite.filter(path => path !== own && !path.startsWith(`${own}/.`))).toEqual([]);
+    expect(grants.readwrite).toContain(own);
+    expect(grants.denied).toContain(join(home, ".ave"));
+    for (const path of [parent, neighbour]) expect(grants.readonly).not.toContain(path);
+  });
+
+  it("opens a package's program folder for reading only, apart from the sandbox folder in it, and no neighbour's", async () => {
+    const programs = join(home, ".ave", "mcp");
+    const own = join(programs, "own");
+    const sandbox = join(own, "sandbox");
+    const neighbour = join(programs, "neighbour");
+    for (const path of [join(own, "server"), sandbox, neighbour]) mkdirSync(path, { recursive: true });
+    const { grants } = await grantsFor({ allowRead: [own], allowWrite: [sandbox] });
+    expect(grants.readonly).toContain(own);
+    expect(grants.readwrite).toContain(sandbox);
+    expect(grants.readwrite.filter(path => path !== sandbox && !path.startsWith(`${sandbox}/.`))).toEqual([]);
+    for (const path of [programs, neighbour]) expect(grants.readonly).not.toContain(path);
   });
 
   it("still denies a sensitive read, a protected-name write and the Ave home when the caller passes no rows", async () => {

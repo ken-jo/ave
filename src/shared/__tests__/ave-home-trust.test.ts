@@ -31,7 +31,7 @@ import {
   removeAveHomeTrustItem,
 } from "../ave-home-trust.js";
 import { readApprovals, recordApproval } from "../../permissions/user-approval-store.js";
-import { readPluginRegistry, updatePluginRegistry } from "../../plugins/registry.js";
+import { isDamagedAveHomeInput, readPluginRegistry, updatePluginRegistry } from "../../plugins/registry.js";
 import { readPermissionsFile, updatePermissionsFile } from "../../permissions/permissions-store.js";
 import { DEFAULT_EXECUTION_MODE } from "../permission-mode.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
@@ -613,6 +613,63 @@ describe("fresh home writes through the stores", () => {
     memory.load();
     await memory.saveMemory("Build", "Run the tests before pushing.", {}, "user");
     expect(boot(dir).pending).toBe(false);
+  });
+});
+
+describe("a damaged list of installed extensions", () => {
+  const key = "plugins/registry.json";
+  const row = (review = getAveHomeTrustReview(isDamagedAveHomeInput)) => {
+    const found = review?.rows.find((candidate) => candidate.key === key);
+    return review && found ? { snapshotId: review.snapshotId, approveAllOffered: review.approveAllOffered, found } : undefined;
+  };
+
+  it.each([
+    ["cut off", '{"version":1,"plugins":[{"id":"a"'],
+    ["with a damaged row", '{"version":1,"plugins":[{"id":7}]}'],
+  ])("%s offers removal instead of approval", (_what, text) => {
+    const dir = home();
+    const path = put(dir, key, text);
+    expect(boot(dir).pending).toBe(true);
+    const shown = row();
+    assert(shown);
+    expect(shown.found).toMatchObject({ approvable: false, damaged: true });
+    expect(shown.approveAllOffered).toBe(false);
+    expect(() => approveAveHomeTrustItems(shown.snapshotId, [key])).toThrowError(expect.objectContaining({ code: "not-approvable" }));
+    expect(manifest(dir).entries[manifestKey(key)]).toBeUndefined();
+
+    const again = row();
+    assert(again);
+    removeAveHomeTrustItem(again.snapshotId, key);
+    expect(existsSync(path)).toBe(false);
+    expect(row()).toBeUndefined();
+  });
+
+  it("that was already approved is listed for removal without holding the next start", () => {
+    const dir = home();
+    put(dir, key, "{");
+    boot(dir);
+    const before = getAveHomeTrustReview();
+    assert(before);
+    approveAveHomeTrustItems(before.snapshotId, [key]);
+    expect(boot(dir).pending).toBe(false);
+    const shown = row();
+    assert(shown);
+    expect(shown.found).toMatchObject({ approvable: false, damaged: true });
+    removeAveHomeTrustItem(shown.snapshotId, key);
+    expect(manifest(dir).entries[manifestKey(key)]).toBeUndefined();
+    expect(row()).toBeUndefined();
+  });
+
+  it("does not change the review of a list that can be read", () => {
+    const dir = home();
+    put(dir, key, '{"version":1,"plugins":[]}');
+    boot(dir);
+    const shown = row();
+    assert(shown);
+    expect(shown.found.approvable).toBe(true);
+    expect(shown.found.damaged).toBeUndefined();
+    approveAveHomeTrustItems(shown.snapshotId, [key]);
+    expect(row()).toBeUndefined();
   });
 });
 

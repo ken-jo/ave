@@ -3,12 +3,12 @@ import { describe, it, expect, vi } from "vitest";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnInput,
 } from "../llm/types.js";
-import { ToolRegistry } from "../../tools/registry.js";
+import { ToolRegistry, type ToolOfferScope } from "../../tools/registry.js";
+import { createCallTool } from "../../tools/call-tool.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
-import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
-import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
+import { makeTurnJournalStore, ENOUGH_TO_HOLD_BACK } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -16,11 +16,13 @@ class RecordingProvider implements LLMProvider {
   readonly vendor = "openai" as const;
   private index = 0;
   readonly observedToolNames: string[][] = [];
+  readonly systemPrompts: string[] = [];
 
   constructor(private readonly turns: StreamEvent[][]) {}
 
   async *streamTurn(input: StreamTurnInput): AsyncIterable<StreamEvent> {
     this.observedToolNames.push((input.tools ?? []).map((t) => t.name));
+    this.systemPrompts.push(input.systemPrompt);
     yield* this.turns[this.index++] ?? [];
   }
 }
@@ -52,6 +54,7 @@ function makeLoop(opts: {
     execute: async () => ({ output: "unreachable", isError: false }),
   }),
   );
+  toolRegistry.register(createCallTool());
   toolRegistry.register(createDynamicTool({
     name: TOOL_SEARCH_TOOL_NAME,
     description: "도구 검색",
@@ -104,14 +107,18 @@ function makeLoop(opts: {
   }
 
 
+  let toolSources = "";
   const loop = new ConversationLoop({
     settingsService: {
       get: () => fakeLlmSettings(),
       getSecret: () => "test-key",
     },
     systemPromptBuilder: {
-      build: () => "system",
-      setToolScope: () => {},
+      build: () => `system ${toolSources}`,
+      setToolScope: (scope: ToolOfferScope) => {
+        toolSources = toolRegistry.getToolSchemasForScope(scope).filter((entry) => entry.source !== "builtin")
+          .map((entry) => entry.name).join(" ");
+      },
     },
     toolRegistry,
     memoryManager: {
@@ -169,7 +176,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     });
     expect(result.text).toBe("활성화 완료");
     expect(provider.observedToolNames[0]).not.toContain("meeting_start");
-    // Below the eager ceiling, activation exposes the full suite without tool_search.
+    // Under the limit, activation exposes the full suite without tool_search.
     expect(provider.observedToolNames[1]).toContain("meeting_start");
     const messages = loop.getHistory().getMessages();
     const toolResult = messages.find((m) => m.role === "tool_result") as
@@ -295,7 +302,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     expect(toolResult?.content).toContain("(없음)");
   });
 
-  it("counts extension candidates separately from deferred builtins after crossing the exposure ceiling", async () => {
+  it("counts extension candidates separately from deferred builtins after passing the limit", async () => {
     const provider = new RecordingProvider([
       [
         {
@@ -312,7 +319,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
       ],
     ]);
     const extraPluginTools = Array.from(
-      { length: EAGER_TOOL_EXPOSURE_CEILING },
+      { length: ENOUGH_TO_HOLD_BACK },
       (_, index) => ({
         pluginId: "heavy-plugin",
         name: `heavy_tool_${index}`,
@@ -350,7 +357,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     expect(toolResult?.content).not.toContain("모두 로드됨");
   });
 
-  it("counts only policy-visible tools when deciding the eager exposure ceiling", async () => {
+  it("counts only policy-visible tools against the limit for extension tools", async () => {
     const provider = new RecordingProvider([
       [
         {
@@ -367,7 +374,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
       ],
     ]);
     const extraPluginTools = Array.from(
-      { length: EAGER_TOOL_EXPOSURE_CEILING },
+      { length: ENOUGH_TO_HOLD_BACK },
       (_, index) => ({
         pluginId: "heavy-plugin",
         name: `heavy_tool_${index}`,
@@ -377,15 +384,15 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
       provider,
       availablePluginIds: ["heavy-plugin"],
       extraPluginTools,
-      deniedToolPatterns: ["heavy_tool_199"],
+      deniedToolPatterns: ["heavy_tool_[1-9][0-9]*"],
     });
 
     await loop.runTurn("heavy", undefined, undefined, {
       ...userKeyboardTurn(),
     });
 
-    expect(provider.observedToolNames[1]).toContain("heavy_tool_198");
-    expect(provider.observedToolNames[1]).not.toContain("heavy_tool_199");
+    expect(provider.observedToolNames[1]).toContain("heavy_tool_9");
+    expect(provider.observedToolNames[1]).not.toContain("heavy_tool_10");
     const messages = loop.getHistory().getMessages();
     const toolResult = messages.find((m) => m.role === "tool_result") as
       | { content: string; isError?: boolean }
@@ -528,9 +535,14 @@ describe("ConversationLoop — session-scoped on-demand activation (Option C, di
       setPluginEnabled,
     });
 
+    const projection = vi.spyOn(loop, "projectProviderRequestInput");
     await loop.runTurn("야간 재스캔", undefined, undefined, {
       ...userKeyboardTurn(),
     });
+    const finalInput = projection.mock.calls.at(-1)?.[0];
+    expect(finalInput?.toolSchemas?.map((tool) => tool.name)).toContain("index_scan_status");
+    expect(finalInput?.systemPrompt).toBe(provider.systemPrompts[1]);
+    projection.mockRestore();
     await loop.runTurn("다시 확인", undefined, undefined, {
       ...userKeyboardTurn(),
     });
@@ -538,6 +550,9 @@ describe("ConversationLoop — session-scoped on-demand activation (Option C, di
     expect(provider.observedToolNames[0]).not.toContain("index_scan_status");
     expect(provider.observedToolNames[1]).toContain("index_scan_status");
     expect(provider.observedToolNames[2]).toContain("index_scan_status");
+    // The new source and the definitions enter the prefix together, with no second change next turn.
+    expect(provider.systemPrompts[1]).toContain("index_scan_status");
+    expect(provider.systemPrompts[2]).toBe(provider.systemPrompts[1]);
 
     const toolResult = loop
       .getHistory()

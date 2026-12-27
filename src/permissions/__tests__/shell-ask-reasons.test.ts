@@ -71,6 +71,17 @@ describe("what a shell card says about why it asks", () => {
     expect(files).toEqual([{ code: "secret-read", names: [expect.stringMatching(/[\\/]\.env$/u), expect.stringMatching(/[\\/]\.ssh[\\/]id_rsa$/u)] }]);
   });
 
+  // The card masks `git@host` as it masks an e-mail address.
+  it.each([
+    ["git@x.y:me/z.git", /:me\/z\.git$/u], ["ssh://git@x.y/z", /^ssh:\/\/.+\/z$/u], ["git://x.y/z", /^git:\/\/x\.y\/z$/u],
+  ])("names a clone of %s as a clone", (address, shown) => {
+    expect(fieldsFor("bash", `git clone ${address}`, false).shellReasons).toEqual([{ code: "repository-clone", names: [expect.stringMatching(shown), join(cwd, "z")] }]);
+  });
+
+  it.each(["bash", "powershell"] as const)("names the settings that git remote add changes in %s", (dialect) => {
+    expect(fieldsFor(dialect, "git remote add o2 https://x.y/z").shellReasons).toEqual([{ code: "protected-path", names: [".git/config"] }]);
+  });
+
   it.each([
     ["git clone https://x.y/z", ["z"], []],
     ["cd x && git clone https://x.y/z", ["x", "z"], []],

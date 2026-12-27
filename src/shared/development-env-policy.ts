@@ -12,6 +12,8 @@ const DEVELOPMENT_ENV_POLICY = [
   { name: "AVE_DEV_CONSOLE", lifecycle: "active", packaged: "scrub" },
   // Renamed to AVE_WIN_NO_SANDBOX; stale launchers must not revive it.
   { name: "AVE_DEV_NO_SANDBOX", lifecycle: "tombstone", packaged: "scrub" },
+  // Tokens the lines of held-back tools and skills may take before the largest sources go to names only.
+  { name: "AVE_DEV_ON_DEMAND_LINE_LIMIT", lifecycle: "active", packaged: "scrub" },
   { name: "AVE_DEV_PREFLIGHT_OVERRIDE", lifecycle: "active", packaged: "scrub" },
   { name: "AVE_DEV_PROMPT_SOURCE_DUMP", lifecycle: "active", packaged: "scrub" },
   { name: "AVE_DEV_RELOAD", lifecycle: "tombstone", packaged: "scrub" },

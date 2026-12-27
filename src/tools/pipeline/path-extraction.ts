@@ -5,6 +5,8 @@ import { resolveToolPathForPermission } from "../../shared/tool-path-resolution.
 import type { Tool } from "../base.js";
 import { selectDeclaredPathValues } from "../../shared/dotted-field-value.js";
 import { extractShellCommands } from "../../shared/shell-command-fields.js";
+import { stripCommandPath, tokenizeShell } from "../../shared/shell-tokenizer.js";
+import { recursiveTraversalFlag } from "../../shared/shell-recursive-traversal.js";
 import {
   findShellPathPolicyViolation,
   type ShellPathPolicyViolation,
@@ -38,6 +40,17 @@ export function extractTargetFilePaths(
     }
   }
   return [...new Set(paths)];
+}
+
+/** Only changes the timing of an existing refusal. Match the flag in the verdict, never the localized message. */
+export function isRecursiveCopyRefusal(command: string, violation: ShellPathPolicyViolation): boolean {
+  if (violation.kind !== "recursive-traversal" || !violation.candidate) return false;
+  for (const { argv } of tokenizeShell(command).leaves) {
+    const verb = stripCommandPath(argv[0] ?? "");
+    // A later copy can have the same flag as the command the path check actually refused.
+    if (recursiveTraversalFlag(verb, argv) === violation.candidate) return verb === "cp";
+  }
+  return false;
 }
 
 // Check every command-bearing field, including cmd, script, and shellCommand; containment cannot inspect only command.

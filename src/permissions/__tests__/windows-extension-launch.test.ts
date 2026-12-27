@@ -452,7 +452,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
     const client = new McpClient(config, governance, new ToolRegistry(), unusedNetworkFetch,
       undefined, undefined, undefined, undefined, { id: cwd, root: cwd }, {
-        root: tree, dataDirectory: join(cwd, "mcp-data", id), digest,
+        root: tree, digest,
         assertCurrent: () => {
           if (readAveHomeTreeDigestSync(tree) !== digest) throw new Error("Package files changed");
         },
