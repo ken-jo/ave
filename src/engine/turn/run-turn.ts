@@ -705,6 +705,8 @@ async function runTurnInSpan(
     const scope = resolveScope();
     const initialToolSchemas = self.rebuildToolSchemas(scope);
 
+    // A turn recovers once from a request that was too long; one that starts with that recovery has used it.
+    const tooLongRecovery = { used: self.contextErrorPending };
     // Preflight measures the outgoing prompt, wire history, and schemas; rebuild after compact mutation.
     if (self.provider && !self.deps.disableSessionPersistence) {
       const projectionContext = self.createRequestProjectionContext(
@@ -812,6 +814,7 @@ async function runTurnInSpan(
           onPermissionProvenanceChanged: (provenance) => { lifecycleProvenance = provenance; },
           memoryQuery,
           turnMessageId: turnUserMessage.meta.messageId,
+          tooLongRecovery,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
           onOtherContent: () => { tookOtherContent = true; },
           onlyFileReadsAddedContent: addedOnlyFileReads,

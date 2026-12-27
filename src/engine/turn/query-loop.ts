@@ -19,7 +19,7 @@ import { NO_APPROVER_MESSAGE, otherPrincipalFloor } from "../../permissions/deci
 import { isUnattendedTurn, turnExtensionPolicyContext, turnFloor } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
-import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
+import type { CachedChatRequest, GuidanceInjectionSource, PreflightGuardOptions, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
@@ -61,7 +61,7 @@ import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../sa
 import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type conversationAnswersHold, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
-import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
+import { dropToolResultImages, countRequestImages, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -165,6 +165,8 @@ export async function queryLoop(
       memoryQuery?: MemoryTurnQuery;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
+      /** The turn's one recovery from a request that was too long: a forced shortening and one repeat, also after a model change. */
+      tooLongRecovery?: { used: boolean };
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
       isMemoryWriteTainted?: () => boolean;
       /** Content that is not the turn's own file reads came in; see `tookOtherContent` of {@link onlyFileReadsAddedContent}. */
@@ -714,7 +716,7 @@ export async function queryLoop(
         self.history.updateRowMeta(newest, { systemPromptSha256: sha });
       }
     };
-    const loopRoundBound = effectiveMaxRounds;
+    let loopRoundBound = effectiveMaxRounds;
     try {
     for (let round = 0; round < loopRoundBound; round++) {
       // Track whether guidance already ran preflight so the same round cannot compact twice.
@@ -992,6 +994,71 @@ export async function queryLoop(
       let requestForRound = assembleRoundRequest();
       self.lastRoundInputProjection = projectRound(requestForRound.messages);
 
+      // Shortens the conversation before this round's request, or before its one repeat, and assembles that request again.
+      const shortenRound = async (options: PreflightGuardOptions, trigger: Record<string, number> = {}): Promise<boolean> => {
+        const estimated = projectRound(requestForRound.messages).totalTokens;
+        const projected = requestPressure(self, estimated);
+        const compacted = await self.runPreflightGuard(
+          {
+            systemPrompt,
+            toolSchemas,
+            // Both preflight measurements must include stored host text, replay, and updated summary context.
+            estimateCurrent: () => projectRound(
+              assembleRoundRequest().messages,
+              self.buildSystemPromptForScope(scope, effectiveSessionId),
+            ),
+          },
+          abortSignal,
+          callbacks,
+          options,
+        );
+        decide({
+          kind: "compact.auto",
+          branch: compacted ? "fired" : "skipped",
+          data: { threshold: runtimeContextBudget.preflight, projected, ...trigger },
+        });
+        if (compacted) {
+          systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
+          withholdThinkingOnPrefixChange("compaction");
+          // Repair pairs again after compaction can cut between a call and its result.
+          const repairedAfterCompact = self.history.repairToolPairInvariant();
+          if (repairedAfterCompact.removedMessages > 0 || repairedAfterCompact.removedToolCalls > 0) {
+            log.warn(
+              `queryLoop: repaired invalid tool history after round-loop compaction (removedMessages=${repairedAfterCompact.removedMessages}, removedToolCalls=${repairedAfterCompact.removedToolCalls})`,
+            );
+          }
+          // The summary can replace the rows that carried the turn context (role, catalogs, app context, memory) and
+          // skill memory; write what the remaining rows no longer hold onto the newest row, before it is first sent.
+          const rows = self.history.getMessages();
+          const lastRow = rows[rows.length - 1];
+          if (lastRow) {
+            const baseline = hostContextBaseline(rows);
+            const rendered = renderTurnContext(
+              self.turnContextItems(turnContextView, bounds.memoryQuery, stagedOrigin),
+              turnContextBaseline(baseline),
+            );
+            const texts = rendered.text === undefined ? [] : [rendered.text];
+            let emitted = rendered.emitted;
+            const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
+            if (skillMemory && baseline[SKILL_MEMORY_KEY] !== skillMemory) {
+              texts.push(skillMemory);
+              emitted = { ...emitted, [SKILL_MEMORY_KEY]: skillMemory };
+            }
+            const patch = hostPartsPatch(lastRow, texts, emitted);
+            if (patch) self.history.updateRowMeta(lastRow, patch);
+            stampSystemPrompt();
+          }
+        }
+        while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
+        requestForRound = assembleRoundRequest();
+        self.lastRoundInputProjection = projectRound(requestForRound.messages);
+        // Re-arm after compaction or require real growth after a no-op. The next check has the model's count, so the estimate of the
+        // shortened request is taken to that measure.
+        roundCompactArmedAbove = roundCompactRearmGrowth
+          + (compacted ? self.lastRoundInputProjection.totalTokens * projected / Math.max(1, estimated) : projected);
+        return compacted;
+      };
+
       // Measure each outgoing request so tool-loop growth can trigger the same preflight compaction.
       if (
         assistantRoundsRun > 0 &&
@@ -1016,65 +1083,11 @@ export async function queryLoop(
               data: { threshold: runtimeContextBudget.preflight, projected, armedAbove: roundCompactArmedAbove },
             });
           } else {
-            const compacted = await self.runPreflightGuard(
-              {
-                systemPrompt,
-                toolSchemas,
-                // Both preflight measurements must include stored host text, replay, and updated summary context.
-                estimateCurrent: () => projectRound(
-                  assembleRoundRequest().messages,
-                  self.buildSystemPromptForScope(scope, effectiveSessionId),
-                ),
-              },
-              abortSignal,
-              callbacks,
+            await shortenRound(
               // Protect recent tool rounds, not the entire active user turn.
               { intraTurn: true, ...(projected < runtimeContextBudget.preflight ? { forceReason: "image-count" as const } : {}) },
+              imageBound ? { images: projectedImages } : {},
             );
-            decide({
-              kind: "compact.auto",
-              branch: compacted ? "fired" : "skipped",
-              data: { threshold: runtimeContextBudget.preflight, projected, ...(imageBound ? { images: projectedImages } : {}) },
-            });
-            if (compacted) {
-              systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
-              withholdThinkingOnPrefixChange("compaction");
-              // Repair pairs again after compaction can cut between a call and its result.
-              const repairedAfterCompact = self.history.repairToolPairInvariant();
-              if (repairedAfterCompact.removedMessages > 0 || repairedAfterCompact.removedToolCalls > 0) {
-                log.warn(
-                  `queryLoop: repaired invalid tool history after round-loop compaction (removedMessages=${repairedAfterCompact.removedMessages}, removedToolCalls=${repairedAfterCompact.removedToolCalls})`,
-                );
-              }
-              // The summary can replace the rows that carried the turn context (role, catalogs, app context, memory) and
-              // skill memory; write what the remaining rows no longer hold onto the newest row, before it is first sent.
-              const rows = self.history.getMessages();
-              const lastRow = rows[rows.length - 1];
-              if (lastRow) {
-                const baseline = hostContextBaseline(rows);
-                const rendered = renderTurnContext(
-                  self.turnContextItems(turnContextView, bounds.memoryQuery, stagedOrigin),
-                  turnContextBaseline(baseline),
-                );
-                const texts = rendered.text === undefined ? [] : [rendered.text];
-                let emitted = rendered.emitted;
-                const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
-                if (skillMemory && baseline[SKILL_MEMORY_KEY] !== skillMemory) {
-                  texts.push(skillMemory);
-                  emitted = { ...emitted, [SKILL_MEMORY_KEY]: skillMemory };
-                }
-                const patch = hostPartsPatch(lastRow, texts, emitted);
-                if (patch) self.history.updateRowMeta(lastRow, patch);
-                stampSystemPrompt();
-              }
-            }
-            while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
-            requestForRound = assembleRoundRequest();
-            self.lastRoundInputProjection = projectRound(requestForRound.messages);
-            // Re-arm after compaction or require real growth after a no-op. The next check has the model's count, so the estimate of the
-            // shortened request is taken to that measure.
-            roundCompactArmedAbove = roundCompactRearmGrowth
-              + (compacted ? self.lastRoundInputProjection.totalTokens * projected / Math.max(1, estimated) : projected);
           }
         }
       }
@@ -1182,7 +1195,7 @@ export async function queryLoop(
       if (!(self.provider instanceof FallbackProvider)) {
         callbacks?.onModelAttempt?.({ provider: turnProvider, model, catalogModel: apiRound?.catalogModel });
       }
-      const stream = await collectActiveRuntimeRoundStream(
+      let stream = await collectActiveRuntimeRoundStream(
         {
           provider: turnProvider,
           model,
@@ -1280,10 +1293,27 @@ export async function queryLoop(
       }
       self.rememberCachedChatRequest(cacheReported && !roundFellBack ? sentRequest : undefined);
 
-      // End on context drift instead of mutating active tool history in a mid-loop retry.
-      if (stream.kind === "context_error") {
+      // Switching models and shortening both replay the request. Neither may repeat a started round.
+      if (stream.kind === "context_error" && !stream.began && requestPrefill === undefined && !abortSignal?.aborted) {
         // The easy model's window was not known, or smaller than stated.
         if (!answered && await bounds.leaveEasy?.("too-long")) return startOver();
+        const recovery = bounds.tooLongRecovery;
+        if (recovery && !recovery.used && self.provider && !self.deps.disableSessionPersistence) {
+          recovery.used = true;
+          self.contextErrorPending = true;
+          const shortened = await shortenRound({ turnStartMessageId: bounds.turnMessageId, intraTurn: assistantRoundsRun > 0 });
+          if (shortened) {
+            // The refused request gave no answer, so its repeat costs no round.
+            loopRoundBound += 1;
+            continue;
+          }
+          if (abortSignal?.aborted) {
+            self.contextErrorPending = false;
+            stream = { kind: "interrupted", text: "" };
+          }
+        }
+      }
+      if (stream.kind === "context_error") {
         log.warn(
           `queryLoop: EARLY-EXIT(context_error after token preflight) — round=${roundIndex} err="${(stream.errorMessage ?? "").slice(0, 100)}" (estimator drift suspected)`,
         );
@@ -1436,10 +1466,6 @@ export async function queryLoop(
           content: stream.userMessage,
           meta: { systemNotice: "stream-error" },
         });
-        // Force context recovery only for actual capacity failures; other errors must not discard working history.
-        if (isContextLengthError(stream.userMessage)) {
-          self.contextErrorPending = true;
-        }
         decide({
           kind: "early_exit",
           branch: "stream-error",

@@ -1063,6 +1063,7 @@ describe("SubscriptionLlmProvider", () => {
       classification: "subscription-chat-unavailable",
       providerError: {
         origin: "unknown", providerCode: code, isRetryable: false,
+        ...(code === "subscription-input-too-long" ? { classification: "context-length" } : {}),
         messagePreview,
       },
     }]);
@@ -1092,6 +1093,7 @@ describe("SubscriptionLlmProvider", () => {
         origin: "unknown",
         statusCode: 400,
         providerCode: "subscription-input-too-large",
+        classification: "context-length",
         isRetryable: false,
         messagePreview: "subscription input too large",
       },

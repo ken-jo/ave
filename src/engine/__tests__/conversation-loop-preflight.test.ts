@@ -262,6 +262,7 @@ describe("runPreflightGuard — context-token secondary trigger", () => {
 
     (loop as unknown as { lastContextInputTokens: number })
       .lastContextInputTokens = threshold + 1_000;
+    (loop as unknown as { lastContextInputProjectionTokens: number }).lastContextInputProjectionTokens = estimated;
 
     vi.mocked(compactWithBoundary).mockResolvedValueOnce(makeSyntheticCompactResult(shortHistory));
 

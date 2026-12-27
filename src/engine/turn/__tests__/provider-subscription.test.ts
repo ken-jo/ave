@@ -387,6 +387,7 @@ describe("subscription primary-only retries", () => {
     expect(result).toEqual({
       kind: "context_error",
       errorMessage: "context window exceeded",
+      began: false,
     });
   });
 

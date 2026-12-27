@@ -63,6 +63,7 @@ import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import { refreshRouteModelList } from "../llm/model-list.js";
 import type { ReasoningPlan } from "../llm/reasoning-plan.js";
 import type { SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
+import { CLAUDE_CODE_MAX_PROMPT_BYTES } from "../../shared/claude-code-subscription.js";
 import type { ImageTokenRoute } from "../../shared/multimodal-token-estimate.js";
 
 const log = createLogger("ave");
@@ -75,6 +76,11 @@ const SUBSCRIPTION_FALLBACK_PREFLIGHT = getPreflightThreshold(
 const SUBSCRIPTION_FALLBACK_USABLE_CONTEXT = getUsableContext(
   SUBSCRIPTION_FALLBACK_CONTEXT_WINDOW,
 );
+
+// A longer window is not filled: every message of a long conversation costs plan usage for all of it.
+const CLAUDE_SIGN_IN_MAX_CONTEXT_WINDOW = 200_000;
+// The CLI gets the conversation as one text of limited bytes. An estimated token was measured at 2.8 to 3.4 bytes.
+const CLAUDE_SIGN_IN_INPUT_LIMIT = Math.floor(CLAUDE_CODE_MAX_PROMPT_BYTES / 4);
 
 interface RuntimeContextBudget
   extends RouteModelCapabilities,
@@ -167,6 +173,28 @@ function safeReportedContextBudget(
   return usableContext > 0 && preflight > 0 ? { preflight, usableContext } : undefined;
 }
 
+/** The Claude sign-in: what the CLI stated for this very model (or for its own default), else the catalog's window; undefined where neither knows it. */
+function claudeSignInBudget(
+  model: string | undefined,
+  reported: ConversationLoop["lastReportedSubscriptionContextWindow"],
+): Pick<RuntimeContextBudget, "preflight" | "usableContext" | "thresholdSource" | "contextWindowSource" | "catalogEntry" | "inputLimit"> | undefined {
+  const stated = reported?.provider === "claude-code" && (model === undefined || reported.model === model)
+    && safeReportedContextBudget(reported.contextWindow) !== undefined ? reported.contextWindow : undefined;
+  const known = resolveModelContextWindow({ vendor: "claude", model: model ?? "default", reported: stated });
+  if (known.source === "fallback") return undefined;
+  const contextWindow = Math.min(CLAUDE_SIGN_IN_MAX_CONTEXT_WINDOW, known.contextWindow);
+  const inputLimit = Math.min(CLAUDE_SIGN_IN_INPUT_LIMIT, known.inputLimit ?? Number.POSITIVE_INFINITY);
+  const preflight = getPreflightThreshold(contextWindow, inputLimit);
+  return {
+    preflight,
+    usableContext: getUsableContext(contextWindow, inputLimit),
+    inputLimit,
+    thresholdSource: preflight < getPreflightThreshold(contextWindow) ? "input-limit" : "context-window",
+    contextWindowSource: known.source,
+    ...(known.catalogEntry !== undefined ? { catalogEntry: known.catalogEntry } : {}),
+  };
+}
+
 // Keep candidate and stale subscription models on one conservative child budget until capacity is verified.
 function hasPendingCodexProfileFallback(
   self: RouteRuntime,
@@ -252,6 +280,9 @@ export function contextBudgetForCurrentRuntime(self: RouteRuntime): RuntimeConte
         ...(catalogWindow.inputLimit !== undefined ? { inputLimit: catalogWindow.inputLimit, inputLimitSource: catalogWindow.inputLimitSource } : {}),
       };
     }
+    const claudeBudget = subscriptionRuntime.provider === "claude-code"
+      ? claudeSignInBudget(subscriptionRuntime.model, self.lastReportedSubscriptionContextWindow) : undefined;
+    if (claudeBudget) return { model, ...claudeBudget, identity: `subscription:claude-code/${model}`, imageTokenRoute };
     return {
       model,
       preflight: SUBSCRIPTION_FALLBACK_PREFLIGHT,
@@ -681,6 +712,7 @@ export async function applyBoundaryToSession(
   ): Promise<void> {
     const sessionId = self.sessionId;
     self.cutOffCompaction = undefined;
+    self.compactionHold = undefined;
     queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
     // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
     try {
@@ -851,11 +883,12 @@ function calibratedContextTokens(self: ConversationLoop, estimated: number): num
 /**
  * What is held against the threshold: this model's own count where a complete one exists, else the larger of the estimate and the count.
  * A count is taken as incomplete below half of its estimate; one that leaves out less than that cannot be told from a light count and decides.
+ * A count whose request is not known, after a model change or in a resumed conversation, belongs to another model or content and does not decide.
  */
 export function requestPressure(self: ConversationLoop, estimated: number): number {
+  if (self.lastContextInputProjectionTokens <= 0) return estimated;
   const counted = calibratedContextTokens(self, estimated);
-  const complete = self.lastContextInputProjectionTokens > 0
-    && self.lastContextInputTokens >= self.lastContextInputProjectionTokens * COUNT_PER_ESTIMATE.min;
+  const complete = self.lastContextInputTokens >= self.lastContextInputProjectionTokens * COUNT_PER_ESTIMATE.min;
   return complete ? counted : Math.max(estimated, counted);
 }
 
@@ -902,8 +935,7 @@ const STUB_FIT_TARGET_SHARE = 0.9;
  * Compaction keeps the most recent tool rounds verbatim, and a few cap-sized rounds alone can exceed the window. When
  * the request is still at or over the compaction threshold, results (protected or not) become retrievable stubs until
  * it is at or under STUB_FIT_TARGET_SHARE of it: each call keeps its result row and recovery id, so no pair is broken
- * and nothing is dropped. A non-positive threshold (a forced recovery without one) gives no target, so nothing is
- * stubbed.
+ * and nothing is dropped. A non-positive threshold gives no target, so nothing is stubbed.
  */
 /**
  * Whether the current route binds replayed thinking to everything before it: the last request's reasoning control, if it
@@ -1010,6 +1042,11 @@ export async function runPreflightGuard(
       tracePreflightGuard(self, "skipped", "summary-cut-off", { threshold: preflight, armedAbove: self.cutOffCompaction.armedAbove, estimated, contextTokensIn });
       return false;
     }
+    const hold = self.compactionHold;
+    if (!forceRecover && !forceRateLimit && !forceImageCount && hold?.identity === identity && estimated < hold.armedAbove) {
+      tracePreflightGuard(self, "skipped", "little-added", { threshold: preflight, armedAbove: hold.armedAbove, estimated, contextTokensIn });
+      return false;
+    }
     const triggerSource: Exclude<CompactTriggerSource, "manual"> = forceRecover
       ? "force-recover"
       : forceRateLimit
@@ -1024,7 +1061,17 @@ export async function runPreflightGuard(
     });
 
     // The threshold in the measure of the estimate, which is all a shortened history can be sized with.
-    const preflightEstimate = pressure > 0 ? Math.floor(preflight * estimated / pressure) : preflight;
+    const thresholdEstimate = pressure > 0 ? Math.floor(preflight * estimated / pressure) : preflight;
+    // A request that was refused as too long, maybe below the threshold, says the limit is lower than this one's size.
+    const recoveryTarget = Math.max(1, Math.floor(estimated / COUNT_PER_ESTIMATE.max));
+    const preflightEstimate = !forceRecover ? thresholdEstimate
+      : thresholdEstimate > 0 ? Math.min(thresholdEstimate, recoveryTarget) : recoveryTarget;
+    // Where instructions, tools and protected rounds fill most of the threshold, a shortening each turn would cost a wait and free little.
+    // One that ends at the threshold is due again a quarter above it, which is all of the usable context.
+    const holdUntilGrown = () => {
+      const after = projectionContext.estimateCurrent().totalTokens;
+      self.compactionHold = { identity, armedAbove: after + compactRearmGrowth(thresholdEstimate) };
+    };
     self.isCompacting = true;
     // Notify before blocking summary generation so the renderer can show compact progress.
     callbacks?.onCompactStarted?.({
@@ -1049,6 +1096,9 @@ export async function runPreflightGuard(
         : 0;
       // Preserve the just-entered question verbatim even during forced recovery.
       const preserveRecentTokens = Math.max(basePreserveRecentTokens, currentUserPreserveTokens);
+      // Fewer tool rounds than are kept would keep the whole conversation; a recovery then shortens the turns before this one.
+      const byToolRounds = options?.intraTurn === true && !(forceRecover
+        && messagesBefore.filter((message) => message.role === "assistant" && message.toolCalls?.length).length < DEFAULT_PRESERVE_RECENT_TURNS);
       // PreCompact is observe-only; a hook cannot veto compaction.
       await self.fireLifecycleEvent("PreCompact", {
         reason: "auto-compact",
@@ -1063,18 +1113,19 @@ export async function runPreflightGuard(
         preserveRecentTokens,
         preserveRecentTurns: DEFAULT_PRESERVE_RECENT_TURNS,
         // In-turn preservation counts tool rounds; a user-turn floor would prevent all reduction.
-        ...(options?.intraTurn ? { preserveUnit: "tool-rounds" as const } : {}),
+        ...(byToolRounds ? { preserveUnit: "tool-rounds" as const } : {}),
         // Recovery from an overflow keeps no schedule run verbatim, so a conversation held up by runs can still shrink.
         ...(forceRecover ? { keepRecentScheduleRuns: 0 } : {}),
         compactNum: self.compactNum + 1,
         sessionId,
-        preflightTokens: preflight,
+        // The summary request goes to the same model, so after a refusal it has to be smaller too.
+        preflightTokens: forceRecover ? preflightEstimate : preflight,
         wireRoute,
         ...compactionInputBudget(self, runtimeBudget),
         ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
         prefixCheckedThinking: routePrefixChecksThinking(self),
         ...(abortSignal !== undefined && { abortSignal }),
-        preserveFromMessageId: options?.turnStartMessageId,
+        preserveFromMessageId: byToolRounds ? undefined : options?.turnStartMessageId,
       }, runtimeBudget, !forceRecover && options?.turnStartMessageId !== undefined ? self.lastCompactionTurn : undefined);
 
       if (compactResult.status === CompressionStatus.NOOP) {
@@ -1082,6 +1133,7 @@ export async function runPreflightGuard(
         self.lastContextInputProjectionTokens = estimated;
         // Nothing outside the protected rounds to summarize; their largest results can still become stubs.
         const stubbed = stubToolResultsToFit(self, projectionContext, preflightEstimate);
+        holdUntilGrown();
         if (stubbed.length > 0) {
           self.tracer.step("COMPACTION_RESULT", { status: "stubbed", triggerSource, stubbedResults: stubbed.length });
           return true;
@@ -1105,6 +1157,7 @@ export async function runPreflightGuard(
 
       // The summary cannot shrink the protected recent rounds; their largest results become stubs if still too big.
       const stubbed = stubToolResultsToFit(self, projectionContext, preflightEstimate);
+      holdUntilGrown();
       log.info(
         `preflight: APPLIED — removed=${compactResult.removedCount} estimatedAfter=${compactResult.estimatedAfter} compactNum=${self.compactNum} stubbedResults=${stubbed.length}`,
       );

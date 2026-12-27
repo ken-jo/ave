@@ -213,7 +213,7 @@ export class ChatGptPlanTransport implements Pick<LLMProvider, "streamTurn" | "l
           return;
         }
         const failure = lastFailure ?? streamFailure(event);
-        if (failure.code === "context_length_exceeded" || isContextLengthError(event.providerError?.messagePreview ?? event.error)) {
+        if (isContextLengthError(event.providerError?.messagePreview ?? event.error, { ...event.providerError, providerCode: failure.code })) {
           // Compaction recognises this fixed wording; the provider's own text stays here.
           yield {
             type: "error",
