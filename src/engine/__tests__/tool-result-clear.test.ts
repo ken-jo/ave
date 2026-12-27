@@ -42,6 +42,22 @@ const results = (history: ConversationHistory) =>
   history.getMessages().filter((row): row is Extract<GenericMessage, { role: "tool_result" }> => row.role === "tool_result");
 
 describe("clearAgedToolResults", () => {
+  it("keeps the original rows in history order across size and sent status, excluding kept pointer targets", () => {
+    const history = session(5, (turn) => {
+      if (turn === 0) return [{ role: "tool_result", toolUseId: "small", content: "tiny" }];
+      if (turn === 4) return [{ role: "tool_result", toolUseId: "pointer", content: "see earlier", meta: { readPointerTo: "toolu_1" } }];
+      return [];
+    });
+    const [first, small, , third, fourth] = results(history);
+    history.noteRequestSent([third]);
+    const keptFrom = history.getMessages().indexOf(fourth);
+    const candidates = history.toolResultClearCandidates(keptFrom);
+    expect(candidates).toHaveLength(3);
+    expect(candidates[0]).toBe(first);
+    expect(candidates[1]).toBe(small);
+    expect(candidates[2]).toBe(third);
+  });
+
   it("does nothing below half the preflight threshold", () => {
     const history = session(8);
     const requestTokens = tokens(history);

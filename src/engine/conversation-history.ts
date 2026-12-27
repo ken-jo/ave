@@ -114,7 +114,7 @@ export class ConversationHistory {
     let total = rows.reduce((sum, row) => sum + cost(row), 0);
     const stubbed: string[] = [];
     if (total <= this.toolResultCaps.perRound) return stubbed;
-    for (const { row, tokens } of this.stubCandidates(rows, "round-budget").filter((candidate) => candidate.tokens > MIN_TOOL_RESULT_TOKENS)) {
+    for (const { row, tokens } of this.stubCandidates(rows).filter((candidate) => candidate.tokens > MIN_TOOL_RESULT_TOKENS)) {
       if (total <= this.toolResultCaps.perRound) break;
       this.markToolResultStubbed(row, "round-budget");
       total -= tokens - TOOL_RESULT_STUB_TOKENS;
@@ -139,7 +139,7 @@ export class ConversationHistory {
     const stubbed: string[] = [];
     if (fits()) return stubbed;
     const rows = this.messages.filter((row): row is ToolResultRow => row.role === "tool_result");
-    const candidates = this.stubCandidates(rows, "compaction-fit").map(({ row }) => row);
+    const candidates = this.stubCandidates(rows).map(({ row }) => row);
     const stub = (row: ToolResultRow, thinking: CompactionFitThinking): boolean => {
       this.markToolResultStubbed(row, "compaction-fit", { thinking });
       stubbed.push(row.toolUseId);
@@ -216,12 +216,11 @@ export class ConversationHistory {
     }
   }
 
-  /** The results the turn-start clear may take among the rows before `keptFrom` (the oldest kept turn): markable,
-   * larger than their stub, not an error or an image, and not named by a read_file pointer in a kept row. */
+  /** The turn-start clear needs history order and applies its own wire-size floor, so skip preview ranking. */
   toolResultClearCandidates(keptFrom: number): ToolResultRow[] {
-    const rows = this.messages.slice(0, keptFrom).filter((row): row is ToolResultRow => row.role === "tool_result");
-    return this.stubCandidates(rows, "turn-start-clear", keptFrom).map(({ row }) => row)
-      .sort((a, b) => this.messages.indexOf(a) - this.messages.indexOf(b));
+    const pinned = this.pinnedToolResults(keptFrom);
+    return this.messages.slice(0, keptFrom).filter((row): row is ToolResultRow =>
+      row.role === "tool_result" && toolResultIsMarkable(row) && clearable(row) && !pinned.has(row.toolUseId));
   }
 
   /**
@@ -248,37 +247,26 @@ export class ConversationHistory {
     return withheld;
   }
 
-  /**
-   * Results the host may stub for `reason`, in the order to stub them. Only markable results qualify: for the preview
-   * stub, ones larger than it, which is also what a restore keeps a mark for; the turn-start clear leaves errors and
-   * images whole and sizes its own candidates.
-   *
-   * A read_file pointer (`meta.readPointerTo`) tells the model an earlier result still shows a file's text. A result a
-   * pointer names is pinned: the turn-start clear never takes one named from a kept row (at or after `keptFrom`), and the
-   * other reasons take pinned results last. A pointer whose result is stubbed anyway is sent as a line saying the result
-   * was summarized or cleared (prepareMarkedToolResultsForWire), so the model is never sent to a stub.
-   *
-   * Otherwise: rows already sent before rows not yet sent, then largest first, ties to the later row.
-   */
-  private stubCandidates(
-    rows: readonly ToolResultRow[],
-    reason: ToolResultStubReason,
-    keptFrom = 0,
-  ): Array<{ row: ToolResultRow; tokens: number }> {
+  /** A kept read_file pointer pins its target. The clear skips pinned results and preview stubs take them last
+   * within each group of sent or unsent results. */
+  private pinnedToolResults(keptFrom: number): Set<string> {
     const pinned = new Set<string>();
     this.messages.forEach((row, index) => {
+      if (index < keptFrom) return;
       const target = row.role === "tool_result" && !toolResultIsStubbed(row) ? row.meta?.readPointerTo : undefined;
-      if (target !== undefined && index >= keptFrom) pinned.add(target);
+      if (target !== undefined) pinned.add(target);
     });
-    const clear = reason === "turn-start-clear";
+    return pinned;
+  }
+
+  /** Rank preview stubs by sent status, then unpinned first, largest first, with ties going to the later row. */
+  private stubCandidates(rows: readonly ToolResultRow[]): Array<{ row: ToolResultRow; tokens: number }> {
+    const pinned = this.pinnedToolResults(0);
     return rows
       .map((row, order) => ({
         row, order, tokens: budgetTokens(row.content), unseen: this.wasSent(row) ? 0 : 1, pin: pinned.has(row.toolUseId) ? 1 : 0,
       }))
-      // The preview stub is worth it only for a result larger than the preview; the clear's short named stub is smaller,
-      // and the clear applies its own size floor (TOOL_RESULT_CLEAR_MIN_TOKENS).
-      .filter(({ row, pin }) => toolResultIsMarkable(row)
-        && (clear ? clearable(row) && pin === 0 : toolResultWorthStubbing(row.content)))
+      .filter(({ row }) => toolResultIsMarkable(row) && toolResultWorthStubbing(row.content))
       .sort((a, b) => a.unseen - b.unseen || a.pin - b.pin || b.tokens - a.tokens || b.order - a.order);
   }
 

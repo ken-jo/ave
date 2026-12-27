@@ -273,7 +273,7 @@ export function clearAgedToolResults(
   if (input.preflight <= 0 || input.requestTokens < input.preflight * start) return idle;
   if (input.requestTokens < input.armedAbove) return idle;
   const rows = history.getMessages();
-  // Markable, not an error or image, not named by a kept read_file pointer (see ConversationHistory.stubCandidates),
+  // Markable, not an error or image, not named by a kept read_file pointer (see ConversationHistory.toolResultClearCandidates),
   // and large enough to be worth a cache break.
   const targets = history.toolResultClearCandidates(oldestKeptTurnStart(rows))
     .filter((row) => estimateMessageTokensForWire(row) >= TOOL_RESULT_CLEAR_MIN_TOKENS);
