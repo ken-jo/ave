@@ -47,9 +47,10 @@ it("keeps a fourth pure vector result only with a stronger score", () => {
   expect(nearFloor.balance(ranked, [])).toEqual([...ranked.slice(0, 3), ...leaders]);
 });
 
-it("caps expansion of sparse results at three notes", () => {
+it("allows a third slot in sparse results only when there is literal evidence", () => {
   const { ranked, balance } = pools(false);
   expect(balance(ranked.slice(0, 2))).toHaveLength(3);
+  expect(balance(ranked.slice(0, 2), [])).toHaveLength(2);
 });
 
 it.each(["ko", "en"])("leaves the ranking intact with fewer than eight %s notes", (script) => {

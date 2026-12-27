@@ -44,7 +44,8 @@ export function balanceBilingualMatches(
   const matches = [...new Set([...ranked.filter((key) => keep.has(key)), ...leaders])];
   // Don't turn a short result into a full page of speculative suggestions.
   // Allow one literal and up to two translations even on a sparse query.
-  if (ranked.length < SELECTION_SIZE) return matches.slice(0, Math.max(3, ranked.length));
+  const sparseLimit = lexical.length ? 3 : 2;
+  if (ranked.length < SELECTION_SIZE) return matches.slice(0, Math.max(sparseLimit, ranked.length));
   if (matches.length <= SELECTION_SIZE) return matches;
 
   // A strong translation can trail a full page of literal matches. Reserve
