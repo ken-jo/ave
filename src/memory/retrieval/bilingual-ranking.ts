@@ -37,9 +37,14 @@ export function balanceBilingualMatches(
   const words = new Set(lexical);
   for (const [index, hit] of scores.entries()) {
     if (hit.score < floor - margin / 2) break;
-    if (words.has(hit.filename) || (index < 3 && hit.score >= floor)) keep.add(hit.filename);
+    // A fourth semantic hit needs a stronger absolute score than the first three.
+    const strong = index < 4 && hit.score >= (index < 3 ? floor : floor + margin / 2);
+    if (words.has(hit.filename) || strong) keep.add(hit.filename);
   }
   const matches = [...new Set([...ranked.filter((key) => keep.has(key)), ...leaders])];
+  // Don't turn a short result into a full page of speculative suggestions.
+  // Allow one literal and up to two translations even on a sparse query.
+  if (ranked.length < SELECTION_SIZE) return matches.slice(0, Math.max(3, ranked.length));
   if (matches.length <= SELECTION_SIZE) return matches;
 
   // A strong translation can trail a full page of literal matches. Reserve

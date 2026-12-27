@@ -5,7 +5,7 @@ export const TOPIC_TERMS: Readonly<Record<string, readonly string[]>> = {
   "recipes": ["recipe", "recipes", "cooking instructions", "레시피", "조리법", "요리법"],
   "baking": ["baking", "breadmaking", "bread making", "베이킹하다", "제빵하다", "빵 만들기"],
   "desserts": ["dessert", "desserts", "sweet treats", "디저트", "후식"],
-  "breakfast": ["breakfast", "breakfasts", "morning meal", "아침 식사", "조식", "아침밥"],
+  "breakfast": ["morning meal", "아침 식사", "조식", "아침밥"],
   "lunch": ["lunch", "lunches", "midday meal", "점심 식사", "점심", "점심밥"],
   "dinner": ["dinner", "dinners", "supper", "저녁 식사", "저녁밥"],
   "snacks": ["snack", "snacks", "snacking", "간식", "군것질하다"],

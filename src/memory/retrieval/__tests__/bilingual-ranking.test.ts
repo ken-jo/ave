@@ -39,9 +39,17 @@ it("does not displace literal matches for translations below threshold", () => {
   expect(balance()).toEqual(ranked);
 });
 
-it("keeps the top three pure vector results without widening the cutoff", () => {
+it("keeps a fourth pure vector result only with a stronger score", () => {
   const { ranked, leaders, balance } = pools(true);
-  expect(balance(ranked, [])).toEqual([...ranked.slice(0, 3), ...leaders]);
+  expect(balance(ranked, [])).toEqual([...ranked.slice(0, 4), ...leaders]);
+  const nearFloor = pools(true);
+  for (const hit of nearFloor.scores.slice(3, 7)) hit.score = 0.83;
+  expect(nearFloor.balance(ranked, [])).toEqual([...ranked.slice(0, 3), ...leaders]);
+});
+
+it("caps expansion of sparse results at three notes", () => {
+  const { ranked, balance } = pools(false);
+  expect(balance(ranked.slice(0, 2))).toHaveLength(3);
 });
 
 it.each(["ko", "en"])("leaves the ranking intact with fewer than eight %s notes", (script) => {

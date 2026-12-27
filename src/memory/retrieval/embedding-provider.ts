@@ -14,7 +14,7 @@ export interface MemoryEmbeddingProvider {
   readonly id: string;
   readonly dimensions: number;
   /**
-   * The lowest cosine similarity at which a note joins the cosine ranking. Cosine scales differ per model (e5 puts almost
+   * The floor for the global cosine ranking before any script-relative adjustment. Cosine scales differ per model (e5 puts almost
    * every pair above 0.7), so the floor belongs to the model and is calibrated for it.
    */
   readonly minSimilarity: number;

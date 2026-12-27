@@ -162,12 +162,9 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
   const topics = new Set(memoryConcepts(query));
   if (topics.size === 0) return ranked;
   const korean = /[가-힣]/u.test(query);
-  const general = !hasContext && [...topics].every((topic) => Object.hasOwn(TOPIC_TERMS, topic));
+  const general = !hasContext && [...topics].some((topic) => Object.hasOwn(TOPIC_TERMS, topic));
   const candidates = new Set<string>();
-  let best = 0;
-  let bestOverlap = 0;
-  let sameScript = false;
-  let headingOnly = false;
+  let best: { score: number; overlap: number; local: boolean; heading: boolean; repeated: boolean } | undefined;
   for (const meta of metas.values()) {
     if (!meta.topics) continue;
     const { title, body } = meta.topics;
@@ -184,24 +181,24 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
     const local = general && meta.topics.korean === korean;
     const repeated = general && heading && title.some((topic) => topics.has(topic) && body.includes(topic));
     const score = overlap * 8 + Number(local) * 4 + Number(heading) * 2 + Number(repeated);
-    if (!score || score < best) continue;
-    if (score > best) {
+    if (best && score < best.score) continue;
+    if (!best || score > best.score) {
       candidates.clear();
-      best = score;
-      bestOverlap = overlap;
-      sameScript = local;
-      headingOnly = heading && !repeated;
+      best = { score, overlap, local, heading, repeated };
     }
     candidates.add(meta.filename);
   }
   if (!best) return ranked;
   if (general) {
     if (candidates.size > 3) return ranked;
-    // A lone translated topic or a title already found literally does
-    // not justify displacing existing results.
-    if (bestOverlap === 1 && ranked.length && (!sameScript || (headingOnly && ranked.some((key) => candidates.has(key))))) return ranked;
-    const literal = ranked.slice(0, sameScript ? 1 : 2);
-    return [...new Set([...literal, ...candidates])];
+    // A leading literal result on this subject needs no further expansion.
+    if (ranked[0] && candidates.has(ranked[0])) return ranked;
+    if (ranked.length && best.overlap === 1 && !best.repeated) {
+      if (!best.heading && !best.local) return ranked;
+      if (ranked.some((key) => candidates.has(key))) return ranked;
+    }
+    const literal = ranked.slice(0, !best.local && best.overlap > 1 ? 2 : 1);
+    return [...new Set([...literal, ...[...candidates].sort()])];
   }
   if (candidates.size > 2) {
     if (hasContext || ranked.some((key) => candidates.has(key))) return ranked;
@@ -484,7 +481,8 @@ export class MemoryRetrievalIndex {
     const requested = new Set(best.titleTerms ? [...new Set(terms)].slice(0, MAX_QUERY_TERMS) : []);
     const shared = new Set(best.titleTerms?.split(" ").filter((term) => requested.has(term)));
     const korean = terms.some((term) => /[가-힣]/u.test(term));
-    // With no title evidence, a single shared body term is weak evidence.
+    // With no title evidence, a single shared English body term is weak evidence.
+    // Korean particles can leave just one matching word in a relevant note.
     // Preserve ties, pins and any stronger match. Check only bounded rows.
     if (!korean && requested.size >= 2 && terms.length <= MAX_QUERY_TERMS && sorted.length > 1 && sorted.length <= MAX_QUERY_TERMS
       && !sorted.some((hit) => hit.titleTerms?.split(" ").some((term) => requested.has(term)))) {
