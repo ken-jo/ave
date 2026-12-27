@@ -59,11 +59,12 @@ describe("fallback request projection", () => {
     const request: ProviderRequestInputProjectionParams = {
       ...input,
       messages: [],
-      toolSchemas: [{ ...input.toolSchemas[0]!, get description() { return description; } }],
+      toolSchemas: [{ name: "read_file", inputSchema: { type: "object", properties: {} }, get description() { return description; } }],
     };
     const estimate = vi.spyOn(tokenEstimate, "estimateTokens");
     const messages = vi.spyOn(autoCompact, "estimateMessagesTokens");
     const first = wrapped.projectRequestInput(request);
+    if (!first) throw new Error("Expected an initial request projection");
     expect(estimate.mock.calls).toEqual([
       [JSON.stringify({ role: "system", content: request.systemPrompt })],
       [JSON.stringify({ tools: request.toolSchemas })],
@@ -80,8 +81,8 @@ describe("fallback request projection", () => {
     description += " New details.".repeat(10);
     const next = wrapped.projectRequestInput(request);
     expect(estimate).toHaveBeenCalledTimes(4);
-    expect(next?.systemPromptTokens).toBeGreaterThan(first!.systemPromptTokens);
-    expect(next?.toolSchemaTokens).toBeGreaterThan(first!.toolSchemaTokens);
+    expect(next?.systemPromptTokens).toBeGreaterThan(first.systemPromptTokens);
+    expect(next?.toolSchemaTokens).toBeGreaterThan(first.toolSchemaTokens);
     expect(next).toEqual(estimateRequestInputProjection(request, primary));
   });
 

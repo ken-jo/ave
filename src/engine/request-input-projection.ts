@@ -67,7 +67,7 @@ function projectRoute(
     // Projection hooks are advisory and must not introduce preflight or compaction failures.
   }
   // A native projection owns all of its counts. Share only the common estimator's work.
-  const systemPromptTokens = shared.systemPromptTokens ??= input.systemPrompt.trim().length > 0
+  shared.systemPromptTokens ??= input.systemPrompt.trim().length > 0
     ? estimateTokens(JSON.stringify({ role: "system", content: input.systemPrompt }))
     : 0;
   // Independent transports own projection; shared API estimates count live images, never compacted stubs.
@@ -75,9 +75,10 @@ function projectRoute(
     ...(provider?.vendor !== undefined ? { vendor: provider.vendor } : {}),
     imageRoute: input.imageTokenRoute,
   });
-  const toolSchemaTokens = shared.toolSchemaTokens ??= input.toolSchemas.length > 0
+  shared.toolSchemaTokens ??= input.toolSchemas.length > 0
     ? estimateTokens(JSON.stringify({ tools: input.toolSchemas }))
     : 0;
+  const { systemPromptTokens, toolSchemaTokens } = shared;
   return {
     totalTokens: systemPromptTokens + messageTokens + toolSchemaTokens,
     systemPromptTokens,
