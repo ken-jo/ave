@@ -714,7 +714,7 @@ function literalProjectTransfer(
   const statement = analysis.program.statements[0];
   if (statement?.kind !== "command" || statement.assignments.length || statement.redirects.length) return false;
   const [name, ...args] = statement.words.map(staticShellWord);
-  if ((name !== "cp" && name !== "mv") || /[*?\[\]{}]/u.test(parsed.command)) return false;
+  if ((name !== "cp" && name !== "mv") || /[*?[\]{}]/u.test(parsed.command)) return false;
   if (args[0] === "-n" || args[0] === "-f") args.shift();
   if (args[0] === "--") args.shift();
   if (args.length < 2 || args.length !== paths.length || args.some(arg => !arg || arg.startsWith("-") || arg.startsWith("~"))) return false;
