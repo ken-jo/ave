@@ -6,7 +6,7 @@ import { type SessionKind } from "../../shared/session-lookup.js";
 import type { ModelPick } from "../../shared/orchestrator.js";
 import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { GenericMessage } from "../llm/types.js";
-import type { WorkspaceRootRevocationOptions } from "./types.js";
+import type { TurnCallbacks, WorkspaceRootRevocationOptions } from "./types.js";
 import { normalizeToolPairInvariant } from "../conversation-history.js";
 import { endShellSession } from "../../tools/shell-tools.js";
 import { disposeSessionFileReads } from "../../tools/file-read-state.js";
@@ -17,6 +17,7 @@ import { createLogger } from "../../lib/logger.js";
 import { projectBasename, projectRootEquals } from "../../shared/project-identity.js";
 import { createWorkspaceRootRevocationFilter } from "../../permissions/workspace-root-lifecycle.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
+import { CompressionStatus } from "../../shared/compact-status.js";
 
 const log = createLogger("ave");
 
@@ -373,7 +374,9 @@ async function loadHeldSession(
   leavingSessionMeta: ReturnType<ConversationLoop["sessionMetaForLifecycle"]>,
   lease: SessionTransitionLease,
 ): Promise<boolean> {
-    const messages = self.deps.memoryManager.sessions.loadSession(sessionId);
+    const sessions = self.deps.memoryManager.sessions;
+    const source = sessions.largeResumeSource?.(sessionId);
+    const messages = source ? [] : sessions.loadSession(sessionId);
     if (!messages) return false;
 
     if (self.history.length > 0) {
@@ -423,7 +426,9 @@ async function loadHeldSession(
       : self.deps.getDefaultProject?.());
     self.history.clear();
     self.history.clearUserQuoteEvidence();
-    self.history.restore(withSummaryBoundary(normalized.messages, {
+    if (source) pendingResume.set(self, { epoch: self.sessionEpoch, source });
+    else pendingResume.delete(self);
+    self.history.restore(source ? [] : withSummaryBoundary(normalized.messages, {
       compactNum: sessionMeta?.branchedFromCompactNum ?? 0,
       summary: sessionMeta?.summaryPreamble,
       ...(sessionMeta?.branchedAt !== undefined ? { createdAt: sessionMeta.branchedAt } : {}),
@@ -452,9 +457,90 @@ async function loadHeldSession(
       (max, c) => Math.max(max, c.compactNum ?? 0),
       0,
     ) ?? 0;
+    if (normalized.messages.some(row => row.meta?.compactBoundary)) {
+      self.compactNum = Math.max(self.compactNum, sessions.latestSnapshotNumber?.(sessionId) ?? 0);
+    }
     self.rebindTracer();
     return true;
   }
+
+type LargeResume = NonNullable<ReturnType<ConversationLoop["deps"]["memoryManager"]["sessions"]["largeResumeSource"]>>;
+const pendingResume = new WeakMap<ConversationLoop, { epoch: number; source: LargeResume }>();
+
+/** A display page conveys no model authority. Prepare only after the submitted prompt is admitted. */
+export async function prepareLargeResume(self: ConversationLoop, target: string, signal: AbortSignal, callbacks?: TurnCallbacks) {
+  const pending = pendingResume.get(self);
+  if (!pending || pending.epoch !== self.sessionEpoch) return;
+  if (self.sessionId !== target || self.deps.disableSessionPersistence || self.history.length) {
+    throw new Error("Large conversation cannot resume in the current session");
+  }
+  const { messages, stream, count, commit, schedules } = await pending.source(signal);
+  const metadata = self.deps.memoryManager.sessions.loadSessionMetadata(target);
+  const check = () => {
+    signal.throwIfAborted();
+    if (self.sessionEpoch !== pending.epoch || self.sessionId !== target || pendingResume.get(self) !== pending) {
+      throw new Error("Conversation changed before resume");
+    }
+  };
+  check();
+  let rows: GenericMessage[];
+  if (messages) {
+    rows = withSummaryBoundary(messages as GenericMessage[], {
+      compactNum: self.compactNum, summary: metadata?.summaryPreamble,
+    });
+  } else {
+    if (metadata?.summaryPreamble) throw new Error("Stored summary has no verifiable transcript boundary");
+    const { compactLargeResume } = await import("./resume-compaction.js");
+    check();
+    rows = await compactLargeResume(self, stream as () => AsyncIterable<GenericMessage>, signal, schedules);
+  }
+  check();
+  const first = rows[0];
+  const content = first?.content;
+  const number = first?.meta?.compactNum;
+  const open = "<prior-context-summary>";
+  const close = "</prior-context-summary>";
+  const start = typeof content === "string" ? content.indexOf(open) : -1;
+  const summary = typeof content === "string" && start >= 0 && content.indexOf(close) === content.length - close.length
+    ? content.slice(start + open.length, -close.length).trim()
+    : undefined;
+  if (first?.role !== "user" || first.meta?.compactBoundary !== true || !summary
+    || !Number.isSafeInteger(number) || number === undefined || number < 0) {
+    throw new Error("Missing or unverifiable large conversation summary");
+  }
+  const validated = normalizeToolPairInvariant(rows);
+  if (validated.removedMessages || validated.removedToolCalls) {
+    throw new Error("Incomplete tool history after the stored summary");
+  }
+  const compactNum = Math.max(self.compactNum + 1, number, self.deps.memoryManager.sessions.latestSnapshotNumber(target) + 1);
+  const boundary = {
+    id: createDlpSafeUuid(), compactNum, triggeredAt: new Date().toISOString(), trigger: "auto-compact" as const,
+    ctxUsageAtTrigger: 0, summary, messageCountAtTrigger: count,
+  };
+  self.history.restore(validated.messages);
+  try {
+    if (self.history.length !== rows.length) throw new Error("Cannot replay every message after the summary");
+    await commit(self.history.getMessages(), boundary);
+  } catch (error) {
+    if (self.sessionEpoch === pending.epoch) self.history.clear();
+    throw error;
+  }
+  if (self.sessionEpoch !== pending.epoch) throw new Error("Conversation changed during resume");
+  pendingResume.delete(self);
+  self.compactNum = compactNum;
+  self.lastSentSystemPromptSha256 = latestSystemPromptSha256(self.history.getMessages());
+  self.lastContextInputTokens = latestPersistedContextTokens(self.history.getMessages());
+  self.cumulativeUsage.inputTokens = estimateMessagesTokens(self.history.getMessages());
+  signal.throwIfAborted();
+  const notice = first.meta.checkpointMeta;
+  if (!messages && notice) {
+    callbacks?.onCompactOccurred?.({
+      removedMessages: notice.removedMessages, freedTokens: notice.freedTokens,
+      estimatedAfter: self.cumulativeUsage.inputTokens, trigger: "auto-compact",
+      summary, compactNum, compactStatus: CompressionStatus.SUMMARIZED, summaryCounts: notice.summaryCounts,
+    });
+  }
+}
 
 export async function resetAndResume(
   self: ConversationLoop,

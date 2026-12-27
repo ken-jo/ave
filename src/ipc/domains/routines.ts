@@ -112,9 +112,10 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
       : routinesStore.listScheduleDisplay(project);
   });
 
-  handleCall(ROUTINES.listChatRecords, ["sessionId"], ({ sessionId }: { sessionId?: unknown }): ScheduleChatRecordsResult => {
+  handleCall(ROUTINES.listChatRecords, ["sessionId"], async ({ sessionId }: { sessionId?: unknown }): Promise<ScheduleChatRecordsResult> => {
     if (!isValidSessionId(sessionId)) return { ok: false, error: "invalid-session" };
-    const records = memoryManager.sessions.listScheduleRunRecords(sessionId);
+    const records = await (memoryManager.sessions.listDisplayedScheduleRuns?.(sessionId)
+      ?? memoryManager.sessions.listScheduleRunRecords(sessionId));
     const recordedIds = new Set(records.map(({ run }) => run.routineId));
     const runnableRoutineIds = routinesStore?.list()
       .filter(({ id, targetSessionId }) => recordedIds.has(id) && targetSessionId === sessionId)

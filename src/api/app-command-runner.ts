@@ -162,7 +162,8 @@ function conversationText(history: SavedChatHistory, id: string): AppCommandResu
       text: message.displayText ?? message.content,
       ...(message.createdAt === undefined ? {} : { createdAt: new Date(message.createdAt).toISOString() }),
     }));
-  return { ok: true, data: { id, ...(history.sessionTitle ? { title: history.sessionTitle } : {}), messages } };
+  return { ok: true, data: { id, ...(history.sessionTitle ? { title: history.sessionTitle } : {}),
+    ...(history.historyPage?.before && { hasEarlier: true }), messages } };
 }
 
 /** Project rows as the sidebar shows them: registered roots plus the user's label, pin and archive preferences. */

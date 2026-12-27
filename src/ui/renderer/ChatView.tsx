@@ -218,7 +218,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const suggestedRepliesActive = hasActiveSuggestedReplies(suggestedReplies);
   const readingColumnClass = "chat-reading-column mx-auto w-full max-w-(--reading-column-max)";
   const {
-    entries, streaming, editBusy,
+    entries, streaming, editBusy, earlierMessages,
     question, appSource, draftIdentity, setQuestion, chatEndRef, currentSessionId, hidden,
     hasApiKey, activeChatModel, onChooseModel, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix, composerFocusRequest = null,
     searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight, searchCase,
@@ -1033,6 +1033,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         </div>
       )}
       <ChatTranscript
+        earlierMessages={windowed && !hidden && !editBusy && !streaming ? earlierMessages : undefined}
         scrollViewportRef={scrollViewportRef}
         readingColumnClass={readingColumnClass}
         loadedSkills={loadedSkills}

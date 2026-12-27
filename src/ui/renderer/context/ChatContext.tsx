@@ -12,6 +12,7 @@ import type { SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-
 import type { SideChatSurface } from "../components/chat-group-session-registry.js";
 import type { ProcessingDisplayLevel } from "../../../shared/processing-display-level.js";
 import type { MemoryFixTarget } from "../components/MemoryFixCard.js";
+import type { EarlierMessages } from "../hooks/use-earlier-messages.js";
 
 /**
  * Cross-cutting chat-view state bundle. Groups props by concern so ChatView
@@ -23,6 +24,7 @@ import type { MemoryFixTarget } from "../components/MemoryFixCard.js";
 export interface ChatContextValue {
   // Chat state
   entries: ChatEntry[];
+  earlierMessages?: EarlierMessages;
   streaming: boolean;
   editBusy: boolean;
   question: string;

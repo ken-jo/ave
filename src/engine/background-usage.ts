@@ -50,9 +50,12 @@ export async function* streamBackgroundCall(
 ): AsyncIterable<StreamEvent> {
   let served: Pick<BackgroundCall, "vendor" | "model"> = { vendor: provider.vendor, model: params.model };
   const source = provider instanceof FallbackProvider
-    ? provider.withCallbacks({ onStatus: (status) => {
-        if (status.provider && status.model) served = { vendor: status.provider, model: status.model };
-      } })
+    ? provider.withCallbacks({
+        ...(params.singleTry ? { givesUpOn: () => true } : {}),
+        onStatus: (status) => {
+          if (status.provider && status.model) served = { vendor: status.provider, model: status.model };
+        },
+      })
     : provider;
   const sent = params.abortSignal?.aborted !== true;
   let answered = false;

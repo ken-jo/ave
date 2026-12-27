@@ -509,12 +509,12 @@ function backgroundCallEntry(row: BackgroundUsageRow): UsageTurnEntry {
   };
 }
 
-function sessionUsageRows(sessions: UsageSessionSource, cache: SessionUsageIndex, id: string): SessionUsageRow[] {
+async function sessionUsageRows(sessions: UsageSessionSource, cache: SessionUsageIndex, id: string): Promise<SessionUsageRow[]> {
   const cached = cache.get(id);
-  let loaded: ReturnType<SessionRepository["loadSessionForUsage"]>;
+  let loaded: Awaited<ReturnType<SessionRepository["loadSessionForUsage"]>>;
   try {
     if (sessions.loadSessionForUsage) {
-      loaded = sessions.loadSessionForUsage(id, cached?.version);
+      loaded = await sessions.loadSessionForUsage(id, cached?.version);
     } else {
       const messages = sessions.loadSession(id);
       loaded = messages && { messages };
@@ -568,7 +568,7 @@ async function collectSessionUsage(
   for (const { id } of listed) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Reapply local dates and cross-session deduplication in the current listing order.
-    for (const { createdAt, messageId, entry } of sessionUsageRows(sessions, cache, id)) {
+    for (const { createdAt, messageId, entry } of await sessionUsageRows(sessions, cache, id)) {
       if (!inRange(new Date(createdAt))) continue;
       if (messageId) {
         if (counted.has(messageId)) continue;

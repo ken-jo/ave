@@ -46,6 +46,8 @@ export interface GenerateTextOptions {
   rejectCutOff?: boolean;
   /** With `rejectCutOff`: text past `outputTokenLimit` counts as cut off too, instead of being kept inside the room. */
   strictLength?: boolean;
+  /** A bounded batch spends one attempt on each request, including transport retries. */
+  singleTry?: true;
   /** Tells a marketplace provider's address, and with it the route's limits. */
   installedProviderPresets?: readonly LlmRouteProviderPreset[];
   /** The call class the one-shot request is recorded under. */
@@ -347,6 +349,7 @@ export async function generateTextForRoute(
       messages: [{ role: "user", content: prompt }],
       tools: [],
       model,
+      ...(options?.singleTry ? { singleTry: true } : {}),
       // A fallback model has its own limits, so it is asked for the wanted length alone.
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit, requestedOutputTokenLimit: wantedLimit }),
       ...(options?.functionId === undefined ? {} : { functionId: options.functionId }),

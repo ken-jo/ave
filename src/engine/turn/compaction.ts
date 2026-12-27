@@ -208,7 +208,7 @@ function hasPendingCodexProfileFallback(
 }
 
 /** The vendor and image tokenizer the request projection counts with, so compaction's own size checks agree with it. */
-function wireEstimateRoute(self: ConversationLoop, budget: Pick<RuntimeContextBudget, "imageTokenRoute">): WireEstimateRoute {
+export function wireEstimateRoute(self: ConversationLoop, budget: Pick<RuntimeContextBudget, "imageTokenRoute">): WireEstimateRoute {
   return { ...(self.provider ? { vendor: self.provider.vendor } : {}), imageRoute: budget.imageTokenRoute };
 }
 
@@ -355,7 +355,7 @@ export type ManualCompactOptions = Pick<TurnCallbacks, "onCompactOccurred" | "on
 
 /** Keep the shared reviewer queue, but resolve the summarizer on the loop whose history is being compacted. A request
  * offered as a cached prefix (see compactionCachedPrefix) is sent through the chat provider after that prefix. */
-function compactionReviewer(self: ConversationLoop, previous?: PreviousCompactionTurn): CompactRecapReviewer | undefined {
+export function compactionReviewer(self: ConversationLoop, previous?: PreviousCompactionTurn, singleTry?: true): CompactRecapReviewer | undefined {
   const shared = self.deps.memoryReviewer;
   if (!shared) return undefined;
   return {
@@ -376,6 +376,9 @@ function compactionReviewer(self: ConversationLoop, previous?: PreviousCompactio
               strictLength: true,
               installedProviderPresets: self.deps.settingsService.get("marketplace").installedProviderPresets,
             });
+          }
+          if (singleTry) {
+            return self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens, generation.rejectCutOff, true);
           }
           return cachedPrefix === undefined
             ? self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens, generation.rejectCutOff)
@@ -421,7 +424,7 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
   return { coveredKeys: request.coveredKeys, prefixTokens, maxInputTokens: budget.usableContext, request };
 }
 
-function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryMaxTokens" | "summaryWireRoute"> {
+export function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryMaxTokens" | "summaryWireRoute"> {
   const llm = conversationLlmSettings(self);
   const presets = self.deps.settingsService.get("marketplace").installedProviderPresets;
   const { model } = compactionModelSelection(llm, presets);

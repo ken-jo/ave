@@ -166,8 +166,8 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       mainActiveMode: "resume" | "fresh";
       updatedAt: string;
     } | null>,
-  chatSessionHistory: async (sessionId: string) =>
-    ipcRenderer.invoke(CHANNELS.chat.sessionHistory, sessionId) as Promise<SavedChatHistory>,
+  chatSessionHistory: async (sessionId: string, before?: string) =>
+    ipcRenderer.invoke(CHANNELS.chat.sessionHistory, sessionId, ...(before === undefined ? [] : [before])) as Promise<SavedChatHistory>,
   // Replays re-run the user's own request, so each carries the click's single-use gesture intent; main refuses one without it.
   chatEditResend: async (messageId: string, newText: string, userIntent?: UserKeyboardIntentSnapshot) =>
     ipcRenderer.invoke(CHANNELS.chat.editResend, messageId, newText, chatGroupId, {

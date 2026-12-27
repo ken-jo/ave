@@ -2,11 +2,14 @@ import type React from "react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
+import { Button } from "../../../components/ui/button.js";
+import type { EarlierMessages } from "../hooks/use-earlier-messages.js";
 import { SkillBadge, type SkillBadgeProps } from "./SkillBadge.js";
 import { TranscriptLogContext } from "./transcript-log-context.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 
 export interface ChatTranscriptProps {
+  earlierMessages?: EarlierMessages;
   scrollViewportRef: RefObject<HTMLDivElement | null>;
   readingColumnClass: string;
   loadedSkills: SkillBadgeProps[];
@@ -21,8 +24,44 @@ export interface ChatTranscriptProps {
   emptyState?: React.ReactNode;
 }
 
+export function EarlierMessagesButton({ history, viewport }: {
+  history: EarlierMessages;
+  viewport: RefObject<HTMLElement | null>;
+}) {
+  const { t } = useTranslation();
+  useEffect(() => {
+    const root = viewport.current;
+    if (!root || history.status !== "ready") return;
+    // Respond to upward motion only. Mounting a short conversation must not drain its history.
+    let top = root.scrollTop;
+    const scroll = () => {
+      if (root.scrollTop < top && root.scrollTop <= 48) void history.load();
+      top = root.scrollTop;
+    };
+    const wheel = (event: WheelEvent) => {
+      if (event.deltaY < 0 && root.scrollTop <= 48) void history.load();
+    };
+    root.addEventListener("scroll", scroll);
+    root.addEventListener("wheel", wheel, { passive: true });
+    return () => {
+      root.removeEventListener("scroll", scroll);
+      root.removeEventListener("wheel", wheel);
+    };
+  }, [history, viewport]);
+  return (
+    <div className="flex justify-center">
+      <Button type="button" size="sm" variant="ghost" data-testid="load-earlier-messages"
+        disabled={history.status === "loading"} onClick={() => void history.load()}>
+        {history.status === "loading" ? t("chatView.loadingEarlier")
+          : history.status === "failed" ? t("chatView.earlierFailed") : t("chatView.earlierMessages")}
+      </Button>
+    </div>
+  );
+}
+
 /** Scroll behavior belongs to useChatScroll; this component only draws supplied nodes and viewport refs. */
 export function ChatTranscript({
+  earlierMessages,
   scrollViewportRef,
   readingColumnClass,
   loadedSkills,
@@ -59,6 +98,7 @@ export function ChatTranscript({
       data-testid="chat-transcript-log"
     >
       <TranscriptLogContext.Provider value>
+      {earlierMessages && <EarlierMessagesButton history={earlierMessages} viewport={scrollViewportRef} />}
       {/* Workflow tools (S1+S2): skill badges + ask-user inline.
           SessionTasksPanel is intentionally NOT here — it sits above the input
           cluster (see below the ScrollArea) so it stays visible regardless of

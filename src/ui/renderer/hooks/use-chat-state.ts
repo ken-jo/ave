@@ -1,4 +1,5 @@
 import type { TranscriptView } from "../state/transcript-view.js";
+import { useEarlierMessages } from "./use-earlier-messages.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n/runtime.js";
 import {
@@ -63,16 +64,27 @@ export function useChatState(
    * name the focused tile's swap whichever tile actually swapped.
    */
   onProviderFallback: (message: string) => void,
+  initialHistory?: LiveChatHistory,
 ) {
   const suggestions = suggestedRepliesStore(api);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
+  const prependHistory = useCallback((older: ChatEntry[]) => {
+    // Preserve ownership and identity of the current turn when the viewport moves up.
+    setEntries(current => current[0]?.kind === "session_resume"
+      ? [current[0], ...older, ...current.slice(1)]
+      : [...older, ...current]);
+  }, []);
+  const { earlierMessages, reset: resetHistoryPage, cancel: cancelHistoryRead, afterTurn } =
+    useEarlierMessages(api, prependHistory, initialHistory);
   const [streaming, updateStreaming] = useState(false);
   const streamingRef = useRef(false);
   const isStreaming = useCallback(() => streamingRef.current, []);
   const setStreaming = useCallback((active: boolean) => {
+    if (active) cancelHistoryRead();
+    else if (streamingRef.current) void afterTurn();
     streamingRef.current = active;
     updateStreaming(active);
-  }, []);
+  }, [cancelHistoryRead, afterTurn]);
   /** True while a pre-turn auto-compact is running. */
   const [isCompacting, setIsCompacting] = useState(false);
   /** Retain compact triggerSource until notice/done so force-recover overrides can be labeled. */
@@ -350,6 +362,9 @@ export function useChatState(
       } else if (ev.type === "recovery_exhausted") {
         setIsRecoveryExhausted(true);
       } else if (ev.type === "compact_notice") {
+        // A large file's cursor can survive as a reference to its archived original.
+        // Recheck availability at turn completion without losing the reader's position.
+        cancelHistoryRead();
         // Compact completed — clear the in-progress indicator. The checkpoint divider itself is the shared transcript reducer's.
         setIsCompacting(false);
         setCompactTriggerSource(null);
@@ -405,7 +420,7 @@ export function useChatState(
         delete w.__aveChatStream;
       }
     };
-  }, [flushStreamingText, api, releaseActiveStream, setStreaming, suggestions]);
+  }, [flushStreamingText, api, cancelHistoryRead, releaseActiveStream, setStreaming, suggestions]);
 
   // Imperative method exposed to App.tsx — App owns the trigger-import
   // listener (it has access to handleAsk for the auto-fired chat
@@ -584,6 +599,7 @@ export function useChatState(
   }, [flushStreamingText, releaseActiveStream]);
 
   const seedRoutineEntries = useCallback((seeded: ChatEntry[]) => {
+    resetHistoryPage("");
     retireEdit();
     assistantRoundRef.current = null;
     // Same class as applyLoadedSession: the transcript on screen is replaced, so the previous conversation's suggestions no
@@ -594,9 +610,10 @@ export function useChatState(
     assistantRoundRef.current = null;
     releaseActiveStream();
     setEntries(seeded);
-  }, [releaseActiveStream, retireEdit, suggestions]);
+  }, [releaseActiveStream, resetHistoryPage, retireEdit, suggestions]);
 
   const clearForNewChat = useCallback(() => {
+    resetHistoryPage("");
     retireEdit();
     setEntries([]);
     streamRef.current = "";
@@ -613,7 +630,7 @@ export function useChatState(
     setIsCompacting(false);
     setCompactTriggerSource(null);
     setIsRecoveryExhausted(false);
-  }, [releaseActiveStream, retireEdit, suggestions]);
+  }, [releaseActiveStream, resetHistoryPage, retireEdit, suggestions]);
 
   const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
     flushStreamingText();
@@ -809,6 +826,9 @@ export function useChatState(
     appendSystemEntry,
     applyInitialSession,
     applyLoadedSession,
+    earlierMessages,
+    resetHistoryPage,
+    cancelHistoryRead,
     truncateToEntry,
     // Trigger import methods.
     addImportedTriggerEntry,
