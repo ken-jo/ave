@@ -60,7 +60,8 @@ function recentBlocks(capacity: number) {
     tokens += current.tokens;
     units.push(current);
     while (tokens > capacity * MAX_BLOCKS) {
-      const removed = units[head++]!;
+      const removed = units[head++];
+      if (!removed) throw new Error("Invalid resume block window");
       tokens -= removed.tokens;
       removed.lines = [];
       removed.pinned = [];
@@ -80,7 +81,7 @@ function recentBlocks(capacity: number) {
       current ??= { lines: [], tokens: 0, pinned: [], ledger: [], atomic: hasCalls || row.meta?.scheduleRunId !== undefined };
       if (row.role === "tool_result") current.atomic = true;
       if (current.tokens > capacity * MAX_BLOCKS) return;
-      const line = renderConversation(projectWithheldImages([row]), false) + "\n";
+      const line = `${renderConversation(projectWithheldImages([row]), false)}\n`;
       current.tokens += estimateTokens(line);
       current.lines.push(line);
       if (row.meta?.lock || (row.role === "tool_result" && row.toolName === "skill")) {
@@ -93,8 +94,8 @@ function recentBlocks(capacity: number) {
       const blocks: string[][] = [];
       const selected: Unit[] = [];
       let remaining = 0;
-      for (let i = units.length - 1; i >= head; i--) {
-        const unit = units[i]!;
+      let block: string[] | undefined;
+      for (const unit of units.slice(head).reverse()) {
         const text = unit.lines.join("");
         if (unit.tokens > capacity) {
           const parts = unit.atomic ? [] : splitText(text, capacity);
@@ -102,12 +103,13 @@ function recentBlocks(capacity: number) {
           for (const part of parts.reverse()) blocks.push([part]);
           remaining = 0;
         } else {
-          if (unit.tokens > remaining) {
+          if (!block || unit.tokens > remaining) {
             if (blocks.length === MAX_BLOCKS) break;
-            blocks.push([]);
+            block = [];
+            blocks.push(block);
             remaining = capacity;
           }
-          blocks.at(-1)!.push(text);
+          block.push(text);
           remaining -= unit.tokens;
         }
         selected.push(unit);
@@ -192,6 +194,11 @@ export async function compactLargeResume(
   if (capacity < 3) throw new Error("No room for transcript in resume summary");
   const plan = recentBlocks(capacity);
   let run = 0;
+  function addRun() {
+    const row = projectedRuns[run++];
+    if (!row) throw new Error("Missing schedule result during resume");
+    plan.add(row);
+  }
   let index = 0;
   self.isCompacting = true;
   try {
@@ -203,38 +210,38 @@ export async function compactLargeResume(
       }
       // Match mergeScheduleRunRecords, including contiguous tool results.
       const at = row.role === "tool_result" ? undefined : row.meta?.requestOnly ? Infinity : row.meta?.createdAt;
-      while (run < runs.length && at !== undefined && runs[run]!.recordedAt < at) plan.add(projectedRuns[run++]!);
+      while (at !== undefined && (runs[run]?.recordedAt ?? Infinity) < at) addRun();
       plan.add(row);
     }
     check();
     if (index !== count) throw new Error("Resume transcript changed");
-    while (run < runs.length - SCHEDULE_RUNS_KEPT_VERBATIM) plan.add(projectedRuns[run++]!);
+    while (run < runs.length - SCHEDULE_RUNS_KEPT_VERBATIM) addRun();
     const { blocks, summarized, pinnedArtifacts, toolBoundaryLedger } = plan.finish();
     if (!blocks.length) throw new Error("No complete transcript block fits the resume budget");
     const removed = firstRecent + run;
     const dropped = removed - summarized;
     const notice = dropped ? t("be_conversationLoop.largeResumeOmitted", { count: String(dropped) }) : "";
     let calls = 0;
-    async function recap(content: string, maxTokens?: number) {
+    const recap = async (content: string, maxTokens?: number) => {
       check();
       if (!self.isAutoCompactEnabled()) throw new Error("Automatic compaction disabled");
       if (++calls > MAX_RESUME_SUMMARY_CALLS) throw new Error("Resume summary call limit exceeded");
       const text = await callSummaryLLM({
-        memoryReviewer: memoryReviewer!, compactNum, summaryInputTokens,
-        conversationText: fence(notice ? notice + "\n" + content : content),
+        memoryReviewer, compactNum, summaryInputTokens,
+        conversationText: fence(notice ? `${notice}\n${content}` : content),
         ...(maxTokens !== undefined && { summaryMaxTokens: maxTokens }),
         ...(signal && { abortSignal: signal }),
       });
       check();
       if (!text || parseSummary(text).raw !== undefined) throw new Error("Incomplete resume summary");
       return text;
-    }
+    };
     // Bound each response so all independent digests fit into the final request.
     const outputLimit = Math.min(summaryMaxTokens ?? Infinity, Math.floor((capacity - 16) / blocks.length));
     const digests: string[] = [];
     for (const block of blocks) digests.push(await recap(block, outputLimit));
     const structuredSummary = parseSummary(await recap(digests.reverse().join("\n\n"), summaryMaxTokens));
-    if (notice) structuredSummary.sections["Critical Context"] = notice + "\n" + structuredSummary.sections["Critical Context"];
+    if (notice) structuredSummary.sections["Critical Context"] = `${notice}\n${structuredSummary.sections["Critical Context"]}`;
     const boundary = freezeBoundary({
       templateVersion: 1, structuredSummary, recentVerbatim: structuredClone(tail),
       pinnedArtifacts, toolBoundaryLedger, createdAt: new Date().toISOString(), compactNum,
@@ -242,7 +249,8 @@ export async function compactLargeResume(
     const history = withSummaryBoundary(tail, {
       compactNum, summary: renderBoundaryAsPreamble(boundary), trigger: "auto-compact", createdAt: boundary.createdAt,
     });
-    const stub = history[0]!;
+    const stub = history[0];
+    if (!stub?.meta?.compactBoundary) throw new Error("Missing resume summary boundary");
     const coveredTokens = (split?.tokens ?? 0) + estimateMessagesTokens(projectedRuns.slice(0, run), route);
     stub.meta = {
       ...stub.meta, boundary, compactedAt: boundary.createdAt, removedCount: removed,

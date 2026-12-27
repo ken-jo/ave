@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { estimateTokens } from "../../auto-compact.js";
 import { streamBackgroundCall } from "../../background-usage.js";
@@ -16,7 +17,11 @@ vi.mock("../compaction.js", () => ({
   compactionReviewer: (self: ConversationLoop) => self.deps.memoryReviewer,
 }));
 
-const summary = (id: number) => SUMMARY_TEMPLATE_HEADERS_V1.map((heading) => "## " + heading + "\nrecap-" + id).join("\n");
+const summary = (id: number) => SUMMARY_TEMPLATE_HEADERS_V1.map((heading) => `## ${heading}\nrecap-${id}`).join("\n");
+
+function summaryBody(prompt: string) {
+  return requiredFixture(prompt.match(/<prior-context-summary>\n([\s\S]*?)\n<\/prior-context-summary>/)?.[1]);
+}
 
 function fixture(records: ScheduleRunRecord[] = []) {
   let next = 0;
@@ -28,14 +33,14 @@ function fixture(records: ScheduleRunRecord[] = []) {
     deps: { memoryReviewer: { review }, memoryManager: { sessions: { listScheduleRunRecords: () => records } } },
   } as unknown as ConversationLoop;
   const recent: GenericMessage[] = Array.from({ length: 5 }, (_, i): GenericMessage[] => [
-    { role: "user", content: "recent-" + i },
+    { role: "user", content: `recent-${i}` },
     { role: "user", content: "guidance", meta: { withinTurn: true } },
-    { role: "assistant", content: "answer-" + i },
+    { role: "assistant", content: `answer-${i}` },
   ]).flat();
   const rows: GenericMessage[] = [
-    ...Array.from({ length: 8 }, (_, i): GenericMessage => ({ role: "user", content: "older-" + i + "가".repeat(2_500) })),
+    ...Array.from({ length: 8 }, (_, i): GenericMessage => ({ role: "user", content: `older-${i}${"가".repeat(2_500)}` })),
     { role: "assistant", content: "before-tool", meta: { createdAt: 4 } },
-    { role: "tool_result", toolName: "read", toolUseId: "x", content: "a".repeat(800) + "tool-end" },
+    { role: "tool_result", toolName: "read", toolUseId: "x", content: `${"a".repeat(800)}tool-end` },
     ...recent,
   ];
   return { self, cached, review, recent, rows, source: () => stream(rows) };
@@ -56,7 +61,7 @@ describe("first send after opening a large session without a summary", () => {
     });
     await expect(call.next()).rejects.toThrow("overloaded");
     expect(attempt).toHaveBeenCalledTimes(1);
-    expect(attempt.mock.calls[0]![0].singleTry).toBe(true);
+    expect(attempt.mock.calls[0]?.[0].singleTry).toBe(true);
     expect(fallback).not.toHaveBeenCalled();
   });
 
@@ -70,24 +75,24 @@ describe("first send after opening a large session without a summary", () => {
       expect(options).toMatchObject({ rejectCutOff: true, maxTokens: 1_000, systemPrompt: expect.any(String) });
       expect(options?.cachedPrefix).toBeUndefined();
       expect(estimateTokens(prompt)).toBeLessThanOrEqual(4_500);
-      const body = prompt.split("<prior-context-summary>\n")[1]!.split("\n</prior-context-summary>")[0]!;
+      const body = summaryBody(prompt);
       expect(body).not.toContain("recent-");
       expect(body).not.toContain("older-4");
       return body;
     });
     expect(pieces[0]).toContain("older-7");
-    expect(pieces[0]).toContain("before-tool\n[tool_result read] " + rows[9]!.content);
+    expect(pieces[0]).toContain(`before-tool\n[tool_result read] ${requiredFixture(rows[9]).content}`);
     expect(pieces[1]).toContain("older-6");
     expect(pieces[2]).toContain("older-5");
     expect(pieces.slice(0, 3).join("")).not.toContain("recap-");
     expect(pieces[3]).toContain([summary(3), summary(2), summary(1)].join("\n\n"));
-    const stub = history[0]!;
+    const stub = requiredFixture(history[0]);
     expect(stub.content).toContain("recap-4");
     expect(stub.meta).toMatchObject({
       compactBoundary: true, compactNum: 1, checkpointMeta: { summaryCounts: { summarized: 5, dropped: 5 } },
     });
     expect(stub.meta?.checkpointMeta?.summary).toContain("5");
-    expect(stub.content).toContain(stub.meta!.checkpointMeta!.summary);
+    expect(stub.content).toContain(requiredFixture(stub.meta?.checkpointMeta?.summary));
     expect(history.slice(1)).toEqual(recent);
     expect(withSummaryBoundary(history, { compactNum: 1, summary: "stored" })).toBe(history);
     expect(self.lastCachedChatRequest).toBe(cached);
@@ -99,15 +104,15 @@ describe("first send after opening a large session without a summary", () => {
 
   it("can carry a complete long row across requests without tearing a surrogate pair", async () => {
     const { self, rows, recent, review } = fixture();
-    const long = "first" + "가".repeat(7_000) + "🚲".repeat(5_000) + "last";
+    const long = `first${"가".repeat(7_000)}${"🚲".repeat(5_000)}last`;
     const history = await compactLargeResume(self, () => stream([...rows.slice(0, 7), { role: "user", content: long }, ...recent]));
-    const notice = history[0]!.meta!.checkpointMeta!.summary!;
+    const notice = requiredFixture(history[0]?.meta?.checkpointMeta?.summary);
     const parts = review.mock.calls.slice(0, -1).map(([, prompt]) => {
-      const body = prompt.split("<prior-context-summary>\n")[1]!.split("\n</prior-context-summary>")[0]!;
+      const body = summaryBody(prompt);
       expect(body).not.toMatch(/[\uD800-\uDFFF]/u);
-      return body.replace(notice + "\n", "");
+      return body.replace(`${notice}\n`, "");
     });
-    expect(parts.reverse().join("")).toBe("[user] " + long + "\n");
+    expect(parts.reverse().join("")).toBe(`[user] ${long}\n`);
   });
 
   it("keeps schedule envelopes whole and marks only the archived runs", async () => {
@@ -117,7 +122,7 @@ describe("first send after opening a large session without a summary", () => {
     }));
     const { self, review, source } = fixture(records);
     const history = await compactLargeResume(self, source);
-    expect(history[0]!.meta?.compactedScheduleRunIds).toEqual(["2"]);
+    expect(history[0]?.meta?.compactedScheduleRunIds).toEqual(["2"]);
     const prompts = review.mock.calls.map(([, prompt]) => prompt);
     expect(prompts.filter((p) => p.includes('<ave-schedule-result trust="untrusted-host-data">') && p.includes("</ave-schedule-result>"))).toHaveLength(1);
     expect(projectScheduleRunHistory(history, records).flatMap((r) => r.meta?.scheduleRunId ?? [])).toEqual(["5"]);
@@ -151,7 +156,7 @@ describe("first send after opening a large session without a summary", () => {
     });
     await expect(compactLargeResume(self, source, controller.signal)).rejects.toThrow();
     expect(review).toHaveBeenCalledTimes(2);
-    expect(review.mock.calls[1]![2]?.signal).toBe(controller.signal);
+    expect(review.mock.calls[1]?.[2]?.signal).toBe(controller.signal);
     expect(self.isCompacting).toBe(false);
     expect(self.history).toEqual([]);
     expect(self.lastCachedChatRequest).toBe(cached);
