@@ -72,6 +72,19 @@ const until = (check: () => boolean) => vi.waitFor(() => { if (!check()) throw n
 afterEach(() => { vi.useRealTimers(); });
 
 describe('memory retrieval inference session', () => {
+  it('releases an idle child that exits before the idle deadline', async () => {
+    const { session, children, frames, stops } = scriptedSession();
+    const request = session.run('/model', embed('query'), new AbortController().signal, 'query');
+    await until(() => frames.length === 1);
+    frames[0]?.answer([[1]]);
+    await request;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    children[0]?.end();
+    await until(() => stops.mock.calls.length === 1);
+    session.stop();
+    expect(stops).toHaveBeenCalledTimes(1);
+  });
+
   it('loads the model once and sends only tasks afterwards', async () => {
     const { session, spawn, loads, served } = realChildSession();
     const signal = new AbortController().signal;

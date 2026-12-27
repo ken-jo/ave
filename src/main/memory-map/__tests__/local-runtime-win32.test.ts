@@ -10,7 +10,8 @@ import { withSourceHostResources } from '../../../__tests__/support/source-host-
 import { createTmpDirTracker } from '../../../__tests__/support/tmp-dir-teardown.js';
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from '../../../permissions/windows-background-features.js';
 import { invalidateWindowsBackendEvidence, observeWindowsBackend, onWindowsContainerEvidenceChanged, reportWindowsBackendLoss } from '../../../permissions/windows-confinement-evidence.js';
-import { runInferenceChild } from '../inference-child-win32.js';
+import { createMxcRetrievalSession, runInferenceChild } from '../inference-child-win32.js';
+import { registerMxcHolderLifetime } from '../../../permissions/mxc-holder-lifetime.js';
 import type { SandboxWindowsExtensionPlan, SandboxWindowsSubstrateInfo } from '../../../shared/sandbox-capability-info.js';
 import { assertLocalEmbeddingRuntime, refreshLocalInferenceAdmission } from '../local-runtime-win32.js';
 
@@ -88,6 +89,30 @@ afterEach(async () => {
 });
 
 describe('Windows local inference runtime', () => {
+  it('cannot replace a retrieval holder whose failed start left cleanup unconfirmed', async () => {
+    state.plan = { selectedBackend: 'mxc', readiness: 'ready', reason: 'ready' };
+    state.substrate = CONTAINER_ROUTE;
+    const session = createMxcRetrievalSession(() => {});
+    const confirmed = deferred<void>();
+    let closing: Promise<void> | undefined;
+    const launch = async ({ replacementScope }: { replacementScope: string }) => {
+      expect(replacementScope).toBe('memory-retrieval-session');
+      const holder = registerMxcHolderLifetime('test retrieval', () => confirmed.promise, { replacementScope });
+      closing = holder.release();
+      throw new Error('exit unconfirmed');
+    };
+    state.spawnMxc.mockImplementationOnce(launch).mockImplementationOnce(launch);
+    const query = () => session.run('/model', { kind: 'embed', text: 'test' }, new AbortController().signal, 'query');
+    try {
+      await expect(query()).rejects.toThrow('exit unconfirmed');
+      await expect(query()).rejects.toThrow('scope is still owned');
+    } finally {
+      session.stop();
+      confirmed.resolve();
+      await closing;
+    }
+  });
+
   it('selects the available container regardless of the no-backend preference', async () => {
     state.plan = { selectedBackend: 'mxc', readiness: 'ready', reason: 'ready' };
     state.substrate = CONTAINER_ROUTE;

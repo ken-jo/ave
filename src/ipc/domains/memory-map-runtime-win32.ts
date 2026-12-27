@@ -97,6 +97,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       try {
         await deps.settingsService.set('memoryEmbedding', { ...deps.settingsService.get('memoryEmbedding'), localModelPath: path },
           { field: ['memoryEmbedding', 'localModelPath'], canCommit: () => { assertStillValid(); return true; } });
+        releaseRetrieval();
       } catch (error) {
         if (!(error instanceof SettingsWriteRefusedError)) throw error;
         assertStillValid();
@@ -329,6 +330,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
           (assertStillValid) => { assertInference = assertStillValid; }, undefined, localInferencePreference);
         // Vectors computed on a route that is no longer admitted are not kept, as for memory-map retrieval.
         if (!assertInference) throw new MemoryMapHostError('local-runtime-unavailable');
+        if (generation !== retrievalGeneration) throw new MemoryMapHostError('request-stale');
         assertInference();
         return vectors;
       } finally { releaseModel(); }

@@ -164,8 +164,12 @@ export class InferenceSession {
         running = { child, folder: job.folder, lines: createInterface({ input: child.input }), loaded: false, stopped: false };
         this.running = running;
         const started = running;
-        const broken = () => { started.stopped = true; started.lines.emit('broken'); };
-        started.lines.once('close', () => { started.stopped = true; });
+        const closed = () => {
+          started.stopped = true;
+          if (!this.current) this.stopChild(started);
+        };
+        const broken = () => { closed(); started.lines.emit('broken'); };
+        started.lines.once('close', closed);
         // The line reader re-emits its input's errors.
         started.lines.on('error', broken);
         child.input.on('error', broken);

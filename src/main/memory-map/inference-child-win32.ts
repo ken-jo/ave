@@ -9,6 +9,8 @@ import { MxcProcessCleanupError, MxcProcessContractError } from '../../permissio
 import { mxcHolderAppEntry, mxcHolderExecutable } from '../../permissions/mxc-holder-host.js';
 import { isSandboxHomeUnavailable } from '../../permissions/sandbox-process-home.js';
 import { commitWindowsExtensionStart } from '../../permissions/windows-extension-start-integrity.js';
+import { onSandboxStatusChanged } from '../../permissions/sandbox-capability.js';
+import { onWindowsContainerEvidenceChanged } from '../../permissions/windows-confinement-evidence.js';
 import { prepareManagedWindowsProcessHome, spawnMxcBundledHolder } from '../../sandbox/wrap-bundled-command.js';
 import { commitUnderAdmission } from '../../shared/admission-commit.js';
 import type { MemoryMapProgress } from '../../shared/memory-map.js';
@@ -115,6 +117,7 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
       label: INFERENCE_CHILD_LABEL,
       command: hostExecutable(),
       args: session ? [mxcHolderAppEntry(entry), INFERENCE_SESSION_ARG] : [mxcHolderAppEntry(entry)],
+      ...(session ? { replacementScope: 'memory-retrieval-session' } : {}),
       baseEnv,
       holderEnv: TELEMETRY_OPT_OUT,
       allowRead: runtimeReadRoots,
@@ -170,7 +173,7 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
  * Never start a replacement until its predecessor's exit was confirmed. */
 export function createMxcRetrievalSession(assertAdmitted: () => void) {
   let closing: Promise<void> | undefined;
-  return new InferenceSession({
+  const session = new InferenceSession({
     spawn: async signal => {
       const admission = await refreshLocalInferenceAdmission();
       await closing;
@@ -178,9 +181,16 @@ export function createMxcRetrievalSession(assertAdmitted: () => void) {
         assertAdmitted();
         return assertLocalEmbeddingRuntime(false, admission);
       }, signal, undefined, true);
+      const check = () => {
+        try { child.assertStillValid(); } catch { session.stop(); }
+      };
+      const unwatchStatus = onSandboxStatusChanged(check);
+      const unwatchEvidence = onWindowsContainerEvidenceChanged(check);
       return {
         ...child,
         stop: () => {
+          unwatchStatus();
+          unwatchEvidence();
           closing = Promise.resolve(child.stop());
           return closing;
         },
@@ -191,6 +201,7 @@ export function createMxcRetrievalSession(assertAdmitted: () => void) {
     idleMs: 10 * 60_000,
     requestTimeoutMs: 120_000,
   });
+  return session;
 }
 
 export async function runInferenceChild<T>(folder: string, task: MemoryInferenceTask, signal: AbortSignal,
