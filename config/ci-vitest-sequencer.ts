@@ -16,7 +16,12 @@ export class CiVitestSequencer extends BaseSequencer {
     const shardConfig = this.ctx.config.shard;
     if (!shardConfig) return files;
     const { index, count } = shardConfig;
-    const shards = Array.from({ length: count }, () => ({ files: [] as TestSpecification[], load: 0 }));
+    // Only the first Linux shard runs script tests before Vitest. Its 67 s at about three
+    // worker-seconds per second cost 200 s in file weights. Leave small selections alone:
+    // even the minimum load per shard must cover twice this reservation.
+    const scriptLoad = files.length * FALLBACK_MS >= 2 * count * linuxTestTimes.scriptTestWeightMs
+      ? linuxTestTimes.scriptTestWeightMs : 0;
+    const shards = Array.from({ length: count }, (_, i) => ({ files: [] as TestSpecification[], load: i === 0 ? scriptLoad : 0 }));
     const weighted = files.map(file => ({ file, weight: this.duration(file), key: `${file.project.name}:${file.moduleId}` }));
     weighted.sort((a, b) => b.weight - a.weight || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     for (const { file, weight } of weighted) {
