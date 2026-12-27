@@ -59,7 +59,7 @@ describe("first send after opening a large session without a summary", () => {
     const call = streamBackgroundCall(chain, {
       model: "primary", systemPrompt: "recap", messages: [{ role: "user", content: "block" }], singleTry: true,
     });
-    await expect(call.next()).rejects.toThrow("overloaded");
+    await expect(call[Symbol.asyncIterator]().next()).rejects.toThrow("overloaded");
     expect(attempt).toHaveBeenCalledTimes(1);
     expect(attempt.mock.calls[0]?.[0].singleTry).toBe(true);
     expect(fallback).not.toHaveBeenCalled();
