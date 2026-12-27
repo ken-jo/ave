@@ -384,6 +384,22 @@ describe("packaged supervisor runtime byte inventory", () => {
     expect(() => verifyMxcSupervisorRuntime(executable, resources, "x64")).toThrow(/runtime mismatch/);
   });
 
+  it("uses the same SDK release for the lockfile, packaged runtime and standalone Windows probes", () => {
+    const lock = readFileSync("bun.lock", "utf8");
+    const sdkEntry = lock.split("\n").find((line) => line.trimStart().startsWith(`"${PINS.package}": [`));
+    expect(sdkEntry).toContain(`"${PINS.package}@${PINS.version}"`);
+    expect(sdkEntry).toContain(`"sha512-${PINS.tarballSha512Base64}"`);
+    expect(PINS.sdk.versions["@microsoft/mxc-sdk"]).toBe(PINS.version);
+    const probes = JSON.parse(readFileSync("tools/mxc-probes/sdk-pins.json", "utf8"));
+    expect(probes.version).toBe(PINS.version);
+    for (const arch of ["x64", "arm64"] as const) {
+      const files: Record<string, string> = PINS.sdk.architectures[arch];
+      const digest = files[`@microsoft/mxc-sdk/bin/${arch}/mxc_ffi.dll`];
+      expect(digest).toMatch(/^[a-f0-9]{64}$/);
+      expect(probes.native[arch]).toBe(digest);
+    }
+  });
+
   it("keeps addon archive pins aligned with locked resolutions and verifies notice bytes", () => {
     const lock = readFileSync("bun.lock", "utf8");
     for (const arch of ["x64", "arm64"] as const) expect(lock).toContain(`sha512-${PINS.sdk.addons[arch].tarballSha512Base64}`);
@@ -392,6 +408,15 @@ describe("packaged supervisor runtime byte inventory", () => {
     }
     expect(readFileSync("scripts/electron-after-sign.cjs", "utf8")).toContain("recordMxcSupervisorRuntime(");
     expect(readFileSync("scripts/electron-before-pack.cjs", "utf8")).toContain("stageMxcSdkAddon(");
+  });
+
+  it("lists the installed runtime versions in the packaged third-party notices", () => {
+    const notices = readFileSync("THIRD-PARTY-NOTICES.md", "utf8");
+    const inventory = notices.split("## @microsoft/mxc-sdk runtime dependency inventory")[1]?.split("\n---")[0];
+    for (const [name, version] of Object.entries(PINS.sdk.versions)) {
+      const label = name === PINS.package ? "Version" : name;
+      expect(inventory).toContain(`**${label}:** ${version} (`);
+    }
   });
 });
 

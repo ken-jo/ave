@@ -49,7 +49,7 @@ import {
   mxcProbeHelperWarning, mxcStartProbeHelper, resolveOptionalMxcProbeBootstrap, type MxcStartProbeHelper,
 } from "./mxc-holder-bootstrap.js";
 
-// The stable MXC configuration schema version every request is written in. The launcher is `@microsoft/mxc-sdk` 1.1.0's, pinned by scripts/fetch-mxc.mjs.
+// The stable MXC configuration schema version every request is written in. The launcher release is pinned separately in mxc-launcher-pins.json.
 const MXC_CONFIG_SCHEMA_VERSION = "1.0.0";
 const log = createLogger("mxc-windows");
 
@@ -1933,7 +1933,7 @@ function absentHeldName(target: string, parentExists: boolean, ownWorktreeConfig
     && /^info$/iu.test(winPath.basename(parent)) && /^objects$/iu.test(winPath.basename(winPath.dirname(parent)));
 }
 
-// The MXC 1.1.0 one-shot request Ave launches. Only the fields Ave sets.
+// The MXC one-shot request Ave launches. Only the fields Ave sets.
 export interface MxcContainerRequest {
   readonly version: typeof MXC_CONFIG_SCHEMA_VERSION;
   readonly containment: "processcontainer";
