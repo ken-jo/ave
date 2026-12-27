@@ -1,4 +1,5 @@
 import { win32 as winPath } from "node:path";
+import { indexMxcPaths } from "./mxc-path-index.js";
 import { isWindowsPathAtOrUnder, type MxcFilesystemGrants } from "./mxc-windows.js";
 
 function normalizePath(value: string): string {
@@ -24,7 +25,8 @@ export function assertMxcFilesystemPolicy(
   if (entries.some((entry) => !roots.some((root) => isWindowsPathAtOrUnder(entry, root)))) {
     throw new Error("Container entry directory must already be admitted");
   }
-  if ([...roots, ...entries].some((entry) => denies.some((deny) => isWindowsPathAtOrUnder(entry, deny)))) {
+  const denied = indexMxcPaths(denies);
+  if ([...roots, ...entries].some((entry) => denied(entry))) {
     throw new Error("Container admitted root or entry conflicts with a denied path");
   }
   const data = dataOnlyDirectory === undefined ? undefined : normalizePath(dataOnlyDirectory);

@@ -18,6 +18,7 @@ import { WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_COMMAND_LINE_MARGIN, windowsCommand
 import { sessionStorePath } from "../shared/session-store-path.js";
 import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { expandWindowsEnvRefs, stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
+import { indexMxcPaths } from "./mxc-path-index.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { parseStrictJson } from "../shared/strict-json.js";
 import { assertMxcGitDiscoveryCeiling, gitDiscoveryParentRefused, hostSupportsVacantGitRows, measureMxcGitMarkers, type MxcGitDiscoveryScope } from "./mxc-git-discovery.js";
@@ -1470,11 +1471,12 @@ export function assertMxcDenyOutcomes(input: MxcDenyOutcomeInput): void {
   if (unknown !== undefined) {
     throw new Error(`Windows sandbox policy named an unknown deny exception for ${unknown.row}: ${String(unknown.reason)}`);
   }
+  const isDenied = indexMxcPaths(result.denied);
   for (const deny of denies) {
     const write = deny.polarity.access === "write";
     if (deny.origin.source === "protected-launch-read" && [...result.readwrite, ...result.readonly]
       .some(grant => isWindowsPathAtOrUnder(grant, deny.target))) throw unheld(deny.origin.row);
-    const stamped = result.denied.some(path => isWindowsPathAtOrUnder(deny.target, path))
+    const stamped = isDenied(deny.target)
       || (write && result.readonly.some(path => foldPath(path) === foldPath(deny.target)));
     const grants = [...result.readwrite, ...(write ? [] : result.readonly)];
     // A grant beneath the deny reaches it too, except a read-mask carve-out or the read grant a floor pierce admits.
@@ -1868,13 +1870,20 @@ function rankAdmittedMxcFilesystem(
   const watchedRows = [...watched, ...heldAbsent, ...deniedVacantMarkers].map(deny => ({ path: deny.target, anchor: deny.anchorTarget,
     volumeSerial: deny.anchor.volumeSerial, fileId: deny.anchor.fileId }));
   const coveredVacantPaths = new Set([...coveredVacantMarkers, ...deniedVacantMarkers].map(marker => foldPath(marker.target)));
-  const retainedWatches = watchedRows.filter((row, index) => watchedRows.findIndex(other => foldPath(other.path) === foldPath(row.path)) === index
-    && (coveredVacantPaths.has(foldPath(row.path)) || !raised.some(deny => isWindowsPathAtOrUnder(row.path, deny))));
+  const seenWatches = new Set<string>();
+  const deniedPathsByName = dedupe(raised);
+  const isDenied = indexMxcPaths(deniedPathsByName);
+  const retainedWatches = watchedRows.filter(row => {
+    const key = foldPath(row.path);
+    if (seenWatches.has(key)) return false;
+    seenWatches.add(key);
+    return coveredVacantPaths.has(key) || !isDenied(row.path);
+  });
   const result: MxcFilesystemGrants = {
     readwrite,
     readonly: dedupe(reads.map(entry => entry.target)).filter(path => !readwrite.some(write => foldPath(write) === foldPath(path))).map(withoutTrailingSeparator),
-    denied: dedupe(raised).filter((path, index, paths) =>
-      !paths.some((parent, parentIndex) => parentIndex !== index && isWindowsPathAtOrUnder(path, parent)
+    denied: deniedPathsByName.filter((path, index) =>
+      !isDenied(path, (parent, parentIndex) => parentIndex !== index
         && !allows.some(grant => strictlyUnder(grant.target, parent) && isWindowsPathAtOrUnder(path, grant.target)))).map(withoutTrailingSeparator),
     ...(retainedWatches.length > 0 ? { watched: retainedWatches } : {}),
   };

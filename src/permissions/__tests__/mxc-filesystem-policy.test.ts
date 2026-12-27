@@ -17,4 +17,15 @@ describe("container filesystem policy", () => {
       readonly: [String.raw`C:\protected\runtime`], denied: [String.raw`C:\protected`],
     })).toThrow("conflicts");
   });
+
+  it("checks entry ancestors again when a later request changes a deny", () => {
+    const denied = Array.from({ length: 24 }, (_, index) => `C:\\runtime\\data${index}`);
+    const grants = { ...EMPTY_GRANTS, readonly: ["C:\\runtime"], denied };
+    const entries = ["C:\\runtime\\data\\bin"];
+    expect(() => assertMxcFilesystemPolicy(grants, entries)).not.toThrow();
+    denied[12] = "c:/RUNTIME/data/";
+    expect(() => assertMxcFilesystemPolicy(grants, entries)).toThrow("conflicts");
+    denied[12] = "C:\\runtime\\data12";
+    expect(() => assertMxcFilesystemPolicy(grants, entries)).not.toThrow();
+  });
 });
