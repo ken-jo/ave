@@ -86,6 +86,32 @@ describe("SecretDocumentStore committed-document reads", () => {
     for (const key of ["alpha", "missing", "beta"]) expect(await store.getMany([key])).toEqual(new Map([[key, await store.get(key)]]));
   });
 
+  it("checks candidate names in one document without decrypting or retaining a result across calls", async () => {
+    const enc = encryption();
+    const store = new SecretDocumentStore({ path, policy: "packaged", encryption: enc });
+    const writer = new SecretDocumentStore({ path, policy: "packaged", encryption: enc });
+    const keys = ["missing", "beta"];
+    expect(store.storedCandidates(keys)).toEqual([]);
+    await writer.set("beta", "fixture-value");
+    reads.count = 0;
+    expect(store.storedCandidates(keys)).toEqual(["beta"]);
+    expect(reads.count).toBe(1);
+    expect(enc.decryptStringAsync).not.toHaveBeenCalled();
+    await writer.delete("beta");
+    expect(store.storedCandidates(keys)).toEqual([]);
+    writeFileSync(path, "{");
+    expect(() => store.storedCandidates(keys)).toThrow();
+  });
+
+  it("refuses an incompatible document even for an absent candidate", async () => {
+    const writer = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    await writer.set("alpha", "fixture-value");
+    const store = new SecretDocumentStore({
+      path, policy: "packaged", encryption: { ...encryption(), getSelectedStorageBackend: () => "external_key" },
+    });
+    expect(() => store.storedCandidates(["beta"])).toThrow("different encryption backend");
+  });
+
   it("still decrypts on every get rather than retaining plaintext", async () => {
     const enc = encryption();
     const store = new SecretDocumentStore({ path, policy: "packaged", encryption: enc });

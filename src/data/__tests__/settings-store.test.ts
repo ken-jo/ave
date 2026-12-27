@@ -4109,6 +4109,21 @@ describe("retired vendor profile migration", () => {
     expect(reloaded.get("llm").retiredProvider).toBe("copilot");
   });
 
+  it("rechecks candidates through the normal presence gate and propagates access failures", async () => {
+    writePlainSecrets(secretsPath, { "llm.apiKey.openai": "credential-marker" });
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, secretPolicy: "development" });
+    const candidates = ["llm.apiKey.claude", "llm.apiKey.openai"];
+    const check = vi.spyOn(service, "hasStoredSecret");
+    check.mockResolvedValueOnce(false);
+    expect(await service.hasAnyStoredSecret(candidates)).toBe(false);
+    expect(check).toHaveBeenCalledExactlyOnceWith("llm.apiKey.openai");
+    check.mockRejectedValueOnce(new Error("access failed"));
+    await expect(service.hasAnyStoredSecret(candidates)).rejects.toThrow("access failed");
+    expect(await service.hasAnyStoredSecret(candidates)).toBe(true);
+    await service.deleteSecret("llm.apiKey.openai");
+    expect(await service.hasAnyStoredSecret(candidates)).toBe(false);
+  });
+
   it("withholds host LLM credentials before reading the secret document until a provider is chosen", async () => {
     writeCopilotProfile();
     writePlainSecrets(secretsPath, { "llm.apiKey.openai": "credential-marker" });

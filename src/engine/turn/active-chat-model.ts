@@ -14,7 +14,8 @@ import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-pac
 import type { SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
 import { secretKeyFor } from "../llm/provider-factory.js";
 
-export type ActiveChatModelSettingsReader = Pick<SettingsService, "get" | "hasStoredSecret" | "isMarketplaceContentWithheld">;
+export type ActiveChatModelSettingsReader = Pick<SettingsService, "get" | "hasStoredSecret" | "isMarketplaceContentWithheld">
+  & Partial<Pick<SettingsService, "hasAnyStoredSecret">>;
 export type SubscriptionConnectionReader = (provider: SubscriptionRuntimeId) => Promise<boolean>;
 
 /** Check credential presence without decrypting on settings broadcasts. */
@@ -57,13 +58,25 @@ async function hasConnectedProvider(
 ): Promise<boolean> {
   if ([...connectedSubscriptions].some((provider) => provider !== signedOut)) return true;
   const { vendors } = settingsService.get("llm");
+  const candidates: string[] = [];
+  let keyless = false;
   for (const vendor of LLM_VENDORS) {
     const block = vendors?.[vendor];
     // Every profile holds the built-in local addresses, so such an address alone does not show that a server is set up.
-    if (block && canUseLlmVendorWithoutApiKey(vendor, block)
-      && (block.model || block.baseUrl?.trim() !== LLM_VENDOR_DEFAULTS[vendor].baseUrl)) return true;
-    if (vendor === "vertex-ai" ? block?.vertexProject : await settingsService.hasStoredSecret(secretKeyFor(vendor))) return true;
+    if ((block && canUseLlmVendorWithoutApiKey(vendor, block)
+      && (block.model || block.baseUrl?.trim() !== LLM_VENDOR_DEFAULTS[vendor].baseUrl))
+      || (vendor === "vertex-ai" && block?.vertexProject)) {
+      keyless = true;
+      break;
+    }
+    if (vendor !== "vertex-ai") candidates.push(secretKeyFor(vendor));
   }
+  if (settingsService.hasAnyStoredSecret) {
+    if (await settingsService.hasAnyStoredSecret(candidates)) return true;
+  } else {
+    for (const key of candidates) if (await settingsService.hasStoredSecret(key)) return true;
+  }
+  if (keyless) return true;
   for (const preset of settingsService.get("marketplace").installedProviderPresets ?? []) {
     if (preset.requiresApiKey === false ? preset.baseUrl.trim()
       : await settingsService.hasStoredSecret(marketplaceProviderPresetSecretKey(preset.providerId))) return true;
