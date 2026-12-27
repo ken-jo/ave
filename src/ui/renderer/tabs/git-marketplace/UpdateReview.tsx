@@ -136,7 +136,10 @@ export function UpdateConsentReview({ plan, approved, onApprovedChange }: {
       </div>
     );
   }
-  if (plan.consentDelta.length === 0) {
+  // The MCP review shows the definition itself, old beside new.
+  const delta = plan.mcp ? plan.consentDelta.filter(({ field }) => field !== "mcpRuntime") : plan.consentDelta;
+  if (delta.length === 0) {
+    if (plan.mcp) return null;
     // The review above this one already lists work that still needs a yes.
     if (plan.backgroundWork && !plan.backgroundWork.allowed) return null;
     return <p className="text-micro text-muted-foreground" data-testid="git-marketplace:consent-unchanged">{t("gitMarketplace.consent.unchanged")}</p>;
@@ -146,7 +149,7 @@ export function UpdateConsentReview({ plan, approved, onApprovedChange }: {
       <p className="text-micro font-medium">{t("gitMarketplace.consent.title")}</p>
       {plan.reviewComponents.length > 0 && <p className="text-micro text-muted-foreground">{t("gitMarketplace.consent.approveHelp")}</p>}
       <ConsentDeltaRows
-        delta={plan.consentDelta}
+        delta={delta}
         approvable={new Set(plan.reviewComponents.map((component) => component.field))}
         approved={approved}
         onApprovedChange={onApprovedChange}

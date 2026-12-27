@@ -29,7 +29,8 @@ import type { PluginBackgroundWork } from "../../../../shared/plugin-background-
 import { ComponentStartNotice } from "./ComponentStartNotice.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { actionLabel, allowableWarning, exclusionLabel, kindLabel, needsKeyAgain, originLabel, OTHER_SUBJECT, relativeTime, shortSha, sourceSubject, stateLabel } from "./labels.js";
-import { McpRuntimeSummary } from "./McpRuntimeSummary.js";
+import { McpConsentLine, McpInstallReview, McpRunSentence } from "./McpInstallReview.js";
+import { ReviewSection } from "./ReviewSection.js";
 import { componentInventory } from "../../../../marketplace/app/component-delta.js";
 import type { AgentPluginComponents } from "../../../../marketplace/catalog/types.js";
 
@@ -87,15 +88,6 @@ function Sha({ commit }: { commit: string }) {
         {t("gitMarketplace.copy")}
       </button>
     </span>
-  );
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="space-y-1.5 border-t border-border/(--opacity-medium) pt-3 first:border-t-0 first:pt-0">
-      <h4 className="text-micro font-semibold uppercase tracking-wide text-muted-foreground">{title}</h4>
-      <div className="text-body-sm">{children}</div>
-    </section>
   );
 }
 
@@ -431,7 +423,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
           {planning && <p role="status" className="text-micro text-muted-foreground" data-testid="git-marketplace:planning">{t("gitMarketplace.review.reading")}</p>}
           {loadFailure && <MarketplaceProblem failure={loadFailure} subject={failureSubject} />}
           {stage.stage === "detail" && installedDiagnostics.length > 0 && (
-            <Section title={t("gitMarketplace.mcpDiagnostic.title")}>
+            <ReviewSection title={t("gitMarketplace.mcpDiagnostic.title")}>
               <ul className="list-disc space-y-1 pl-5 text-micro" data-testid="git-marketplace:mcp-diagnostics">
                 {installedDiagnostics.map((item) => (
                   <li key={`${item.stage}:${item.subject}:${item.reason}`}><code>{item.subject}</code>{" "}
@@ -439,12 +431,12 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                   </li>
                 ))}
               </ul>
-            </Section>
+            </ReviewSection>
           )}
 
           {stage.stage === "detail" && detail && (
             <>
-              <Section title={t("gitMarketplace.detail.provenance")}>
+              <ReviewSection title={t("gitMarketplace.detail.provenance")}>
                 <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-body-sm">
                   <dt className="text-muted-foreground">{t("gitMarketplace.detail.source")}</dt>
                   <dd>{detail.provenance.sourceLabel}</dd>
@@ -481,8 +473,8 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                     </>
                   )}
                 </dl>
-              </Section>
-              <Section title={t("gitMarketplace.detail.compatibility")}>
+              </ReviewSection>
+              <ReviewSection title={t("gitMarketplace.detail.compatibility")}>
                 {entry?.incompatibility
                   ? exclusionLabel(t, entry.incompatibility)
                   : detail.compatibility.minAppVersion === null
@@ -490,31 +482,31 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                     : detail.compatibility.compatible
                       ? t("gitMarketplace.detail.compatible", { version: detail.compatibility.minAppVersion })
                       : t("gitMarketplace.detail.incompatible", { version: detail.compatibility.minAppVersion, app: detail.compatibility.appVersion })}
-              </Section>
+              </ReviewSection>
               {detail.authority && (
-                <Section title={t("gitMarketplace.detail.permissions")}>
+                <ReviewSection title={t("gitMarketplace.detail.permissions")}>
                   <AuthorityList authority={detail.authority} />
-                </Section>
+                </ReviewSection>
               )}
               {detail.components && (
-                <Section title={t("gitMarketplace.components.title")}>
+                <ReviewSection title={t("gitMarketplace.components.title")}>
                   <ComponentsList components={detail.components} />
-                </Section>
+                </ReviewSection>
               )}
               {detail.entry.sourceOrigin === "official" && (
-                <Section title={t("gitMarketplace.detail.badge")}>
+                <ReviewSection title={t("gitMarketplace.detail.badge")}>
                   <p className="text-muted-foreground">{t("gitMarketplace.detail.badgeOfficial")}</p>
-                </Section>
+                </ReviewSection>
               )}
               {detail.rungs.length > 0 && (
-                <Section title={t("gitMarketplace.detail.delivery")}>
+                <ReviewSection title={t("gitMarketplace.detail.delivery")}>
                   <RungList rungs={detail.rungs} />
                   <p className="mt-1 text-micro text-muted-foreground" data-testid="git-marketplace:delivery-help">
                     {detail.provenance.folder !== null ? t("gitMarketplace.detail.deliveryHelpFolder") : t("gitMarketplace.detail.deliveryHelp")}
                   </p>
-                </Section>
+                </ReviewSection>
               )}
-              {(state?.state !== "unavailable" || detail.versions.length > 0) && <Section title={t("gitMarketplace.detail.versions")}>
+              {(state?.state !== "unavailable" || detail.versions.length > 0) && <ReviewSection title={t("gitMarketplace.detail.versions")}>
                 {detail.provenance.folder !== null && (
                   <p className="mb-1 text-micro text-muted-foreground" data-testid="git-marketplace:versions:folder">{t("gitMarketplace.detail.versionsFolder")}</p>
                 )}
@@ -550,7 +542,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                     );
                   })}
                 </ul>
-              </Section>}
+              </ReviewSection>}
             </>
           )}
 
@@ -559,6 +551,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
               <p className="text-body-sm">
                 {actionLabel(t, reviewPlan.action)} · <span className="font-mono">{reviewPlan.displayName} {reviewPlan.version}</span>
               </p>
+              {reviewPlan.mcp && <McpRunSentence review={reviewPlan.mcp} update={isUpdatePlan(reviewPlan)} />}
               <p className="text-micro text-muted-foreground">
                 {/* A folder's pin is its contents revision (`local-…`, §18.4.3), not a commit. */}
                 {reviewPlan.versionCommit.startsWith("local-")
@@ -568,7 +561,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
               </p>
               {/* First in the review, so it is on screen before the button that allows it. */}
               {reviewPlan.backgroundWork && (
-                <Section title={t("backgroundWork.title")}>
+                <ReviewSection title={t("backgroundWork.title")}>
                   <div className="space-y-2" data-testid="git-marketplace:background-work">
                     <BackgroundWorkList work={reviewPlan.backgroundWork.work} installed={reviewPlan.backgroundWork.installed} />
                     <p className="text-micro font-medium" data-testid="git-marketplace:background-work:consent">
@@ -577,7 +570,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                         : isUpdatePlan(reviewPlan) && reviewPlan.action.action !== "switch" ? "backgroundWork.updateAllows" : "backgroundWork.installAllows")}
                     </p>
                   </div>
-                </Section>
+                </ReviewSection>
               )}
               {isUpdatePlan(reviewPlan) && reviewPlan.newBackgroundWorkAtSwitchOn && (
                 <p className="text-micro font-medium" data-testid="git-marketplace:background-work:at-switch-on">{t("backgroundWork.asksAtSwitchOn")}</p>
@@ -594,13 +587,13 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                     {t("gitMarketplace.review.commitRange", { from: reviewPlan.commitRange.from ? shortSha(reviewPlan.commitRange.from) : "—", to: shortSha(reviewPlan.commitRange.to) })}
                   </p>
                   {delta && (!background || hasAuthority(delta.added) || hasAuthority(delta.removed)) && (
-                    <Section title={t("gitMarketplace.review.whatChanges")}>
+                    <ReviewSection title={t("gitMarketplace.review.whatChanges")}>
                       <AuthorityList authority={delta.added} sign="+" />
                       <AuthorityList authority={delta.removed} sign="-" />
-                    </Section>
+                    </ReviewSection>
                   )}
                   {reviewPlan.componentsDelta && (
-                    <Section title={t("gitMarketplace.review.componentChanges")}>
+                    <ReviewSection title={t("gitMarketplace.review.componentChanges")}>
                       <ul className="space-y-0.5">
                         {(["added", "removed", "changed"] as const).flatMap((change) => reviewPlan.componentsDelta![change].map((item) => (
                           <li key={`${change}:${item.kind}:${item.name}`}>
@@ -608,7 +601,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                           </li>
                         )))}
                       </ul>
-                    </Section>
+                    </ReviewSection>
                   )}
                   <UpdateConsentReview
                     plan={reviewPlan}
@@ -618,20 +611,20 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                 </>
               )}
               {authority && (!background || hasAuthority(authority)) && (
-                <Section title={t("gitMarketplace.detail.permissions")}>
+                <ReviewSection title={t("gitMarketplace.detail.permissions")}>
                   <AuthorityList authority={authority} />
-                </Section>
+                </ReviewSection>
               )}
               {reviewPlan.components && (
-                <Section title={t("gitMarketplace.components.title")}>
+                <ReviewSection title={t("gitMarketplace.components.title")}>
                   <ComponentsList components={reviewPlan.components} />
-                </Section>
+                </ReviewSection>
               )}
               {reviewPlan.key.kind === "agent-plugin" && reviewPlan.components && (
                 <ComponentStartNotice confinement={reviewPlan.startConfinement} servers={Object.values(reviewPlan.components.mcpServers)} hooks={reviewPlan.components.hooks} />
               )}
               {!isUpdatePlan(reviewPlan) && reviewPlan.key.kind === "agent-plugin" && reviewPlan.components && Object.keys(reviewPlan.components.mcpServers).length > 0 && (
-                <Section title={t("gitMarketplace.review.mcpConsentTitle")}>
+                <ReviewSection title={t("gitMarketplace.review.mcpConsentTitle")}>
                   <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.mcpConsentHelp")}</p>
                   <div className="space-y-2 pt-2">
                     {Object.entries(reviewPlan.components.mcpServers).map(([name, server]) => (
@@ -648,10 +641,10 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                       </label>
                     ))}
                   </div>
-                </Section>
+                </ReviewSection>
               )}
               {!isUpdatePlan(reviewPlan) && reviewPlan.key.kind === "agent-plugin" && reviewPlan.components && reviewPlan.components.hooks.length > 0 && (
-                <Section title={t("gitMarketplace.review.hookConsentTitle")}>
+                <ReviewSection title={t("gitMarketplace.review.hookConsentTitle")}>
                   <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.hookConsentHelp")}</p>
                   <div className="space-y-2 pt-2">
                     {reviewPlan.components.hooks.map((hook, index) => (
@@ -668,22 +661,18 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                       </label>
                     ))}
                   </div>
-                </Section>
+                </ReviewSection>
               )}
-              {reviewPlan.mcp && (
-                <Section title={t("gitMarketplace.review.willRun")}>
-                  <McpRuntimeSummary runtime={reviewPlan.mcp} />
-                </Section>
-              )}
+              {reviewPlan.mcp && <McpInstallReview review={reviewPlan.mcp} />}
               {reviewPlan.rungs.length > 0 && (
-                <Section title={t("gitMarketplace.detail.delivery")}>
+                <ReviewSection title={t("gitMarketplace.detail.delivery")}>
                   <RungList rungs={reviewPlan.rungs} />
                   {reviewPlan.notInstalled.length > 0 && (
                     <p className="mt-1 break-words text-micro text-muted-foreground" data-testid="git-marketplace:review:not-installed">
                       {t("gitMarketplace.review.notInstalled", { entries: reviewPlan.notInstalled.join(", ") })}
                     </p>
                   )}
-                </Section>
+                </ReviewSection>
               )}
               {isSwitch && reviewPlan.action.action === "switch" && (
                 <label className="flex items-start gap-2 text-micro">
@@ -701,7 +690,8 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                   <span>{t("gitMarketplace.review.trustRewrite", { source: reviewPlan.key.sourceId })}</span>
                 </label>
               )}
-              {reviewPlan.runsCode && <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.runsCode")}</p>}
+              {reviewPlan.runsCode && !reviewPlan.mcp && <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.runsCode")}</p>}
+              {reviewPlan.mcp && <McpConsentLine review={reviewPlan.mcp} update={isUpdatePlan(reviewPlan)} />}
             </div>
           )}
 

@@ -87,9 +87,9 @@ Launcher packages must pin an exact version (`@scope/name@1.2.3`,
 `name==1.2.3`, an image tag other than `latest` or a digest). A package-local
 command runs from the package's `server/` files at the pinned commit;
 `$PLUGIN_DIR`, `$DATA_DIR` (`~/.ave/mcp-data/<name>`, kept across updates)
-and `$NODE` are filled in at install. MCP governance still decides whether the
-server may be configured: a machine whose governance policy does not approve
-it answers `PACKAGE_POLICY_BLOCKED`.
+and `$NODE` are filled in at install. Pressing Install approves the server for
+use. A computer with an organization policy file that neither lists the server
+nor sets `allowUserApprovedServers: true` answers `PACKAGE_POLICY_BLOCKED`.
 
 ## Updating, Yanking And Revoking
 

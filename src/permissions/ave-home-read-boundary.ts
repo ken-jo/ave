@@ -42,7 +42,7 @@ export const AVE_HOME_READ_REALLOWS: readonly AveHomeReadReallow[] = Object.free
   { segments: ["mcp", mcpServerDirectory], why: "an MCP stdio server's installed files and its private sandbox root" },
   { segments: ["mcp-profiles", name => /^[a-f0-9]{32}$/u.test(name), "home"], requiresMcpHome: true,
     why: "the persistent HOME of the admitted MCP holder" },
-  { segments: ["mcp-data", artifactSlug], why: "a marketplace MCP server's persistent `$DATA_DIR`, read by that server alone" },
+  { segments: ["mcp-data", artifactSlug], why: "a marketplace MCP server's persistent `$DATA_DIR`, opened to that server alone" },
   { segments: ["runtime", "plugin-deps", artifactSlug, name => /^[a-z][a-z0-9_]{0,31}$/u.test(name),
     name => /^[a-f0-9]{64}$/u.test(name)], requiresDependency: true, why: "one sealed dependency, granted read-only to its owning plugin's worker" },
   { segments: ["runtime", "local-generations", name => /^[a-f0-9]{64}$/u.test(name)], requiresOwnPackage: true,

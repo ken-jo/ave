@@ -514,11 +514,15 @@ describe("remote authorization lifecycle", () => {
     const gate = new Promise<void>((resolve) => { finish = resolve; });
     harness.connect = () => gate;
     const owner = manager();
-    const connections = [owner.connectServer(config, { force: true }), owner.connectServer(config, { force: true })];
+    // Either forced connection can retire while the test waits for the first client.
+    const connections = Promise.allSettled([
+      owner.connectServer(config, { force: true }),
+      owner.connectServer(config, { force: true }),
+    ]);
     const authentication = owner.authenticate(config.id);
     await vi.waitFor(() => expect(harness.clients.length).toBeGreaterThan(0));
     finish();
-    await Promise.allSettled(connections);
+    await connections;
     await authentication;
     expect(harness.sessions).toHaveLength(1);
   });

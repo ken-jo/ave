@@ -1,6 +1,7 @@
 /** Keep the marketplace bridge host-only; validate envelopes and map invoke rejection to unavailable. */
 import { ipcRenderer } from "electron";
 import { CHANNELS } from "../contract/app-contract.js";
+import { ipcUserKeyboardIntent } from "./gesture-intent.js";
 import {
   parseGitMarketplaceResult,
   parseInstallProgress,
@@ -49,7 +50,7 @@ export function buildGitMarketplaceApiSurface(): GitMarketplaceApi {
     packageDetail: (key) => call(channels.packageDetail, key),
     planInstall: (request) => call(channels.installPlan, request),
     planUpdate: (key) => call(channels.updatePlan, key),
-    executeInstall: (planId, consents, shownBackgroundWork) => call(channels.installExecute, planId, consents, shownBackgroundWork),
+    executeInstall: (planId, consents, shownBackgroundWork) => call(channels.installExecute, planId, consents, shownBackgroundWork, ipcUserKeyboardIntent()),
     uninstall: (request) => call(channels.uninstall, request),
     previewDirectMcp: (request) => call(channels.directPreview, request),
     onSyncProgress: (listener) => subscribe(channels.syncProgress, parseSyncProgress, listener),

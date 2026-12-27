@@ -162,6 +162,7 @@ export async function folderService(options: {
       list: async () => [],
       baseline: async () => null,
       admit: () => {},
+      review: async () => ({ shownBefore: null, isolation: "off", approves: true, needsReview: false, inUse: false }),
       install: async () => ({ action: { action: "install" }, connectionWarning: null }),
       installUnbound: async () => ({ connectionWarning: null }),
       uninstall: async () => ({ keptDataDir: null }),
