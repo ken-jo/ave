@@ -11,8 +11,8 @@ import type { AveApi } from "../../../src/ui/renderer/types.js";
 
 function page(index: number, before?: string): SavedChatHistory {
   return { ok: true, historyPage: { before }, messages: [
-    { index, role: "user", content: "Question " + index, messageId: "q" + index },
-    { index: index + 1, role: "assistant", content: "Answer " + index, messageId: "a" + index },
+    { index, role: "user", content: `Question ${index}`, messageId: `q${index}` },
+    { index: index + 1, role: "assistant", content: `Answer ${index}`, messageId: `a${index}` },
   ] };
 }
 
@@ -24,7 +24,11 @@ async function mount() {
   const { result } = renderHook(() => {
     const chat = useChatState(bound, () => {});
     const session = useCurrentSession(bound, chat);
-    return { ...chat, open: (id: string) => session.handleLoadSession(id, chat.applyLoadedSession) };
+    const loadEarlier = () => {
+      if (!chat.earlierMessages) throw new Error("Expected earlier messages");
+      return chat.earlierMessages.load();
+    };
+    return { ...chat, loadEarlier, open: (id: string) => session.handleLoadSession(id, chat.applyLoadedSession) };
   });
   await waitFor(() => expect(result.current.entries).toHaveLength(2));
   return { result, history, emitChatStream, api };
@@ -36,11 +40,11 @@ describe("earlier conversation turns", () => {
     const tail = result.current.entries;
     const pending = deferred<SavedChatHistory>();
     history.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page(0));
-    act(() => { void result.current.earlierMessages!.load(); void result.current.earlierMessages!.load(); });
+    act(() => { void result.current.loadEarlier(); void result.current.loadEarlier(); });
     expect(history).toHaveBeenCalledTimes(1);
     expect(history).toHaveBeenCalledWith("one", "before-8");
     await act(async () => pending.resolve(page(4, "before-4")));
-    await act(async () => result.current.earlierMessages!.load());
+    await act(async () => result.current.loadEarlier());
     expect(history).toHaveBeenLastCalledWith("one", "before-4");
     expect(result.current.earlierMessages).toBeUndefined();
     expect(result.current.entries.map(e => "messageId" in e ? e.messageId : null)).toEqual(["q0", "a0", "q4", "a4", "q8", "a8"]);
@@ -52,7 +56,7 @@ describe("earlier conversation turns", () => {
     const { result, history } = await mount();
     const pending = deferred<SavedChatHistory>();
     history.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(page(12, "before-8"));
-    act(() => { void result.current.earlierMessages!.load(); });
+    act(() => { void result.current.loadEarlier(); });
     await act(async () => { expect(await result.current.open(id)).toBe(true); });
     const latest = result.current.entries;
     await act(async () => pending.resolve(page(4)));
@@ -68,11 +72,11 @@ describe("earlier conversation turns", () => {
       .mockResolvedValueOnce({ ok: true, messages: page(8).messages })
       .mockResolvedValueOnce(page(0));
     for (let n = 0; n < 2; n++) {
-      await act(async () => result.current.earlierMessages!.load());
+      await act(async () => result.current.loadEarlier());
       expect(result.current.earlierMessages?.status).toBe("failed");
       expect(result.current.entries).toBe(tail);
     }
-    await act(async () => result.current.earlierMessages!.load());
+    await act(async () => result.current.loadEarlier());
     expect(result.current.entries).toHaveLength(4);
   });
 
@@ -80,7 +84,7 @@ describe("earlier conversation turns", () => {
     const { result, history, emitChatStream, api } = await mount();
     const pending = deferred<SavedChatHistory>();
     history.mockReturnValueOnce(pending.promise);
-    act(() => { void result.current.earlierMessages!.load(); });
+    act(() => { void result.current.loadEarlier(); });
     let request = 0;
     act(() => { request = result.current.beginStreamingRequest(); });
     await act(async () => pending.resolve(page(4)));
@@ -89,7 +93,7 @@ describe("earlier conversation turns", () => {
     api.chatGetHistory.mockResolvedValueOnce({ sessionId: "one", sessionKind: "main", messages: [], historyPage: { before: "archive-head" } });
     await act(async () => result.current.finishStreamingRequest(request));
     history.mockResolvedValueOnce(page(0));
-    await act(async () => result.current.earlierMessages!.load());
+    await act(async () => result.current.loadEarlier());
     expect(history).toHaveBeenLastCalledWith("one", "before-8");
     expect(result.current.entries[0]).toMatchObject({ messageId: "q0" });
     expect(result.current.earlierMessages).toBeUndefined();
