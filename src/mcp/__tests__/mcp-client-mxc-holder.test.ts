@@ -101,7 +101,8 @@ const { governanceWithPolicy, buildPolicy, stdioApproval } = await import("./tes
 const { windowsSubstrateFor } = await import("../../boot/steps/windows-sandbox-plan.js");
 const { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate, __resetWrappedMcpServersForTest, isMcpServerWrapped } = await import("../../permissions/sandbox-capability.js");
 const { MxcHolderQuarantinedError } = await import("../../sandbox/wrap-bundled-command.js");
-const { MxcProcessCleanupError } = await import("../../permissions/mxc-extension-errors.js");
+const { MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcHolderStartRefusedError, MxcImagePathUnverifiedError, MxcInstallAclWeakError,
+  MxcProcessCleanupError, MxcProcessContractError, MxcWritableDenyAncestorError } = await import("../../permissions/mxc-extension-errors.js");
 const { buildSafeChildEnv } = await import("../../tools/safe-env.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 
@@ -152,13 +153,13 @@ function enterMockHost(attempt: WindowsExtensionAttempt): void {
 }
 
 function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<void>, marketplacePackage?: ConstructorParameters<typeof McpClient>[9],
-  stdioAccess?: ConstructorParameters<typeof McpClient>[12]) {
+  stdioAccess?: ConstructorParameters<typeof McpClient>[12], registry = new ToolRegistry()) {
   const config = {
     id: "fs", transport: "stdio" as const, command: "ave-mcp-fs", args: ["--root", "C:\\data"],
     sandboxRoot: "C:\\ave\\mcp\\fs\\sandbox", env: { FS_MODE: "ro" }, apiKey: "k-123", apiKeyEnv: "FS_TOKEN", ...overrides,
   };
   const approval = stdioApproval(config.id, config.command, { requiredAuth: "api-key", apiKeyEnv: "FS_TOKEN" });
-  return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch,
+  return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), registry, unusedNetworkFetch,
     undefined, undefined, undefined, undefined, undefined, marketplacePackage, retire ? { retire } : undefined, undefined, stdioAccess);
 }
 
@@ -994,6 +995,63 @@ describe("contained MCP stdio server", () => {
     state.holderSpawn.mockResolvedValue(next.holder);
     await mcp.connect();
     expect(next.received.some((message) => message.method === "tools/call")).toBe(false);
+    await mcp.disconnect();
+  });
+
+  it.each([
+    { route: "windows-mxc", answers: false, code: true },
+    { route: "windows-mxc", answers: true, code: false },
+    { route: "unconfined", answers: false, code: false },
+  ] as const)("says that a server ended while isolated only before its first answer (%o)", async ({ route, answers, code }) => {
+    const server = containedServer({
+      ...(answers ? LEGACY_HANDSHAKE : {}),
+      [answers ? "initialize" : "server/discover"]: () => { server.exit(1); return undefined; },
+    });
+    state.holderSpawn.mockResolvedValue({ ...server.holder, confinement: route });
+    const mcp = client();
+    const ended = t("be_mcpClient.processExitedUnexpectedly");
+    await expect(mcp.connect()).rejects.toThrow(ended);
+    expect(mcp.getState().lastError?.includes("mcp-isolated-exit:")).toBe(code);
+  });
+
+  it.each([
+    [new MxcCapabilityUnavailableError("probe failed"), true],
+    [new MxcHolderStartRefusedError("request-rejected", "bad row"), true],
+    [new MxcWritableDenyAncestorError("C:\\work\\private", "C:\\work"), true],
+    [new MxcImagePathUnverifiedError(), false],
+    [new MxcProcessContractError("transport lost"), false],
+    [new MxcBootstrapRefusedError(193), false],
+    [new MxcInstallAclWeakError(), false],
+    [new Error("spawn failed"), false],
+  ])("marks isolation's own refusal and keeps its cause (%s)", async (refusal, marked) => {
+    state.holderSpawn.mockRejectedValue(refusal);
+    const mcp = client();
+    const failure: unknown = await mcp.connect().catch((error: unknown) => error);
+    expect(failure).toBe(refusal);
+    expect(mcp.getState().lastError).toBe(marked ? `mcp-isolation-refused: ${refusal.message}` : refusal.message);
+  });
+
+  it("adds the isolation note after an unchanged access error, only while the server is isolated", async () => {
+    let text = "";
+    const server = containedServer({ ...LEGACY_HANDSHAKE,
+      "tools/call": () => ({ result: { isError: true, content: [{ type: "text", text }] } }) });
+    state.holderSpawn.mockResolvedValue(server.holder);
+    const registry = new ToolRegistry();
+    const mcp = client({}, undefined, undefined, undefined, registry);
+    await mcp.connect();
+    const tool = registry.listAll().find(entry => entry.mcpServerId === "fs");
+    if (tool === undefined) throw new Error("The server registered no tool");
+    const run = async (value: string) => {
+      text = value;
+      return (await tool.execute({}, undefined as never)).output;
+    };
+    const note = t("be_mcpClient.isolatedAccessError");
+    for (const error of ["EPERM: operation not permitted, open 'C:\\work\\a.txt'", "EACCES", "Access is denied.", "[Errno 13] Permission denied"]) {
+      expect(await run(error)).toBe(`${error}\n\n${note}`);
+    }
+    expect(await run("ENOENT: no such file")).toBe("ENOENT: no such file");
+    __resetWrappedMcpServersForTest();
+    expect(await run("EACCES")).toBe("EACCES");
     await mcp.disconnect();
   });
 

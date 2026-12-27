@@ -1691,9 +1691,9 @@ reason)`, a metadata-only update, so the history does not treat the row as new
 content. The reason picks the mark: `round-budget` and `compaction-fit` keep the
 bounded head/tail preview (`truncated`), `turn-start-clear` the short named stub
 (`compactedAt`). A stubbed row no longer carries its directory instructions, so
-they attach again to the next eligible result. The candidates come from one
-place (`stubCandidates`): markable results larger than their stub, already sent
-before not yet sent, then unpinned before pinned, largest first. A result a
+they attach again to the next eligible result. The clear filters markable results in
+history order and applies its own wire-size floor. Preview stubs rank eligible
+results by sent status, then unpinned first, then largest first. A result a
 `read_file` pointer (below) names is pinned: the clear never takes one a kept row
 names, and the other reasons take a pinned sent result after the other sent ones
 but before any not yet sent. A pointer whose result is stubbed or summarized anyway is

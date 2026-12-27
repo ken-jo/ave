@@ -10,6 +10,7 @@ import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtens
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { waitForMcpExit } from "./stdio-ownership.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
+import { mcpStartFailureText } from "./isolation-start-refusal.js";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
 import { statSync } from "node:fs";
@@ -93,7 +94,7 @@ import {
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { findWindowsImage, HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, isWindowsBatchFile, resolveHostProgram } from "../shared/host-program-path.js";
-import { MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
+import { MCP_ISOLATED_EXIT, MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
 import type { Readable, Writable } from "node:stream";
 import { terminateChildProcess } from "../tools/terminate-child-process.js";
 import {
@@ -686,7 +687,7 @@ export class McpClient {
     } catch (cause) {
       const err = describeStartFailure(cause);
       this.state.status = "error";
-      this.state.lastError = errorMessage(err);
+      this.state.lastError = mcpStartFailureText(err);
       // Manager-owned starts retire through the same slot as Stop, even before publication.
       if (!this.lifecycle?.onClose) {
         this.clearDiscoveredSurfaces();
@@ -2304,18 +2305,21 @@ class StdioTransport implements McpTransport {
       if (text) log.warn(`${id} stderr: %s`, scrubSecrets(text));
     });
     void holder.process.completion.then(
-      (result) => this.containedEnded(holder, `code=${result.exitCode} timedOut=${result.timedOut}`),
-      (error: unknown) => this.containedEnded(holder, `stream fault: ${errorMessage(error)}`),
+      (result) => this.containedEnded(holder, `code=${result.exitCode} timedOut=${result.timedOut}`, true),
+      (error: unknown) => this.containedEnded(holder, `stream fault: ${errorMessage(error)}`, false),
     ).catch((error: unknown) => log.error(`${id} contained exit handling failed: %s`, errorMessage(error)));
   }
 
-  private containedEnded(holder: MxcBundledHolder | WindowsExtensionJobHolder, detail: string): void {
+  private containedEnded(holder: MxcBundledHolder | WindowsExtensionJobHolder, detail: string, exited: boolean): void {
     if (this.native !== holder || this.nativeEnded) return;
     this.nativeEnded = true;
+    // Read before the marker goes: only an answer sets it.
+    const isolatedUnanswered = exited && holder.confinement !== "unconfined" && this.wrappedOwner === null;
     log.warn(`${this.config.id} contained process exited: ${detail}`);
     this.revokeContainedMarker();
     this.releaseContained(holder);
-    if (!this.closedExternally) this.closeHandler?.(t("be_mcpClient.processExitedUnexpectedly"));
+    const reason = t("be_mcpClient.processExitedUnexpectedly");
+    if (!this.closedExternally) this.closeHandler?.(isolatedUnanswered ? `${MCP_ISOLATED_EXIT}: ${reason}` : reason);
   }
 
   /** `windows-mxc` is reported only once the native pipes carried a JSON-RPC 2.0 response (an id with a result or an

@@ -1,6 +1,7 @@
 import { MarketplaceError } from "../marketplace/errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
+import { mcpStartFailureText } from "./isolation-start-refusal.js";
 import { mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess, unavailableMcpFolders, type McpStdioAccess } from "./stdio-access.js";
 import { workerEgressAllowedDomains } from "../permissions/egress-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -832,7 +833,7 @@ export class McpManager {
     }
 
     const keepReason = (error: unknown): void => {
-      if (epoch === this.oauthEpoch(config.id) && !this.clients.has(config.id)) this.startFailures.set(config.id, scrubSecrets(errorMessage(error)));
+      if (epoch === this.oauthEpoch(config.id) && !this.clients.has(config.id)) this.startFailures.set(config.id, scrubSecrets(mcpStartFailureText(error)));
     };
     const refuse = (error: unknown): never => { keepReason(error); throw error; };
     // A marketplace-installed server's package files must still be the ones its install record vouches for.

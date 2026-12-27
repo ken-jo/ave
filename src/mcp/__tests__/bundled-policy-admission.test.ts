@@ -32,7 +32,6 @@ describe("bundled runtime policy admission", () => {
     expect(governance.isRuntimeApprovalAdmitted(user)).toBe(false);
     expect(() => governance.registerRuntimeApproval(user)).toThrow("runtime approval not admitted by policy");
     expect(() => governance.scopedRuntimeApproval(user)).toThrow("runtime approval not admitted by policy");
-    expect(() => governance.replaceRuntimeApprovals([], [user])).toThrow("runtime approval not admitted by policy");
     expect(() => governance.prepareRuntimeApprovals([], [user])).toThrow("runtime approval not admitted by policy");
   });
 

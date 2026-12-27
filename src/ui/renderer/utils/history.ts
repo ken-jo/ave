@@ -43,16 +43,17 @@ export function historyToEntries(
         existingGroupId ?? fallbackGroupId ?? `hist-tools-${m.index}`;
       if (!existingGroupId) {
         fallbackGroupId = groupId;
+        const isNewGroup = !toolOrderByGroupId.has(groupId);
         const displayOrder = nextToolOrder(toolOrderByGroupId, groupId);
-        out = applyToolStart(out, {
+        out = replayToolStart(out, {
           groupId,
           toolUseId,
           name: m.toolName ?? "tool",
           displayOrder,
-        });
+        }, isNewGroup);
         toolGroupByUseId.set(toolUseId, groupId);
       }
-      out = applyToolEnd(out, {
+      out = replayToolEnd(out, {
         groupId,
         toolUseId,
         result: textContent(m.content),
@@ -164,14 +165,10 @@ export function historyToEntries(
           : text.trim().length > 0
             ? EMPTY_ASSISTANT_RESPONSE_TEXT
             : "";
-      out = finalizeStreamingReasoning(out, m.thought ?? "");
-      // Pass the persisted createdAt through finalize so the assistant entry
-      // it constructs/updates carries the original turn time (rather than
-      // the load-time Date.now() stamp finalize would default to). When the
-      // persisted message has no createdAt (legacy session), finalize falls
-      // back to Date.now() — UI then renders the load time, but that's
-      // acceptable for legacy data since the timestamp wasn't recorded.
-      out = finalizeStreamingAssistant(out, visibleText, {
+      // Replayed rows have no pending streams. Finalize only this round so
+      // the live reducers never copy or search the settled history.
+      const round = finalizeStreamingReasoning([], m.thought ?? "");
+      out.push(...finalizeStreamingAssistant(round, visibleText, {
         // Stamp restored assistant entries here so replayed system notices are not presented as fresh errors.
         restored: true,
         // The text a failed round had shown stays an answer above its error notice, as in the live view.
@@ -187,7 +184,7 @@ export function historyToEntries(
         ...(m.interrupted === true && m.interruptedBy === "host-exit"
           ? { interruptedBy: "host-exit" as const }
           : {}),
-      });
+      }));
 
       if (m.toolCalls?.length) {
         const groupId = `hist-tools-${m.index}`;
@@ -196,8 +193,9 @@ export function historyToEntries(
           const prior = outstanding.get(toolCall.id);
           outstanding.set(toolCall.id, { count: (prior?.count ?? 0) + 1, ambiguous: !!prior });
           toolGroupByUseId.set(toolCall.id, groupId);
+          const isNewGroup = !toolOrderByGroupId.has(groupId);
           toolOrderByGroupId.set(groupId, displayOrder + 1);
-          out = applyToolStart(out, {
+          out = replayToolStart(out, {
             groupId,
             toolUseId: toolCall.id,
             name: toolCall.name,
@@ -207,7 +205,7 @@ export function historyToEntries(
             category: toolCall.category,
             pluginId: toolCall.pluginId,
             mcpServerId: toolCall.mcpServerId,
-          });
+          }, isNewGroup);
         });
       }
 
@@ -282,6 +280,40 @@ export function historyToEntries(
     }
   }
   return out;
+}
+
+// Replayed tool rows usually create or update the tail group; run shared
+// reducers on that slice and fall back to the full list for older groups or answers.
+function replayToolStart(
+  out: ChatEntry[],
+  payload: Parameters<typeof applyToolStart>[1],
+  isNewGroup: boolean,
+): ChatEntry[] {
+  const last = out[out.length - 1];
+  if (last?.kind === "tool_group" && (isNewGroup || last.groupIds.includes(payload.groupId))) {
+    out.splice(out.length - 1, 1, ...applyToolStart([last], payload));
+    return out;
+  }
+  if (isNewGroup) {
+    out.push(...applyToolStart([], payload));
+    return out;
+  }
+  return applyToolStart(out, payload);
+}
+
+function replayToolEnd(
+  out: ChatEntry[],
+  payload: Parameters<typeof applyToolEnd>[1],
+): ChatEntry[] {
+  const last = out[out.length - 1];
+  if (last?.kind === "tool_group" && last.groupIds.includes(payload.groupId)) {
+    const updated = applyToolEnd([last], payload);
+    if (updated.length === 1 && updated[0]) {
+      out[out.length - 1] = updated[0];
+      return out;
+    }
+  }
+  return applyToolEnd(out, payload);
 }
 
 function isPreservedPreCompactTurn(

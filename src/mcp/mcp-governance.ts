@@ -73,7 +73,7 @@ const USER_TRUST_DISABLED_POLICY: McpGovernancePolicy = {
 export class McpGovernance {
   private policy: McpGovernancePolicy;
   private policyStatus: McpPolicyStatus;
-  private runtimeApprovals: Map<string, McpServerApproval>;
+  private readonly runtimeApprovals: Map<string, McpServerApproval>;
   private readonly policyPath: string;
   private refreshTimer: NodeJS.Timeout | null = null;
 
@@ -414,27 +414,6 @@ export class McpGovernance {
     const approvals = new Map(this.runtimeApprovals);
     approvals.set(approval.id, Object.freeze({ ...approval }));
     return new McpGovernance(this.policyPath, { policy: this.policy, policyStatus: this.policyStatus, runtimeApprovals: approvals });
-  }
-
-  /** Publish generation approvals atomically only after preparation. */
-  replaceRuntimeApprovals(
-    predecessorServerIds: Iterable<string>,
-    approvals: readonly McpServerApproval[],
-  ): void {
-    const next = new Map(this.runtimeApprovals);
-    for (const serverId of predecessorServerIds) next.delete(serverId);
-    for (const approval of approvals) {
-      if (!this.isRuntimeApprovalAdmitted(approval)) throw new Error("runtime approval not admitted by policy");
-      if (this.policy.servers.some((entry) => entry.id === approval.id)) {
-        throw new Error(`runtime MCP approval '${approval.id}' collides with managed policy`);
-      }
-      const existing = next.get(approval.id);
-      if (existing && JSON.stringify(existing) !== JSON.stringify(approval)) {
-        throw new Error(`runtime MCP approval '${approval.id}' has conflicting policy`);
-      }
-      next.set(approval.id, Object.freeze({ ...approval }));
-    }
-    this.runtimeApprovals = next;
   }
 
   prepareRuntimeApprovals(
