@@ -245,7 +245,7 @@ export class SessionSearchIndex {
   }
 
   // Match three-plus code points with escaped trigram FTS, two with escaped LIKE, and reject shorter queries.
-  query(rawQuery: string, options: SessionSearchIndexQueryOptions = {}, onUnavailable?: () => void): SessionSearchIndexHit[] {
+  query(rawQuery: string, options: SessionSearchIndexQueryOptions = {}, onGap?: (sessionId: string) => void): SessionSearchIndexHit[] {
     if (!this.db) return [];
     const trimmed = rawQuery.trim();
     const cpLen = codePointLength(trimmed);
@@ -301,13 +301,15 @@ export class SessionSearchIndex {
         sessionKind: SessionKind;
         matchedMessage: string;
       }>;
-      // Reuse the same admitted connection and scope. A missed search can be
-      // inconclusive, but a gap must never hide matches from other sessions.
-      if (!rows.length && onUnavailable && this.db.prepare(`
-        SELECT 1 FROM session_search_gaps g CROSS JOIN sessions_fts f
+      // Collect only scoped source identifiers on the admitted connection.
+      if (rows.length < limit && onGap) {
+        const gaps = this.db.prepare(`
+        SELECT g.sessionId FROM session_search_gaps g CROSS JOIN sessions_fts f
         WHERE f.rowid = g.sourceRow AND f.sessionId = g.sessionId AND f.content = ''
-          AND ${clauses.slice(0, -1).join(" AND ") || "1"} LIMIT 1
-      `).get(...params.slice(0, scopeSize))) onUnavailable();
+          AND ${clauses.slice(0, -1).join(" AND ") || "1"}
+        `).iterate(...params.slice(0, scopeSize)) as Iterable<{ sessionId: string }>;
+        for (const gap of gaps) onGap(gap.sessionId);
+      }
       return rows.map((row) => ({
         sessionId: row.sessionId,
         ...(row.title ? { title: row.title } : {}),
@@ -319,6 +321,7 @@ export class SessionSearchIndex {
       }));
     } catch (err) {
       log.warn("query failed: %s", (err as Error).message);
+      if (onGap) throw err;
       return [];
     }
   }

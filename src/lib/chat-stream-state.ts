@@ -33,6 +33,9 @@ export type ChatStreamTextReplacement = { type: "text_replaced"; text: string; r
 
 export type ChatStreamEvent = {
   type: string;
+  stage?: import("../shared/compact-status.js").ResumeProgress["stage"];
+  current?: number;
+  total?: number;
   streamId?: number;
   sessionId?: string;
   sendRequestId?: string;

@@ -352,6 +352,7 @@ export async function runStreamedTurn(
         });
       },
       onPermissionModeChanged: (mode) => send({ kind: "permission.mode.changed", mode }),
+      onResumeProgress: (ownerDetail) => send({ kind: "resume.progress", ownerDetail }),
       onCompactStarted: ({ triggerSource, estimatedBefore, preflight }) =>
         send({
           kind: "compaction.started",

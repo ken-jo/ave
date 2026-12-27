@@ -243,6 +243,7 @@ export type CoreConversationEventKind =
   | "turn.error"
   | "permission.mode.changed"
   | "compaction.started"
+  | "resume.progress"
   | "compaction.failed"
   | "compaction.recovery.exhausted"
   | "compaction.completed"

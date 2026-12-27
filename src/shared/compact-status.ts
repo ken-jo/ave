@@ -2,6 +2,13 @@
 
 
 
+/** Transient owner UI only. Never a history row or a model input. */
+export interface ResumeProgress {
+  stage: "reading" | "planning" | "summarizing" | "merging" | "archiving" | "ready";
+  current?: number;
+  total?: number;
+}
+
 export interface CompactSummaryCounts {
   summarized: number;
   dropped: number;

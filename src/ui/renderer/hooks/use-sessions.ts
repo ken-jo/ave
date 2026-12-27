@@ -207,6 +207,8 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   const sessionVerifiedRef = useRef(Boolean(currentSessionId));
   const sessionChangeRef = useRef<Promise<boolean> | null>(null);
   const [sessionChangePending, setSessionChangePending] = useState(!currentSessionId);
+  // A failed read can keep input locked, but must never leave a loading indicator running.
+  const [openingSession, setOpeningSession] = useState(false);
   const { resetHistoryPage, cancelHistoryRead } = deps;
   const getAppliedSessionId = useCallback(() => appliedSessionIdRef.current, []);
   const applySessionId = useCallback((sessionId: string, before?: string) => {
@@ -230,16 +232,18 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   }, []);
 
   // Keep a request to switch tiles from superseding the read for an already accepted session change.
-  const runSessionChange = useCallback((change: (isLatest: () => boolean) => Promise<boolean>): Promise<boolean> => {
+  const runSessionChange = useCallback((change: (isLatest: () => boolean) => Promise<boolean>, opening = false): Promise<boolean> => {
     cancelHistoryRead?.();
     setSessionChangePending(true);
     const run = (): Promise<boolean> => {
+      setOpeningSession(opening);
       ++sessionReadTokenRef.current;
       return change(() => sessionChangeRef.current === queued);
     };
     const queued = (sessionChangeRef.current ?? Promise.resolve()).then(run, run).finally(() => {
       if (sessionChangeRef.current !== queued) return;
       sessionChangeRef.current = null;
+      setOpeningSession(false);
       setSessionChangePending(!sessionVerifiedRef.current);
     });
     sessionChangeRef.current = queued;
@@ -249,6 +253,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   /** Resolves to the session id it applied, or null when it applied none. */
   const refreshSessionId = useCallback(async (applyHistory?: (history: LiveChatHistory) => void, excludedSessionId?: string): Promise<string | null> => {
     const token = ++sessionReadTokenRef.current;
+    if (!sessionChangeRef.current) setOpeningSession(false);
     let h: LiveChatHistoryReply;
     try {
       h = await api.chatGetHistory();
@@ -281,6 +286,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   const hydrateInitialSession = useCallback(async function hydrate(): Promise<void> {
     if (hasInitialHistory.current || appliedSessionIdRef.current) return;
     const token = ++sessionReadTokenRef.current;
+    setOpeningSession(true);
     const refuse = (code: string) => onChatNewRefusedRef.current?.(code, () => {
       if (token === sessionReadTokenRef.current) void hydrate();
     });
@@ -386,6 +392,8 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       applyInitialSession?.(sessionHistoryToEntries(persisted));
     } catch {
       if (token === sessionReadTokenRef.current) refuse("session-mismatch");
+    } finally {
+      if (token === sessionReadTokenRef.current) setOpeningSession(false);
     }
   }, [api, applyInitialSession, applySessionId, restoreSubAgents, onSessionsChanged, resumeWindowActiveSession, onHeldElsewhere]);
 
@@ -448,7 +456,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       }
       const applied = await reconcileHeldSession(applyLoadedSession);
       return applied === sessionId;
-    }),
+    }, true),
     [api, runSessionChange, invalidateSession, reconcileHeldSession, onLoadedSession, restoreSubAgents, focusSessionHolder, applySessionId, hydrateInitialSession, onHeldElsewhere],
   );
 
@@ -483,6 +491,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     currentSessionProject,
     refreshSessionId,
     sessionChangePending,
+    openingSession,
     isSessionChangePending,
     invalidateSession,
     runSessionChange,

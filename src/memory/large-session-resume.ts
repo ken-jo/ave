@@ -1,5 +1,6 @@
 import { constants, lstatSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
+import { type GenericMessage, isUserTurnMessage } from "../engine/llm/types.js";
 import { bindAveHomeFiles, openReadOnlyFile } from "../shared/ave-home-authority.js";
 import { isRecord } from "../shared/is-record.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -36,7 +37,7 @@ export function regularTranscript(path: string) {
 
 // A renderer page can omit fields and start in a tool batch. Never build a
 // model request from it. Read the original bytes and pin identity on every pass.
-async function* records(path: string, version: BigIntStats, signal?: AbortSignal) {
+export async function* readLargeTranscriptRows(path: string, version: BigIntStats, signal?: AbortSignal) {
   const fd = await openReadOnlyFile(path);
   try {
     checkVersion(version, await fd.stat({ bigint: true }));
@@ -79,7 +80,7 @@ async function* records(path: string, version: BigIntStats, signal?: AbortSignal
 /** Preserve usage accounting without retaining the transcript or tool outputs. */
 export async function readLargeUsage(path: string, file: BigIntStats, version?: string) {
   const messages: unknown[] = [];
-  for await (const { row } of records(path, file)) {
+  for await (const { row } of readLargeTranscriptRows(path, file)) {
     if (!isRecord(row) || row.role !== "assistant" || !isRecord(row.meta)) continue;
     const { messageId, createdAt, turnSummary } = row.meta;
     if (isRecord(turnSummary)) messages.push({ role: "assistant", meta: { messageId, createdAt, turnSummary } });
@@ -92,8 +93,11 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
   let tailBytes = 0;
   let scheduleBytes = 0;
   let count = 0;
+  // Message ordinals exclude schedule records. Keep a bounded suffix for the
+  // five completed user turns and any pending prompt, like the archive cursor.
+  const recentTurnStarts: number[] = [];
   const schedules: ScheduleRunRecord[] = [];
-  for await (const { row, start, length } of records(path, version, signal)) {
+  for await (const { row, start, length } of readLargeTranscriptRows(path, version, signal)) {
     if (isScheduleRunRecord(row)) {
       const valid = storedSchedule(row);
       scheduleBytes += length;
@@ -104,6 +108,10 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
     if (!isRecord(row) || !["assistant", "user", "tool_result"].includes(String(row.role))
       || !(typeof row.content === "string" || (row.role === "user" && Array.isArray(row.content)))) {
       throw new Error("Invalid large session message");
+    }
+    if (!tail && isUserTurnMessage(row as GenericMessage)) {
+      recentTurnStarts.push(count);
+      if (recentTurnStarts.length > 8) recentTurnStarts.shift();
     }
     count++;
     if (isRecord(row.meta) && row.meta.compactBoundary === true) {
@@ -118,9 +126,9 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
   }
   if (!count || tailBytes > MAX_ROW) throw new RangeError("Session has no bounded resume context");
   async function* source() {
-    for await (const { row, start } of records(path, version, signal)) {
+    for await (const { row, start } of readLargeTranscriptRows(path, version, signal)) {
       if (!isScheduleRunRecord(row)) yield { row, start };
     }
   }
-  return { tail, source, count, schedules };
+  return { tail, source, count, schedules, recentTurnStarts };
 }

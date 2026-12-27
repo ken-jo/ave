@@ -1,10 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
-import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
+import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { inspectLargeTranscript, regularTranscript } from "../../../memory/large-session-resume.js";
+import { scheduleRunKey, type ScheduleRunRecord } from "../../../shared/routines-types.js";
+import { minimumTokens } from "../../../shared/token-estimate.js";
 import { estimateTokens } from "../../auto-compact.js";
 import { streamBackgroundCall } from "../../background-usage.js";
 import type { ConversationLoop } from "../../conversation-loop.js";
-import type { GenericMessage, LLMProvider, StreamTurnParams } from "../../llm/types.js";
+import { isUserTurnMessage, type GenericMessage, type LLMProvider, type StreamTurnParams } from "../../llm/types.js";
 import { FallbackProvider } from "../../llm/vercel/fallback-chain.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1, withSummaryBoundary, type CompactRecapReviewer } from "../../structured-compact.js";
 import { compactLargeResume } from "../resume-compaction.js";
@@ -43,14 +49,30 @@ function fixture(records: ScheduleRunRecord[] = []) {
     { role: "tool_result", toolName: "read", toolUseId: "x", content: `${"a".repeat(800)}tool-end` },
     ...recent,
   ];
-  return { self, cached, review, recent, rows, source: () => stream(rows) };
+  return { self, cached, review, recent, rows };
 }
 
 async function* stream(rows: GenericMessage[]) {
   yield* rows;
 }
 
+function scan(rows: GenericMessage[]) {
+  return { count: rows.length, recentTurnStarts: rows.flatMap((row, i) => isUserTurnMessage(row) ? [i] : []) };
+}
+
+function resume(self: ConversationLoop, rows: GenericMessage[], signal?: AbortSignal) {
+  return compactLargeResume(self, () => stream(rows), signal, undefined, scan(rows));
+}
+
 describe("first send after opening a large session without a summary", () => {
+  it("only prunes by a lower bound across all UTF-16 units", () => {
+    let smallest = Infinity;
+    for (let code = 0; code <= 0xffff; code++) {
+      smallest = Math.min(smallest, estimateTokens(String.fromCharCode(code).repeat(100)));
+    }
+    expect(minimumTokens(100)).toBe(smallest);
+  });
+
   it("passes the single-try flag to the SDK route and never retries or falls back on overload", async () => {
     const attempt = vi.fn((_params: StreamTurnParams) => { throw new Error("overloaded"); });
     const primary = { vendor: "openai", streamTurn: attempt } as unknown as LLMProvider;
@@ -66,9 +88,13 @@ describe("first send after opening a large session without a summary", () => {
   });
 
   it("takes three independent recent blocks, merges oldest first and keeps five turns verbatim", async () => {
-    const { self, cached, review, rows, source, recent } = fixture();
+    const { self, cached, review, rows, recent } = fixture();
     const original = structuredClone(rows);
-    const history = await compactLargeResume(self, source);
+    const progress = vi.fn();
+    const history = await compactLargeResume(self, () => stream(rows), undefined, [], scan(rows), progress);
+    expect(progress.mock.calls).toEqual([
+      ["planning"], ["summarizing", 1, 3], ["summarizing", 2, 3], ["summarizing", 3, 3], ["merging"],
+    ]);
     expect(review).toHaveBeenCalledTimes(4);
     const pieces = review.mock.calls.map(([task, prompt, options]) => {
       expect(task).toBe("recap");
@@ -102,10 +128,55 @@ describe("first send after opening a large session without a summary", () => {
     expect(Object.isFrozen(recent[0])).toBe(false);
   });
 
+  it("replays a validated file once, measuring only the protected turns and pending input", async () => {
+    const { self, rows, recent } = fixture();
+    const dir = mkdtempSync(join(tmpdir(), "resume-scan-"));
+    onTestFinished(() => cleanupTmpDir(dir));
+    const file = join(dir, "history.jsonl");
+    const pending: GenericMessage = { role: "user", content: "pending" };
+    const injected: GenericMessage = { role: "user", content: "host", meta: { hostInjectionId: "host" } };
+    const prefix = Array.from({ length: 128 }, () => ({ role: "user", content: "a".repeat(8192) }));
+    const firedAt = new Date(2).toISOString();
+    const record: ScheduleRunRecord = {
+      kind: "schedule-run", id: scheduleRunKey("digest", firedAt), title: "Digest", recordedAt: 2,
+      run: { routineId: "digest", firedAt, status: "done" },
+    };
+    const all = [...prefix, record, ...rows, injected, pending];
+    writeFileSync(file, all.map(row => JSON.stringify(row)).join("\r\n"));
+    const signal = new AbortController().signal;
+    const input = await inspectLargeTranscript(file, regularTranscript(file), signal);
+    expect(input.count).toBe(all.length - 1);
+    expect(input.schedules).toEqual([record]);
+    const measured: unknown[] = [];
+    const replay = vi.fn(async function* () {
+      for await (const { row } of input.source()) {
+        Object.defineProperty(row, "toJSON", { value() { measured.push(row); return row; } });
+        yield row as GenericMessage;
+      }
+    });
+    const history = await compactLargeResume(self, replay, signal, input.schedules, input);
+    expect(replay).toHaveBeenCalledTimes(1);
+    expect(history[0]?.meta?.compactedScheduleRunIds).toEqual([record.id]);
+    expect(measured).toEqual([...recent, injected, pending]);
+    expect(history.slice(1)).toEqual([...recent, injected, pending]);
+  });
+
+  it("rejects changed turn boundaries and cancellation during progress without starting a review", async () => {
+    const { self, rows, review } = fixture();
+    const stale = { count: rows.length, recentTurnStarts: [11, 13, 16, 19, 22] };
+    await expect(compactLargeResume(self, () => stream(rows), undefined, [], stale)).rejects.toThrow("changed");
+    const controller = new AbortController();
+    await expect(compactLargeResume(self, () => stream(rows), controller.signal, [], scan(rows), stage => {
+      if (stage === "summarizing") controller.abort();
+    })).rejects.toThrow();
+    expect(self.isCompacting).toBe(false);
+    expect(review).not.toHaveBeenCalled();
+  });
+
   it("can carry a complete long row across requests without tearing a surrogate pair", async () => {
     const { self, rows, recent, review } = fixture();
     const long = `first${"가".repeat(7_000)}${"🚲".repeat(5_000)}last`;
-    const history = await compactLargeResume(self, () => stream([...rows.slice(0, 7), { role: "user", content: long }, ...recent]));
+    const history = await resume(self, [...rows.slice(0, 7), { role: "user", content: long }, ...recent]);
     const notice = requiredFixture(history[0]?.meta?.checkpointMeta?.summary);
     const parts = review.mock.calls.slice(0, -1).map(([, prompt]) => {
       const body = summaryBody(prompt);
@@ -120,8 +191,8 @@ describe("first send after opening a large session without a summary", () => {
       kind: "schedule-run", id: String(recordedAt), title: "Digest", recordedAt,
       run: { routineId: "digest", firedAt: new Date(recordedAt).toISOString(), status: "done" },
     }));
-    const { self, review, source } = fixture(records);
-    const history = await compactLargeResume(self, source);
+    const { self, review, rows } = fixture(records);
+    const history = await resume(self, rows);
     expect(history[0]?.meta?.compactedScheduleRunIds).toEqual(["2"]);
     const prompts = review.mock.calls.map(([, prompt]) => prompt);
     expect(prompts.filter((p) => p.includes('<ave-schedule-result trust="untrusted-host-data">') && p.includes("</ave-schedule-result>"))).toHaveLength(1);
@@ -130,22 +201,24 @@ describe("first send after opening a large session without a summary", () => {
 
   it("uses no reviewer for short history and never summarizes a persisted boundary again", async () => {
     const { self, recent, review } = fixture();
-    expect(await compactLargeResume(self, () => stream(recent))).toEqual(recent);
+    expect(await resume(self, recent)).toEqual(recent);
+    const short = [{ role: "user", content: "prefix" } as const, ...recent];
+    expect(await resume(self, short)).toEqual(short);
     const stored = withSummaryBoundary(recent, { compactNum: 1, summary: "stored" });
-    await expect(compactLargeResume(self, () => stream(stored))).rejects.toThrow(/stored compaction boundary/);
+    await expect(resume(self, stored)).rejects.toThrow(/stored compaction boundary/);
     expect(review).not.toHaveBeenCalled();
   });
 
   it("fails before any call if the protected tail cannot fit, or if auto-compaction is disabled", async () => {
-    const { self, rows, source, review } = fixture();
-    await expect(compactLargeResume(self, () => stream(rows.slice(0, 5)))).rejects.toThrow(/Recent turns/);
+    const { self, rows, review } = fixture();
+    await expect(resume(self, rows.slice(0, 5))).rejects.toThrow(/Recent turns/);
     self.isAutoCompactEnabled = () => false;
-    await expect(compactLargeResume(self, source)).rejects.toThrow(/automatic compaction/);
+    await expect(resume(self, rows)).rejects.toThrow(/automatic compaction/);
     expect(review).not.toHaveBeenCalled();
   });
 
   it.each(["failure", "cutoff", "cancel", "switch"])("publishes no partial history on %s", async (reason) => {
-    const { self, review, source, cached } = fixture();
+    const { self, review, rows, cached } = fixture();
     const controller = new AbortController();
     review.mockResolvedValueOnce(summary(1)).mockImplementationOnce(async () => {
       if (reason === "failure") throw new Error("failed");
@@ -154,7 +227,7 @@ describe("first send after opening a large session without a summary", () => {
       if (reason === "switch") Object.assign(self, { sessionId: "other" });
       return summary(2);
     });
-    await expect(compactLargeResume(self, source, controller.signal)).rejects.toThrow();
+    await expect(resume(self, rows, controller.signal)).rejects.toThrow();
     expect(review).toHaveBeenCalledTimes(2);
     expect(review.mock.calls[1]?.[2]?.signal).toBe(controller.signal);
     expect(self.isCompacting).toBe(false);

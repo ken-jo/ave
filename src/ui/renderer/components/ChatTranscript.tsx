@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Button } from "../../../components/ui/button.js";
+import { Loader } from "../../../components/ui/loader.js";
 import type { EarlierMessages } from "../hooks/use-earlier-messages.js";
 import { SkillBadge, type SkillBadgeProps } from "./SkillBadge.js";
 import { TranscriptLogContext } from "./transcript-log-context.js";
@@ -51,7 +52,9 @@ export function EarlierMessagesButton({ history, viewport }: {
   return (
     <div className="flex justify-center">
       <Button type="button" size="sm" variant="ghost" data-testid="load-earlier-messages"
+        className="h-auto min-h-8 min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere]"
         disabled={history.status === "loading"} onClick={() => void history.load()}>
+        {history.status === "loading" && <Loader size={14} />}
         {history.status === "loading" ? t("chatView.loadingEarlier")
           : history.status === "failed" ? t("chatView.earlierFailed") : t("chatView.earlierMessages")}
       </Button>
@@ -80,15 +83,15 @@ export function ChatTranscript({
   const [completionNotice, setCompletionNotice] = useState("");
   useEffect(() => {
     if (wasStreamingRef.current && !streaming) setCompletionNotice(t("chatView.responseComplete"));
-    else if (streaming) setCompletionNotice("");
+    else if (streaming || earlierMessages?.status === "loading") setCompletionNotice("");
     wasStreamingRef.current = streaming;
-  }, [streaming, t]);
+  }, [streaming, t, earlierMessages?.status]);
   return (
     <>
     {/* Outside the log on purpose: a live region nested in another live
         region is double-read or swallowed depending on the screen reader. */}
     <div className="sr-only" role="status" data-testid="chat-transcript-status">
-      {completionNotice}
+      {earlierMessages?.status === "loading" ? t("chatView.loadingEarlier") : completionNotice}
     </div>
     <ScrollArea type="always" className="ave-chat-scroll h-full min-h-0 min-w-0 max-w-full" viewportRef={scrollViewportRef}><div
       className={`min-w-0 overflow-x-clip space-y-4 py-5 ${readingColumnClass}`}

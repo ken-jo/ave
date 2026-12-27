@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import * as recovery from "../../memory/session-archive-recovery.js";
 import { SessionRepository } from "../../memory/session-repository.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage } from "../llm/types.js";
@@ -50,18 +51,22 @@ async function fixture(withBoundary = true) {
     expect(await loop.resetAndResume(id)).toMatchObject({ ok: true });
     return loop;
   };
-  return { file, sessions, source, snapshot, requests, rows, open, loop: await open() };
+  const pending = join(dir, "sessions", ".checkpoints", id, "history-pending.json");
+  return { dir, file, sessions, source, snapshot, pending, requests, rows, open, loop: await open() };
 }
 
 describe("large session resume", () => {
   it("sends the stored boundary and exact suffix with the original cache key and saves the follow-up", async () => {
-    const { file, source, requests, rows, loop, open, sessions, snapshot } = await fixture();
+    const { file, source, requests, rows, loop, open, sessions, snapshot, pending } = await fixture();
     expect(requests).toHaveLength(0);
     expect(loop.getHistory().getMessages()).toEqual([]);
     await expect(sessions.saveSession(id, [])).rejects.toThrow("resume required");
     await expect(sessions.appendSessionProgress(id, [])).rejects.toThrow("resume required");
     expect(readFileSync(file, "utf8") === source).toBe(true);
-    await loop.runTurn("new question", undefined, undefined, userKeyboardTurn());
+    const progress: string[] = [];
+    await loop.runTurn("new question", { onResumeProgress: ({ stage }) => { progress.push(stage); } }, undefined, userKeyboardTurn());
+    expect(progress).toEqual(["reading", "archiving", "ready"]);
+    expect(existsSync(pending)).toBe(false);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.promptCacheKey).toBe(id);
     expect(requests[0]?.messages).toMatchObject([...rows, { role: "user", content: "new question" }]);
@@ -125,17 +130,63 @@ describe("large session resume", () => {
   });
 
   it("keeps a committed boundary through metadata failure and preserves an earlier checkpoint on retry", async () => {
-    const { loop, file, sessions, rows, snapshot, open } = await fixture();
+    const { dir, loop, file, sessions, rows, snapshot, open, source, requests, pending } = await fixture();
     await sessions.saveCheckpointSnapshot(id, 2, [{ role: "user", content: "older" }]);
     const old = readFileSync(snapshot(2));
     vi.spyOn(sessions, "saveSessionMetadata").mockRejectedValueOnce(new Error("metadata unavailable"));
     await prepareLargeResume(loop, id, new AbortController().signal);
     await prepareLargeResume(loop, id, new AbortController().signal);
     expect(readFileSync(snapshot(2))).toEqual(old);
-    expect(existsSync(snapshot(3))).toBe(true);
+    expect(readFileSync(snapshot(3), "utf8") === source).toBe(true);
     expect(statSync(file).size).toBeLessThan(1024 * 1024);
     const resumed = await open();
     expect(resumed.compactNum).toBe(3);
     expect(resumed.getHistory().getMessages()).toMatchObject(rows);
+    const fresh = new SessionRepository({ aveDir: dir });
+    onTestFinished(() => fresh.closeSearchIndex());
+    const first = resumed.getHistory().getMessages()[0];
+    const before = fresh.archivedHistoryBefore(id, first);
+    expect(before).toBeTruthy();
+    expect(fresh.loadHistoryPage(id, before)?.messages).toMatchObject([{ role: "user", content: "한".repeat(350000) }]);
+    await resumed.runTurn("continue", undefined, undefined, userKeyboardTurn());
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.promptCacheKey).toBe(id);
+    expect(JSON.stringify(requests)).not.toMatch(/archivedHistory|history-pending|한{20}/);
+    expect(fresh.archivedHistoryBefore(id, first)).toBe(before);
+    const transcript = readFileSync(file, "utf8");
+    writeFileSync(file, transcript.replace("stored summary", "edited summary"));
+    expect(fresh.archivedHistoryBefore(id, first)).toBeUndefined();
+    writeFileSync(file, transcript);
+    expect(fresh.archivedHistoryBefore(id, first)).toBe(before);
+    const link = readFileSync(pending, "utf8");
+    writeFileSync(pending, JSON.stringify({ ...JSON.parse(link), compactNum: 2 }));
+    expect(fresh.archivedHistoryBefore(id, first)).toBeUndefined();
+    expect(() => fresh.loadHistoryPage(id, before)).toThrow("Stale");
+    writeFileSync(pending, link);
+    appendFileSync(snapshot(3), "\n");
+    expect(fresh.archivedHistoryBefore(id, first)).toBeUndefined();
+  });
+
+  it("keeps the original after cancellation between staging and replacement, then retries without reusing the snapshot", async () => {
+    const { file, sessions, loop, source, rows, snapshot, pending, requests } = await fixture();
+    const controller = new AbortController();
+    const write = recovery.stageArchiveLink;
+    const stage = vi.spyOn(recovery, "stageArchiveLink").mockImplementation((...args) => {
+      write(...args);
+      if (args[0] === pending) controller.abort();
+    });
+    try {
+      await expect(prepareLargeResume(loop, id, controller.signal)).rejects.toThrow();
+    } finally { stage.mockRestore(); }
+    expect(existsSync(pending)).toBe(true);
+    expect(sessions.archivedHistoryBefore(id, rows[0])).toBeUndefined();
+    expect(readFileSync(file, "utf8") === source).toBe(true);
+    expect(loop.getHistory().getMessages()).toEqual([]);
+    expect(requests).toHaveLength(0);
+    await prepareLargeResume(loop, id, new AbortController().signal);
+    expect([2, 3].every(n => readFileSync(snapshot(n), "utf8") === source)).toBe(true);
+    expect(existsSync(pending)).toBe(false);
+    expect(sessions.archivedHistoryCheckpoint(id)?.compactNum).toBe(3);
+    expect(sessions.archivedHistoryBefore(id, rows[0])).toBeTruthy();
   });
 });

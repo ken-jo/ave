@@ -144,6 +144,7 @@ export type PlatformConversationEvent =
     };
   }
   | { readonly kind: "permission.mode.changed"; readonly mode: ExecutionMode }
+  | { readonly kind: "resume.progress"; readonly ownerDetail: import("../shared/compact-status.js").ResumeProgress }
   | {
     readonly kind: "compaction.started";
     readonly triggerSource: Parameters<NonNullable<TurnCallbacks["onCompactStarted"]>>[0]["triggerSource"];

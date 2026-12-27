@@ -393,7 +393,7 @@ export function ChatGroupSession({
     flushStreamingText, resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
     clearForNewChat, appendUserEntry, dropUserEntry, appendSystemEntry,
     applyInitialSession, applyLoadedSession, truncateToEntry,
-    earlierMessages, resetHistoryPage, cancelHistoryRead,
+    earlierMessages, resetHistoryPage, cancelHistoryRead, resumeProgress,
   } = useChatState(api, announceProviderFallback, createdChat?.history);
 
   // What this tile's composer dock draws above the composer, built once per change of the queue so the memoized view below
@@ -419,7 +419,7 @@ export function ChatGroupSession({
 
   const {
     currentSessionId, currentSessionKind, currentSessionTitle: storedSessionTitle, currentSessionProject,
-    sessionChangePending, isSessionChangePending, invalidateSession, runSessionChange, reconcileHeldSession, getAppliedSessionId, getSessionReadToken,
+    sessionChangePending, openingSession, isSessionChangePending, invalidateSession, runSessionChange, reconcileHeldSession, getAppliedSessionId, getSessionReadToken,
     handleLoadSession: sessionLoad, handleFork: sessionFork,
   } = useCurrentSession(api, {
     resetHistoryPage,
@@ -1276,6 +1276,8 @@ export function ChatGroupSession({
     : { ...env.search, searchMatches: [], searchMatchSet: new Set<number>() }, [focused, env.search]);
   const chatContextValue = useMemo<ChatContextValue>(() => ({
     earlierMessages: sessionChangePending ? undefined : earlierMessages,
+    openingSession,
+    resumeProgress: streaming && !sessionChangePending ? resumeProgress : undefined,
     entries, streaming, editBusy,
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
     publishSideChatSurface: setSideChatSurface,
@@ -1311,7 +1313,7 @@ export function ChatGroupSession({
     llmVendor: chatEnv.llmVendor, llmModel: chatEnv.llmModel, llmRouteModalities: chatEnv.llmRouteModalities,
     llmImageTokenRoute: chatEnv.llmImageTokenRoute,
   }), [
-    earlierMessages, sessionChangePending,
+    earlierMessages, sessionChangePending, openingSession, resumeProgress,
     entries, streaming, editBusy,
     question, composerDraft, currentSessionId, hidden, env, chatEnv, onChooseModel, search, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,

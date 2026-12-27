@@ -1,7 +1,8 @@
 import { transcriptRow } from "../hooks/use-transcript-interactions.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { type TranscriptControl, useExpansion } from "../state/transcript-view.js";
-import { Children, memo, useEffect, useRef } from "react";
+import { Children, memo, useContext, useEffect, useRef } from "react";
+import { ResumeInProgressContext } from "./transcript-log-context.js";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { formatDuration, KOREAN_DURATION_UNITS } from "../../../lib/turn-summary-format.js";
@@ -53,7 +54,8 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
           locale.startsWith("ko") ? KOREAN_DURATION_UNITS : undefined,
         )
       : undefined;
-  const headerLabel = streaming
+  const resuming = useContext(ResumeInProgressContext) && streaming;
+  const headerLabel = streaming && !resuming
     ? progressLabel ?? t("workGroup.working")
     : completed
       ? completedDuration
@@ -103,6 +105,7 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
     debugLog("WG", "render", { wgId, streaming, open: displayOpen, forceOpen, stepCount });
   }
 
+  if (resuming && !hasChildren) return null;
   return (
     <div ref={transcriptRow(control)} data-transcript-row={control.key} className="min-w-0 w-full max-w-full overflow-x-hidden text-micro text-muted-foreground" data-testid="work-group" {...(wgId !== null ? { "data-wg-id": wgId } : {})}>
       <button
@@ -118,7 +121,7 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
           toggle();
         }}
       >
-        {streaming
+        {streaming && !resuming
           ? <Loader size={12} />
           : null}
         <span className="min-w-0 font-medium text-foreground/(--opacity-near)">

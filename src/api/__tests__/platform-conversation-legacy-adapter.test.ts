@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { CHANNELS } from "../../contract/app-contract.js";
-import { createPlatformConversationTimeline, createPlatformConversationEventSink, createPlatformTurnId } from "../../engine/conversation-platform-protocol.js";
+import { createPlatformConversationTimeline, createPlatformConversationEventSink, createPlatformTurnId, projectSharedConversationEvent } from "../../engine/conversation-platform-protocol.js";
 import { legacyChatSink } from "../../__tests__/support/legacy-chat-sink.js";
 import { applyToolStart, applyTranscriptFrame, type ChatStreamEvent } from "../../lib/chat-stream-state.js";
 import {
@@ -8,6 +8,16 @@ import {
 } from "../platform-conversation-legacy-adapter.js";
 
 describe("platform conversation legacy adapter", () => {
+  it("routes bounded resume progress to the initiating stream only", () => {
+    const frames: unknown[] = [];
+    const send = legacyChatSink((_channel, payload) => frames.push(payload), { streamId: 8 });
+    const progress = { stage: "summarizing", current: 2, total: 3 } as const;
+    const event = { kind: "resume.progress", ownerDetail: progress } as const;
+    send(event);
+    expect(frames).toEqual([{ type: "resume_progress", streamId: 8, ...progress }]);
+    expect(projectSharedConversationEvent(event)).toBeUndefined();
+  });
+
   it("delivers replay decisions in stream order without announcing refused input", () => {
     const frames: unknown[] = [];
     const send = legacyChatSink((_channel, payload) => frames.push(payload), { streamId: 8 });

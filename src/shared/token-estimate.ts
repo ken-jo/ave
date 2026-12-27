@@ -16,8 +16,14 @@ const KANA = 70;
 /** ASCII digits and punctuation: tables, code and JSON cost more than prose. */
 const DIGIT_OR_SIGN = 70;
 const OTHER = 25;
+const MIN_WEIGHT = Math.min(HANGUL, IDEOGRAPH, KANA, DIGIT_OR_SIGN, OTHER);
 /** By character code, so that Latin text costs one lookup a character. */
 const ASCII = Uint8Array.from({ length: 128 }, (_, c) => /[!-@[-`{-~]/.test(String.fromCharCode(c)) ? DIGIT_OR_SIGN : OTHER);
+
+/** Lower bound for pruning candidates only. Match estimateTokens' UTF-16 units and per-string rounding. */
+export function minimumTokens(length: number): number {
+  return Math.ceil(length * MIN_WEIGHT / 100) + 1;
+}
 
 /** What a text costs a model, about: whether a request fits, and what it will be billed. A provider's own count goes before it. */
 export function estimateTokens(text: string): number {
