@@ -58,6 +58,7 @@ import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
+import { prepareLargeResume } from "./session.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { hookInfluenceContext } from "../../hooks/hook-influence.js";
@@ -562,6 +563,7 @@ async function runTurnInSpan(
         }
       : undefined;
     const callbacksForLoop = wrappedCallbacks ?? callbacks;
+    await prepareLargeResume(self, effectiveSessionId, turnSignal, callbacksForLoop);
 
     const userContent: string | import("../llm/types.js").UserContentPart[] =
       attachmentParts.length > 0
