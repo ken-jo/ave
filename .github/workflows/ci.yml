@@ -1,8 +1,9 @@
 name: CI
 # Patch and category PRs use trusted affected tests plus change-triggered domain
-# checks. Native platforms run on backend/global changes. Unknown impact
-# keeps full verification. Pushes to main, tags, nightly and manual
-# dispatch run the full suite; nightly and manual dispatch enforce coverage.
+# checks. Native platforms run on backend/global changes. Unknown impact keeps
+# full verification on Linux and the Windows-required suites on Windows. Pushes
+# to main, tags, nightly and manual dispatch run the full suite; nightly and
+# manual dispatch enforce coverage.
 # scripts/run-ci-suite.mjs owns selection and records the decision in summaries.
 on:
   pull_request:
@@ -157,12 +158,13 @@ jobs:
           AVE_CI_PLATFORM_CHECKS: ${{ steps.plan.outputs.platform_checks }}
           AVE_CI_WINDOWS_TIER_TESTS: ${{ steps.tiers.outputs.windows_tiers != '' }}
         run: node scripts/plan-ci-jobs.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
-      # Traced and test-only pull requests plan the Windows-required suites
-      # (Windows-named, or gated to Windows directly or through test support)
-      # plus the plan's affected and must-run suites, and the plan refuses to
-      # leave out a suite with a Windows-only test. Main, scheduled and every
-      # other run plan every default suite. Test-only shards then run only the
-      # changed suites.
+      # A traced pull request plans its affected and must-run suites. The
+      # Windows-required suites (Windows-named, or gated to Windows directly or
+      # through test support) join them for Windows-sensitive code, and stand in
+      # for the affected ones when a change reaches too many or unknown suites.
+      # A pull request that changes dependencies, the test setup or this
+      # workflow, and every push, scheduled and manual run, plan every default
+      # suite. A narrowed plan starts only the shards its suites need.
       - name: Read Windows timings from a successful main run
         if: steps.docs-impact.outputs.docs_only != 'true' && (steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')
         working-directory: ave

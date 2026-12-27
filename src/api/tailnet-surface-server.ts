@@ -74,6 +74,7 @@ import { requirePositiveInteger } from "../shared/safe-integer.js";
 import type { Locale } from "../i18n/locale.js";
 import { loadLocaleMessages, type Messages } from "../i18n/messages/index.js";
 import { MAX_PLAN_NOTE_LENGTH } from "../shared/work-board-types.js";
+import { nameOutputCardFiles } from "./output-card-args.js";
 import { loadTailnetWebMessages, tailnetWebLocale, TAILNET_WORK_REVIEW_SCRIPT, TAILNET_WORK_REVIEW_STYLE } from "./tailnet-web-work-reviews.js";
 
 const LOOPBACK_HOST = "127.0.0.1";
@@ -1159,10 +1160,12 @@ async function routeTailnetWebSnapshot(
       return;
     }
   }
+  const output = outputSnapshot?.();
   const snapshot: TailnetObserverSnapshot = {
     ...toTailnetObserverSnapshot(options.projectionStore.snapshot(scope.conversationId, { busy: options.isConversationBusy() }), scope.value),
     ...(workReviews === undefined ? {} : { workReviews }),
-    ...outputSnapshot?.(),
+    ...output,
+    ...(output?.outputCards === undefined ? {} : { outputCards: nameOutputCardFiles(output.outputCards) }),
   };
   sendTailnetWebJson(res, web, 200, {
     ok: true,
