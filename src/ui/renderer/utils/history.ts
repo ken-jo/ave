@@ -164,14 +164,10 @@ export function historyToEntries(
           : text.trim().length > 0
             ? EMPTY_ASSISTANT_RESPONSE_TEXT
             : "";
-      out = finalizeStreamingReasoning(out, m.thought ?? "");
-      // Pass the persisted createdAt through finalize so the assistant entry
-      // it constructs/updates carries the original turn time (rather than
-      // the load-time Date.now() stamp finalize would default to). When the
-      // persisted message has no createdAt (legacy session), finalize falls
-      // back to Date.now() — UI then renders the load time, but that's
-      // acceptable for legacy data since the timestamp wasn't recorded.
-      out = finalizeStreamingAssistant(out, visibleText, {
+      // Replayed rows have no pending streams. Finalize only this round so
+      // the live reducers never copy or search the settled history.
+      const round = finalizeStreamingReasoning([], m.thought ?? "");
+      out.push(...finalizeStreamingAssistant(round, visibleText, {
         // Stamp restored assistant entries here so replayed system notices are not presented as fresh errors.
         restored: true,
         // The text a failed round had shown stays an answer above its error notice, as in the live view.
@@ -187,7 +183,7 @@ export function historyToEntries(
         ...(m.interrupted === true && m.interruptedBy === "host-exit"
           ? { interruptedBy: "host-exit" as const }
           : {}),
-      });
+      }));
 
       if (m.toolCalls?.length) {
         const groupId = `hist-tools-${m.index}`;

@@ -40,6 +40,24 @@ describe("historyToEntries", () => {
     expect(JSON.stringify(entries)).not.toContain("host re-prompt");
   });
 
+  it("keeps consecutive rounds separate when a host exits after reasoning but before any answer", () => {
+    const entries = historyToEntries([
+      historyMessage("user", 0, "Start"),
+      historyMessage("assistant", 1, "First answer", { thought: "First plan", createdAt: 1_000 }),
+      historyMessage("assistant", 2, "", {
+        thought: "Next plan", interrupted: true, interruptedBy: "host-exit", createdAt: 2_000,
+      }),
+    ]);
+
+    expect(entries).toMatchObject([
+      { kind: "user", text: "Start" },
+      { kind: "reasoning", text: "First plan", streaming: false },
+      { kind: "assistant", text: "First answer", createdAt: 1_000 },
+      { kind: "reasoning", text: "Next plan", streaming: false },
+      { kind: "assistant", text: "", createdAt: 2_000, interrupted: true, interruptedBy: "host-exit" },
+    ]);
+  });
+
   it("replays persisted assistant rounds with the same turn/work shape as live streaming", () => {
     const entries = historyToEntries([
       { index: 0, role: "user", content: "검색해서 정리해줘" },
