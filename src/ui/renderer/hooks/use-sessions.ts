@@ -149,6 +149,8 @@ export function useSessionList(api: AveApi) {
 }
 
 export interface CurrentSessionDeps {
+  resetHistoryPage?: (sessionId: string, before?: string) => void;
+  cancelHistoryRead?: () => void;
   applyInitialSession?: (entries: ChatEntry[], replay?: LiveChatHistory["replay"], live?: LiveChatHistory["live"]) => void;
   applyLoadedSession?: (entries: ChatEntry[]) => void;
   onLoadedSession?: () => void;
@@ -205,13 +207,15 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   const sessionVerifiedRef = useRef(Boolean(currentSessionId));
   const sessionChangeRef = useRef<Promise<boolean> | null>(null);
   const [sessionChangePending, setSessionChangePending] = useState(!currentSessionId);
+  const { resetHistoryPage, cancelHistoryRead } = deps;
   const getAppliedSessionId = useCallback(() => appliedSessionIdRef.current, []);
-  const applySessionId = useCallback((sessionId: string) => {
+  const applySessionId = useCallback((sessionId: string, before?: string) => {
+    resetHistoryPage?.(sessionId, before);
     appliedSessionIdRef.current = sessionId;
     setCurrentSessionId(sessionId);
     sessionVerifiedRef.current = Boolean(sessionId);
     if (!sessionChangeRef.current) setSessionChangePending(!sessionId);
-  }, []);
+  }, [resetHistoryPage]);
   const [currentSessionKind, setCurrentSessionKind] = useState<SessionKind>("main");
   const [currentSessionTitle, setCurrentSessionTitle] = useState<string | undefined>(undefined);
   const [currentSessionProject, setCurrentSessionProject] = useState<SessionProjectSummary>(() => deps.initialHistory ? sessionProjectFromHistory(deps.initialHistory) : {});
@@ -227,6 +231,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
 
   // Keep a request to switch tiles from superseding the read for an already accepted session change.
   const runSessionChange = useCallback((change: (isLatest: () => boolean) => Promise<boolean>): Promise<boolean> => {
+    cancelHistoryRead?.();
     setSessionChangePending(true);
     const run = (): Promise<boolean> => {
       ++sessionReadTokenRef.current;
@@ -239,7 +244,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     });
     sessionChangeRef.current = queued;
     return queued;
-  }, []);
+  }, [cancelHistoryRead]);
 
   /** Resolves to the session id it applied, or null when it applied none. */
   const refreshSessionId = useCallback(async (applyHistory?: (history: LiveChatHistory) => void, excludedSessionId?: string): Promise<string | null> => {
@@ -253,7 +258,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     // A refused read is not a history: apply nothing.
     if (token !== sessionReadTokenRef.current || !h || isRefusedChatHistory(h) || !h.sessionId || h.sessionId === excludedSessionId || !Array.isArray(h.messages)) return null;
     applyHistory?.(h);
-    applySessionId(h.sessionId);
+    applySessionId(h.sessionId, h.historyPage?.before);
     setCurrentSessionKind(h.sessionKind ?? "main");
     setCurrentSessionTitle(h.sessionTitle);
     setCurrentSessionProject(sessionProjectFromHistory(h));
@@ -334,7 +339,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       // pointer may name another one (it never names a routine session).
       // Nothing here touches the persisted main-active state.
       if (h.messages.length > 0 || h.replay || h.live) {
-        applySessionId(h.sessionId);
+        applySessionId(h.sessionId, h.historyPage?.before);
         setCurrentSessionKind(h.sessionKind ?? "main");
         setCurrentSessionTitle(h.sessionTitle);
         setCurrentSessionProject(sessionProjectFromHistory(h));
@@ -373,7 +378,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
         await applyFreshMain(h);
         return;
       }
-      applySessionId(activeState.mainActiveSessionId);
+      applySessionId(activeState.mainActiveSessionId, persisted.historyPage?.before);
       setCurrentSessionKind("main");
       setCurrentSessionTitle(persisted.sessionTitle);
       setCurrentSessionProject(sessionProjectFromHistory(persisted));
@@ -430,7 +435,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
           onLoadedSession?.();
           restoreSubAgents?.(h.restoredSubAgents ?? []);
           applyLoadedSession(sessionHistoryToEntries(h));
-          applySessionId(sessionId);
+          applySessionId(sessionId, h.historyPage?.before);
           setCurrentSessionKind(h.sessionKind ?? "main");
           setCurrentSessionTitle(h.sessionTitle);
           setCurrentSessionProject(sessionProjectFromHistory(h));
