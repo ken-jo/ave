@@ -27,6 +27,23 @@ describe("the provider's count of the context", () => {
     expect(usage).toMatchObject([{ source: "local-estimate", inputTokens: 100 }]);
   });
 
+  it("updates Codex input counts without losing a previously reported window", () => {
+    const runtime = { kind: "subscription", provider: "codex", model: "fixture-model" } as const;
+    const subscriptionUsage = {
+      provider: "codex", model: runtime.model, source: "provider-reported", billable: false, inputTokens: 140, outputTokens: 1, totalTokens: 141,
+    } as const;
+    const { target } = record("codex", {
+      ...completed, subscriptionUsage: { ...subscriptionUsage, contextWindow: 128_000 },
+    }, true);
+    recordSubscriptionRoundTelemetry(target, createSubscriptionUsageCollector(), runtime, {
+      ...completed, subscriptionUsage: { ...subscriptionUsage, inputTokens: 210, totalTokens: 211 },
+    }, true);
+    expect(target.lastContextInputTokens).toBe(210);
+    expect(target.lastReportedSubscriptionContextWindow).toEqual({
+      provider: "codex", model: runtime.model, contextWindow: 128_000,
+    });
+  });
+
   it("is not taken from an estimate, nor from Codex usage in the middle of a turn", () => {
     const subscriptionUsage = {
       provider: "codex", model: "fixture-model", source: "provider-reported", billable: false, inputTokens: 140, outputTokens: 1, totalTokens: 141,
