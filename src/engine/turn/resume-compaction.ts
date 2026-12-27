@@ -1,6 +1,7 @@
 import { t } from "../../i18n/index.js";
 import { LARGE_SESSION_BYTES } from "../../memory/session-history-page.js";
 import type { ScheduleRunRecord } from "../../shared/routines-types.js";
+import { minimumTokens } from "../../shared/token-estimate.js";
 import {
   estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens, projectWithheldImages,
 } from "../auto-compact.js";
@@ -20,7 +21,7 @@ export const MAX_RESUME_SUMMARY_CALLS = MAX_BLOCKS + 1;
 
 interface Unit {
   lines: string[];
-  tokens: number;
+  minimum: number;
   pinned: string[];
   ledger: CompactBoundary["toolBoundaryLedger"];
   atomic: boolean;
@@ -52,17 +53,17 @@ function splitText(text: string, capacity: number): string[] {
 function recentBlocks(capacity: number) {
   const units: Unit[] = [];
   let head = 0;
-  let tokens = 0;
+  let windowMinimum = 0;
   let round = 0;
   let current: Unit | undefined;
   function finishUnit() {
     if (!current) return;
-    tokens += current.tokens;
+    windowMinimum += current.minimum;
     units.push(current);
-    while (tokens > capacity * MAX_BLOCKS) {
+    while (windowMinimum > capacity * MAX_BLOCKS) {
       const removed = units[head++];
       if (!removed) throw new Error("Invalid resume block window");
-      tokens -= removed.tokens;
+      windowMinimum -= removed.minimum;
       removed.lines = [];
       removed.pinned = [];
       removed.ledger = [];
@@ -78,11 +79,13 @@ function recentBlocks(capacity: number) {
       if (row.role !== "tool_result") finishUnit();
       const hasCalls = row.role === "assistant" && !!row.toolCalls?.length;
       if (hasCalls) round++;
-      current ??= { lines: [], tokens: 0, pinned: [], ledger: [], atomic: hasCalls || row.meta?.scheduleRunId !== undefined };
+      current ??= { lines: [], minimum: 0, pinned: [], ledger: [], atomic: hasCalls || row.meta?.scheduleRunId !== undefined };
       if (row.role === "tool_result") current.atomic = true;
-      if (current.tokens > capacity * MAX_BLOCKS) return;
+      if (current.minimum > capacity * MAX_BLOCKS) return;
       const line = `${renderConversation(projectWithheldImages([row]), false)}\n`;
-      current.tokens += estimateTokens(line);
+      // Keep every possible candidate without scanning the entire old history
+      // a second time for summary tokens. The provider estimate is independent.
+      current.minimum += minimumTokens(line.length);
       current.lines.push(line);
       if (row.meta?.lock || (row.role === "tool_result" && row.toolName === "skill")) {
         current.pinned.push(...collectPinned([row]));
@@ -94,23 +97,29 @@ function recentBlocks(capacity: number) {
       const blocks: string[][] = [];
       const selected: Unit[] = [];
       let remaining = 0;
+      let available = capacity * MAX_BLOCKS;
       let block: string[] | undefined;
       for (const unit of units.slice(head).reverse()) {
+        // Preserve per-line rounding and the original combined budget before
+        // considering splitText or the fit of an atomic tool round.
+        const tokens = unit.lines.reduce((sum, line) => sum + estimateTokens(line), 0);
+        if (tokens > available) break;
+        available -= tokens;
         const text = unit.lines.join("");
-        if (unit.tokens > capacity) {
+        if (tokens > capacity) {
           const parts = unit.atomic ? [] : splitText(text, capacity);
           if (!parts.length || blocks.length + parts.length > MAX_BLOCKS) break;
           for (const part of parts.reverse()) blocks.push([part]);
           remaining = 0;
         } else {
-          if (!block || unit.tokens > remaining) {
+          if (!block || tokens > remaining) {
             if (blocks.length === MAX_BLOCKS) break;
             block = [];
             blocks.push(block);
             remaining = capacity;
           }
           block.push(text);
-          remaining -= unit.tokens;
+          remaining -= tokens;
         }
         selected.push(unit);
       }

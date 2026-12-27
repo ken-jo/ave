@@ -6,6 +6,7 @@ import { requiredFixture } from "../../../__tests__/support/required-fixture.js"
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { inspectLargeTranscript, regularTranscript } from "../../../memory/large-session-resume.js";
 import { scheduleRunKey, type ScheduleRunRecord } from "../../../shared/routines-types.js";
+import { minimumTokens } from "../../../shared/token-estimate.js";
 import { estimateTokens } from "../../auto-compact.js";
 import { streamBackgroundCall } from "../../background-usage.js";
 import type { ConversationLoop } from "../../conversation-loop.js";
@@ -64,6 +65,14 @@ function resume(self: ConversationLoop, rows: GenericMessage[], signal?: AbortSi
 }
 
 describe("first send after opening a large session without a summary", () => {
+  it("only prunes by a lower bound across all UTF-16 units", () => {
+    let smallest = Infinity;
+    for (let code = 0; code <= 0xffff; code++) {
+      smallest = Math.min(smallest, estimateTokens(String.fromCharCode(code).repeat(100)));
+    }
+    expect(minimumTokens(100)).toBe(smallest);
+  });
+
   it("passes the single-try flag to the SDK route and never retries or falls back on overload", async () => {
     const attempt = vi.fn((_params: StreamTurnParams) => { throw new Error("overloaded"); });
     const primary = { vendor: "openai", streamTurn: attempt } as unknown as LLMProvider;
