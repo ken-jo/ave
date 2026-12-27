@@ -44,7 +44,7 @@ vi.mock("../../permissions/os-sandbox.js", async original => ({
 import { makeMcpTrustManager, mockMcpProcessGroup } from "../../__tests__/support/mcp-trust.js";
 import { t } from "../../i18n/index.js";
 import { userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
-import { McpClient } from "../mcp-client.js";
+import { McpClient, scrubSecrets } from "../mcp-client.js";
 import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -137,7 +137,17 @@ afterEach(() => {
 });
 
 describe("StdioTransport ordinary route", () => {
-  it("reports an early server exit during startup to the caller", async () => {
+  it.each([false, true])("keeps an early exit cause only in the redacted log (oversized: %s)", async (oversized) => {
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fakeToken = (letter: string) => "ghp_" + letter.repeat(40);
+    const output = [
+      "starting /home/fixtureUser/app",
+      "x".repeat(452), fakeToken("Q"),
+      "y".repeat(300), fakeToken("R"),
+      "z".repeat(500), fakeToken("S"),
+      "w".repeat(455), "C:\\Users\\fixtureUser\\app: missing module",
+    ].join(" ");
+    const split = output.indexOf("QQQQ") + 18;
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-start-")));
     vi.stubEnv("AVE_HOME", root);
     const path = join(root, "servers.json");
@@ -149,6 +159,9 @@ describe("StdioTransport ordinary route", () => {
     spawnMock.mockImplementationOnce(() => {
       const child = new FakeChildProcess();
       queueMicrotask(() => {
+        child.stderr.write(output.slice(0, split));
+        if (oversized) child.stderr.write("x".repeat(256 * 1024));
+        child.stderr.write(output.slice(split));
         child.exitCode = 1;
         child.emit("exit", 1, null);
         child.emit("close", 1, null);
@@ -157,6 +170,18 @@ describe("StdioTransport ordinary route", () => {
     });
     try {
       await expect(manager.connectServer(config)).rejects.toThrow(t("be_mcpClient.processExitedUnexpectedly"));
+      const lines = warnings.mock.calls.filter(([message]) => String(message).includes("notes stderr:"));
+      expect(lines).toHaveLength(1);
+      const text = String(lines[0]?.[1]);
+      if (oversized) {
+        expect(text).toBe("[oversized startup output omitted]");
+      } else {
+        expect(text).toContain("starting");
+        expect(text).toContain("missing module");
+      }
+      expect(text).not.toMatch(/fixtureUser|ghp_|Q{4}|R{4}|S{4}|y{100}/);
+      expect(text.length).toBeLessThanOrEqual(1_000);
+      expect(scrubSecrets(output)).toHaveLength(120);
     } finally {
       await manager.disconnectAll();
       rmSync(root, { recursive: true, force: true });
@@ -355,10 +380,17 @@ describe("StdioTransport — boot sandbox gate undecided (fail closed)", () => {
     setSandboxBootOutcome({ action: "skip", reason: "gate-off", onSignal: "off", dependencyErrors: [], causes: [] });
     const fake = new FakeChildProcess();
     fake.responses = handshakeResponses("fs");
-    spawnMock.mockReturnValueOnce(fake);
+    spawnMock.mockImplementationOnce(() => {
+      queueMicrotask(() => fake.stderr.write("a".repeat(200)));
+      return fake;
+    });
 
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     const client = bootClient();
     await client.connect();
+    fake.stderr.write("b".repeat(200));
+    const lines = warnings.mock.calls.filter(([message]) => String(message).includes(" stderr:"));
+    expect(lines.map(([, text]) => text)).toEqual(["a".repeat(120), "b".repeat(120)]);
 
     expect(spawnMock).toHaveBeenCalledTimes(1);
 

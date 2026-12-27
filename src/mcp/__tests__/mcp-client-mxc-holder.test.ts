@@ -1005,13 +1005,21 @@ describe("contained MCP stdio server", () => {
   ] as const)("says that a server ended while isolated only before its first answer (%o)", async ({ route, answers, code }) => {
     const server = containedServer({
       ...(answers ? LEGACY_HANDSHAKE : {}),
-      [answers ? "initialize" : "server/discover"]: () => { server.exit(1); return undefined; },
+      [answers ? "initialize" : "server/discover"]: () => {
+        server.holder.process.stderr.write("setup: " + "x".repeat(800) + " token=made-up-value; missing storage");
+        server.exit(1);
+        return undefined;
+      },
     });
     state.holderSpawn.mockResolvedValue({ ...server.holder, confinement: route });
     const mcp = client();
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     const ended = t("be_mcpClient.processExitedUnexpectedly");
     await expect(mcp.connect()).rejects.toThrow(ended);
     expect(mcp.getState().lastError?.includes("mcp-isolated-exit:")).toBe(code);
+    const stderr = warnings.mock.calls.find(([message]) => String(message).includes(" stderr:"));
+    expect(stderr?.[1]).toContain("missing storage");
+    expect(stderr?.[1]).not.toContain("made-up-value");
   });
 
   it.each([
