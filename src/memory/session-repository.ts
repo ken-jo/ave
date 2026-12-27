@@ -1254,7 +1254,7 @@ export class SessionRepository {
     const observe = this.validationMs?.has(targetPath) ? appendObservers().get(targetPath) : undefined;
     const after = await appendJsonlRecords(targetPath, prepared.messages, observe
       ? { existingOnly: false, observe, idValidationMs: this.validationMs?.get(targetPath) } : undefined);
-    const version = extend || after.size >= LARGE_SESSION_BYTES ? fileVersion(targetPath) : undefined;
+    const version = fileVersion(targetPath);
     transcriptWriteStates.set(targetPath, { ids, ...after, writer: this.writer, version });
     // Progress can land between every pair of tool calls. Extend only a known, durably appended prefix.
     if (extend) {
@@ -1547,8 +1547,20 @@ export class SessionRepository {
       const id = scheduleRunKey(run.routineId, run.firedAt);
       if (records.some((row) => row.id === id)) return false;
       const record: ScheduleRunRecord = { kind: "schedule-run", id, title, recordedAt: Date.now(), run };
-      await appendJsonlRecords(path, [record], { existingOnly: true });
-      transcriptWriteStates.delete(path);
+      // A schedule adds no model row IDs. Carry only the previous writer across
+      // this exact append, even when the schedule itself crosses the threshold.
+      const state = transcriptWriteStates.get(path);
+      let version: string | undefined;
+      const after = await appendJsonlRecords(path, [record], {
+        existingOnly: true,
+        observe: state?.version ? ({ before, after }) => {
+          if (state.version === versionOf(before)) version = versionOf(after);
+        } : undefined,
+      });
+      if (state && transcriptWriteStates.get(path) === state) {
+        if (version && version === fileVersion(path)) transcriptWriteStates.set(path, { ...state, ...after, version });
+        else transcriptWriteStates.delete(path);
+      }
       return true;
     }, { createTarget: false });
   }

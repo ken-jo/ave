@@ -23,7 +23,7 @@ describe.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionR
   function fixture() {
     const dir = mkdtempSync(join(tmpdir(), "large-writer-"));
     const sessions = new Repository({ aveDir: dir });
-    const file = join(dir, "sessions", ID + ".jsonl");
+    const file = join(dir, "sessions", `${ID}.jsonl`);
     const journal = turnInflightPath(join(dir, "sessions"), ID);
     onTestFinished(async () => {
       sessions.closeSearchIndex();
@@ -74,9 +74,10 @@ describe.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionR
     await sessions.beginTurnJournal(ID, 1);
     const before = statSync(file);
     const replacement = readFileSync(file, "utf8").replace("xxxx", "yyyy");
-    writeFileSync(file + ".new", replacement);
-    utimesSync(file + ".new", before.atime, before.mtime);
-    renameSync(file + ".new", file);
+    const next = `${file}.new`;
+    writeFileSync(next, replacement);
+    utimesSync(next, before.atime, before.mtime);
+    renameSync(next, file);
     try {
       await expect(sessions.saveSession(ID, [large, answer])).rejects.toThrow("resume required");
       await expect(sessions.appendSessionProgress(ID, [large, answer])).rejects.toThrow("resume required");
@@ -87,6 +88,38 @@ describe.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionR
     sessions.clearTurnJournal(ID);
     expect(existsSync(journal)).toBe(true);
     expect(readFileSync(file, "utf8")).toBe(replacement);
+  });
+
+  it.each(["before", "after"])("keeps a schedule recorded %s the active writer crosses the threshold", async (when) => {
+    const { sessions, file } = fixture();
+    const rows = when === "before" ? [prompt] : [large];
+    await sessions.saveSession(ID, rows);
+    const run = { routineId: "digest", firedAt: "2026-01-01T12:00:00.000Z", status: "done" as const };
+    expect(await sessions.appendScheduleRunRecord(ID, "Digest", run)).toBe(true);
+    await sessions.beginTurnJournal(ID, 1);
+    const second = { ...run, firedAt: "2026-01-02T12:00:00.000Z" };
+    try {
+      const continued = [...rows, { ...prompt, meta: { messageId: "next" } }];
+      await sessions.appendSessionProgress(ID, continued);
+      expect(await sessions.appendScheduleRunRecord(ID, "x".repeat(1024), second)).toBe(true);
+      expect(sessions.isLargeSession(ID)).toBe(true);
+      await sessions.appendSessionProgress(ID, [...continued, answer]);
+      await sessions.saveSession(ID, [...continued, answer]);
+    } finally {
+      sessions.endTurnJournal(ID);
+    }
+    sessions.clearTurnJournal(ID);
+    expect(sessions.listScheduleRunRecords(ID).map(row => row.run)).toEqual([run, second]);
+    expect(readFileSync(file, "utf8")).toContain(JSON.stringify(answer));
+  });
+
+  it("never grants a writer through a schedule added to a pending source", async () => {
+    const { sessions } = fixture();
+    await sessions.saveSession(ID, [large]);
+    expect(sessions.largeResumeSource(ID)).toBeDefined();
+    const run = { routineId: "digest", firedAt: "2026-01-01T12:00:00.000Z", status: "done" as const };
+    expect(await sessions.appendScheduleRunRecord(ID, "Digest", run)).toBe(true);
+    await expect(sessions.saveSession(ID, [large, answer])).rejects.toThrow("resume required");
   });
 
   it("accepts a checkpointed compaction and keeps the large archive intact on shell recovery", async () => {
