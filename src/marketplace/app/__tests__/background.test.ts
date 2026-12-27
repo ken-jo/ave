@@ -247,7 +247,7 @@ describe("the boot pass", () => {
     }
   });
 
-  it("reports a discovery that throws as the boot pass failing, skips the boot installs, and records the attempt", async () => {
+  it("reports unexpected discovery errors after independent boot installs and records the attempt", async () => {
     const h = harness({
       service: {
         discover: vi.fn(async () => {
@@ -260,7 +260,7 @@ describe("the boot pass", () => {
     await startMarketplaceBackground(h.input).started;
 
     expect(h.input.publishStatus).toHaveBeenLastCalledWith({ phase: "error", message: "state file unreadable" });
-    expect(h.service.applyBootInstalls).not.toHaveBeenCalled();
+    expect(h.service.applyBootInstalls).toHaveBeenCalledTimes(1);
     expect(h.lastStatus().discovery).toMatchObject({ result: "error", lastAttemptAt: new Date(T0).toISOString(), lastSuccessAt: null });
   });
 

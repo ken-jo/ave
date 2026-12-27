@@ -149,6 +149,22 @@ describe("SourcesView", () => {
     expect(writeText).toHaveBeenCalledWith("state.json: unexpected token near https://[REDACTED:CREDENTIALS]@example.com/x");
   });
 
+  it("offers repair only on the source with unexplained files and keeps its paths private", async () => {
+    const fake = fakeMarketplace();
+    sourcesView(fake, [
+      source({ id: "team", status: {
+        state: "broken", message: "/private/team/file", detail: { reason: "unexpected-files", sourceId: "team" },
+      } }),
+      source({ id: "other" }),
+    ]);
+    const detail = screen.getByTestId("git-marketplace:source:team:status-detail");
+    expect(detail).toHaveTextContent("이 소스의 설치와 업데이트만 보류");
+    expect(detail).not.toHaveTextContent("/private/");
+    expect(screen.queryByTestId("git-marketplace:source:other:repair")).toBeNull();
+    fireEvent.click(screen.getByTestId("git-marketplace:source:team:repair"));
+    await waitFor(() => expect(fake.market.repairSource).toHaveBeenCalledExactlyOnceWith("team"));
+  });
+
   it("offers Repair on a damaged official source, and the sentence names that action", async () => {
     const fake = fakeMarketplace();
     sourcesView(fake, [

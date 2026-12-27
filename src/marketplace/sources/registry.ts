@@ -1,7 +1,7 @@
 /** Revalidate stored ids on load without rewriting invalid entries.
  * Unreadable user registries block writes while built-in sources remain available. */
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, type Stats } from "node:fs";
+import { existsSync, lstatSync, type Dirent, type Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
@@ -36,7 +36,8 @@ import {
   type SourceAuth,
 } from "./official.js";
 import { EMPTY_MARKETPLACE_POLICY, type MarketplacePolicy, type PolicySource } from "./policy.js";
-import { FOLDER_REVISION_RE, GIT_COMMIT_RE } from "./source-tree.js";
+import { FOLDER_REVISION_RE, GIT_COMMIT_RE, isSourcePin } from "./source-tree.js";
+import type { RetainedCommits } from "./retained.js";
 import type { SourceSnapshot } from "./snapshot.js";
 import { isSourceWarning, type SourceWarning } from "./warnings.js";
 import { isRecord } from "../../shared/is-record.js";
@@ -357,7 +358,6 @@ function transportProblem(source: Pick<ResolvedSource, "transport">, state: Sour
 
 const FRESH_STATE: SourceState = Object.freeze({ pinnedCommit: null, enabled: true });
 
-type RetainedCommits = (id: string) => Promise<ReadonlySet<string>>;
 
 export interface SourceRegistryOptions {
   root: string;
@@ -502,7 +502,7 @@ export class SourceRegistry {
 
   private async sourceUnreachable(id: string, reader = this.options.retainedCommits): Promise<boolean> {
     try {
-      if (reader) return (await reader(id)).size === 0;
+      if (reader) return (await reader(id, "remove-source")).size === 0;
       const { sourceHasNoRetainedContent } = await import("../content/ledger.js");
       return sourceHasNoRetainedContent(join(dirname(this.options.root), "packages", "ledger.json"), id);
     } catch {
@@ -512,19 +512,24 @@ export class SourceRegistry {
 
   private async sweep(retainedCommits?: RetainedCommits): Promise<void> {
     await this.reclaimDetachedSources(retainedCommits);
-    let names: string[];
+    let entries: Dirent[];
     try {
-      names = await readdir(this.options.root);
+      entries = await readdir(this.options.root, { withFileTypes: true });
     } catch (error) {
       if (!isMissingPathError(error)) log.warn({ error: fsErrorCode(error) }, "Could not list source repair trash");
       return;
     }
-    for (const name of names) {
+    let unlisted = 0;
+    for (const entry of entries) {
+      const { name } = entry;
+      if (entry.isDirectory() && SOURCE_ID_RE.test(name) && !this.get(name) && !this.hasStoredId(name)
+        && !this.pendingReclamation.includes(name)) unlisted++;
       const id = /^\.trash-(.+)-[0-9a-f]{12}$/u.exec(name)?.[1];
       if (id && SOURCE_ID_RE.test(id)) {
         await this.reclaim(join(this.options.root, name), () => this.sourceUnreachable(id, retainedCommits));
       }
     }
+    if (unlisted) log.warn({ count: unlisted }, "Unlisted marketplace source folders retained");
   }
 
   private async reclaimDetachedSources(retainedCommits?: RetainedCommits): Promise<void> {
@@ -953,15 +958,24 @@ export class SourceRegistry {
         await writeKept();
         try {
           const retained = !await unreachable();
-          // Archiving a Git repository preserves its bytes without making it the next sync's active copy.
+          // Move unexplained entries out of the active copy even if an
+          // installed package still needs its snapshots. Never follow a link.
           const canArchive = async () => this.get(id) === source;
-          const entries = (await readdir(dir)).filter((name) => {
-            if (name === "snapshots" || name === "state.json" && kept) return false;
-            return !retained || name === "state.json" || name === "repo.git" && source.transport === "git";
-          });
-          if (entries.length) await bindAveHomeFiles(trash).mkdir(trash);
-          for (const name of entries) {
-            await this.moveAside(join(dir, name), join(trash, name), retained ? canArchive : unreachable);
+          const entries: string[] = [];
+          for (const item of await readdir(dir, { withFileTypes: true })) {
+            if (item.name === "state.json" && kept) continue;
+            if (item.name === "snapshots" && item.isDirectory()) {
+              for (const file of await readdir(join(dir, item.name), { withFileTypes: true })) {
+                if (file.isFile() && file.name.endsWith(".json") && isSourcePin(file.name.slice(0, -5))) continue;
+                entries.push(join(item.name, file.name));
+              }
+            } else entries.push(item.name);
+          }
+          if (entries.length) {
+            const files = bindAveHomeFiles(trash);
+            await files.mkdir(trash);
+            if (entries.some((name) => dirname(name) === "snapshots")) await files.mkdir(join(trash, "snapshots"));
+            for (const name of entries) await this.moveAside(join(dir, name), join(trash, name), retained ? canArchive : unreachable);
           }
         } catch (error) {
           throw damaged(moveReason, error);

@@ -37,7 +37,12 @@ describe("retained source and credential evidence", () => {
       await fs.mkdir(join(history, ".."), { recursive: true });
       await fs.writeFile(history, "independent retained source history");
       if (mode !== "boot-trash") {
-        const retained = await contentLedgerOrigins(join(fixture.root, "packages", "ledger.json"), undefined, "retained")();
+        // Keep the current pin readable. A missing current snapshot must stop pruning.
+        const current = join(root, source, "snapshots", `${CURRENT_PIN}.json`);
+        const origins = contentLedgerOrigins(join(fixture.root, "packages", "ledger.json"), undefined, "retained");
+        await expect(origins(SOURCE_ID)).rejects.toThrow("Content provenance unavailable");
+        await fs.writeFile(current, "{}");
+        const retained = await origins();
         expect(retained).toContainEqual({ kind: "agent-plugin", name: AGENT_NAME, sourceId: SOURCE_ID, commit: PRIOR_PIN });
       }
       if (mode === "reset") await registry.resetLocalData(SOURCE_ID, await registry.readState(SOURCE_ID));
@@ -114,7 +119,9 @@ describe("retired payload and receipt preservation", () => {
       const activation = fixture.activation as ContentActivation;
       if (mode === "migration refused") {
         const store = await ContentStore.open({ root: packages, activation });
-        await store.install(stageAgent());
+        await expect(store.install(stageAgent())).rejects.toMatchObject({
+          code: "PACKAGE_ID_CONFLICT", detail: { reason: "installs-paused" },
+        });
       } else {
         await ContentLedger.open(path);
       }

@@ -33,7 +33,7 @@ describe("content absence across observers", () => {
   withSourceHostResources();
   const fixture = registerMutationAdmissionFixture();
   const cuts = ["before-bootstrap", "after-seal", "after-store-open"] as const;
-  const cases = [...payloads, { shape: "source-state" }, { shape: "oauth-only" }].flatMap((evidence) =>
+  const cases = [...payloads, { shape: "unknown-root-entry" }, { shape: "oauth-only" }].flatMap((evidence) =>
     cuts.map((cut) => ({ evidence, shape: evidence.shape, cut })));
 
   it.each(cases)("withholds $shape evidence discovered $cut", async ({ evidence, cut }) => {
@@ -72,7 +72,7 @@ describe("content absence across observers", () => {
           await fs.writeFile(path, file.data);
         }
       }
-      if (evidence.shape === "source-state") await seedState();
+      if (evidence.shape === "unknown-root-entry") await authority.writeAuthorityFileAtomicAtPath(join(root, "unexplained.json"), "{}");
       const hasOAuth = evidence.shape === "agent-plugin" || evidence.shape === "oauth-only";
       if (hasOAuth) await seed();
 

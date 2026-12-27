@@ -22,6 +22,8 @@ import { pinnedArtifactSha256s, SnapshotBuilder, type SnapshotSubject, type Sour
 import { GitTree, isSourcePin, rootNameOf } from "./source-tree.js";
 import { proveRemoval, removeContent } from "../content/removal.js";
 import { createMarketplaceLogger } from "../log.js";
+import type { RetainedCommits } from "./retained.js";
+import { ContentLedger } from "../content/ledger.js";
 import { errorMessage } from "../../shared/error-message.js";
 
 export interface SourceSyncOptions {
@@ -31,7 +33,7 @@ export interface SourceSyncOptions {
   root: string;
   now?: () => Date;
   /** Never prune commits still referenced by installed origins. */
-  retainedCommits: (sourceId: string) => Promise<ReadonlySet<string>>;
+  retainedCommits: RetainedCommits;
   /** Whether the content ledger is an established inventory, so the retained set can vouch for an unpinned snapshot. */
   contentInventoryEstablished: () => boolean;
   onCatalogChanged?: (sourceId: string) => void;
@@ -170,6 +172,7 @@ export class SourceSyncer {
     commit: string,
     previousPin: string | null,
     signal?: AbortSignal,
+    repair = false,
   ): Promise<SyncResult> {
     const subject: SnapshotSubject = {
       id: source.id,
@@ -180,7 +183,7 @@ export class SourceSyncer {
     };
     const built = await new SnapshotBuilder(new GitTree(repo, remote, commit, signal), subject).build(this.now());
     if (!built.ok) return this.recordFailure(source, built, commit);
-    const retained = await this.prepareSnapshotPublication(source.id, commit);
+    const retained = await this.prepareSnapshotPublication(source.id, commit, repair);
     await this.publishNamedSnapshot(source.id, built.snapshot);
     await this.options.registry.updateState(source.id, (current) => {
       const { pendingRewrite: _cleared, previousPin: _replaced, publishing: _published, ...rest } = current;
@@ -199,7 +202,7 @@ export class SourceSyncer {
   }
 
   /** Return the same fresh folder read used for its published snapshot so capture cannot mix revisions. */
-  private async readFolder(source: FolderSource, signal?: AbortSignal, retain?: { kind: PackageKind; name: string }): Promise<{ result: SyncResult; tree: FolderTree | null; snapshot: SourceSnapshot | null; builder?: SnapshotBuilder }> {
+  private async readFolder(source: FolderSource, signal?: AbortSignal, retain?: { kind: PackageKind; name: string }, repair = false): Promise<{ result: SyncResult; tree: FolderTree | null; snapshot: SourceSnapshot | null; builder?: SnapshotBuilder }> {
     const state = await this.options.registry.updateState(source.id, (current) => current);
     const pin = state.pinnedCommit;
     let tree: FolderTree;
@@ -224,7 +227,7 @@ export class SourceSyncer {
     const identity = folderIdentityState(tree.root);
     const reusable = revision === pin && (await this.hasReusableSnapshot(source.id, revision, built.snapshot));
     const held = reusable ? await this.settleOnPin(source.id, revision) : {};
-    const retained = reusable ? new Set<string>() : await this.prepareSnapshotPublication(source.id, revision);
+    const retained = reusable ? new Set<string>() : await this.prepareSnapshotPublication(source.id, revision, repair);
     if (!reusable) await this.publishNamedSnapshot(source.id, built.snapshot);
     await this.options.registry.updateState(source.id, (current) => {
       const { publishing: _published, ...pinned } = current;
@@ -245,7 +248,7 @@ export class SourceSyncer {
    * recorded first, the syncer's own snapshot (including one an interrupted run already wrote) is accounted for, and a
    * snapshot of any other revision is still refused. Recording the pin clears the name.
    */
-  private async prepareSnapshotPublication(id: string, revision: string): Promise<ReadonlySet<string>> {
+  private async prepareSnapshotPublication(id: string, revision: string, repair: boolean): Promise<ReadonlySet<string>> {
     if (await this.settleStalePublication(id, revision) === "held") {
       throw new Error("Content provenance unavailable: an interrupted source publication cannot be proven unclaimed");
     }
@@ -253,7 +256,7 @@ export class SourceSyncer {
       const { publishing: _replaced, ...rest } = current;
       return current.pinnedCommit === revision ? rest : { ...rest, publishing: revision };
     });
-    return await this.options.retainedCommits(id);
+    return repair ? this.options.retainedCommits(id, "repair-source") : this.options.retainedCommits(id);
   }
 
   /**
@@ -360,18 +363,26 @@ export class SourceSyncer {
   }
 
   /** Unopenable local repositories are repairable data damage, not network failures. */
-  private async run(id: string, signal?: AbortSignal): Promise<SyncResult> {
+  private async run(id: string, signal?: AbortSignal, repair = false): Promise<SyncResult> {
     try {
-      return await this.runOnce(id, signal);
+      return await this.runOnce(id, signal, repair);
     } catch (error) {
       if (!(error instanceof LocalRepositoryDamagedError)) throw error;
       return this.recordFailure(this.source(id), repositoryDamaged(id, error));
     }
   }
 
-  private async runOnce(id: string, signal?: AbortSignal): Promise<SyncResult> {
+  private async runOnce(id: string, signal?: AbortSignal, repair = false): Promise<SyncResult> {
     const source = this.source(id);
-    if (source.transport === "folder") return (await this.readFolder(source, signal)).result;
+    if (!repair) {
+      try { ContentLedger.assertSourceUsable(this.options.root, id); }
+      catch (error) {
+        // Retain the registry's more specific state/review diagnostic.
+        await this.options.registry.readState(id);
+        throw error;
+      }
+    }
+    if (source.transport === "folder") return (await this.readFolder(source, signal, undefined, repair)).result;
     // Write state before repository creation so later state loss cannot silently unpin history.
     const state = await this.options.registry.updateState(id, (current) => current);
     const pin = state.pinnedCommit;
@@ -398,7 +409,7 @@ export class SourceSyncer {
         });
         return { status: "ok", pinnedCommit: pin, changed: false };
       }
-      return this.publish(repo, remote, source, pin, pin, signal);
+      return this.publish(repo, remote, source, pin, pin, signal, repair);
     }
 
     if (pin !== null && !((await repo.hasCommit(pin)) && (await repo.isAncestor(pin, candidate)))) {
@@ -415,7 +426,7 @@ export class SourceSyncer {
       return { status: "failed", code: "SOURCE_HISTORY_REWRITTEN", message, pinnedCommit: updated.pinnedCommit };
     }
 
-    return this.publish(repo, remote, source, candidate, pin, signal);
+    return this.publish(repo, remote, source, candidate, pin, signal, repair);
   }
 
   /** Join existing syncs; shared work stops only when every caller has aborted. */
@@ -460,6 +471,7 @@ export class SourceSyncer {
       }
       if (source.transport === "folder") throw new MarketplaceError("PLAN_EXPIRED", `the folder source ${id} has no rewritten history to accept`);
       const state = await this.options.registry.readState(id);
+      ContentLedger.assertSourceUsable(this.options.root, id);
       try {
         const repo = await this.openRepo(id);
         if (state.pendingRewrite?.candidate !== candidate || !(await repo.hasCommit(candidate))) {
@@ -512,6 +524,7 @@ export class SourceSyncer {
       if (!this.options.registry.isEnabled(source, await this.options.registry.readState(id))) {
         throw new MarketplaceError("SOURCE_DISABLED", `source ${id} is hidden; show it again to install or update from it`);
       }
+      ContentLedger.assertSourceUsable(this.options.root, id);
       const read = await this.readFolder(source, undefined, wanted);
       if (read.result.status === "failed") {
         const { code, message, detail } = read.result;
@@ -553,6 +566,11 @@ export class SourceSyncer {
 
   removeSource(id: string): Promise<void> {
     return this.withSourceLock(id, () => this.options.registry.remove(id, this.options.retainedCommits));
+  }
+
+  /** A missing pinned snapshot is precisely what an explicit Repair may rebuild. */
+  syncAfterRepair(id: string): Promise<SyncResult> {
+    return this.withSourceLock(id, () => this.run(id, undefined, true));
   }
 
   /** Serve the pinned snapshot offline under current identifier admission; null before first success. */

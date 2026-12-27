@@ -141,6 +141,7 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
     "snapshot-invalid": { sourceId: "string" },
     "snapshot-unreadable": { sourceId: "string" },
     "repository-damaged": { sourceId: "string" },
+    "unexpected-files": { sourceId: "string" },
     "repair-failed": { sourceId: "string" },
     "repair-failed-unpinned": { sourceId: "string" },
     "repair-write-failed": { sourceId: "string" },

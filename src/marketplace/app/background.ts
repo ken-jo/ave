@@ -820,8 +820,9 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         // The boot's apply check joins this discovery instead of starting another.
         if (applyAtBoot) applied = applyCheck();
         const outcome = await discovered;
-        // Expected source failures are sync results; throws indicate shutdown, unreadable state or bugs.
-        if (outcome.result === "error") throw outcome.error;
+        // Shutdown stops the pass. Other discovery errors are reported after
+        // independent installs, which still check revocations and source admission.
+        if (outcome.result === "error" && outcome.error instanceof SchedulerStopped) throw outcome.error;
         const appliedDefaults = await gate.work(() => input.appliedDefaults());
         const { report, notice } = await gate.work(() => service.applyBootInstalls(input.defaults, appliedDefaults, gate.signal));
         if (report.installed.length > 0) log.info(`marketplace boot installs: ${describe(report.installed)}`);
@@ -829,6 +830,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
           log.warn(`marketplace boot installs failed: ${report.failed.map((item) => `${packageKeyId(item.key)}: ${item.message}${item.checkTimeout ? ` (cause: ${item.checkTimeout})` : ""}`).join("; ")}`);
         }
         if (notice) gate.emit(() => input.publishNotice(notice));
+        if (outcome.result === "error") throw outcome.error;
         secondTryDue = applyAtBoot && report.failed.length > 0 && report.failed.every((item) => item.checkTimeout !== undefined);
         // The status stays at "start" until the second try has its result.
         if (!secondTryDue) gate.emit(() => input.publishStatus(statusFrom(report)));

@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MarketplaceError } from "../../errors.js";
+import { contentLedgerOrigins } from "../../content/ledger.js";
+import { retainedCommitsFrom } from "../retained.js";
 import { NetworkGate } from "../../net/network-gate.js";
 import { normalizeSourceUrl } from "../../net/source-url.js";
 import { OFFICIAL_MARKETPLACE } from "../official.js";
@@ -242,6 +244,29 @@ describe("SourceRegistry sweep of copies Repair moved aside", () => {
 });
 
 describe("SourceRegistry.remove", () => {
+  it("keeps an unlisted folder and a removed damaged source until its installed list is established", async () => {
+    const marketplaces = join(root, "marketplaces");
+    const ledger = join(root, "packages", "ledger.json");
+    const retainedCommits = retainedCommitsFrom([contentLedgerOrigins(ledger, undefined, "retained")]);
+    const reopen = () => SourceRegistry.open({ root: marketplaces, policy: policySource(policy()), retainedCommits });
+    const registry = await reopen();
+    await registry.add(custom());
+    const source = join(marketplaces, "acme");
+    const unlisted = join(marketplaces, "unlisted");
+    mkdirSync(unlisted);
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "state.json"), "{");
+    writeFileSync(join(unlisted, "extra"), "kept");
+    await registry.remove("acme");
+    await reopen();
+    expect(readFileSync(join(source, "state.json"), "utf8")).toBe("{");
+    mkdirSync(join(root, "packages"), { recursive: true });
+    writeFileSync(ledger, JSON.stringify({ version: 1, packages: [] }));
+    await reopen();
+    expect(existsSync(source)).toBe(false);
+    expect(readFileSync(join(unlisted, "extra"), "utf8")).toBe("kept");
+  });
+
   it("removes a custom source and its directory", async () => {
     const registry = await open();
     await registry.add(custom());

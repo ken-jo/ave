@@ -505,6 +505,7 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
       switch (detail.reason) {
         // The pin is lost: Repair trusts what the source serves then, and the sentence says so (a warning, not a refusal).
         case "state-missing": return t("gitMarketplace.error.localDataDamaged.stateMissing", { source });
+        case "unexpected-files": return t("gitMarketplace.error.localDataDamaged.unexpectedFiles", { source });
         case "state-invalid": return t("gitMarketplace.error.localDataDamaged.stateInvalid", { source });
         case "state-unreadable": return t("gitMarketplace.error.localDataDamaged.stateUnreadable", { source });
         case "pending-review": return t("gitMarketplace.error.localDataDamaged.pendingReview", { source });
