@@ -8175,6 +8175,7 @@ export const en = {
   "workflowTemplates.backToTemplates": "Back to templates",
   "workflowTemplates.templateName": "Template name",
   "workflowTemplates.templateDescription": "Template description",
+  "workflowTemplates.scopeHint": "This choice controls where the template is available. It grants no tool permissions and sends no project path to the model.",
   "workflowTemplates.scope": "Available in",
   "workflowTemplates.projectScope": "Project only: {project}",
   "workflowTemplates.stageGraph": "Stage graph",

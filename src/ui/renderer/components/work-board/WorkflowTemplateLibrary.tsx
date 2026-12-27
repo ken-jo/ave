@@ -9,7 +9,7 @@ import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { WORK_BOARD } from "../../../../shared/ipc-channels.js";
 import { workBoardDecisionProps } from "../../../../shared/work-board-decision-intent.js";
-import { nativeProjectRootEquals, type ProjectIdentity } from "../../../../shared/project-identity.js";
+import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import { reasonText } from "../../hooks/use-work-board-run.js";
 import type { WorkItemResolved } from "../../../../shared/work-board-types.js";
 import type { TemplateVersion, WorkflowTemplate, WorkflowTemplateConfirmResult, WorkflowTemplateDraftInput, WorkflowTemplateRecord } from "../../../../shared/workflow-template-types.js";
@@ -19,11 +19,7 @@ import { WorkflowUnattendedMark } from "./WorkflowUnattendedMark.js";
 import { emptyWorkflowDraft } from "./WorkflowTemplateEditor.js";
 import { WorkflowTemplateDetails } from "./workflow-template-details.js";
 import { stageDisplayName, WorkflowStageGraph } from "./workflow-template-graph.js";
-import { hostPlatform } from "../../utils/host-platform.js";
-
-function projectRootEquals(left: string | undefined, right: string | undefined): boolean {
-  return nativeProjectRootEquals(left, right, hostPlatform() === "win32");
-}
+import { projectRootEquals, scopeLabel } from "./workflow-projects.js";
 
 const WORKFLOW_EXAMPLES = {
   builtin: [["plan"], ["run"]],
@@ -219,7 +215,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                   </section>
                   <details className="space-y-2 text-body-sm">
                     <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">{t("workflowTemplates.versionDetails")}</summary>
-                    <WorkflowTemplateDetails draft={draftFromRecord(record, version)} graphHash={version.graphHash} />
+                    <WorkflowTemplateDetails projects={projects} draft={draftFromRecord(record, version)} graphHash={version.graphHash} />
                   </details>
                 </>}
                 <div className="flex flex-wrap gap-2">
@@ -274,7 +270,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                   </div>
                   {template.description && <p className="whitespace-pre-wrap break-words text-body-sm text-muted-foreground">{stageDisplayName(template.description)}</p>}
                   <p className="break-words text-micro text-muted-foreground">
-                    {template.scope.kind === "all" ? t("workflowTemplates.allProjects") : t("workflowTemplates.projectScope", { project: stageDisplayName(template.scope.projectRoot) })}
+                    {scopeLabel(template.scope, projects, t)}
                   </p>
                 </li>
               ))}

@@ -1,14 +1,19 @@
 import { useTranslation } from "../../../../i18n/react.js";
 import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
 import type { TemplateStage, WorkflowTemplateDraftInput } from "../../../../shared/workflow-template-types.js";
+import type { ProjectIdentity } from "../../../../shared/project-identity.js";
+import { projectLabel, workflowProject, scopeLabel } from "./workflow-projects.js";
 import { stageGateKey } from "./workflow-template-graph.js";
 
-export function WorkflowTemplateDetails({ draft, graphHash }: { draft: WorkflowTemplateDraftInput; graphHash: string }) {
+export function WorkflowTemplateDetails({ draft, graphHash, projects }: { draft: WorkflowTemplateDraftInput; graphHash: string; projects: readonly ProjectIdentity[] }) {
   const { t } = useTranslation();
+  const project = workflowProject(draft.scope, projects);
+  const projectName = project && projectLabel(project, t);
+  const scope = draft.scope.kind === "all" ? draft.scope : { kind: "project", projectName };
   return (
     <div className="max-h-[55vh] space-y-3 overflow-auto break-words text-body-sm">
       {draft.description && <p className="whitespace-pre-wrap">{revealHiddenCharacters(draft.description, { lineBreaks: false })}</p>}
-      <p>{draft.scope.kind === "all" ? t("workflowTemplates.allProjects") : revealHiddenCharacters(draft.scope.projectRoot, { lineBreaks: true })}</p>
+      <p>{scopeLabel(draft.scope, projects, t)}</p>
       <ul className="space-y-2">
         {draft.stages.map(stage => {
           const dependencies = draft.edges.filter(edge => edge.to === stage.id).map(edge => edge.from);
@@ -27,7 +32,7 @@ export function WorkflowTemplateDetails({ draft, graphHash }: { draft: WorkflowT
       <details>
         <summary>{t("workflowTemplates.graphDetails")}</summary>
         <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded border p-2 text-micro">
-          {revealHiddenCharacters(JSON.stringify(draft, null, 2), { lineBreaks: false })}
+          {revealHiddenCharacters(JSON.stringify({ ...draft, scope }, null, 2), { lineBreaks: false })}
         </pre>
       </details>
       <p>{t("workflowTemplates.graphHash")} <code className="break-all">{graphHash}</code></p>

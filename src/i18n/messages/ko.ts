@@ -8177,6 +8177,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workflowTemplates.backToTemplates": "템플릿으로 돌아가기",
   "workflowTemplates.templateName": "템플릿 이름",
   "workflowTemplates.templateDescription": "템플릿 설명",
+  "workflowTemplates.scopeHint": "선택한 범위에서만 템플릿을 사용할 수 있습니다. 도구 권한은 바뀌지 않으며 프로젝트 경로는 모델에 전달하지 않습니다.",
   "workflowTemplates.scope": "사용할 프로젝트",
   "workflowTemplates.projectScope": "프로젝트 한정: {project}",
   "workflowTemplates.stageGraph": "단계 그래프",

@@ -131,6 +131,7 @@ import type { NotificationToastMeta, ToastItem } from "./hooks/use-status-bar.js
 import { useWindowNotices } from "./hooks/use-window-notices.js";
 import { useMarketplaceContentRecovery } from "./installed-content.js";
 import { useSettingsResetNotice } from "./hooks/use-settings-reset-notice.js";
+import { WorkflowProjects } from "./components/work-board/workflow-projects.js";
 import { NotificationHistoryContext } from "./context/NotificationHistoryContext.js";
 import { useSettings } from "./hooks/use-settings.js";
 import { workBoardApprovalMatchesProject } from "./components/work-board/use-board-approvals.js";
@@ -2959,6 +2960,7 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <WorkflowProjects.Provider value={projectListFailed ? [] : workspaceProjects}>
           <OwnComputerRequestNotice api={api} onOpen={openOwnComputers} />
           <IdleMemoryNotice visible={idleMemoryNoticeVisible && !isRemoteMainWindow()} dueSoonReminderOn={dueSoonReminderOn} onSeen={handleIdleMemoryNoticeSeen}
             {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
@@ -3534,6 +3536,7 @@ export function App() {
           </PaneChatNavigationProvider>
           </ApprovalHelpContext.Provider>
           </GettingStartedContext.Provider>
+          </WorkflowProjects.Provider>
           </NotificationHistoryContext.Provider>
         </TooltipProvider>
       </ThemeProvider>
