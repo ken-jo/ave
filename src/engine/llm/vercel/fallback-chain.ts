@@ -16,7 +16,7 @@ import { createProvider as defaultCreateProvider } from "../provider-factory.js"
 import { createLogger } from "../../../lib/logger.js";
 import { sleep } from "../../../shared/abortable-deadline.js";
 import { errorMessage } from "../../../shared/error-message.js";
-import { estimateRequestInputProjection } from "../../request-input-projection.js";
+import { createRequestInputProjector } from "../../request-input-projection.js";
 import { isPermanentProxyFailure } from "../error-classifier.js";
 import { noRetirementEvidence } from "../model-wire-gate.js";
 import { RetiredModelError } from "../retired-model-error.js";
@@ -296,7 +296,8 @@ export class FallbackProvider implements LLMProvider {
     if (routes.length === 0) return this.primary.projectRequestInput?.(input);
 
     // Reserve the largest complete projection among routes that may serve this request, never sum mutually exclusive requests.
-    let projection = estimateRequestInputProjection(input, this.primary);
+    const project = createRequestInputProjector(input);
+    let projection = project(this.primary);
     for (const entry of routes) {
       // Projection must not construct fallback providers or read their credentials.
       // Each route counts images on its own model's tier.
@@ -305,7 +306,7 @@ export class FallbackProvider implements LLMProvider {
         model: entry.model,
         ...(entry.baseUrl !== undefined ? { baseUrl: entry.baseUrl } : {}),
       });
-      const candidate = estimateRequestInputProjection({ ...input, imageTokenRoute }, { vendor: entry.provider });
+      const candidate = project({ vendor: entry.provider }, imageTokenRoute);
       if (candidate.totalTokens > projection.totalTokens) projection = candidate;
     }
     return projection;
