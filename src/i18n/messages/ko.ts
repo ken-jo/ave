@@ -3618,6 +3618,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.error.sourceDisabled": "이 패키지의 마켓플레이스가 숨겨져 있습니다. 소스에서 다시 표시해야 설치하거나 업데이트할 수 있습니다.",
   "gitMarketplace.error.localDataDamaged": "이 소스의 다운로드한 사본이 손상되었습니다. 소스에서 이 소스의 복구를 눌러 다시 다운로드하세요. Ave가 신뢰하는 버전의 기록까지 잃었다면, 복구는 이전 버전과 대조하지 않은 채 지금 제공되는 버전을 신뢰합니다.",
   "gitMarketplace.error.localDataDamaged.stateMissing": "{source} 소스의 다운로드한 사본이 손상되었습니다. Ave가 신뢰하는 버전의 기록이 없습니다. 복구하면 소스를 다시 다운로드하고, 이전 버전과 대조하지 않은 채 지금 제공되는 버전을 신뢰합니다. 소스에서 복구를 누르세요.",
+  "gitMarketplace.error.localDataDamaged.unexpectedFiles": "{source} 폴더에 확인되지 않은 파일이 있어 이 소스의 설치와 업데이트만 보류했습니다. 소스에서 복구를 눌러 해당 파일을 따로 보관한 뒤 다시 시도하세요.",
   "gitMarketplace.error.localDataDamaged.stateInvalid": "{source} 소스의 다운로드한 사본이 손상되었습니다. Ave가 신뢰하는 버전의 기록을 읽을 수 없습니다. 복구하면 소스를 다시 다운로드하고, 이전 버전과 대조하지 않은 채 지금 제공되는 버전을 신뢰합니다. 소스에서 복구를 누르세요.",
   "gitMarketplace.error.localDataDamaged.snapshotInvalid": "{source} 소스의 다운로드한 사본이 손상되었습니다. 패키지 목록을 읽을 수 없습니다. 소스에서 복구를 눌러 다시 다운로드하세요.",
   "gitMarketplace.error.localDataDamaged.repairWriteFailed": "Ave가 {source} 소스의 신뢰하는 버전 기록을 저장하지 못해 소스를 다시 다운로드하지 않았습니다. 남은 디스크 공간과 내 계정이 Ave 데이터 폴더에 쓸 수 있는지 확인한 뒤 복구를 다시 누르세요.",

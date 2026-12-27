@@ -413,6 +413,10 @@ export class ContentStore {
         throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair",
           paused ? { detail: { reason: this.restartEndsPause() ? "restart-ends-pause" : "installs-paused" } } : undefined);
       }
+      const checkSource = () => {
+        if (plan.sourceId !== null) ContentLedger.assertSourceUsable(join(dirname(this.options.root), "marketplaces"), plan.sourceId);
+      };
+      checkSource();
       const admission = await this.settingsAdmission(plan.kind, plan.name, options.repair === true);
       const validateSettingsSelection = admission?.validate;
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
@@ -487,13 +491,13 @@ export class ContentStore {
           const passive = await this.prepareProjection(entry, { entry, content: verifiedContent, dir });
           const validate = await options.validateCandidate?.();
           await this.ledger.put(entry, {
-            validate: () => { passive?.validate(); publication?.validate(); validate?.(); },
+            validate: () => { checkSource(); passive?.validate(); publication?.validate(); validate?.(); },
             publish: () => { publication?.publish(); passive?.publish(); },
           }, repairing);
         };
         assertAveHomeAcceptsInstalls();
         const activated = await this.options.activation.activate(verifiedContent, entry, previous, options.adopt === true, dir, options.componentConsents, select,
-          validateSettingsSelection && (() => { validateSettingsSelection(entry); validateCandidate?.(); }));
+          validateSettingsSelection && (() => { checkSource(); validateSettingsSelection(entry); validateCandidate?.(); }));
         if (this.ledger.get(entry.kind, entry.name)?.origin.installId !== installId) {
           if (validateSettingsSelection) throw new Error("Prepared content selection missing");
           await select?.();
@@ -610,9 +614,8 @@ export class ContentStore {
       const unlisted = this.ledger.lifecycle(kind, name);
       if (unlisted.state === "withheld-ambiguous" && unlisted.target.canRemove) {
         assertNotRequiredByPolicy(policy, kind, name, requiredByPolicy(policy, kind, name)?.source ?? null, "uninstall");
-        // The sign-in goes first: without the files nothing would name it, and it would hold every install.
-        if (kind === "agent-plugin") await this.options.revokeAgentPluginOAuth?.(name);
-        await this.ledger.removeLeftover(kind, name);
+        const revoke = this.options.revokeAgentPluginOAuth;
+        await this.ledger.removeLeftover(kind, name, kind === "agent-plugin" && revoke ? () => revoke(name) : undefined);
         await this.ledger.refreshMissingInventory(this.options.hasRetainedInventory);
         const rest = this.ledger.lifecycle(kind, name);
         // The last files are gone: the ordinary removal can now also drop the selection.

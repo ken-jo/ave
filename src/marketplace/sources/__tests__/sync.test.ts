@@ -744,7 +744,7 @@ describe("SourceSyncer", () => {
     expect(readFileSync(path, "utf8")).toBe(JSON.stringify(stored));
   });
 
-  it("reports no change when the ref has not moved, and rebuilds a lost snapshot at the same pin", async () => {
+  it("reports no change when the ref has not moved and rebuilds a lost snapshot only on Repair", async () => {
     const { repo, name } = fixture();
     const commit = repo.commit({ "marketplace.json": index("acme", []) }, "empty");
     const { registry, syncer, changed } = await setup();
@@ -754,7 +754,11 @@ describe("SourceSyncer", () => {
 
     rmSync(join(root, "acme", "snapshots", `${commit}.json`));
     expect(await syncer.readSnapshot("acme")).toBeNull();
-    expect(await syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: commit, changed: true });
+    const before = readFileSync(join(root, "acme", "state.json"));
+    await expect(syncer.sync("acme")).rejects.toMatchObject({ code: "SOURCE_LOCAL_DATA_DAMAGED" });
+    expect(readFileSync(join(root, "acme", "state.json"))).toEqual(before);
+    await syncer.resetLocalData("acme");
+    expect(await syncer.syncAfterRepair("acme")).toEqual({ status: "ok", pinnedCommit: commit, changed: true });
     expect((await syncer.readSnapshot("acme"))!.commit).toBe(commit);
     expect(changed).toEqual(["acme", "acme"]);
   });

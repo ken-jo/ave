@@ -734,6 +734,31 @@ describe("MarketplaceService", () => {
     expect(store.list()).toEqual([]);
   });
 
+  it("keeps discovery partial and installs from another managed source without changing the withheld folder", async () => {
+    const { url } = market("1.0.0", "corp", { font: true });
+    await service.close();
+    const withheld = join(root, "marketplaces", OFFICIAL_MARKETPLACE.id);
+    const required = { kind: "font" as const, name: "harbor", source: "corp" };
+    await build(policyLoad({
+      additional: [{ transport: "git", id: "corp", url: normalizeSourceUrl(url), auth: { kind: "none" } }],
+      requiredInstalls: [required, { kind: "skill", name: "other", source: OFFICIAL_MARKETPLACE.id }],
+    }));
+    mkdirSync(withheld, { recursive: true });
+    writeFileSync(join(withheld, "unexpected"), "keep");
+    const before = readdirSync(withheld);
+    expect(await service.discover()).toEqual({ result: "partial", reached: ["corp"] });
+    const applied = await AppliedDefaults.open(join(root, "packages", "default-installs.json"));
+    const defaults = [{ kind: "skill" as const, name: "review", source: "corp" }];
+    const { report } = await service.applyBootInstalls(defaults, applied);
+    expect(report.installed).toEqual([required, ...defaults]);
+    expect(report.failed).toEqual([]);
+    expect((await service.autoUpdateContext()).unmetRequired).toContainEqual(
+      expect.objectContaining({ key: { sourceId: OFFICIAL_MARKETPLACE.id, kind: "skill", name: "other" } }),
+    );
+    expect(readdirSync(withheld)).toEqual(before);
+    expect(readFileSync(join(withheld, "unexpected"), "utf8")).toBe("keep");
+  });
+
   it("tells how far a discovery got: every source, some, or none because the computer is offline (§18.7.1)", async () => {
     const { url } = market();
     await service.close();
@@ -2084,6 +2109,29 @@ describe("MarketplaceService", () => {
     }
   });
 
+  it("lists a readable catalogue with unexpected files but requires Repair for both new and pending installs", async () => {
+    const { url } = market();
+    await addMarket(url);
+    const key = { sourceId: "acme-tools", kind: "skill" as const, name: "review" };
+    const pending = await service.planInstall(key);
+    const dir = join(root, "marketplaces", key.sourceId);
+    const state = readFileSync(join(dir, "state.json"));
+    writeFileSync(join(dir, "unexpected.txt"), "a");
+    writeFileSync(join(dir, "snapshots", "invalid-name.json"), "b");
+    const detail = { reason: "unexpected-files", sourceId: key.sourceId };
+    expect((await service.listSources()).find((item) => item.id === key.sourceId)).toMatchObject({
+      status: { state: "broken", detail }, packageCount: 2,
+    });
+    expect((await service.catalog({})).entries.some((row) => row.key.sourceId === key.sourceId)).toBe(true);
+    await expect(service.planInstall(key)).rejects.toMatchObject({ code: "SOURCE_LOCAL_DATA_DAMAGED", detail });
+    await expect(service.executeInstall(pending.planId)).rejects.toMatchObject({ code: "SOURCE_LOCAL_DATA_DAMAGED", detail });
+    expect(readFileSync(join(dir, "state.json"))).toEqual(state);
+    const repaired = (await service.repairSource(key.sourceId)).find((item) => item.id === key.sourceId);
+    expect(repaired?.status.state).toBe("up-to-date");
+    await service.executeInstall((await service.planInstall(key)).planId);
+    expect(store.list().map((entry) => entry.name)).toEqual([key.name]);
+  });
+
   it("repairs an official source whose state file went missing, keeps its installs, and follows no link inside (§18.8)", async () => {
     const { url } = market("1.0.0", "ave");
     await service.close();
@@ -2109,7 +2157,7 @@ describe("MarketplaceService", () => {
     const repaired = (await service.repairSource("ave")).find((item) => item.id === "ave")!;
     expect(repaired).toMatchObject({ status: { state: "up-to-date" }, packageCount: 2, pinnedCommit: expect.stringMatching(/^[0-9a-f]{40}$/u) });
     expect(readFileSync(join(outside, "canary"), "utf8")).toBe("kept\n");
-    expect(existsSync(join(sourceDir, "snapshots", "linked"))).toBe(true);
+    expect(existsSync(join(sourceDir, "snapshots", "linked"))).toBe(false);
     expect(store.list().map((entry) => `${entry.origin.sourceId}:${entry.kind}:${entry.name}@${entry.version}`)).toEqual(["ave:skill:review@1.0.0"]);
     expect((await service.catalog({ installedOnly: true })).entries.map((entry) => [entry.key, entry.state])).toEqual([[key, { state: "installed", version: "1.0.0" }]]);
   });

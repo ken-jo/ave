@@ -153,6 +153,29 @@ type SourceWarning = "unencrypted" | "token-unencrypted" | "internal-network" | 
   Recreating missing state starts the source unpinned. The reviewed Repair
   accepts the version served then while keeping earlier retained evidence.
 
+#### Local inventory and source failures
+
+Before a sync or an install Ave checks the marketplace root and the local
+source folders. A problem confined to a known source, including an official or
+managed one, holds only that source. The check is repeated on disk. An
+unfinished sync decision is not evidence of lost installed content.
+
+- A damaged installed list, a loss outside a source folder or an unreadable
+  marketplace root pauses installs globally. With an absent list, a fault
+  confined to a single source still permits the first write for other sources.
+  A bare pause marker can clear when that is the only fault. A marker naming a
+  package, or one beside damaged settings, stays.
+- Snapshot retention checks the requested source and global evidence. A
+  withheld source cannot reset its trusted revision by syncing. Discovery
+  records a local failure as partial and continues processing default and
+  required installs for other sources. An unmet requirement remains visible.
+- Deleting package files, plugin data and sign-ins still requires complete
+  inventory evidence. Preserve unknown folders. Removing a source can leave
+  its folder and reserved id in place until the installed lists establish
+  that no package needs it.
+- No new file format is required. Earlier versions can pause more operations
+  when they encounter the same files.
+
 ### 2.2 Snapshot
 
 ```ts
@@ -2579,7 +2602,7 @@ subject in both catalogs.
 | `SOURCE_INDEX_INVALID` | index failed validation; or a direct package (or a pasted `server.json`) has a name, version or component name with a credential's shape (below). A marketplace's package with one is dropped with a diagnostic instead | `name-reserved-prefix`, `version-reserved-prefix`, `component-reserved-prefix` (each `prefix`, `issuer`), `name-holds-credential`, `version-holds-credential`, `component-holds-credential` | `.indexInvalid`, `.indexInvalid.<reason>` |
 | `SOURCE_HISTORY_REWRITTEN` | non-descendant candidate | — | `.historyRewritten` |
 | `SOURCE_DISABLED` | install or update requested from a hidden source (it still syncs for packages bound to it, §7.3) | — | `.sourceDisabled` |
-| `SOURCE_LOCAL_DATA_DAMAGED` | the source's downloaded copy cannot be used (§2.1); a Repair that could not move it aside or write the kept pin back | pin lost: `state-missing`, `state-invalid`, `state-unreadable`; pin kept: `snapshot-invalid`, `snapshot-unreadable`, `repository-damaged`; Repair: `repair-download-failed` (the remote could not supply a replacement), `repair-failed` (a pin was kept), `repair-failed-unpinned` (none to keep), `repair-write-failed` (sourceId) — a message names files relative to the source and an fs error by its code, never a home path; a sentence names the source as its row does (the official source by its origin's name, another by its label, the id only when no listed source is known) | `.localDataDamaged`, `.localDataDamaged.<reason>` |
+| `SOURCE_LOCAL_DATA_DAMAGED` | the source's downloaded copy cannot be used (§2.1); a Repair that could not move it aside or write the kept pin back | pin lost: `state-missing`, `state-invalid`, `state-unreadable`; unexpected local files: `unexpected-files`; pin kept: `snapshot-invalid`, `snapshot-unreadable`, `repository-damaged`; Repair: `repair-download-failed` (the remote could not supply a replacement), `repair-failed` (a pin was kept), `repair-failed-unpinned` (none to keep), `repair-write-failed` (sourceId) — a message names files relative to the source and an fs error by its code, never a home path; a sentence names the source as its row does (the official source by its origin's name, another by its label, the id only when no listed source is known) | `.localDataDamaged`, `.localDataDamaged.<reason>` |
 | `SOURCE_LIST_UNREADABLE` | `marketplaces/sources.json`, the list of sources the user added, cannot be read or is not in Ave's format; every source change is refused until the user fixes or deletes it (no repair: it is the user's data) | `unreadable` (fsCode), `invalid` — the message names the file and an fs error by its code, never a home path | `.listUnreadable`, `.listUnreadable.<reason>` |
 | `SOURCE_LOCAL_UNREADABLE` | a folder source, or a folder being added, cannot be read (§7.7); the last good snapshot stays served and the next read tries again | `not-found` (path), `permission` (path, message), `io` (path, message), `moved` (path, target: the stored path now leads elsewhere, which is not read), `not-a-directory` (path), `ambiguous-case` (path: the volume resolves the typed name and two entries match it ignoring case), `changed-during-read` (path), `classifier-unavailable` (path: the Windows folder classifier is missing or broken, so Ave cannot tell whether the folder is on another computer) — `message` is the system's, scrubbed | `.localUnreadable`, `.localUnreadable.<reason>`; `notFound` with `.entry` (a folder being typed) and `.managed`, `moved` with `.managed` |
 | `PLAN_EXPIRED` | plan/preview id expired or reused, made under another managed policy (§12), a plan whose package is no longer installed as it was when the plan was made, or a component approval for a generation that is no longer installed (§15.6) | `policy-changed`, `package-changed` | `.planExpired`, `.planExpired.policyChanged`, `.planExpired.packageChanged` |
@@ -2976,6 +2999,12 @@ bar for downloads; then the existing permission-review step; then result. A
 failure shows every rung's reason and a copyable diagnostic.
 
 ### 15.4 Sources
+
+A source with unexplained local files has a damaged-copy row and a *Repair*
+action. A readable catalogue can still list its packages. Installing or
+updating from the affected source returns `SOURCE_LOCAL_DATA_DAMAGED`.
+Other sources stay available. Only a global pause shows the installed-list
+notice. *Repair* keeps the unexplained files aside.
 
 Table: source (label, URL or a folder source's path, origin badge), pinned
 commit or contents (short SHA with tooltip, relative time of last sync),
@@ -5038,6 +5067,7 @@ the slice that adds the code or reason.
 | `SOURCE_DISABLED` | E | today's sentence | *Show source* | today's |
 | `SOURCE_LOCAL_DATA_DAMAGED` · `state-missing`, `state-invalid`, `state-unreadable` | W | "The downloaded copy of source <id> is damaged: <its record of the trusted version is missing, unreadable, or cannot be opened>." | "Repair downloads it again and trusts the version the source serves now, without checking it against the one you had." *Repair* on the row (every origin), in place of Refresh and the switch; for `state-unreadable`, fixing the folder's permissions keeps the check; *Copy details* | "복구하면 이전 버전과 대조하지 않은 채 지금 제공되는 버전을 신뢰합니다. 소스에서 복구를 누르세요." |
 | · `snapshot-invalid`, `snapshot-unreadable`, `repository-damaged` | E | "The downloaded copy of source <id> is damaged: <its package list or its git repository>." | *Repair*; "the version Ave trusts is kept" | "Ave가 신뢰하는 버전은 유지됩니다." |
+| · `unexpected-files` | E | Unexpected files in this source's folder | *Repair* sets the files aside | "이 소스의 설치와 업데이트만 보류했습니다." |
 | · `repair-failed`, `repair-failed-unpinned` | E | "Ave could not move the damaged copy of the <source> source aside, so it was not downloaded again", adding "the version Ave trusts is kept" only for `repair-failed`. | "Quit other Ave windows and choose Repair again"; *Copy details* for the administrator | "다른 Ave 창을 닫고 복구를 다시 누르세요." |
 | · `repair-download-failed` | E | The remote could not supply a replacement. The previous repository and saved snapshots are kept. | Check access to the source and choose Repair again. | "소스에 접근할 수 있는지 확인한 뒤 복구를 다시 누르세요." |
 | · `repair-write-failed` | E | "Ave could not save the <source> source's record of the version it trusts, so the source was not downloaded again." | "Check the free disk space and that your account can write the Ave data folder, then choose Repair again." | "디스크 공간과 쓰기 권한을 확인한 뒤 복구를 다시 누르세요." |

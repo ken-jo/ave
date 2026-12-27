@@ -57,7 +57,7 @@ import { hasVersionTree, PACKAGE_KINDS, type AgentPluginComponents, type Catalog
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { credentialRefusal } from "../catalog/validate.js";
 import { stageAgentPluginRecord, stageContentPackage, stagedConsent, type StagedContent } from "../content/store.js";
-import type { LedgerEntry } from "../content/ledger.js";
+import { ContentLedger, type LedgerEntry } from "../content/ledger.js";
 import { componentDelta } from "./component-delta.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { holdsCredential } from "../../shared/dlp.js";
@@ -666,6 +666,17 @@ export class MarketplaceService implements RetirementEntryLookup {
     const tokenHost = source.auth.kind === "token" ? source.auth.host : null;
     const git = source.transport === "git" ? source : null;
     const quarantined = this.registry.isQuarantined(source);
+    let status: SourceView["status"];
+    if (quarantined) status = { state: "id-holds-credential" };
+    else if ("problem" in read) status = brokenStatus(read.problem);
+    else {
+      status = sourceStatus(read.state, this.syncing.has(source.id), snapshot !== null, reviewable);
+      try { ContentLedger.assertSourceUsable(this.options.root, source.id); }
+      catch (error) {
+        if (!isMarketplaceError(error) || error.code !== "SOURCE_LOCAL_DATA_DAMAGED") throw error;
+        status = brokenStatus(error);
+      }
+    }
     return {
       id: this.viewSourceId(source.id),
       origin: source.origin,
@@ -688,9 +699,7 @@ export class MarketplaceService implements RetirementEntryLookup {
           }
         : null,
       packageCount: snapshot?.packages.length ?? 0,
-      status: quarantined
-        ? { state: "id-holds-credential" }
-        : "problem" in read ? brokenStatus(read.problem) : sourceStatus(read.state, this.syncing.has(source.id), snapshot !== null, reviewable),
+      status,
       enabled: quarantined ? false : state ? this.registry.isEnabled(source, state) : !this.registry.canDisable(source),
       canDisable: this.registry.canDisable(source),
       canRemove: reviewable,
@@ -741,12 +750,22 @@ export class MarketplaceService implements RetirementEntryLookup {
   }
 
   /** Abort prevents new sync work and progress; an in-flight fetch finishes before rejection. */
-  private async syncOne(id: string, signal?: AbortSignal): Promise<SyncResult> {
+  private async syncOne(id: string, signal?: AbortSignal, mode: "targeted" | "discovery" | "repair" = "targeted"): Promise<SyncResult> {
     signal?.throwIfAborted();
     this.syncing.add(id);
     this.options.onSyncProgress?.({ sourceId: id, state: "syncing" });
     try {
-      const result = await this.options.syncer.sync(id);
+      // Do not even write the publication marker in a withheld source.
+      // Discovery already checked the pinned catalogue in syncAll. A targeted
+      // refresh must surface that same damage before it can replace the pin.
+      if (mode === "targeted") {
+        const read = await this.read(this.source(id));
+        if ("problem" in read) throw read.problem;
+      }
+      if (mode !== "repair") {
+        ContentLedger.assertSourceUsable(this.options.root, id);
+      }
+      const result = mode === "repair" ? await this.options.syncer.syncAfterRepair(id) : await this.options.syncer.sync(id);
       signal?.throwIfAborted();
       this.options.onSyncProgress?.({ sourceId: id, state: result.status === "ok" ? "done" : "failed" });
       return result;
@@ -765,7 +784,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       const source = this.source(id);
       await this.options.syncer.resetLocalData(source.id);
       this.catalogChanged();
-      await this.syncOne(source.id);
+      await this.syncOne(source.id, undefined, "repair");
       await this.enforceRevocations();
       return this.listSources();
     });
@@ -812,7 +831,7 @@ export class MarketplaceService implements RetirementEntryLookup {
 
   private async syncAndEnforce(ids: readonly string[], mode: "targeted" | "discovery", signal?: AbortSignal): Promise<Map<string, SyncResult>> {
     // Every source finishes; a failure outside a sync result (a bug, an unreadable file) is reported after.
-    const settled = await Promise.allSettled(ids.map((sourceId) => this.syncOne(sourceId, signal)));
+    const settled = await Promise.allSettled(ids.map((sourceId) => this.syncOne(sourceId, signal, mode)));
     // A moved pin may carry new revocations; they take effect before anything else happens.
     await this.enforceRevocations(signal);
     const results = new Map<string, SyncResult>();
@@ -1564,6 +1583,7 @@ export class MarketplaceService implements RetirementEntryLookup {
   private async plan(request: InstallPlanRequest, adopt: boolean, forPress = false): Promise<InstallPlanView> {
     if (request.kind === "language") throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Language packages are no longer supported");
     const planned = this.source(request.sourceId);
+    ContentLedger.assertSourceUsable(this.options.root, planned.id);
     // Capture first, then derive the row from that same read.
     const folder = planned.transport === "folder" ? await this.captureFolder(planned.id, request.kind, request.name) : null;
     try {
@@ -1860,6 +1880,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       }
       // Re-read revocations before installing; the policy digest was checked above.
       const { sourceId, version, authoredVersion } = held.kind === "mcp" ? held.resolved.plan : held.plan;
+      ContentLedger.assertSourceUsable(this.options.root, sourceId);
       const feed = await revocationFeed([{ kind: target.kind, name: target.name, sourceId }], (id) => this.options.syncer.readRevocations(id, this.options.versionContext().appVersion));
       if (findRevocation(target.kind, target.name, version, feed.rules, authoredVersion)) {
         throw new MarketplaceError("PACKAGE_REVOKED", `${target.name} ${version} was revoked by ${this.viewSourceId(sourceId)} since plan ${planId} was made`);

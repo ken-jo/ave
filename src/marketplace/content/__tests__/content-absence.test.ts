@@ -179,6 +179,27 @@ describe("content inventory loss", () => {
     for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
   };
 
+  it.each(["missing", "synthesized", "established"])("isolates one damaged source with a %s ledger", (state) => withHome(async () => {
+    const ledger = join(fixture.root, "packages", "ledger.json");
+    if (state !== "missing") {
+      await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({
+        version: 1, packages: [], ...(state === "synthesized" ? { legacySettings: {} } : {}),
+      }));
+    }
+    const damaged = join(fixture.root, "marketplaces", "fixture-source", "state.json");
+    await writeAuthorityFileAtomicAtPath(damaged, "{");
+    const withheld = stageAgent("1.0.0", "a".repeat(40));
+    await expect(fixture.store.install(withheld)).rejects.toMatchObject({ code: "SOURCE_LOCAL_DATA_DAMAGED" });
+    const healthy = stageAgent("1.0.0", "b".repeat(40));
+    healthy.plan.sourceId = "healthy";
+    const { entry } = await fixture.store.install(healthy);
+    expect(entry.origin.sourceId).toBe("healthy");
+    expect(fixture.store.hasRecoveryHold()).toBe(false);
+    expect(fixture.store.hasCurrentInventory()).toBe(false);
+    await expect(fixture.store.install(withheld, { switchSource: true })).rejects.toMatchObject({ code: "SOURCE_LOCAL_DATA_DAMAGED" });
+    expect(await fs.readFile(damaged, "utf8")).toBe("{");
+  }));
+
   describe("settings startup without a ledger", () => {
     const options = () => ({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true });
     const packages = () => join(fixture.root, "packages");
@@ -192,6 +213,23 @@ describe("content inventory loss", () => {
         features: { onboardingCompleted: true, pluginWorkerConfinement: false }, ...document,
       }));
     };
+
+    it.each([true, { "provider:held": null }])("settles only a bare marker beside a withheld source (%j)", (marker) => withHome(async () => {
+      const damaged = join(fixture.root, "marketplaces", "fixture-source", "extra.txt");
+      await writeAuthorityFileAtomicAtPath(damaged, "kept");
+      await writeSettings({ marketplaceContentRecoveryRequired: marker });
+      const settings = new SettingsService(options());
+      if (marker === true) {
+        expect(settings.getSavedMarketplaceContentSelection().status).toBe("verified");
+        await expect.poll(persistedMarker).toBeUndefined();
+        expect(new SettingsService(options()).getSavedMarketplaceContentSelection().status).toBe("verified");
+      } else {
+        expect(persistedMarker()).toEqual(marker);
+        const selected = settings.getSavedMarketplaceContentSelection();
+        expect(selected.status !== "missing" && selected.repair?.has("provider:held")).toBe(true);
+      }
+      expect(await fs.readFile(damaged, "utf8")).toBe("kept");
+    }));
 
     it("keeps marketplace selection verified beside a skipped default-installs record", () => withHome(async () => {
       await writeSettings({});
@@ -641,6 +679,22 @@ describe("content inventory loss", () => {
           await fs.rm(ledger());
           await expect(removeByName(content, "skill:fixture-skill")).rejects.toThrow("recovery");
           expect(await fs.readdir(join(packages(), "skill", "fixture-skill", ".installs"))).toHaveLength(1);
+        }));
+
+        it("preserves ambiguous package files and their sign-in beside a withheld source", () => withHome(async () => {
+          const home = { ...options(), encryption: ENCRYPTION };
+          await installThenLoseLedger(["Agent Plugin"], home);
+          const damaged = join(fixture.root, "marketplaces", "damaged", "state.json");
+          await writeAuthorityFileAtomicAtPath(damaged, "{");
+          const settings = new SettingsService(home);
+          const { makeManager, deleteSecret, seed } = observeOAuth(settings, join(fixture.root, "config", "mcp.json"));
+          await seed();
+          const { content } = await recoveryRuntime(settings, packages(), makeManager());
+          expect(content.hasRecoveryHold()).toBe(true);
+          await expect(removeByName(content, "agent-plugin:fixture-kit")).rejects.toThrow("Leftover files changed");
+          expect(deleteSecret).not.toHaveBeenCalled();
+          expect(await settings.getSecret(OAUTH_KEY)).toBe("fixture-grant");
+          expect(existsSync(join(packages(), "agent-plugin", "fixture-kit"))).toBe(true);
         }));
 
         it.each(["goes with", "stays, and keeps"])("the stored sign-in of an Agent Plugin %s its files", (outcome) => withHome(async () => {
