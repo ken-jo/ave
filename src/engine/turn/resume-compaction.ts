@@ -125,14 +125,22 @@ function recentBlocks(capacity: number) {
   };
 }
 
+function protectedStart(turns: readonly number[], count: number): number {
+  // An unanswered user prompt is additional to the five completed turns.
+  const keep = DEFAULT_PRESERVE_RECENT_TURNS + Number(turns.at(-1) === count - 1);
+  return turns.at(-keep) ?? 0;
+}
+
 /** Only on the first admitted send, for a large transcript without a stored summary.
- * Count before replaying so a giant turn need not be buffered to find the protected
- * suffix. The caller owns the source snapshot, persistence and pending user message. */
+ * The repository already identified recent turns while validating the source.
+ * Plan and count tokens together, retaining only the original protected suffix. */
 export async function compactLargeResume(
   self: ConversationLoop,
   source: () => AsyncIterable<GenericMessage>,
-  signal?: AbortSignal,
-  schedules?: ScheduleRunRecord[],
+  signal: AbortSignal | undefined,
+  schedules: ScheduleRunRecord[] | undefined,
+  scan: { count: number; recentTurnStarts: readonly number[] },
+  onProgress?: (stage: "planning" | "summarizing" | "merging", current?: number, total?: number) => void,
 ): Promise<GenericMessage[]> {
   const { sessionId, sessionEpoch } = self;
   function check() {
@@ -140,59 +148,20 @@ export async function compactLargeResume(
     if (self.sessionId !== sessionId || self.sessionEpoch !== sessionEpoch) throw new Error("Resume session changed");
   }
   check();
+  onProgress?.("planning");
+  check();
   const budget = contextBudgetForCurrentRuntime(self);
   const route = wireEstimateRoute(self, budget);
-  const turns: { index: number; tokens: number; bytes: number }[] = [];
-  let count = 0;
-  let tokens = 0;
-  let bytes = 0;
-  let pending = false;
-  for await (const row of source()) {
-    check();
-    if (row.meta?.compactBoundary) throw new Error("Resume requires the stored compaction boundary");
-    pending = isUserTurnMessage(row);
-    if (pending) {
-      turns.push({ index: count, tokens, bytes });
-      if (turns.length > DEFAULT_PRESERVE_RECENT_TURNS + 1) turns.shift();
-    }
-    tokens += estimateMessageTokensForWire(row, route);
-    // Wire estimates omit display-only fields and collapsed results. Bound those too.
-    bytes += Buffer.byteLength(JSON.stringify(row));
-    count++;
-  }
-  check();
+  const { count, recentTurnStarts } = scan;
+  const firstRecent = protectedStart(recentTurnStarts, count);
   const runs = self.deps.disableSessionPersistence ? [] : schedules ?? self.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
   const projectedRuns = projectScheduleRunHistory([], runs);
-  const needsSummary = tokens + estimateMessagesTokens(projectedRuns, route) > budget.preflight;
-  const keep = DEFAULT_PRESERVE_RECENT_TURNS + Number(pending);
-  const split = needsSummary ? turns.at(-keep) : undefined;
-  const firstRecent = split?.index ?? 0;
-  if (tokens - (split?.tokens ?? 0) > budget.preflight || bytes - (split?.bytes ?? 0) > LARGE_SESSION_BYTES) {
-    throw new Error("Recent turns exceed the resume budget");
-  }
-  const tail: GenericMessage[] = [];
-  if (!needsSummary) {
-    for await (const row of source()) {
-      check();
-      tail.push(row);
-    }
-    check();
-    if (tail.length !== count) throw new Error("Resume transcript changed");
-    return tail;
-  }
-
-  if (!self.isAutoCompactEnabled() || self.isCompacting || self.recoveryExhausted || self.deps.disableSessionPersistence) {
-    throw new Error("Resume requires automatic compaction");
-  }
-  const memoryReviewer = compactionReviewer(self, undefined, true);
-  if (!memoryReviewer) throw new Error("Resume summarizer is unavailable");
   const { summaryInputTokens = budget.preflight, summaryMaxTokens } = compactionInputBudget(self, budget);
   const compactNum = self.compactNum + 1;
   const fence = (text: string) => renderCompactSummaryMessage(compactNum, text);
   const capacity = Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1)
     - estimateTokens(t("be_structuredCompact.callSummarySystemPrompt")) - estimateTokens(fence("")) - 128;
-  if (capacity < 3) throw new Error("No room for transcript in resume summary");
-  const plan = recentBlocks(capacity);
+  const plan = recentBlocks(Math.max(capacity, 3));
   let run = 0;
   function addRun() {
     const row = projectedRuns[run++];
@@ -200,21 +169,62 @@ export async function compactLargeResume(
     plan.add(row);
   }
   let index = 0;
-  self.isCompacting = true;
-  try {
+  let prefixTokens = 0;
+  let tailTokens = 0;
+  let bytes = 0;
+  const tail: GenericMessage[] = [];
+  function retain(row: GenericMessage) {
+    // Only retained rows need a memory limit beyond the wire estimate. Measure
+    // normalized data so collapsed results and display metadata count correctly.
+    bytes += Buffer.byteLength(JSON.stringify(row));
+    if (bytes > LARGE_SESSION_BYTES) throw new Error("Recent turns exceed the resume budget");
+    tail.push(row);
+  }
+  const turns: number[] = [];
+  for await (const row of source()) {
+    check();
+    if (row.meta?.compactBoundary) throw new Error("Resume requires the stored compaction boundary");
+    if (isUserTurnMessage(row)) {
+      turns.push(index);
+      if (turns.length > DEFAULT_PRESERVE_RECENT_TURNS + 1) turns.shift();
+    }
+    const tokens = estimateMessageTokensForWire(row, route);
+    if (index++ >= firstRecent) {
+      tailTokens += tokens;
+      if (tailTokens > budget.preflight) throw new Error("Recent turns exceed the resume budget");
+      retain(row);
+      continue;
+    }
+    prefixTokens += tokens;
+    // Match mergeScheduleRunRecords, including contiguous tool results.
+    const at = row.role === "tool_result" ? undefined : row.meta?.requestOnly ? Infinity : row.meta?.createdAt;
+    while (at !== undefined && (runs[run]?.recordedAt ?? Infinity) < at) addRun();
+    plan.add(row);
+  }
+  check();
+  if (index !== count || protectedStart(turns, index) !== firstRecent) throw new Error("Resume transcript changed");
+  if (prefixTokens + tailTokens + estimateMessagesTokens(projectedRuns, route) <= budget.preflight) {
+    if (!firstRecent) return tail;
+    // Rare for large files: the whole normalized transcript fits. Restore it
+    // exactly rather than manufacturing a summary or retaining two copies.
+    tail.length = 0;
+    bytes = 0;
     for await (const row of source()) {
       check();
-      if (index++ >= firstRecent) {
-        tail.push(row);
-        continue;
-      }
-      // Match mergeScheduleRunRecords, including contiguous tool results.
-      const at = row.role === "tool_result" ? undefined : row.meta?.requestOnly ? Infinity : row.meta?.createdAt;
-      while (at !== undefined && (runs[run]?.recordedAt ?? Infinity) < at) addRun();
-      plan.add(row);
+      retain(row);
     }
     check();
-    if (index !== count) throw new Error("Resume transcript changed");
+    if (tail.length !== count) throw new Error("Resume transcript changed");
+    return tail;
+  }
+  if (!self.isAutoCompactEnabled() || self.isCompacting || self.recoveryExhausted || self.deps.disableSessionPersistence) {
+    throw new Error("Resume requires automatic compaction");
+  }
+  const memoryReviewer = compactionReviewer(self, undefined, true);
+  if (!memoryReviewer) throw new Error("Resume summarizer is unavailable");
+  if (capacity < 3) throw new Error("No room for transcript in resume summary");
+  self.isCompacting = true;
+  try {
     while (run < runs.length - SCHEDULE_RUNS_KEPT_VERBATIM) addRun();
     const { blocks, summarized, pinnedArtifacts, toolBoundaryLedger } = plan.finish();
     if (!blocks.length) throw new Error("No complete transcript block fits the resume budget");
@@ -239,7 +249,11 @@ export async function compactLargeResume(
     // Bound each response so all independent digests fit into the final request.
     const outputLimit = Math.min(summaryMaxTokens ?? Infinity, Math.floor((capacity - 16) / blocks.length));
     const digests: string[] = [];
-    for (const block of blocks) digests.push(await recap(block, outputLimit));
+    for (const block of blocks) {
+      onProgress?.("summarizing", digests.length + 1, blocks.length);
+      digests.push(await recap(block, outputLimit));
+    }
+    onProgress?.("merging");
     const structuredSummary = parseSummary(await recap(digests.reverse().join("\n\n"), summaryMaxTokens));
     if (notice) structuredSummary.sections["Critical Context"] = `${notice}\n${structuredSummary.sections["Critical Context"]}`;
     const boundary = freezeBoundary({
@@ -251,7 +265,7 @@ export async function compactLargeResume(
     });
     const stub = history[0];
     if (!stub?.meta?.compactBoundary) throw new Error("Missing resume summary boundary");
-    const coveredTokens = (split?.tokens ?? 0) + estimateMessagesTokens(projectedRuns.slice(0, run), route);
+    const coveredTokens = prefixTokens + estimateMessagesTokens(projectedRuns.slice(0, run), route);
     stub.meta = {
       ...stub.meta, boundary, compactedAt: boundary.createdAt, removedCount: removed,
       compactedScheduleRunIds: runs.slice(0, run).map(({ id }) => id),
