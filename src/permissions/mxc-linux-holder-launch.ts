@@ -8,12 +8,15 @@ import { isMainThread } from "node:worker_threads";
 import {
   type ConfirmedExit, type ManagedResources, observeManagedProcessGroup, spawnGatedManagedProcess,
 } from "../main/managed-child-processes.js";
+import { createLogger } from "../lib/logger.js";
 import { parseProcStat } from "../lib/proc-stat.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import { currentMxcRuntimeHost, linuxPrivateSocketRoots } from "./mxc-runtime-root.js";
 import type { PosixDependencyWorker } from "./sealed-dependency-worker.js";
+
+const holderLog = createLogger("mxc-linux");
 
 /**
  * The translation step of a Linux extension holder (design 1.3). The pinned launcher turns Ave's request into one
@@ -411,6 +414,12 @@ export async function translateLinuxHolderRequest(input: {
   if (code !== 0) {
     // A call the capture refused leaves an error record; that is the reason, not the launcher's reaction to it.
     if (bytes.length > 0) parseBwrapRecord(bytes);
+    // Parsing confirms only the record format. The words and descriptors are private.
+    try {
+      holderLog.warn("Linux holder launcher failed (capture: %s)", bytes.length === 0 ? "absent" : "parsed");
+    } catch {
+      // A logging failure must not replace the launcher's refusal.
+    }
     let log = "";
     try { log = readFileSync(input.logPath, "utf8"); } catch { log = ""; }
     throw new LinuxHolderRequestRejected(launcherRefusal(log));

@@ -335,13 +335,31 @@ describe.runIf(process.platform !== "win32")("Linux holder capture folder and tr
     expect(result.command).toEqual(["sh", "-c", request.process.commandLine]);
   });
 
-  it("refuses a launcher that exits non-zero with the launcher log's reason, never stderr", async () => {
-    await expect(translate("echo 'Error: forged on stderr' >&2\nexit 1", "Error: backend_error: mount information entry 29\n"))
-      .rejects.toThrow("backend_error: mount information entry 29");
+  it.each(["absent", "parsed"] as const)("reports only the capture state (%s) when the launcher fails, keeping its refusal", async (capture) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const script = capture === "parsed" ? `cat ${JSON.stringify(join(root, "record"))} >&9\n` : "";
+      await expect(translate(`${script}echo 'Error: forged on stderr' >&2\nexit 1`, "Error: backend_error: mount information entry 29"))
+        .rejects.toMatchObject({
+          reason: "request-rejected",
+          message: "Container start refused (request-rejected): backend_error: mount information entry 29",
+        });
+      expect(warn).toHaveBeenCalledExactlyOnceWith("[mxc-linux] Linux holder launcher failed (capture: %s)", capture);
+    } finally { warn.mockRestore(); }
   });
 
   it("refuses a launcher that made no call", async () => {
     await expect(translate("exit 0")).rejects.toThrow("made no bwrap call");
+  });
+
+  it("keeps the launcher refusal if its diagnostic cannot be written", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => { throw new Error("log sink failed"); });
+    try {
+      await expect(translate("exit 1", "Error: backend refused")).rejects.toMatchObject({
+        reason: "request-rejected",
+        message: "Container start refused (request-rejected): backend refused",
+      });
+    } finally { warn.mockRestore(); }
   });
 });
 
