@@ -197,6 +197,7 @@ export async function queryLoop(
     vendorProvider?: LLMVendor;
     vendorModel?: string;
     modelSettings?: RunModelSettings;
+    finalSystemPrompt: string;
     finalToolSchemas: ToolSchema[];
     lookedUpToolNames: string[];
   }> {
@@ -356,6 +357,7 @@ export async function queryLoop(
         && servingVendorProvider === llmSettings.provider && servingVendorModel === model
         ? { modelSettings: turnModelSettings }
         : {}),
+      finalSystemPrompt: systemPrompt,
       finalToolSchemas: [...toolSchemas],
       lookedUpToolNames: [...new Set(lookedUpToolNamesForTurn)],
     });

@@ -535,9 +535,14 @@ describe("ConversationLoop — session-scoped on-demand activation (Option C, di
       setPluginEnabled,
     });
 
+    const projection = vi.spyOn(loop, "projectProviderRequestInput");
     await loop.runTurn("야간 재스캔", undefined, undefined, {
       ...userKeyboardTurn(),
     });
+    const finalInput = projection.mock.calls.at(-1)?.[0];
+    expect(finalInput?.toolSchemas?.map((tool) => tool.name)).toContain("index_scan_status");
+    expect(finalInput?.systemPrompt).toBe(provider.systemPrompts[1]);
+    projection.mockRestore();
     await loop.runTurn("다시 확인", undefined, undefined, {
       ...userKeyboardTurn(),
     });
