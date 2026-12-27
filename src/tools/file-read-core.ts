@@ -25,11 +25,11 @@ const BINARY_SAMPLE_BYTES = 8_192;
 const HANDLE_CHUNK_BYTES = 64 * 1024;
 
 /**
- * An open handle's bytes from its start, up to and including offset `end`. They are read by position, because a stream
+ * An open handle's bytes from `start`, up to and including offset `end`. They are read by position, because a stream
  * over a handle closes it when the stream ends, and the caller keeps the handle open past this read.
  */
-export async function* handleChunks(handle: FileHandle, end = Number.POSITIVE_INFINITY): AsyncGenerator<Buffer> {
-  for (let position = 0; position <= end;) {
+export async function* handleChunks(handle: FileHandle, end = Number.POSITIVE_INFINITY, start = 0): AsyncGenerator<Buffer> {
+  for (let position = start; position <= end;) {
     const buffer = Buffer.allocUnsafe(Math.min(HANDLE_CHUNK_BYTES, end - position + 1));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
     if (bytesRead === 0) return;
@@ -38,9 +38,10 @@ export async function* handleChunks(handle: FileHandle, end = Number.POSITIVE_IN
   }
 }
 
-async function* handleText(handle: FileHandle): AsyncGenerator<string> {
+async function* handleText(handle: FileHandle, onChunk?: (chunk: Buffer) => void): AsyncGenerator<string> {
   const decoder = new StringDecoder("utf8");
   for await (const chunk of handleChunks(handle)) {
+    onChunk?.(chunk);
     const text = decoder.write(chunk);
     if (text.length > 0) yield text;
   }
@@ -144,14 +145,16 @@ export async function isBinaryFile(source: string | FileHandle): Promise<boolean
 }
 
 // Window content preserves source separators except the last; lines omit separators and truncated reports a remaining tail.
-// An open handle is read from its start and left open for the caller.
+// An open handle is read from its start and left open for the caller. Its observer sees complete byte chunks,
+// including any read-ahead past the window and partial UTF-8 sequences buffered by the decoder.
 export async function readTextFileWindow(
   source: string | FileHandle,
   offset: number,
   limit: number,
+  onHandleChunk?: (chunk: Buffer) => void,
 ): Promise<{ lines: string[]; content: string; truncated: boolean }> {
   const stream = typeof source === "string" ? createReadStream(source, { encoding: "utf8" }) : undefined;
-  const input: AsyncIterable<string> = stream ?? handleText(source as FileHandle);
+  const input: AsyncIterable<string> = stream ?? handleText(source as FileHandle, onHandleChunk);
   const lines: string[] = [];
   const contentParts: string[] = [];
   let lineParts: string[] = [];

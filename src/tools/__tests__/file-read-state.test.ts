@@ -1,13 +1,16 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { readTextFileWindow } from "../file-read-core.js";
 import {
   disposeSessionFileReads,
   hashAndCountLines,
   lookupFileRead,
+  readAndHashFileWindow,
   recordFileRead,
   sha256Hex,
 } from "../file-read-state.js";
@@ -39,6 +42,43 @@ describe("file read state", () => {
       lineCount: lines,
       size: Buffer.byteLength(content),
     });
+  });
+
+  it.each([
+    ["empty", "", 0, 20],
+    ["early truncation and split CRLF", `a\nb\n${"x".repeat(65_531)}\r\nc\rd`, 0, 1],
+    ["split UTF-8 near the tail", `${"x".repeat(65_535)}한\r\nb\rc`, 0, 2],
+    ["offset past EOF", "a\n\nb", 10, 1],
+  ] as const)("hashes each chunk once for %s", async (_label, content, offset, limit) => {
+    const path = join(directory, "file.txt");
+    writeFileSync(path, content);
+    const handle = await open(path, "r");
+    try {
+      const read = vi.spyOn(handle, "read");
+      const verify = vi.fn();
+      const result = await readAndHashFileWindow(handle, offset, limit, verify);
+      expect(result.window).toEqual(await readTextFileWindow(path, offset, limit));
+      expect(result.whole).toEqual(await hashAndCountLines(path));
+      expect(verify).toHaveBeenCalledTimes(1);
+      const chunks = await Promise.all(read.mock.results.map(result => result.value));
+      expect(chunks.reduce((total, chunk) => total + chunk.bytesRead, 0)).toBe(Buffer.byteLength(content));
+      expect((await handle.stat()).size).toBe(Buffer.byteLength(content));
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("stops before reading the tail when the window seal no longer holds", async () => {
+    const path = join(directory, "file.txt");
+    writeFileSync(path, `a\nb\n${"x".repeat(100_000)}`);
+    const handle = await open(path, "r");
+    try {
+      const read = vi.spyOn(handle, "read");
+      await expect(readAndHashFileWindow(handle, 0, 1, () => { throw new Error("seal changed"); })).rejects.toThrow("seal changed");
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      await handle.close();
+    }
   });
 
   it("keeps records per session and drops them when the session is disposed", () => {

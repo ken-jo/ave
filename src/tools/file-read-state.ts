@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { realpath, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { handleChunks } from "./file-read-core.js";
+import { handleChunks, readTextFileWindow } from "./file-read-core.js";
 
 export interface FileReadRecord {
   readonly mtimeMs: number;
@@ -145,19 +145,16 @@ export function sha256Hex(bytes: Buffer | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-// Count CR, LF, and CRLF consistently with the line-window reader while hashing in one pass. An open handle is read from
-// its start and left open for the caller.
-export async function hashAndCountLines(source: string | FileHandle): Promise<{ sha256: string; lineCount: number; size: number }> {
+// Count CR, LF, and CRLF consistently with the line-window reader, including across chunk boundaries.
+function createFileDigest() {
   const hash = createHash("sha256");
   let separators = 0;
   let size = 0;
   let previous = -1;
-  const input: AsyncIterable<Buffer> = typeof source === "string" ? createReadStream(source) : handleChunks(source);
-  for await (const chunk of input) {
-    const bytes = chunk as Buffer;
+  const add = (bytes: Buffer): void => {
     hash.update(bytes);
     size += bytes.length;
-    if (bytes.length === 0) continue;
+    if (bytes.length === 0) return;
     for (let at = bytes.indexOf(0x0d); at !== -1; at = bytes.indexOf(0x0d, at + 1)) {
       separators += 1;
     }
@@ -167,8 +164,29 @@ export async function hashAndCountLines(source: string | FileHandle): Promise<{ 
       if (before !== 0x0d) separators += 1;
     }
     previous = bytes[bytes.length - 1]!;
+  };
+  const finish = () => {
+    const endsWithSeparator = previous === 0x0a || previous === 0x0d;
+    const lineCount = size === 0 ? 0 : separators + (endsWithSeparator ? 0 : 1);
+    return { sha256: hash.digest("hex"), lineCount, size };
+  };
+  return { add, finish, get size() { return size; } };
+}
+
+export async function hashAndCountLines(source: string | FileHandle): Promise<{ sha256: string; lineCount: number; size: number }> {
+  const digest = createFileDigest();
+  const input: AsyncIterable<Buffer> = typeof source === "string" ? createReadStream(source) : handleChunks(source);
+  for await (const chunk of input) digest.add(chunk);
+  return digest.finish();
+}
+
+export async function readAndHashFileWindow(handle: FileHandle, offset: number, limit: number, verifyWindow: () => void) {
+  const digest = createFileDigest();
+  const window = await readTextFileWindow(handle, offset, limit, digest.add);
+  verifyWindow();
+  // Resume after the last byte read, not after the last decoded line. Keep using the same sealed handle.
+  if (window.truncated) {
+    for await (const chunk of handleChunks(handle, undefined, digest.size)) digest.add(chunk);
   }
-  const endsWithSeparator = previous === 0x0a || previous === 0x0d;
-  const lineCount = size === 0 ? 0 : separators + (endsWithSeparator ? 0 : 1);
-  return { sha256: hash.digest("hex"), lineCount, size };
+  return { window, whole: digest.finish() };
 }
