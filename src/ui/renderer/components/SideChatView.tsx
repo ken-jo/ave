@@ -27,7 +27,6 @@ import { useSessionComposerDraft } from "../hooks/use-composer-draft.js";
 import { chatSetup, enterOpensSetup, openChatSetup } from "../utils/chat-setup.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { composeOutgoing } from "../utils/compose.js";
-import { collectPromptHistory } from "../utils/prompt-history.js";
 import { attachmentSlotsFull } from "../types/attachments.js";
 import type { AveApi } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
@@ -233,6 +232,7 @@ function SideChatSession({
   }, [upsertToast]);
   const {
     entries,
+    promptHistory,
     turnSummaryByTurnStart,
     isStreaming,
     sessionId,
@@ -402,7 +402,6 @@ function SideChatSession({
   });
 
   // Up/Down recall in the side composer walks this side conversation's prompts.
-  const promptHistory = useMemo(() => collectPromptHistory(entries), [entries]);
 
   const transcriptView = useTranscriptView({
     tile: boundSurface?.tabId ?? chatGroupId ?? "side-chat",

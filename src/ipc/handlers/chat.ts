@@ -44,7 +44,7 @@ import { isSuggestionsSession } from "../../shared/suggestions-session.js";
 import { MAX_PROJECT_NAME_CHARS, MAX_PROJECT_ROOT_CHARS, sessionFamilyOf, toSessionListRow, type SessionListEntry } from "../../memory/session-repository.js";
 import type { SessionKind } from "../../shared/session-lookup.js";
 import { resolveAuthorizedWorkspaceProject } from "../../main/project-root-authorization.js";
-import { projectRootEquals } from "../../shared/project-identity.js";
+import { projectRootEquals, projectRootKey } from "../../shared/project-identity.js";
 import { isDefaultWorkspaceRoot } from "../../main/default-workspace-root.js";
 import { expandFileMentionContext } from "./file-mention-context.js";
 import {
@@ -760,8 +760,14 @@ function sidebarSessionRows(
     return root;
   };
   // The list a row is paged in: its project among the open ones, else the default project's.
+  // Page counts use the first spelling supplied by the sidebar, even for equivalent Windows paths.
+  const projects = new Map<string, string>();
+  for (const root of query.projectRoots ?? []) {
+    const key = projectRootKey(root);
+    if (key && !projects.has(key)) projects.set(key, root);
+  }
   const projectKey = (projectRoot: string | undefined): string => query.projectRoots
-    ? query.projectRoots.find((project) => projectRootEquals(projectRoot, project)) ?? query.defaultProjectRoot ?? ""
+    ? projects.get(projectRootKey(projectRoot) ?? "") ?? query.defaultProjectRoot ?? ""
     : projectRoot ?? query.defaultProjectRoot ?? "";
   // A page or terminal a conversation created is listed under it (owner decision 2026-12-11): under the creator, else the
   // creator's parent, else the conversation whose panel holds it, when listed in the same project; never under a chain that runs back through its own pane chat.

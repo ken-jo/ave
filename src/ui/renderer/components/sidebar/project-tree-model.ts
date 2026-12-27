@@ -1,4 +1,4 @@
-import { projectRootEquals } from "../../../../shared/project-identity.js";
+import { projectRootEquals, projectRootKey, type ProjectIdentity } from "../../../../shared/project-identity.js";
 import { SESSION_LIST_MAX_LIMIT } from "../../../../shared/session-lookup.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
@@ -34,6 +34,31 @@ function surfaceEntryKey(tabId: string): string {
 /** The tab id of a surface row's tree key, or null for any other row. */
 export function surfaceTabIdOfKey(key: string): string | null {
   return key.startsWith(SURFACE_KEY_PREFIX) ? key.slice(SURFACE_KEY_PREFIX.length) : null;
+}
+
+/** Count collapsed groups too, without scanning every row once per project. Unlisted roots belong to the default project. */
+export function groupProjectRows<T>(projects: readonly ProjectIdentity[], rows: readonly T[], rootOf: (row: T) => string | undefined) {
+  const named = new Map<string, T[]>();
+  for (const project of projects) {
+    const key = projectRootKey(project.projectRoot);
+    if (key && !project.isDefault) named.set(key, []);
+  }
+  const unassigned: T[] = [];
+  for (const row of rows) {
+    const key = projectRootKey(rootOf(row));
+    (named.get(key ?? "") ?? unassigned).push(row);
+  }
+  return (project: ProjectIdentity): readonly T[] => {
+    const key = projectRootKey(project.projectRoot);
+    const group = named.get(key ?? "");
+    if (!project.isDefault) return group ?? [];
+    if (!group) return unassigned;
+    // A named alias of the default root also appears in the default group, in input order.
+    return rows.filter((row) => {
+      const root = projectRootKey(rootOf(row));
+      return root === key || !root || !named.has(root);
+    });
+  };
 }
 
 function sessionTime(session: SessionSummary): number {

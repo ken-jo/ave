@@ -28,6 +28,8 @@ import type { SerializedHistoryMessage } from "../../../shared/chat-history.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { historyToEntries } from "../utils/history.js";
 import { indexTurnSummaries } from "../utils/index-turn-summaries.js";
+import { collectPromptHistory } from "../utils/prompt-history.js";
+import { useTranscriptDerivationEntries } from "./use-transcript-derivation-entries.js";
 import type { TurnSummary } from "../components/TranscriptRenderer.js";
 import type { AveApi } from "../types.js";
 import { errorMessage } from "../../../shared/error-message.js";
@@ -65,6 +67,7 @@ interface SideChatSendOptions {
 
 export interface UseSideChat {
   entries: ChatEntry[];
+  promptHistory: string[];
   turnSummaryByTurnStart: Map<number, TurnSummary>;
   isStreaming: boolean;
   sessionId: string | null;
@@ -866,13 +869,16 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
     setSessionId(null);
   }, [runtime, abandonTurn]);
 
+  const history = useTranscriptDerivationEntries(entries, ["user", "imported_trigger", "turn_summary"]);
+  const promptHistory = useMemo(() => collectPromptHistory(history), [history]);
   const turnSummaryByTurnStart = useMemo(
-    () => indexTurnSummaries(entries, { includeSubscriptionUsage: false }),
-    [entries],
+    () => indexTurnSummaries(history, { includeSubscriptionUsage: false }),
+    [history],
   );
 
   return {
     entries,
+    promptHistory,
     turnSummaryByTurnStart,
     isStreaming,
     sessionId,

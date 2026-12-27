@@ -24,6 +24,7 @@ const CARD_CLASS = "pointer-events-auto relative shrink-0 rounded-lg border bord
 const CARD_BODY_CLASS = "relative flex w-full min-w-0 flex-col overflow-hidden rounded-[inherit]";
 const HEADER_CLASS = "flex h-10 w-full items-center gap-2 pl-2 pr-8 text-micro";
 type BrowserPipEvent = BrowserObservationEvent & { kind: "action" };
+type PipChild = Pick<AgentSpawnEvent, "type" | "title">;
 interface PipMeasurements { width: number; previewHeight: number; chipHeight: number; gap: number; bounds: BrowserPipArea }
 function turnBindingOf(event: BrowserPipEvent): string { return JSON.stringify([event.sessionId, event.target.id]); }
 function cssNumber(value: string): number { return Number.parseFloat(value) || 0; }
@@ -53,7 +54,7 @@ function availableArea(): BrowserPipArea {
 }
 
 function AgentBrowserPipCard({ tabId, event, child, onOpen, onHide, mode, measurements }: {
-  tabId: string; event: BrowserPipEvent; child?: AgentSpawnEvent | undefined; onOpen: (tabId: string) => void;
+  tabId: string; event: BrowserPipEvent; child?: PipChild | undefined; onOpen: (tabId: string) => void;
   onHide: (tabId: string, binding: string) => void; mode: BrowserPipPresentation; measurements: PipMeasurements;
 }) {
   const { t } = useTranslation();
@@ -151,7 +152,7 @@ export function AgentBrowserPipLayer({ api, onOpen }: { api: AveApi; onOpen: (ta
   const unavailable = useBrowserControlUnavailable();
   const observations = useBrowserObservations();
   const surfaces = useSyncExternalStore(subscribeWebSurfaces, getWebSurfaces);
-  const [children, setChildren] = useState<ReadonlyMap<string, AgentSpawnEvent>>(new Map());
+  const [children, setChildren] = useState<ReadonlyMap<string, PipChild>>(new Map());
   const [area, setArea] = useState(availableArea);
   const [visibleTabs, setVisibleTabs] = useState<readonly string[]>([]);
   const [dismissed, setDismissed] = useState<ReadonlyMap<string, string>>(new Map());
@@ -170,8 +171,15 @@ export function AgentBrowserPipLayer({ api, onOpen }: { api: AveApi; onOpen: (ta
   }, [control.tabs, visibleTabs]);
   useEffect(() => api.onAgentSpawnEvent((event) => {
     const childSessionId = event.childSessionId;
-    if (childSessionId) setChildren((previous) => new Map(previous).set(childSessionId,
-      { ...previous.get(childSessionId), ...event }));
+    if (!childSessionId) return;
+    const { type, title } = event;
+    // Keep terminal markers while observations are live, without retaining transcripts.
+    setChildren((previous) => {
+      const prior = previous.get(childSessionId);
+      const nextTitle = title ?? prior?.title;
+      if (prior?.type === type && prior.title === nextTitle) return previous;
+      return new Map(previous).set(childSessionId, nextTitle === undefined ? { type } : { type, title: nextTitle });
+    });
   }), [api]);
   useEffect(() => {
     const check = () => {

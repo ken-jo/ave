@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
-import { costTier, estimateTurnTokens, expectedTurnOutput, type EstimateBreakdown } from "../../../lib/cost-estimator.js";
+import { costTier, estimateTokens, expectedTurnOutput, type EstimateBreakdown } from "../../../lib/cost-estimator.js";
 import {
   computeCost,
   toPricingVendor,
@@ -9,10 +9,10 @@ import {
 } from "../../../shared/pricing-data.js";
 import { resolveModelPricing, type ModelPricingRoute } from "../../../shared/model-pricing.js";
 import { usePricingOverrides } from "./use-pricing-overrides.js";
+import { useTranscriptDerivationEntries } from "./use-transcript-derivation-entries.js";
 import {
   estimateOutgoingUserMessageTokens,
   type ImageTokenRoute,
-  toUserContentForEstimation,
 } from "../../../shared/multimodal-token-estimate.js";
 import type { ComposedOutgoing } from "../utils/compose.js";
 
@@ -40,6 +40,26 @@ type CostEstimateParams = {
 type EnabledCostEstimate = { costEstimate: EstimateBreakdown; costBadgeClass: string };
 type DisabledCostEstimate = { costEstimate: undefined; costBadgeClass: undefined };
 
+// Transcript reducers replace edited rows. Cache only their numeric estimate, never the serialized text or tool output.
+const rowTokens = new WeakMap<ChatEntry, number>();
+const noEntries: ChatEntry[] = [];
+
+function historyEntryTokens(entry: ChatEntry): number {
+  const cached = rowTokens.get(entry);
+  if (cached !== undefined) return cached;
+  let tokens = 0;
+  if (entry.kind === "user" || entry.kind === "assistant" || entry.kind === "reasoning" || entry.kind === "system") {
+    tokens = estimateTokens(JSON.stringify({ kind: entry.kind, text: entry.text ?? "" }));
+  } else if (entry.kind === "tool_group") {
+    tokens = estimateTokens(JSON.stringify({
+      kind: entry.kind,
+      tools: (entry.tools ?? []).map((tool) => ({ input: tool.input ?? {}, result: tool.result ?? "" })),
+    }));
+  }
+  rowTokens.set(entry, tokens);
+  return tokens;
+}
+
 export function useCostEstimate(params: CostEstimateParams & { enabled?: true }): EnabledCostEstimate;
 export function useCostEstimate(params: CostEstimateParams & { enabled: false }): DisabledCostEstimate;
 export function useCostEstimate(params: CostEstimateParams & { enabled: boolean }): EnabledCostEstimate | DisabledCostEstimate;
@@ -50,46 +70,29 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
   const { entries, draft, llmVendor, llmModel, imageRoute, pricingRoute, maxOutputTokens, outputLimitSource, enabled = true } = params;
   const pricingOverrides = usePricingOverrides();
 
+  const usage = useTranscriptDerivationEntries(enabled ? entries : noEntries, ["turn_summary", "context_usage"]);
   const contextCarrierTokens = useMemo(() => {
     if (!enabled) return undefined;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i];
+    for (let i = usage.length - 1; i >= 0; i--) {
+      const entry = usage[i];
       if (entry?.kind === "turn_summary" || entry?.kind === "context_usage") {
         return Math.max(0, entry.tokensIn);
       }
     }
     return undefined;
-  }, [enabled, entries.length, entries[entries.length - 1]]);
+  }, [enabled, usage]);
 
-  const historySerialized = useMemo(() => {
-    if (!enabled || contextCarrierTokens !== undefined) return [];
-    return entries.map((e) => {
-      if (e.kind === "user" || e.kind === "assistant" || e.kind === "reasoning" || e.kind === "system") {
-        return JSON.stringify({ kind: e.kind, text: (e as { text?: string }).text ?? "" });
-      }
-      if (e.kind === "tool_group") {
-        return JSON.stringify({
-          kind: "tool_group",
-          tools: (e.tools ?? []).map((t: { input?: unknown; result?: unknown }) => ({
-            input: t.input ?? {},
-            result: t.result ?? "",
-          })),
-        });
-      }
-      return "";
-    }).filter(Boolean);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, contextCarrierTokens, entries.length, entries[entries.length - 1]]);
+  const historyTokens = useMemo(() => {
+    if (!enabled) return 0;
+    return contextCarrierTokens ?? entries.reduce((total, entry) => total + historyEntryTokens(entry), 0);
+  }, [enabled, contextCarrierTokens, entries]);
 
   const costEstimate = useMemo<EstimateBreakdown | undefined>(() => {
     if (!enabled) return undefined;
     const resolved = resolveModelPricing(llmVendor ?? "", llmModel ?? "", pricingOverrides, pricingRoute);
     const attachments = draft.attachments ?? [];
-    const draftContent = toUserContentForEstimation(draft.text, attachments);
     const draftTokens = estimateOutgoingUserMessageTokens(draft.text, attachments, imageRoute);
-    const estimated = contextCarrierTokens !== undefined
-      ? { inputTokens: contextCarrierTokens + draftTokens, outputTokens: Math.max(0, maxOutputTokens) }
-      : estimateTurnTokens({ historySerialized, draft: draftContent, draftTokens, imageRoute, maxOutputTokens });
+    const estimated = { inputTokens: historyTokens + draftTokens, outputTokens: Math.max(0, maxOutputTokens) };
     if (resolved.source === "unknown") {
       return {
         ...estimated,
@@ -106,13 +109,13 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
       pricingKnown: true,
       pricingSource: resolved.source,
     };
-  }, [enabled, contextCarrierTokens, historySerialized, draft.text, draft.attachments, llmVendor, llmModel, imageRoute, pricingRoute, maxOutputTokens, pricingOverrides]);
+  }, [enabled, historyTokens, draft.text, draft.attachments, llmVendor, llmModel, imageRoute, pricingRoute, maxOutputTokens, pricingOverrides]);
   // What this conversation's turns have produced, not the most a turn may: the limit is the upper end of the range, never
   // the tier on its own.
   const completedTurnOutputs = useMemo(() => {
     if (!enabled) return [];
-    return entries.flatMap((entry) => (entry.kind === "turn_summary" ? [entry.tokensOut] : []));
-  }, [enabled, entries.length, entries[entries.length - 1]]);
+    return usage.flatMap((entry) => (entry.kind === "turn_summary" ? [entry.tokensOut] : []));
+  }, [enabled, usage]);
   const sourcedCostEstimate = useMemo<EstimateBreakdown | undefined>(() => {
     if (!costEstimate) return costEstimate;
     const expectedOutput = expectedTurnOutput(completedTurnOutputs, costEstimate.outputTokens);
