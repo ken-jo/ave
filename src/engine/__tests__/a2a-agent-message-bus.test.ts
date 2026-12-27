@@ -214,6 +214,26 @@ describe("A2A agent message bus", () => {
       .toHaveLength(0);
   });
 
+  it("keeps the last committed tree sequence and message after a failed counter write", async () => {
+    const { bus, mailbox, namespace } = createHarness({ route: routeFor(A2ATaskState.INPUT_REQUIRED) });
+    await expect(bus.send(makeSend("counter-stable"))).resolves.toMatchObject({ ok: true, disposition: "mailbox" });
+    const before = await mailbox.peekWithDiagnostics(RECIPIENT);
+    const original = structuredClone(before.entries);
+    before.entries[0]!.message.parts[0] = { text: "changed outside the mailbox" };
+    const allocate = () => mailbox.allocateEnvelope({
+      version: A2A_AGENT_ENVELOPE_VERSION, originSessionId: ORIGIN, senderChildSessionId: SENDER,
+      recipientChildSessionId: RECIPIENT, hopCount: 1,
+    });
+    vi.spyOn(namespace.handle, "writeJson").mockRejectedValueOnce(new Error("counter write failed"));
+    const failed = allocate();
+    const next = allocate();
+    await expect(failed).rejects.toThrow("counter write failed");
+    await expect(next).resolves.toMatchObject({ ok: true, envelope: { treeSequence: 2 } });
+    await expect(mailbox.enqueue({ ...original[0]!, id: "new-storage-id" })).resolves.toMatchObject({ reason: "duplicate-message" });
+    const reloaded = new A2AAgentMessageMailbox(namespace.handle);
+    await expect(reloaded.peekWithDiagnostics(RECIPIENT)).resolves.toMatchObject({ entries: original, diagnostics: [] });
+  });
+
   it("keeps INPUT_REQUIRED delivery durable and derives the next causal hop after reload", async () => {
     const harness = createHarness({
       route: routeFor(A2ATaskState.INPUT_REQUIRED),
