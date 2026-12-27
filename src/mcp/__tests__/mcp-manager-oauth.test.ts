@@ -353,6 +353,22 @@ describe("remote authorization lifecycle", () => {
     expect(JSON.parse(secretStore.get("mcp.oauth.index")!)).toEqual({ [config.id]: keyOf(config) });
   });
 
+  it("does not reconcile grants or start a client when shutdown interrupts the boot read", async () => {
+    const owner = manager();
+    const boot = owner.connectAll({ boot: true });
+    await owner.disconnectAll();
+    await expect(boot).resolves.toEqual({ connected: [], failed: [] });
+    expect(secrets.canStoreEncrypted).not.toHaveBeenCalled();
+    expect(harness.clients).toHaveLength(0);
+  });
+
+  it("only reconciles a verified empty configuration on Windows at boot", async () => {
+    await writeFile(path, JSON.stringify({ servers: [] }));
+    await manager().connectAll({ boot: true });
+    expect(secrets.getSecret).toHaveBeenCalledTimes(process.platform === "win32" ? 1 : 0);
+    if (process.platform === "win32") expect(secrets.getSecret).toHaveBeenCalledWith("mcp.oauth.index");
+  });
+
   it.each([
     ["a trailing comma", '{ "servers": [] , }'],
     ["an empty file", ""],
@@ -541,8 +557,7 @@ describe("remote authorization lifecycle", () => {
       secretStore.set(absentKey, "removed endpoint grant");
       for (let boot = 0; boot < 2; boot++) {
         const owner = manager();
-        await owner.loadFromConfig({ boot: true });
-        await owner.connectAll();
+        await owner.connectAll({ boot: true });
         await owner.disconnectAll();
         expect(secretStore.get(oldKey)).toBe("old endpoint grant");
         expect(secretStore.get(absentKey)).toBe("removed endpoint grant");

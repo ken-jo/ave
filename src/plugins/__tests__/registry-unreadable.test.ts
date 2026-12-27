@@ -2,10 +2,11 @@ import { mkdtempSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as homeTrust from "../../shared/ave-home-trust.js";
 import { preparePluginRegistryForBoot } from "../plugin-boot-recovery.js";
 import { resolvePluginPaths } from "../plugin-paths.js";
-import { isDamagedAveHomeInput, migratePluginRegistry, readPluginRegistryState, updatePluginRegistry, vouchedInstalledPluginIds } from "../registry.js";
+import { isDamagedAveHomeInput, migratePluginRegistry, readPluginRegistrySnapshot, readPluginRegistryState, updatePluginRegistry, vouchedInstalledPluginIds } from "../registry.js";
 import { makeTestPluginRuntime, servedAgentPluginsDocument, stopTestPluginRuntimes } from "./test-helpers.js";
 
 describe("a record of installed extensions that cannot be read", () => {
@@ -55,6 +56,34 @@ describe("a record of installed extensions that cannot be read", () => {
     expect(await readdir(join(pluginsRoot, "kept"))).toEqual(["plugin.json", "plugin.mjs"]);
     const { ino, mtimeMs } = await stat(registryPath);
     expect({ ino, mtimeMs }).toEqual(written);
+  });
+
+  it("uses a single verified read for initial discovery and checks again on a later status request", async () => {
+    await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }));
+    const runtime = makeTestPluginRuntime({ rootDir: root, registryPath, pluginsRoot });
+    const read = vi.spyOn(homeTrust, "readAveHomeInput");
+    try {
+      await runtime.load();
+      expect(read.mock.calls.filter(([path]) => path === registryPath)).toHaveLength(1);
+      await writeFile(registryPath, "{");
+      expect(await readPluginRegistryState(registryPath)).toBe("unreadable");
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("checks pending registry bytes for damage without admitting any of their entries", async () => {
+    const bytes = Buffer.from(JSON.stringify({ version: 1, plugins: [row()] }));
+    await writeFile(registryPath, bytes);
+    const read = vi.spyOn(homeTrust, "readAveHomeInput").mockResolvedValue({ status: "untrusted", bytes, reason: "home-refused" });
+    try {
+      expect(await readPluginRegistrySnapshot(registryPath)).toMatchObject({ pendingReview: true, plugins: [] });
+      expect(await readPluginRegistryState(registryPath)).toBe("pending-review");
+      await writeFile(registryPath, "{");
+      expect(await readPluginRegistrySnapshot(registryPath)).toBeUndefined();
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it("is told apart from an empty record and from a first start without one", async () => {

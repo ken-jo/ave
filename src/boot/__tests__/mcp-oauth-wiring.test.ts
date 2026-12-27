@@ -5,8 +5,7 @@ const capture = vi.hoisted(() => ({ connect: vi.fn(), disconnect: vi.fn(), args:
 vi.mock("../../mcp/mcp-manager.js", () => ({
   McpManager: class {
     constructor(...args: unknown[]) { capture.args = args; }
-    async loadFromConfig() { return [{ id: "local" }]; }
-    async connectAll() { await capture.connect(); }
+    async connectAll(options?: { boot?: boolean }) { await capture.connect(options); }
     async disconnectAll() { await capture.disconnect(); }
     async handlePolicyWithdrawal() {}
     async savedWriteFolders() { return ["E:\\shared"]; }
@@ -53,6 +52,7 @@ describe("remote authorization boot boundaries", () => {
       await register.mock.calls[0]?.[0]();
     });
     await wiring(true, register);
+    expect(capture.connect).toHaveBeenCalledWith({ boot: true });
     expect(capture.disconnect).toHaveBeenCalledOnce();
   });
 

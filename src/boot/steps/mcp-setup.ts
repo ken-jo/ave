@@ -56,11 +56,7 @@ export async function setupMcp(ctx: BootContext, registerDisconnect: (disconnect
     return mcpManager.disconnectAll();
   });
   try {
-    const configs = await mcpManager.loadFromConfig(process.platform === "win32" ? { boot: true } : undefined);
-    if (!stopped && (configs.length > 0 || process.platform === "win32")) {
-      await mcpManager.connectAll();
-      log.info("boot: MCP servers connected");
-    }
+    if (!stopped) await mcpManager.connectAll({ boot: true });
   } catch (err) {
     log.warn("boot: MCP initialization failed (non-fatal): %s", (err as Error).message);
   }

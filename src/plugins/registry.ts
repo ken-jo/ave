@@ -253,14 +253,21 @@ export async function readPluginRegistry(registryPath: string): Promise<PluginRe
  * that also waits for review is "unreadable", because approving it would not bring the extensions back.
  */
 export async function readPluginRegistryState(registryPath: string): Promise<PluginRegistryState> {
+  const registry = await readPluginRegistrySnapshot(registryPath);
+  return !registry ? "unreadable" : registry.pendingReview ? "pending-review" : "readable";
+}
+
+/** Discovery and status share the same damage check. Never return entries decoded from pending bytes. */
+export async function readPluginRegistrySnapshot(registryPath: string): Promise<PluginRegistry | undefined> {
   try {
-    if (!(await readPluginRegistry(registryPath)).pendingReview) return "readable";
+    const registry = await readPluginRegistry(registryPath);
+    if (!registry.pendingReview) return registry;
     const info = await stat(registryPath);
-    if (!info.isFile() || info.size > AVE_HOME_INPUT_MAX_BYTES) return "unreadable";
+    if (!info.isFile() || info.size > AVE_HOME_INPUT_MAX_BYTES) return undefined;
     decodePluginRegistry(await readFile(registryPath), registryPath);
-    return "pending-review";
+    return registry;
   } catch {
-    return "unreadable";
+    return undefined;
   }
 }
 
