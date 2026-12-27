@@ -3,7 +3,7 @@ import { dirname, join, win32 } from "node:path";
 import { findHostProgram, findWindowsImage, HostProgramNotFoundError, isWindowsBatchFile, resolveHostProgram } from "../shared/host-program-path.js";
 import { routeLocality } from "../shared/local-path-io.js";
 import { MCP_COMMAND_BATCH_FILE } from "../shared/mcp-error-code.js";
-import { resolveBundledUvBinaryPath, type BundledUvRuntimeOptions } from "../main/uv-runtime.js";
+import { assertPackagedManagedPythonEvidence, currentUvTarget, resolveBundledUvBinaryPath, type BundledUvRuntimeOptions } from "../main/uv-runtime.js";
 
 export interface StdioSpawnCommand {
   command: string;
@@ -44,6 +44,7 @@ export async function resolveContainedUvx(spawn: StdioSpawnCommand): Promise<Std
   const match = /^([a-z0-9-]+)==(\d+\.\d+\.\d+)$/u.exec(requirement);
   const entry = match && eventLoopEntries.get(match[1]);
   if (!entry) return spawn;
+  assertPackagedManagedPythonEvidence(currentUvTarget());
   const { MANAGED_PYTHON_VERSION, SELF_PIPE_SOURCE } = await import("../permissions/managed-python-worker.js");
   if (!MANAGED_PYTHON_VERSION) throw new Error("mcp-launcher-unavailable: Managed interpreter pin missing");
   // Install the host-owned loop before making any package code importable. Keep the

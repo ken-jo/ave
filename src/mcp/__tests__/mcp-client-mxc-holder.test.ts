@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   startTrusted: vi.fn(),
   jobHelperSpawn: vi.fn(),
   holderSpawn: vi.fn(),
+  assertPythonEvidence: vi.fn(),
   posixWrap: vi.fn(),
   lifecycleGate: undefined as ((key: WindowsExtensionKey, route: string) => void) | undefined,
   legacyTarget: undefined as (() => import("node:child_process").ChildProcess) | undefined,
@@ -93,7 +94,11 @@ vi.mock("../../permissions/os-sandbox.js", async (original) => ({
   cleanupSandboxAfterCommand: async () => undefined,
 }));
 
-vi.mock("../../main/uv-runtime.js", () => ({ resolveBundledUvBinaryPath: () => "C:\\ave\\uv.exe" }));
+vi.mock("../../main/uv-runtime.js", async original => ({
+  ...await original<typeof import("../../main/uv-runtime.js")>(),
+  resolveBundledUvBinaryPath: () => "C:\\ave\\uv.exe",
+  assertPackagedManagedPythonEvidence: state.assertPythonEvidence,
+}));
 const { McpClient } = await import("../mcp-client.js");
 const { windowsExtensionKey } = await import("../../permissions/windows-extension-lifecycle.js");
 const { ToolRegistry } = await import("../../tools/registry.js");
@@ -171,6 +176,7 @@ beforeEach(() => {
   state.startTrusted.mockReset();
   state.jobHelperSpawn.mockReset();
   state.holderSpawn.mockReset();
+  state.assertPythonEvidence.mockReset();
   state.posixWrap.mockReset();
   state.lifecycleGate = undefined;
   state.legacyTarget = undefined;
@@ -1281,18 +1287,27 @@ describe("MCP transport selection", () => {
 
 it.skipIf(process.arch !== "x64").each([
   { approved: true, args: ["mcp-server-git==2026.12.18"], adapt: true },
+  { approved: true, args: ["mcp-server-git==1.2.3"], adapt: true, unverified: true },
   { approved: false, args: ["mcp-server-git==2026.12.18"], adapt: false },
   { approved: true, args: ["mcp-server-git"], adapt: false },
   { approved: true, args: ["mcp-server-git==1.2.3", "--extra"], adapt: false },
   { approved: true, args: ["unrelated==1.2.3"], adapt: false },
-])("keeps the confined launcher scope and refuses fallback for $args (approved=$approved)", async ({ approved, args, adapt }) => {
+])("keeps the confined launcher scope and refuses fallback for $args (approved=$approved)", async ({ approved, args, adapt, unverified }) => {
   const substrate = windowsSubstrateFor({ windowsBuild: null, shellRequested: false, workerRequested: false, mcpRequested: true,
     mxc: { state: "checking" }, extensionMxc: { state: "available" } }, "proxy-only");
   setWindowsSandboxSubstrate(substrate, undefined, undefined, undefined, true);
   state.selected = false;
   state.holderSpawn.mockRejectedValueOnce(new Error("Native creation refused"));
   const mcp = client({ command: "uvx", args, sandboxEnabled: true }, undefined, undefined, { ownerApprovedMcp: approved });
-  await expect(mcp.connect()).rejects.toThrow("Native creation refused");
+  if (unverified) state.assertPythonEvidence.mockImplementationOnce(() => { throw new Error("Unverified runtime"); });
+  await expect(mcp.connect()).rejects.toThrow(unverified ? "Unverified runtime" : "Native creation refused");
+  expect(state.assertPythonEvidence).toHaveBeenCalledTimes(adapt ? 1 : 0);
+  expect(state.startTrusted).not.toHaveBeenCalled();
+  expect(state.jobHelperSpawn).not.toHaveBeenCalled();
+  if (unverified) {
+    expect(state.holderSpawn).not.toHaveBeenCalled();
+    return;
+  }
   expect(state.holderSpawn).toHaveBeenCalledTimes(1);
   const [input] = state.holderSpawn.mock.calls[0];
   expect(input).toMatchObject({ command: "C:\\ave\\uv.exe", requiresMcpHolder: true, allowRead: [], allowWrite: ["C:\\ave\\mcp\\fs\\sandbox"] });
@@ -1302,8 +1317,6 @@ it.skipIf(process.arch !== "x64").each([
       "--from", args[0], "python", "-I", "-S", "-B", "-c", expect.stringContaining(JSON.stringify(SELF_PIPE_SOURCE)), args[0], "mcp_server_git:main"]);
     expect(input.args[12]).not.toMatch(/[\0\r\n]/u);
   } else expect(input.args).toEqual(["tool", "run", ...args]);
-  expect(state.startTrusted).not.toHaveBeenCalled();
-  expect(state.jobHelperSpawn).not.toHaveBeenCalled();
 });
 
 it.each(["checking", "unavailable", "rejected", "create failure"] as const)(
