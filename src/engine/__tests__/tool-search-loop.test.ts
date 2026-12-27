@@ -1,4 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { PostTurnHookChain } from "../../hooks/post-turn-hook-chain.js";
+import type { SessionMetadata } from "../../memory/session-repository.js";
 
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams,
@@ -45,6 +47,7 @@ function makeLoop(opts: {
   inactivePluginIds?: Set<string>;
   extraMeetingTools?: number;
   listScheduleRunRecords?: () => ScheduleRunRecord[];
+  listedSkills?: () => { name: string; description: string }[];
 }): ConversationLoop {
   const toolRegistry = new ToolRegistry();
   toolRegistry.register(
@@ -63,6 +66,13 @@ function makeLoop(opts: {
     }),
   );
   toolRegistry.register(createCallTool());
+  if (opts.listedSkills) {
+    toolRegistry.register(createDynamicTool({
+      name: "skill_load", source: "builtin", category: "read", description: "Read a skill",
+      jsonSchema: { type: "object", properties: {} }, isReadOnly: () => true,
+      execute: async () => ({ output: "ok", isError: false }),
+    }));
+  }
   toolRegistry.register(
     readonlyPluginTool("meeting_start", "com.example.meeting"),
   );
@@ -100,6 +110,7 @@ function makeLoop(opts: {
     systemPromptBuilder: {
       build: () => "system",
       setToolScope: () => {},
+      listedSkills: opts.listedSkills,
     },
     toolRegistry,
     memoryManager: {
@@ -139,7 +150,8 @@ describe("ConversationLoop — eager active-plugin tool exposure (#1176)", () =>
         { type: "message_complete", stopReason: "end_turn" },
       ],
     ]);
-    const loop = makeLoop({ provider });
+    const listedSkills = vi.fn(() => []);
+    const loop = makeLoop({ provider, listedSkills });
     loop.deps.toolRegistry.register(createDynamicTool({
       name: "large_builtin", description: "x ".repeat(40_000), source: "builtin", category: "read", isReadOnly: () => true,
       jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "", isError: false }),
@@ -159,8 +171,33 @@ describe("ConversationLoop — eager active-plugin tool exposure (#1176)", () =>
         (m) => m.role === "tool_result" && m.toolName === TOOL_SEARCH_TOOL_NAME,
       );
     expect(searchCalls).toHaveLength(0);
+    expect(listedSkills).not.toHaveBeenCalled();
   });
 
+  it("keeps a reopened conversation's tools held back after its catalog shrinks, until a new conversation", async () => {
+    const first = makeLoop({ provider: new RecordingProvider(endTurnScript("ok")), extraMeetingTools: ENOUGH_TO_HOLD_BACK });
+    const { memoryManager } = first.deps;
+    let saved: SessionMetadata = { title: "Notes" };
+    Object.assign(memoryManager.sessions, {
+      loadSessionMetadata: () => saved,
+      saveSessionMetadata: async (_id: string, metadata: SessionMetadata) => { saved = metadata; },
+    });
+    first.deps.postTurnHookChain = new PostTurnHookChain({ memoryManager });
+    await first.runTurn("Take notes", undefined, undefined, { ...userKeyboardTurn() });
+    expect(first.extensionToolsHeldBack).toBe(true);
+    expect(saved.title).toBe("Notes");
+
+    const resumed = makeLoop({ provider: new RecordingProvider(endTurnScript("ok")) });
+    Object.assign(resumed.deps.memoryManager.sessions, {
+      loadSessionMetadata: () => saved,
+      loadSession: () => first.getHistory().getMessages(),
+      saveSession: async () => {},
+    });
+    expect(await resumed.loadSession(first.getSessionId())).toBe(true);
+    expect(resumed.resolveToolScope("").deferral).toBe(true);
+    await resumed.newConversation();
+    expect(resumed.resolveToolScope("").deferral).toBe(false);
+  });
 });
 
 describe("ConversationLoop — active/inactive plugin gating (#1176)", () => {
@@ -289,6 +326,20 @@ describe("ConversationLoop — the limit for extension tools", () => {
       meta?.scheduleRunId === undefined ? [] : [meta.scheduleRunId]))).toEqual([[], ["busy-result"]]);
     expect(JSON.stringify(requests[1]?.messages)).toContain("chat-busy");
     expect(requests[1]?.tools).toBeUndefined();
+  });
+
+  it("finalizes a skill-only lookup at the round cap just like a successful tool lookup", async () => {
+    const provider = new RecordingProvider([
+      [
+        { type: "tool_call", id: "search", name: TOOL_SEARCH_TOOL_NAME, input: { query: "changelog" } },
+        { type: "message_complete", stopReason: "tool_use" },
+      ],
+      ...endTurnScript("Found the skill"),
+    ]);
+    const loop = makeLoop({ provider, listedSkills: () => [{ name: "changelog", description: "Release notes" }] });
+    const result = await loop.runTurn("Find the changelog skill", undefined, undefined, { ...userKeyboardTurn(), maxRounds: 1 });
+    expect(result).toMatchObject({ text: "Found the skill", stopReason: "round-cap" });
+    expect(provider.observedToolNames).toHaveLength(2);
   });
 
   it("reports the lookup as a loop decision so the round it bought is attributable", async () => {

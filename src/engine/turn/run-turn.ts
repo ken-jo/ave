@@ -922,6 +922,7 @@ async function runTurnInSpan(
           isError: false,
         })),
         toolExposure: postTurnToolExposure,
+        extensionToolsHeldBack: self.extensionToolsHeldBack,
         route: subscriptionAuditRoute ?? routeResult.route,
         ...(isSubscriptionRuntime && result.subscriptionUsage.length > 0
           ? { subscriptionUsage: result.subscriptionUsage }

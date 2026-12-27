@@ -436,7 +436,7 @@ async function loadHeldSession(
     self.sessionPluginExpansions = 0;
     self.sessionActivatedPluginIds.clear();
     self.lastTurnScope = null;
-    self.extensionToolsHeldBack = false;
+    self.extensionToolsHeldBack = sessionMeta?.extensionToolsHeldBack === true;
     self.turnAdditionalDirectories = [];
     self.toolResultClearArmedAbove = 0;
     self.cutOffCompaction = undefined;
