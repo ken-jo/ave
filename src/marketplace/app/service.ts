@@ -2031,9 +2031,13 @@ export class MarketplaceService implements RetirementEntryLookup {
     }
     const installed = await this.installed(request.kind, request.name, "admission");
     const named = installed === null ? undefined : installed.sourceId === null ? null : this.viewSourceId(installed.sourceId);
-    if (!installed || named !== request.sourceId || installed.held && !installed.repairAllowed && !installed.removeAllowed) {
+    if (!installed || named !== request.sourceId) {
       const from = request.sourceId === null ? "without a source" : `from ${request.sourceId}`;
       throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${request.kind} ${request.name} is not installed ${from}`);
+    }
+    if (installed.held && !installed.repairAllowed && !installed.removeAllowed) {
+      throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery prevents removal",
+        installed.installsPaused && { detail: { reason: "installs-paused" } });
     }
     return this.uninstallStoredNow({ sourceId: installed.sourceId, kind: request.kind, name: request.name }, request.removeData === true, options);
   }

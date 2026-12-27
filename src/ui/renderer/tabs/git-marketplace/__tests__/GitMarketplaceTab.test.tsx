@@ -126,6 +126,27 @@ describe("GitMarketplaceTab browse", () => {
     expect(screen.getAllByRole("tab", { selected: true })).toEqual([screen.getByTestId("git-marketplace:installed")]);
   });
 
+  it("distinguishes an unreadable installed list from an empty one and keeps verified entries", async () => {
+    const entries = [entry("team", "mcp", "known-server", { state: { state: "installed", version: "1.0.0" } })];
+    const fake = fakeMarketplace({ sources: [team], entries });
+    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], marketplaceInventoryHeld: true });
+    try {
+      renderTab(fake);
+      fireEvent.click(await screen.findByTestId("git-marketplace:installed"));
+      expect(await screen.findByTestId("git-marketplace:inventory-unreadable")).toHaveTextContent("설치된 콘텐츠 목록을 읽지 못했습니다");
+      expect(await shownCards()).toEqual(["known-server"]);
+      entries.length = 0;
+      act(() => fake.emitCatalogChanged());
+      await waitFor(() => expect(screen.queryByTestId("git-marketplace:cards")).toBeNull());
+      expect(screen.queryByTestId("git-marketplace:empty")).toBeNull();
+      expect(screen.getByTestId("git-marketplace:inventory-unreadable")).toHaveAttribute("role", "alert");
+      act(() => applyInstalledContent({ fonts: [], routineTemplates: [], broken: [] }));
+      expect(await screen.findByTestId("git-marketplace:empty")).toHaveTextContent("일치하는 항목이 없습니다");
+    } finally {
+      act(() => resetInstalledContentForTests());
+    }
+  });
+
   it("has no updates tab without an update, and says so when the last one goes while it is open", async () => {
     const entries = [entry("team", "mcp", "old-server", { state: { state: "update", from: "1.0.0", to: "1.1.0" } })];
     const fake = fakeMarketplace({ sources: [team], entries });

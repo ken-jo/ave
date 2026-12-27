@@ -1,5 +1,6 @@
 import { isMcpAccessScope } from "../../mcp/stdio-access.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import { isPluginStartAwaitingAnswer } from "../../permissions/extension-start-consent.js";
 import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
 import { Tickets } from "../../marketplace/app/tickets.js";
@@ -127,6 +128,10 @@ export {
   validateThemePayload,
 };
 export type { SafeThemePayload };
+
+function missingPluginCode(pluginId: string) {
+  return isPluginStartAwaitingAnswer(pluginId) ? "plugin-start-awaiting-answer" : "no-such-plugin";
+}
 
 function pluginConfigError(
   error: string,
@@ -334,7 +339,8 @@ export async function setPluginEnabledState(deps: IpcDeps, pluginId: unknown, en
       );
     }
     if (message.startsWith("Plugin not found")) {
-      return pluginConfigError("no-such-plugin", `unknown plugin: ${pluginId}`);
+      const code = missingPluginCode(pluginId);
+      return pluginConfigError(code, code === "no-such-plugin" ? `unknown plugin: ${pluginId}` : "Extension start awaits an answer.");
     }
     if ((err as { code?: unknown }).code === "plugin-enable-deferred") {
       log.info(`plugin enabled-state change waits (${pluginId}): %s`, message);
@@ -462,7 +468,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   handleCall(CHANNELS.plugins.backgroundEffectsGet, ["pluginId"], async ({ pluginId }: { pluginId: unknown }) => {
     if (typeof pluginId !== "string" || pluginId.length === 0) return { ok: false, error: "invalid-plugin-id" };
     const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
-    if (!manifest) return { ok: false, error: "no-such-plugin" };
+    if (!manifest) return { ok: false, error: missingPluginCode(pluginId) };
     const store = deps.pluginBackgroundEffects;
     const subject = await store?.currentSubject(pluginId);
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
@@ -483,7 +489,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return { ok: false, error: "invalid-background-effects-request" };
     }
     const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
-    if (!manifest) return { ok: false, error: "no-such-plugin" };
+    if (!manifest) return { ok: false, error: missingPluginCode(pluginId) };
     const store = deps.pluginBackgroundEffects;
     const subject = await store?.currentSubject(pluginId);
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
@@ -1393,37 +1399,26 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       }
 
       const existing = await deps.mcpManager.getConfigs();
-      const existingIds = new Set(existing.map((s) => s.id));
+      const existingById = new Map(existing.map((server) => [server.id, server]));
       const results: Array<
         | { id: string; action: "added" | "skipped-conflict" | "overwritten"; reason?: string; warning?: string }
         | { id: string; action: "failed"; failure: ClaudeDesktopImportFailure; reason: string; warning?: string }
       > = [];
       for (const entry of dedupedEntries) {
-        const conflictedAtStart = existingIds.has(entry.id);
-        if (conflictedAtStart) {
-          if (policy === "skip") {
-            results.push({ id: entry.id, action: "skipped-conflict" });
-            continue;
-          }
-          try {
-            await deps.mcpManager.removeConfig(entry.id);
-            existingIds.delete(entry.id);
-          } catch (err) {
-            results.push({
-              id: entry.id,
-              action: "failed",
-              failure: importFailureKind(err),
-              reason: stripMcpErrorCode((err as Error).message ?? "remove failed"),
-            });
-            continue;
-          }
+        const previous = existingById.get(entry.id);
+        if (previous && policy !== "overwrite") {
+          results.push({ id: entry.id, action: "skipped-conflict" });
+          continue;
         }
         try {
-          const addResult = await deps.mcpManager.addConfig(entry.config);
-          existingIds.add(entry.id);
+          // An HTTP server has no isolation choice and its removal must retire the sign-in.
+          if (previous?.transport === "http") await deps.mcpManager.removeConfig(entry.id);
+          const addResult = previous?.transport === "stdio"
+            ? await deps.mcpManager.addConfig(entry.config, { replaceExisting: true, keepIsolation: "import" })
+            : await deps.mcpManager.addConfig(entry.config);
           results.push({
             id: entry.id,
-            action: conflictedAtStart ? "overwritten" : "added",
+            action: previous ? "overwritten" : "added",
             reason: addResult.connected ? undefined : addResult.warning,
             warning: entry.warning,
           });

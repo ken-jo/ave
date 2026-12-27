@@ -306,6 +306,12 @@ export function listPendingExtensionStarts(): readonly (PendingExtensionStart & 
   return [...entries.values()].map((entry) => ({ ...entry }));
 }
 
+/** Only a deferred child start can explain a missing plugin. A hook or worker waits independently. */
+export function isPluginStartAwaitingAnswer(pluginId: string): boolean {
+  const entry = entries.get(pluginChildStartKey(pluginId));
+  return entry?.kind === "plugin-child" && (entry.state === "pending" || entry.state === "asking");
+}
+
 /**
  * A sessionless site records its start here instead of running it. A declined start stays declined while it is the same start;
  * another identity under the same key is another start, so no earlier answer, open card or waiting consent covers it.

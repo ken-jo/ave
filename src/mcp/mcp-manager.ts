@@ -142,6 +142,16 @@ interface McpConfigFile {
 // The NUL prefix keeps withheld evidence outside the server-ID key space.
 const WITHHELD_OAUTH_PREFIX = "\0withheld:";
 
+/** Only the exact stored identifier can establish ownership for removal. */
+function bundledGrantOwner(serverId: string): BundledPackageRef | undefined {
+  try {
+    const parsed = parseBundledConfigId(serverId);
+    return parsed && bundledConfigId(parsed.packageRef, parsed.server) === serverId ? parsed.packageRef : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function preserveUnmatchedOAuthGrant(index: Record<string, string>, serverId: string, key: string): void {
   index[`${WITHHELD_OAUTH_PREFIX}${JSON.stringify([serverId, key])}`] = key;
 }
@@ -361,14 +371,18 @@ export class McpManager {
     const secrets = this.oauthPresentation?.secrets;
     if (!secrets) return false;
     const index = await this.readOAuthIndex(secrets);
-    return !index || [...Object.keys(index), ...this.bundledOAuthSessions.keys()]
-      .some((id) => this.bundledGrantRetired(id, "agent-plugin") && (name === undefined || parseBundledConfigId(id)?.packageRef.name === name));
+    return !index || [...Object.keys(index), ...this.bundledOAuthSessions.keys()].some((id) => {
+      const owner = bundledGrantOwner(id);
+      // An unknown owner cannot prove an empty inventory or identify a specific package.
+      if (!owner) return name === undefined && id.startsWith("bundled:");
+      return owner.kind === "agent-plugin" && (name === undefined || owner.name === name);
+    });
   }
 
   /** For files the person removes by name while no ledger lists them. */
   async revokeAgentPluginOAuth(name: string): Promise<void> {
-    await this.revokeRemovedBundledPackage({ kind: "agent-plugin", name });
-    if (await this.hasRetainedAgentPluginOAuth(name)) {
+    const completed = await this.revokeRemovedBundledPackage({ kind: "agent-plugin", name });
+    if (!completed || await this.hasRetainedAgentPluginOAuth(name)) {
       throw new MarketplaceError("PACKAGE_SIGN_IN_NOT_DELETED", "agent plugin sign-in could not be removed");
     }
   }
@@ -383,14 +397,28 @@ export class McpManager {
     return Promise.all([revoked, source ? this.reconcileBundledOAuthCredentials(kind, source) : undefined]).then(() => undefined);
   }
 
-  private revokeRemovedBundledPackage(packageRef: BundledPackageRef): Promise<void> {
-    const ofPackage = (serverId: string): boolean => {
-      let ref: ReturnType<typeof parseBundledConfigId>;
-      try { ref = parseBundledConfigId(serverId); }
-      catch { ref = null; }
-      return ref?.packageRef.kind === packageRef.kind && ref.packageRef.name === packageRef.name;
+  /** Include unrecognized ids: their grants cannot be deleted through another server's entry. */
+  private sharedOAuthKeys(index: Record<string, string>, additional: ReadonlyMap<string, string>): Set<string> {
+    const owners = new Map<string, string>();
+    const shared = new Set<string>([MCP_OAUTH_INDEX_KEY]);
+    const claim = (id: string, key: string) => {
+      const prior = owners.get(key);
+      if (prior !== undefined && prior !== id) shared.add(key);
+      owners.set(key, id);
     };
-    const keys = new Set<string>();
+    for (const [id, key] of Object.entries(index)) claim(id, key);
+    for (const [id, key] of additional) claim(id, key);
+    for (const [id, { session }] of this.bundledOAuthSessions) claim(id, session.credentialKey);
+    for (const [id, { session }] of this.oauthSessions) claim(id, session.credentialKey);
+    return shared;
+  }
+
+  private revokeRemovedBundledPackage(packageRef: BundledPackageRef): Promise<boolean> {
+    const ofPackage = (serverId: string): boolean => {
+      const owner = bundledGrantOwner(serverId);
+      return owner?.kind === packageRef.kind && owner.name === packageRef.name;
+    };
+    const retired = new Map<string, string>();
     for (const stableId of this.bundledAccessReviews.keys()) {
       if (ofPackage(stableId)) {
         this.bundledAccessReviews.delete(stableId);
@@ -398,26 +426,27 @@ export class McpManager {
       }
     }
     for (const stableId of [...this.bundledOAuthSessions.keys()]) {
-      if (ofPackage(stableId)) keys.add(this.retireBundledSession(stableId));
+      if (ofPackage(stableId)) retired.set(stableId, this.retireBundledSession(stableId));
     }
     const removal = `${packageRef.kind}/${packageRef.name}`;
+    let completed = !this.oauthPresentation;
     const work = this.queueOAuthStoreWork(async (secrets) => {
       const index = await this.readOAuthIndex(secrets);
-      let changed = false;
-      for (const [serverId, key] of Object.entries(index ?? {})) {
-        if (!ofPackage(serverId)) continue;
-        keys.add(key);
-        delete index![serverId];
-        changed = true;
-      }
+      if (!index) return;
+      const targets = Object.keys(index).filter(ofPackage);
+      const keys = new Set([...retired.values(), ...targets.map((id) => index[id])]);
+      const shared = this.sharedOAuthKeys(index, retired);
+      for (const key of keys) if (shared.has(key)) return;
       for (const key of keys) await secrets.deleteSecret(key);
-      if (changed) await this.writeOAuthIndex(secrets, index!);
+      for (const id of targets) delete index[id];
+      if (targets.length) await this.writeOAuthIndex(secrets, index);
+      completed = true;
     });
     this.pendingBundledRemovals.set(removal, work);
     void work.then(() => {
       if (this.pendingBundledRemovals.get(removal) === work) this.pendingBundledRemovals.delete(removal);
     });
-    return work;
+    return work.then(() => completed);
   }
 
   private retireBundledSession(stableId: string): string {
@@ -634,14 +663,17 @@ export class McpManager {
 
   private async saveMcpSelection(
     servers: McpServerConfig[], previous: McpSelection, changes: ReadonlyMap<string, string | null>,
-    packageUpdate?: { id: string; revision: McpPackageRevision },
+    packageUpdate?: { id: string; revision: McpPackageRevision | null },
     migration?: { recordsDigest?: string; keysToRetire: ReadonlySet<string> },
     beforeWrite?: () => void,
   ): Promise<McpSelection> {
     const ids = new Set(servers.map(({ id }) => id));
     const credentials = { ...previous.credentials };
     const packages = Object.fromEntries(Object.entries(previous.packages).filter(([id]) => ids.has(id)));
-    if (packageUpdate) {
+    if (packageUpdate?.revision === null) {
+      // A standalone import replaces the selected package, including its launch fingerprint.
+      delete packages[packageUpdate.id];
+    } else if (packageUpdate) {
       const config = servers.find(({ id }) => id === packageUpdate.id);
       if (!config || packageUpdate.revision.launchFingerprint !== mcpPackageLaunchFingerprint(config, packageUpdate.revision)) {
         throw new Error("MCP package does not match its launch");
@@ -1099,7 +1131,7 @@ export class McpManager {
     let parsed: unknown;
     try {
       const raw = await secrets.getSecret(MCP_OAUTH_INDEX_KEY);
-      if (!raw) return {};
+      if (raw === null) return {};
       parsed = JSON.parse(raw) as unknown;
     } catch {
       parsed = undefined;
@@ -1222,12 +1254,13 @@ export class McpManager {
       const inventory = await this.bundledInventory(kind, source);
       if (!inventory) return;
       this.deferredBundledReconciles.delete(kind);
+      const claims = new Map(inventory.declared);
       for (const [stableId, live] of this.bundledOAuthSessions) {
         if (!this.bundledGrantRetired(stableId, kind, inventory)) continue;
         const proof = await proveRemoval({
           kind: "record", key: stableId,
           read: (id) => this.bundledOAuthSessions.get(id)?.session.credentialKey,
-          erase: (id) => { this.retireBundledSession(id); },
+          erase: (id) => { claims.set(id, this.retireBundledSession(id)); },
         }, async () => {
           const current = await this.bundledInventory(kind, source);
           return !!current && this.bundledOAuthSessions.get(stableId) === live
@@ -1238,9 +1271,10 @@ export class McpManager {
       if (!await secrets.canStoreEncrypted()) return;
       const index = await this.readOAuthIndex(secrets);
       if (!index) return;
+      const shared = this.sharedOAuthKeys(index, claims);
       let changed = false;
       for (const [serverId, key] of Object.entries(index)) {
-        if (!this.bundledGrantRetired(serverId, kind, inventory)) continue;
+        if (shared.has(key) || !this.bundledGrantRetired(serverId, kind, inventory)) continue;
         const proof = await proveRemoval({
           kind: "credential", key, read: (slot) => secrets.getSecret(slot), erase: async (slot) => {
             await secrets.deleteSecret(slot);
@@ -1248,8 +1282,9 @@ export class McpManager {
           },
         }, async () => {
           const current = await this.bundledInventory(kind, source);
-          return !!current && this.bundledGrantRetired(serverId, kind, current)
-            && (await this.readOAuthIndex(secrets))?.[serverId] === key;
+          if (!current || !this.bundledGrantRetired(serverId, kind, current)) return false;
+          const latest = await this.readOAuthIndex(secrets);
+          return latest?.[serverId] === key && !this.sharedOAuthKeys(latest, current.declared).has(key);
         });
         if (!proof) continue;
         await removeContent(proof);
@@ -1264,16 +1299,13 @@ export class McpManager {
     });
   }
 
-  private bundledGrantRetired(serverId: string, kind: BundledPackageRef["kind"], inventory?: {
+  private bundledGrantRetired(serverId: string, kind: BundledPackageRef["kind"], inventory: {
     installed: ReadonlySet<string>; listed: ReadonlySet<string>; declared: Map<string, string>;
   }): boolean {
-    if (!serverId.startsWith("bundled:") || inventory?.declared.has(serverId)) return false;
-    let ref: ReturnType<typeof parseBundledConfigId>;
-    try { ref = parseBundledConfigId(serverId); }
-    catch { ref = null; }
-    if (usesWindowsMcpSelection(this.configPath) && !ref) return false;
-    if (ref && ref.packageRef.kind !== kind) return false;
-    return !(ref && inventory?.installed.has(ref.packageRef.name) && !inventory.listed.has(ref.packageRef.name));
+    if (inventory.declared.has(serverId)) return false;
+    const owner = bundledGrantOwner(serverId);
+    if (owner?.kind !== kind) return false;
+    return !inventory.installed.has(owner.name) || inventory.listed.has(owner.name);
   }
 
   private discardOAuthSession(serverId: string, session: McpOAuthSession): void {
@@ -2386,7 +2418,7 @@ export class McpManager {
     configs: McpServerConfig[] | undefined,
     changes: ReadonlyMap<string, string | null>,
     afterSave?: () => Promise<void>,
-    packageUpdate?: { id: string; revision: McpPackageRevision },
+    packageUpdate?: { id: string; revision: McpPackageRevision | null },
     beforeWrite?: () => void,
   ): Promise<McpSelection | undefined> {
     this.assertConfigRecoverable();
@@ -2776,7 +2808,7 @@ export class McpManager {
     return userServerFingerprint(definition) === userServerFingerprint(recorded);
   }
 
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both";
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" | "import";
     /** Approves the definition being saved as Settings does; throws when the person did not approve that one. */
     approve?: (saved: McpServerConfig) => void }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
@@ -2831,7 +2863,13 @@ export class McpManager {
           throw new Error(`[mcp-manager] ${t("be_mcpManager.serverIdAlreadyExists", { id: normalizedId })}`);
         }
         if (!exists && transaction?.replaceExisting) throw new Error("The previous MCP configuration is missing");
-        if (transaction?.keepIsolation && previous) {
+        const importing = transaction?.keepIsolation === "import";
+        if (importing) {
+          if (previous?.transport !== "stdio" || normalizedConfig.transport !== "stdio") {
+            throw new Error("mcp-trust-stale: Server changed during import");
+          }
+          normalizedConfig = withIsolationChoice(normalizedConfig, previous.sandboxEnabled);
+        } else if (transaction?.keepIsolation && previous) {
           const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath) : undefined;
           const recorded = selection !== undefined && Object.hasOwn(selection.packages, normalizedId)
             && selectedMcpPackageMatchesLaunch(selection, previous);
@@ -2843,7 +2881,7 @@ export class McpManager {
           }
         }
         // Off is given to one reviewed program, in Settings only.
-        if (requiresTrust && transaction?.approve && normalizedConfig.sandboxEnabled !== false && this.governance.leavesInstallsToUser()) {
+        if (!importing && requiresTrust && transaction?.approve && normalizedConfig.sandboxEnabled !== false && this.governance.leavesInstallsToUser()) {
           transaction.approve(normalizedConfig);
           trust = userServerFingerprint(normalizedConfig);
         }
@@ -2853,7 +2891,7 @@ export class McpManager {
         return this.commitServerMutation(updated, new Map([
           [serverApiKeySecretId(normalizedId), normalizedConfig.apiKey === undefined ? null : validatedApiKey(normalizedConfig.apiKey)],
           [userServerTrustSecretId(normalizedId), trust],
-        ]), transaction?.afterSave, packageUpdate);
+        ]), transaction?.afterSave, importing ? { id: normalizedId, revision: null } : packageUpdate);
       };
       try {
         await this.withConfigFileLock(save);

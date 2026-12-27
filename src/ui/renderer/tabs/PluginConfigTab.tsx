@@ -10,6 +10,7 @@ import { Separator } from "../../../components/ui/separator.js";
 import { Switch } from "../../../components/ui/switch.js";
 import { PLUGIN_CONFIG_SOURCE_CHANGED, sanitizePluginConfig, sanitizePluginConfigKey, type PluginConfigSourceToken } from "../../../shared/plugin-config.js";
 import { getApi } from "../api-client.js";
+import { formatIpcError } from "../format-ipc-error.js";
 import { getHostMarketplaceApi } from "../host-marketplace-api.js";
 import type {
   AveApi,
@@ -466,7 +467,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       try {
         const res = await getApi().setPluginEnabled(pluginId, nextEnabled);
         if (!res.ok) {
-          showBanner("error", res.message ?? t("pluginConfigTab.errorToggleEnabled"));
+          showBanner("error", formatIpcError(res.error, res.message ?? t("pluginConfigTab.errorToggleEnabled")));
           return { ok: false as const };
         }
         await refreshPlugins();

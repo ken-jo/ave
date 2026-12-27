@@ -1927,6 +1927,21 @@ describe("MarketplaceService", () => {
     expect(await listed()).toEqual([{ ...named, reinstallSourceId: undefined }]);
   });
 
+  it("explains a paused removal only for the matching installed identity", async () => {
+    const held = { kind: "skill", name: "review", version: null, sourceId: null, originCommit: null, held: true } as const;
+    const inventory = vi.spyOn(service as unknown as { installedAll(): Promise<InstalledRecord[]> }, "installedAll");
+    const request = { sourceId: null, kind: "skill", name: "review" } as const;
+    inventory.mockResolvedValue([{ ...held, installsPaused: true }]);
+    await expect(service.uninstall(request)).rejects.toMatchObject({
+      code: "PACKAGE_ID_CONFLICT", detail: { reason: "installs-paused" },
+    });
+    await expect(service.uninstall({ ...request, sourceId: "other" })).rejects.toMatchObject({
+      code: "PACKAGE_ID_CONFLICT", detail: undefined,
+    });
+    inventory.mockResolvedValue([held]);
+    await expect(service.uninstall(request)).rejects.toMatchObject({ code: "PACKAGE_ID_CONFLICT", detail: undefined });
+  });
+
   it("reinstalls a withheld package the organization requires, from the required source only", async () => {
     const acme = market();
     const beta = market("1.0.0", "beta-tools");

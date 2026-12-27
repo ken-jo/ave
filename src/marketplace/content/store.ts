@@ -622,7 +622,8 @@ export class ContentStore {
       if (state.state === "removed" || state.state === "settled" && !state.generation) return null;
       if (state.state === "replacing" || state.state === "settled" && state.pendingRollback
         || state.state !== "settled" && (!state.target.canRepair || expectedSelection)) {
-        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery prevents removal");
+        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery prevents removal",
+          this.hasRecoveryHold() ? { detail: { reason: this.restartEndsPause() ? "restart-ends-pause" : "installs-paused" } } : undefined);
       }
       const admission = await this.settingsAdmission(kind, name, expectedSelection === undefined);
       const validateSettingsSelection = admission?.validate;

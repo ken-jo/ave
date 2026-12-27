@@ -1669,6 +1669,18 @@ describe("PluginConfigTab — auth UI", () => {
     });
   });
 
+  it("shows the localized start question when toggling a waiting extension", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async () => [makePluginCard({ active: false, runtimeLoaded: false, loadStatus: "disabled" })]),
+      setPluginEnabled: vi.fn(async () => ({ ok: false, error: "plugin-start-awaiting-answer", message: "Backend detail" })),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    fireEvent.click(await screen.findByTestId("plugin-config:enabled-toggle:meeting"));
+    expect(await screen.findByText(t("formatIpcError.pluginStartAwaitingAnswer"))).toBeInTheDocument();
+    expect(screen.queryByText("Backend detail")).toBeNull();
+  });
+
   it("shows a kept switch-on as on and waiting, and a click takes it back", async () => {
     const pending = (enableKept: boolean) => makePluginCard({
       active: false, runtimeLoaded: false, loadStatus: enableKept ? "disabled" : "failed", enableKept,

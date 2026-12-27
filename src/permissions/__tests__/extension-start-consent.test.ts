@@ -18,7 +18,7 @@ import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import {
   __resetExtensionStartsForTest, deferExtensionStart, dropExtensionStart, dropPluginExtensionStarts, EXTENSION_START_CONSENT_REQUIRED_CODE, EXTENSION_START_GRANT_TTL_MS, extensionStartIdentity, listPendingExtensionStarts,
-  requestExtensionStartConsent, runExtensionStart, setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant, trustedWindowsDesktopOwner,
+  isPluginStartAwaitingAnswer, requestExtensionStartConsent, runExtensionStart, setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant, trustedWindowsDesktopOwner,
   type ExtensionStartAsker, type ExtensionStartAuthority, type PendingExtensionStart,
 } from "../extension-start-consent.js";
 import {
@@ -167,6 +167,7 @@ describe("extension start with no backend", () => {
     setExtensionStartAsker(asker);
     const retry = vi.fn(async () => undefined);
     deferExtensionStart(start("plugin-child:a", retry));
+    expect(isPluginStartAwaitingAnswer("a")).toBe(true);
     await settlePendingExtensionStarts(ATTENDED);
     deferExtensionStart(start("plugin-child:a", retry));
     await settlePendingExtensionStarts(ATTENDED);
@@ -175,6 +176,7 @@ describe("extension start with no backend", () => {
     expect(asker.notify).toHaveBeenCalledTimes(1);
     expect(asker.notify).toHaveBeenCalledWith(expect.objectContaining({ key: "plugin-child:a" }), "declined");
     expect(listPendingExtensionStarts().map((entry) => entry.state)).toEqual(["declined"]);
+    expect(isPluginStartAwaitingAnswer("a")).toBe(false);
     expect(gate("plugin-child:a", takeExtensionStartGrant("plugin-child:a"), true)).toBe(EXTENSION_START_CONSENT_REQUIRED_CODE);
   });
 
@@ -255,6 +257,7 @@ describe("extension start states a consent does not answer", () => {
     await expect(runExtensionStart(pending, undefined, run)).rejects.toThrow(EXTENSION_START_CONSENT_REQUIRED_CODE);
     expect(asker.ask).not.toHaveBeenCalled();
     expect(listPendingExtensionStarts()).toMatchObject([{ key: "worker:p/w", kind: "worker", state: "pending" }]);
+    expect(isPluginStartAwaitingAnswer("p")).toBe(false);
     await settlePendingExtensionStarts(ATTENDED);
     await expect(runExtensionStart(pending, undefined, run)).resolves.toBe("started");
     await expect(runExtensionStart(pending, undefined, run)).rejects.toThrow(EXTENSION_START_CONSENT_REQUIRED_CODE);

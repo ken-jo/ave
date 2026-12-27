@@ -8,6 +8,7 @@ import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-hom
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { mcpPackageLaunchFingerprint } from "../windows-mcp-selection.js";
+import { bundledConfigId } from "../bundled-credential.js";
 
 registerConfigurationOwner();
 
@@ -444,10 +445,51 @@ describe("remote authorization lifecycle", () => {
     expect(secretStore.has("mcp.oauth.updating")).toBe(false);
   });
 
+  it("removes only a named Agent Plugin's sign-in beside unrecognized and other package ids", async () => {
+    const owner = manager();
+    const target = bundledConfigId({ kind: "agent-plugin", name: "notes" }, "remote");
+    const kept = {
+      "bundled:{": "mcp.oauth.unidentified",
+      'bundled:["agent-plugin", "notes", "remote"]': "mcp.oauth.noncanonical",
+      [bundledConfigId({ kind: "plugin", name: "notes" }, "remote")]: "mcp.oauth.other-kind",
+      [bundledConfigId({ kind: "agent-plugin", name: "other" }, "remote")]: "mcp.oauth.other",
+    };
+    const index = { ...kept, [target]: "mcp.oauth.notes" };
+    secretStore.set("mcp.oauth.index", JSON.stringify(index));
+    for (const key of Object.values(index)) secretStore.set(key, "grant");
+    await owner.revokeAgentPluginOAuth("notes");
+    expect(secrets.deleteSecret).toHaveBeenCalledExactlyOnceWith("mcp.oauth.notes");
+    expect(JSON.parse(secretStore.get("mcp.oauth.index") ?? "null")).toEqual(kept);
+    expect(await owner.hasRetainedAgentPluginOAuth("notes")).toBe(false);
+    expect(await owner.hasRetainedAgentPluginOAuth("other")).toBe(true);
+    await owner.revokeAgentPluginOAuth("other");
+    expect(await owner.hasRetainedAgentPluginOAuth()).toBe(true);
+    expect(secrets.deleteSecret).not.toHaveBeenCalledWith("mcp.oauth.unidentified");
+  });
+
+  it.each(["unknown owner", "other server", "damaged index", "empty index"] as const)(
+    "holds a shared or unverifiable sign-in during named removal and inventory cleanup (%s)", async (reason) => {
+      const owner = manager();
+      const target = bundledConfigId({ kind: "agent-plugin", name: "notes" }, "remote");
+      const other = reason === "unknown owner" ? "bundled:{" : "other";
+      const key = "mcp.oauth.shared";
+      const raw = reason === "damaged index" ? "{" : reason === "empty index" ? "" : JSON.stringify({ [target]: key, [other]: key });
+      secretStore.set("mcp.oauth.index", raw);
+      secretStore.set(key, "grant");
+      await expect(owner.revokeAgentPluginOAuth("notes")).rejects.toMatchObject({ code: "PACKAGE_SIGN_IN_NOT_DELETED" });
+      owner.registerBundledCredentialSource("agent-plugin", { installedPackages: async () => new Set<string>(), list: () => [], reconnect: async () => {} });
+      await owner.disconnectAll();
+      expect(secrets.deleteSecret).not.toHaveBeenCalled();
+      expect(secretStore.get("mcp.oauth.index")).toBe(raw);
+      expect(secretStore.get(key)).toBe("grant");
+    },
+  );
+
   it("retires bundled grants only of packages gone from the installed set, or of servers a listed package dropped", async () => {
     const stableId = (name: string, server = "remote") => `bundled:${JSON.stringify(["plugin", name, server])}`;
     const index = { [stableId("active-kit")]: "mcp.oauth.active", [stableId("active-kit", "dropped")]: "mcp.oauth.dropped",
       [stableId("disabled-kit")]: "mcp.oauth.disabled", [stableId("removed-kit")]: "mcp.oauth.removed",
+      "bundled:{": "mcp.oauth.unidentified",
       [`bundled:${JSON.stringify(["agent-plugin", "other-kind", "remote"])}`]: "mcp.oauth.agent-kind", [config.id]: keyOf(config) };
     secretStore.set("mcp.oauth.index", JSON.stringify(index));
     for (const key of Object.values(index)) secretStore.set(key, "grant");
@@ -467,6 +509,7 @@ describe("remote authorization lifecycle", () => {
     expect(secretStore.has("mcp.oauth.dropped")).toBe(false);
     expect(secretStore.get("mcp.oauth.active")).toBe("grant");
     expect(secretStore.get("mcp.oauth.disabled")).toBe("grant");
+    expect(secretStore.get("mcp.oauth.unidentified")).toBe("grant");
     expect(secretStore.get("mcp.oauth.agent-kind")).toBe("grant");
     expect(secretStore.get(keyOf(config))).toBe("grant");
     const { [stableId("removed-kit")]: _removed, [stableId("active-kit", "dropped")]: _dropped, ...remaining } = index;

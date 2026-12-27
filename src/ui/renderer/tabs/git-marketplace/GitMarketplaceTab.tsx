@@ -1,4 +1,4 @@
-import { useInstalledContent } from "../../installed-content.js";
+import { useInstalledContent, useMarketplaceContentRecovery } from "../../installed-content.js";
 import { useAppSettingsControls, useSettingsDocumentRead, useSettingsEditor } from "../../context/SettingsEditorContext.js";
 import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -189,6 +189,8 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
   const [kind, setKind] = useState<PackageKind | null>(initialKind);
   const [sourceId, setSourceId] = useState<string | null>(null);
   const [installedOnly, setInstalledOnly] = useState(false);
+  const recovery = useMarketplaceContentRecovery();
+  const inventoryUnreadable = installedOnly && recovery === "inventory";
   const [updatesOnly, setUpdatesOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [sheet, setSheet] = useState<{ key: PackageKeyView; mode: "detail" | "update" } | null>(null);
@@ -710,10 +712,15 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                 {t("gitMarketplace.installedTab")}
               </button>
             </div>
+            {inventoryUnreadable && (
+              <p role="alert" className="text-micro text-destructive" data-testid="git-marketplace:inventory-unreadable">
+                {t("gitMarketplace.installedListUnreadable")}
+              </p>
+            )}
             {catalog === null ? (
               <p className="text-micro text-muted-foreground">{t("gitMarketplace.loading")}</p>
             ) : entries.length === 0 ? (
-              <EmptyState align="center" className="px-0 py-6" data-testid="git-marketplace:empty"
+              !inventoryUnreadable && <EmptyState align="center" className="px-0 py-6" data-testid="git-marketplace:empty"
                 title={sources.some((source) => source.status.state === "never-synced" || source.status.state === "syncing") ? t("gitMarketplace.emptySyncing")
                   : updatesOnly ? t("gitMarketplace.updates.none") : t("gitMarketplace.empty")} />
             ) : (

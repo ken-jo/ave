@@ -435,6 +435,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "contribution-trust-review-stale": "formatIpcError.contributionReviewStale",
   "unknown-plugin-id": "formatIpcError.unknownPluginId",
   "no-such-plugin": "formatIpcError.unknownPluginId",
+  "plugin-start-awaiting-answer": "formatIpcError.pluginStartAwaitingAnswer",
   "invalid-background-effects-request": "formatIpcError.invalidRequest",
   "background-effects-review-stale": "formatIpcError.contributionReviewStale",
   "background-effects-update-failed": "backgroundWork.saveFailed",

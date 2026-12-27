@@ -602,6 +602,23 @@ describe("ave:plugins:set-enabled", () => {
     expect(hostEventMock.emit).not.toHaveBeenCalled();
   });
 
+  it("names the outstanding start request until the deferred extension is removed", async () => {
+    const { deps } = await setup();
+    const { deferExtensionStart, dropExtensionStart, pluginChildStartKey } = await import("../../../permissions/extension-start-consent.js");
+    const key = pluginChildStartKey("ghost");
+    onTestFinished(() => dropExtensionStart(key));
+    deferExtensionStart({ key, identity: "fixture", kind: "plugin-child", label: "Ghost", cause: "no-backend" });
+    deps.pluginRuntime.getPluginManifest.mockReturnValue(undefined as never);
+    const waiting = { ok: false, error: "plugin-start-awaiting-answer" };
+    expect(await invoke("ave:plugins:set-enabled", "ghost", true)).toMatchObject(waiting);
+    expect(await invoke("ave:plugins:background-effects:get", "ghost")).toEqual(waiting);
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "ghost", reviewSha256: "a".repeat(64) }))
+      .toEqual(waiting);
+    expect(hostEventMock.emit).not.toHaveBeenCalled();
+    dropExtensionStart(key);
+    expect(await invoke("ave:plugins:background-effects:get", "ghost")).toEqual({ ok: false, error: "no-such-plugin" });
+  });
+
   it("rejects a non-string pluginId with invalid-plugin-id", async () => {
     await setup();
     const res = await invoke("ave:plugins:set-enabled", 42, false);
