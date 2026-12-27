@@ -17,6 +17,8 @@ const defaultSuites = defaultWindowsSuites(collected);
 const required = windowsRequiredSuites(root, defaultSuites);
 const times = JSON.parse(readFileSync(resolve(root, WINDOWS_TEST_TIMES), "utf8"));
 const PORTABLE = "src/ui/renderer/components/__tests__/ToolbarStatusPill.test.tsx";
+const CHANGED = "src/ui/renderer/components/ToolbarStatusPill.tsx";
+const SENSITIVE = "src/permissions/os-sandbox.ts";
 const PORTABLE_TOO = "src/ui/renderer/components/__tests__/TruncatedText.test.tsx";
 const tmp = mkdtempSync(join(process.env.AVE_TEST_TMP_ROOT ?? tmpdir(), "windows-requirements-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -78,7 +80,7 @@ describe("Windows-required suites", () => {
       "src/a/__tests__/support/gate.ts": "it.runIf(\n  isWindows,\n)(\"x\", () => {});\n" });
     expect(windowsRequiredSuites(base, [suite])).toEqual([]);
     expect(() => assertWindowsExclusionsPortable(base, [suite], [])).toThrow(suite);
-    expect(() => windowsDefaultSelection(base, [suite, "src/a/__tests__/other.test.ts"], "pull_request", traced(["src/a/__tests__/other.test.ts"])))
+    expect(() => windowsDefaultSelection(base, [suite, "src/a/__tests__/other.test.ts"], "pull_request", { ...traced(["src/a/__tests__/other.test.ts"]), changedPaths: [SENSITIVE] }))
       .toThrow("leaves out suites with Windows-only tests");
   });
 });
@@ -89,16 +91,22 @@ describe("Windows pull request selection", () => {
     ["an unrelated affected suite", [PORTABLE]],
     ["two affected suites", [PORTABLE, PORTABLE_TOO]],
     ["a required affected suite", [required[0] ?? ""]],
-  ])("always selects every Windows-required suite plus the affected suites (%s)", (_name, tests) => {
-    const selection = windowsDefaultSelection(root, defaultSuites, "pull_request", traced(tests));
-    const expected = defaultSuites.filter(file => required.includes(file) || tests.includes(file));
-    expect(selection).toEqual(expected);
-    expect(required.filter(file => !selection.includes(file))).toEqual([]);
+  ])("adds every Windows-required suite to the affected ones only for Windows-sensitive code (%s)", (_name, tests) => {
+    const select = (path: string) => windowsDefaultSelection(root, defaultSuites, "pull_request", { ...traced(tests), changedPaths: [CHANGED, path] });
+    for (const path of [SENSITIVE, "src/sandbox/engine.ts", "native/windows-job/src/main.rs", "src/shared/windows-boot-path-facts.ts", "src/tools/powershell-command.ts", "build/installer.nsis.nsh"]) {
+      expect(select(path), path).toEqual(defaultSuites.filter(file => required.includes(file) || tests.includes(file)));
+    }
+    expect(select("src/engine/auto-compact.ts")).toEqual(defaultSuites.filter(file => tests.includes(file)));
+  });
+
+  it("runs the Windows-required and the changed suites when the reach of a change is unknown", () => {
+    const plan: CiSuitePlan = { mode: "full", reason: "too many", tests: [], changedPaths: ["src/shared/ids.ts", PORTABLE] };
+    expect(windowsDefaultSelection(root, defaultSuites, "pull_request", plan)).toEqual(defaultSuites.filter(file => required.includes(file) || file === PORTABLE));
   });
 
   it("selects through test-only and integration plans", () => {
     const testOnly = { mode: "affected", reason: "test-only diff: changed test files", tests: [PORTABLE], testOnlyFiles: [PORTABLE] } as CiSuitePlan;
-    const integration = traced([PORTABLE], "pull_request", "pull request into integration/core; integration base: traced selection, strict fallback at the main boundary; traced");
+    const integration = { ...traced([PORTABLE], "pull_request", "pull request into integration/core; integration base: traced selection, strict fallback at the main boundary; traced"), changedPaths: [SENSITIVE] };
     for (const plan of [testOnly, integration]) {
       const selection = windowsDefaultSelection(root, defaultSuites, "pull_request", plan);
       expect(selection).toHaveLength(required.length + 1);
@@ -112,11 +120,12 @@ describe("Windows pull request selection", () => {
     ["a manual run", "workflow_dispatch", traced([PORTABLE])],
     ["an unset event", undefined, traced([PORTABLE])],
     ["a missing suite plan", "pull_request", null],
-    ["a full plan", "pull_request", { mode: "full", reason: "the pull request renames or copies files", tests: [] }],
+    ["a traced plan without its diff", "pull_request", traced([PORTABLE])],
+    ["a full plan without its diff", "pull_request", { mode: "full", reason: "the pull request renames or copies files", tests: [] }],
     ["a best-effort plan", "pull_request", traced([PORTABLE], null, "pull request into main; related test discovery failed")],
     ["a plan traced for another event", "pull_request", { ...traced([PORTABLE]), tracedEvent: "push" }],
-    ["an empty affected set", "pull_request", traced([])],
-    ["a repeated affected suite", "pull_request", traced([PORTABLE, PORTABLE])],
+    ["an empty affected set", "pull_request", { ...traced([]), changedPaths: [CHANGED] }],
+    ["a repeated affected suite", "pull_request", { ...traced([PORTABLE, PORTABLE]), changedPaths: [CHANGED] }],
   ] as const)("runs every default suite for %s", (_name, event, plan) => {
     expect(windowsDefaultSelection(root, defaultSuites, event, plan as CiSuitePlan | null)).toEqual(defaultSuites);
   });
@@ -130,12 +139,12 @@ describe("Windows pull request selection", () => {
         trackedTests: collected, mustRunTests: expandMustRunTests(mustRun, collected, paths), readText, baseRef: "main",
         discoverRelated: files => files.map(source => ({ source, tests: [PORTABLE] })),
       });
-      return { ...selected, reason: `pull request into main; ${selected.reason}`, ...(isTraced && { tracedEvent: "pull_request" as const }) };
+      return { ...selected, reason: `pull request into main; ${selected.reason}`, ...(isTraced && { tracedEvent: "pull_request" as const }), changedPaths: paths };
     };
 
     it.each([
       ["package.json"], ["bun.lock"], ["vitest.config.ts"], ["config/vitest.globalSetup.ts"], ["tsconfig.tests.json"],
-      ["src/__tests__/vitest-ave-home.ts"], ["src/__tests__/support/fixture-owner.ts"], ["test/renderer/setup.ts"], ["test/renderer/render-app.tsx"],
+      ["src/__tests__/vitest-ave-home.ts"],
       ["scripts/lib/windows-test-requirements.mjs"], [".github/workflows/ci.yml"],
     ])("runs every default suite when %s changes", (path) => {
       const suitePlan = plan([path]);
@@ -143,13 +152,18 @@ describe("Windows pull request selection", () => {
       expect(windowsDefaultSelection(root, defaultSuites, "pull_request", suitePlan)).toEqual(defaultSuites);
     });
 
-    it("narrows a traced source change to the required and affected suites", () => {
-      const suitePlan = plan(["src/ui/renderer/components/ToolbarStatusPill.tsx"]);
+    it.each(["src/__tests__/support/fixture-owner.ts", "test/renderer/setup.ts", "scripts/lib/packaged-boot-timeout.d.mts"])("keeps to the Windows-required suites when %s changes, which Linux runs in full", (path) => {
+      const suitePlan = plan([path]);
+      expect(suitePlan.mode).toBe("full");
+      expect(windowsDefaultSelection(root, defaultSuites, "pull_request", suitePlan)).toEqual(required);
+    });
+
+    it("narrows a traced source change to the affected suites", () => {
+      const suitePlan = plan([CHANGED]);
       expect(suitePlan.mode).toBe("affected");
       const selection = windowsDefaultSelection(root, defaultSuites, "pull_request", suitePlan);
       expect(selection).toContain(PORTABLE);
-      expect(required.filter(file => !selection.includes(file))).toEqual([]);
-      expect(selection.length).toBeLessThan(defaultSuites.length);
+      expect(selection).toEqual(defaultSuites.filter(file => suitePlan.tests.includes(file)));
     });
   });
 
@@ -159,7 +173,7 @@ describe("Windows pull request selection", () => {
       writeFileSync(path, text);
       return path;
     };
-    const plan = traced([PORTABLE]);
+    const plan = { ...traced([PORTABLE]), changedPaths: [CHANGED] };
     expect(readWindowsCiPlan(root, collected, write("valid.json", JSON.stringify(plan)))).toEqual(plan);
     expect(readWindowsCiPlan(root, collected, "")).toBeNull();
     expect(readWindowsCiPlan(root, collected, join(tmp, "absent.json"))).toBeNull();
@@ -170,14 +184,17 @@ describe("Windows pull request selection", () => {
 
   it("schedules the narrowed selection once and refuses a plan the shard cannot re-derive", () => {
     const path = join(tmp, "ci-plan.json");
-    writeFileSync(path, JSON.stringify(traced([PORTABLE])));
+    writeFileSync(path, JSON.stringify({ ...traced([PORTABLE]), changedPaths: [SENSITIVE] }));
     const selection = windowsDefaultSelection(root, defaultSuites, "pull_request", readWindowsCiPlan(root, collected, path));
-    const plan = planWindowsTests(collected, windowsTestDurations(times), [], selection);
-    const scheduled = WINDOWS_TEST_SHARDS.flatMap(shard => windowsShardFiles(plan, shard, root, [], "default", "pull_request", path));
+    const plan = planWindowsTests(collected, windowsTestDurations(times), [], selection, true);
+    expect(plan.shards.length).toBeLessThan(WINDOWS_TEST_SHARDS.length / 2);
+    const longest = (shards: typeof plan.shards) => Math.max(...shards.map(({ elapsedMs }) => elapsedMs));
+    expect(longest(plan.shards)).toBeLessThanOrEqual(longest(planWindowsTests(collected, windowsTestDurations(times), [], selection).shards));
+    const scheduled = plan.shards.map(({ id }) => id).flatMap(shard => windowsShardFiles(plan, shard, root, [], "default", "pull_request", path));
     expect(scheduled.sort()).toEqual([...required, PORTABLE].sort());
-    expect(() => windowsShardFiles(plan, 1, root, [], "default", "pull_request", join(tmp, "absent.json"))).toThrow("omits");
-    expect(() => windowsShardFiles(plan, 1, root, [], "default", "push", path)).toThrow("omits");
-    expect(() => windowsShardFiles(plan, 1, root, [], "default", "schedule", path)).toThrow("omits");
+    expect(() => windowsShardFiles(plan, 1, root, [], "default", "pull_request", join(tmp, "absent.json"))).toThrow("must have non-empty shards");
+    expect(() => windowsShardFiles(plan, 1, root, [], "default", "push", path)).toThrow("must have non-empty shards");
+    expect(() => windowsShardFiles(plan, 1, root, [], "default", "schedule", path)).toThrow("must have non-empty shards");
     const full = planWindowsTests(collected, windowsTestDurations(times), []);
     expect(() => windowsShardFiles(full, 1, root, [], "default", "pull_request", path)).toThrow("names an uncollected suite");
   });

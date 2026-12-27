@@ -899,13 +899,12 @@ it("checks the current attempt after Git driver discovery and before checkout re
       if (!opened.ok) throw new Error(opened.code);
       expect(opened.workspace.kind).toBe("git");
       const preparation = workspace.prepare(ref, autoStageOf("report"), 1, () => current);
-      try {
-        await within(discovering.promise, "driver discovery to pause before stage checkout", beforeUnblock);
-        current = false;
-      } finally {
-        release.resolve();
-        expect(await preparation).toMatchObject({ ok: false });
-      }
+      // Real git processes run before the discovery, so their speed does not decide the wait: a preparation that ends first does.
+      const endedEarly = preparation.then(result => { throw new Error(`the preparation ended before driver discovery: ${JSON.stringify(result)}`); });
+      await within(Promise.race([discovering.promise, endedEarly]), "driver discovery to pause before stage checkout");
+      current = false;
+      release.resolve();
+      expect(await preparation).toMatchObject({ ok: false });
       expect(resets).toEqual([]);
       expect(existsSync(join(opened.workspace.runRoot, stageDirName("report")))).toBe(false);
       expect(JSON.parse(readFileSync(join(opened.workspace.runRoot, RUN_FILE), "utf8")).stages).not.toHaveProperty("report");

@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readPlanFile } from "../verify-ci-shard-count.mjs";
 import { includeUnicodeHeadChunks, intersectTestOnlyFiles } from "./ci-test-only-selection.mjs";
+import { FULL_CHECK_GLOBAL_INPUT_FILES } from "./global-test-inputs.mjs";
 
 // A suite is Windows-required when its path names Windows, or when it or a
 // test-support module it imports gates tests to Windows. Every other suite runs
@@ -103,7 +104,25 @@ function matches(root, file, suites, patterns, multiline) {
   return hit;
 }
 
-/** The suites Windows runs on every pull request: Windows-named suites and suites gated to Windows directly or through test support. */
+// Changes that can move any result on Windows: dependencies, the test setup and the Windows runner itself.
+const EVERY_SUITE_INPUTS = [
+  ...FULL_CHECK_GLOBAL_INPUT_FILES,
+  ".github/actions/",
+  ".github/workflows/ci.yml",
+  "config/vitest",
+  "patches/",
+  "scripts/lib/windows-test-requirements.mjs",
+  "scripts/plan-windows-tests.ts",
+  "scripts/run-vitest-under-electron.mjs",
+  "scripts/run-windows-test-list.mjs",
+];
+// Code whose Windows behaviour is its own: permissions, isolation, native helpers and anything named for Windows.
+const WINDOWS_SENSITIVE_DIRECTORIES = ["native/", "src/permissions/", "src/plugins/isolation/", "src/sandbox/", "tools/mxc-probes/"];
+const WINDOWS_SENSITIVE_NAME = /windows|win32|mxc|sandbox|powershell|nsis|path-kind|\.(?:ps1|cmd|bat)$/iu;
+
+const startsWithAny = (path, prefixes) => prefixes.some(prefix => path === prefix || path.startsWith(prefix));
+
+/** The Windows-required suites: Windows-named suites and suites gated to Windows directly or through test support. */
 export function windowsRequiredSuites(root, suites) {
   const inventory = new Set(suites);
   return suites.filter(file => WINDOWS_PATH.test(file) || matches(root, file, inventory, WINDOWS_GATE, false));
@@ -118,20 +137,34 @@ export function assertWindowsExclusionsPortable(root, suites, selection) {
 }
 
 /** Whether the plan is of a pull request that changes test files only. */
-export function isTestOnlyPlan(plan) {
+function isTestOnlyPlan(plan) {
   return plan?.testOnlyFiles !== undefined;
 }
 
 /**
- * Pull requests with a traced or test-only affected plan run the Windows-required
- * suites plus the plan's affected suites, which include the must-run list. Every
- * other case runs every default suite.
+ * What a pull request runs on Windows. Pushes to main and scheduled and manual runs
+ * run every default suite, and so does a pull request whose diff is unresolved or
+ * touches an input of every suite.
+ *
+ * - A traced plan runs its affected suites, which include the must-run list. The
+ *   Windows-required suites join them when the change touches Windows-sensitive code.
+ * - A full plan does not say which suites the change reaches, only that they are many
+ *   or unknown. Linux runs them all; Windows runs the Windows-required suites and the
+ *   changed ones.
  */
 export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
-  if (eventName !== "pull_request" || plan?.mode !== "affected"
-    || (!plan.testOnlyFiles && plan.tracedEvent !== eventName)) return defaultSuites;
+  if (eventName !== "pull_request" || !plan) return defaultSuites;
   const impact = new Set(plan.tests);
-  if (impact.size === 0 || impact.size !== plan.tests.length) return defaultSuites;
+  if (impact.size !== plan.tests.length || (plan.mode === "affected" && impact.size === 0)) return defaultSuites;
+  if (!plan.testOnlyFiles) {
+    const changed = plan.changedPaths;
+    if (changed === undefined || changed.some(path => startsWithAny(path, EVERY_SUITE_INPUTS))) return defaultSuites;
+    if (plan.mode === "full") for (const path of changed) impact.add(path);
+    else if (plan.tracedEvent !== eventName) return defaultSuites;
+    else if (!changed.some(path => startsWithAny(path, WINDOWS_SENSITIVE_DIRECTORIES) || WINDOWS_SENSITIVE_NAME.test(path))) {
+      return [...includeUnicodeHeadChunks(defaultSuites.filter(file => impact.has(file)), defaultSuites)];
+    }
+  }
   const required = new Set(windowsRequiredSuites(root, defaultSuites));
   const selection = [...includeUnicodeHeadChunks(defaultSuites.filter(file => required.has(file) || impact.has(file)), defaultSuites)];
   assertWindowsExclusionsPortable(root, defaultSuites, selection);
@@ -141,6 +174,11 @@ export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
 /** The suites of that selection the shards run: of a test-only pull request only the changed ones. */
 export function windowsShardSuites(root, defaultSuites, eventName, plan) {
   return intersectTestOnlyFiles(windowsDefaultSelection(root, defaultSuites, eventName, plan), plan?.testOnlyFiles ?? null);
+}
+
+/** Whether the shards run fewer suites than the full matrix is made for, so they need fewer runners. */
+export function isNarrowedPlan(defaultSuites, suites, plan) {
+  return isTestOnlyPlan(plan) || suites.length < defaultSuites.length;
 }
 
 /** The pull request's suite plan, or null when it is missing, unreadable or names an uncollected suite. */

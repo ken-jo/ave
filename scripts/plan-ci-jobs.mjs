@@ -1,5 +1,5 @@
-// Select PR-skippable CI jobs from the diff and suite plan. Unresolved inputs,
-// full plans and non-PR events run every job that docs-impact/platform selection enables.
+// Select PR-skippable CI jobs from the diff and suite plan. Unresolved diffs
+// and non-PR events run every job that docs-impact/platform selection enables.
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -33,17 +33,21 @@ const PAYLOAD_PACKAGING_TRIGGERS = [
 ];
 const PAYLOAD_PACKAGING_NAME = /mxc-launcher-pins|check-mxc|fetch-mxc/iu;
 
-const NSIS_SMOKE_TRIGGERS = [
-  ...ARM64_PATH_KIND_TRIGGERS,
-  ...PAYLOAD_PACKAGING_TRIGGERS,
-  "build/",
-  "resources/",
+const DESKTOP_BOOT_TRIGGERS = [
   "src/app-entry.ts",
   "src/main.ts",
   "src/main/",
   "src/desktop-boot.ts",
   "src/boot.ts",
   "src/boot/",
+];
+
+const NSIS_SMOKE_TRIGGERS = [
+  ...ARM64_PATH_KIND_TRIGGERS,
+  ...PAYLOAD_PACKAGING_TRIGGERS,
+  "build/",
+  "resources/",
+  ...DESKTOP_BOOT_TRIGGERS,
   "src/lib/logger",
   "src/shared/ave-home",
   "src/shared/windows-boot-path-facts",
@@ -72,8 +76,7 @@ const SCRIPT_TEST_TRIGGERS = [
 ];
 
 const DEV_BOOT_TRIGGERS = [
-  "src/main/",
-  "src/boot/",
+  ...DESKTOP_BOOT_TRIGGERS,
   "src/preload/",
   "src/shared/",
   "src/ipc/",
@@ -152,8 +155,8 @@ function decodePlan(plan) {
 
 /**
  * Compute boolean selection flags for PR-skippable CI jobs.
- * Non-PR events, unresolved diffs, full/untraced plans and integration-base PRs
- * fail closed and run every job enabled by platformChecks / windowsTierTests.
+ * Non-PR events, unresolved diffs, untraced affected plans and integration-base PRs
+ * run every enabled job. A full suite plan still selects Windows jobs by path.
  */
 export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChecks, windowsTierTests }) {
   const preparation = platformChecks || windowsTierTests;
@@ -175,10 +178,9 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
 
   const decoded = decodePlan(plan);
   if (decoded === null) return allEnabled("the suite plan is unreadable");
-  if (decoded.mode === "full") return allEnabled("the full plan runs all enabled jobs");
-
+  const full = decoded.mode === "full";
   const testOnlyChanges = decoded.testOnlyChanges;
-  if (testOnlyChanges === undefined && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
+  if (!full && testOnlyChanges === undefined && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
 
   const globalInfra = changedPaths.find(path => startsWithAny(path, GLOBAL_JOB_INFRASTRUCTURE));
   if (globalInfra) return allEnabled(`${globalInfra} affects all CI jobs`);
@@ -191,12 +193,19 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
   const diffIsTestOnly = testOnlyChanges?.length === changedPathSet.size
     && testOnlyChanges.every(({ path }) => changedPathSet.has(path));
 
-  return {
+  // A suite plan is full when the tests a change reaches are unknown or too many. The Windows jobs
+  // below build, package and start the app, and the changed paths alone say whether they apply.
+  const windowsJobs = {
     windows_arm64_path_kind: platformChecks && anyMatch(ARM64_PATH_KIND_TRIGGERS, ARM64_PATH_KIND_NAME),
     windows_payload_packaging: preparation && anyMatch(PAYLOAD_PACKAGING_TRIGGERS, PAYLOAD_PACKAGING_NAME),
     windows_nsis_smoke: anyMatch(NSIS_SMOKE_TRIGGERS),
     windows_script_tests: preparation && anyMatch(SCRIPT_TEST_TRIGGERS, undefined, changedPaths),
     windows_dev_boot: preparation && anyMatch(DEV_BOOT_TRIGGERS),
+  };
+  if (full) return { ...allEnabled("the full plan runs all enabled jobs, Windows jobs by changed path"), ...windowsJobs };
+
+  return {
+    ...windowsJobs,
     background_ui: anyMatch(BACKGROUND_UI_TRIGGERS),
     linux_confinement_x64: platformChecks && anyMatch(LINUX_X64_TRIGGERS, LINUX_X64_NAME),
     packaged_smoke_linux: !diffIsTestOnly,
