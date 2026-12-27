@@ -928,12 +928,6 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       ...Object.keys(ledger?.legacySettings ?? {}),
     ]);
     const repairKeys = settings?.status === "missing" ? [] : settings?.repair?.keys() ?? [];
-    // An installed selection whose generation disappeared is evidence in the
-    // settings themselves, even when the only other files are catalogues.
-    // Once recorded for recovery it is held by name, as before.
-    const lostSelection = !established && Object.entries(selectors).some(([key, id]) =>
-      typeof id === "string" && !findSettingsRevision(ledger?.settingsRevisions ?? [], key, id)
-      && !recovery.has(key));
     const unresolvedSettings = unresolvedSelectors || [...recovery, ...repairKeys]
       .some((key) => !accountedKeys.has(key))
       || !established && (Object.keys(selectors).length > 0 || settings?.status === "unavailable"
@@ -948,7 +942,7 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
         ? source.withheld.has(request.sourceId) : source.withheld.size !== 0);
     // Only refreshMissingInventory can tell a lost Agent Plugin's sign-in from that of an ordinary MCP server.
     const retainedOAuth = "retainedOAuth" in request && request.retainedOAuth;
-    const complete = !payload && !sourceBlocked && !lostSelection && (established || !retainedOAuth)
+    const complete = !payload && !sourceBlocked && (established || !retainedOAuth)
       && (checkingPause || request.purpose === "inventory" || !unresolvedSettings)
       && (!sealing || recovery.size === 0)
       && (request.purpose !== "prune" && request.purpose !== "remove-source" || !ledger?.retiredPayloads.length)

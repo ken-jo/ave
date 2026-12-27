@@ -1349,7 +1349,7 @@ describe("content inventory loss", () => {
     }));
 
     // A package that left no name is not reported there, as beside no old snapshot.
-    it("names only the provider once a lost provider and skill were held and saved", () => withHome(async () => {
+    it.each([true, false])("names only the provider after losing a provider and skill (unknown payload: %s)", (unknown) => withHome(async () => {
       const key = `provider:${PROVIDER_PRESET.providerId}`;
       const files = [{ path: "SKILL.md", data: Buffer.from("---\nname: fixture-skill\ndescription: Fixture\n---\nText.\n"), executable: false }];
       const base = stagedProvider();
@@ -1362,9 +1362,14 @@ describe("content inventory loss", () => {
       await fs.rm(packages(), { recursive: true });
       await fs.mkdir(packages());
       await oldSnapshot();
+      const untracked = join(packages(), "notes.json");
+      if (unknown) await fs.writeFile(untracked, "{}");
       const first = await start();
-      expect(first.content.hasRecoveryHold()).toBe(true);
+      // Unexplained package bytes pause all installs. A missing UUID and
+      // source history alone are recoverable by name.
+      expect(first.content.hasRecoveryHold()).toBe(unknown);
       await first.settings.patch({ chat: { autoCompact: false } });
+      if (unknown) await fs.rm(untracked);
       for (let count = 0; count < 2; count++) {
         const { content, view } = await start();
         expect(view.marketplaceRecoveryPackages).toEqual([key]);
