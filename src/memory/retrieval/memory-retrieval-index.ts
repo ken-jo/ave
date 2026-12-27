@@ -484,13 +484,18 @@ export class MemoryRetrievalIndex {
     // With no title evidence, a single shared English body term is weak evidence.
     // Korean particles can leave just one matching word in a relevant note.
     // Preserve ties, pins and any stronger match. Check only bounded rows.
-    if (!korean && requested.size >= 2 && terms.length <= MAX_QUERY_TERMS && sorted.length > 1 && sorted.length <= MAX_QUERY_TERMS
+    if (requested.size >= 2 && terms.length <= MAX_QUERY_TERMS && terms.every((word) => /^[a-z]+$/i.test(word))
+      && sorted.length > 1 && sorted.length <= MAX_QUERY_TERMS
       && !sorted.some((hit) => hit.titleTerms?.split(" ").some((term) => requested.has(term)))) {
       const bodies = db.prepare(`SELECT body_terms AS words FROM notes_fts
         WHERE rowid IN (SELECT value FROM json_each(?)) AND length(CAST(body_terms AS BLOB)) <= 4096`)
         .all(JSON.stringify(sorted.map((hit) => hit.rowid))) as Array<{ words: string }>;
-      if (bodies.length === sorted.length && bodies.every(({ words }) =>
-        new Set(words.split(" ").filter((word) => requested.has(word))).size === 1)) {
+      const evidence = new Set<string>();
+      for (const { words } of bodies) {
+        for (const word of words.split(" ")) if (requested.has(word)) evidence.add(word);
+        if (evidence.size > 1) break;
+      }
+      if (bodies.length === sorted.length && evidence.size === 1) {
         return sorted.filter((hit) => hit.score === best.score || hit.meta.pinned).map((hit) => hit.filename);
       }
     }

@@ -66,6 +66,12 @@ describe("automatic lexical memory ranking", () => {
     expect(select("자갈 모래")).toEqual(["강변", "화단"]);
   });
 
+  it("preserves notes that contribute different query words in their bodies", async () => {
+    await save("East", "quartz quartz quartz");
+    await save("West", "basalt clay rock");
+    expect(select("quartz basalt")).toContain("West");
+  });
+
   it("prunes weak English body hits while retaining tied leaders and ranking a matching pin before fallback pins", async () => {
     await save("East", "quartz quartz quartz rock");
     await save("West", "quartz quartz quartz sand");
