@@ -197,6 +197,7 @@ export async function queryLoop(
     vendorProvider?: LLMVendor;
     vendorModel?: string;
     modelSettings?: RunModelSettings;
+    finalSystemPrompt: string;
     finalToolSchemas: ToolSchema[];
     lookedUpToolNames: string[];
   }> {
@@ -280,6 +281,17 @@ export async function queryLoop(
       return withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
     };
     let toolSchemas: ToolSchema[] = rebuildTurnToolSchemas();
+    const refreshActivatedTools = () => {
+      scope.deferral = self.shouldDeferToolSchemas(scope.activePluginIds);
+      const next = rebuildTurnToolSchemas();
+      // When activation changes the list, update its source lines in the same request.
+      // Otherwise the next turn changes the cached prefix a second time.
+      if (scope.holdBuiltins && !scope.loadedToolNames &&
+        (next.length !== toolSchemas.length || next.some((tool, index) => tool.name !== toolSchemas[index]?.name))) {
+        systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
+      }
+      toolSchemas = next;
+    };
     const pluginActivationMessage = (content: string): string => {
       const loadedCount = toolSchemas.filter((tool) => self.deps.toolRegistry.findByName(tool.name)?.source !== "builtin").length;
       if (!scope.deferral) return t("be_conversationLoop.pluginToolsEager", { content, loadedCount });
@@ -345,6 +357,7 @@ export async function queryLoop(
         && servingVendorProvider === llmSettings.provider && servingVendorModel === model
         ? { modelSettings: turnModelSettings }
         : {}),
+      finalSystemPrompt: systemPrompt,
       finalToolSchemas: [...toolSchemas],
       lookedUpToolNames: [...new Set(lookedUpToolNamesForTurn)],
     });
@@ -459,8 +472,13 @@ export async function queryLoop(
     let pluginExpansions = 0;
     const lookedUpToolNamesForTurn: string[] = [];
     const offeredTools = (): OfferedTools => ({
-      loaded: toolSchemas,
+      loaded: toolSchemas.map(({ name, description }) => ({ name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool })),
       heldBack: toolsWithheld ? [] : self.deps.toolRegistry.getToolCatalogForScope(scope),
+      // Skill discovery reads the local catalog. Ordinary tool rounds never need it.
+      get skills() {
+        return !toolsWithheld && toolSchemas.some(({ name }) => name === "skill_load")
+          ? self.deps.systemPromptBuilder.listedSkills?.(scope) ?? [] : [];
+      },
       definition: (name) => toolsWithheld ? undefined : self.deps.toolRegistry.getHeldBackDefinition(name, scope),
     });
     const searchTools = (uses: ToolUseBlock[]) => {
@@ -1880,10 +1898,7 @@ export async function queryLoop(
       }
 
       const rebuiltAfterPlugin = pluginOutcome.activatedPluginIds.length > 0;
-      if (rebuiltAfterPlugin) {
-        scope.deferral = self.shouldDeferToolSchemas(scope.activePluginIds);
-        toolSchemas = rebuildTurnToolSchemas();
-      }
+      if (rebuiltAfterPlugin) refreshActivatedTools();
       for (const rr of pluginOutcome.results) {
         if (rr.hostRefused) refusedToolCalls += 1;
         // Eager activation exposes the full suite immediately; only deferred mode needs search guidance.
@@ -1911,14 +1926,14 @@ export async function queryLoop(
         .filter((toolUse) => toolUse.name === TOOL_SEARCH_TOOL).length;
       const searchOutcome = searchTools(pluginOutcome.remaining);
       toolUsesForExecutor = [...searchOutcome.remaining, ...deferredOrderedToolUses, ...unadvertisedToolUses];
-      const lookedUpThisRound = searchOutcome.lookedUpToolNames.length > 0;
+      const lookedUpThisRound = searchOutcome.answered > 0;
       if (requestedToolSearches > 0) {
         decide({
           kind: "tool_search",
           branch: lookedUpThisRound ? "found" : toolSearchesBefore >= MAX_TOOL_SEARCH_PER_TURN ? "cap" : "none",
           data: {
             requested: requestedToolSearches,
-            found: searchOutcome.lookedUpToolNames.length,
+            found: searchOutcome.answered,
             turnSearches: toolSearches,
             cap: MAX_TOOL_SEARCH_PER_TURN,
           },
@@ -1938,7 +1953,7 @@ export async function queryLoop(
         allToolCalls.push({ name: TOOL_SEARCH_TOOL, input: { query: name }, result: `definition:${name}` });
       }
 
-      // A round that only activated an extension or looked tools up gets its assistant-round budget back.
+      // A successful lookup or activation alone can still reach the cap finalizer. The assistant budget stays fixed.
       if (toolUsesForExecutor.length === 0) {
         const deliveredSomething =
           pluginOutcome.activatedPluginIds.length > 0 || lookedUpThisRound;
@@ -2144,10 +2159,7 @@ export async function queryLoop(
                 }
 
                 const rebuilt = outcome.activatedPluginIds.length > 0;
-                if (rebuilt) {
-                  scope.deferral = self.shouldDeferToolSchemas(scope.activePluginIds);
-                  toolSchemas = rebuildTurnToolSchemas();
-                }
+                if (rebuilt) refreshActivatedTools();
                 const result = outcome.results[0];
                 if (!result) return null;
                 const content = !result.is_error && rebuilt ? pluginActivationMessage(result.content) : result.content;

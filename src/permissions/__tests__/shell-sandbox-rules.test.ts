@@ -9,20 +9,25 @@ import { analysisLimitAnswer } from "../../__tests__/support/permission-lane.js"
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PermissionManager } from "../permission-manager.js";
+import { PermissionManager, type PermissionCheckContext } from "../permission-manager.js";
+import { withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
+import { refusedShellPrefix } from "../rules/shell-prefix-values.js";
+import { inspectShellCommand } from "../rules/literal-shell-inspection.js";
 import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
-import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, lookupApproval, recordApproval, __resetSessionStoreForTest } from "../user-approval-store.js";
+import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, lookupApproval, recordApproval, setApprovalConversationRootResolver, __resetSessionStoreForTest } from "../user-approval-store.js";
 import { runWithToolExecutionCwd } from "../../tools/execution-context.js";
 import { ToolExecutor } from "../../tools/executor.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { BashTool } from "../../tools/shell-tools.js";
+import { BashAstValidator } from "../../main/bash-ast-validator.js";
+import * as sandboxCapability from "../sandbox-capability.js";
 import { userPermissionContext } from "../../tools/__tests__/tool-context-fixture.js";
 import { VerdictCache } from "../reviewer/verdict-cache.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { buildIssuedHostShellExecutionPlan as buildHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { mxcShellCapability, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
-import { definitelyTraversesPowerShellRecursively, mayTraversePowerShellRecursively } from "../rules/powershell-exfiltration.js";
+import { definitelyTraversesPowerShellRecursively, inspectPowerShellCommand, inspectPowerShellPermissionPaths, mayTraversePowerShellRecursively, powerShellRuleShape } from "../rules/powershell-exfiltration.js";
 import { HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { SHELL_ANALYSIS_LIMITS } from "../../shared/shell-parser.js";
 
@@ -395,6 +400,7 @@ describe("shell confinement and escape rules", () => {
 });
 
 function executorWithDock(options: {
+  validatedCommand?: string;
   executionMode?: "host" | "sandbox";
   headless?: boolean;
   answer?: () => "allow-once" | "deny-once";
@@ -410,15 +416,191 @@ function executorWithDock(options: {
   });
   const nativeWebContents = { isDestroyed: () => false, send };
   gate = new ApprovalGate(testSurface(nativeWebContents));
-  const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
+  const validator = options.validatedCommand === undefined ? undefined : new BashAstValidator({ mode: "deny" });
+  const executor = new ToolExecutor(registry, undefined, manager, validator, gate, undefined);
   const executionMode = options.executionMode ?? "host";
   const input = executionMode === "host"
     ? { command: "printf ready", executionMode, justification: "Read the host environment" }
-    : { command: "printf ready" };
+    : { command: options.validatedCommand ?? "printf ready" };
   const permissionContext = options.headless === true ? { ...userPermissionContext(), headless: true } : userPermissionContext();
   const run = () => runWithToolExecutionCwd(dir, () => executor.executeAll([{ id: "retry", name: "bash", input }], { sessionId: "conversation", permissionContext }));
   return { run, requests, input, send };
 }
+
+describe("contained project work", () => {
+  const plan = () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" });
+  function projectCommand(command: string, extra: PermissionCheckContext = {}, dialect: "bash" | "powershell" = "bash") {
+    return manager.checkDetailed(dialect, "builtin", "shell", null, {
+      sessionId: "chat", trustOrigin: "llm-tool-arg", nativeToolLaunch: true, invocationCwd: dir, invocationSubject: { command },
+      ruleSubject: { kind: "shell", dialect, command, cwd: dir },
+      hostShellExecutionPlan: plan(), shellExecution: { runsSandboxed: true }, ...extra,
+    });
+  }
+
+  describe("PowerShell project tasks", () => {
+    const checkPS = (command: string, extra: PermissionCheckContext = {}) => projectCommand(command, extra, "powershell");
+    it.each(["npm test", "node build.js"])("retains opaque rule evidence for %s while distinguishing path uncertainty", command => {
+      expect(powerShellRuleShape(command)).toMatchObject({ ok: true, opaque: expect.any(String) });
+      expect(inspectPowerShellCommand(command, dir, undefined, plan())).toMatchObject({ outcome: "unproven", unregisteredProgramOnly: true });
+      expect(inspectPowerShellPermissionPaths(command, dir)).toMatchObject({ unproven: true, literalProgramArgv: command.split(" ") });
+      for (const mode of ["strict", "auto", "allow"] as const) {
+        manager.setMode(mode);
+        expect(checkPS(command)).toMatchObject({ decision: "allow", reasonCode: mode === "allow" ? "allow-mode" : "sandboxed-shell" });
+      }
+      manager.setMode("strict");
+      for (const action of ["ask", "deny"] as const) {
+        manager.setRules([withCurrentShellRuleVersion({ pattern: `PowerShell(${command})`, action })]);
+        expect(checkPS(command).decision).toBe(action);
+      }
+    });
+
+    it("keeps ambiguous execution, dynamic paths, unsupported arguments and other floors", () => {
+      for (const command of [
+        "./gradlew build", "nodejs build.js", "node0 build.js", "node.exe build.js", "npm.cmd test", "npm exec build", "npm test --future", "npx test",
+        "node $script", "$X file", "node *.js", "node .env", "node .git/config.js", "node ../script.js",
+        "python x.py --out ../z", "node https://example.invalid/file.js", "node build.js >output", "node build.js; npm test",
+        "& npm test", "npm test;", "npm test # note", "CI=1 npm test", "node -e 'run()'", "node build.js &",
+      ]) expect(checkPS(command).decision, command).not.toBe("allow");
+    });
+
+    it("binds a script to its own project and the issued Windows container route", () => {
+      const cwd = join(root, "second-project");
+      mkdirSync(cwd);
+      writeFileSync(join(cwd, "build.js"), "// project fixture");
+      const command = "node build.js";
+      const ruleSubject = { kind: "shell", dialect: "powershell", command, cwd } as const;
+      expect(checkPS(command, { invocationCwd: cwd, ruleSubject })).toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });
+      expect(checkPS(command, { invocationCwd: dir, ruleSubject }).decision).not.toBe("allow");
+      const hostShellExecutionPlan = buildHostShellExecutionPlan({
+        platform: "linux", requestedSandbox: true, shellSubstrate: "mxc",
+        activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture containment",
+          confines: { filesystem: true, process: true, network: true } },
+      });
+      expect(hostShellExecutionPlan.sandboxed).toBe(true);
+      expect(checkPS(command, { invocationCwd: cwd, ruleSubject, hostShellExecutionPlan }).decision).not.toBe("allow");
+    });
+
+    it("requires an issued confined plan and an attended first-party call", () => {
+      const command = "npm test";
+      setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
+      for (const extra of [
+        { headless: true }, { ownerUnattended: true }, { trustOrigin: "file-content" }, { sessionId: "child" },
+        { invocationSubject: { command, run_in_background: true } }, { nativeToolLaunch: undefined },
+        { hostShellExecutionPlan: { ...plan() } }, { hostShellExecutionPlan: undefined }, { shellExecution: { runsSandboxed: false } },
+      ] satisfies PermissionCheckContext[]) expect(checkPS(command, extra).decision, JSON.stringify(extra)).not.toBe("allow");
+    });
+  });
+
+  it("keeps other commands, patterns, indirect execution and sensitive or outside operands out of the exception", () => {
+    expect(projectCommand("cp source target").decision).toBe("allow");
+    for (const command of [
+      "cp *.txt folder", "mv {a,b} folder", "cp $src target", "cp source target >log", "cp source target && echo done",
+      "cp .env target", "mv source .env", "cp source .git/config", "cp .git/config target", "cp ../source target", "mv source ../target",
+      "truncate -s 0 target", "tee target", "unlink target", "install source target", "rm -f target",
+    ]) expect(projectCommand(command).decision, command).not.toBe("allow");
+  });
+
+  it.each(["strict", "auto", "allow"] as const)("retains the protective signals for sensitive and outside operands in %s", mode => {
+    manager.setMode(mode);
+    for (const command of ["cp .env target", "cp source .env", "mv source .git/config", "cp .git/config target", "mv source ../target"]) {
+      expect(projectCommand(command).pipelineRequest?.shell?.destructive, command).toBe(true);
+    }
+  });
+
+  it.each(["mv source target", "npm test", "node build.js", "./gradlew build"])("requires an attended, trusted, isolated foreground call for %s", command => {
+    expect(projectCommand(command).decision).toBe("allow");
+    setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
+    for (const extra of [
+      { headless: true }, { ownerUnattended: true }, { trustOrigin: "file-content" }, { sessionId: "child" },
+      { invocationSubject: { command, run_in_background: true } }, { nativeToolLaunch: undefined },
+      { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined },
+      { hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: windowsProxyOnlyCapability() }) },
+    ] satisfies PermissionCheckContext[]) {
+      expect(projectCommand(command, extra).decision, JSON.stringify(extra)).not.toBe("allow");
+    }
+    const release = withholdSessionAuthorityFor("chat");
+    try {
+      expect(projectCommand(command).decision).not.toBe("allow");
+    } finally {
+      release();
+    }
+  });
+
+  it("preserves deny and ask rules and the saved-rule ban", () => {
+    for (const name of ["cp", "mv"]) {
+      expect(refusedShellPrefix([name, "source", "target"], false)).toBe("destructive");
+      for (const action of ["deny", "ask"] as const) {
+        manager.setRules([withCurrentShellRuleVersion({ pattern: `Bash(${name} *)`, action })]);
+        expect(projectCommand(`${name} source target`).decision).toBe(action);
+      }
+    }
+    for (const action of ["deny", "ask"] as const) {
+      manager.setRules([withCurrentShellRuleVersion({ pattern: "Bash(npm test)", action })]);
+      expect(projectCommand("npm test").decision).toBe(action);
+    }
+  });
+
+  it("distinguishes unregistered programs from unsupported arguments, dynamic commands and launchers", () => {
+    for (const command of ["npm test", "node build.js", "./gradlew build"]) {
+      expect(inspectShellCommand(command, dir), command).toMatchObject({ outcome: "unproven", unregisteredProgramOnly: true });
+    }
+    for (const command of [
+      "cp --unknown a b", "./cp --unknown source target", "$X file", "node -e 'run()'", "node $(echo file)", "eval 'npm test'", "source file",
+      "xargs node", "find . -exec node build.js \\;", "npm exec build", "bash -c 'npm test'", "CI=1 npm test",
+      "cd sub && npm test", "mkdir x && npm test", "node build.js >output", "node build.js &", "ssh test", "wget test",
+    ]) expect(inspectShellCommand(command, dir), command).not.toHaveProperty("unregisteredProgramOnly");
+  });
+
+  it("limits project tasks to the exact local task forms, independently of other opaque runners", () => {
+    for (const name of ["npm", "pnpm", "yarn", "bun"]) {
+      for (const task of ["test", "run test", "run build"]) {
+        const command = `${name} ${task}`;
+        expect(projectCommand(command).decision, command).toBe("allow");
+      }
+    }
+    for (const command of [
+      "npm build", "npm run check", "npm test extra", "./npm test", "npm.cmd test", "yarnpkg test",
+      "deno test", "pipx test", "npx test", "bunx test", "uvx test", "corepack test",
+    ]) expect(projectCommand(command).decision, command).not.toBe("allow");
+  });
+
+  it.each(["strict", "auto"] as const)("keeps other signals and uncertain operands in %s", mode => {
+    manager.setMode(mode);
+    for (const command of [
+      "npm publish", "npm exec build", "npm test --script-shell=./e.sh", "node -e 'run()'", "CI=1 npm test",
+      "psql data.py", "./psql test", "awk code.js", "node inspect", "npx test", "./cp test", "./ssh test",
+      "cd sub && npm test", "mkdir x && npm test", "bash -c 'npm test'", "env npm test", "node *.js",
+      "node .env", "node .git/config", "node ../x.js", "python x.py --out ../z", "python x.py --out=../z",
+      "node /tmp/x.js", "./gradlew ../x", "node https://example.invalid/file.js", "ssh test", "wget test", "gh test",
+      "git reset --hard", "git clean -fd", "rm -r folder", "truncate target", "$X build", "./tool $(echo value)",
+    ]) expect(projectCommand(command).decision, command).not.toBe("allow");
+  });
+
+  it.each(["strict", "auto", "allow"] as const)("runs literal project work without a card in %s", async mode => {
+    manager.setMode(mode);
+    writeFileSync(join(dir, "source"), "project data");
+    writeFileSync(join(dir, "target"), "previous");
+    mkdirSync(join(dir, "folder"));
+    const issued = vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockReturnValue(plan());
+    const launch = vi.spyOn(BashTool.prototype, "execute").mockResolvedValue({ output: "ready", isError: false });
+    try {
+      const commands = [
+        "cp source new", "mv source target", "cp source folder", "mv folder renamed", "cp -n source target", "mv -f source target", "cp source target folder",
+        "npm test", "npm run build", "node build.js", "python x.py", "./gradlew build", "./scripts/check.sh",
+      ];
+      for (const command of commands) {
+        const { run, requests } = executorWithDock({ executionMode: "sandbox", validatedCommand: command, answer: () => "deny-once" });
+        const [result] = await run();
+        expect(requests, command).toHaveLength(0);
+        expect(result?.content, command).toBe("ready");
+      }
+      expect(launch).toHaveBeenCalledTimes(commands.length);
+    } finally {
+      launch.mockRestore();
+      issued.mockRestore();
+    }
+  });
+});
 
 describe("plain-shell invocation authorization", () => {
   it("reuses exact session approval for a host retry and keeps subsequent calls sandboxed", async () => {

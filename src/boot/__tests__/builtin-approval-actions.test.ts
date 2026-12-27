@@ -12,7 +12,7 @@ import { lintToolInputSchema } from "../../plugins/tool-schema-lint.js";
 import { tmpdir } from "node:os";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { BUILTIN_APPROVAL_ACTIONS } from "../../ui/renderer/components/permissions/builtin-approval-action.js";
-import { matchCatalog } from "../../engine/turn/on-demand-tools.js";
+import { matchCatalog } from "../../shared/catalog-match.js";
 import { toolInputErrors } from "../../tools/input-schema.js";
 import { isRecord } from "../../shared/is-record.js";
 import { BROWSER_CODE_METHODS } from "../../shared/browser-tools.js";

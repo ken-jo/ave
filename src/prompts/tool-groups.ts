@@ -1,4 +1,6 @@
+import { t } from "../i18n/index.js";
 import { neutralizeFenceClose } from "../shared/fence-sanitizer.js";
+import type { SourceLines } from "./source-lines.js";
 
 /** Lists tools by where they come from, so that text of an extension or MCP server never reads as Ave's own. */
 export interface ToolProvenanceEntry {
@@ -13,25 +15,29 @@ function toolProvenanceLabel(tool: ToolProvenanceEntry): string {
   return "builtin";
 }
 
+function groupBySource<T extends ToolProvenanceEntry>(entries: readonly T[]): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const entry of entries) {
+    const label = toolProvenanceLabel(entry);
+    groups.set(label, [...groups.get(label) ?? [], entry]);
+  }
+  return groups;
+}
+
 export function renderToolGroups<T extends ToolProvenanceEntry>(
   entries: readonly T[],
   renderEntry: (entry: T) => string,
 ): string[] {
-  const groups = new Map<string, T[]>();
-  for (const entry of entries) {
-    const label = toolProvenanceLabel(entry);
-    const group = groups.get(label) ?? [];
-    group.push(entry);
-    groups.set(label, group);
-  }
+  return [...groupBySource(entries)].flatMap(([label, group], index) => [...(index > 0 ? [""] : []), `### ${label}`, ...group.map(renderEntry)]);
+}
 
-  const lines: string[] = [];
-  for (const [label, group] of groups) {
-    if (lines.length > 0) lines.push("");
-    lines.push(`### ${label}`);
-    for (const entry of group) lines.push(renderEntry(entry));
-  }
-  return lines;
+/** A line for each held-back tool, by source. */
+export function toolSourceLines(entries: readonly (ToolProvenanceEntry & { name: string; description: string })[]): SourceLines[] {
+  return [...groupBySource(entries)].map(([source, group]) => ({
+    source,
+    lines: [`### ${source}`, ...group.map(({ name, description }) => `- **${name}**: ${description}`)].join("\n"),
+    names: [`### ${source}`, t("be_systemPromptBuilder.namesOnly"), group.map(({ name }) => name).join(", ")].join("\n"),
+  }));
 }
 
 export const definitionStart = (name: string): string => `<tool-definition name="${name}">`;

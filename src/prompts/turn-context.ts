@@ -30,6 +30,16 @@ const CLEARED_TEXT: Readonly<Record<string, string>> = {
   indexedKnowledge: "The earlier indexed knowledge no longer applies.",
 };
 
+/** What an item with one part for each source (`<item>:<source>`) lists. */
+const LISTED_BY_SOURCE: Readonly<Record<string, string>> = { skills: "skills", toolCatalog: "tools" };
+
+function clearedText(key: string): string | undefined {
+  const at = key.indexOf(":");
+  if (at < 0) return CLEARED_TEXT[key];
+  const listed = LISTED_BY_SOURCE[key.slice(0, at)];
+  return listed && `The earlier list of ${neutralizeFenceClose(key.slice(at + 1), "turn-context")} ${listed} no longer applies.`;
+}
+
 export interface RenderedTurnContext {
   /** The block to send, or undefined when nothing changed. */
   text: string | undefined;
@@ -56,7 +66,7 @@ export function renderTurnContext(
     if (!item.perTurn) emitted[item.key] = item.text;
   }
   for (const [key, value] of Object.entries(baseline)) {
-    const cleared = CLEARED_TEXT[key];
+    const cleared = clearedText(key);
     if (present.has(key) || value === "" || cleared === undefined) continue;
     lines.push(cleared);
     emitted[key] = "";

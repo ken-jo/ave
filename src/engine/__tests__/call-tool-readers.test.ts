@@ -133,7 +133,6 @@ async function refusedAndRerun(source: "builtin" | "mcp", through: boolean) {
   } as never);
   const toolRegistry = new ToolRegistry();
   toolRegistry.register(createToolSearchTool());
-  toolRegistry.register(createCallTool());
   registerHeldBackServer(toolRegistry);
   toolRegistry.register(createDynamicTool({
     name: "send_note", description: "Sends a note.", category: "network", pathFields: [],

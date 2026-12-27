@@ -319,8 +319,21 @@ another invocation actually observes the change.
 File, stdin and network indirection remain accepted content limits only after a
 registered grammar consumes the known outer command and all its literal
 operands. The host then does not read a script, manifest or input stream to
-predict effects. An unknown command or argument grammar remains unproven; there
-is no fallback for a script or build form outside its registered grammar.
+predict effects. An unregistered executable remains unproven for saved rules and
+host execution. For an isolated invocation in an attended local chat, the
+[decision tree](permission-decision-tree.md) permits a literal project program
+when only the executable lacks a grammar. The host checks each named path in
+the project and retains the independent network and protected-path checks.
+Unsupported arguments of a registered command remain unproven.
+
+Bash and Windows PowerShell each supply their own literal argument evidence.
+PowerShell also requires an issued MXC plan with pinned startup. Its static
+program keeps the opaque rule verdict while the path scan checks for separate
+uncertainty. Only a direct project task or file interpreter call with matching
+literal words can qualify. Aliases, executable paths, redirections and unresolved
+arguments keep their existing decisions. An extensionless path such as
+`./gradlew` does not identify the executable PowerShell would select.
+
 Runtime argv producers,
 including `xargs`, command-launching `find` forms, parallel runners and a
 PowerShell pipeline into `&` or `Start-Process`, are always unproven.
@@ -2581,6 +2594,8 @@ At execution, [file-access-policy.ts](../../src/tools/file-access-policy.ts) app
 
 The [structured transfer contract](architecture.md#structured-file-transfers) defines the absent exact destination, ownership, supported entries and cleanup limits. These tools add no shell exemption: recursive shell copying, archive creation and shell extraction remain denied. Guidance can recommend `copy_path` for supported copying or `extract_archive` for tar/gzip extraction; ZIP extraction and archive creation remain unavailable.
 
+When the host Bash path check refuses a recursive `cp` (including `-r`, `-R` and `-a`), the executor returns its `copy_path` guidance before asking for approval. Approval cannot make this copy run. Ordinary copies and the disposable container's existing traversal rules are unchanged.
+
 ## Policy Modes
 
 | Stored ID | Display name | Behavior |
@@ -2673,6 +2688,8 @@ The shared literal-body extractor retains bounded inspection of supported execut
 For confined shell invocations, unproven, destructive or upload evidence uses the ordinary mode/human route unless it establishes a separate forced floor from the decision tree. Critical deletion, project escape and mutations of protected control paths remain forced one-shot requests, without reviewer or remembered-grant reuse. Protected-path reads use the ordinary read or secret-read decision; the protected-path floor applies only to writes, creation and deletion, including shell commands proven to perform those effects. Host or escalated execution uses the ordinary mode/human route and may offer prefix rules.
 
 The shell evidence collector owns a shared implicit-target table for repository mutations, including configuration, remotes, refs and hooks. An implicit control write remains protected when the control directory is relocated. Explicit file targets still enter the same lexical/canonical path checks. A write operand with an unresolved variable, command substitution or glob may name a protected target and therefore supplies a forced protected-path floor. This concerns write targets, not arbitrary opaque program text or read operands. The deterministic exception uses the actual host-prepared environment; a manual terminal or guest route cannot borrow the controller process environment. A fully proven ordinary target follows the normal write policy, while unrelated parser or program uncertainty remains restrictive.
+
+For a [literal project transfer in Bash](permission-decision-tree.md), the ban on a reusable `cp` or `mv` rule alone does not make a single isolated invocation destructive. The host checks every source and the destination in their lexical, canonical and runtime spellings, including protected reads. This exception applies only in an attended local chat. It leaves the saved-rule check, direct destructive evidence and launch restrictions intact.
 
 ## Foreground And Headless Behavior
 

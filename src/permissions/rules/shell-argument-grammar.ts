@@ -2,7 +2,7 @@ import { canonicalPowerShellName, POWERSHELL_COMMAND_POLICIES } from "./powershe
 import { encodedPowerShellExecutionReason } from "./powershell-encoded-command.js";
 
 export type StaticArgvProof =
-  | { kind: "unproven" }
+  | { kind: "unproven"; unregisteredProgram?: true }
   | { kind: "static-complete"; changesState: boolean; dataOnly?: true }
   | { kind: "literal-evaluation"; payloadIndexes: readonly number[]; changesState: false };
 
@@ -19,6 +19,7 @@ interface ArgumentGrammar {
 }
 
 const UNPROVEN: StaticArgvProof = Object.freeze({ kind: "unproven" });
+const UNREGISTERED_PROGRAM: StaticArgvProof = Object.freeze({ kind: "unproven", unregisteredProgram: true });
 const PATH_FLAGS = ["-r", "-R", "-f", "-i", "-n", "-v", "-p", "-P", "-L", "-H", "--recursive", "--force", "--verbose", "--no-clobber"];
 const NATIVE_GRAMMARS: Readonly<Record<string, ArgumentGrammar>> = Object.freeze({
   ":": { maximum: 0 }, true: { maximum: 0 }, false: { maximum: 0 },
@@ -133,8 +134,12 @@ export function proveStaticArgv(argv: readonly (string | undefined)[], dialect: 
   const complete = (changesState = false): StaticArgvProof => ({ kind: "static-complete", changesState });
   const evaluation = (indexes: readonly number[]): StaticArgvProof => ({ kind: "literal-evaluation", payloadIndexes: indexes, changesState: false });
   if (argv.length === 0) return UNPROVEN;
+  // Without a grammar we cannot interpret switches, attached values, or command strings.
+  let plainWords = dialect === "bash" || !argv[0]?.includes("/");
   for (let index = 0; index < argv.length; index += 1) {
-    if (read(index) === undefined) return UNPROVEN;
+    const word = read(index);
+    if (word === undefined) return UNPROVEN;
+    plainWords &&= /^[\w.][\w./-]*$/u.test(word) && !word.split("/").includes("..");
   }
   if (encodedPowerShellExecutionReason(argv, raw) !== null) return UNPROVEN;
   const isQuoted = (index: number): boolean => /^["']/.test(raw?.[index] ?? "");
@@ -184,7 +189,10 @@ export function proveStaticArgv(argv: readonly (string | undefined)[], dialect: 
       }
       if (psName !== name && POWERSHELL_COMMAND_POLICIES[psName]?.native === undefined) return UNPROVEN;
     }
-    if (name === undefined) return UNPROVEN;
+    if (name === undefined) {
+      const base = program(original.split(/[\\/]/).at(-1) ?? "");
+      return plainWords && at === 0 && base && !Object.hasOwn(NATIVE_GRAMMARS, base) ? UNREGISTERED_PROGRAM : UNPROVEN;
+    }
     if (name === "env" || name === "command" || name === "exec" || name === "builtin") {
       if (name !== "env" && resolution !== "bash-command") return UNPROVEN;
       if (read(at + 1) === "--") at += 1;
@@ -226,7 +234,8 @@ export function proveStaticArgv(argv: readonly (string | undefined)[], dialect: 
     // No child interpreter has a registered grammar: argv cannot prove the
     // resolved installation or its adjacent and inherited startup inputs.
     const grammar = Object.hasOwn(NATIVE_GRAMMARS, name) ? NATIVE_GRAMMARS[name] : undefined;
-    if (grammar === undefined || !matchesOptions(at + 1, grammar)) return UNPROVEN;
+    if (grammar === undefined) return plainWords && at === 0 ? UNREGISTERED_PROGRAM : UNPROVEN;
+    if (!matchesOptions(at + 1, grammar)) return UNPROVEN;
     return complete(grammar.changesState === true);
   }
   return UNPROVEN;

@@ -150,11 +150,11 @@ describe("StdioTransport ordinary route", () => {
     using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     const fakeToken = (letter: string) => `ghp_${letter.repeat(40)}`;
     const output = [
-      "starting /home/fixtureUser/app",
-      "x".repeat(452), fakeToken("Q"),
+      "starting /home/testuser/app",
+      "x".repeat(455), fakeToken("Q"),
       "y".repeat(300), fakeToken("R"),
       "z".repeat(500), fakeToken("S"),
-      "w".repeat(455), "C:\\Users\\fixtureUser\\app: missing module",
+      "w".repeat(458), "C:\\Users\\testuser\\app: missing module",
     ].join(" ");
     const split = output.indexOf("QQQQ") + 18;
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-start-")));
@@ -206,7 +206,7 @@ describe("StdioTransport ordinary route", () => {
         expect(text).toContain("starting");
         expect(text).toContain("missing module");
       }
-      expect(text).not.toMatch(/fixtureUser|ghp_|Q{4}|R{4}|S{4}|y{100}/);
+      expect(text).not.toMatch(/testuser|ghp_|Q{4}|R{4}|S{4}|y{100}/);
       expect(text.length).toBeLessThanOrEqual(1_000);
       expect(scrubSecrets(output)).toHaveLength(120);
     } finally {
