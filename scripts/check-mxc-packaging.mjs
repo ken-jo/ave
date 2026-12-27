@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { currentMxcTarget, mxcLauncherForTarget, stageMxcLauncher, stageMxcSdkAddon } from "./fetch-mxc.mjs";
 import { verifyMxcSdkSource, verifyMxcSupervisorRuntime } from "./lib/mxc-sdk-integrity.mjs";
-import { assertPackagedLauncher, assertPackagedMxcSdk } from "./lib/mxc-sdk-packaging.mjs";
+import { assertMxcPackageSelection, assertPackagedLauncher, assertPackagedMxcSdk } from "./lib/mxc-sdk-packaging.mjs";
 import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json" };
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -73,13 +73,14 @@ export function packagingCheckConfiguration(sourcePackage, { project, electronCa
   };
 }
 
-export function assertNoPackagedBuildHeaders(resources) {
+export function assertNoPackagedBuildHeaders(resources, platform) {
   const asar = require("@electron/asar");
   const previousNoAsar = process.noAsar;
   let names;
   process.noAsar = true;
   try { names = asar.listPackage(path.join(resources, "app.asar")); }
   finally { process.noAsar = previousNoAsar; }
+  assertMxcPackageSelection(resources, platform, names);
   const unexpected = names.find((name) => /^[\\/]node_modules[\\/](?:node-pty[\\/]node_modules[\\/])?node-addon-api(?:[\\/]|$)/.test(name));
   if (unexpected) throw new Error(`Unexpected packaged build-only headers: ${unexpected}`);
   for (const relative of ["node-addon-api", "node-pty/node_modules/node-addon-api"]) {
@@ -166,7 +167,7 @@ async function main() {
         ? path.join(appOut, `${product}.app`, "Contents", "Resources") : path.join(appOut, "resources");
       if (platform === "darwin") assertPackagedMxcSdk(resources, arch, platform, true);
       else assertPackagedLauncher(resources, target);
-      assertNoPackagedBuildHeaders(resources);
+      assertNoPackagedBuildHeaders(resources, platform);
       const observation = { target, arch, passed: true, appOut, builderArguments: args.slice(1),
         buildHeaders: { sourcePresent: true, sourceVersion: sourceHeaders.version, packagedAbsent: true }, afterPackVerified: true };
       if (platform !== "win32") {

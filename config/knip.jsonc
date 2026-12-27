@@ -178,6 +178,8 @@
     // Resolved at runtime from the staged @microsoft/mxc-sdk package root by
     // createRequire in tools/mxc-probes/sdk-supervisor.mjs, not an Ave dependency.
     "koffi",
+    // Build-only source of the pinned Linux launcher, read as bytes by scripts/fetch-mxc.mjs.
+    "mxc-linux-launcher",
     // Electron's built-in archive-unaware fs module (no npm package). The
     // browser code sandbox uses it to prove app.asar is a physical file before
     // granting it to native Windows admission.

@@ -443,7 +443,7 @@ describe.runIf(NATIVE)("native macOS shell boundary", () => {
 });
 
 // Change this receipt only after verifying the native boundary against the new library.
-const VERIFIED_LIBRARY = "b99eba8c95bde9a104c025a17e077f71ad420c4ac58f873af41170e8ac848e3f";
+const VERIFIED_LIBRARY = "0aa11edcf0cfc02f03f95516818fd78e7c461c41799e32b89fd177267f88e338";
 it("requires new macOS boundary evidence when the sandbox library pin changes", () => {
   expect(pins.targets["darwin-arm64"].library.sha256).toBe(VERIFIED_LIBRARY);
 });

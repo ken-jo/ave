@@ -206,7 +206,11 @@ module.exports = async function afterPack(context) {
   const previousNoAsar = process.noAsar;
   process.noAsar = true;
   try {
-    assertPdfRuntimeEntries(listPackage(join(electronResourcesDir(context), "app.asar")));
+    const resources = electronResourcesDir(context);
+    const entries = listPackage(join(resources, "app.asar"));
+    assertPdfRuntimeEntries(entries);
+    const { assertMxcPackageSelection } = await import("./lib/mxc-sdk-packaging.mjs");
+    assertMxcPackageSelection(resources, context.electronPlatformName, entries);
   } finally {
     process.noAsar = previousNoAsar;
   }
@@ -238,7 +242,6 @@ module.exports = async function afterPack(context) {
     prunePackagedMxcSdk(electronResourcesDir(context), ARCH_DIR_BY_ENUM[context.arch], "darwin");
   } else {
     const resources = electronResourcesDir(context);
-    rmSync(join(resources, "app.asar.unpacked", "node_modules", "@microsoft", "mxc-sdk", "bin"), { recursive: true, force: true });
     if (context.electronPlatformName === "linux") {
       const { assertPackagedLauncher, stagePackagedLinuxShellFilter } = await import("./lib/mxc-sdk-packaging.mjs");
       const arch = ARCH_DIR_BY_ENUM[context.arch];

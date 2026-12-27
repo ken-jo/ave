@@ -4633,6 +4633,13 @@ own bwrap sandbox, started by Ave, with a network namespace that holds only
 extensions and hooks while its shells take the no-confinement floor. Settings
 shows the two lines separately, each with its own missing-package list.
 
+**Linux launcher version.** Both Linux architectures ship only `lxc-exec`
+from `@microsoft/mxc-sdk` 1.1.0, pinned via the build-only
+`mxc-linux-launcher` alias. Starting with 1.2.0, the launcher always waits
+for a live child via `--info-fd` and `--block-fd`. The recording step cannot
+satisfy that protocol. Linux packages exclude both SDK package trees.
+Windows and macOS use the 1.3.0 SDK. Each target has one pinned source.
+
 **Translation.** Ave writes the holder's bubblewrap request, as for a shell, and
 runs the pinned `lxc-exec` once with a private capture folder first on its
 `PATH`. That folder holds one file named `bwrap`, a byte copy of the pinned
@@ -4794,7 +4801,7 @@ By owner decision (2026-10-19, proxy-egress PR 9) a Bash or PowerShell tool
 command on Windows runs in its own Microsoft Execution Containers (MXC)
 BaseContainer when the host offers one.
 The shell path uses the MIT-licensed
-`wxc-exec.exe` launcher from `@microsoft/mxc-sdk` 1.1.0 at
+`wxc-exec.exe` launcher from `@microsoft/mxc-sdk` 1.3.0 at
 `<resources>/mxc/<arch>/wxc-exec.exe` (x64, arm64), staged at build time by
 `scripts/fetch-mxc.mjs` against `src/permissions/mxc-launcher-pins.json` (the
 npm tarball's SHA-512 and launcher SHA-256 under `targets.win32-x64` and `targets.win32-arm64`). The extension process primitive

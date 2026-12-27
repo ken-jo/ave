@@ -1,29 +1,34 @@
 {
   "package": "@microsoft/mxc-sdk",
-  "version": "1.1.0",
-  "tarballSha512Base64": "tSOPZ14ddCiXHc4hVNQp5Yi22HSQEfXh58Z4O/tLzERi+23rfRmMrJoxVK5jZYhlll68u4eF/UlQSaXWyUMj4w==",
+  "version": "1.3.0",
+  "tarballSha512Base64": "E8JQKWf3D5E82lvrNF6UiCyR5NDjK7jXOokg7zZWWGmDhLTHZJ1K67Xr7XKgpfWimKEn82UJDPPHqca2WWzQ2Q==",
   "licenseSha256": "d9a1b1e30d633d5732ea18e3cba9538d293ebc53e1a9e4e96ab739e0c5c4f1cb",
+  "linuxLauncher": {
+    "package": "mxc-linux-launcher",
+    "version": "1.1.0",
+    "tarballSha512Base64": "tSOPZ14ddCiXHc4hVNQp5Yi22HSQEfXh58Z4O/tLzERi+23rfRmMrJoxVK5jZYhlll68u4eF/UlQSaXWyUMj4w=="
+  },
   "targets": {
     "win32-x64": {
       "launcher": {
         "member": "bin/x64/wxc-exec.exe",
-        "sha256": "6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a"
+        "sha256": "99d697f3a29b16432ed6e53b339302acb554cf7750526a9815416e4311bc1bb5"
       }
     },
     "win32-arm64": {
       "launcher": {
         "member": "bin/arm64/wxc-exec.exe",
-        "sha256": "afbffebc7ba0ef06c6cd24eff0a3792db3e25faca388e4aaca092745ea328fd6"
+        "sha256": "328cc9bc9513a4091b0c35c630f698dd021804693589179646d6fe8d5730c912"
       }
     },
     "darwin-arm64": {
       "launcher": {
         "member": "bin/arm64/mxc-exec-mac",
-        "sha256": "4c68a4ff34ed14134a94a4312a8ec172bd2099dd26453e4a7893d91515f42687"
+        "sha256": "2933b56add7d9baf9fbc130ce60fea877bf00fe68833386a539f270c51e10fc9"
       },
       "library": {
         "member": "bin/arm64/libmxc_ffi.dylib",
-        "sha256": "b99eba8c95bde9a104c025a17e077f71ad420c4ac58f873af41170e8ac848e3f"
+        "sha256": "0aa11edcf0cfc02f03f95516818fd78e7c461c41799e32b89fd177267f88e338"
       }
     },
     "linux-x64": {
@@ -49,22 +54,23 @@
   },
   "sdk": {
     "versions": {
-      "@microsoft/mxc-sdk": "1.1.0",
+      "@microsoft/mxc-sdk": "1.3.0",
       "koffi": "3.3.8",
       "node-pty": "1.1.0",
       "semver": "7.8.5"
     },
     "files": {
-      "@microsoft/mxc-sdk/dist/bindings/native-error.js": "6ed76b025b3b5f43f74ddba5a13d8e362f79afc6b5f9515d19b2767e2abfeccc",
+      "@microsoft/mxc-sdk/dist/bindings/native-error.js": "75cab2b164637cdea08407313cdcedf5f53c7526b1d1c9da947de7b320e18233",
       "@microsoft/mxc-sdk/dist/bindings/native-function.js": "7885d42844d4133b93ddc0ad5d6cf3843c2fbea607e8303f45735a4632522249",
       "@microsoft/mxc-sdk/dist/bindings/native-stdio.js": "6d41e5ac3328739d3a970973d7fb35a605627ab19bd5f2458cb1f9042e533216",
       "@microsoft/mxc-sdk/dist/bindings/one-shot.js": "4d32c21f0af220f36daf658f117a25cb33103552deeae37a54127f2c612564f1",
-      "@microsoft/mxc-sdk/dist/bindings/probe.js": "d5bad3b77dd8dc0464f2e56a7b66429bf4d3882736987f6c3f998e5b785f196e",
-      "@microsoft/mxc-sdk/dist/bindings/process-container-pty.js": "c8ed5f6df376b9c68a5eb03df6764e520fdc5b62fb2ba3e8cd466e5438d17656",
-      "@microsoft/mxc-sdk/dist/bindings/pty.js": "25f2f5296be5f4b07e0bd34b97f9eb25748b3c6b3fef46f70cfd14845a69fd46",
-      "@microsoft/mxc-sdk/dist/bindings/run.js": "c50923441e768dd12edabe2ba9cbdac671bdf487a53ecd64b5253cd7d511115b",
-      "@microsoft/mxc-sdk/dist/bindings/state-aware.js": "966f8af342c84e0160cb65c84729c03094d48810e6b53b6134ee614e418737a1",
-      "@microsoft/mxc-sdk/dist/bindings/streaming.js": "c5d184d9d80efb165c0b665528d5aaeb217e253858b4b07b4faebf3b15f98070",
+      "@microsoft/mxc-sdk/dist/bindings/policy-preparation.js": "c8a465cea47fc6d2a6585d66cd7ebadaeac25e11bfe7d0dd8714acfbab832b66",
+      "@microsoft/mxc-sdk/dist/bindings/probe.js": "256b9b45145da766b9d71c76f132c75e6ad70c285905f7c5c432bd9187812675",
+      "@microsoft/mxc-sdk/dist/bindings/process-container-pty.js": "fb51ada27bfad68136383029b7941caec8ab7889bc9cb8497d0117a4a2d37688",
+      "@microsoft/mxc-sdk/dist/bindings/pty.js": "478a93d5aeaf94c7f74a059c5e1f391716cf3d792792c9a83632c6f279ac49e1",
+      "@microsoft/mxc-sdk/dist/bindings/run.js": "621ddb3a74edfe0ee2d79d4c15ca5d43e2214a7b8e9b640e3439df50c52b20a0",
+      "@microsoft/mxc-sdk/dist/bindings/state-aware.js": "b83a69ab4d0c24e0ca15de464af4bd5423be8cae6da67abcb57ead2484f8024a",
+      "@microsoft/mxc-sdk/dist/bindings/streaming.js": "c6efcb436a69f558ed7324e014548786243fae46a19995125f2c3667fd4ab915",
       "@microsoft/mxc-sdk/dist/bindings/telemetry-request-worker-entry.js": "e0ea4a2cf833f9fad533ea0cf135681d966050dfe7d22915ef212e5bd58f567d",
       "@microsoft/mxc-sdk/dist/bindings/telemetry-request-worker.js": "d082f2b0df8b37abab0f401c69341d34b4b8181ed71971cebe1a89747c686703",
       "@microsoft/mxc-sdk/dist/bindings/telemetry.js": "f8de844bfede604dd14ea3ba48363c1f278870a272095d2071610a49a84946c0",
@@ -76,20 +82,23 @@
       "@microsoft/mxc-sdk/dist/generated/v1_0_0/wire.js": "3c904cd224d02c562a7305765b9e070acf541a01336cafe97b6c4a4994fdee18",
       "@microsoft/mxc-sdk/dist/generated/v1_1_0_alpha/wire.js": "3c904cd224d02c562a7305765b9e070acf541a01336cafe97b6c4a4994fdee18",
       "@microsoft/mxc-sdk/dist/index.js": "99af094b40ee6bd118830ce34eebd211891b1c4879a2bff7f8e95e57d56172b6",
-      "@microsoft/mxc-sdk/dist/native-library.js": "bdde6c61ab2e2f486f20dadc1d5f88cdbb5642ee22e2b6793c62319f7c74e188",
+      "@microsoft/mxc-sdk/dist/native-library.js": "c26b4ab869bf3171bcdc3713b76e94c23206d8e2c48dc159177222a0f03a8f41",
       "@microsoft/mxc-sdk/dist/state-aware-helper.js": "ac4380d80bd3778586425de15d49992852d44c6a1c2c85f3114eccecba02e86b",
       "@microsoft/mxc-sdk/dist/v1/capture.js": "abcfb558f23550ba098d62ec8983f323d59e7da9f6b9aa82672149c1639cc760",
-      "@microsoft/mxc-sdk/dist/v1/container-process.js": "49fa8616f4e915cee3fb2d042d281f8360785a07f22d514b88a350b05cfc598b",
+      "@microsoft/mxc-sdk/dist/v1/container-process.js": "29c9a89fa7d1d7ab15c039eedd80df48b68a869bd338832ad1829cfe861fe048",
       "@microsoft/mxc-sdk/dist/v1/container.js": "bd35877f5217b962c50b7cfb3e380c525b1032b36a2d6ef6cf39d7d9daab660f",
       "@microsoft/mxc-sdk/dist/v1/contract-version.js": "b1e7dce6a347516470f5284640871d463642ea46c4f638a226d9163cbc8c5f13",
-      "@microsoft/mxc-sdk/dist/v1/dev/index.js": "4550ac8dd88460489da7a1eafedff5a275432d519bc30c2da42a9df9391cd06c",
-      "@microsoft/mxc-sdk/dist/v1/errors.js": "a43e8ae8e84f19cb21087465bbbe2425cd51157bd856045408337151ca27ebc4",
+      "@microsoft/mxc-sdk/dist/v1/dev/index.js": "f4abab5dab0a240949ad3ee8a5da8936b675a916b7b89011b0895698f73094e9",
+      "@microsoft/mxc-sdk/dist/v1/dev/json-duplicate-keys.js": "abaafa9f9e981daf9783fa816845d1c68bbb73d588ad6d935927412f618736ce",
+      "@microsoft/mxc-sdk/dist/v1/dev/policy-failures.js": "1b54387ad1de72d790d3794ca443203af8d216c202a8682bc69d07f3fef13abe",
+      "@microsoft/mxc-sdk/dist/v1/dev/policy-preparation.js": "e6fe169fd51a6b0087eb280dd41b3b6996352838ccca51dff217765ce74e8c5e",
+      "@microsoft/mxc-sdk/dist/v1/errors.js": "1b99eea67e70fb564d936f8d679709a0f161d21ab055bdee9dbf16041305c4a2",
       "@microsoft/mxc-sdk/dist/v1/index.js": "b5854b91895b446b8feb64441324ce1fe450f65c031677de62c6e0753fc73b0a",
       "@microsoft/mxc-sdk/dist/v1/lifecycle-types.js": "9352f8cd78bffa31d4a526bfffc12e34c1c795012587532af01086cf34e18b08",
       "@microsoft/mxc-sdk/dist/v1/lifecycle.js": "0cc15c6208b24a385e6a279b5ac9ef800dcf5b7238ba723c6c49390ec6b0c78c",
       "@microsoft/mxc-sdk/dist/v1/mxc-pty-process.js": "fa75b91edd208f21ed5889670f5ca4970ad491e4c3181c73bdb6beaf822bd79f",
       "@microsoft/mxc-sdk/dist/v1/operation-options.js": "f18a1a885f283c5414c68acb66a4d39a720537652a44d2635e82631106a8b4df",
-      "@microsoft/mxc-sdk/dist/v1/platform.js": "40732cdf3dc5d2988fb1040a50ddd20616e6780c0a085e3bdfd340a3610ef47e",
+      "@microsoft/mxc-sdk/dist/v1/platform.js": "16dd3d62165956090bbc03c4aa12249bcbda9e67e155f911a2dc26ac4b0a5797",
       "@microsoft/mxc-sdk/dist/v1/policy/filesystem.js": "728b466a5d990e99af423749328a244d4319144230ad79bf9d4c886c6ca9da24",
       "@microsoft/mxc-sdk/dist/v1/policy/index.js": "77cb1a3c628f663b4700156a0ab9d773a5f1aafb3193ea8fd63a62108990fede",
       "@microsoft/mxc-sdk/dist/v1/probe.js": "1f69e956a23c57a54f62dc50a6532c853ff7e466fe5833b1f92a690ef6504766",
@@ -145,7 +154,7 @@
       "@microsoft/mxc-sdk/node_modules/semver/ranges/subset.js": "ceb9eb6ed5bfc6c7ac7af7f47e5c3535444a4e66a0e2b58cdad4bd02a35d454d",
       "@microsoft/mxc-sdk/node_modules/semver/ranges/to-comparators.js": "6c5e966210cff270fa2850668aaf8460fac7759f8d99f282521ef7a78f4564e9",
       "@microsoft/mxc-sdk/node_modules/semver/ranges/valid.js": "5ef6f995af801868925940cf8df5735d565ebabb090b068695cae65218bcd3ac",
-      "@microsoft/mxc-sdk/package.json": "7fa5100766deadd1d3f85dbf796955125ac61b98d60c2ae23c0dd96c2ce1b4bc",
+      "@microsoft/mxc-sdk/package.json": "760ba30b4504f6ba74ff44cae973da28ec00a15649115f64b0e8045556bb3723",
       "koffi/cnoke.cjs": "d057ec6819a844ea9887869b3f3aa3c66c4446450cc3deba7192afa6b010e2c0",
       "koffi/index.cjs": "a200e15ec168d00cb3155794808a98243051c61dd7f6989c23c57ee220c918b9",
       "koffi/index.js": "34508972d2e18b79fd4a289943568a68bbaf18badd2e82a25c8deb1af27f6225",
@@ -183,7 +192,7 @@
         "@koromix/koffi-win32-x64/index.js": "f9991ec70a0f775487ffadc2461d69edd1555e3d9bf80de0bbdd2eec7d245c49",
         "@koromix/koffi-win32-x64/package.json": "6fc4f13090556fdcd14df90cbdc555d74e7d3bbb8c4337c5bcd90023a52e290b",
         "@koromix/koffi-win32-x64/win32_x64/koffi.node": "b3d02113959ead19111ce8f4042829f7fe8b88f9c829bdb333d93c2c7ef484e4",
-        "@microsoft/mxc-sdk/bin/x64/mxc_ffi.dll": "88909c26c793c7785bed67583202cd5f5d473bc1eb90b7a022f02a63201caf54",
+        "@microsoft/mxc-sdk/bin/x64/mxc_ffi.dll": "0d62024eff85addabefce4709e470c07981b298dedbc9cf8aebfe10c26574576",
         "@microsoft/mxc-sdk/bin/x64/wslcsdk.dll": "b17d70b14c0ade45b1430f01fad8433269f0536f7dee90c019b5f2daf3bc46c2",
         "node-pty/prebuilds/win32-x64/conpty.node": "ee8f4e6f4dad71939eecfda11de249400e34bfefe4c8b48af13f3b5476f4035b",
         "node-pty/prebuilds/win32-x64/conpty/OpenConsole.exe": "d1fe7faa62f9e955e2ac2371f95d7e5513df4d496255097158f979c94782c5fc",
@@ -197,7 +206,7 @@
         "@koromix/koffi-win32-arm64/index.js": "09f48691688c734d9e953d7b9c4e570e8ea909ff94ffabb75fc6a99249d8a50f",
         "@koromix/koffi-win32-arm64/package.json": "41aadc8ce4c61eaec35c232f5b281eeb1922a24092913983e02e0a88307767e6",
         "@koromix/koffi-win32-arm64/win32_arm64/koffi.node": "e6cfa89065f6c51b1cf809be544192e2e586e58e8a087fa6bda62f23de37634d",
-        "@microsoft/mxc-sdk/bin/arm64/mxc_ffi.dll": "61567181014a90466ba77a7ccc894e6292389dc911c541a5596712b70e614fdb",
+        "@microsoft/mxc-sdk/bin/arm64/mxc_ffi.dll": "abe17da7995f801012580072639659b9204fc009104ce9f5de6b059786920848",
         "@microsoft/mxc-sdk/bin/arm64/wslcsdk.dll": "5420d3219d9e06b7f4df74075ab7d95a6614052cce8164874d7bee5a68f71b63",
         "node-pty/prebuilds/win32-arm64/conpty.node": "25a06916c5cb1a3aac7acc401424d8e6a6a9e8eea441a3604cd657a0619555cd",
         "node-pty/prebuilds/win32-arm64/conpty/OpenConsole.exe": "b7763ba27e80d5e84f9e60d1368ec2ddb25dfd10283336c0c9f3f252d35cb2f8",
@@ -263,7 +272,7 @@
       },
       "@microsoft/mxc-sdk/package.json": {
         "name": "@microsoft/mxc-sdk",
-        "version": "1.1.0",
+        "version": "1.3.0",
         "exports": {
           ".": {
             "types": "./dist/index.d.ts",
