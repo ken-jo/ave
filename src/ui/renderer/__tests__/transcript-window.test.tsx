@@ -1516,7 +1516,11 @@ describe("transcript window", () => {
       expect(host.querySelector('[data-chat-entry-index="32"]')).toBeTruthy();
       expect(host.querySelector('[data-chat-entry-index="31"]')).toBeNull();
       observer.observe(host, { childList: true, subtree: true });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
       for (const words of [801, 850, 900]) mounted.rerender(draw(words));
+      // Flush the coalesced append while the observer still records every transient mount.
+      act(() => { vi.advanceTimersByTime(64); });
       expect(host.querySelector('[data-chat-entry-index="33"]')?.textContent?.length).toBeGreaterThan(4400);
       const rows = observer.takeRecords().flatMap(record => [...record.addedNodes])
         .filter((node): node is HTMLElement => node instanceof HTMLElement)
