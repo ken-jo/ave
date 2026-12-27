@@ -3,6 +3,11 @@
   "version": "1.3.0",
   "tarballSha512Base64": "E8JQKWf3D5E82lvrNF6UiCyR5NDjK7jXOokg7zZWWGmDhLTHZJ1K67Xr7XKgpfWimKEn82UJDPPHqca2WWzQ2Q==",
   "licenseSha256": "d9a1b1e30d633d5732ea18e3cba9538d293ebc53e1a9e4e96ab739e0c5c4f1cb",
+  "linuxLauncher": {
+    "package": "mxc-linux-launcher",
+    "version": "1.1.0",
+    "tarballSha512Base64": "tSOPZ14ddCiXHc4hVNQp5Yi22HSQEfXh58Z4O/tLzERi+23rfRmMrJoxVK5jZYhlll68u4eF/UlQSaXWyUMj4w=="
+  },
   "targets": {
     "win32-x64": {
       "launcher": {
@@ -29,21 +34,21 @@
     "linux-x64": {
       "launcher": {
         "member": "bin/x64/lxc-exec",
-        "sha256": "58f9477814526f002e99da1c3b6a4acd0b76305532c7ae4d8354fdcda9ad8ac8"
+        "sha256": "1c0ef66ef237405051747ff5bab0b3796932a7938137f516dc2c5f076756095a"
       },
       "library": {
         "member": "bin/x64/libmxc_ffi.so",
-        "sha256": "06313a6960fd90c0544e8caa277d912edbcff519853acb061c1fd67a6f8bc20b"
+        "sha256": "bf0762b450ddcd63ef6f6c3c9dd26f98007d643ee07e8ae0db559175e09a6ed9"
       }
     },
     "linux-arm64": {
       "launcher": {
         "member": "bin/arm64/lxc-exec",
-        "sha256": "547d3409c92ae17258841e8c76f81cd5cbc52411c123f376cbbacb8ea7937f64"
+        "sha256": "a95e210bce1fe937d7a8d1dd7edcc40befb6eef66715b0e8d2d96d04a14c81b7"
       },
       "library": {
         "member": "bin/arm64/libmxc_ffi.so",
-        "sha256": "0a8076274bace9fb65b1bd7023aeed4901d357b33e926216479347e9f1ab37ac"
+        "sha256": "09ad8fbd76280c468d999f8b48f301424d682cbad23d0364b8a45843fbf60374"
       }
     }
   },

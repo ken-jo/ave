@@ -230,6 +230,7 @@
     "lowlight": "3.3.0",
     "lucide-react": "^1.94.0",
     "minimizer-webpack-plugin": "^5.16.2",
+    "mxc-linux-launcher": "npm:@microsoft/mxc-sdk@1.1.0",
     "playwright": "^1.66.1",
     "postcss": "^8.5.35",
     "radix-ui": "^1.9.1",
@@ -316,6 +317,7 @@
       "!resources/uv{,/**/*}",
       "!resources/uv-runtime{,/**/*}",
       "!node_modules/@koromix/koffi-win32-*/**/*.{lib,exp}",
+      "!node_modules/mxc-linux-launcher{,/**/*}",
       "!node_modules/@microsoft/mxc-sdk/node_modules/.bin{,/**/*}",
       "!node_modules/@microsoft/mxc-sdk/bin/**/dotnet{,/**/*}",
       "!node_modules/@microsoft/mxc-sdk/bin/**/*.{exe,so,dylib}",
@@ -528,6 +530,7 @@
     "linux": {
       "files": [
         "package.json",
+        "!node_modules/@microsoft/mxc-sdk{,/**/*}",
         "!node_modules/onnxruntime-node/bin/napi-v6/!(linux){,/**/*}"
       ],
       "category": "Office",

@@ -7,7 +7,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { stageMxcSdkAddon } from "./fetch-mxc.mjs";
+import { mxcLauncherSource, stageMxcSdkAddon } from "./fetch-mxc.mjs";
 import { PACKAGE_RUNTIME_FIELDS, PTY_SOURCE_BUILD_DIRECTORIES } from "./lib/mxc-sdk-integrity.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,17 +58,18 @@ export async function generateMxcPins({ projectRoot = PROJECT_ROOT, pins, allowD
   const result = structuredClone(original);
   // Install the lockfile dependency tree first; nested dependency paths are intentional.
   const modules = path.join(projectRoot, "node_modules");
-  const archiveRoot = path.join(modules, original.package);
   const license = path.join(projectRoot, "resources/licenses/mxc/LICENSE.md");
   if (sha256(readFileSync(license)) !== original.licenseSha256) throw new Error("License trust anchor mismatch; review the archive and license pins explicitly");
   // Check the reviewed launcher anchors before observing new binaries.
   for (const [target, { launcher }] of Object.entries(original.targets)) {
-    if (target.startsWith("win32-") && sha256(sourceBytes(archiveRoot, launcher.member)) !== launcher.sha256) {
+    const archiveRoot = path.join(modules, mxcLauncherSource(target, original).package);
+    if ((target.startsWith("win32-") || target.startsWith("linux-")) && sha256(sourceBytes(archiveRoot, launcher.member)) !== launcher.sha256) {
       throw new Error(`Launcher trust anchor mismatch: ${target}; review the archive and launcher pins explicitly`);
     }
   }
   for (const [target, { launcher, library }] of Object.entries(result.targets)) {
     if (target.startsWith("win32-")) continue;
+    const archiveRoot = path.join(modules, mxcLauncherSource(target, original).package);
     launcher.sha256 = sha256(sourceBytes(archiveRoot, launcher.member));
     library.sha256 = sha256(sourceBytes(archiveRoot, library.member));
   }

@@ -6,6 +6,19 @@ import PINS from "../../src/permissions/mxc-launcher-pins.json" with { type: "js
 import LINUX_FILTER_PINS from "../../src/permissions/mxc-linux-seccomp-pins.json" with { type: "json" };
 import { mxcLauncherForTarget } from "../fetch-mxc.mjs";
 
+// Only Windows and macOS load the public SDK. The Linux build input must never ship as a package.
+export function assertMxcPackageSelection(resources, platform, entries) {
+  const excluded = [PINS.linuxLauncher.package];
+  if (platform === "linux") excluded.push(PINS.package);
+  for (const name of excluded) {
+    const directory = path.join(resources, "app.asar.unpacked", "node_modules", name);
+    const prefix = `/node_modules/${name}/`;
+    if (lstatSync(directory, { throwIfNoEntry: false }) || entries.some((entry) => `${entry.replaceAll("\\", "/")}/`.startsWith(prefix))) {
+      throw new Error(`Unexpected packaged SDK source on ${platform}: ${name}`);
+    }
+  }
+}
+
 export function assertPackagedLauncher(resources, target) {
   const pin = mxcLauncherForTarget(target);
   const directory = path.join(resources, "mxc", pin.arch);

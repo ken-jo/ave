@@ -51,7 +51,7 @@ export function copyMxcLauncherPackageInputs(projectRoot: string, target: Contai
       throw new Error("macOS before-pack inputs need the installed darwin koffi addon");
     }
   } else {
-    inputs.push(join("node_modules", PINS.package, PINS.targets[target].launcher.member));
+    inputs.push(join("node_modules", target.startsWith("linux-") ? PINS.linuxLauncher.package : PINS.package, PINS.targets[target].launcher.member));
   }
   for (const relative of inputs) {
     const destination = join(projectRoot, relative);

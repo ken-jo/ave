@@ -10,7 +10,7 @@ import { assertMxcSdkInventory, MxcIntegrityError, verifyMxcSdk, verifyMxcSdkSou
 import type { MxcSdkPins } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "../mxc-launcher-pins.json" with { type: "json" };
 // @ts-expect-error standalone packaging script has no declaration output
-import { assertPackagedLauncher } from "../../../scripts/lib/mxc-sdk-packaging.mjs";
+import { assertMxcPackageSelection, assertPackagedLauncher } from "../../../scripts/lib/mxc-sdk-packaging.mjs";
 
 const roots: string[] = [];
 
@@ -19,12 +19,24 @@ function createTemporaryDirectory(prefix: string) {
 }
 
 describe("packaged launcher inventory", () => {
+  it.each(["linux", "win32", "darwin"])("excludes build inputs from the %s archive and unpacked files", (platform) => {
+    const resources = createTemporaryDirectory(path.join(tmpdir(), "ave-sdk-selection-"));
+    roots.push(resources);
+    const sdk = [`/node_modules/${PINS.package}/index.js`];
+    if (platform === "linux") expect(() => assertMxcPackageSelection(resources, platform, sdk)).toThrow(/Unexpected packaged SDK source/u);
+    else expect(() => assertMxcPackageSelection(resources, platform, sdk)).not.toThrow();
+    const alias = PINS.linuxLauncher.package;
+    expect(() => assertMxcPackageSelection(resources, platform, [`\\node_modules\\${alias}\\package.json`])).toThrow(/Unexpected packaged SDK source/u);
+    mkdirSync(path.join(resources, "app.asar.unpacked", "node_modules", platform === "linux" ? PINS.package : alias), { recursive: true });
+    expect(() => assertMxcPackageSelection(resources, platform, [])).toThrow(/Unexpected packaged SDK source/u);
+  });
+
   it.each(Object.entries(PINS.targets))("verifies the regular file, hash and selected directory for %s", (target, { launcher }) => {
     const resources = createTemporaryDirectory(path.join(tmpdir(), "ave-launcher-packaging-"));
     roots.push(resources);
     const directory = path.join(resources, "mxc", path.basename(path.dirname(launcher.member)));
     const binary = path.join(directory, path.basename(launcher.member));
-    const installed = path.join("node_modules", PINS.package, launcher.member);
+    const installed = path.join("node_modules", target.startsWith("linux-") ? PINS.linuxLauncher.package : PINS.package, launcher.member);
     mkdirSync(directory, { recursive: true });
     expect(() => assertPackagedLauncher(resources, target)).toThrow(/launcher missing/u);
     copyFileSync(installed, binary);
@@ -413,6 +425,7 @@ describe("packaged supervisor runtime byte inventory", () => {
   it("lists the installed runtime versions in the packaged third-party notices", () => {
     const notices = readFileSync("THIRD-PARTY-NOTICES.md", "utf8");
     const inventory = notices.split("## @microsoft/mxc-sdk runtime dependency inventory")[1]?.split("\n---")[0];
+    expect(inventory).toContain(`**Linux:** ${PINS.linuxLauncher.version} (`);
     for (const [name, version] of Object.entries(PINS.sdk.versions)) {
       const label = name === PINS.package ? "Version" : name;
       expect(inventory).toContain(`**${label}:** ${version} (`);
