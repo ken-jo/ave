@@ -53,10 +53,14 @@ export function createTerminalReadTool(deps: TerminalReadToolDeps): Tool {
     category: "read",
     isReadOnly: () => true,
     parallelSafe: true,
-    // It only reads what terminal_run disclosed, so it waits in the deferred catalogue until the chat is bound to a host terminal pane.
-    deferredInSession: (sessionId) => {
-      const window = resolveSessionWindow(sessionId, deps);
-      return window === null || deps.boundSurface(window.windowId, sessionId)?.kind !== "terminal";
+    onDemand: {
+      when: t("be_terminalRead.when"),
+      searchWords: "terminal output pane block 터미널 출력 화면",
+      // It only reads what terminal_run disclosed, which needs a bound host terminal pane.
+      shownInSession: (sessionId) => {
+        const window = resolveSessionWindow(sessionId, deps);
+        return window !== null && deps.boundSurface(window.windowId, sessionId)?.kind === "terminal";
+      },
     },
     jsonSchema: {
       type: "object",

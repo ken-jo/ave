@@ -63,7 +63,8 @@ estimated token cost of exposing them eagerly:
   TPM cost in #1176 — for a small surface, eager is *cheaper* than paying the
   per-round discovery tax.
 - At or above the budget: switch to tool-level deferral. The model sees a
-  compact catalog and promotes only the selected tools needed for the turn.
+  compact catalog, looks a tool up with `tool_search` and calls it through
+  `call_tool`. The tool list itself never changes by a lookup.
 
 The budget is measured in **tokens**, not raw tool count. The MCP "Tools Tax"
 (eager schema injection, ~10k–60k tokens/turn in multi-server deployments) is a
@@ -85,9 +86,12 @@ The canonical loading model is:
    plugin/MCP tools not yet loaded are listed as compact `{name, description}`
    candidates in the turn context (written again only when the catalog changes,
    so the system prompt keeps its bytes for the conversation).
-4. **Loaded deferred**: in deferral mode, only builtins/meta-tools, explicitly
-   promoted tools (via `tool_search`), and current-scope carried-forward tools
-   are sent as full `tools[]` schemas to the provider.
+4. **Loaded deferred**: in deferral mode, only builtins/meta-tools and the tools
+   a fixed list names are sent as full `tools[]` schemas to the provider. A
+   looked-up definition is the text of a result, and nothing else is remembered.
+5. **Builtins on demand**: a builtin with `onDemand` is one line in the system
+   prompt instead of a schema, in every run a person attends. The turn context
+   brings its definition while the window shows the surface it works on.
 
 User-inactive plugins are excluded from provider `tools[]`, `<tool-catalog>`,
 and `request_plugin`, but stay runtime-callable through host/UI execution paths.
@@ -174,53 +178,43 @@ loop recomputes the eligible active-plugin/MCP tool count:
 - If the count remains below the ceiling, the activation result should say the
   plugin tools are loaded and can be called directly.
 - If the count reaches the ceiling, the activation result should say the plugin
-  tools are discoverable through `tool_search`.
+  tools are found with `tool_search` and called through `call_tool`.
 
 #### 3. Loaded Schemas Are Selected Tools
 
 Tools may enter `tools[]` only through one of these paths:
 
-- Builtin/meta tools required for the loop, such as `request_plugin` and
-  `tool_search`.
+- Builtin/meta tools without `onDemand`, such as `request_plugin`,
+  `tool_search` and `call_tool`.
 - Eager full-schema exposure for all active plugin/MCP tools when the eager
   token budget (and the count pre-filter) is not exceeded.
-- `tool_search` promotion from the current compact catalog.
-- Carry-forward from the previous turn, clamped to the current active plugin/MCP
-  scope.
 - Explicit sub-agent/routine/headless allowlists.
 
-No path may promote a tool whose owner is outside current scope or blocked by
-deny rules.
+`call_tool` reaches the tools this scope offers and nothing else: `ToolRegistry`
+decides the offer in one place, for the list, the catalog and `call_tool` alike.
+A tool whose owner is outside the scope, or which a deny rule blocks, is not
+there. Everything after that is the real tool's own permission check.
 
-#### 4. Not Always One Tool
+#### 4. One Definition Per Lookup
 
-When deferral is active, the target is not "exactly one plugin tool" in every
-turn. One tool is the preferred floor for narrow requests, but real workflows
-often need a small set of related tools. The deferred-mode policy is **small
-selected subset**, not whole plugin.
-
-Default promotion should be conservative:
-
-- exact tool-name match: load the matching tool
-- broad/natural-language query: score candidates and load only the top few
-- explicit multi-tool intent: load a small group if the group is justified
-
-When a plugin has large functional areas, prefer a logical namespace/group
-smaller than the plugin. Keep groups below 10 tools where practical.
+- exact tool-name match: that one definition
+- words: the best match in full, and at most two more by name and one line
+- arguments that do not fit, or a tool that was never looked up: the answer
+  names the wrong field and brings the definition, unless it still stands in the
+  conversation
 
 #### 5. Catalog Matching Must Be Bounded
 
-Catalog matching must not use unbounded "any token substring" promotion. Broad
-queries such as "list", "get", "work", or one-character tokens can promote many
-tools and erase the token-floor benefit.
+Catalog matching must not answer with every tool that shares a token. Broad
+queries such as "list", "get", "work", or one-character tokens match many tools.
 
 Required behavior in deferred mode:
 
 - ignore very short query tokens
 - score exact name, prefix, keyword, and description matches separately
-- cap promoted tools per `tool_search` call
-- cap total promoted tools per turn/session
-- emit metrics for loaded/deferred counts and promoted names
+- cap matches per `tool_search` call
+- cap searches per turn
+- emit metrics for loaded/deferred counts and looked-up names
 
 #### 6. Projection And TPM Are Part Of The Contract
 

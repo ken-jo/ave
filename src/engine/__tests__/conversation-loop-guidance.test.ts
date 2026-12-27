@@ -16,7 +16,7 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
-import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, registerHeldBackServer } from "./support/conversation-loop-fixtures.js";
 import { streamedKeyboardTurn, userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { wrapChildReportForParentJudgment } from "../a2a-subagent-message-codec.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
@@ -580,7 +580,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
           type: "tool_call",
           id: "meta-2",
           name: "tool_search",
-          input: { query: "noop_tool" },
+          input: { query: "ledger" },
         } as StreamEvent,
         { type: "message_complete", stopReason: "tool_use" } as StreamEvent,
       ],
@@ -596,6 +596,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
       })),
     };
     const loop = makeLoop(provider, { approvalGate }, (toolRegistry) => {
+      registerHeldBackServer(toolRegistry);
       for (const name of ["request_plugin", "tool_search"]) {
         toolRegistry.register(
           createDynamicTool({

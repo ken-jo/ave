@@ -66,7 +66,6 @@ import {
   rebuildToolSchemas,
   shouldDeferToolSchemas,
   filterAllowedPluginIds,
-  nextCarryForwardToolNames,
 } from "./turn/tool-scope.js";
 import { buildToolExposureMetrics, buildProviderRequestDiagnostics } from "./turn/tool-exposure.js";
 import { handleCommand, handlePermissionCommand } from "./turn/commands.js";
@@ -258,12 +257,10 @@ export class ConversationLoop {
 
   lastTurnScope: Set<string> | null = null;
 
-  lastTurnToolNames: Set<string> | null = null;
   sessionPluginExpansions = 0;
   // Session-only activations may expose allowlisted disabled plugins without persisting enabled state.
   // Clear them on reset; main chat cannot activate disabled plugins.
   sessionActivatedPluginIds = new Set<string>();
-  sessionToolSearches = 0;
   sessionAdditionalDirectories: string[] = [];
   /** For which work a card granted those folders. */
   private sessionFolderGrants: SessionFolderGrant[] = [];
@@ -1327,22 +1324,15 @@ export class ConversationLoop {
     scope: ToolScope,
     toolSchemas: ToolSchema[],
     projection: RequestInputProjection | null,
-    promotedToolNames: readonly string[] = [],
+    lookedUpToolNames: readonly string[] = [],
   ): ToolExposureMetrics {
-    return buildToolExposureMetrics(this.deps.toolRegistry, scope, toolSchemas, projection, promotedToolNames);
+    return buildToolExposureMetrics(this.deps.toolRegistry, scope, toolSchemas, projection, lookedUpToolNames);
   }
 
   buildProviderRequestDiagnostics(
     params: Parameters<typeof buildProviderRequestDiagnostics>[1],
   ): ProviderRequestDiagnostics {
     return buildProviderRequestDiagnostics(this.sessionId, params);
-  }
-
-  nextCarryForwardToolNames(
-    scope: ToolScope,
-    toolCalls: Array<{ name: string }>,
-  ): Set<string> {
-    return nextCarryForwardToolNames(this.deps, scope, toolCalls);
   }
 
   async applyBoundaryToSession(
@@ -1374,12 +1364,9 @@ export class ConversationLoop {
     return runPreflightGuard(this, projectionContext, abortSignal, callbacks, options);
   }
 
-  resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId, approvalReasonPrefix?: string): ToolScope {
+  resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
     return resolveToolScope(input, this.deps, {
       lastTurnScope: this.lastTurnScope,
-      lastTurnToolNames: this.lastTurnToolNames,
-      sessionToolSearches: this.sessionToolSearches,
-      approvalReasonPrefix,
       sessionActivatedPluginIds: this.sessionActivatedPluginIds,
     }, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
   }
