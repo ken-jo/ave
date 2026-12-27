@@ -1,5 +1,5 @@
 import { hash } from "node:crypto";
-import { closeSync, fstatSync, statSync } from "node:fs";
+import { closeSync, fstatSync, statSync, type BigIntStats } from "node:fs";
 import { type GenericMessage, isTurnStartMessage } from "../engine/llm/types.js";
 import { openNonblockingReadOnlyFileSync } from "../shared/ave-home-authority.js";
 import { regularTranscript } from "./large-session-resume.js";
@@ -16,21 +16,38 @@ export function isLargeSessionFile(path: string): boolean {
 
 type Stamp = (sessionId: string, offset: number, message: unknown) => unknown;
 
+/** Preserve the cursor space when the original bytes move to an immutable checkpoint. */
+export interface ArchivedHistory {
+  source: string;
+  copy: string;
+  end: number;
+}
+
+export function historyRevision(sessionId: string, file: BigIntStats) {
+  return hash("sha256", [sessionId, file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":"));
+}
+
+export function historyCursor(source: string, offset: number) {
+  return offset + "." + hash("sha256", source + ":" + offset);
+}
+
 /**
  * A display window is independent of the model's compaction boundary. Read back
  * to a user turn, never returning a tool result without the start of its turn.
  * A stale cursor must not fall through to the whole-file loader.
  */
-export function readSessionHistoryPage(path: string, sessionId: string, before: string | undefined, stamp: Stamp) {
+export function readSessionHistoryPage(
+  path: string, sessionId: string, before: string | undefined, stamp: Stamp, archive?: ArchivedHistory,
+) {
   if (before === undefined && !isLargeSessionFile(path)) return undefined;
   const version = regularTranscript(path);
   const fd = openNonblockingReadOnlyFileSync(path);
   try {
     checkVersion(version, fstatSync(fd, { bigint: true }));
     const size = Number(version.size);
-    if (size < LARGE_SESSION_BYTES) throw new Error("Invalid history page source");
-    const key = [sessionId, version.dev, version.ino, size, version.mtimeNs, version.ctimeNs].join(":");
-    const cursor = (offset: number) => offset + "." + hash("sha256", key + ":" + offset);
+    const revision = historyRevision(sessionId, version);
+    if (archive ? archive.copy !== revision : size < LARGE_SESSION_BYTES) throw new Error("Invalid history page source");
+    const cursor = (offset: number) => historyCursor(archive?.source ?? revision, offset);
     const end = before === undefined ? size : Number(before.split(".", 1)[0]);
     if (before !== undefined && (!Number.isSafeInteger(end) || end <= 0 || end >= size || before !== cursor(end))) {
       throw new Error("Stale history page");

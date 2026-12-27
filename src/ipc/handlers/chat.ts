@@ -1045,6 +1045,7 @@ export function handleChatGetHistory(deps: IpcDeps, runtime = deps.conversationS
   const { conversationLoop, memoryManager } = deps;
   const page = memoryManager.sessions.loadHistoryPage?.(conversationLoop.getSessionId());
   const messages = (page?.messages ?? conversationLoop.getHistory().getMessages()) as GenericMessage[];
+  const before = page ? page.before : memoryManager.sessions.archivedHistoryBefore?.(conversationLoop.getSessionId(), messages[0]);
   const currentListEntry = memoryManager.sessions.getSessionListEntry(conversationLoop.getSessionId());
   return {
     sessionId: conversationLoop.getSessionId(),
@@ -1059,7 +1060,7 @@ export function handleChatGetHistory(deps: IpcDeps, runtime = deps.conversationS
     ...(conversationLoop.getSessionProjectIsDefault() ? { projectIsDefault: true } : {}),
     // Startup history must restore sub-agent rows because the prior process's live events are gone.
     restoredSubAgents: restoredSubAgentRows(deps, conversationLoop.getSessionId()),
-    ...(page && { historyPage: { before: page.before } }),
+    ...((before || page) && { historyPage: { before } }),
     messages: messages.map((message, index) => serializeHistoryMessage(message, (page?.start ?? 0) + index)),
   };
 }
@@ -1111,6 +1112,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, befor
   if (!sessionTitle) {
     sessionTitle = memoryManager.sessions.getSessionListEntry(sessionId)?.title;
   }
+  const earlier = page ? page.before : memoryManager.sessions.archivedHistoryBefore?.(sessionId, raw[0]);
   return {
     ok: true,
     sessionKind,
@@ -1122,7 +1124,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, befor
     ...(projectName ? { projectName } : {}),
     // Rebuild child rows from disk during history load; live spawn events do not survive restart.
     restoredSubAgents: restoredSubAgentRows(deps, sessionId),
-    ...(page && { historyPage: { before: page.before } }),
+    ...((earlier || page) && { historyPage: { before: earlier } }),
     messages: raw.map((message, index) => serializeHistoryMessage(message, (page?.start ?? 0) + index)),
     preambleChars,
   };

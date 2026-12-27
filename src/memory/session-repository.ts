@@ -55,7 +55,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import { scanMatchingJsonlLines } from "./session-jsonl.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
-import { isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
+import { type ArchivedHistory, historyCursor, historyRevision, isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
 import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
 import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import {
@@ -356,6 +356,8 @@ export interface SessionListEntry {
 }
 
 export interface Checkpoint {
+  /** Page older turns from the retained source, without adding them to model input. */
+  archivedHistory?: ArchivedHistory;
   id: string;
   triggeredAt: string;
   trigger: CheckpointTrigger;
@@ -738,6 +740,11 @@ function normalizeCheckpoint(raw: unknown): Checkpoint | null {
   if (r.summary !== null && typeof r.summary !== "string") return null;
   const msgCount = r.messageCountAtTrigger;
   if (typeof msgCount !== "number" || msgCount < 0 || !Number.isInteger(msgCount)) return null;
+  const a = r.archivedHistory;
+  const archivedHistory = isRecord(a) && typeof a.end === "number" && Number.isSafeInteger(a.end) && a.end > 0
+    && typeof a.source === "string" && /^[a-f0-9]{64}$/.test(a.source)
+    && typeof a.copy === "string" && /^[a-f0-9]{64}$/.test(a.copy)
+    ? { source: a.source, copy: a.copy, end: a.end } : undefined;
 
   const compactNum =
     typeof r.compactNum === "number" && r.compactNum >= 0 && Number.isInteger(r.compactNum)
@@ -750,6 +757,7 @@ function normalizeCheckpoint(raw: unknown): Checkpoint | null {
     ctxUsageAtTrigger: ctxUsage,
     summary: r.summary as string | null,
     messageCountAtTrigger: msgCount,
+    ...(archivedHistory && { archivedHistory }),
     ...(compactNum !== undefined && { compactNum }),
   };
 }
@@ -1597,9 +1605,27 @@ export class SessionRepository {
     return latest;
   }
 
+  archivedHistoryBefore(sessionId: string, first: unknown) {
+    if (!isValidSessionId(sessionId) || !isCompactBoundaryRecord(first)) return;
+    const archive = this.loadSessionMetadata(sessionId)?.checkpoints?.at(-1)?.archivedHistory;
+    if (archive && Number.isSafeInteger(archive.end) && archive.end > 0) {
+      return historyCursor(archive.source, archive.end);
+    }
+  }
+
   loadHistoryPage(sessionId: string, before?: string) {
     if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
-    const page = readSessionHistoryPage(join(this.sessionsDir, `${sessionId}.jsonl`), sessionId, before, stampLargeRowId);
+    let path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    let archive: ArchivedHistory | undefined;
+    if (before !== undefined && !isLargeSessionFile(path)) {
+      const checkpoint = this.loadSessionMetadata(sessionId)?.checkpoints?.at(-1);
+      if (!checkpoint?.archivedHistory || !Number.isSafeInteger(checkpoint.compactNum) || !statSync(path, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error("Stale history page");
+      }
+      path = join(this.checkpointsDir, sessionId, `${checkpoint.compactNum}.jsonl`);
+      archive = checkpoint.archivedHistory;
+    }
+    const page = readSessionHistoryPage(path, sessionId, before, stampLargeRowId, archive);
     if (!page) return;
     return { ...page, messages: orderToolResultRows(page.messages).map(message => this.normalizeStoredOutputCapture(sessionId, message)) };
   }
@@ -1633,9 +1659,22 @@ export class SessionRepository {
         this.normalizeStoredOutputCapture(sessionId, stampLargeRowId(sessionId, start, row));
       const stored = tail?.map(normalize);
       const messages = stored && orderToolResultRows(this.recoverOrphanedTurn(sessionId, stored) ?? stored);
+      // Only retain offsets for the recent user turns that can survive a new summary.
+      const recent = new Map<string, number>();
       const stream = async function* () {
         validate();
-        for await (const item of source()) yield normalize(item);
+        recent.clear();
+        for await (const item of source()) {
+          const message = normalize(item);
+          if (isRenderableUserRecord(message) && isRecord(message.meta) && typeof message.meta.messageId === "string") {
+            recent.set(message.meta.messageId, item.start);
+            if (recent.size > 8) {
+              const oldest = recent.keys().next();
+              if (!oldest.done) recent.delete(oldest.value);
+            }
+          }
+          yield message;
+        }
         validate();
       };
       const commit = async (rows: unknown[], boundary: Checkpoint) => {
@@ -1652,7 +1691,14 @@ export class SessionRepository {
           // Never replace a previous snapshot, even after a failed metadata update.
           await disk.copyFile(path, checkpoint, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
           await syncExistingFile(checkpoint);
-          if (regularTranscript(checkpoint).size !== version.size) throw new Error("Incomplete large session checkpoint");
+          const snapshot = regularTranscript(checkpoint);
+          if (snapshot.size !== version.size) throw new Error("Incomplete large session checkpoint");
+          const first = rows[1];
+          const firstId = isRecord(first) && isRecord(first.meta) ? first.meta.messageId : undefined;
+          const end = tail?.[0]?.start ?? (typeof firstId === "string" ? recent.get(firstId) : undefined);
+          if (end) boundary.archivedHistory = {
+            source: historyRevision(sessionId, version), copy: historyRevision(sessionId, snapshot), end,
+          };
           validate();
           signal.throwIfAborted();
           await this.saveSessionLocked(sessionId, path, rows, schedules);
@@ -1668,7 +1714,7 @@ export class SessionRepository {
           log.warn({ sessionId, error: errorMessage(error) }, "Large session checkpoint metadata could not be saved");
         }
       };
-      return { messages, stream, count, commit };
+      return { messages, stream, count, commit, schedules };
     };
   }
 
