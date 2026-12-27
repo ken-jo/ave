@@ -65,7 +65,7 @@ vi.mock('../domains/memory-map-runtime-win32.js', () => ({
 const platform = process.platform;
 const deps = {
   conversationLoop: { getSessionId: () => "fixture-session", getHistory: () => ({ length: 0, getMessages: () => [] }) },
-  memoryManager: { sessions: { searchSessions: state.search, searchSessionsWithCurrentPolicy: async () => [] } },
+  memoryManager: { sessions: { searchSessionsIncludingHistory: state.search, searchSessionsWithCurrentPolicy: async () => [] } },
   providerFetch: unusedProviderFetch,
   settingsService: { get: () => ({ source: 'provider' }), set: vi.fn() },
   getMainWindow: () => null,
@@ -198,6 +198,30 @@ it('returns session search results on POSIX', async () => {
   state.search.mockReturnValueOnce(rows);
   registerChatHandlers(deps);
   expect(await invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'search term')).toEqual(rows);
+});
+
+it.each(['linux', 'win32'] as const)('stops the superseded search and releases only the new reply on %s', async platform => {
+  setProcessPlatform(platform);
+  const started = deferred<void>();
+  const rows = [{ sessionId: 'current' }];
+  const read = async (query: string, signal: AbortSignal) => {
+    if (query === 'new query') return rows;
+    started.resolve();
+    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    return [{ sessionId: 'stale' }];
+  };
+  const sessions: WindowsSessionRepository = Object.assign(Object.create(WindowsSessionRepository.prototype), {
+    searchSessionsIncludingHistory: (query: string, _opts: unknown, signal: AbortSignal) => read(query, signal),
+    searchSessionsWithCurrentPolicy: (query: string, _opts: unknown, admit: (check: () => void) => void, signal: AbortSignal) => {
+      admit(() => {});
+      return read(query, signal);
+    },
+  });
+  registerChatHandlers({ ...deps, memoryManager: Object.assign({}, deps.memoryManager, { sessions }) });
+  const previous = invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'old query');
+  await started.promise;
+  expect(await invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'new query')).toEqual(rows);
+  await expect(previous).resolves.toEqual({ unanswered: 'busy' });
 });
 
 it('refuses the Windows session search reply when its sender navigates during the search', async () => {
