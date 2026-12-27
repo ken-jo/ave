@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 import type { PageChange, PageRequests, TranscriptPages } from "../../../../shared/transcript-pages.js";
 import { TranscriptStore } from "../../state/transcript-store.js";
 import { useTranscriptPages } from "../use-transcript-pages.js";
@@ -16,6 +17,174 @@ function emptyPage({ handle, version, requestId }: PageRequests["read"], active 
     previousAnswer: false, continuesTurn: false, continuesAfter: false };
   return new Uint8Array(new TextEncoder().encode(JSON.stringify(page)));
 }
+
+function pageBytes(request: PageRequests["read"], start: number, options: { schedulesBefore?: number; scheduleOnly?: boolean; active?: boolean } = {}) {
+  const { handle, version, requestId, range } = request;
+  const rank = options.schedulesBefore ?? 0;
+  const entries = options.scheduleOnly ? [] : [{
+    kind: "message", ordinal: start, turn: start, order: 0, dependencies: [],
+    message: { index: start, messageId: String(start), role: "user", content: `question ${start}` },
+  }];
+  const schedules = options.scheduleOnly ? [{ ordinal: start, recordedAt: rank, kind: "large-block" }] : [];
+  return new Uint8Array(new TextEncoder().encode(JSON.stringify({
+    handle, version, requestId, start, end: start + entries.length, entries, schedules, active: !!options.active,
+    before: start || rank ? "a".repeat(32) : undefined,
+    after: range.direction === "before" ? "b".repeat(32) : undefined,
+    preceding: { entries: start, users: start, answers: 0, stars: start, schedules: rank },
+    previousAnswer: false, continuesTurn: false, continuesAfter: false,
+  })));
+}
+
+function savedApi(read: TranscriptPages["read"]) {
+  const api: TranscriptPages = {
+    onChanged: () => () => {},
+    async open() { return { ...binding, watermark: 0, state: "ready" }; },
+    read,
+    async ack() { return { ok: true }; },
+    async locate() { return { kind: "gone" }; },
+    async cancel() { return { ok: true }; },
+    async close() { return { ok: true }; },
+  };
+  return api;
+}
+
+function pageWindow(view: ReturnType<typeof useTranscriptPages>) {
+  if (view?.state !== "ready" || !view.window) throw new Error("Missing read-only page window");
+  return view.window;
+}
+
+it("reads only on opt-in, serializes edge requests and releases and revisits the opposite edge", async () => {
+  const read = vi.fn(async (request: PageRequests["read"]) => pageBytes(request, request.range.direction === "before" ? 0 : 1));
+  const api = savedApi(read);
+  const hook = renderHook((enabled: boolean) => useTranscriptPages(api, enabled ? selection : undefined), { initialProps: false });
+  expect(read).not.toHaveBeenCalled();
+  hook.rerender(true);
+  await waitFor(() => expect(hook.result.current?.state).toBe("ready"));
+  const latest = pageWindow(hook.result.current);
+  await act(async () => { await Promise.all([latest.load("before"), latest.load("before")]); });
+  const joined = pageWindow(hook.result.current);
+  expect(joined.pages.map(page => page.start)).toEqual([0, 1]);
+  expect(joined.pages[1]).toBe(latest.pages[0]);
+  act(() => joined.retain(joined.pages[0], joined.pages[0]));
+  const earlier = pageWindow(hook.result.current);
+  expect(earlier.pages).toEqual([joined.pages[0]]);
+  await act(async () => { await earlier.load("before"); await earlier.load("after"); });
+  expect(pageWindow(hook.result.current).pages.map(page => page.start)).toEqual([0, 1]);
+  expect(read.mock.calls.map(([request]) => request.range)).toEqual([
+    { direction: "latest" }, { direction: "before", cursor: "a".repeat(32) }, { direction: "after", cursor: "b".repeat(32) },
+  ]);
+  hook.unmount();
+  await latest.load("before");
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it("uses absolute schedule ranks when several deliveries have the same message boundary", async () => {
+  let remaining = 2;
+  const api = savedApi(async request => pageBytes(request, 0, {
+    schedulesBefore: remaining--, scheduleOnly: request.range.direction === "before",
+  }));
+  const hook = renderHook(() => useTranscriptPages(api, selection));
+  await waitFor(() => expect(hook.result.current?.state).toBe("ready"));
+  await act(async () => { await pageWindow(hook.result.current).load("before"); });
+  await act(async () => { await pageWindow(hook.result.current).load("before"); });
+  expect(pageWindow(hook.result.current).pages.map(page => page.preceding.schedules)).toEqual([0, 1, 2]);
+  hook.unmount();
+});
+
+it.each(["messages", "schedules"])("retires a non-contiguous %s range instead of displaying a partial join", async gap => {
+  const api = savedApi(async request => request.range.direction === "latest" ? pageBytes(request, 2)
+    : pageBytes(request, gap === "messages" ? 0 : 1, { schedulesBefore: gap === "schedules" ? 1 : 0 }));
+  const close = vi.spyOn(api, "close");
+  const hook = renderHook(() => useTranscriptPages(api, selection));
+  await waitFor(() => expect(hook.result.current?.state).toBe("ready"));
+  await act(async () => { await pageWindow(hook.result.current).load("before"); });
+  expect(hook.result.current?.state).toBe("unavailable");
+  expect(close).toHaveBeenCalledExactlyOnceWith(binding);
+  hook.unmount();
+});
+
+it("fills a visible viewport within the initial delivery budget and loads more only on demand", async () => {
+  let start = 4;
+  const read = vi.fn(async (request: PageRequests["read"]) => pageBytes(request, start--));
+  const api = savedApi(read);
+  const root = document.createElement("div");
+  const viewport = { current: root };
+  let height = 400;
+  Object.defineProperties(root, { clientHeight: { value: 400 }, scrollHeight: { get: () => height } });
+  const hook = renderHook(() => useTranscriptPages(api, selection, viewport));
+  await waitFor(() => expect(pageWindow(hook.result.current).pages).toHaveLength(3));
+  expect(read).toHaveBeenCalledTimes(3);
+  await act(async () => { root.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 })); });
+  expect(pageWindow(hook.result.current).pages.map(page => page.start)).toEqual([1, 2, 3, 4]);
+  height = 1_600;
+  root.scrollTop = 600;
+  await act(async () => { root.dispatchEvent(new Event("scroll")); });
+  expect(read).toHaveBeenCalledTimes(4);
+  root.scrollTop = 30;
+  await act(async () => { root.dispatchEvent(new Event("scroll")); });
+  expect(pageWindow(hook.result.current).pages[0].start).toBe(0);
+  hook.unmount();
+});
+
+it("cancels an earlier read and discards the whole window when its revision is invalidated", async () => {
+  const earlier = deferred<Uint8Array>();
+  let invalidate: () => void = () => { throw new Error("No subscription"); };
+  const api = savedApi(async request => request.range.direction === "latest" ? pageBytes(request, 1) : earlier.promise);
+  api.onChanged = listener => {
+    invalidate = () => listener({ ...binding, kind: "invalidated", chatGroupId: "main" });
+    return () => {};
+  };
+  const cancel = vi.spyOn(api, "cancel");
+  const close = vi.spyOn(api, "close");
+  const hook = renderHook(() => useTranscriptPages(api, selection));
+  await waitFor(() => expect(hook.result.current?.state).toBe("ready"));
+  const window = pageWindow(hook.result.current);
+  await act(async () => {
+    const pending = window.load("before");
+    invalidate();
+    earlier.resolve(new Uint8Array(0));
+    await pending;
+  });
+  expect(hook.result.current?.state).toBe("unavailable");
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledExactlyOnceWith(binding);
+  hook.unmount();
+});
+
+it("keeps verified pages on pressure and never requests another page for a live binding", async () => {
+  const api = savedApi(async request => request.range.direction === "latest" ? pageBytes(request, 1)
+    : { ok: false, error: "resource" });
+  const hook = renderHook(() => useTranscriptPages(api, selection));
+  await waitFor(() => expect(hook.result.current?.state).toBe("ready"));
+  const latest = pageWindow(hook.result.current);
+  await act(async () => { await latest.load("before"); });
+  expect(pageWindow(hook.result.current)).toMatchObject({ pages: latest.pages, limited: true });
+  hook.unmount();
+  const active = savedApi(async request => pageBytes(request, 1, { active: true }));
+  const current = renderHook(() => useTranscriptPages(active, selection));
+  await waitFor(() => expect(current.result.current?.state).toBe("ready"));
+  expect(current.result.current).not.toHaveProperty("window");
+  current.unmount();
+});
+
+it("cancels a building request and closes a late binding without reading its latest page", async () => {
+  const read = vi.fn(async (request: PageRequests["read"]) => emptyPage(request));
+  const api = savedApi(read);
+  const opening = deferred<Awaited<ReturnType<TranscriptPages["open"]>>>();
+  api.open = () => opening.promise;
+  const cancel = vi.spyOn(api, "cancel");
+  const close = vi.spyOn(api, "close");
+  const hook = renderHook(() => useTranscriptPages(api, selection));
+  const view = hook.result.current;
+  if (view?.state !== "building") throw new Error("Missing progress");
+  act(() => view.cancel());
+  await act(async () => { opening.resolve({ ...binding, watermark: 0, state: "ready" }); await opening.promise; });
+  expect(hook.result.current?.state).toBe("cancelled");
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledExactlyOnceWith(binding);
+  expect(read).not.toHaveBeenCalled();
+  hook.unmount();
+});
 
 it("subscribes before open, validates and acknowledges receipt, and drops a retired view", async () => {
   const order: string[] = [];
