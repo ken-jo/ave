@@ -91,6 +91,32 @@ function askingExecutor(toolName: string) {
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 describe("ToolExecutor shell admission and normal opaque-command approval", () => {
+  it.each(["cp -r", "cp -R", "cp -a", "cp -av", "command cp --recursive", "env cp --archive", "echo ready && cp -r"])(
+    "directs %s to copy_path before asking about a copy the host will refuse",
+    async (prefix) => {
+      const { executor, requestAndWait } = askingExecutor("bash");
+      const [result] = await executor.executeAll(
+        [{ id: "tu-recursive-copy", name: "bash", input: { command: `${prefix} ./source ./destination` } }],
+        { sessionId: "sess-recursive-copy", permissionContext: { trustOrigin: "llm-tool-arg" } },
+      );
+      expect(requestAndWait).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ is_error: true, hostRefused: true });
+      expect(result?.content).toContain("copy_path");
+    },
+  );
+
+  it.each(["cp source destination", "cp -- -r destination", "echo cp -r source destination", "mv -r source out && cp -r out destination"])(
+    "retains the normal card for %s",
+    async (command) => {
+      const { executor, requestAndWait } = askingExecutor("bash");
+      await executor.executeAll(
+        [{ id: "tu-ordinary-copy", name: "bash", input: { command } }],
+        { sessionId: "sess-ordinary-copy", permissionContext: { trustOrigin: "llm-tool-arg" } },
+      );
+      expect(requestAndWait).toHaveBeenCalledOnce();
+    },
+  );
+
   it("refuses a structurally blocked bash command before any approval modal is shown", async () => {
     const toolName = "bash";
     const { executor, wc, dialect } = askingExecutor(toolName);

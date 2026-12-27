@@ -2581,6 +2581,8 @@ At execution, [file-access-policy.ts](../../src/tools/file-access-policy.ts) app
 
 The [structured transfer contract](architecture.md#structured-file-transfers) defines the absent exact destination, ownership, supported entries and cleanup limits. These tools add no shell exemption: recursive shell copying, archive creation and shell extraction remain denied. Guidance can recommend `copy_path` for supported copying or `extract_archive` for tar/gzip extraction; ZIP extraction and archive creation remain unavailable.
 
+When the host Bash path check refuses a recursive `cp` (including `-r`, `-R` and `-a`), the executor returns its `copy_path` guidance before asking for approval. Approval cannot make this copy run. Ordinary copies and the disposable container's existing traversal rules are unchanged.
+
 ## Policy Modes
 
 | Stored ID | Display name | Behavior |
