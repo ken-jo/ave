@@ -598,13 +598,8 @@ export function bindTranscriptSelection(
     if (!covers && doc.querySelector('[aria-modal="true"],dialog[open]')) return;
     const selection = doc.getSelection();
     if (!retained && (!selection || selection.isCollapsed || !selection.getRangeAt(0).intersectsNode(root))) return;
-    if (covers && selection && event.clipboardData) {
-      event.preventDefault();
-      const content = copyAround(selection);
-      if (content) write(event.clipboardData, content);
-      else fail();
-      return;
-    }
+    const rebuilt = covers && selection ? copyAround(selection) : undefined;
+    if (covers && !rebuilt) { event.preventDefault(); fail(); return; }
     const far = retained && clicked && clicked === anchor && focus && clicked.turn !== focus.turn
       && turns()[clicked.turn]?.messageKey === clicked.message ? between(clicked, focus) : undefined;
     // A drag that jumped over turns has no text of them. The browser copies after this event and gets every row for it.
@@ -625,18 +620,20 @@ export function bindTranscriptSelection(
       if (!whole) { event.preventDefault(); fail(); return; }
       retained = false;
     }
-    if (!retained && (!root.contains(selection?.anchorNode ?? null) || !root.contains(selection?.focusNode ?? null))) return;
+    if (!rebuilt && !retained && (!root.contains(selection?.anchorNode ?? null) || !root.contains(selection?.focusNode ?? null))) return;
     if (pending) { event.preventDefault(); fail(); return; }
-    const text = far?.text ?? (retained && anchor && focus ? selectedText(turns(), rows, anchor, focus) : selection?.toString());
+    const text = rebuilt?.text ?? far?.text ?? (retained && anchor && focus ? selectedText(turns(), rows, anchor, focus) : selection?.toString());
     if (text === undefined) { event.preventDefault(); fail(); return; }
     if (new Blob([text]).size <= COPY_FILE_BYTES) {
-      if (!retained) return;
+      if (!retained && !rebuilt) return;
       event.preventDefault();
-      if (event.clipboardData) write(event.clipboardData, { text, html: far?.html });
+      if (event.clipboardData) write(event.clipboardData, rebuilt ?? { text, html: far?.html });
       else fail();
       return;
     }
     event.preventDefault();
+    // A file receipt belongs to one session. A page selection can span several visible conversations.
+    if (rebuilt && [...bound.keys()].some(other => other !== root && other.clientHeight && selection?.getRangeAt(0).intersectsNode(other))) return fail();
     if (!transfer) return fail();
     void transfer({ action: "copy", sessionId, text }).then(result => {
       if (!events.signal.aborted) notify(result);

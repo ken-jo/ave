@@ -7,7 +7,7 @@ import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { type ChatEntry, upsertPermissionReview } from "../../../lib/chat-stream-state.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
-import { BLOCK_UNITS, blockEnd } from "../../../shared/transcript-blocks.js";
+import { BLOCK_UNITS, blockEnd, COPY_FILE_BYTES, type Transfer } from "../../../shared/transcript-blocks.js";
 import { ContentSearchContext, ProgressiveContent } from "../components/ProgressiveContent.js";
 import { ToolPayloadBlock } from "../components/ToolPayloadBlock.js";
 import { TranscriptWithView as TranscriptRenderer } from "../../../__tests__/support/transcript-renderer.js";
@@ -788,7 +788,7 @@ describe("transcript window", () => {
     const user = (id: string): ChatEntry => ({ kind: "user", text: id, messageId: id });
     const rows = (count: number) => Array.from({ length: count }, (_, i) => user(String(i)));
 
-    function mountRows(entries: ChatEntry[], heightOf: (id: string) => number) {
+    function mountRows(entries: ChatEntry[], heightOf: (id: string) => number, transfer?: Transfer) {
       const host = document.createElement("div");
       document.body.append(host);
       const layout = layOut(host, row => row.dataset.chatEntryIndex ? heightOf(shown[Number(row.dataset.chatEntryIndex)]) : 0);
@@ -799,7 +799,7 @@ describe("transcript window", () => {
       const draw = (next: ChatEntry[]) => {
         shown = next.map(entry => "text" in entry ? entry.text : "");
         return <TooltipProvider><TranscriptRenderer entries={next} currentSessionId="s" streaming={false} onPreviewTarget={() => {}}
-          windowing={{ viewport, hidden: false }} /></TooltipProvider>;
+          windowing={{ viewport, hidden: false, transfer }} /></TooltipProvider>;
       };
       const mounted = render(draw(entries), { container: host });
       onTestFinished(() => {
@@ -984,14 +984,14 @@ describe("transcript window", () => {
     });
 
     /** A long conversation between two lines of the page, with the browser's copy command. The event of a script would not count. */
-    function selectable(at: number, mountedRows = rows(600)) {
+    function selectable(at: number, mountedRows = rows(600), transfer?: Transfer) {
       const listen = vi.spyOn(document, "addEventListener");
       const before = document.createElement("p");
       const after = document.createElement("p");
       before.textContent = "before";
       after.textContent = "after";
       document.body.append(before);
-      const page = mountRows(mountedRows, () => 120);
+      const page = mountRows(mountedRows, () => 120, transfer);
       document.body.append(after);
       const selection = document.getSelection() as Selection;
       // What the browser gives: the text that is not hidden.
@@ -1054,6 +1054,45 @@ describe("transcript window", () => {
       expect(data.clearData).toHaveBeenCalledWith();
       expect(mounted()).toBe(few);
       expect(host.querySelector("[data-window-rows]")).not.toHaveStyle({ visibility: "hidden" });
+    });
+
+    it.each(["whole", "partial"] as const)("uses the UTF-8 file boundary for a %s selection across unmounted turns", async kind => {
+      const transfer = vi.fn<Transfer>().mockResolvedValue({ ok: true });
+      const entries = rows(100);
+      const { before, select, text, everything, send, show } = selectable(99, entries, transfer);
+      const tail = Array.from({ length: 98 }, (_, i) => String(i + 1)).concat(kind === "whole" ? ["99", "after"] : ["9"]);
+      const rest = ["before", "", ...tail].join("\n\n").length;
+      const size = COPY_FILE_BYTES - rest;
+      const body = "😀".repeat(Math.floor(size / 4)) + "x".repeat(size % 4);
+      for (const extra of ["", "x"]) {
+        show([{ kind: "user", messageId: "0", text: body + extra }, ...entries.slice(1)]);
+        if (kind === "whole") everything();
+        else select(before, 0, text(99), 1);
+        const setData = vi.fn();
+        await act(async () => { expect(send("copy", { clipboardData: { setData } })).toBe(true); });
+        const expected = ["before", body + extra, ...tail].join("\n\n");
+        if (!extra) {
+          expect(transfer).not.toHaveBeenCalled();
+          expect(setData.mock.calls[0]?.[1] === expected).toBe(true);
+          expect(setData.mock.calls[1]?.[0]).toBe("text/html");
+        } else {
+          expect(setData.mock.calls).toHaveLength(0);
+          expect(transfer.mock.calls).toHaveLength(1);
+          const request = transfer.mock.calls[0]?.[0];
+          expect(request?.action === "copy" && request.sessionId === "s" && request.text === expected).toBe(true);
+        }
+      }
+    });
+
+    it("does not send a large selection across conversations to one session", () => {
+      const transfer = vi.fn<Transfer>().mockResolvedValue({ ok: true });
+      const { everything, send } = selectable(99, [{ kind: "user", text: "😀".repeat(COPY_FILE_BYTES / 4) }, ...rows(99)], transfer);
+      mountRows(rows(3), () => 120);
+      everything();
+      const setData = vi.fn();
+      expect(send("copy", { clipboardData: { setData } })).toBe(true);
+      expect(transfer).not.toHaveBeenCalled();
+      expect(setData.mock.calls).toHaveLength(0);
     });
 
     it("copies everything with the formatting of the answers beside the plain text", () => {
