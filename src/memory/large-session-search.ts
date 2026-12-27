@@ -1,0 +1,134 @@
+import { lstatSync } from "node:fs";
+import { opendir } from "node:fs/promises";
+import { join } from "node:path";
+import { isMissingPathError } from "../lib/atomic-file.js";
+import { isValidSessionId } from "../shared/session-id.js";
+import { SESSION_SEARCH_LIMIT, type SessionSearchUnanswered } from "../shared/session-search.js";
+import { readLargeTranscriptRows, regularTranscript } from "./large-session-resume.js";
+import { historyRevision } from "./session-history-page.js";
+import { checkVersion } from "./session-jsonl.js";
+import type { Checkpoint, SessionMetadata, SessionSearchEntry } from "./session-repository.js";
+import { isScheduleRunRecord } from "./session-scan.js";
+
+type Archive = Pick<Checkpoint, "archivedHistory" | "compactNum">;
+
+/** Enumerate checkpoint folders once on demand, including archives from an earlier installation. */
+export class ArchivedSearchSources {
+  private known = new Set<string>();
+  private discovered = false;
+
+  add(sessionId: string) {
+    this.known.add(sessionId);
+  }
+
+  async list(root: string, check: () => void, hasArchive: (id: string) => boolean) {
+    if (!this.discovered) {
+      try {
+        for await (const entry of await opendir(root)) {
+          check();
+          if (entry.isDirectory() && isValidSessionId(entry.name) && hasArchive(entry.name)) this.add(entry.name);
+        }
+      } catch (error) {
+        if (!isMissingPathError(error)) throw error;
+      }
+      this.discovered = true;
+    }
+    return this.known;
+  }
+}
+
+interface HistorySearch {
+  sessions: string;
+  checkpoints: string;
+  query: string;
+  matches: SessionSearchEntry[];
+  large: Set<string>;
+  archives: ArchivedSearchSources;
+  metadata: (id: string) => SessionMetadata | null;
+  allowed: (metadata: SessionMetadata | null) => boolean;
+  latestArchive: (id: string) => Archive | undefined;
+  text: (row: unknown) => string;
+  assertLive: () => void;
+  signal?: AbortSignal;
+}
+
+/** Search the authoritative rows only. Bound retained text and release the descriptor at the first match. */
+async function snippet(path: string, sessionId: string, request: HistorySearch, check: () => void, archive?: Archive) {
+  const version = regularTranscript(path);
+  if (archive && archive.archivedHistory?.copy !== historyRevision(sessionId, version)) throw new Error("Archive changed");
+  const needle = request.query.trim().toLowerCase();
+  let nextCheck = 0;
+  for await (const { row, start } of readLargeTranscriptRows(path, version, request.signal)) {
+    if (start >= nextCheck) {
+      check();
+      nextCheck = start + 1024 * 1024;
+    }
+    if (isScheduleRunRecord(row)) continue;
+    const text = request.text(row);
+    const offset = text.toLowerCase().indexOf(needle);
+    if (offset < 0) continue;
+    checkVersion(version, regularTranscript(path));
+    const left = Math.max(0, offset - 80);
+    const right = Math.min(text.length, offset + Math.min(needle.length, 320) + 80);
+    return `${left ? "…" : ""}${text.slice(left, right)}${right < text.length ? "…" : ""}`;
+  }
+}
+
+export async function searchLargeHistory(request: HistorySearch): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
+  const { matches, large, archives, metadata, latestArchive } = request;
+  const check = () => {
+    request.signal?.throwIfAborted();
+    request.assertLive();
+  };
+  let incomplete = false;
+  try {
+    check();
+    if (matches.length >= SESSION_SEARCH_LIMIT) return matches;
+    const archived = await archives.list(request.checkpoints, check, id =>
+      !!metadata(id)?.checkpoints?.some(c => c.archivedHistory)
+      || !!lstatSync(join(request.checkpoints, id, "history-pending.json"), { throwIfNoEntry: false }));
+    const matched = new Set(matches.map(hit => hit.sessionId));
+    for (const id of new Set([...large, ...archived])) {
+      check();
+      if (matched.has(id) || !isValidSessionId(id)) continue;
+      try {
+        const scope = metadata(id);
+        if (!request.allowed(scope)) continue;
+        const path = join(request.sessions, `${id}.jsonl`);
+        if (!large.has(id) && !lstatSync(path, { throwIfNoEntry: false })) {
+          archived.delete(id);
+          continue;
+        }
+        const version = regularTranscript(path);
+        let matchedMessage = large.has(id) ? await snippet(path, id, request, check) : undefined;
+        if (!matchedMessage && archived.has(id)) {
+          const sources = new Map<number, Archive>();
+          for (const item of [...(scope?.checkpoints ?? []), latestArchive(id)]) {
+            if (item?.archivedHistory && item.compactNum !== undefined && Number.isSafeInteger(item.compactNum)) {
+              sources.set(item.compactNum, item);
+            }
+          }
+          for (const [number, item] of sources) {
+            check();
+            const snapshot = join(request.checkpoints, id, `${number}.jsonl`);
+            matchedMessage = await snippet(snapshot, id, request, check, item);
+            if (matchedMessage) break;
+          }
+        }
+        checkVersion(version, regularTranscript(path));
+        if (!matchedMessage) continue;
+        if (!request.allowed(metadata(id))) return { unanswered: "busy" };
+        matches.push({ sessionId: id, sessionKind: scope?.sessionKind ?? "main",
+          timestamp: version.mtime.toISOString(), matchedMessage });
+        if (matches.length >= SESSION_SEARCH_LIMIT) break;
+      } catch {
+        incomplete = true;
+      }
+    }
+    check();
+  } catch {
+    try { check(); } catch { return { unanswered: "busy" }; }
+    incomplete = true;
+  }
+  return incomplete && !matches.length ? { unanswered: "unavailable" } : matches;
+}

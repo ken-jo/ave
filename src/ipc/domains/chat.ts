@@ -2767,10 +2767,22 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return search(e, query, opts);
     });
   } else {
-    handleCall(CHANNELS.memory.sessionsSearch, ["query", "opts"], ({ query, opts }: { query: string; opts?: unknown }) => {
+    const pendingSearch = new Map<string, AbortController>();
+    handleCall(CHANNELS.memory.sessionsSearch, ["query", "opts"], async ({ query, opts }: { query: string; opts?: unknown }) => {
       const project = parseMemoryProjectOptions(opts);
       if (!project.ok) return [];
-      return memoryManager.sessions.searchSessions(query, project.options);
+      const scope = JSON.stringify(project.options);
+      pendingSearch.get(scope)?.abort();
+      const controller = new AbortController();
+      pendingSearch.set(scope, controller);
+      try {
+        const result = await memoryManager.sessions.searchSessionsIncludingHistory(query, project.options, controller.signal);
+        const current = parseMemoryProjectOptions(opts);
+        if (!current.ok || controller.signal.aborted || scope !== JSON.stringify(current.options)) return { unanswered: "busy" };
+        return result;
+      } finally {
+        if (pendingSearch.get(scope) === controller) pendingSearch.delete(scope);
+      }
     });
   }
   handleCall(CHANNELS.memory.agentsMdGet, [], () => {

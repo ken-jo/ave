@@ -114,7 +114,7 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private answerFromSearchIndex<T>(work: (...answer: Parameters<SearchIndexWork>) => T): Promise<T> {
+  private answerFromSearchIndex<T>(work: (...answer: Parameters<SearchIndexWork>) => T | Promise<T>): Promise<T> {
     return new Promise((resolve, reject) => {
       this.withSearchIndexPolicy((...answer) => {
         try {
@@ -132,9 +132,10 @@ export class WindowsSessionRepository extends SessionRepository {
 
   /** Says why the index could not be read, so that a refused search is never shown as one without matches. */
   searchSessionsWithCurrentPolicy(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
-    onAdmission?: (assertLive: () => void) => void): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
-    return this.answerFromSearchIndex((admit, readPolicy) => {
+    onAdmission?: (assertLive: () => void) => void, signal?: AbortSignal): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
+    return this.answerFromSearchIndex<SessionSearchEntry[] | SessionSearchUnanswered>((admit, readPolicy) => {
       if ([...query.trim()].length < 2) return [];
+      if (signal?.aborted) return { unanswered: "busy" };
       const revision = this.searchSourceRevision;
       const policy = admit();
       if (policy !== "inactive") this.flushSearchWrites(admit, readPolicy);
@@ -143,13 +144,17 @@ export class WindowsSessionRepository extends SessionRepository {
         if (policy === "paused") return { unanswered: "off" };
         return { unanswered: policy === "inactive" && readPolicy() !== "inactive" ? "busy" : "unavailable" };
       }
-      let unavailable = false;
-      const result = super.searchSessions(query, options, () => { unavailable = true; });
-      onAdmission?.(() => {
+      const assertLive = () => {
         if (revision !== this.searchSourceRevision || this.searchSourceWrites !== 0 || admit() !== policy) throw new Error("Session search authorization changed");
-      });
-      return unavailable && !result.length ? { unanswered: "unavailable" as const } : result;
+      };
+      onAdmission?.(assertLive);
+      return this.searchAdmittedHistory(query, options, assertLive, signal);
     });
+  }
+
+  override searchSessionsIncludingHistory(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
+    signal?: AbortSignal): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
+    return this.searchSessionsWithCurrentPolicy(query, options, undefined, signal);
   }
 
   override searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
