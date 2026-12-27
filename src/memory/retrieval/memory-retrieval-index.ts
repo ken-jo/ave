@@ -350,7 +350,11 @@ export class MemoryRetrievalIndex {
     if (!this.embeddings?.isEnabled()) return;
     const provider = await this.loadProvider();
     void this.startBackfill();
-    const { context } = retrievalText(input);
+    const { current, context } = retrievalText(input);
+    // Two long prior turns can consume the entire embedding window. Keep
+    // short queries unchanged, but lead with the question if it would be cut.
+    const text = context.length <= MAX_EMBEDDING_TEXT_CHARS ? context
+      : [current, ...(input.previousTurns ?? []).slice(-MEMORY_QUERY_PREVIOUS_TURNS).reverse()].join("\n").slice(0, MAX_EMBEDDING_TEXT_CHARS);
     const deadline = new AbortController();
     const abort = () => deadline.abort(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
@@ -360,7 +364,7 @@ export class MemoryRetrievalIndex {
     try {
       // Raced against the deadline as well as passed to it, so a provider that ignores the signal cannot hold the turn.
       [queryVector] = await Promise.race([
-        this.embedChecked(provider, [context.slice(0, MAX_EMBEDDING_TEXT_CHARS)], deadline.signal, "query"),
+        this.embedChecked(provider, [text], deadline.signal, "query"),
         new Promise<never>((_, reject) => {
           const fail = () => reject(deadline.signal.reason);
           if (deadline.signal.aborted) fail();
