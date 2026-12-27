@@ -1068,7 +1068,7 @@ describe("LlmRiskClassifier — sandbox capability surface (issue #691)", () => 
   });
 
   it("reviewer prompt asks for the JSON object only and carries no developer notes", () => {
-    expect(PERMISSION_REVIEWER_FRAMEWORK.version).toBe("permission-reviewer-framework/v4");
+    expect(PERMISSION_REVIEWER_FRAMEWORK.version).toBe("permission-reviewer-framework/v5");
     expect(PERMISSION_REVIEWER_FRAMEWORK.systemPrompt.endsWith(
       "Emit the JSON object first, with no preamble. Return only the JSON object.",
     )).toBe(true);

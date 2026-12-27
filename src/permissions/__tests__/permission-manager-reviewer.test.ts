@@ -1013,6 +1013,26 @@ describe("reviewer outcome provenance and base-cache safety", () => {
     expect(complete).toHaveBeenCalledTimes(1);
   });
 
+  it("reuses reviews only for the same arguments and user scope", async () => {
+    const { pm, complete } = makeLlmManager(async () => ({
+      text: '{"level":"low","reason":"in scope"}', tokensIn: 1, tokensOut: 1, costUsd: 0,
+    }));
+    const review = (recentUserMessage: string) => pm.dispatchReviewer("web_fetch", {
+      ...input, invocationId: randomUUID(), category: "network", finalInput: { url: "https://example.org/guide" },
+      conversationContext: { recentUserMessage },
+    }, undefined, { lane: "foreground-auto" });
+    const authorized = "Read the public guide.";
+    expect((await review(authorized)).outcome).toBe("fresh");
+    expect((await review(authorized)).outcome).toBe("cache");
+    complete.mockResolvedValueOnce({
+      text: '{"level":"high","reason":"offline only"}', tokensIn: 1, tokensOut: 1, costUsd: 0,
+    });
+    const offline = "Stay offline and read local notes only.";
+    expect(await review(offline)).toMatchObject({ outcome: "fresh", verdict: { level: "high" } });
+    expect(await review(offline)).toMatchObject({ outcome: "cache", verdict: { level: "high" } });
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
   it("does not cache a malformed provider response", async () => {
     const { pm, complete } = makeLlmManager(async () => ({
       text: "not-json",
