@@ -474,7 +474,10 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
   if (self.sessionId !== target || self.deps.disableSessionPersistence || self.history.length) {
     throw new Error("Large conversation cannot resume in the current session");
   }
-  const { messages, stream, count, commit, schedules } = await pending.source(signal);
+  signal.throwIfAborted();
+  const report = callbacks?.onResumeProgress;
+  report?.({ stage: "reading" });
+  const { messages, stream, count, commit, schedules, recentTurnStarts } = await pending.source(signal);
   const metadata = self.deps.memoryManager.sessions.loadSessionMetadata(target);
   const check = () => {
     signal.throwIfAborted();
@@ -492,7 +495,13 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
     if (metadata?.summaryPreamble) throw new Error("Stored summary has no verifiable transcript boundary");
     const { compactLargeResume } = await import("./resume-compaction.js");
     check();
-    rows = await compactLargeResume(self, stream as () => AsyncIterable<GenericMessage>, signal, schedules);
+    rows = await compactLargeResume(
+      self, stream as () => AsyncIterable<GenericMessage>, signal, schedules, { count, recentTurnStarts },
+      (stage, current, total) => {
+        check();
+        report?.(current === undefined || total === undefined ? { stage } : { stage, current, total });
+      },
+    );
   }
   check();
   const first = rows[0];
@@ -520,6 +529,7 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
   self.history.restore(validated.messages);
   try {
     if (self.history.length !== rows.length) throw new Error("Cannot replay every message after the summary");
+    report?.({ stage: "archiving" });
     await commit(self.history.getMessages(), boundary);
   } catch (error) {
     if (self.sessionEpoch === pending.epoch) self.history.clear();
@@ -540,6 +550,7 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
       summary, compactNum, compactStatus: CompressionStatus.SUMMARIZED, summaryCounts: notice.summaryCounts,
     });
   }
+  report?.({ stage: "ready" });
 }
 
 export async function resetAndResume(

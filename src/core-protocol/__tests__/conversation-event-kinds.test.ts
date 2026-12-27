@@ -28,6 +28,7 @@ const ENGINE_KINDS: Record<EngineKind, true> = {
   "turn.error": true,
   "permission.mode.changed": true,
   "compaction.started": true,
+  "resume.progress": true,
   "compaction.failed": true,
   "compaction.recovery.exhausted": true,
   "compaction.completed": true,
@@ -47,6 +48,6 @@ describe("conversation event kinds", () => {
   it("match the engine's union exactly", () => {
     expect(sameKinds).toBe(true);
     expect(Object.keys(CONTRACT_KINDS).sort()).toEqual(Object.keys(ENGINE_KINDS).sort());
-    expect(Object.keys(ENGINE_KINDS)).toHaveLength(25);
+    expect(Object.keys(ENGINE_KINDS)).toHaveLength(26);
   });
 });

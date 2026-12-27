@@ -97,6 +97,7 @@ export interface TurnDecisionEvent {
 }
 
 export interface TurnCallbacks {
+  onResumeProgress?: (progress: import("../../shared/compact-status.js").ResumeProgress) => void;
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;
   onTextReplaced?: (text: string) => void;

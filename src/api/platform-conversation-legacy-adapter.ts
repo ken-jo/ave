@@ -172,6 +172,8 @@ function projectPlatformConversationEventToLegacyChatFrame(
       }));
     case "permission.mode.changed":
       return streamFrame(streamChannel, withStreamId({ type: "permission_mode_changed", mode: event.mode }));
+    case "resume.progress":
+      return streamFrame(streamChannel, withStreamId({ type: "resume_progress", ...event.ownerDetail }));
     case "compaction.started":
       return streamFrame(streamChannel, withStreamId({
         type: "compact_started",
