@@ -96,7 +96,7 @@ export function HomeContentReview() {
             {review.rows.map((row) => (
               <li key={row.key} data-testid="home-trust-row" data-key={row.key} className="space-y-1 rounded border border-border p-2">
                 <p className="break-all font-mono text-micro">{row.scope === "home" ? t("permissionsTab.homeTrustWholeFolder") : row.key}</p>
-                <p className="text-micro text-muted-foreground">{t(REASON_KEYS[row.reason])}</p>
+                <p className="text-micro text-muted-foreground">{t(row.damaged ? "permissionsTab.homeTrustReasonDamaged" : REASON_KEYS[row.reason])}</p>
                 {row.summary !== undefined && <p data-testid="home-trust-summary" className="break-all text-micro">{row.summary}</p>}
                 {row.hash !== undefined && <p className="font-mono text-dense text-muted-foreground">sha256 {row.hash.slice(0, 16)}</p>}
                 <div className="flex gap-2">
