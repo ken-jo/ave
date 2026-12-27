@@ -26,6 +26,15 @@ function sameEntries(turn: TranscriptTurn, entries: readonly ChatEntry[]) {
   return true;
 }
 
+/** Stream frames share immutable entries. Check even the oldest one for late edits. */
+export function sameEntryPrefix(before: readonly ChatEntry[], after: readonly ChatEntry[], count: number) {
+  if (count > before.length || count > after.length) return false;
+  for (let i = count - 1; i >= 0; i--) {
+    if (before[i] !== after[i]) return false;
+  }
+  return true;
+}
+
 // The unchanged prefix already owns its keys. Match the rest once per
 // boundary change, reserving surviving objects before considering replays.
 function previousMessageKeys(previous: TranscriptTurn[], prefix: number, entries: ChatEntry[], start: number) {
@@ -76,16 +85,20 @@ function previousMessageKeys(previous: TranscriptTurn[], prefix: number, entries
 /** Keep only slices of the current timeline. A streamed replacement shares every earlier row by identity.
  * Check the whole prefix for edits, rewinds and late tool results before reusing a turn. */
 export function useTranscriptTurns(entries: ChatEntry[], streaming: boolean): TranscriptTurn[] {
-  const previous = useRef<TranscriptTurn[]>([]);
+  const previous = useRef<{ turns: TranscriptTurn[]; entries: ChatEntry[] }>({ turns: [], entries: [] });
   const nextMessageKey = useRef(0);
   return useMemo(() => {
-    const turns: TranscriptTurn[] = [];
+    const { turns: priorTurns, entries: priorEntries } = previous.current;
+    // Include the final trigger in the comparison so the preceding boundary
+    // still exists. The last turn itself must still handle streaming changes.
+    const lastStart = priorTurns.at(-1)?.start ?? 0;
+    let start = lastStart && sameEntryPrefix(priorEntries, entries, lastStart + 1) ? lastStart : 0;
+    const turns = start ? priorTurns.slice(0, -1) : [];
     let seen: Map<string, number> | undefined;
     let moved: Map<number, string> | undefined;
     let samePrefix = true;
-    let start = 0;
     do {
-      const prior = previous.current[turns.length];
+      const prior = priorTurns[turns.length];
       const trigger = entries[start];
       // The streaming suffix usually keeps its trigger. Count duplicate ids
       // only after a changed boundary, never rebuild a history map per delta.
@@ -99,8 +112,8 @@ export function useTranscriptTurns(entries: ChatEntry[], streaming: boolean): Tr
         if (!seen) {
           seen = new Map();
           for (const earlier of turns) seen.set(triggerKey(earlier.entries[0]), earlier.occurrence + 1);
-          if (turns.length < previous.current.length) {
-            moved = previousMessageKeys(previous.current, turns.length, entries, start);
+          if (turns.length < priorTurns.length) {
+            moved = previousMessageKeys(priorTurns, turns.length, entries, start);
           }
         }
         const key = triggerKey(trigger);
@@ -131,7 +144,7 @@ export function useTranscriptTurns(entries: ChatEntry[], streaming: boolean): Tr
         entries: slice, classes: entryClassMap, active, followsAnswer });
       start = end;
     } while (start < entries.length);
-    previous.current = turns;
+    previous.current = { turns, entries };
     return turns;
   }, [entries, streaming]);
 }
