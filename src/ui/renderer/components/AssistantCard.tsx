@@ -42,7 +42,7 @@ const Markdown = memo(ReactMarkdown);
 // A later definition can change a link at the very start of the answer. Keep whole-document GFM parsing, but
 // combine consecutive appends to long answers. Replacements, notices, copies and the final answer never wait.
 const LONG_ANSWER_CHARS = 4_096;
-const STREAM_FRAME_MS = 80;
+const STREAM_FRAME_MS = 64;
 
 function useAnswerFrame(text: string, streaming: boolean): string {
   const batch = streaming && text.length >= LONG_ANSWER_CHARS;

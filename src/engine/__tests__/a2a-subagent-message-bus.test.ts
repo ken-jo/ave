@@ -1463,7 +1463,8 @@ describe("SubAgentMessageMailbox durability and bounds", () => {
     await expect(mailbox.enqueue(first)).resolves.toEqual({ ok: true });
     first.message.parts[0] = { text: "changed by sender" };
     const [peeked] = await mailbox.peek("parent-session");
-    peeked!.message.parts[0] = { text: "changed by reader" };
+    if (!peeked) throw new Error("Expected a pending message");
+    peeked.message.parts[0] = { text: "changed by reader" };
     namespace.rejectNextWrite();
     const failed = mailbox.acknowledge("parent-session", ["first"]);
     const append = mailbox.enqueue(second);

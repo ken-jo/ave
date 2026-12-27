@@ -219,7 +219,8 @@ describe("A2A agent message bus", () => {
     await expect(bus.send(makeSend("counter-stable"))).resolves.toMatchObject({ ok: true, disposition: "mailbox" });
     const before = await mailbox.peekWithDiagnostics(RECIPIENT);
     const original = structuredClone(before.entries);
-    before.entries[0]!.message.parts[0] = { text: "changed outside the mailbox" };
+    if (!before.entries[0] || !original[0]) throw new Error("Expected a stored message");
+    before.entries[0].message.parts[0] = { text: "changed outside the mailbox" };
     const allocate = () => mailbox.allocateEnvelope({
       version: A2A_AGENT_ENVELOPE_VERSION, originSessionId: ORIGIN, senderChildSessionId: SENDER,
       recipientChildSessionId: RECIPIENT, hopCount: 1,
@@ -229,7 +230,7 @@ describe("A2A agent message bus", () => {
     const next = allocate();
     await expect(failed).rejects.toThrow("counter write failed");
     await expect(next).resolves.toMatchObject({ ok: true, envelope: { treeSequence: 2 } });
-    await expect(mailbox.enqueue({ ...original[0]!, id: "new-storage-id" })).resolves.toMatchObject({ reason: "duplicate-message" });
+    await expect(mailbox.enqueue({ ...original[0], id: "new-storage-id" })).resolves.toMatchObject({ reason: "duplicate-message" });
     const reloaded = new A2AAgentMessageMailbox(namespace.handle);
     await expect(reloaded.peekWithDiagnostics(RECIPIENT)).resolves.toMatchObject({ entries: original, diagnostics: [] });
   });

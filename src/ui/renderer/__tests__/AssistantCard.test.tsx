@@ -232,21 +232,25 @@ afterEach(() => {
 });
 
 describe("streaming Markdown", () => {
-  const opening = "[earlier][target]\n\n" + "word ".repeat(900) + "\n\n";
+  const opening = `[earlier][target]\n\n${"word ".repeat(900)}\n\n`;
   const show = (text: string, streaming = true) => (
     <TooltipProvider><AssistantCard entry={makeEntry({ text, streaming })} /></TooltipProvider>
   );
-  const body = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-testid="assistant-message-body"]')!;
+  const body = (container: HTMLElement) => {
+    const element = container.querySelector<HTMLElement>('[data-testid="assistant-message-body"]');
+    if (!element) throw new Error("Expected an assistant message");
+    return element;
+  };
   afterEach(() => { vi.useRealTimers(); });
 
   it("uses the latest whole document at a fixed deadline, including references defined after tables and fences", () => {
     vi.useFakeTimers();
-    const start = opening + "| first | second |";
+    const start = `${opening}| first | second |`;
     const view = render(show(start));
-    const table = start + "\n| --- | --- |\n| a | b |\n\n";
-    view.rerender(show(table + "```\nunclosed"));
+    const table = `${start}\n| --- | --- |\n| a | b |\n\n`;
+    view.rerender(show(`${table}\`\`\`\nunclosed`));
     act(() => { vi.advanceTimersByTime(50); });
-    const complete = table + "```\nunclosed\n```\n\n[target]: https://example.invalid/";
+    const complete = `${table}\`\`\`\nunclosed\n\`\`\`\n\n[target]: https://example.invalid/`;
     view.rerender(show(complete));
     expect(body(view.container).querySelector("table")).toBeNull();
     act(() => { vi.advanceTimersByTime(30); });
@@ -261,11 +265,11 @@ describe("streaming Markdown", () => {
   it("applies replacements immediately and never lets a timer overwrite the final GFM document", () => {
     vi.useFakeTimers();
     const view = render(show(opening));
-    view.rerender(show(opening + "discard this"));
-    const revised = opening + "**replacement**";
+    view.rerender(show(`${opening}discard this`));
+    const revised = `${opening}**replacement**`;
     view.rerender(show(revised));
     expect(body(view.container).querySelector("strong")?.textContent).toBe("replacement");
-    const final = revised + "\n\n~~latest~~\n\n![blocked](https://example.invalid/image.png)";
+    const final = `${revised}\n\n~~latest~~\n\n![blocked](https://example.invalid/image.png)`;
     view.rerender(show(final));
     const copy = render(<AnswerForCopy entry={makeEntry({ text: final, streaming: true })} />);
     expect(copy.container.querySelector("del")?.textContent).toBe("latest");
@@ -286,7 +290,7 @@ describe("streaming Markdown", () => {
     view.rerender(show("[docs](https://example.invalid/)"));
     expect(body(view.container).querySelector("a")?.getAttribute("href")).toBe("https://example.invalid/");
     view.rerender(show(opening));
-    const text = opening + "last words";
+    const text = `${opening}last words`;
     view.rerender(show(text));
     view.rerender(<TooltipProvider><AssistantCard entry={makeEntry({ text, interrupted: true })} /></TooltipProvider>);
     expect(body(view.container).textContent).toContain("last words");
