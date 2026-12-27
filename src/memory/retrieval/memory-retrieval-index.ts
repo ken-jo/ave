@@ -252,11 +252,15 @@ export class MemoryRetrievalIndex {
       const { current, context } = retrievalText(input);
       const vectorText = this.queryProvider?.languageMargin === undefined ? context : embeddingQueryText(current, context, MAX_EMBEDDING_TEXT_CHARS);
       const queryVector = this.embeddings?.isEnabled() ? this.queryVectors.get(vectorText) : undefined;
-      // Leave explicit search and the lexical input to hybrid rank fusion unchanged.
+      // Leave explicit search untouched. For very long standalone inputs,
+      // function words can otherwise occupy the entire lexical window.
       const terms = (text: string) => this.options.normalizer.terms(
         options.pruneWeakMatches && !queryVector ? withoutQuestionFiller(text) : text,
       );
-      const currentTerms = terms(current);
+      let currentTerms = terms(current);
+      const longStandalone = options.pruneWeakMatches && !!queryVector && this.queryProvider?.languageMargin !== undefined
+        && current === context && currentTerms.length > MAX_QUERY_TERMS;
+      if (longStandalone) currentTerms = this.options.normalizer.terms(withoutQuestionFiller(current));
       const rankings: Array<{ keys: string[] }> = [];
       const currentHits = this.lexical(db, currentTerms, metas, options.pruneWeakMatches, !queryVector && context === current);
       if (currentTerms.length > 0) rankings.push({ keys: currentHits });
@@ -276,8 +280,17 @@ export class MemoryRetrievalIndex {
           const weak = new Set(vectors.filter((hit) => hit.score < floor).map((hit) => hit.filename));
           fused = fused.filter((key) => !weak.has(key) || rankings.some(({ keys }) => keys.includes(key)));
         }
-        if (options.pruneWeakMatches && languageMargin !== undefined && scores.length === metas.size && current === context && context === vectorText) {
-          fused = balanceBilingualMatches(fused, currentHits, scores, (key) => metas.get(key)?.topics?.korean === true, minSimilarity, languageMargin, /[가-힣]/u.test(current));
+        if (options.pruneWeakMatches && languageMargin !== undefined && scores.length === metas.size) {
+          const best = vectors[0];
+          if (longStandalone && !currentHits.length && (!best || best.score < minSimilarity + languageMargin / 2)) {
+            fused = [];
+          } else if (context !== vectorText && best && currentHits[0] === best.filename) {
+            // Old turns can dominate the literal tail. If both independent
+            // rankings agree on the new question, keep that match and pins.
+            fused = [best.filename];
+          } else if (current === context && context === vectorText) {
+            fused = balanceBilingualMatches(fused, currentHits, scores, (key) => metas.get(key)?.topics?.korean === true, minSimilarity, languageMargin, /[가-힣]/u.test(current));
+          }
         }
       } else {
         fused = rankings.length === 1 ? rankings[0]?.keys ?? [] : reciprocalRankFusion(rankings);

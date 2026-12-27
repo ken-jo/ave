@@ -16,27 +16,27 @@ function pools(queryKorean: boolean, translationScores = [0.81, 0.79]) {
   return { ranked, leaders, scores, balance };
 }
 
-it.each([true, false])("keeps both translation leaders in the first six with Korean query = %s", (korean) => {
-  const { ranked, leaders, balance } = pools(korean);
+it.each([true, false])("protects a translation and a strong runner-up with Korean query = %s", (korean) => {
+  const { ranked, leaders, balance } = pools(korean, [0.84, 0.83]);
   const original = ranked.slice();
-  expect(balance()).toEqual([...ranked.slice(0, 4), ...leaders, ...ranked.slice(4)]);
+  expect(balance()).toEqual([ranked[0], ...leaders]);
   expect(ranked).toEqual(original);
 });
 
-it("retains the order of leaders already selected and does not duplicate them", () => {
+it("does not duplicate leaders or include an unsupported runner-up", () => {
   const { ranked, leaders, balance } = pools(false);
   const input = [...ranked.slice(0, 1), ...leaders.slice(1), ...ranked.slice(1, 4), ...leaders.slice(0, 1), ...ranked.slice(4)];
-  expect(balance(input)).toEqual(input);
+  expect(balance(input)).toEqual([ranked[0], leaders[0]]);
 });
 
 it("reserves one slot if only one translation clears the score threshold", () => {
   const { ranked, leaders, balance } = pools(true, [0.81, 0.74]);
-  expect(balance()).toEqual([...ranked.slice(0, 5), leaders[0], ...ranked.slice(5)]);
+  expect(balance()).toEqual([ranked[0], leaders[0]]);
 });
 
 it("does not displace literal matches for translations below threshold", () => {
   const { ranked, balance } = pools(false, [0.74, 0.74]);
-  expect(balance()).toEqual(ranked);
+  expect(balance()).toEqual(ranked.slice(0, 6));
 });
 
 it("keeps a fourth pure vector result only with a stronger score", () => {
@@ -48,7 +48,7 @@ it("keeps a fourth pure vector result only with a stronger score", () => {
 });
 
 it("allows a third slot in sparse results only when there is literal evidence", () => {
-  const { ranked, balance } = pools(false);
+  const { ranked, balance } = pools(false, [0.84, 0.83]);
   expect(balance(ranked.slice(0, 2))).toHaveLength(3);
   expect(balance(ranked.slice(0, 2), [])).toHaveLength(2);
 });
