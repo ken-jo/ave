@@ -653,6 +653,8 @@ function projectTurnTokenUsage(
   const usage = isCodexJsonRecord(payload.tokenUsage) ? payload.tokenUsage : null;
   if (!usage) return null;
   const last = isCodexJsonRecord(usage.last) ? usage.last : null;
+  // A null window means capacity is unknown. The turn's token counts are still usable.
+  const modelContextWindow = usage.modelContextWindow ?? undefined;
   if (
     !threadId
     || !turnId
@@ -663,7 +665,7 @@ function projectTurnTokenUsage(
     || (last.cachedInputTokens !== undefined && !isNonNegativeSafeInteger(last.cachedInputTokens))
     || (last.cacheWriteInputTokens !== undefined && !isNonNegativeSafeInteger(last.cacheWriteInputTokens))
     || (last.reasoningOutputTokens !== undefined && !isNonNegativeSafeInteger(last.reasoningOutputTokens))
-    || (usage.modelContextWindow !== undefined && !isPositiveSafeInteger(usage.modelContextWindow))
+    || (modelContextWindow !== undefined && !isPositiveSafeInteger(modelContextWindow))
   ) {
     return null;
   }
@@ -681,7 +683,7 @@ function projectTurnTokenUsage(
       ...(last.reasoningOutputTokens !== undefined
         ? { reasoningOutputTokens: last.reasoningOutputTokens }
         : {}),
-      ...(usage.modelContextWindow !== undefined ? { modelContextWindow: usage.modelContextWindow } : {}),
+      ...(modelContextWindow !== undefined ? { modelContextWindow } : {}),
     },
   };
 }

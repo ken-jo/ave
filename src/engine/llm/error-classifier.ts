@@ -71,7 +71,7 @@ export function classifyProviderError(raw: string): ClassifiedError {
     };
   }
 
-  if (/context_length|too many tokens|413|context window/.test(lower)) {
+  if (/context_length|too many tokens|\b413\b|context window/.test(lower)) {
     return {
       category: "context-length",
       userMessage: t("be_errorClassifier.contextLengthExceeded"),

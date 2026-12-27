@@ -1565,6 +1565,20 @@ function keepsItsSegments(path: string): boolean {
   return !path.includes("\\") && path.split(/[/?#]/).every((segment) => !/[. ]$/.test(segment) && !DOS_DEVICE_SEGMENT.test(segment));
 }
 
+function keepsColonSegments(value: string): boolean {
+  return keepsItsSegments(value) && value.split(":").every(keepsItsSegments);
+}
+function gitSubcommandIndex(argv: readonly (string | undefined)[]): number {
+  let start = 1;
+  while (start < argv.length) {
+    const token = argv[start];
+    if (token === "-C" || token === "-c") { if (argv[start + 1] === undefined) return -1; start += 2; }
+    else if (HARMLESS_GIT_OPTIONS.has(token ?? "")) start += 1;
+    else break;
+  }
+  return start;
+}
+
 // A network URL operand, left to the egress proxy, skips the path checks. Any command may still open it as a Win32 path
 // (`curl -o`, `tar -xf`): `cwd\https:\host\...`, which cannot be opened through its `scheme:` component unless a segment collapses it.
 export function isNetworkUrlOperand(value: string): boolean {
@@ -1592,8 +1606,8 @@ const SSH_REPOSITORY = /^[\w.][\w.-]*@[a-z0-9][a-z0-9.-]*:([\w./~-]+)$/i;
 export function isGitSshRepository(argv: readonly (string | undefined)[], index: number): boolean {
   const path = SSH_REPOSITORY.exec(argv[index] ?? "")?.[1];
   if (path === undefined || !keepsItsSegments(path) || !/^git(?:\.exe)?$/i.test(stripCommandPath(argv[0] ?? ""))) return false;
-  let start = 1;
-  while (argv[start] === "-C" || argv[start] === "-c" || HARMLESS_GIT_OPTIONS.has(argv[start] ?? "")) start += /^-c$/i.test(argv[start] ?? "") ? 2 : 1;
+  const start = gitSubcommandIndex(argv);
+  if (start < 0 || index <= start) return false;
   const remote = argv[start] === "remote";
   const table = remote ? GIT_REMOTE_SUBCOMMANDS[argv[start + 1] ?? ""] : GIT_REMOTE_COMMANDS[argv[start] ?? ""];
   if (table === undefined) return false;
@@ -1601,6 +1615,58 @@ export function isGitSshRepository(argv: readonly (string | undefined)[], index:
   // The word is replaced by one no command holds, which shows whether git takes it as that operand.
   const args = argv.slice(first).map((word, at) => at === index - first ? "\0" : word);
   return parseGitOptions(args, table)?.operands[remote ? 1 : 0] === "\0";
+}
+
+const GIT_DIFF_FLAGS = ["stat", "numstat", "shortstat", "name-only", "name-status", "raw", "patch", "no-patch", "quiet", "no-color", "color", "no-ext-diff", "no-textconv"];
+const GIT_COLON_COMMANDS: Readonly<Record<string, GitOptionTable>> = {
+  log: { values: ["max-count", "skip", "since", "until", "after", "before", "author", "committer", "grep", "date", "encoding", "abbrev", "unified"], flags: [...GIT_DIFF_FLAGS, "format", "pretty", "oneline", "graph", "decorate", "no-decorate", "all", "branches", "tags", "remotes", "first-parent", "merges", "no-merges", "reverse", "abbrev-commit", "no-abbrev-commit", "follow"], short: { n: "max-count", p: "patch", s: "no-patch", q: "quiet", U: "unified" } },
+  show: { values: ["date", "encoding", "abbrev", "unified"], flags: [...GIT_DIFF_FLAGS, "format", "pretty", "oneline", "no-notes", "no-decorate", "abbrev-commit", "no-abbrev-commit", "check"], short: { p: "patch", s: "no-patch", q: "quiet", U: "unified" } },
+  diff: { values: ["unified", "abbrev", "submodule"], flags: [...GIT_DIFF_FLAGS, "cached", "staged", "ignore-all-space", "ignore-space-change", "ignore-space-at-eol", "no-renames", "check", "summary", "no-prefix"], short: { p: "patch", s: "no-patch", q: "quiet", w: "ignore-all-space", b: "ignore-space-change", U: "unified" } },
+  "cat-file": { values: [], flags: ["allow-unknown-type", "follow-symlinks"], short: { p: "-p", t: "-t", s: "-s", e: "-e" } },
+};
+const DOCKER_RUN_OPTIONS: GitOptionTable = { values: ["publish", "name", "env", "network", "platform", "pull", "restart", "user", "workdir", "entrypoint", "hostname", "memory", "cpus", "expose", "label"], flags: ["detach", "rm", "interactive", "tty", "init", "publish-all", "read-only"], short: { d: "detach", i: "interactive", t: "tty", P: "publish-all", p: "publish", e: "env", u: "user", w: "workdir", m: "memory", l: "label" } };
+const DOCKER_IMAGE_OPTIONS: GitOptionTable = { values: ["platform"], flags: ["all-tags", "quiet", "disable-content-trust"], short: { a: "all-tags", q: "quiet" } };
+const DOCKER_COLON_COMMANDS: Readonly<Record<string, { table: GitOptionTable; imageOperands: number; stopAtOperand?: true }>> = {
+  run: { table: DOCKER_RUN_OPTIONS, imageOperands: 1, stopAtOperand: true }, create: { table: DOCKER_RUN_OPTIONS, imageOperands: 1, stopAtOperand: true },
+  pull: { table: DOCKER_IMAGE_OPTIONS, imageOperands: 1 }, push: { table: DOCKER_IMAGE_OPTIONS, imageOperands: 1 }, tag: { table: { values: [], flags: [], short: {} }, imageOperands: 2 },
+};
+// A source can be empty for deletion or just @ for HEAD. An SSH address is not a refspec.
+const GIT_REFSPEC = /^\+?(?:@|(?![-/.])[^:\s/@][^:\s@]*)?:(?![/.])[^:\s/@][^:\s@]*$/;
+const GIT_OBJECT_SPEC = /^(?:[A-Za-z0-9_][A-Za-z0-9_./~^{}@-]*|:[0-3])?:(?![/\\])[^\s:]+$/;
+const DOCKER_PORT_SPEC = /^(?:(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):)?(?:\d+(?:-\d+)?)?:\d+(?:-\d+)?(?:\/(?:tcp|udp|sctp))?$/;
+const DOCKER_IMAGE_REF = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::\d+)?\/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*(?::[\w][\w.-]{0,127})?(?:@[a-z0-9]+:[0-9a-fA-F]{32,})?$/;
+
+/** Whether `argv[index]` is a proven non-file colon operand for git or docker. */
+export function isNonPathColonOperand(argv: readonly (string | undefined)[], index: number): boolean {
+  const word = argv[index];
+  if (word === undefined || !word.includes(":")) return false;
+  const head = stripCommandPath(argv[0] ?? "");
+  if (/^git(?:\.exe)?$/i.test(head)) {
+    const start = gitSubcommandIndex(argv);
+    const subcommand = start >= 0 && index > start ? argv[start] ?? "" : "";
+    const table = GIT_COLON_COMMANDS[subcommand] ?? (subcommand === "push" || subcommand === "fetch" ? GIT_REMOTE_COMMANDS[subcommand] : undefined);
+    const parsed = table && parseGitOptions(argv.slice(start + 1), table);
+    if (parsed === undefined) return false;
+    const rel = index - (start + 1), opt = parsed.optionValues.get(rel);
+    if (opt !== undefined) return (subcommand === "log" || subcommand === "show") && (opt.name === "format" || opt.name === "pretty") && (word.startsWith("--format=") || word.startsWith("--pretty=")) && opt.value.includes(":") && keepsColonSegments(opt.value);
+    const pos = parsed.operandIndices.indexOf(rel);
+    if (pos < 0) return false;
+    if (subcommand === "push" || subcommand === "fetch") return pos >= 1 && !(subcommand === "fetch" && parsed.options.has("multiple")) && GIT_REFSPEC.test(word) && keepsColonSegments(word);
+    if (pos >= parsed.beforeSeparator) return false;
+    if (subcommand === "cat-file") {
+      const hasMode = ["-p", "-t", "-s", "-e"].some((flag) => parsed.options.has(flag));
+      if (!(hasMode ? parsed.operands.length === 1 && pos === 0 : parsed.operands.length === 2 && ["blob", "tree", "commit", "tag"].includes(parsed.operands[0] ?? "") && pos === 1)) return false;
+    } else if (subcommand !== "show" && subcommand !== "diff") return false;
+    return GIT_OBJECT_SPEC.test(word) && keepsColonSegments(word);
+  }
+  if (!/^docker(?:\.exe)?$/i.test(head) || index < 2) return false;
+  const spec = DOCKER_COLON_COMMANDS[argv[1] ?? ""];
+  const parsed = spec && parseGitOptions(argv.slice(2), spec.table, { exactLong: true, ...(spec.stopAtOperand ? { stopAtOperand: true as const } : {}) });
+  if (spec === undefined || parsed === undefined) return false;
+  const rel = index - 2, opt = parsed.optionValues.get(rel);
+  if (opt !== undefined) return opt.name === "publish" && DOCKER_PORT_SPEC.test(opt.value) && keepsColonSegments(opt.value);
+  const pos = parsed.operandIndices.indexOf(rel);
+  return pos >= 0 && pos < spec.imageOperands && (spec.stopAtOperand === true || parsed.operands.length <= spec.imageOperands) && DOCKER_IMAGE_REF.test(word) && keepsColonSegments(word);
 }
 
 /** Whether the command gave such a variable another value than the one it started with. */
@@ -1645,28 +1711,37 @@ function isOverwritingPush(args: readonly (string | undefined)[], options: reado
 }
 
 // Reads options as git does (unique long prefixes, bundled short letters); undefined when a word could be read more than one way.
-function parseGitOptions(args: readonly (string | undefined)[], table: GitOptionTable): { options: Map<string, string | undefined>; operands: string[] } | undefined {
-  const options = new Map<string, string | undefined>(), operands: string[] = [];
+function parseGitOptions(args: readonly (string | undefined)[], table: GitOptionTable, mode?: { exactLong?: true; stopAtOperand?: true }) {
+  const options = new Map<string, string | undefined>(), operands: string[] = [], operandIndices: number[] = [];
+  const optionValues = new Map<number, { name: string; value: string }>();
+  let beforeSeparator: number | undefined, cursor = 0;
   const take = (name: string, inline: string | undefined, next: () => string | undefined): boolean => {
-    if (!table.values.includes(name)) { options.set(name, undefined); return true; }
+    if (!table.values.includes(name)) {
+      if (mode?.exactLong && inline !== undefined) return false;
+      options.set(name, undefined);
+      if (inline !== undefined) optionValues.set(cursor, { name, value: inline });
+      return true;
+    }
     const value = inline ?? next();
-    options.set(name, value);
-    return value !== undefined;
+    if (value === undefined) return false;
+    options.set(name, value); optionValues.set(cursor, { name, value });
+    return true;
   };
-  for (let cursor = 0; cursor < args.length; cursor++) {
+  for (; cursor < args.length; cursor++) {
     const arg = args[cursor];
     if (arg === undefined) return undefined;
     if (arg === "--") {
-      const rest = args.slice(cursor + 1);
+      beforeSeparator = operands.length;
+      const rest = mode?.stopAtOperand ? args.slice(cursor + 1, cursor + 2) : args.slice(cursor + 1);
       if (rest.includes(undefined)) return undefined;
-      operands.push(...rest as string[]);
+      for (const [offset, item] of rest.entries()) { operands.push(item as string); operandIndices.push(cursor + 1 + offset); }
       break;
     }
     const next = () => args[++cursor];
     if (arg.startsWith("--")) {
       const [written = "", ...value] = arg.slice(2).split("=");
       const known = [...table.values, ...table.flags];
-      const matches = known.includes(written) ? [written] : known.filter((name) => name.startsWith(written));
+      const matches = known.includes(written) ? [written] : mode?.exactLong ? [] : known.filter((name) => name.startsWith(written));
       if (written === "" || matches.length !== 1 || !take(matches[0] ?? "", value.length > 0 ? value.join("=") : undefined, next)) return undefined;
     } else if (arg.startsWith("-") && arg.length > 1) {
       for (let letter = 1; letter < arg.length; letter++) {
@@ -1678,9 +1753,9 @@ function parseGitOptions(args: readonly (string | undefined)[], table: GitOption
         }
         options.set(name, undefined);
       }
-    } else operands.push(arg);
+    } else { operands.push(arg); operandIndices.push(cursor); if (mode?.stopAtOperand) break; }
   }
-  return { options, operands };
+  return { options, operands, operandIndices, beforeSeparator: beforeSeparator ?? operands.length, optionValues };
 }
 
 // git clone's default directory: the source's last path part without a trailing .git (a bare clone keeps .git).
@@ -2746,8 +2821,10 @@ function findShellPathPolicyViolationInDecision(
           if (evidence && argv[index] === undefined) continue;
           if(projectedSlots.nonPathIndices.has(index))continue;
           // On Windows the address of another computer would read as a file stream. A program that reads or writes files keeps it as a path.
-          if (!evidence && process.platform === "win32" && (verb === "git" || effect === "write" && !["cp", "install", "rsync"].includes(verb))
-            && (isNetworkUrlOperand(argument) || isGitSshRepository(argv, index))
+          if (!evidence && process.platform === "win32"
+            && ((verb === "git" || effect === "write" && !["cp", "install", "rsync"].includes(verb))
+              && (isNetworkUrlOperand(argument) || isGitSshRepository(argv, index))
+              || isNonPathColonOperand(argv, index))
             && !isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index])) continue;
           // A URL in an opaque command is data; a proven output slot still names a filesystem target.
           if (evidence && !["curl", "wget"].includes(verb) && /^[a-z][a-z0-9+.-]*:\/\//iu.test(argument)

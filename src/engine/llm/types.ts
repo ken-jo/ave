@@ -20,6 +20,7 @@ import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplac
 import { serializeUserContentForEstimation } from "../../shared/multimodal-token-estimate.js";
 import type {
   SubscriptionChatRuntimeSelection,
+  SubscriptionContextReport,
   SubscriptionUsageTelemetry,
 } from "../../shared/subscription-runtime.js";
 import type { ToolCategory, ToolResultImage, ToolSource } from "../../tools/types.js";
@@ -551,6 +552,8 @@ export type StreamEvent =
       usage?: TokenUsage;
       /** Separate non-billable subscription telemetry for this provider round. */
       subscriptionUsage?: SubscriptionUsageTelemetry;
+      /** How full the context was in the last request of this round, when the runtime states it outside of usage. */
+      subscriptionContext?: SubscriptionContextReport;
       thinkingBlocks?: ThinkingBlock[];
       /** Set when this vendor wants the response's plain reasoning back with later requests. */
       thoughtVendor?: LLMVendor;

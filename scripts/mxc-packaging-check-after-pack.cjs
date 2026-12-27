@@ -1,4 +1,3 @@
-const { rmSync } = require("node:fs");
 const { join } = require("node:path");
 
 // This packaging-only entry shares the launcher check and SDK finalizer.
@@ -19,7 +18,6 @@ module.exports = async function afterPack(context) {
   if (platform === "win32") {
     finalizePackagedMxcSdk(resources, arch, join(context.appOutDir, `${product}.exe`));
   } else {
-    rmSync(join(resources, "app.asar.unpacked", "node_modules", "@microsoft", "mxc-sdk", "bin"), { recursive: true, force: true });
     if (platform === "linux") stagePackagedLinuxShellFilter(resources, arch);
   }
 };

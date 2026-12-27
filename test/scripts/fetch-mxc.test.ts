@@ -54,7 +54,7 @@ describe("fetch-mxc --current", () => {
 
   it.each(Object.entries(PINS.targets))("stages the pinned %s member from the installed SDK", async (target, { launcher }) => {
     const root = projectRoot(null);
-    const installed = path.join("node_modules", PINS.package, launcher.member);
+    const installed = path.join("node_modules", target.startsWith("linux-") ? PINS.linuxLauncher.package : PINS.package, launcher.member);
     const source = path.join(root, installed);
     mkdirSync(path.dirname(source), { recursive: true });
     cpSync(installed, source);
@@ -71,6 +71,29 @@ describe("fetch-mxc --current", () => {
 });
 
 describe("launcher archive staging", () => {
+  it("keeps Linux tied to the build-only package even when the public SDK is installed", async () => {
+    const root = projectRoot(null);
+    const { launcher } = PINS.targets["linux-x64"];
+    const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+    const source = PINS.linuxLauncher;
+    expect(manifest.devDependencies[source.package]).toBe(`npm:${PINS.package}@${source.version}`);
+    expect(manifest.dependencies[source.package]).toBeUndefined();
+    expect(manifest.build.files).toContain(`!node_modules/${source.package}{,/**/*}`);
+    expect(manifest.build.linux.files).toContain(`!node_modules/${PINS.package}{,/**/*}`);
+    const sdk = path.join("node_modules", PINS.package, launcher.member);
+    const alias = path.join("node_modules", source.package, launcher.member);
+    const installed = path.join(root, sdk);
+    mkdirSync(path.dirname(installed), { recursive: true });
+    cpSync(alias, installed);
+    const tarball = path.join(root, "invalid.tgz");
+    writeFileSync(tarball, "invalid");
+    await expect(stageMxcLauncher({ target: "linux-x64", projectRoot: root, tarball }))
+      .rejects.toThrow(`mxc-sdk ${source.version} tarball integrity mismatch`);
+    mkdirSync(path.dirname(path.join(root, alias)), { recursive: true });
+    cpSync(sdk, path.join(root, alias));
+    await expect(stageMxcLauncher({ target: "linux-x64", projectRoot: root, tarball })).rejects.toThrow(/sha256 mismatch/);
+  });
+
   it("stages every target from its exact pinned archive member", () => {
     const root = projectRoot(null);
     const launcherTargets = Object.entries(PINS.targets).map(([target, { launcher }]) => {
@@ -88,7 +111,7 @@ describe("launcher archive staging", () => {
     cpSync("scripts/lib/fetch-with-retry.mjs", path.join(root, "scripts", "lib", "fetch-with-retry.mjs"));
     const archiveSha512 = createHash("sha512").update(readFileSync(tarball)).digest("base64");
     writeFileSync(path.join(root, "src", "permissions", "mxc-launcher-pins.json"), JSON.stringify({
-      ...PINS, tarballSha512Base64: archiveSha512, targets: Object.fromEntries(launcherTargets),
+      ...PINS, tarballSha512Base64: archiveSha512, linuxLauncher: { ...PINS.linuxLauncher, tarballSha512Base64: archiveSha512 }, targets: Object.fromEntries(launcherTargets),
     }));
     for (const [target, { launcher }] of launcherTargets) {
       execFileSync(process.execPath, ["scripts/fetch-mxc.mjs", "--target", target, "--tarball", tarball], { cwd: root });

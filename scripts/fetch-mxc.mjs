@@ -15,12 +15,20 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 // Boot and packaging verify the launcher against the same pins.
 const PINS = JSON.parse(await readFile(path.join(PROJECT_ROOT, "src", "permissions", "mxc-launcher-pins.json"), "utf8"));
 export const MXC_PACKAGE_VERSION = PINS.version;
-const TARBALL_URL = `https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-${MXC_PACKAGE_VERSION}.tgz`;
-const TARBALL_SHA512_BASE64 = PINS.tarballSha512Base64;
 const LICENSE_SHA256 = PINS.licenseSha256;
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+// Linux records the launcher request before execution. Newer launchers require a live child even for that step.
+export function mxcLauncherSource(target, pins = PINS) {
+  if (!target.startsWith("linux-")) return pins;
+  const source = pins.linuxLauncher;
+  if (source?.package !== "mxc-linux-launcher" || !/^\d+\.\d+\.\d+$/.test(source.version)) {
+    throw new Error("Missing or malformed Linux launcher source");
+  }
+  return source;
 }
 
 export function mxcLauncherForTarget(target) {
@@ -61,20 +69,22 @@ function parseArgs(argv) {
   return { target, tarball };
 }
 
-async function tarballBytes(localPath) {
+async function tarballBytes(localPath, version) {
   if (localPath) return await readFile(localPath);
-  return await fetchBytesWithRetry(TARBALL_URL, {
-    httpError: (response) => `fetch-mxc: ${TARBALL_URL} answered ${response.status}`,
+  const url = `https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-${version}.tgz`;
+  return await fetchBytesWithRetry(url, {
+    httpError: (response) => `fetch-mxc: ${url} answered ${response.status}`,
     log: (msg) => process.stderr.write(`fetch-mxc: ${msg}\n`),
   });
 }
 
 export async function stageMxcLauncher({ target, tarball, projectRoot = PROJECT_ROOT }) {
   const pin = mxcLauncherForTarget(target);
+  const source = mxcLauncherSource(target);
   const destination = path.join(projectRoot, "resources", "mxc", pin.arch, pin.name);
   const licensePath = path.join(projectRoot, "resources", "licenses", "mxc", "LICENSE.md");
   if (sha256(await readFile(licensePath)) !== LICENSE_SHA256) {
-    throw new Error(`fetch-mxc: ${licensePath} differs from the MIT license shipped in mxc-sdk ${MXC_PACKAGE_VERSION}`);
+    throw new Error(`fetch-mxc: ${licensePath} differs from the MIT license shipped in mxc-sdk ${source.version}`);
   }
   const makeExecutable = async () => {
     if (pin.platform !== "win32") await chmod(destination, 0o755);
@@ -82,7 +92,7 @@ export async function stageMxcLauncher({ target, tarball, projectRoot = PROJECT_
   };
   if (existsSync(destination) && sha256(await readFile(destination)) === pin.sha256) return makeExecutable();
 
-  const installed = path.join(projectRoot, "node_modules", PINS.package, pin.member);
+  const installed = path.join(projectRoot, "node_modules", source.package, pin.member);
   const copyVerified = async (file) => {
     if (sha256(await readFile(file)) !== pin.sha256) throw new Error(`fetch-mxc: ${file} sha256 mismatch`);
     await mkdir(path.dirname(destination), { recursive: true });
@@ -91,10 +101,10 @@ export async function stageMxcLauncher({ target, tarball, projectRoot = PROJECT_
   };
   if (existsSync(installed)) return copyVerified(installed);
 
-  const bytes = await tarballBytes(tarball);
+  const bytes = await tarballBytes(tarball, source.version);
   const integrity = createHash("sha512").update(bytes).digest("base64");
-  if (integrity !== TARBALL_SHA512_BASE64) {
-    throw new Error(`fetch-mxc: mxc-sdk ${MXC_PACKAGE_VERSION} tarball integrity mismatch`);
+  if (integrity !== source.tarballSha512Base64) {
+    throw new Error(`fetch-mxc: mxc-sdk ${source.version} tarball integrity mismatch`);
   }
   const work = await mkdtemp(path.join(tmpdir(), "ave-mxc-"));
   try {
@@ -153,5 +163,5 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   const options = parseArgs(process.argv.slice(2));
   if (options.target === null) process.exit(0);
   const staged = await stageMxcLauncher(options);
-  process.stdout.write(`fetch-mxc: ${path.relative(PROJECT_ROOT, staged)} (mxc-sdk ${MXC_PACKAGE_VERSION})\n`);
+  process.stdout.write(`fetch-mxc: ${path.relative(PROJECT_ROOT, staged)} (mxc-sdk ${mxcLauncherSource(options.target).version})\n`);
 }

@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { AsyncResource } from "node:async_hooks";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { ConversationLoop } from "../conversation-loop.js";
+import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -79,6 +79,7 @@ import { SkillOverlay } from "../../main/skill-overlay.js";
 import { checkpointFileMutation, restoreCodeCheckpoint, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import type { LoadedSkill } from "../../main/skill-store.js";
 import { t } from "../../i18n/index.js";
+import { TOO_LONG_REFUSALS } from "./support/too-long-refusals.js";
 
 const SUBSCRIPTION_SELECTION = { kind: "subscription", provider: "codex" } as const;
 
@@ -605,6 +606,40 @@ describe("SubAgentRunner — calls nobody can approve", () => {
       hasProviderSpy.mockRestore();
       refreshProviderSpy.mockRestore();
       await cleanupTmpDir(dir);
+    }
+  });
+
+  it.each([
+    ["a sub-agent", {}],
+    ["a scheduled stage", { originSessionId: workBoardOriginSessionId(98), unattendedStage: { runKey: "report-run", stageId: "read" } }],
+  ])("%s shortens once and goes on when a request is refused as too long", async (_name, origin) => {
+    const registry = new ToolRegistry();
+    registry.register(createDynamicTool({
+      name: "text_fixture", description: "returns text", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object" }, execute: async () => ({ output: "R".repeat(20_000), isError: false }),
+    }));
+    const call = (n: number): StreamEvent[] => [
+      { type: "tool_call", id: `call-${n}`, name: "text_fixture", input: {} }, { type: "message_complete", stopReason: "tool_use" },
+    ];
+    const provider = new ScriptedProvider([call(0), call(1), call(2), [TOO_LONG_REFUSALS["sign-in runtime"]], ...endTurnScript("Finished")]);
+    const runner = new SubAgentRunner({
+      parentDeps: buildLoopDeps(registry, {
+        permissionManager: new PermissionManager(),
+        memoryReviewer: { review: vi.fn() } as unknown as NonNullable<ConversationLoopDeps["memoryReviewer"]>,
+      }),
+      toolRegistry: registry, subAgentMemoryManager: fakeSubAgentMemoryManager(),
+    });
+    const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
+    try {
+      const result = await runner.spawn({
+        title: "Report", instructions: "Read the input", toolScope: exactToolScope(["text_fixture"]), ...origin,
+      });
+      expect(result).toMatchObject({ ok: true, stopReason: "end_turn", summary: "Finished" });
+      expect(provider.turnsServed).toBe(5);
+      expect(JSON.stringify(provider.observedMessages[4]).length).toBeLessThan(JSON.stringify(provider.observedMessages[3]).length / 1.6);
+    } finally {
+      hasProviderSpy.mockRestore();
+      refreshProviderSpy.mockRestore();
     }
   });
 

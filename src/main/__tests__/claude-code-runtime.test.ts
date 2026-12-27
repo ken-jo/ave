@@ -56,6 +56,8 @@ const result = (extra = {}) => ({ type: "result", subtype: "success", is_error: 
   result: "hello", session_id: SESSION, ...extra });
 const partial = (event: Record<string, unknown>, extra = {}) => ({ type: "stream_event", session_id: SESSION, parent_tool_use_id: null, event, ...extra });
 const textPart = (text: string) => partial({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
+// Every request in the recordings states 1 input token, and the result adds them up; the count is the last request's own.
+const recordedContext = { model: "claude-opus-5-5", inputTokens: 1, contextWindow: 1_000_000 };
 const messageStart = partial({ type: "message_start", message: { content: [] } });
 const auth = { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "pro" };
 
@@ -320,7 +322,8 @@ describe("CLI conversation boundary", () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
     for (const record of recorded.answer) child.send(record); child.close();
     expect(await done).toEqual([
-      { type: "reasoning_delta", text: "hm" }, { type: "text_delta", text: "pong" }, { type: "message_complete", stopReason: "end_turn" },
+      { type: "reasoning_delta", text: "hm" }, { type: "text_delta", text: "pong" },
+      { type: "message_complete", stopReason: "end_turn", subscriptionContext: recordedContext },
     ]);
   });
 
@@ -329,7 +332,8 @@ describe("CLI conversation boundary", () => {
     for (const record of recorded.continued) child.send(record); child.close();
     expect(await done).toEqual([
       { type: "reasoning_delta", text: "hm" },
-      ...["part1 ", "part2 ", "part3"].map((text) => ({ type: "text_delta", text })), { type: "message_complete", stopReason: "end_turn" },
+      ...["part1 ", "part2 ", "part3"].map((text) => ({ type: "text_delta", text })),
+      { type: "message_complete", stopReason: "end_turn", subscriptionContext: recordedContext },
     ]);
   });
 
@@ -417,6 +421,43 @@ describe("CLI conversation boundary", () => {
     await expect(h.bridge.invoke("read_project_file", { path: "b" })).rejects.toThrow();
     // An answer would start another model request in the CLI.
     expect(answered).not.toHaveBeenCalled();
+  });
+
+  it("states the input of the last request at a tool call, with cached tokens and each request once", async () => {
+    const usage = { input_tokens: 5, cache_read_input_tokens: 700, cache_creation_input_tokens: 30, output_tokens: 1 };
+    const message = { model: "claude-opus-5-5", usage, content: [{ type: "tool_use", id: "announced", name: HOST_TOOL, input: { path: "a" } }] };
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("read file")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL]));
+    child.send(partial({ type: "message_start", message: { ...message, usage: { ...usage, input_tokens: 9 }, content: [] } }));
+    child.send(partial({ type: "message_start", message: { ...message, content: [] } }));
+    child.send({ ...assistant(), message }); child.send({ ...assistant(), message });
+    void h.bridge.invoke("read_project_file", { path: "a" }).catch(() => undefined);
+    expect((await done).at(-1)).toEqual({
+      type: "message_complete", stopReason: "tool_use", subscriptionContext: { model: "claude-opus-5-5", inputTokens: 735 },
+    });
+  });
+
+  it("states the last request of a call that sent several, not the sum its result holds", async () => {
+    const message = (input_tokens: number, cache_read_input_tokens: number, cache_creation_input_tokens: number) => ({
+      ...assistant().message, model: "claude-opus-5-5",
+      usage: { input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens: 1 },
+    });
+    const h = await conversation(); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init());
+    child.send({ ...assistant(), message: message(10, 0, 4_000) }); child.send({ ...assistant(), message: message(20, 4_000, 300) });
+    child.send(result({
+      usage: { input_tokens: 30, cache_read_input_tokens: 4_000, cache_creation_input_tokens: 4_300, output_tokens: 2 },
+      modelUsage: { "claude-opus-5-5": { contextWindow: 200_000 } },
+    })); child.close();
+    expect((await done).at(-1)).toMatchObject({ subscriptionContext: { model: "claude-opus-5-5", inputTokens: 4_320, contextWindow: 200_000 } });
+  });
+
+  it("answers without a stated count when the CLI's numbers cannot be read", async () => {
+    const h = await conversation(); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init());
+    child.send({ ...assistant(), message: { ...assistant().message, model: "claude-opus-5-5", usage: { input_tokens: -1 } } });
+    child.send(result({ modelUsage: { "claude-opus-5-5": { contextWindow: 200_000 } } })); child.close();
+    expect((await done).at(-1)).toEqual({ type: "message_complete", stopReason: "end_turn" });
   });
 
   it("does not treat an announced but uncalled MCP tool as completion", async () => {
@@ -563,7 +604,8 @@ describe("an answer while it is written", () => {
     h.child.close();
     expect(await h.done).toEqual([
       { type: "reasoning_delta", text: "hmm" },
-      ...["one ", "two ", "three ", "four ", "five"].map((text) => ({ type: "text_delta", text })), { type: "message_complete", stopReason: "end_turn" },
+      ...["one ", "two ", "three ", "four ", "five"].map((text) => ({ type: "text_delta", text })),
+      { type: "message_complete", stopReason: "end_turn", subscriptionContext: recordedContext },
     ]);
   });
 

@@ -2,6 +2,9 @@
 
 export const CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID = "claude-code" as const;
 
+/** The longest prompt Ave writes to the CLI. The conversation budget follows from it. */
+export const CLAUDE_CODE_MAX_PROMPT_BYTES = 512 * 1024;
+
 /**
  * The oldest Claude Code release Ave admits. 2.1.89 is the first release whose Linux manifest carries Anthropic's detached signature, so it is the first
  * Ave can authenticate on every supported platform; it also accepts every flag Ave passes (the newest, `--bare`, arrived in 2.1.81). Any signed release

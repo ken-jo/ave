@@ -82,6 +82,25 @@ describe("SDK pin generation", () => {
     await expect(updateMxcPins(offline)).rejects.toThrow(/Launcher trust anchor mismatch: win32-x64/);
   });
 
+  it("checks the Linux launcher anchor against only its build package", async () => {
+    const options = fixture();
+    const pins = JSON.parse(readFileSync(path.join(options.projectRoot, pinPath), "utf8"));
+    const launcher = "bin/x64/lxc-exec";
+    const library = "bin/x64/libmxc_ffi.so";
+    pins.linuxLauncher = { package: "mxc-linux-launcher", version: "1.1.0" };
+    pins.targets["linux-x64"] = { launcher: { member: launcher, sha256: contentHash("launcher") }, library: { member: library } };
+    const offline = { ...options, pins, launchersOnly: true, allowDownload: false };
+    put(options.projectRoot, `node_modules/fixture/${launcher}`, "launcher");
+    put(options.projectRoot, `node_modules/mxc-linux-launcher/${launcher}`, "changed");
+    await expect(generateMxcPins(offline)).rejects.toThrow(/Launcher trust anchor mismatch: linux-x64/);
+    put(options.projectRoot, `node_modules/mxc-linux-launcher/${launcher}`, "launcher");
+    put(options.projectRoot, `node_modules/mxc-linux-launcher/${library}`, "library");
+    const generated = await generateMxcPins(offline);
+    expect(generated.targets["linux-x64"].library.sha256).toBe(contentHash("library"));
+    delete pins.linuxLauncher;
+    await expect(generateMxcPins(offline)).rejects.toThrow(/malformed Linux launcher source/);
+  });
+
   it("is deterministic, observes both native targets, and preserves reviewed anchors", async () => {
     const options = fixture();
     const first = await generateMxcPins(options);

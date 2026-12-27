@@ -54,11 +54,11 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "node:util": ["TextDecoder"],
     "../engine/llm/types.js": ["StreamEvent", "ToolSchema"],
     "../lib/json-line-reader.js": ["JsonLineReader"],
-    "../shared/claude-code-subscription.js": ["CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID", "ClaudeCodeSubscriptionErrorCode"],
+    "../shared/claude-code-subscription.js": ["CLAUDE_CODE_MAX_PROMPT_BYTES", "CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID", "ClaudeCodeSubscriptionErrorCode"],
     "../shared/subscription-plan-usage.js": ["SubscriptionPlanUsageWindow"],
     "../shared/tool-timeout-policy.js": ["TOOL_TIMEOUT_POLICY"],
     "./claude-code-subscription-client.js": ["ClaudeCodeSubscriptionError", "claudeCodeAccount", "claudeCodeLocationError", "sanitizedClaudeCodeEnvironment", "validateClaudeCodeRuntimeDirectories"],
-    "./claude-code-stream.js": ["CLAUDE_CODE_MAX_OUTPUT_BYTES", "CLAUDE_CODE_MAX_PROMPT_BYTES", "CLAUDE_CODE_MCP_SERVER_NAME", "claudeCodePrintArgs", "ClaudeCodeStream", "ClaudeCodeStreamError"],
+    "./claude-code-stream.js": ["CLAUDE_CODE_MAX_OUTPUT_BYTES", "CLAUDE_CODE_MCP_SERVER_NAME", "claudeCodePrintArgs", "ClaudeCodeStream", "ClaudeCodeStreamError"],
     "./managed-child-processes.js": ["forceKillManagedChildProcess", "spawnManaged"],
     "./storage/feature-namespace.js": ["writeFileAtomicAtPath"],
     "./subscription-attachment-input.js": ["SubscriptionAttachmentTransportError"],
@@ -67,7 +67,9 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
   },
   "claude-code-stream.ts": {
     "../shared/is-record.js": ["isRecord"],
+    "../shared/safe-integer.js": ["isNonNegativeSafeInteger", "isPositiveSafeInteger"],
     "../shared/subscription-plan-usage.js": ["SubscriptionPlanUsageWindow"],
+    "../shared/subscription-runtime.js": ["SubscriptionContextReport"],
     "./subscription-plan-usage-parsers.js": ["parseClaudeCodePlanUsage"],
     "./subscription-answer-text.js": ["SubscriptionAnswerText", "SubscriptionAnswerEvent"],
     "./subscription-service-failure.js": ["subscriptionServiceFailureNamed", "SubscriptionServiceFailure"],
@@ -107,7 +109,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "qualify": "b6c4458eb5ee86f099d9c2656804140dc0a8049ac0c3e93df8a8abfbb531728a"
   },
   "claude-code-conversation-runtime.ts": {
-    "streamTurn": "8e5efb9104d1a82ba720909fffe0d0728369f113c4a3f29897c2a017899629d8"
+    "streamTurn": "baf5ad52845cb7cfaf9c5fe97bf628772403896ec3ec2f72d72d8d25b14c77cb"
   },
   "installed-cli.ts": {
     "resolveRunnableFile": "8e822384d88223a443ebfe298673187ab355dab2e83ac98e38660b22d6f1ff3f",

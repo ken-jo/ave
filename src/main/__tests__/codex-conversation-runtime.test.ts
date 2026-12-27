@@ -934,6 +934,27 @@ describe("CodexConversationRuntime", () => {
     expect(methodMessages(harness, "windowsSandbox/setupStart")).toHaveLength(0);
   });
 
+  it("counts an exact usage snapshot with a null window and rejects malformed replacements", async () => {
+    const harness = await createTurnHarness((message, current) => {
+      if (message.method !== "turn/start") return;
+      reply(current.child, requestId(message), { turn: { id: "turn-1", status: "inProgress" } });
+      for (const [modelContextWindow, inputTokens] of [[null, 17], [0, 64], ["128000", 80], [null, -1]] as const) {
+        notify(current.child, "thread/tokenUsage/updated", {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          tokenUsage: { modelContextWindow, last: { inputTokens, outputTokens: 9, totalTokens: inputTokens + 9 } },
+        });
+      }
+      notify(current.child, "turn/completed", {
+        threadId: "thread-1",
+        turn: { id: "turn-1", status: "completed" },
+      });
+    });
+
+    const result = await harness.runtime.startTurn({ text: "Count tokens without a window." });
+    expect(result.tokenUsage).toStrictEqual({ inputTokens: 17, outputTokens: 9, totalTokens: 26 });
+  });
+
   it("keeps only the newest exact Codex last usage snapshot across the turn/start reply race", async () => {
     const harness = await createTurnHarness((message, current) => {
       if (message.method === "turn/start") {

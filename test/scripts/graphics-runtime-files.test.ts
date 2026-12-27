@@ -50,7 +50,7 @@ const packageHook = require("../../scripts/electron-after-pack.cjs") as (
 function linuxLauncher(appOutDir: string) {
   const { launcher } = PINS.targets["linux-x64"];
   return {
-    installed: join("node_modules", PINS.package, launcher.member),
+    installed: join("node_modules", PINS.linuxLauncher.package, launcher.member),
     packaged: join(appOutDir, "resources", "mxc", basename(dirname(launcher.member)), basename(launcher.member)),
   };
 }

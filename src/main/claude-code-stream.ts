@@ -1,11 +1,12 @@
 import { isRecord } from "../shared/is-record.js";
+import { isNonNegativeSafeInteger, isPositiveSafeInteger } from "../shared/safe-integer.js";
 import type { SubscriptionPlanUsageWindow } from "../shared/subscription-plan-usage.js";
+import type { SubscriptionContextReport } from "../shared/subscription-runtime.js";
 import { subscriptionServiceFailureNamed, type SubscriptionServiceFailure } from "./subscription-service-failure.js";
 import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
 import { parseClaudeCodePlanUsage } from "./subscription-plan-usage-parsers.js";
 
 export const CLAUDE_CODE_MCP_SERVER_NAME = "ave-host-tools";
-export const CLAUDE_CODE_MAX_PROMPT_BYTES = 512 * 1024;
 export const CLAUDE_CODE_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 // Model IDs must begin with a letter or digit so they cannot be interpreted as CLI flags.
@@ -69,6 +70,8 @@ export class ClaudeCodeStream {
   private announcedHostTool = false;
   private hostToolAccepted = false;
   private readonly answer = new SubscriptionAnswerText();
+  /** Of the last request only: one print call can send several, and its result adds them up. */
+  context: SubscriptionContextReport | undefined;
   stopReason: "end_turn" | "max_tokens" = "end_turn";
   private readonly allowedTools: ReadonlySet<string>;
 
@@ -121,7 +124,10 @@ export class ClaudeCodeStream {
       if (event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null) invalid("stream-agent");
       if (!isRecord(event.event)) invalid("stream-event");
       // A repeated or continued request starts over; the CLI dropped the block it had not finished.
-      if (event.event.type === "message_start") return this.answer.restart();
+      if (event.event.type === "message_start") {
+        this.readContext(event.event.message);
+        return this.answer.restart();
+      }
       if (event.event.type !== "content_block_delta" || !isRecord(event.event.delta)) return [];
       const { type, text, thinking } = event.event.delta;
       if (type === "thinking_delta" && typeof thinking === "string") return this.answer.appendThinking(thinking);
@@ -141,6 +147,7 @@ export class ClaudeCodeStream {
         throw new ClaudeCodeStreamError(subscriptionServiceFailureNamed(error) ?? "service", `service-${error}`);
       }
       if (!isRecord(event.message) || !Array.isArray(event.message.content)) invalid("assistant");
+      this.readContext(event.message);
       let text = "";
       let thinking = "";
       for (const part of event.message.content) {
@@ -167,6 +174,10 @@ export class ClaudeCodeStream {
       if (event.subtype !== "success" || event.is_error !== false || typeof event.result !== "string"
         || (this.announcedHostTool && !this.hostToolAccepted)) throw new ClaudeCodeStreamError("unfinished", `result-${token(event.subtype)}`);
       this.result = true;
+      const served = this.context && isRecord(event.modelUsage) ? event.modelUsage[this.context.model] : undefined;
+      if (this.context && isRecord(served) && isPositiveSafeInteger(served.contextWindow)) {
+        this.context = { ...this.context, contextWindow: served.contextWindow };
+      }
       if (event.stop_reason === "max_tokens") this.stopReason = "max_tokens";
       // The result also carries the actual answer. Project it when no assistant text was reported, without duplicating preceding text.
       return this.answer.settle(this.answer.confirmed ? "" : event.result);
@@ -182,6 +193,14 @@ export class ClaudeCodeStream {
 
   assertComplete(): void {
     if (!this.result) throw new ClaudeCodeStreamError("unfinished", "no-result");
+  }
+
+  /** Counts are optional metadata: an unreadable one leaves the context unstated and does not stop the answer. */
+  private readContext(message: unknown): void {
+    if (!isRecord(message) || typeof message.model !== "string" || !CLAUDE_CODE_MODEL_ID.test(message.model) || !isRecord(message.usage)) return;
+    const { input_tokens: fresh, cache_read_input_tokens: read = 0, cache_creation_input_tokens: written = 0 } = message.usage;
+    if (!isNonNegativeSafeInteger(fresh) || !isNonNegativeSafeInteger(read) || !isNonNegativeSafeInteger(written)) return;
+    this.context = { model: message.model, inputTokens: fresh + read + written };
   }
 
   private isAllowedTool(name: string): boolean {
