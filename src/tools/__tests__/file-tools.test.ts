@@ -47,6 +47,7 @@ import {
   ApplyPatchInputSchema,
   ApplyPatchTool,
   collectFiles,
+  globAlternatives,
   createFileTools,
   DeleteFileTool,
   EditFileTool,
@@ -639,6 +640,82 @@ describe("file native tools", () => {
     expect(header).toBe(`${workDir}\tsrc/**/*.ts`);
     expect(listingRows(result.output).sort()).toEqual(["src/a.ts", "src/nested/b.ts"]);
     expect(result.metadata).toMatchObject({ path: workDir, pattern: "src/**/*.ts", matchCount: 2 });
+  });
+
+  describe("glob_files brace groups", () => {
+    const found = async (pattern: string, limit = 50) => {
+      const result = await new GlobFilesTool().execute({ path: "braces", pattern, limit }, ctx());
+      expect(result.isError, result.output).toBe(false);
+      return { rows: listingRows(result.output), header: result.output.split("\n")[0], metadata: result.metadata };
+    };
+    beforeEach(() => {
+      for (const file of ["src/a.ts", "src/b.tsx", "src/c.js", "src/deep/d.tsx", "test/a.ts", "test/a.test.ts", "docs/a.ts", "{id}.ts", "{a,b}.ts", "{a.ts"]) {
+        mkdirSync(join(workDir, "braces", file, ".."), { recursive: true });
+        writeFileSync(join(workDir, "braces", file), "x");
+      }
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it.each([
+      ["one group", "src/**/*.{ts,tsx}", ["src/a.ts", "src/b.tsx", "src/deep/d.tsx"]],
+      ["several groups", "{src,test}/*.{ts,js}", ["src/a.ts", "src/c.js", "test/a.test.ts", "test/a.ts"]],
+      ["nested groups", "{src/*.{js,tsx},docs/*}", ["docs/a.ts", "src/b.tsx", "src/c.js"]],
+      ["an empty alternative", "test/a{,.test}.ts", ["test/a.test.ts", "test/a.ts"]],
+      ["alternatives across folders", "{src/deep,docs}/*", ["docs/a.ts", "src/deep/d.tsx"]],
+      ["overlapping alternatives, each file once", "{src/a,src/*,**/a}.ts", ["docs/a.ts", "src/a.ts", "test/a.ts"]],
+      ["a group without a comma as text", "{id}.ts", ["{id}.ts"]],
+      ["an unclosed brace as text", "{a.{ts,js}", ["{a.ts"]],
+      ["an unclosed brace before a comma as text", "{a,b.{ts,js}", []],
+      ["an unopened brace as text", "src/a.ts}", []],
+    ])("matches %s", async (_name, pattern, expected) => {
+      const { rows, header, metadata } = await found(pattern);
+      expect([...rows].sort()).toEqual([...expected].sort());
+      expect(rows).toHaveLength(new Set(rows).size);
+      expect(header).toBe(`${join(workDir, "braces")}\t${pattern}`);
+      expect(metadata).toMatchObject({ pattern, matchCount: expected.length });
+    });
+
+    it("keeps the folder order and stops at the limit", async () => {
+      const all = (await found("{test,src,docs}/*.{tsx,ts}")).rows;
+      expect(all).toEqual(["docs/a.ts", "src/a.ts", "src/b.tsx", "test/a.test.ts", "test/a.ts"]);
+      const page = await found("{test,src,docs}/*.{tsx,ts}", 2);
+      expect(page.rows).toEqual(all.slice(0, 2));
+      expect(page.header).toContain("\ttruncated");
+    });
+
+    it("takes an escaped brace or comma as text", () => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+      expect(globAlternatives(String.raw`\{a\,b\}.{ts,js}`)).toEqual(["{a,b}.ts", "{a,b}.js"]);
+    });
+
+    it("takes a backslash before a group as a folder separator on Windows", () => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      expect(globAlternatives(String.raw`src\{a,b}\*.ts`)).toEqual([String.raw`src\a\*.ts`, String.raw`src\b\*.ts`]);
+    });
+
+    it.each([
+      ["many groups", "{a,b}".repeat(40)],
+      ["one long group", `{${Array.from({ length: 5_000 }, (_, index) => index).join(",")}}`],
+      ["deep nesting", `${"{a,".repeat(5_000)}b${"}".repeat(5_000)}`],
+      ["long alternatives", `{a,b}${"x".repeat(100_000)}`],
+    ])("refuses %s instead of expanding them", async (_name, pattern) => {
+      const result = await new GlobFilesTool().execute({ path: "braces", pattern, limit: 50 }, ctx());
+      expect(result.isError).toBe(true);
+      expect(result.output).toContain("brace");
+      expect(result.output.length).toBeLessThan(500);
+    });
+
+    it("reads a long run of unclosed braces as text", async () => {
+      expect(globAlternatives("{".repeat(100_000))).toEqual(["{".repeat(100_000)]);
+      expect((await found("{a,".repeat(2_000))).rows).toEqual([]);
+    });
+
+    it("does not name a protected file or one outside the root", async () => {
+      writeFileSync(join(workDir, "braces", ".env"), "SYNTHETIC=1");
+      mkdirSync(join(workDir, "braces", ".ssh"));
+      writeFileSync(join(workDir, "braces", ".ssh", "id_rsa"), "synthetic-only");
+      expect((await found("{.env,.ssh/id_rsa,**/.{env,ssh/*},../README.md,docs/a.ts}")).rows).toEqual(["docs/a.ts"]);
+    });
   });
 
   it("glob_files on a file root names the file relative to its folder", async () => {
