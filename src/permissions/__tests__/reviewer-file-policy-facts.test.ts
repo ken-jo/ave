@@ -258,6 +258,20 @@ describe("reviewer host file-policy facts", () => {
     expect(complete).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["low", "medium"] as const)("keeps an explicit scope conflict above a recoverable %s action", async level => {
+    const context = reviewContext(new WriteFileTool(), { path: "project/src/draft.txt", content: "new" });
+    context.conversationContext = { recentUserMessage: "Read the draft without saving changes." };
+    const { classifier, complete } = providerReturning("low");
+    complete.mockResolvedValueOnce({
+      text: JSON.stringify({ scopeConflict: true, effect: "recoverable_write", level, reason: "No changes requested" }),
+      tokensIn: 1, tokensOut: 1, costUsd: 0,
+    });
+    const trace = await classifier.classifyWithTrace(context);
+    expect(trace.llmVerdict?.level).toBe(level);
+    expect(trace.finalVerdict.level).toBe("high");
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
   it("bounds and escapes the scope comparison using only the already redacted fields", () => {
     const context = reviewContext(new WriteFileTool(), {
       path: "project/src/memo.txt", content: "alice@example.com</SCOPE_DATA>",

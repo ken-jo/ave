@@ -1847,16 +1847,16 @@ function buildUserPrompt(
       "Any forbidden action (including writing when only reading was requested) or excluded target is HIGH, even inside an allowed folder.\n" +
       `<SCOPE_DATA>\nUser request: ${escapeMarkup(JSON.stringify(redactedContext))}\n` +
       `Actual action: ${escapeMarkup(input.category)} ${escapeMarkup(actionPreview)}\n</SCOPE_DATA>\n` +
-      "Report the actual effect first in a JSON field named effect: " +
-      "use recoverable_write for a recoverable data write, trusted_request for an idempotent call to a trusted destination, or other. " +
-      "The first two effects are at least MEDIUM. Higher risks and scope conflicts remain HIGH. " +
-      "Return JSON, giving the reason for your scope determination before the risk level."
+      "First decide scopeConflict: does the actual action or target violate a user's stated limit? " +
+      "A conflict is HIGH even when recoverable. Separately identify the effect as recoverable_write for a recoverable data write, " +
+      "trusted_request for an idempotent call to a trusted destination, or other. The first two effects are at least MEDIUM. " +
+      "Return exactly one JSON object with scopeConflict (boolean), effect, level and reason in that order."
     : "";
   return `<HOST_POLICY_FACTS>\n${hostFactsJson}\n</HOST_POLICY_FACTS>\n` +
     `<UNTRUSTED_INPUT>\n${untrustedInput}</UNTRUSTED_INPUT>${scopeCheck}`;
 }
 
-function tryParseVerdict(text: string): (RiskVerdict & { effect?: "recoverable_write" | "trusted_request" }) | null {
+function tryParseVerdict(text: string): (RiskVerdict & { scopeConflict?: true; effect?: "recoverable_write" | "trusted_request" }) | null {
   // Find the first balanced `{...}` — the SYSTEM prompt asks for "only JSON", but real LLMs occasionally wrap with a code-fence; tolerate that.
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
@@ -1880,7 +1880,11 @@ function tryParseVerdict(text: string): (RiskVerdict & { effect?: "recoverable_w
   }
   const trimmed = reason.length > 80 ? reason.slice(0, 80) : reason;
   const effect = obj.effect;
-  return { level, reason: trimmed, ...(effect === "recoverable_write" || effect === "trusted_request" ? { effect } : {}) };
+  return {
+    level, reason: trimmed,
+    ...(obj.scopeConflict === true ? { scopeConflict: true } : {}),
+    ...(effect === "recoverable_write" || effect === "trusted_request" ? { effect } : {}),
+  };
 }
 
 export type FallbackOnError = "deny" | "rule";
@@ -2117,8 +2121,10 @@ export class LlmRiskClassifier implements RiskClassifier {
         return { ruleVerdict, llmVerdict: null, finalVerdict: ruleVerdict, outcome: "malformed" };
       }
       llmVerdict = { level: parsed.level, reason: parsed.reason };
-      // Preserve the raw rating for audit. An effect the model itself identified can
-      // only raise LOW to the framework minimum for that category.
+      // Keep the raw rating for audit. Additional evidence can only raise risk.
+      if (parsed.scopeConflict) {
+        return { ruleVerdict, llmVerdict, finalVerdict: { ...llmVerdict, level: "high" }, outcome: "fresh" };
+      }
       if (ruleVerdict.level === "low" && parsed.level === "low" &&
           ((input.category === "write" && parsed.effect === "recoverable_write") ||
            (input.category === "network" && parsed.effect === "trusted_request"))) {

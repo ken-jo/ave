@@ -2894,7 +2894,9 @@ claim a benchmark score or task correctness.
 
 ## Automated Judge Chain
 
-With a user request, scope review also asks for the effect. A model that identifies
+With a user request, scope review also asks whether the action or target violates
+a stated restriction. An explicit conflict takes precedence as HIGH even when
+the same response describes a reversible effect. A model that identifies
 a recoverable data write or an idempotent request to a trusted destination supplies
 evidence of at least MEDIUM risk in the corresponding category. The trace retains
 its raw rating separately. A missing, unknown or mismatched effect leaves the
