@@ -10,6 +10,7 @@ import type { GenericMessage } from "../llm/types.js";
 import { withSummaryBoundary } from "../structured-compact.js";
 import * as resumeCompaction from "../turn/resume-compaction.js";
 import { prepareLargeResume } from "../turn/session.js";
+import * as trustOrigin from "../turn/trust-origin.js";
 import { makeConversationLoopDeps, makeConversationLoopMemoryManager, makeConversationLoopSettings } from "./conversation-loop-test-helpers.js";
 
 const id = "08001f8f-a6f5-4bb9-820d-df1e8366af93";
@@ -75,6 +76,14 @@ describe("large session resume", () => {
     ]);
     appendFileSync(snapshot(2), "\n");
     expect(() => sessions.loadHistoryPage(id, earlier)).toThrow("Invalid history page source");
+  });
+
+  it("evaluates interrupted-turn provenance against the restored suffix", async () => {
+    const { loop, rows } = await fixture();
+    const inspect = vi.spyOn(trustOrigin, "continuedTurnTookExternalContent");
+    onTestFinished(() => { inspect.mockRestore(); });
+    await loop.runTurn("continue", undefined, undefined, { ...userKeyboardTurn(), resumesInterruptedTurn: true });
+    expect(inspect.mock.calls[0]?.[0].slice(0, rows.length)).toMatchObject(rows);
   });
 
   it("leaves a cancelled or stale input untouched and refuses to use a page as model history", async () => {
