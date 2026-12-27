@@ -36,7 +36,7 @@ const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
 
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "isMarketplaceContentWithheld", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
-  "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getSecrets", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
+  "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getSecrets", "getEncryptedSecret", "hasStoredSecret", "hasAnyStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getDamagedCopy", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
 const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys", "deleteUnusedProviderKeys",
   "replaceLlm", "setPluginConfig", "deletePluginConfig", "setSecret", "deleteSecret", "deletePluginSecrets"];
