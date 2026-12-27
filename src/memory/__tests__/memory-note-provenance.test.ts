@@ -2,7 +2,8 @@
 // digest of the bytes Ave wrote. Before this, any file dropped into the folder was injected as trusted memory.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import * as trust from "../../shared/ave-home-trust.js";
 import { registerAveHomeTrustFixture } from "../../shared/__tests__/ave-home-trust-fixture.js";
 import { approveAveHomeTrustItems, getAveHomeTrustReview, isAveHomeMemoryNoteReadmissionDue } from "../../shared/ave-home-trust.js";
 import { MemoryManager } from "../memory-manager.js";
@@ -68,6 +69,27 @@ function forgetProvenance(dir: string, path: string): void {
 }
 
 describe("memory note provenance (owner decision 2026-12-21)", () => {
+  it("verifies the selected notes without opening another once the count or token budget is full", async () => {
+    const { manager } = trustedStore();
+    await manager.saveMemory("deploy alpha", "pnpm deploy alpha staging workflow", {}, "user");
+    await manager.saveMemory("deploy beta", "pnpm deploy beta production workflow", {}, "user");
+    const query = "pnpm deploy";
+    const all = manager.selectRelevantMemories(query);
+    expect(all.entries).toHaveLength(2);
+    const verify = vi.spyOn(trust, "aveHomeMemoryNoteProvenance");
+    onTestFinished(() => { verify.mockRestore(); });
+
+    const first = manager.selectRelevantMemories(query, { maxEntries: 1 });
+    expect(first.entries).toEqual(all.entries.slice(0, 1));
+    expect(verify).toHaveBeenCalledTimes(1);
+    verify.mockClear();
+    expect(manager.selectRelevantMemories(query, { tokenBudget: first.usedTokens + 10 })).toEqual(first);
+    expect(verify).toHaveBeenCalledTimes(1);
+    verify.mockClear();
+    expect(manager.selectRelevantMemories(query, { tokenBudget: 1 })).toEqual({ entries: [], context: "", usedTokens: 0 });
+    expect(verify).not.toHaveBeenCalled();
+  });
+
   it("injects and returns a note Ave wrote, also after a restart", async () => {
     const { dir, manager } = trustedStore();
     await manager.saveMemory("pnpm deploy", "alpha deploys with pnpm", {}, "assistant");
