@@ -76,15 +76,22 @@ describe("earlier conversation turns", () => {
     expect(result.current.entries).toHaveLength(4);
   });
 
-  it("drops an outstanding page on send and retires the cursor at compaction", async () => {
-    const { result, history, emitChatStream } = await mount();
+  it("drops a pending read on send and continues from the archived cursor after compaction", async () => {
+    const { result, history, emitChatStream, api } = await mount();
     const pending = deferred<SavedChatHistory>();
     history.mockReturnValueOnce(pending.promise);
     act(() => { void result.current.earlierMessages!.load(); });
-    act(() => { result.current.beginStreamingRequest(); });
+    let request = 0;
+    act(() => { request = result.current.beginStreamingRequest(); });
     await act(async () => pending.resolve(page(4)));
     expect(result.current.entries).toHaveLength(2);
     act(() => emitChatStream({ type: "compact_notice", removedMessages: 9, freedTokens: 42, trigger: "auto-compact", summary: "summary" }));
+    api.chatGetHistory.mockResolvedValueOnce({ sessionId: "one", sessionKind: "main", messages: [], historyPage: { before: "archive-head" } });
+    await act(async () => result.current.finishStreamingRequest(request));
+    history.mockResolvedValueOnce(page(0));
+    await act(async () => result.current.earlierMessages!.load());
+    expect(history).toHaveBeenLastCalledWith("one", "before-8");
+    expect(result.current.entries[0]).toMatchObject({ messageId: "q0" });
     expect(result.current.earlierMessages).toBeUndefined();
   });
 

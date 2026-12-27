@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
-import type { LiveChatHistory } from "../../../shared/chat-history-types.js";
-import { isRefusedChatHistory } from "../../../shared/chat-history-types.js";
+import { isRefusedChatHistory, type LiveChatHistory } from "../../../shared/chat-history-types.js";
 import type { AveApi } from "../types.js";
 import { historyToEntries } from "../utils/history.js";
 
@@ -36,7 +35,7 @@ export function useEarlierMessages(api: AveApi, prepend: (entries: ChatEntry[]) 
   }, []);
 
   // The first send can replace a large file with a checkpoint and a compact
-  // working history. Keep the displayed rows, but retire its cursor on replacement.
+  // working history. Keep the reader's cursor if the archive still backs it.
   const afterTurn = useCallback(async () => {
     const previous = current.current;
     if (!previous) return;

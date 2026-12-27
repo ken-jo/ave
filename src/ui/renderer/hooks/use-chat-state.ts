@@ -362,7 +362,9 @@ export function useChatState(
       } else if (ev.type === "recovery_exhausted") {
         setIsRecoveryExhausted(true);
       } else if (ev.type === "compact_notice") {
-        resetHistoryPage("");
+        // A large file's cursor can survive as a reference to its archived original.
+        // Recheck availability at turn completion without losing the reader's position.
+        cancelHistoryRead();
         // Compact completed — clear the in-progress indicator. The checkpoint divider itself is the shared transcript reducer's.
         setIsCompacting(false);
         setCompactTriggerSource(null);
@@ -418,7 +420,7 @@ export function useChatState(
         delete w.__aveChatStream;
       }
     };
-  }, [flushStreamingText, api, releaseActiveStream, resetHistoryPage, setStreaming, suggestions]);
+  }, [flushStreamingText, api, cancelHistoryRead, releaseActiveStream, setStreaming, suggestions]);
 
   // Imperative method exposed to App.tsx — App owns the trigger-import
   // listener (it has access to handleAsk for the auto-fired chat
@@ -597,6 +599,7 @@ export function useChatState(
   }, [flushStreamingText, releaseActiveStream]);
 
   const seedRoutineEntries = useCallback((seeded: ChatEntry[]) => {
+    resetHistoryPage("");
     retireEdit();
     assistantRoundRef.current = null;
     // Same class as applyLoadedSession: the transcript on screen is replaced, so the previous conversation's suggestions no
@@ -607,9 +610,10 @@ export function useChatState(
     assistantRoundRef.current = null;
     releaseActiveStream();
     setEntries(seeded);
-  }, [releaseActiveStream, retireEdit, suggestions]);
+  }, [releaseActiveStream, resetHistoryPage, retireEdit, suggestions]);
 
   const clearForNewChat = useCallback(() => {
+    resetHistoryPage("");
     retireEdit();
     setEntries([]);
     streamRef.current = "";
@@ -626,7 +630,7 @@ export function useChatState(
     setIsCompacting(false);
     setCompactTriggerSource(null);
     setIsRecoveryExhausted(false);
-  }, [releaseActiveStream, retireEdit, suggestions]);
+  }, [releaseActiveStream, resetHistoryPage, retireEdit, suggestions]);
 
   const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
     flushStreamingText();
