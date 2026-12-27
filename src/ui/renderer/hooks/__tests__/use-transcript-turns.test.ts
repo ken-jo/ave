@@ -10,15 +10,16 @@ describe("transcript turns across stream frames", () => {
   const delta: ChatEntry = { kind: "assistant", text: "working", streaming: true };
 
   it("reuses settled turns but rechecks late edits and streaming transitions", () => {
-    const { result, rerender } = renderHook(({ entries, live }: { entries: ChatEntry[]; live: boolean }) => useTranscriptTurns(entries, live), {
-      initialProps: { entries: [prompt, answer, next], live: true },
+    const initial: ChatEntry[] = [prompt, answer, next];
+    const { result, rerender } = renderHook(({ entries, live }) => useTranscriptTurns(entries, live), {
+      initialProps: { entries: initial, live: true },
     });
     const [first, last] = result.current;
-    const entries = [prompt, answer, next, delta];
-    rerender({ entries, live: true });
+    const extended = [...initial, delta];
+    rerender({ entries: extended, live: true });
     expect(result.current[0]).toBe(first);
     expect(result.current[1]).toMatchObject({ active: true, messageKey: last.messageKey, entries: [next, delta] });
-    rerender({ entries, live: false });
+    rerender({ entries: extended, live: false });
     expect(result.current[1]?.active).toBe(false);
     const amended: ChatEntry = { kind: "system", text: "late notice" };
     rerender({ entries: [prompt, amended, next, delta], live: true });
@@ -27,9 +28,8 @@ describe("transcript turns across stream frames", () => {
   });
 
   it("merges the tail when a prompt disappears and handles rewinding past it", () => {
-    const { result, rerender } = renderHook((entries: ChatEntry[]) => useTranscriptTurns(entries, true), {
-      initialProps: [prompt, answer, next, delta],
-    });
+    const initialProps: ChatEntry[] = [prompt, answer, next, delta];
+    const { result, rerender } = renderHook(entries => useTranscriptTurns(entries, true), { initialProps });
     rerender([prompt, answer, { kind: "reasoning", text: "more" }, delta]);
     expect(result.current).toHaveLength(1);
     expect(result.current[0]?.entries).toHaveLength(4);
