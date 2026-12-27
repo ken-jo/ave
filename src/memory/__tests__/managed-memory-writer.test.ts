@@ -203,6 +203,79 @@ describe("managed rewrites apply only to what the model saw (review P1, P2, P3)"
     expect(store.listMemoryEntries().find((entry) => entry.id === long.entry.id)?.content).toContain(tail);
   });
 
+  it.each(["edit", "pin", "delete"] as const)("does not turn a rejected same-title UPDATE into a second write after a concurrent %s", async change => {
+    const first = await save("Coffee", "The user likes light roast coffee.");
+    const reviewer = reviewerAnswering("unused");
+    reviewer.review.mockImplementationOnce(async () => {
+      if (change === "delete") await store.deleteMemoryById(first.entry.id ?? "", {}, "user");
+      else await save("Coffee", "The user now likes dark roast coffee.", {}, change === "pin");
+      return decision({ action: "UPDATE", ids: [first.entry.id], title: "Coffee", content: "Light roast, no sugar." });
+    });
+    await expect(new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee", content: "No sugar in coffee." },
+      { source: "capture", capture }, "capture")).rejects.toThrow(/memory changed|pinned memory|memory not found/);
+    const active = store.listMemoryEntries();
+    expect(active).toHaveLength(change === "delete" ? 0 : 1);
+    if (change !== "delete") expect(active[0]).toMatchObject({
+      id: first.entry.id, content: expect.stringContaining("dark roast"), source: "user",
+      ...(change === "pin" ? { pinned: true } : {}),
+    });
+  });
+
+  it("does not apply a project UPDATE after the user moved its target to global", async () => {
+    const original = "The user likes light roast coffee.";
+    const first = await save("Coffee", original, project);
+    const reviewer = reviewerAnswering("unused");
+    reviewer.review.mockImplementationOnce(async () => {
+      await store.updateMemoryById(first.entry.id ?? "", "Coffee", original, { ...project, source: "user", scope: "global" }, "user");
+      return decision({ action: "UPDATE", ids: [first.entry.id], title: "Coffee", content: "No sugar." });
+    });
+    await expect(new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee", content: "No sugar in coffee." },
+      { ...project, source: "assistant" }, "assistant")).rejects.toThrow("memory changed since the decision");
+    expect(store.listMemoryEntries()).toMatchObject([{ id: first.entry.id, content: expect.stringContaining(original) }]);
+  });
+
+  it.each(["pinned", "partial"] as const)("never overwrites a %s same-title target via an invalid decision", async protection => {
+    const text = protection === "partial" ? "Light roast coffee. ".repeat(40).trim() : "Light roast coffee.";
+    const first = await save("Coffee", text, {}, protection === "pinned");
+    const reviewer = reviewerAnswering(decision({ action: "UPDATE", ids: [first.entry.id], title: "Coffee", content: "No sugar." }));
+    await expect(new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee", content: "No sugar in coffee." },
+      { source: "assistant" }, "assistant")).rejects.toThrow("title-conflict");
+    expect(store.listMemoryEntries()).toMatchObject([{ id: first.entry.id, content: expect.stringContaining(text) }]);
+  });
+
+  it.each(["edit", "delete", "replace", "move"] as const)("revalidates a NOOP holder after a concurrent %s", async change => {
+    const first = await save("Coffee", "The user likes light roast coffee.", project);
+    const id = first.entry.id ?? "";
+    const reviewer = reviewerAnswering("unused");
+    reviewer.review.mockImplementationOnce(async () => {
+      if (change === "edit") await save("Coffee", "Dark roast coffee.", project);
+      else if (change === "move") {
+        await store.updateMemoryById(id, "Coffee", "The user likes light roast coffee.", { ...project, source: "user", scope: "global" }, "user");
+      } else {
+        await store.deleteMemoryById(id, project, "user");
+        if (change === "replace") await save("Coffee", "The user likes light roast coffee.", project);
+      }
+      return decision({ action: "NOOP", ids: [id] });
+    });
+    await expect(new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee preference", content: "Light roast coffee." },
+      { source: "assistant", ...project }, "assistant")).rejects.toThrow("memory changed since the decision");
+    const active = store.listMemoryEntries(project);
+    expect(active).toHaveLength(change === "delete" ? 0 : 1);
+    if (change === "edit") expect(active[0]?.content).toContain("Dark roast");
+    if (change === "replace") expect(active[0]?.id).not.toBe(id);
+    if (change === "move") expect(active[0]?.projectRoot).toBeUndefined();
+  });
+
+  it.each(["ADD", "DELETE"] as const)("refuses a managed %s on an occupied title before retiring any note", async action => {
+    const first = await save("Coffee", "Light roast coffee.", {}, true);
+    const other = await save("Sweetener", "Sugar in coffee.");
+    const reviewer = reviewerAnswering(decision({ action, ids: action === "DELETE" ? [other.entry.id] : [] }));
+    await expect(new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee", content: "No sugar in coffee." },
+      { source: "assistant" }, "assistant")).rejects.toThrow("title-conflict");
+    expect(titles()).toEqual(["Coffee", "Sweetener"]);
+    expect(store.listMemoryEntries().find(row => row.id === first.entry.id)?.content).toContain("Light roast");
+  });
+
   it("refuses a rewrite when the note changed after the decision was requested", async () => {
     const coffee = await save("Coffee", "The user likes light roast coffee.");
     const reviewer = reviewerAnswering(() => decision({ action: "UPDATE", ids: [coffee.entry.id], title: "Coffee", content: "Light roast, no sugar." }));
