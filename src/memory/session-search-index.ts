@@ -305,7 +305,8 @@ export class SessionSearchIndex {
       // inconclusive, but a gap must never hide matches from other sessions.
       if (!rows.length && onUnavailable && this.db.prepare(`
         SELECT 1 FROM session_search_gaps g CROSS JOIN sessions_fts f
-        WHERE f.rowid = g.sourceRow AND f.sessionId = g.sessionId AND ${clauses.slice(0, -1).join(" AND ") || "1"} LIMIT 1
+        WHERE f.rowid = g.sourceRow AND f.sessionId = g.sessionId AND f.content = ''
+          AND ${clauses.slice(0, -1).join(" AND ") || "1"} LIMIT 1
       `).get(...params.slice(0, scopeSize))) onUnavailable();
       return rows.map((row) => ({
         sessionId: row.sessionId,
