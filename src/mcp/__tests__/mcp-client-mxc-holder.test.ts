@@ -1006,7 +1006,7 @@ describe("contained MCP stdio server", () => {
     const server = containedServer({
       ...(answers ? LEGACY_HANDSHAKE : {}),
       [answers ? "initialize" : "server/discover"]: () => {
-        server.holder.process.stderr.write("setup: " + "x".repeat(800) + " token=made-up-value; missing storage");
+        server.holder.process.stderr.write(`setup: ${"x".repeat(800)} token=made-up-value; missing storage`);
         server.exit(1);
         return undefined;
       },

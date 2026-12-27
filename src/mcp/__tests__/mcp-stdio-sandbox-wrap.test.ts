@@ -139,7 +139,7 @@ afterEach(() => {
 describe("StdioTransport ordinary route", () => {
   it.each([false, true])("keeps an early exit cause only in the redacted log (oversized: %s)", async (oversized) => {
     using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const fakeToken = (letter: string) => "ghp_" + letter.repeat(40);
+    const fakeToken = (letter: string) => `ghp_${letter.repeat(40)}`;
     const output = [
       "starting /home/fixtureUser/app",
       "x".repeat(452), fakeToken("Q"),
