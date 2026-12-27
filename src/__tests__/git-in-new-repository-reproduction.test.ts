@@ -6,17 +6,18 @@
  * next command by `&&` or `set -e`. The check then also follows the case where `cd` fails. Git would run in the working
  * folder there, so the new repository's exception does not apply to it.
  *
- * `it.fails` marks the cases that ask today. When one of them stops asking, its test turns red: move its row to
- * ASKS_NOBODY. If asking turns out to be the intended answer, delete the row.
- *
- * It holds for macOS and Linux. Windows also asks for most rows of ASKS_NOBODY, for a reason this file does not cover.
+ * Record the current decision and its cause. If the policy changes, review the affected rows. A fixture error
+ * or a different reason for asking must fail this reproduction.
  */
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PermissionManager } from "../permissions/permission-manager.js";
+import { withSourceHostResources } from "./support/source-host-resources.js";
 import { cleanupTmpDir } from "./support/tmp-dir-teardown.js";
+
+withSourceHostResources();
 
 type Folder = "a repository" | "a repository that holds the repository app" | "no repository";
 type Row = readonly [command: string, folder: Folder];
@@ -63,12 +64,12 @@ function decide(command: string, folder: Folder) {
   });
 }
 
-describe.skipIf(process.platform === "win32")("reproduction: git in a repository that the same command creates", () => {
+describe("reproduction: git in a repository that the same command creates", () => {
   it.each(ASKS_NOBODY)("%j in %s asks nobody", (command, folder) => {
     expect(decide(command, folder).decision).toBe("allow");
   });
 
-  it.fails.each(ASKS_TODAY)("%j in %s would ask nobody (it asks today)", (command, folder) => {
-    expect(decide(command, folder).decision).toBe("allow");
+  it.each(ASKS_TODAY)("%j in %s currently asks about a protected path", (command, folder) => {
+    expect(decide(command, folder)).toMatchObject({ decision: "ask", reasonCode: "protected-path" });
   });
 });
