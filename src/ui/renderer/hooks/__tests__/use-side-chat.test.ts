@@ -1540,6 +1540,24 @@ describe("useSideChat unified-transcript rendering (tool / thinking / permission
     expect(toolGroup).toMatchObject({ kind: "tool_group" });
   });
 
+  it("retains prompt and summary indexes while the answer streams, then clears both with the session", async () => {
+    const { api, emit, acceptTurn } = makeApi();
+    const { result } = renderHook(() => useSideChat(api));
+    await act(async () => { await result.current.send("first question"); });
+    acceptTurn(1);
+    const { promptHistory, turnSummaryByTurnStart } = result.current;
+    expect(promptHistory).toEqual(["first question"]);
+    emit({ type: "reasoning_delta", text: "thinking", streamId: 1 });
+    emit({ type: "text_delta", text: "first answer", streamId: 1 });
+    expect(lastAssistant(result.current.entries)?.text).toBe("first answer");
+    expect(result.current.promptHistory).toBe(promptHistory);
+    expect(result.current.turnSummaryByTurnStart).toBe(turnSummaryByTurnStart);
+    emit({ type: "done", streamId: 1 });
+    act(() => result.current.clear());
+    expect(result.current.promptHistory).toEqual([]);
+    expect(result.current.turnSummaryByTurnStart).not.toBe(turnSummaryByTurnStart);
+  });
+
   it("renders reasoning_delta as a reasoning entry (thinking parity)", async () => {
     const { api, emit, acceptTurn } = makeApi();
     const { result } = renderHook(() => useSideChat(api));

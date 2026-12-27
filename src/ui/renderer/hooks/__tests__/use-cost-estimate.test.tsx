@@ -5,7 +5,7 @@ import { act, renderHook } from "@testing-library/react";
 import { syncPricingOverrides } from "../use-pricing-overrides.js";
 import { estimateOutgoingUserMessageTokens } from "../../../../shared/multimodal-token-estimate.js";
 import { useCostEstimate } from "../use-cost-estimate.js";
-import { costTier } from "../../../../lib/cost-estimator.js";
+import { costTier, estimateTokens } from "../../../../lib/cost-estimator.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 
 function renderDraftCost(overrides: Partial<Omit<Parameters<typeof useCostEstimate>[0], "enabled">> = {}) {
@@ -20,6 +20,32 @@ function renderDraftCost(overrides: Partial<Omit<Parameters<typeof useCostEstima
 }
 
 describe("useCostEstimate", () => {
+  it("counts repeated rows, edited tool results and replaced usage carriers with a stable tail", () => {
+    const group = (result: string): ChatEntry => ({
+      kind: "tool_group", groupId: "group", groupIds: ["group"], status: "done",
+      tools: [{ toolUseId: "call", name: "read", displayOrder: 0, status: "done", input: { file: "test" }, result }],
+    });
+    const tail: ChatEntry = { kind: "assistant", text: "answer", streaming: true };
+    const row = group("short");
+    const { result, rerender } = renderHook((entries: ChatEntry[]) => useCostEstimate({
+      entries, draft: { text: "" }, imageRoute: { kind: "openai" }, maxOutputTokens: 500,
+    }), { initialProps: [row, row, tail] as ChatEntry[] });
+    const tool = (output: string) => estimateTokens(JSON.stringify({
+      kind: "tool_group", tools: [{ input: { file: "test" }, result: output }],
+    }));
+    const answer = estimateTokens(JSON.stringify({ kind: "assistant", text: "answer" }));
+    expect(result.current.costEstimate.inputTokens).toBe(2 * tool("short") + answer);
+    const updated = "updated".repeat(500);
+    rerender([row, group(updated), tail]);
+    expect(result.current.costEstimate.inputTokens).toBe(tool("short") + tool(updated) + answer);
+    rerender([row, { kind: "context_usage", tokensIn: 123, source: "compact-estimate" }, tail]);
+    expect(result.current.costEstimate.inputTokens).toBe(123);
+    rerender([row, { kind: "context_usage", tokensIn: 456, source: "compact-estimate" }, tail]);
+    expect(result.current.costEstimate.inputTokens).toBe(456);
+    rerender([row, row, tail]);
+    expect(result.current.costEstimate.inputTokens).toBe(2 * tool("short") + answer);
+  });
+
   it("uses the latest context carrier instead of reserializing stale visible history", () => {
     const staleVisibleHistory = "x".repeat(2_000_000);
     const entries: ChatEntry[] = [

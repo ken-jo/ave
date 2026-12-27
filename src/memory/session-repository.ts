@@ -75,6 +75,24 @@ function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
   return isRecord(row) && row.kind === "schedule-run";
 }
 
+const SCHEDULE_RUN_MARKER = '"schedule-run"';
+
+// Request assembly needs only schedule records. Search the same ASCII marker as
+// the text reader and decode each matching JSONL line once, even with several hits.
+function scheduleRunLines(bytes: Buffer): string[] {
+  const lines: string[] = [];
+  for (let cursor = 0; cursor < bytes.length;) {
+    const hit = bytes.indexOf(SCHEDULE_RUN_MARKER, cursor);
+    if (hit < 0) break;
+    const start = bytes.lastIndexOf(0x0a, hit) + 1;
+    const newline = bytes.indexOf(0x0a, hit);
+    const end = newline < 0 ? bytes.length : newline;
+    lines.push(bytes.toString("utf8", start, end));
+    cursor = end + 1;
+  }
+  return lines;
+}
+
 // Track written row ids plus file size and mtime; append completion-order results only while the prior prefix remains valid.
 const transcriptWriteStates
  = new Map<string, { ids: string[]; size: number; mtimeMs: number }>();
@@ -1425,9 +1443,10 @@ export class SessionRepository {
     return messages.map((message) => this.normalizeStoredOutputCapture(sessionId, message));
   }
 
-  private readScheduleRunRecords(raw: string | null): ScheduleRunRecord[] {
-    return parseJsonlLines(raw ?? "").flatMap((line) => {
-      if (!line.includes('"schedule-run"')) return [];
+  private readScheduleRunRecords(raw: string | Buffer | null): ScheduleRunRecord[] {
+    const lines = Buffer.isBuffer(raw) ? scheduleRunLines(raw) : parseJsonlLines(raw ?? "");
+    return lines.flatMap((line) => {
+      if (!line.includes(SCHEDULE_RUN_MARKER)) return [];
       try {
         const row: unknown = JSON.parse(line);
         if (!isScheduleRunRecord(row)) return [];
@@ -1445,7 +1464,14 @@ export class SessionRepository {
 
   listScheduleRunRecords(sessionId: string): ScheduleRunRecord[] {
     if (!isValidSessionId(sessionId)) return [];
-    return this.readScheduleRunRecords(readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`)));
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(join(this.sessionsDir, `${sessionId}.jsonl`));
+    } catch (error) {
+      if (isMissingPathError(error)) return [];
+      throw error;
+    }
+    return this.readScheduleRunRecords(bytes);
   }
 
   async appendScheduleRunRecord(sessionId: string, title: string, run: RoutineRun): Promise<boolean> {

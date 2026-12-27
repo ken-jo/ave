@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../../hooks/use-sidebar-items.js";
-import { bucketEntries, expandedParentIds, nestSessionEntries, rememberSessionBranch, SESSION_BRANCH_MEMORY, sessionBranchExpanded, sessionHasRowsBelow, TREE_RECENT_LIMIT, treeEntries, type SessionBranches, type TreeEntry } from "../project-tree-model.js";
+import { bucketEntries, expandedParentIds, groupProjectRows, nestSessionEntries, rememberSessionBranch, SESSION_BRANCH_MEMORY, sessionBranchExpanded, sessionHasRowsBelow, TREE_RECENT_LIMIT, treeEntries, type SessionBranches, type TreeEntry } from "../project-tree-model.js";
 
 const NOW = Date.parse("2026-11-05T12:00:00Z");
 const DAY = 86_400_000;
@@ -11,6 +11,21 @@ const surface = (tabId: string): SidebarSurface =>
   ({ tabId, kind: "terminal", ordinal: 1, url: null, boundSessionIds: [], faviconDataUrl: null }) as SidebarSurface;
 
 describe("project tree model", () => {
+  it("groups rows in input order, matching Windows aliases and preserving unlisted roots under the default", () => {
+    const home = { projectName: "Home", projectRoot: "/home", isDefault: true };
+    const drive = { projectName: "Drive", projectRoot: "D:\\Work" };
+    const posix = { projectName: "Other", projectRoot: "/Other" };
+    const rows = ["d:/work/", "/other", undefined, "/Other", "D:/WORK", "/home", "/deleted"];
+    const group = groupProjectRows([home, drive, posix], rows, (root) => root);
+    expect(group(home)).toEqual(["/other", undefined, "/home", "/deleted"]);
+    expect(group(drive)).toEqual(["d:/work/", "D:/WORK"]);
+    expect(group(posix)).toEqual(["/Other"]);
+    const alias = { ...home, isDefault: false };
+    const overlapping = groupProjectRows([home, drive, posix, alias], rows, (root) => root);
+    expect(overlapping(home)).toEqual(group(home));
+    expect(overlapping(alias)).toEqual(["/home"]);
+  });
+
   it("interleaves conversations and surfaces by recency, pinned conversations first", () => {
     const at: Record<string, number> = { "terminal:0000000a-1": NOW - 2 * DAY, "browser:0000000a-2": NOW - 9 * DAY };
     const entries = treeEntries({

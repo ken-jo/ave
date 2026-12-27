@@ -34,6 +34,7 @@ import {
   bucketEntries,
   entryHoldsActive,
   expandedParentIds,
+  groupProjectRows,
   nestSessionEntries,
   rememberSessionBranch,
   selectedTreeSessionId,
@@ -653,10 +654,14 @@ export function ProjectTree({
   const paneSessionEntries = new Map<string, Extract<TreeEntry, { kind: "session" }>>();
   const sessionRoot = new Map(sessions.map((session) => [session.id, session.projectRoot]));
   const surfaceRoot = (surface: SidebarSurface) => surface.projectRoot ?? (surface.sessionId ? sessionRoot.get(surface.sessionId) : undefined);
+  const visibleTabs = visibleSurfaceIds && new Set(visibleSurfaceIds);
+  const visibleSurfaces = visibleTabs ? surfaces.filter((surface) => visibleTabs.has(surface.tabId)) : surfaces;
+  const sessionsOf = selectedProject ? undefined : groupProjectRows(projects, sessions, (session) => session.projectRoot);
+  const surfacesOf = selectedProject ? undefined : groupProjectRows(projects, visibleSurfaces, surfaceRoot);
   const now = Date.now();
   const entriesOf = (project: ProjectIdentity): TreeEntry[] => nestSessionEntries(treeEntries({
-    sessions: projectSessions(sessions, project, projects),
-    surfaces: surfaces.filter((surface) => belongsToProject(surfaceRoot(surface), project, projects) && (visibleSurfaceIds === undefined || visibleSurfaceIds.includes(surface.tabId))),
+    sessions: sessionsOf ? sessionsOf(project) : projectSessions(sessions, project, projects),
+    surfaces: surfacesOf ? surfacesOf(project) : visibleSurfaces.filter((surface) => belongsToProject(surfaceRoot(surface), project, projects)),
     isPinned: isSessionPinned,
     surfaceAt: (tabId) => surfaceUsedAt(tabId, now),
   }), { paneSurfaceOf: (session) => paneSurfaceOf(session)?.tabId }).filter((entry) => {

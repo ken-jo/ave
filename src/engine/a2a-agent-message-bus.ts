@@ -32,6 +32,7 @@ import {
   A2AAgentMessageMailbox,
   type A2AAgentMailboxDiagnostic,
   type A2AAgentMailboxEntry,
+  type A2AOriginActivityResolver,
 } from "./a2a-agent-message-mailbox.js";
 import { GUIDE_MAX_CHARS } from "./turn/guidance-limits.js";
 
@@ -43,9 +44,7 @@ export interface A2AAgentMessageBusDeps {
     senderChildSessionId: string,
     recipientChildSessionId: string,
   ) => Promise<ResolveSubAgentPeerResult>;
-  isOriginActive?: (
-    originSessionId: string,
-  ) => boolean | Promise<boolean>;
+  createOriginActivityResolver?: () => A2AOriginActivityResolver | undefined;
 }
 
 type GuidanceDisposition = Parameters<
@@ -853,7 +852,7 @@ export class A2AAgentMessageBus {
         senderChildSessionId: input.senderChildSessionId,
         recipientChildSessionId,
         hopCount,
-      }, this.deps.isOriginActive);
+      }, this.deps.createOriginActivityResolver?.());
       if (allocated.ok) return allocated;
       return {
         ok: false,

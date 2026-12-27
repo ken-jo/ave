@@ -10,6 +10,19 @@ import { noRetirementEvidence } from "../../model-wire-gate.js";
 import { collectStreamEvents, streamFromArray } from "./test-helpers.js";
 
 describe("genericToModelMessages — multimodal user content", () => {
+  it("combines a long run of user rows without changing the caller's parts or a prior request", () => {
+    const first = [{ type: "text" as const, text: "first" }];
+    Object.freeze(first);
+    const rows: GenericMessage[] = [{ role: "user", content: first }];
+    const prior = genericToModelMessages(rows);
+    const rest = Array.from({ length: 512 }, (_, i) => String(i));
+    for (const content of rest) rows.push({ role: "user", content });
+    const expected = [{ role: "user", content: [...first, ...rest.map((text) => ({ type: "text", text }))] }];
+    expect(genericToModelMessages(rows)).toEqual(expected);
+    expect(genericToModelMessages(rows)).toEqual(expected);
+    expect(prior).toEqual([{ role: "user", content: first }]);
+  });
+
   it("preserves string content as a single text part (backward compat)", () => {
     const msgs: GenericMessage[] = [{ role: "user", content: "hello" }];
     const out = genericToModelMessages(msgs);

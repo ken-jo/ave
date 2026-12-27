@@ -520,6 +520,30 @@ describe("GitMarketplaceTab browse", () => {
 });
 
 describe("GitMarketplaceTab search answers", () => {
+  it("combines rapid edits and lets an immediate catalog change replace a pending search", async () => {
+    const fake = fakeMarketplace({ sources: [team], entries: [entry("team", "skill", "proofread")] });
+    renderTab(fake);
+    await screen.findByTestId("git-marketplace:card:team:skill:proofread");
+    const search = screen.getByTestId("git-marketplace:search");
+    fake.market.listCatalog.mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.change(search, { target: { value: "pr" } });
+      fireEvent.change(search, { target: { value: "pro" } });
+      expect(fake.market.listCatalog).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(fake.market.listCatalog.mock.calls).toEqual([[{ query: "pro" }]]);
+
+      fireEvent.change(search, { target: { value: "proof" } });
+      await act(async () => { fake.emitCatalogChanged(); });
+      expect(fake.market.listCatalog).toHaveBeenLastCalledWith({ query: "proof" });
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(fake.market.listCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the newest query's answer when an older one returns later", async () => {
     const fake = fakeMarketplace({ sources: [team], entries: [entry("team", "skill", "proofread"), entry("team", "skill", "profile")] });
     renderTab(fake);
@@ -529,6 +553,7 @@ describe("GitMarketplaceTab search answers", () => {
     const catalogOf = (name: string) => ({ ok: true, value: { entries: [entry("team", "skill", name)], counts: { plugin: 0, mcp: 0, skill: 1, agent: 0, font: 0, language: 0, provider: 0, "messaging-connection": 0 }, sourceCount: 1, syncedAt: null } });
     fake.market.listCatalog.mockImplementation((query: { query?: string }) => new Promise((resolve) => answers.set(query.query ?? "", resolve)));
     fireEvent.change(screen.getByTestId("git-marketplace:search"), { target: { value: "pro" } });
+    await waitFor(() => expect(answers.has("pro")).toBe(true));
     fireEvent.change(screen.getByTestId("git-marketplace:search"), { target: { value: "proof" } });
     await waitFor(() => expect(answers.has("proof")).toBe(true));
 

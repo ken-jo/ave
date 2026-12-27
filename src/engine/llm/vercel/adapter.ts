@@ -1292,7 +1292,8 @@ export function genericToModelMessages(
     // request repeats it unchanged.
     const previous = out[out.length - 1];
     if (previous?.role === "user" && Array.isArray(previous.content)) {
-      out[out.length - 1] = { role: "user", content: [...previous.content, ...content] } as ModelMessage;
+      // The mapper owns this array. Keep a long run of adjacent user rows linear.
+      for (const part of content) previous.content.push(part);
       return;
     }
     out.push({ role: "user", content } as ModelMessage);

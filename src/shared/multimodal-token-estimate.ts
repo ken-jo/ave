@@ -34,7 +34,7 @@ export function estimateUserMessageTokens(content: UserContentForTokenEstimate, 
 }
 
 /** Undefined means unsendable; do not charge synthetic empty-message wrapper cost. */
-export function toUserContentForEstimation(
+function toUserContentForEstimation(
   text: string,
   attachments: readonly MultimodalTokenEstimatePart[] = [],
 ): UserContentForTokenEstimate | undefined {

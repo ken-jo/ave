@@ -6,6 +6,7 @@ import type { AveApi } from "../types.js";
 import { historyToEntries } from "../utils/history.js";
 import { isRefusedChatHistory, type LiveChatHistory, type LiveChatHistoryReply } from "../../../shared/chat-history-types.js";
 import { projectRootEquals } from "../../../shared/project-identity.js";
+import { A2ATaskState } from "../../../shared/a2a.js";
 import {
   SESSION_FAMILIES,
   SESSION_LIST_MAX_LIMIT,
@@ -110,12 +111,35 @@ export function useSessionList(api: AveApi) {
       setLoadFailed(false);
       void refreshSessions();
     }
-    const unsubscribe = api.onAgentSpawnEvent?.(() => { void refreshSessions(); });
-    const reconnect = () => { void refreshSessions(); };
+    // A child streams its transcript several times a second. The first frame, tools and state changes refresh
+    // immediately. One trailing read covers repeated text and reasoning hints across every child in the window.
+    const streaming = new Map<string, string>();
+    let progressTimer: ReturnType<typeof setTimeout> | undefined;
+    const refreshNow = () => {
+      clearTimeout(progressTimer);
+      progressTimer = undefined;
+      void refreshSessions();
+    };
+    const unsubscribe = api.onAgentSpawnEvent?.((event) => {
+      const tail = event.entries?.at(-1);
+      if (event.type === "activity" && event.taskState === A2ATaskState.WORKING && event.childSessionId
+        && (tail?.kind === "reasoning" || (tail?.kind === "assistant" && tail.phase !== "status")) && tail.streaming) {
+        if (streaming.get(event.spawnId) === event.childSessionId) {
+          progressTimer ??= setTimeout(refreshNow, 1_000);
+          return;
+        }
+        streaming.set(event.spawnId, event.childSessionId);
+      } else {
+        streaming.delete(event.spawnId);
+      }
+      refreshNow();
+    });
+    const reconnect = () => { streaming.clear(); refreshNow(); };
     window.addEventListener("online", reconnect);
     return () => {
       lifetime.current += 1;
       refreshQueue.current = { running: null, pending: false };
+      clearTimeout(progressTimer);
       window.removeEventListener("online", reconnect);
       unsubscribe?.();
     };

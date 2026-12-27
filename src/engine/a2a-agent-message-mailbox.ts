@@ -388,7 +388,9 @@ export class A2AAgentMessageMailbox {
 
             let active: boolean;
             try {
-              active = await isOriginActive(candidateOriginSessionId);
+              // Keep a synchronous ownership check and eviction in the same turn.
+              const result = isOriginActive(candidateOriginSessionId);
+              active = typeof result === "boolean" ? result : await result;
             } catch {
               return {
                 value: { ok: false, reason: "tracked-tree-budget" } as const,

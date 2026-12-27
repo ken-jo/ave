@@ -2274,6 +2274,10 @@ export class McpManager {
 
   async getConfigs(): Promise<McpServerConfigDto[]> {
     const configs = await this.loadFromConfig();
+    return [...configs.map((config) => this.toConfigDto(config)), ...this.bundledConfigs()];
+  }
+
+  private bundledConfigs(): McpServerConfigDto[] {
     const bundled: McpServerConfigDto[] = [];
     for (const [kind, source] of this.bundledCredentialSources) {
       for (const declaration of source.list()) {
@@ -2294,7 +2298,7 @@ export class McpManager {
         }
       }
     }
-    return [...configs.map((config) => this.toConfigDto(config)), ...bundled];
+    return bundled;
   }
 
   /** Studio-only projection; ordinary settings keep arguments and environment values write-only. */
@@ -2341,7 +2345,11 @@ export class McpManager {
   }
 
   async getStudioStoredCredentialValues(): Promise<string[]> {
-    const keys = (await this.loadFromConfig()).flatMap((config) => config.apiKey ? [config.apiKey] : []);
+    return this.storedCredentialValues(await this.loadFromConfig());
+  }
+
+  private async storedCredentialValues(configs: readonly McpServerConfig[]): Promise<string[]> {
+    const keys = configs.flatMap((config) => config.apiKey ? [config.apiKey] : []);
     for (const [kind, source] of this.bundledCredentialSources) for (const declaration of source.list()) {
       const key = await this.bundledStudioCredential({ kind, name: declaration.packageName }, declaration.serverName);
       if (key) keys.push(key);
@@ -2516,9 +2524,9 @@ export class McpManager {
   }
 
   async getManagementState(): Promise<McpManagementState> {
-    const configs = await this.loadFromConfig();
-    const secrets = [...new Set([...configs.flatMap((config) => config.apiKey ? [config.apiKey] : []),
-      ...await this.getStudioStoredCredentialValues()])];
+    // Keep this view on one verified revision. Launch and approval paths read their own current selection.
+    const { servers: configs, selection } = await this.withConfigFileLock(() => this.loadConfigFile());
+    const secrets = await this.storedCredentialValues(configs);
     const policy = this.governance.getUserServerPolicy();
     const servers: McpManagementState["servers"] = {};
     for (const config of configs) {
@@ -2531,7 +2539,9 @@ export class McpManager {
         catch { /* An unresolved image cannot be reviewed for a host start. */ }
       }
       const expected = config.sandboxEnabled === false ? image && `host:${image.identity}` : fingerprint;
-      const stored = await this.readUserServerTrust(config);
+      const stored = selection
+        ? await this.readSelectedSecret(selection, userServerTrustSecretId(config.id))
+        : await this.readUserServerTrust(config);
       const scope = readMcpAccess(stored);
       const trusted = managed && config.sandboxEnabled === undefined
         || (managed || policy.userServersAllowed) && expected !== undefined && mcpTrustValue(stored) === expected;
@@ -2549,7 +2559,7 @@ export class McpManager {
         environmentKeys: Object.keys(config.env ?? {}) };
     }
     const hasApiKey = Object.fromEntries(configs.map((config) => [config.id, config.apiKey !== undefined]));
-    for (const config of await this.getConfigs()) {
+    for (const config of this.bundledConfigs()) {
       if (!config.bundled) continue;
       if (!this.bundledSecrets) throw new Error("MCP credential store is unavailable");
       hasApiKey[config.id] = await this.bundledSecrets.getSecret(bundledCredentialKey(config.bundled, config.bundled.server)) !== null;

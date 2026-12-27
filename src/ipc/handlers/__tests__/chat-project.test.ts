@@ -734,6 +734,23 @@ describe("authoritative sidebar projection", () => {
     ]));
   });
 
+  it("uses the first matching spelling for project page counts and distinguishes empty from absent project lists", async () => {
+    const { deps, stop } = fixture();
+    stop();
+    const sidebar = { rootLimit: 1, expandedParentIds: [], defaultProjectRoot: "/default", surfaces: [
+      { id: "first", projectRoot: "d:/work", modifiedAt: "2026-11-12T00:00:00.000Z" },
+      { id: "second", projectRoot: "D:/WORK/", modifiedAt: "2026-11-11T00:00:00.000Z" },
+    ] };
+    const page = async (projectRoots?: string[]) => (await handleChatSessions(deps, {
+      families: ["main"], limit: 100, sidebar: { ...sidebar, projectRoots },
+    })).sidebar;
+    const grouped = await page(["D:\\Work", "d:/work"]);
+    expect(grouped?.visibleSurfaceIds).toEqual(["first"]);
+    expect(grouped?.hiddenRoots["D:\\Work"]).toBe(1);
+    expect((await page([]))?.visibleSurfaceIds).toEqual(["first"]);
+    expect((await page())?.visibleSurfaceIds).toEqual(["first", "second"]);
+  });
+
   it("pages surfaces with sessions under the default project and favors sessions on timestamp ties", async () => {
     const { deps, stop } = fixture();
     stop();

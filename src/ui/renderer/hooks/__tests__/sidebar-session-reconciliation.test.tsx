@@ -32,6 +32,38 @@ function mountSessionList(chatSessions = vi.fn().mockResolvedValue(EMPTY_PAGE), 
   return { ...renderHook(() => useSessionList(api)), emit: (event: AgentSpawnEvent) => listener(event) };
 }
 
+it("paces only repeated streaming hints and refreshes immediately on child or state changes", async () => {
+  vi.useFakeTimers();
+  try {
+    const chatSessions = vi.fn().mockResolvedValue(PAGE);
+    const { emit, unmount } = mountSessionList(chatSessions);
+    const progress = { ...ACTIVITY, entries: [{ kind: "assistant", streaming: true, text: "answer" }] };
+    await act(async () => { emit(progress); });
+    const initial = chatSessions.mock.calls.length;
+    expect(initial).toBeGreaterThan(0);
+    await act(async () => {
+      for (let i = 0; i < 10; i++) emit(progress);
+      await vi.advanceTimersByTimeAsync(999);
+    });
+    expect(chatSessions).toHaveBeenCalledTimes(initial);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(chatSessions).toHaveBeenCalledTimes(initial + 1);
+    await act(async () => { emit(progress); emit({ ...progress, spawnId: "second" }); });
+    await act(async () => { emit({ ...progress, taskState: A2ATaskState.INPUT_REQUIRED }); });
+    await act(async () => { emit(progress); });
+    await act(async () => { emit(progress); emit({ ...progress, type: "done", taskState: A2ATaskState.COMPLETED }); });
+    expect(chatSessions).toHaveBeenCalledTimes(initial + 5);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(chatSessions).toHaveBeenCalledTimes(initial + 5);
+    await act(async () => { emit({ ...progress, spawnId: "second" }); });
+    unmount();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(chatSessions).toHaveBeenCalledTimes(initial + 5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("replaces the stopped projection and restores the resumed child's ancestry from its next response", async () => {
   const stoppedPage = deferred<SessionListResult>();
   const resumedPage = deferred<SessionListResult>();

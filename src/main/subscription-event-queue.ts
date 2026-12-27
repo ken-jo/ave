@@ -10,7 +10,8 @@ interface Waiter {
 
 // The events of one turn between a program's callbacks and the single reader of its answer.
 export class SubscriptionEventQueue implements AsyncIterable<StreamEvent> {
-  private readonly unread: { readonly event: StreamEvent; readonly bytes: number }[] = [];
+  private readonly unread: ({ readonly event: StreamEvent; readonly bytes: number } | undefined)[] = [];
+  private head = 0;
   private unreadBytes = 0;
   private waiter: Waiter | null = null;
   private completed = false;
@@ -46,6 +47,7 @@ export class SubscriptionEventQueue implements AsyncIterable<StreamEvent> {
   fail(error: Error): void {
     if (this.failure) return;
     this.unread.length = 0;
+    this.head = 0;
     this.unreadBytes = 0;
     this.failure = error;
     this.takeWaiter()?.reject(error);
@@ -57,8 +59,17 @@ export class SubscriptionEventQueue implements AsyncIterable<StreamEvent> {
 
   private async next(): Promise<IteratorResult<StreamEvent>> {
     if (this.failure) throw this.failure;
-    const next = this.unread.shift();
+    const next = this.unread[this.head];
     if (next) {
+      // Release payloads immediately. A producer can keep the queue nonempty for the entire turn.
+      this.unread[this.head++] = undefined;
+      if (this.head === this.unread.length) {
+        this.unread.length = 0;
+        this.head = 0;
+      } else if (this.head >= 1024 && this.head * 2 >= this.unread.length) {
+        this.unread.splice(0, this.head);
+        this.head = 0;
+      }
       this.unreadBytes -= next.bytes;
       return { value: next.event, done: false };
     }

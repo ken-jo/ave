@@ -190,6 +190,14 @@ describe("window agent browser previews", () => {
       control(browserControlFixture([TAB, SECOND_TAB])); emit([action(), action(1, SECOND_TAB)]);
     });
     expect(cards()).toHaveLength(2); expect(cards()[0]?.textContent).toContain("Research task");
+    const activity = { spawnId: "child", childSessionId: "fixture-session", parentSessionId: "parent",
+      type: "activity", taskState: "TASK_STATE_WORKING" } as const;
+    act(() => fixture.emitAgentSpawnEvent(activity));
+    expect(cards()[0]?.textContent).toContain("Research task");
+    act(() => fixture.emitAgentSpawnEvent({ ...activity, title: "Review task" }));
+    expect(cards()[0]?.textContent).toContain("Review task");
+    act(() => fixture.emitAgentSpawnEvent({ ...activity, title: "" }));
+    expect(cards()[0]?.textContent).not.toContain("Review task");
     act(() => fixture.emitAgentSpawnEvent({ spawnId: "child", childSessionId: "fixture-session", parentSessionId: "parent", type: "done",
       taskState: "TASK_STATE_COMPLETED" }));
     expect(cards()).toHaveLength(0); view.unmount();

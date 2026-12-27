@@ -27,12 +27,12 @@ const TOOL_ROUND: GenericMessage[] = [
   { role: "tool_result", toolUseId: "toolu_01", toolName: "read_file", content: "report body" },
 ];
 
-async function sentBody(
+async function sentWire(
   vendor: LLMVendor,
   model: string,
   overrides: Partial<StreamTurnParams> = {},
   baseUrl?: string,
-): Promise<Record<string, unknown>> {
+): Promise<string> {
   const fetchResponse = vi.fn<typeof fetch>(async () => new Response("refused", { status: 400 }));
   const provider = new VercelUnifiedProvider(vendor, "fixture-key", baseUrl, fetchResponse, { getRetiredModelId: noRetirementEvidence });
   for await (const _event of provider.streamTurn({
@@ -46,7 +46,11 @@ async function sentBody(
   })) {
   }
   expect(fetchResponse).toHaveBeenCalled();
-  return JSON.parse(String(fetchResponse.mock.calls[0]![1]!.body)) as Record<string, unknown>;
+  return String(fetchResponse.mock.calls[0]![1]!.body);
+}
+
+async function sentBody(...args: Parameters<typeof sentWire>): Promise<Record<string, unknown>> {
+  return JSON.parse(await sentWire(...args)) as Record<string, unknown>;
 }
 
 type Block = Record<string, unknown>;
@@ -303,6 +307,18 @@ describe("prompt cache key", () => {
     const body = await sentBody("openai", "gpt-4o");
     expect(body.prompt_cache_key).toBe("session-fixture");
     expect(countBreakpoints(body)).toBe(0);
+  });
+
+  it("preserves request bytes and cache key when adjacent user rows become one multipart message", async () => {
+    const parts = ["a", "b", "c", "d"].map((text) => ({ type: "text" as const, text }));
+    const split = await sentWire("openai", "gpt-4o", {
+      messages: parts.map(({ text }) => ({ role: "user", content: text })),
+    });
+    const joined = await sentWire("openai", "gpt-4o", {
+      messages: [{ role: "user", content: parts }],
+    });
+    expect(split).toBe(joined);
+    expect(JSON.parse(split)).toHaveProperty("prompt_cache_key", "session-fixture");
   });
 
   it("does not send the key to an openai-compatible server", async () => {

@@ -47,7 +47,6 @@ import {
   MAX_TEXT_FILE_BYTES,
   isBinaryFile,
   isGlobPattern,
-  readTextFileWindow,
 } from "./file-read-core.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { PATCH_ENVELOPE_PATH_FIELD_SUFFIX } from "../shared/dotted-field-value.js";
@@ -117,6 +116,7 @@ import {
   fileReadKey,
   forgetFileRead,
   hashAndCountLines,
+  readAndHashFileWindow,
   lookupFileRead,
   lookupShownRead,
   recordFileRead,
@@ -514,8 +514,7 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
     } catch (error) {
       return toolError(`read_file could not open ${target}: ${errorMessage(error)}`);
     }
-    let window: Awaited<ReturnType<typeof readTextFileWindow>>;
-    let whole: Awaited<ReturnType<typeof hashAndCountLines>>;
+    let read: Awaited<ReturnType<typeof readAndHashFileWindow>>;
     try {
       ctx.fileTargetSeal?.verify();
       const opened = await handle.stat({ bigint: true });
@@ -527,17 +526,18 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
         return toolError(`read_file refused binary file: ${target}${await imageRefusalGuidance(handle)}`);
       }
       ctx.fileTargetSeal?.verify();
-      window = await readTextFileWindow(handle, input.offset, input.limit);
+      read = await readAndHashFileWindow(handle, input.offset, input.limit, () => ctx.fileTargetSeal?.verify());
+      const completed = await handle.stat({ bigint: true });
       ctx.fileTargetSeal?.verify();
-      whole = await hashAndCountLines(handle);
-      ctx.fileTargetSeal?.verify();
-      if (!judgedPathNamesOpenedFile(judged, opened)) {
+      if (opened.size !== completed.size || opened.mtimeNs !== completed.mtimeNs || opened.ctimeNs !== completed.ctimeNs
+        || !judgedPathNamesOpenedFile(judged, opened)) {
         return toolError(`read_file: ${target} changed while it was read; read it again`);
       }
     } finally {
       await handle.close();
     }
     ctx.fileTargetSeal?.verify();
+    const { window, whole } = read;
     const shown = fitReadWindow(
       displayHostPath(target), input.offset, window.lines, whole.lineCount,
       toolOutputTokenBudget(ctx.toolResultTokenCap ?? MIN_TOOL_RESULT_TOKENS),

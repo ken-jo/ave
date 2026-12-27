@@ -123,6 +123,24 @@ async function readTodo() {
 }
 
 describe("read_file binds its text to the judged path", () => {
+  it("refuses a changed file even when its name and identity still match", async () => {
+    const state = await import("../file-read-state.js");
+    const original = state.readAndHashFileWindow;
+    const read = vi.spyOn(state, "readAndHashFileWindow").mockImplementationOnce(async (...args) => {
+      const result = await original(...args);
+      writeFileSync(file, "a different task\n");
+      return result;
+    });
+    try {
+      const result = await readTodo();
+      expect(result.isError).toBe(true);
+      expect(result.output).toContain("changed while it was read");
+      expect(result.output).not.toContain("buy milk");
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it.each([
     ["a folder", linkFolder, restoreFolder],
     ["the last name", linkLastName, restoreLastName],
