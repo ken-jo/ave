@@ -86,7 +86,7 @@ vi.mock("../mcp-client.js", () => ({
 }));
 
 import { McpManager } from "../mcp-manager.js";
-import type { McpGovernance } from "../mcp-governance.js";
+import { McpGovernance } from "../mcp-governance.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { AuthRedirectCatchers } from "../../main/auth-redirect-catcher.js";
 
@@ -105,9 +105,10 @@ const secrets = {
 const keyOf = (value: McpHttpServerConfig) => `mcp.oauth.${JSON.stringify([value.id, value.url, value.oauth])}`;
 const hostFetch = vi.fn(async () => new Response(null, { status: 200 }));
 
-function manager(onDisconnected?: (serverId: string) => void) {
+function manager(onDisconnected?: (serverId: string) => void, governance?: McpGovernance) {
   return new McpManager(
-    { validateServer, getApproval: () => ({ status: "approved" }), unregisterRuntimeApproval: vi.fn() } as unknown as McpGovernance,
+    governance ?? ({ validateServer, getApproval: () => ({ status: "approved" }), bindLaunchPolicy: () => () => {},
+      unregisterRuntimeApproval: vi.fn() } as unknown as McpGovernance),
     Object.assign(new ToolRegistry(), { unregisterByMcp }),
     hostFetch as typeof fetch, path, undefined, onDisconnected, secrets,
     { redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl: async () => {}, secrets },
@@ -128,6 +129,70 @@ beforeEach(async () => {
   await writeFile(path, JSON.stringify({ servers: [config] }));
 });
 afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
+
+describe.runIf(process.platform === "win32")("sign-in for a selected server", () => {
+  let close: () => void;
+  let governance: McpGovernance;
+  let owner: McpManager;
+  const policy = () => join(directory, "policy.json");
+
+  beforeEach(async () => {
+    const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(directory, "selected-")));
+    close = fixture.close;
+    path = join(fixture.home, "mcp", "servers.json");
+    governance = new McpGovernance(policy());
+    owner = manager(undefined, governance);
+  });
+
+  afterEach(async () => {
+    try { await owner.disconnectAll(); } finally { close(); }
+  });
+
+  it.each(["upgrade", "restart"] as const)("publishes a reviewed OAuth approval only after sign-in and connection on %s", async (scenario) => {
+    const { id } = config;
+    const approve = () => {};
+    if (scenario === "upgrade") {
+      await owner.addConfig({ id, transport: "stdio", command: process.execPath }, { replaceExisting: false, approve });
+      expect(governance.getApproval(id)?.transport).toBe("stdio");
+    }
+    const result = await owner.addConfig(config, { replaceExisting: scenario === "upgrade", approve });
+    expect(result.connected).toBe(false);
+    if (scenario === "restart") {
+      await owner.disconnectAll();
+      governance = new McpGovernance(policy());
+      owner = manager(undefined, governance);
+      await owner.connectAll();
+    }
+    const previous = governance.getApproval(id);
+    expect(previous?.transport).toBe(scenario === "upgrade" ? "stdio" : undefined);
+    harness.login = vi.fn(async () => { expect(governance.getApproval(id)).toBe(previous); });
+    harness.connect = vi.fn(async () => { expect(governance.getApproval(id)).toBe(previous); });
+    expect(await owner.authenticate(id)).toEqual({ connected: true });
+    expect(harness.login).toHaveBeenCalledOnce();
+    expect(harness.connect).toHaveBeenCalledOnce();
+    expect(governance.getApproval(id)?.transport).toBe("http");
+  });
+
+  it.each(["unapproved", "edited", "denied"])("refuses sign-in before any interaction when the selection is %s", async (scenario) => {
+    await owner.addConfig(config, { replaceExisting: false, ...(scenario === "unapproved" ? {} : { approve: () => {} }) });
+    if (scenario === "edited") {
+      const selection = JSON.parse(await readFile(path, "utf8"));
+      selection.servers[0].url = "https://changed.example.test/mcp";
+      await writeFile(path, JSON.stringify(selection));
+    }
+    if (scenario === "denied") {
+      await writeFile(policy(), JSON.stringify({ version: "1.0", defaultPolicy: "deny", servers: [], globalRules: {
+        maxServersTotal: 10, blockedUrlPatterns: [], allowedUrlPatterns: [], policyRefreshIntervalMs: 1_800_000,
+        allowUserApprovedServers: false,
+      } }));
+      governance.reloadPolicy();
+    }
+    harness.login = vi.fn(async () => {});
+    expect(await owner.authenticate(config.id)).toEqual({ connected: false, errorCode: "mcp-auth-failed" });
+    expect(harness.login).not.toHaveBeenCalled();
+    expect(governance.getApproval(config.id)).toBeUndefined();
+  });
+});
 
 describe("remote authorization lifecycle", () => {
   it("refuses absent, local, or policy-denied servers before authentication", async () => {

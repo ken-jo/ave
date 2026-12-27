@@ -1317,12 +1317,20 @@ export class McpManager {
     try {
       const config = (await this.loadFromConfig()).find((item) => item.id === serverId);
       if (!config || config.transport !== "http" || config.auth !== "oauth") return { connected: false, errorCode: "mcp-auth-failed" };
-      if (!this.governance.validateServer(config).valid) return { connected: false, errorCode: "mcp-auth-failed" };
       const selected = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath, config) : undefined;
-      if (selected) await assertInstalledMcpFilesIntact(aveHome(), config.id, config, this.configPath, selected);
+      const checkPolicy = selected ? this.governance.bindLaunchPolicy() : undefined;
+      if (selected) {
+        await assertInstalledMcpFilesIntact(aveHome(), config.id, config, this.configPath, selected);
+        // Until sign-in succeeds the published approval still belongs to the previous client, if any.
+        const { approval } = await this.installUserServerApproval(config, true, selected);
+        if (approval && !this.governance.validateUserConfig(config).valid) {
+          return { connected: false, errorCode: "mcp-auth-failed" };
+        }
+      } else if (!this.governance.validateServer(config).valid) return { connected: false, errorCode: "mcp-auth-failed" };
       if (epoch !== this.oauthEpoch(serverId)) return { connected: false, errorCode: "mcp-auth-failed" };
       const admitAuthentication = () => {
         this.admitConfigEffect();
+        checkPolicy?.();
         if (selected) this.assertSelectedLaunchCurrent(config, selected);
       };
       runMcpAdmittedTurn(() => undefined, admitAuthentication);
