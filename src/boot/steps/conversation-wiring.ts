@@ -531,8 +531,7 @@ export async function wireConversation(
   const agentMessageBus = new A2AAgentMessageBus({
     parentBus: subAgentMessageBus,
     mailbox: agentMessageMailbox,
-    isOriginActive: (originSessionId) =>
-      subAgentRunnerRef.fn?.isSubAgentOriginActive(originSessionId) ?? true,
+    createOriginActivityResolver: () => subAgentRunnerRef.fn?.createOriginActivityResolver(),
     resolveSender: async (senderChildSessionId) => {
       const runner = subAgentRunnerRef.fn;
       return runner ? await runner.resolveSubAgentSender(senderChildSessionId) : null;

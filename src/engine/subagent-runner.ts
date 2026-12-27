@@ -1512,29 +1512,55 @@ export class SubAgentRunner {
     return metadata?.sessionKind === "subagent" ? metadata.originSessionId : undefined;
   }
 
-  isSubAgentOriginActive(originSessionId: string): boolean {
-    if (!originSessionId) return false;
-    if ([...this.activeChildren.values()].some((child) =>
-      child.originSessionId === originSessionId)) {
-      return true;
+  private hasActiveChild(originSessionId: string): boolean {
+    for (const child of this.activeChildren.values()) {
+      if (child.originSessionId === originSessionId) return true;
     }
-    if ([...this.uniqueTrackedRuns()].some((run) =>
-      run.originSessionId === originSessionId
-      && !isA2ATerminalTaskState(run.taskState))) {
-      return true;
+    for (const run of this.uniqueTrackedRuns()) {
+      if (run.originSessionId === originSessionId && !isA2ATerminalTaskState(run.taskState)) return true;
     }
+    return false;
+  }
+
+  private *persistedActiveOrigins(): Generator<string> {
     const persisted = this.deps.subAgentMemoryManager.sessions.listSessions({
       kind: "subagent",
       limit: MAX_TRACKED_RUNS,
     });
-    return persisted.some((session) => {
+    for (const session of persisted) {
       const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(session.id);
-      return meta?.sessionKind === "subagent"
-        && meta.originSessionId === originSessionId
-        && !isA2ATerminalTaskState(
-          meta.subAgentTaskState ?? A2ATaskState.SUBMITTED,
-        );
-    });
+      if (meta?.sessionKind === "subagent" && meta.originSessionId
+        && !isA2ATerminalTaskState(meta.subAgentTaskState ?? A2ATaskState.SUBMITTED)) {
+        yield meta.originSessionId;
+      }
+    }
+  }
+
+  isSubAgentOriginActive(originSessionId: string): boolean {
+    if (!originSessionId) return false;
+    if (this.hasActiveChild(originSessionId)) return true;
+    for (const active of this.persistedActiveOrigins()) {
+      if (active === originSessionId) return true;
+    }
+    return false;
+  }
+
+  /** Share one lazy scan across a single tree allocation. A cached hit may protect a tree,
+   * but an older scan's absence must never authorize eviction after a child resumed. */
+  createOriginActivityResolver(): (originSessionId: string) => boolean {
+    const active = new Set<string>();
+    let scan: Generator<string> | undefined;
+    return (originSessionId) => {
+      if (!originSessionId) return false;
+      if (this.hasActiveChild(originSessionId) || active.has(originSessionId)) return true;
+      const first = !scan;
+      scan ??= this.persistedActiveOrigins();
+      for (let row = scan.next(); !row.done; row = scan.next()) {
+        active.add(row.value);
+        if (row.value === originSessionId) return true;
+      }
+      return !first && this.isSubAgentOriginActive(originSessionId);
+    };
   }
   async resolveSubAgentSender(childSessionId: string): Promise<ResolvedA2ASender | null> {
     if (!isValidSessionId(childSessionId)) return null;

@@ -1193,6 +1193,35 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       runner.resolveSubAgentPeer(senderChildSessionId, "sub-fb2712b4-0eece203-0755-4b12-81ac-b2daa60166b6"),
     ).resolves.toEqual({ ok: false, reason: "unknown-recipient" });
   });
+  it("shares one lazy origin scan per allocation and confirms a miss after a child appears", async () => {
+    const { runner, subStore } = makeNoopRunner();
+    const sessions = subStore.sessions;
+    const saveChild = async (id: string, originSessionId: string) => {
+      await sessions.saveSession(id, []);
+      await sessions.saveSessionMetadata(id, { sessionKind: "subagent", originSessionId, subAgentTaskState: "TASK_STATE_INPUT_REQUIRED" });
+    };
+    const first = "3e414af0-22b2-4327-97c0-0f0eeb80fc37";
+    const second = "30b44226-d5e3-43f8-8da3-103867925daf";
+    const added = "93c60a3b-9c8e-44ea-8c89-7bc1b86d17c6";
+    const firstChild = "sub-a-9f3cb13b-9d9f-4786-b3e0-1c54da226909";
+    await saveChild(firstChild, first);
+    await saveChild("sub-b-213cf870-17d5-4663-97dd-960ec45296fa", second);
+    const listed = vi.spyOn(sessions, "listSessions");
+    const active = runner.createOriginActivityResolver();
+    expect(listed).not.toHaveBeenCalled();
+    expect(active(first)).toBe(true);
+    expect(active(second)).toBe(true);
+    expect(listed).toHaveBeenCalledTimes(1);
+
+    await saveChild("sub-c-fbc976ac-c1ff-4e2e-b3b1-a43e004562c2", added);
+    listed.mockClear();
+    expect(active(added)).toBe(true);
+    expect(listed).toHaveBeenCalledTimes(1);
+
+    await sessions.saveSessionMetadata(firstChild, { sessionKind: "subagent", originSessionId: first, subAgentTaskState: "TASK_STATE_COMPLETED" });
+    expect(runner.createOriginActivityResolver()(first)).toBe(false);
+  });
+
   it("preserves a persisted INPUT_REQUIRED tree across restart pressure and evicts terminal ownership", async () => {
     const activeOrigin = "7edb0fc2-f6fe-480a-8e72-195fde64e22a";
     const terminalOrigin = "7ed8b840-dc0e-460a-8d06-6e24a3aa08b8";
@@ -1251,8 +1280,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
           recipientChildSessionId: "e4712596-8b3b-4104-8fbc-4802d1e40a71",
           hopCount: 1,
         },
-        (candidateOriginSessionId) =>
-          restartedRunner.isSubAgentOriginActive(candidateOriginSessionId),
+        restartedRunner.createOriginActivityResolver(),
       );
 
     for (let sequence = 1; sequence <= 5; sequence += 1) {
@@ -3179,7 +3207,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         runner.resolveSubAgentSender(childSessionId),
       resolvePeer: (sender, recipient) =>
         runner.resolveSubAgentPeer(sender, recipient),
-      isOriginActive: (origin) => runner.isSubAgentOriginActive(origin),
+      createOriginActivityResolver: () => runner.createOriginActivityResolver(),
     });
     runner = new SubAgentRunner({
       parentDeps: { ...buildLoopDeps(toolRegistry), permissionManager: new PermissionManager(join(tmpHome, "question-commit-permissions.json")) },
@@ -3250,7 +3278,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         runner.resolveSubAgentSender(childSessionId),
       resolvePeer: (sender, recipient) =>
         runner.resolveSubAgentPeer(sender, recipient),
-      isOriginActive: (origin) => runner.isSubAgentOriginActive(origin),
+      createOriginActivityResolver: () => runner.createOriginActivityResolver(),
     });
     runner = new SubAgentRunner({
       parentDeps: { ...buildLoopDeps(toolRegistry), permissionManager: new PermissionManager(join(tmpHome, "question-fallback-permissions.json")) },
