@@ -1,3 +1,4 @@
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { createWindowsDriveOperation } from "../shared/windows-boot-path-facts.js";
 import { markHostRefusal } from "./host-refusal.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
@@ -1031,7 +1032,7 @@ export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
   readonly name = "open_document";
   readonly onDemand = {
     when: t("be_onDemand.open_document"),
-    searchWords: "open show view preview pdf excel xlsx xls csv word docx powerpoint pptx hwp spreadsheet document file slides 열어 열기 미리보기 엑셀 워드 파워포인트 한글 문서 파일 스프레드시트 발표자료 슬라이드",
+    searchWords: "open show view preview pdf excel xlsx xls csv word docx powerpoint pptx hwp spreadsheet document file slides 열어 열기 미리보기 엑셀 워드 파워포인트 한글 문서 파일 스프레드시트 발표자료 슬라이드 comparison report editable side panel 보고서 비교표 정리 표로 문서로",
   };
   readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
@@ -1503,6 +1504,7 @@ export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
 
 export class MultiEditTool extends TextEditTool<typeof MultiEditInputSchema> {
   readonly name = "multi_edit";
+  readonly onDemand = onDemandBuiltins.multi_edit();
   readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
@@ -1920,7 +1922,7 @@ export class ExtractArchiveTool extends FileTool<typeof ExtractArchiveInputSchem
   readonly name = "extract_archive";
   readonly onDemand = {
     when: t("be_onDemand.extract_archive"),
-    searchWords: "unpack extract decompress uncompress tar tgz gz archive compressed 압축 압축파일 풀어 풀기 해제",
+    searchWords: "unpack extract decompress uncompress tar tgz gz archive compressed 압축 압축파일 풀어 풀기 해제 unzip unpacking download 압축해제 풀어서 내려받은 다운로드",
   };
   readonly unattendedEffect = "safe";
   readonly description =

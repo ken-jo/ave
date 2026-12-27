@@ -197,9 +197,10 @@ it("exposes exactly the scheduled read-only stage tools from the boot registry",
 
 describe("builtins on demand", () => {
   const HELD = [
-    "agent_guide", "agent_interrupt", "agent_list", "agent_status", "browser_execute", "browser_search", "extract_archive", "mcp_resource_list",
-    "mcp_resource_read", "memory_delete", "open_document", "plugin_studio_draft", "plugin_studio_read", "plugin_studio_validate",
-    ...(process.platform === "win32" ? [] : ["powershell"]), "render_html", "session_goal", "terminal_read", "workflow_template_propose",
+    "agent_guide", "agent_interrupt", "agent_list", "agent_status", "bash_kill", "browser_execute", "browser_search", "extract_archive", "mcp_resource_list",
+    "mcp_resource_read", "memory_delete", "memory_read", "multi_edit", "open_document", "plugin_studio_draft", "plugin_studio_read", "plugin_studio_validate",
+    ...(process.platform === "win32" ? [] : ["powershell"]), "render_html", "request_plugin", "routine_schedule",
+    "session_goal", "skill_list", "terminal_read", "workflow_template_propose",
   ];
 
   it("holds back exactly the rare tools, each with a line and search words in both languages", async () => {
@@ -212,6 +213,29 @@ describe("builtins on demand", () => {
     }
   });
 
+  it("keeps follow-up tools discoverable in chat and available directly in a fixed list", async () => {
+    const registry = await registeredBuiltins();
+    const scope = { activePluginIds: [], sessionId: "chat", includeBuiltins: true, includeMcp: true, includeEgress: true, holdBuiltins: true };
+    const first = registry.getToolSchemasForScope(scope);
+    // The conversation loop also removes view_image on text-only routes.
+    expect(registry.findByName("view_image")?.requiresImageInput).toBe(true);
+    expect(first.map(({ name }) => name).sort()).toEqual([
+      "agent_spawn", "apply_patch", "ask_user_question", "bash", "bash_output", "call_tool", "copy_path", "delete_file",
+      "edit_file", "glob_files", "grep_files", "list_files", "memory_search", "memory_write", "move_file",
+      ...(process.platform === "win32" ? ["powershell"] : []), "read_document", "read_file", "read_tool_result_chunk",
+      "session_tasks", "skill_load", "skill_read", "tool_search", "view_image", "web_fetch", "web_search", "write_file",
+    ]);
+    expect(first.find(({ name }) => name === "bash_output")?.description).toContain("bash_kill");
+    expect(first.find(({ name }) => name === "memory_search")?.description).toContain("memory_read");
+    const moved = ["bash_kill", "memory_read", "multi_edit", "request_plugin", "routine_schedule", "skill_list"];
+    const offered = registry.getToolCatalogForScope(scope);
+    for (const name of moved) expect(offered.some((entry) => entry.name === name), name).toBe(true);
+    for (const explicit of [{ holdBuiltins: false }, { loadedToolNames: new Set(moved) }]) {
+      const names = registry.getToolSchemasForScope({ ...scope, ...explicit }).map((entry) => entry.name);
+      expect(names).toEqual(expect.arrayContaining(moved));
+    }
+  });
+
   it("finds every one by its exact name, and by a person's words in both languages", async () => {
     const catalog = (await registeredBuiltins()).listAll().flatMap(({ name, onDemand }) => onDemand ? [{ name, description: onDemand.when, searchWords: onDemand.searchWords }] : []);
     for (const name of HELD) expect(matchCatalog(name, catalog).map((entry) => entry.name)).toEqual([name]);
@@ -219,6 +243,13 @@ describe("builtins on demand", () => {
       ["차트로 그려서 보여줘", "render_html"], ["draw a chart", "render_html"], ["압축파일 풀어줘", "extract_archive"], ["unpacking an archive", "extract_archive"],
       ["그 얘기는 잊어줘", "memory_delete"], ["reusable process", "workflow_template_propose"], ["확장 하나 만들어줘", "plugin_studio_draft"],
     ] as const) expect(matchCatalog(words, catalog)[0]?.name, words).toBe(name);
+    for (const [words, name] of [
+      ["맡겨둔 작업 어디까지 됐어?", "agent_status"], ["Unzip the download and look inside", "extract_archive"],
+      ["표로 정리해서 문서로", "open_document"], ["차트로 보여줘", "render_html"],
+      ["매일 아침 9시에 메일 온 거 정리해서 알려줘", "routine_schedule"], ["draft a reusable workflow", "workflow_template_propose"],
+      ["금요일마다 알려 줘", "routine_schedule"], ["stop the background process", "bash_kill"], ["저장한 기억의 원문", "memory_read"],
+      ["edit several places together", "multi_edit"], ["켜 둔 플러그인 선택", "request_plugin"], ["available skills", "skill_list"],
+    ] as const) expect(matchCatalog(words, catalog).map((entry) => entry.name), words).toContain(name);
   });
 
   it("can check the arguments of every one, and lets a field with a default be left out", async () => {

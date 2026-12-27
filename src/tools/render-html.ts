@@ -31,7 +31,7 @@ export function createRenderHtmlTool(): Tool {
     name: "render_html",
     onDemand: {
       when: t("be_onDemand.render_html"),
-      searchWords: "chart graph plot diagram visual visualize dashboard table page html widget infographic 차트 그래프 그림 도표 시각화 대시보드 화면 페이지",
+      searchWords: "chart graph plot diagram visual visualize dashboard table page html widget infographic 차트 그래프 그림 도표 시각화 대시보드 화면 페이지 visualise trend 그려 추이",
     },
     description: t("be_renderHtml.toolDescription"),
     source: "builtin",

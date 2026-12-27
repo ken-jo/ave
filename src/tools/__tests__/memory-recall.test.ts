@@ -66,6 +66,7 @@ describe("memory recall tools", () => {
 
     const found = await call("memory_search", { query: "bun" });
     expect(found.isError).toBe(false);
+    expect(found.body.readWith).toBe("memory_read");
     expect(found.body.memories.map((m: { title: string }) => m.title)).toEqual([fenced("Package manager")]);
     expect(found.body.memories[0]).toMatchObject({ scope: "project", excerpt: fenced("Use bun for installs in this repo.") });
 

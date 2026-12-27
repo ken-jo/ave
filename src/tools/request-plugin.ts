@@ -1,3 +1,4 @@
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { createDynamicTool, type Tool } from "./base.js";
 import { t } from "../i18n/index.js";
 
@@ -5,6 +6,7 @@ import { t } from "../i18n/index.js";
 export function createRequestPluginTool(): Tool {
   return createDynamicTool({
     name: "request_plugin",
+    onDemand: onDemandBuiltins.request_plugin(),
     description: t("be_tools.requestPluginDescription"),
     source: "builtin",
     category: "read",

@@ -1,3 +1,4 @@
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { createDynamicTool, type Tool } from "./base.js";
 import type { SkillStore } from "../main/skill-store.js";
 import { matchCatalog } from "../shared/catalog-match.js";
@@ -9,6 +10,7 @@ const MAX_MATCHES = 10;
 export function createSkillListTool(store: SkillStore): Tool {
   return createDynamicTool({
     name: "skill_list",
+    onDemand: onDemandBuiltins.skill_list(),
     description: t("be_skillList.toolDescription"),
     source: "builtin",
     category: "read",
