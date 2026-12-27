@@ -3,6 +3,7 @@ import "./setup.js";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { act, cleanup, createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderApp } from "./render-app.js";
+import { windowNavigation } from "../../src/ui/renderer/state/transcript-range.js";
 import {
   approvalRequest,
   clickSidebarNavRow,
@@ -56,21 +57,26 @@ describe("find in the conversation with two tiles", () => {
     const tiles = await splitIntoTwoTiles(container);
     const messageIn = (tile: typeof tiles[number]) => tile.element.querySelector('[data-chat-entry-index="0"]');
     await waitFor(() => { for (const tile of tiles) expect(messageIn(tile)).not.toBeNull(); });
-    const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const navigation = tiles.map(tile => {
+      const viewport = tile.element.querySelector<HTMLElement>(".ave-chat-scroll [data-radix-scroll-area-viewport]");
+      const target = windowNavigation(viewport);
+      if (!target) throw new Error("Missing transcript navigation");
+      return vi.spyOn(target, "around");
+    });
     for (const focused of tiles) {
       await focusTile(focused);
       fireEvent.keyDown(window, { key: "f", code: "KeyF", ctrlKey: true });
+      for (const spy of navigation) spy.mockClear();
       fireEvent.change(await screen.findByTestId("unified-search-input"), { target: { value: "needle" } });
-      scroll.mockClear();
       await advanceAnimationFrame();
-      for (const tile of tiles) {
-        expect(scroll.mock.contexts.some(element => tile.element.contains(element as Element))).toBe(tile === focused);
+      for (const [index, tile] of tiles.entries()) {
+        expect(navigation[index]?.mock.calls.some(([entry]) => entry === 0)).toBe(tile === focused);
         expect(messageIn(tile)?.outerHTML.includes("to-primary")).toBe(tile === focused);
       }
       fireEvent.change(screen.getByTestId("unified-search-input"), { target: { value: "" } });
       await advanceAnimationFrame();
     }
-    scroll.mockRestore();
+    for (const spy of navigation) spy.mockRestore();
   });
 });
 
