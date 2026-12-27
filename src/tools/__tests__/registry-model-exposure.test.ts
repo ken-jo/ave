@@ -83,6 +83,23 @@ const FULL_SCOPE = {
   deferral: false,
 };
 
+it("keeps the chat prefix stable across reconnects without reordering builtins or fixed lists", () => {
+  const registry = new ToolRegistry();
+  const builtins = [builtinTool("write_file"), builtinTool("bash")];
+  const external = [externalTool("query"), externalTool("legacy")];
+  registry.registerBatch([...builtins, ...external]);
+  const chat = { ...FULL_SCOPE, holdBuiltins: true, sessionId: "chat" };
+  const resumed = new ToolRegistry();
+  resumed.registerBatch([...builtins, ...external.reverse()]);
+  const first = registry.getToolSchemasForScope(chat);
+  expect(first.map(({ name }) => name)).toEqual(["write_file", "bash", "mcp_gh_legacy", "mcp_gh_query"]);
+  expect(resumed.getToolSchemasForScope(chat)).toEqual(first);
+  const original = ["write_file", "bash", "mcp_gh_query", "mcp_gh_legacy"];
+  for (const scope of [FULL_SCOPE, { ...chat, loadedToolNames: new Set(original) }]) {
+    expect(registry.getToolSchemasForScope(scope).map(({ name }) => name)).toEqual(original);
+  }
+});
+
 describe("registry — an app-only tool IS registered (it must run under the gate)", () => {
   it("resolves app-only tools by name on BOTH arms — findByName is the executor's lookup, and it must see them", () => {
     const registry = loadedRegistry();

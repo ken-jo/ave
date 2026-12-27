@@ -80,6 +80,7 @@ describe("Vitest tier selection", () => {
   it("selects the native tier for a full, empty, malformed or best-effort plan", () => {
     const every = { native: true };
     expect(pr(["src/__tests__/support/fixture-owner.ts"], full)).toMatchObject(every);
+    expect(pr(["src/ui/renderer/app.tsx"], full)).toMatchObject({ native: false });
     expect(pr(["src/ui/renderer/app.tsx"], affected([]))).toMatchObject(every);
     expect(pr(["src/ui/renderer/app.tsx"], affected([null, 42] as unknown as string[]))).toMatchObject(every);
     expect(pr(["src/ui/renderer/app.tsx"], { mode: "affected", tests: [UNRELATED_TEST] })).toMatchObject(every);

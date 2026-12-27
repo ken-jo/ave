@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnInput,
 } from "../llm/types.js";
-import { ToolRegistry } from "../../tools/registry.js";
+import { ToolRegistry, type ToolOfferScope } from "../../tools/registry.js";
 import { createCallTool } from "../../tools/call-tool.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
@@ -16,11 +16,13 @@ class RecordingProvider implements LLMProvider {
   readonly vendor = "openai" as const;
   private index = 0;
   readonly observedToolNames: string[][] = [];
+  readonly systemPrompts: string[] = [];
 
   constructor(private readonly turns: StreamEvent[][]) {}
 
   async *streamTurn(input: StreamTurnInput): AsyncIterable<StreamEvent> {
     this.observedToolNames.push((input.tools ?? []).map((t) => t.name));
+    this.systemPrompts.push(input.systemPrompt);
     yield* this.turns[this.index++] ?? [];
   }
 }
@@ -105,14 +107,18 @@ function makeLoop(opts: {
   }
 
 
+  let toolSources = "";
   const loop = new ConversationLoop({
     settingsService: {
       get: () => fakeLlmSettings(),
       getSecret: () => "test-key",
     },
     systemPromptBuilder: {
-      build: () => "system",
-      setToolScope: () => {},
+      build: () => `system ${toolSources}`,
+      setToolScope: (scope: ToolOfferScope) => {
+        toolSources = toolRegistry.getToolSchemasForScope(scope).filter((entry) => entry.source !== "builtin")
+          .map((entry) => entry.name).join(" ");
+      },
     },
     toolRegistry,
     memoryManager: {
@@ -539,6 +545,9 @@ describe("ConversationLoop — session-scoped on-demand activation (Option C, di
     expect(provider.observedToolNames[0]).not.toContain("index_scan_status");
     expect(provider.observedToolNames[1]).toContain("index_scan_status");
     expect(provider.observedToolNames[2]).toContain("index_scan_status");
+    // The new source and the definitions enter the prefix together, with no second change next turn.
+    expect(provider.systemPrompts[1]).toContain("index_scan_status");
+    expect(provider.systemPrompts[2]).toBe(provider.systemPrompts[1]);
 
     const toolResult = loop
       .getHistory()

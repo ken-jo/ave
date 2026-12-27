@@ -430,7 +430,7 @@ export interface ToolScope {
   // Arbitrary model-chosen egress is off for unattended lanes.
   includeEgress: boolean;
   includeMcp: boolean;
-  // From the token limit on extension and MCP tools stay out of the tool list; see call_tool.
+  // At either the count or token limit extension and MCP tools stay out of the tool list; see call_tool.
   deferral: boolean;
   // Builtins with `onDemand` stay out of the tool list too; decided by the kind of run.
   holdBuiltins: boolean;

@@ -35,7 +35,9 @@ describe("the limit for the tools of extensions and servers", () => {
     ["few large ones over it", 10, EXTENSION_TOOL_TOKEN_LIMIT / 10 + 10, true],
     ["many small ones under it", 180, 40, false],
     ["many small ones over it", 220, 40, true],
-  ])("counts all their definitions together, not how many they are: %s", (_case, count, tokens, expected) => {
+    ["just below the count limit", 199, 39, false],
+    ["at the count limit but below the token limit", 200, 39, true],
+  ])("holds back the list at either limit: %s", (_case, count, tokens, expected) => {
     expect(held(makeDeps(count, tokens))).toBe(expected);
   });
 

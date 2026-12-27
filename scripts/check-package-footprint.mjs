@@ -336,7 +336,7 @@ if (buildOnlyEntries.length > 0) {
 }
 
 const rendererOnlyPackagePattern =
-  /^\/node_modules\/(?:@radix-ui|@azure\/msal-(?:node|common)|react|react-dom|react-day-picker|react-markdown|remark-gfm|lowlight|highlight\.js|cmdk|lucide-react|class-variance-authority|clsx|tailwind-merge|date-fns|eruda)(?:\/|$)/;
+  /^\/node_modules\/(?:@radix-ui|@mermaid-js|mermaid|@azure\/msal-(?:node|common)|react|react-dom|react-day-picker|react-markdown|remark-gfm|lowlight|highlight\.js|cmdk|lucide-react|class-variance-authority|clsx|tailwind-merge|date-fns|eruda)(?:\/|$)/;
 const rendererOnlyEntries = entries.filter((entry) => rendererOnlyPackagePattern.test(entry));
 if (rendererOnlyEntries.length > 0) {
   fail("renderer-only packages leaked into app.asar", rendererOnlyEntries);
