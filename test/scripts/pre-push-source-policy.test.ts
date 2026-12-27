@@ -560,14 +560,17 @@ describe("pre-push message catalog selection", () => {
       },
     );
 
-  it("retains unresolved tests and production consumers instead of omitting them in CI", () => {
+  it("retains unresolved tests and production consumers that spell the namespace in CI, and no others", () => {
     const tree = new Map(fixtureTree);
-    tree.set("src/ui/dynamic.ts", 'import { t } from "../i18n/runtime.js"; export const title = (key: string) => t(key);');
-    tree.set("src/ui/__tests__/dynamic.test.ts", 'import { t } from "../../i18n/runtime.js"; export const title = (key: string) => t(key);');
+    tree.set("src/ui/dynamic.ts", 'import { t } from "../i18n/runtime.js"; export const title = (key: string) => t("panel." + key);');
+    tree.set("src/ui/__tests__/dynamic.test.ts", 'import { t } from "../../i18n/runtime.js"; const area = "panel"; export const title = (key: string) => t(area + key);');
+    tree.set("src/ui/relay.ts", 'import { t } from "../i18n/runtime.js"; export const relay = (key: string) => t(key);');
+    tree.set("src/__tests__/vitest-ave-home.ts", 'import { homedir } from "node:os"; export const home = homedir();');
     expect(selectFixture(catalog("Panel"), catalog("New"), tree).reason).toContain("unresolved dynamic");
     const plan = selectFixture(catalog("Panel"), catalog("New"), tree, false, true);
     expect(plan.reason).toBeUndefined();
     expect(plan.consumerModules).toContain("src/ui/dynamic.ts");
+    expect(plan.consumerModules).not.toContain("src/ui/relay.ts");
     expect(plan.testFiles).toContain("src/ui/__tests__/dynamic.test.ts");
   });
 
@@ -602,7 +605,8 @@ describe("pre-push message catalog selection", () => {
     });
     const plan = selectFixture(catalog("Panel"), catalog("Panel heading"), tree, false, true);
     expect(plan.reason).toBeUndefined();
-    expect(plan.consumerModules).toContain("src/ui/clock.ts");
+    expect(plan.consumerModules).toContain("src/ui/panel.tsx");
+    expect(plan.consumerModules).not.toContain("src/ui/clock.ts");
   });
 
   it("allows static key additions and removals only under the explicit CI policy", () => {
