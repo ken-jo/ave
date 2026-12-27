@@ -987,6 +987,8 @@ export interface AveHomeTrustRow {
   readonly reason: AveHomeTrustReason;
   /** Withdrawn by owner/ACL evidence or unhashable: Remove is offered, or for an ACL-only reason a permission repair. */
   readonly approvable: boolean;
+  /** Ave cannot read what the item holds, so approving it would bring nothing back: Remove only, also when it was approved before. */
+  readonly damaged?: true;
   /** The review repaired this item's permissions this run; the next boot reads its evidence again. */
   readonly accessRepaired?: true;
   /** The row covers stale inherited access anywhere in the home, not one item: Repair only, never Approve or Remove. */
@@ -1059,7 +1061,7 @@ function isAccessReason(reason: AveHomeTrustReason): reason is "foreign-access" 
   return reason === "foreign-access" || reason === "foreign-read";
 }
 
-function reviewRows(trust: ActiveTrust): AveHomeTrustRow[] {
+function reviewRows(trust: ActiveTrust, isDamaged?: AveHomeDamageCheck): AveHomeTrustRow[] {
   const rows: AveHomeTrustRow[] = [];
   for (const input of listAveHomeCoveredInputs(trust.home)) {
     if (input.blocked !== undefined) {
@@ -1075,12 +1077,17 @@ function reviewRows(trust: ActiveTrust): AveHomeTrustRow[] {
       continue;
     }
     const decision = verdict(trust, input.key, current.hash, current.uids);
-    if (decision.trusted) continue;
+    const damaged = current.bytes !== undefined && isDamaged?.(input.key, current.bytes) === true;
+    if (decision.trusted) {
+      if (damaged) rows.push({ key: input.name, path: input.path, kind: input.kind, hash: current.hash, reason: "unreadable", approvable: false, damaged });
+      continue;
+    }
     const withdrawn = decision.reason === "foreign-owner" || isAccessReason(decision.reason);
     const blocked = decision.reason === "home-refused" || decision.reason === "home-recovery";
     const summary = summarizeAveHomeInput(input.key, current);
     rows.push({
-      key: input.name, path: input.path, kind: input.kind, hash: current.hash, reason: decision.reason, approvable: !withdrawn && !blocked,
+      key: input.name, path: input.path, kind: input.kind, hash: current.hash, reason: decision.reason, approvable: !withdrawn && !blocked && !damaged,
+      ...(damaged && !withdrawn && !blocked ? { damaged } : {}),
       ...(summary !== undefined ? { summary } : {}),
       ...(isAccessReason(decision.reason) && trust.accessRepaired.has(input.key) ? { accessRepaired: true as const } : {}),
     });
@@ -1125,12 +1132,15 @@ export interface AveHomeTrustReviewView extends AveHomeTrustReview {
   readonly extensionsConfined: boolean;
 }
 
+/** Whether the store that owns the item cannot read these bytes. The boot verdict never asks: damage is not a question of trust. */
+type AveHomeDamageCheck = (key: string, bytes: Buffer) => boolean;
+
 /** The review the card renders. Approve and Remove act only on the rows of this exact snapshot, with the hashes it showed. */
-export function getAveHomeTrustReview(): AveHomeTrustReview | undefined {
+export function getAveHomeTrustReview(isDamaged?: AveHomeDamageCheck): AveHomeTrustReview | undefined {
   const trust = active;
   if (trust === undefined) return undefined;
   if (trust.unavailable === undefined) refreshEvidence(trust);
-  const rows = trust.unavailable === undefined ? reviewRows(trust) : [];
+  const rows = trust.unavailable === undefined ? reviewRows(trust, isDamaged) : [];
   const snapshotId = randomUUID();
   reviewSnapshot = { id: snapshotId, rows };
   const approveAllOffered = trust.unavailable === undefined && approveAllAllowed(trust, rows) && rows.length > 0;

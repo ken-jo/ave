@@ -624,6 +624,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:plugins:directory-read-grants",
         "ave:plugins:e2e:bundle-snapshot",
         "ave:plugins:perf-stats",
+        "ave:plugins:registry-state",
         "ave:plugins:retry-start",
         "ave:plugins:set-enabled",
         "ave:plugins:ui:list",
