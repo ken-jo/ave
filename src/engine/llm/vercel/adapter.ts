@@ -22,6 +22,7 @@ import {
   tool,
   AISDKError,
   APICallError,
+  type Experimental_DecisionModel,
   type LanguageModel,
   wrapLanguageModel,
   type ModelMessage,
@@ -29,7 +30,7 @@ import {
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createVertex } from "@ai-sdk/google-vertex";
-import { createOpenAI, type OpenAIProvider } from "@ai-sdk/openai";
+import { createOpenAI } from "@ai-sdk/openai";
 import { createAzure } from "@ai-sdk/azure";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createTypeSafeAi } from "@ai-sdk/typesafe-ai";
@@ -359,7 +360,7 @@ export interface VercelProviderExtras {
   getRetiredModelId: RetiredModelProbe;
 }
 
-type DecisionEndpoint = ReturnType<OpenAIProvider["decisionModel"]>;
+type DecisionEndpoint = Extract<Experimental_DecisionModel, { doDecide: unknown }>;
 export type DecisionUsageListener = (usage: { inputTokens?: number; outputTokens?: number }) => void;
 
 /** What the route's model data states about a chat model that is asked as the judge. */

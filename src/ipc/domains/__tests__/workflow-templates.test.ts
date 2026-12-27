@@ -17,6 +17,15 @@ import { futureIso } from "../../../main/__tests__/routines-fixture.js";
 import { registerRoutineHandlers } from "../routines.js";
 import { WorkflowTemplateStore } from "../../../main/workflow-template-store.js";
 import { ToolRegistry } from "../../../tools/registry.js";
+import { createCallTool } from "../../../tools/call-tool.js";
+import { toolInputErrors } from "../../../tools/input-schema.js";
+import { createToolSearchTool } from "../../../tools/tool-search.js";
+import { createWorkflowTemplateProposeTool } from "../../../tools/workflow-template-propose.js";
+import { ConversationLoop } from "../../../engine/conversation-loop.js";
+import { makeBasicConversationLoopDeps, said, toolRound } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { patchLoopProvider } from "../../../engine/__tests__/support/subagent-loop-fixtures.js";
+import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
+import { resolveAuthorizedWorkspaceProject } from "../../../main/project-root-authorization.js";
 import { isValidToolName } from "../../../tools/types.js";
 import { graphHashOf, WorkflowTemplateError } from "../../../work-board/template-graph.js";
 import { registerWorkBoardHandlers } from "../work-board.js";
@@ -730,3 +739,27 @@ it("unreadable template storage leaves ordinary project lists and calendars avai
     display.mockRestore();
   }
 }));
+
+it("takes a field that the schema leaves out through call_tool as on a direct call, once the model has read the definition", async () => {
+  const draft = { ...reportDraft, scope: { kind: "project", projectRoot: "/project/example" } };
+  const answer = (through: boolean) => withTemplateProposal(async ({ store }) => {
+    vi.mocked(resolveAuthorizedWorkspaceProject).mockReturnValue({ authorized: true, project: { projectRoot: "/project/example" } } as ReturnType<typeof resolveAuthorizedWorkspaceProject>);
+    const propose = vi.spyOn(store, "propose");
+    const registry = new ToolRegistry();
+    registry.register(createToolSearchTool());
+    registry.register(createCallTool());
+    const tool = createWorkflowTemplateProposeTool(store);
+    expect(toolInputErrors(tool.toJsonSchema(), draft)).not.toEqual([]);
+    registry.register(tool);
+    const rounds = [toolRound("look", "tool_search", { query: proposalToolName }),
+      through ? toolRound("draft", "call_tool", { name: proposalToolName, arguments: draft }) : toolRound("draft", proposalToolName, draft), said("done")];
+    patchLoopProvider({ vendor: "openai", async *streamTurn() { yield* rounds.shift() ?? []; } });
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registry }));
+    await loop.runTurn("go", {}, undefined, userKeyboardTurn());
+    const row = loop.getHistory().getMessages().find((message) => message.role === "tool_result" && message.toolUseId === "draft");
+    return { failed: row?.role === "tool_result" && row.isError === true, content: String(row?.content).replace(/"proposalId":"[^"]*"/, ""), drafts: propose.mock.calls.map(([, taken]) => taken) };
+  });
+  const direct = await answer(false);
+  expect(direct).toMatchObject({ failed: false, content: expect.stringContaining("pending-confirmation"), drafts: [{ scope: draft.scope }] });
+  expect(await answer(true)).toEqual(direct);
+});

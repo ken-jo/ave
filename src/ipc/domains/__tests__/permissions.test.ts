@@ -2162,6 +2162,24 @@ describe("home content review IPC", () => {
     }
   });
 
+  it("does not offer or accept approval of a damaged list of installed extensions", async () => {
+    const parent = await pendingHome();
+    const key = "plugins/registry.json";
+    try {
+      await setup();
+      mkdirSync(join(parent, ".ave", "plugins"), { recursive: true });
+      writeFileSync(join(parent, ".ave", "plugins", "registry.json"), "{");
+      const review = await invoke(PERMISSIONS.homeTrustReview) as { snapshotId: string; rows: { key: string }[] };
+      expect(review.rows.find((row) => row.key === key)).toMatchObject({ approvable: false, damaged: true });
+      expect(await invoke(PERMISSIONS.homeTrustApprove, { snapshotId: review.snapshotId, keys: [key], intent: USER_INTENT }))
+        .toMatchObject({ ok: false, error: "not-approvable" });
+      expect(await invoke(PERMISSIONS.homeTrustRemove, { snapshotId: review.snapshotId, key, intent: USER_INTENT })).toEqual({ ok: true });
+    } finally {
+      (await import("../../../shared/ave-home-trust.js"))._resetAveHomeTrustForTest();
+      await cleanupTmpDir(parent);
+    }
+  });
+
   it.runIf(process.platform === "win32")("returns the restart fix when removal cannot read the home root DACL", async () => {
     const parent = await pendingHome();
     const home = join(parent, ".ave");

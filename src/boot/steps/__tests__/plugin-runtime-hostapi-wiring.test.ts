@@ -85,6 +85,11 @@ const runtimeTestState = vi.hoisted(() => ({
   },
 }));
 
+// The address check resolves names; a test must not ask the real resolver.
+vi.mock("node:dns", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:dns")>(),
+  promises: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
+}));
 vi.mock("electron", () => ({
   app: {
     getPath: vi.fn(() => fixture.root),
@@ -130,6 +135,7 @@ vi.mock("../../../plugins/plugin-paths.js", () => ({
 
 vi.mock("../../../plugins/registry.js", () => ({
   readPluginRegistry: runtimeTestState.readPluginRegistry,
+  readPluginRegistryState: async () => "readable",
 }));
 
 vi.mock("../plugin-runtime/grant-evidence.js", () => ({

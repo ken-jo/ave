@@ -5,7 +5,8 @@ import { WINDOWS_TEST_SHARDS } from "./run-windows-test-list.mjs";
 const [output] = process.argv.slice(2);
 const log = readFileSync(0, "utf8");
 const shardLogs = new Map(WINDOWS_TEST_SHARDS.map(shard => [shard, []]));
-for (const [, shard, line] of log.matchAll(/^Windows tests \((\d+)\)\tRun Windows regressions\t([^\r\n]*)/gm)) {
+// GitHub no longer names the step of every log line, so each shard's whole job log is read.
+for (const [, shard, line] of log.matchAll(/^Windows tests \((\d+)\)\t[^\t\r\n]*\t([^\r\n]*)/gm)) {
   shardLogs.get(Number(shard))?.push(line);
 }
 

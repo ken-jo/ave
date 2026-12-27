@@ -1453,9 +1453,15 @@ on. The prefix breaks only at these known points, each one deliberate:
   placeholder; inside a turn, the request image bound (below) replaces the
   oldest images with the same placeholder when compaction could not bring the
   count down.
-- **The tool set changes:** a `tool_search` promotion, a plugin activation, or
-  a tool schema the provider refused rebuilds the tool list, which is the first
-  block of the request. The harness keeps the tool list fixed.
+- **The tool set changes:** the tool list is the first block of the request, and
+  it is rebuilt when an extension or server is activated, switched or connected
+  below the exposure ceiling, or crosses it, when a question about the built-in
+  tools resets the active extensions, when a terminal is bound to the chat, when
+  a turn runs with nobody there, or when the provider refused a tool schema. Looking a tool up does not: `tool_search` answers with
+  the definition as an ordinary result, and `call_tool` passes the call on. The
+  loop turns `call_tool` into the call of the named tool right after the model's
+  answer, so permission, cards, hooks, records and the chat see that tool alone;
+  the provider is sent the call as the model wrote it.
 - **Tool-result clear:** at a turn start, after an idle gap past the cache
   lifetime or where the preflight guard would otherwise compact, older large
   tool results become a stub that names them (below), in one batch.
@@ -1684,9 +1690,9 @@ reason)`, a metadata-only update, so the history does not treat the row as new
 content. The reason picks the mark: `round-budget` and `compaction-fit` keep the
 bounded head/tail preview (`truncated`), `turn-start-clear` the short named stub
 (`compactedAt`). A stubbed row no longer carries its directory instructions, so
-they attach again to the next eligible result. The candidates come from one
-place (`stubCandidates`): markable results larger than their stub, already sent
-before not yet sent, then unpinned before pinned, largest first. A result a
+they attach again to the next eligible result. The clear filters markable results in
+history order and applies its own wire-size floor. Preview stubs rank eligible
+results by sent status, then unpinned first, then largest first. A result a
 `read_file` pointer (below) names is pinned: the clear never takes one a kept row
 names, and the other reasons take a pinned sent result after the other sent ones
 but before any not yet sent. A pointer whose result is stubbed or summarized anyway is
