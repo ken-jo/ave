@@ -14,12 +14,14 @@ export interface MemoryEmbeddingProvider {
   readonly id: string;
   readonly dimensions: number;
   /**
-   * The lowest cosine similarity at which a note joins the cosine ranking. Cosine scales differ per model (e5 puts almost
+   * The floor for the global cosine ranking before any script-relative adjustment. Cosine scales differ per model (e5 puts almost
    * every pair above 0.7), so the floor belongs to the model and is calibrated for it.
    */
   readonly minSimilarity: number;
   /** Optional model-calibrated distance below the best visible match for automatic injection. */
   readonly maxSimilarityGap?: number;
+  /** Opt into script-relative retrieval with a margin calibrated for this model. */
+  readonly languageMargin?: number;
   /**
    * One unit-length or raw vector per text, in order. Cosine similarity is computed by the caller. `purpose` lets a provider
    * that serializes requests serve a turn's query before queued background work.
