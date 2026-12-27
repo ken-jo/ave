@@ -31,9 +31,12 @@ const HOOK = `
 const { readFileSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
 const [folder] = process.argv.slice(2);
+// Consume the hook request before replying. Fast runtimes can otherwise exit before the supervised write.
+const request = JSON.parse(readFileSync(0, "utf8"));
 const denied = (action) => { try { action(); return false; } catch (error) { return ["EPERM", "EACCES"].includes(error.code); } };
 writeFileSync(join(process.env.PLUGIN_DATA, "result.json"), JSON.stringify({
   bun: typeof Bun !== "undefined",
+  event: request.hook_event_name, tool: request.tool_name, session: request.session_id,
   nested: require("./lib/value.cjs"),
   sourceWrite: denied(() => writeFileSync(join(__dirname, "lib", "value.cjs"), "x")),
   library: readFileSync(join(folder, "library.txt"), "utf8"),
@@ -132,6 +135,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64").for(["node", "b
       expect(start.mock.calls[0]?.[1].pathRuntimeImage).toBe(join(version, `${name}.exe`));
       expect(ask).not.toHaveBeenCalled();
       expect(JSON.parse(readFileSync(join(data, "result.json"), "utf8"))).toEqual({
+        event: "PreToolUse", tool: "fs_write", session: "fixture",
         bun: name === "bun", nested: 42, sourceWrite: true, library: "library", config: true, userConfig: true, sibling: true, create: true, replace: true,
       });
       expect(existsSync(join(version, "new.txt"))).toBe(false);
