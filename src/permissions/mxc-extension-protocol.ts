@@ -154,6 +154,8 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       break;
     case "start":
       assertMxcExtensionRequest(frame.request);
+      if (frame.request.containment?.type === "processcontainer" && frame.request.containment.config?.filesystem?.enumeratePaths?.length
+        && !Object.hasOwn(frame, "pathRuntimeImage")) fail();
       fields = ["request"];
       if (Object.hasOwn(frame, "sealedDependency")) {
         const pin = frame.sealedDependency;

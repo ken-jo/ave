@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { type BigIntStats, closeSync, fstatSync, lstatSync, readSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { openFeatureNamespace, writeNewNamespaceFile } from "../../main/storage/feature-namespace.js";
 import { bindAveHomeFiles, openReadOnlyFileSync } from "../../shared/ave-home-authority.js";
 import type { ContentFile } from "./kinds.js";
@@ -13,6 +13,7 @@ export interface LocalGeneration {
   dir: string;
   generationId: string;
   componentDir(key: string): string;
+  componentFiles(key: string): readonly string[];
   verify(): void;
   discard(isUnreachable: () => boolean): Promise<void>;
 }
@@ -139,7 +140,14 @@ export async function stageLocalGeneration(
       if (!path) throw new Error("Local component is absent from the sealed generation");
       return path;
     };
-    return { dir: payload, generationId, componentDir, verify, discard };
+    const filesForComponent = (key: string): readonly string[] => {
+      // Use only staged members. The separator keeps component-1 distinct from component-10.
+      const prefix = componentDir(key) + sep;
+      const paths: string[] = [];
+      for (const path of members.keys()) if (path.startsWith(prefix)) paths.push(path);
+      return Object.freeze(paths);
+    };
+    return { dir: payload, generationId, componentDir, componentFiles: filesForComponent, verify, discard };
   } catch (error) {
     try { await discard(() => true); } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], "Local generation staging and cleanup failed");

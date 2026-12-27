@@ -508,7 +508,10 @@ describe("node or bun from PATH for an approved local extension", () => {
 
   it("contains bun", async () => {
     state.files.add(`${TOOLS}\\bun.exe`);
-    await spawnMxcBundledHolder(local({ command: "bun" }));
+    const root = "C:\\ave\\plugins\\fs\\gen";
+    const componentFiles = [`${root}\\server.js`];
+    await spawnMxcBundledHolder(local({ command: "bun", componentFiles }));
+    expect(lastSpec().bunComponent).toEqual({ root, files: componentFiles });
     expect(lastSpec().pathRuntime).toEqual({ image: `${TOOLS}\\bun.exe`, denyRead: [] });
   });
 

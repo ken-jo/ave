@@ -19,6 +19,7 @@ export interface MxcConfinedChildRequestInput {
   readonly home: string;
   readonly temp: string;
   readonly grants: MxcFilesystemGrants;
+  readonly bunComponent?: { readonly root: string; readonly files: readonly string[] };
   readonly dataOnlyDirectory?: string;
   readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
   /** Host-owned variables this holder kind already receives on its non-container path (an MCP server's configured
@@ -88,14 +89,20 @@ function buildMxcRequest(input: MxcChildRequestInput, holderImage?: MxcHolderIma
     HTTP_PROXY: input.proxyUrl, HTTPS_PROXY: input.proxyUrl, ALL_PROXY: input.proxyUrl,
   });
   assertMxcFilesystemPolicy(input.grants, [input.cwd, winPath.dirname(input.command)], input.dataOnlyDirectory);
+  // Bun opens directories for enumeration before loading a module. MXC's enumerate row
+  // takes precedence over the directory read, so restore reads for sealed members only.
+  const component = input.bunComponent;
+  if (component && (!input.grants.readonly.includes(component.root) || !component.files.length
+    || component.files.some(file => !file.startsWith(`${component.root}\\`) || winPath.normalize(file) !== file
+      || file.slice(2).includes(":")))) throw new Error("Invalid Bun component read scope");
   const request: ContainerRequest = {
     command,
-    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
+    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: component ? [component.root] : [] } } },
     workingDirectory: input.cwd,
     environment,
     inheritDefaultEnvironment: false,
     filesystem: {
-      readwritePaths: [...input.grants.readwrite], readonlyPaths: [...input.grants.readonly],
+      readwritePaths: [...input.grants.readwrite], readonlyPaths: [...input.grants.readonly, ...(component?.files ?? [])],
       deniedPaths: [...input.grants.denied], clearPolicyOnExit: true,
     },
     network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" },

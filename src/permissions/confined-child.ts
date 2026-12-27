@@ -133,6 +133,7 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly managedPython?: import("./managed-python-worker.js").ManagedPythonBinding;
   /** `node` or `bun` from the host's PATH, for an approved local package. */
   readonly pathRuntime?: ContainedPathRuntime;
+  readonly bunComponent?: { readonly root: string; readonly files: readonly string[] };
   readonly allowRead?: readonly string[];
   readonly allowWrite?: readonly string[];
   readonly floorPierces?: readonly string[];

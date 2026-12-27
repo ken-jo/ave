@@ -155,11 +155,14 @@ export class LocalExecution {
       launchReason: "reload",
       componentDir: (kind, id) => generation.componentDir(`${kind}:${id}`),
       componentLaunchEvidence: (kind, id) => {
-        const commandDefinition = commandDefinitions.get(`${kind}:${id}`);
+        const key = `${kind}:${id}`;
+        const commandDefinition = commandDefinitions.get(key);
         const packageHash = kind === "hook" ? digests.hooks[Number(id)] : digests.mcpServers[id];
         if (!commandDefinition || !packageHash) throw new Error("Local command has no sealed launch definition");
         return Object.freeze({ generation: JSON.stringify([candidate.name, generation.generationId]), commandDefinition,
-          packageHash, assertPackageCurrent: localExecution.assertStart });
+          packageHash, assertPackageCurrent: localExecution.assertStart,
+          get componentFiles() { return generation.componentFiles(key); },
+        });
       },
       isCurrent: (workspace) => !revoked.signal.aborted && candidate.source.isCurrent(workspace),
       assertReconnect: () => {

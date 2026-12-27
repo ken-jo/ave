@@ -189,6 +189,14 @@ describe("bounded supervisor frames", () => {
       encodeMxcFrame({ version: 1, generation: GENERATION, sequence: 0, type: "start", request, ...pin } as MxcStreamFrame, KEY, "host", protocol);
     const granted = requestFor(image, [folder]);
     expect(encode(granted, { pathRuntimeImage: image })).toBeInstanceOf(Buffer);
+    const bun = `${folder}\\bun.exe`;
+    const root = `D:\\ave\\runtime\\local-generations\\${"a".repeat(64)}\\package`;
+    const component = { ...requestFor(bun, [folder, root, `${root}\\index.js`]),
+      containment: { type: "processcontainer" as const, config: { filesystem: { enumeratePaths: [root] } } } };
+    expect(encode(component, { pathRuntimeImage: bun })).toBeInstanceOf(Buffer);
+    expect(() => encode(component, {})).toThrow();
+    expect(() => encode({ ...component, containment: { type: "processcontainer",
+      config: { filesystem: { enumeratePaths: [folder] } } } }, { pathRuntimeImage: bun })).toThrow();
     for (const [request, pin] of [
       [granted, { pathRuntimeImage: "C:\\tools\\other\\node.exe" }],
       [requestFor(image, []), { pathRuntimeImage: image }],

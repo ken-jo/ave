@@ -700,6 +700,8 @@ export interface MxcBundledHolderInput {
   readonly ownerApprovedMcp?: true;
   /** The host's own record says this is an approved local package: its bare `node` or `bun` may run in the container. */
   readonly localPackage?: true;
+  /** Files of the staged component, from the host's sealed generation. */
+  readonly componentFiles?: readonly string[];
   readonly profileHome?: string;
   readonly approvedWrites?: readonly string[];
   readonly interpretedFiles?: readonly string[];
@@ -848,6 +850,8 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.dependency === undefined ? {} : { dependency: input.dependency }),
       ...(sealed ? { posixDependency: sealed } : {}),
       ...(pathRuntime === undefined ? {} : { pathRuntime }),
+      ...(pathRuntime && input.command === "bun" && input.ownedReadRoots.length === 1 && input.componentFiles
+        ? { bunComponent: { root: input.ownedReadRoots[0], files: input.componentFiles } } : {}),
       holder: Object.freeze({ label: input.label }),
       ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
       ...(input.replacementScope === undefined ? {} : {

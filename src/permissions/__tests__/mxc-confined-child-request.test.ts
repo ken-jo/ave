@@ -17,6 +17,24 @@ function input(): MxcConfinedChildRequestInput {
 }
 
 describe("per-holder native request", () => {
+  it("splits enumeration from file reads only inside the admitted Bun component", () => {
+    const spec = input();
+    const root = `D:\\ave\\runtime\\local-generations\\${"a".repeat(64)}\\component-0`;
+    const files = [`${root}\\entry.js`, `${root}\\lib\\value.js`];
+    const grants = { ...spec.grants, readonly: [...spec.grants.readonly, root] };
+    const launch = { ...spec, command: "C:\\runtime\\bun.exe", args: [files[0]], cwd: root, grants, bunComponent: { root, files } };
+    const request = buildMxcConfinedChildRequest(launch);
+    expect(request.containment).toMatchObject({ config: { filesystem: { enumeratePaths: [root] } } });
+    expect(request.filesystem).toMatchObject({ readonlyPaths: [...grants.readonly, ...files], readwritePaths: grants.readwrite });
+    for (const change of [
+      { command: "C:\\runtime\\node.exe" },
+      { grants: spec.grants },
+      { grants: { ...grants, denied: [files[1]] } },
+      { grants: { ...grants, readwrite: [...grants.readwrite, `${root}\\lib`] } },
+      ...[[], [`${root}-extra\\other.js`], [`${root}\\..\\secret`], [`${root}\\file:stream`]].map(paths =>
+        ({ bunComponent: { root, files: paths } })),
+    ]) expect(() => buildMxcConfinedChildRequest({ ...launch, ...change })).toThrow();
+  });
 
   it("keeps cross-volume content grants without granting enumeration", () => {
     const spec = input();

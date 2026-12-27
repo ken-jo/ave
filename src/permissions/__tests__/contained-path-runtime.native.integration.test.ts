@@ -34,6 +34,8 @@ const [folder] = process.argv.slice(2);
 const denied = (action) => { try { action(); return false; } catch (error) { return ["EPERM", "EACCES"].includes(error.code); } };
 writeFileSync(join(process.env.PLUGIN_DATA, "result.json"), JSON.stringify({
   bun: typeof Bun !== "undefined",
+  nested: require("./lib/value.cjs"),
+  sourceWrite: denied(() => writeFileSync(join(__dirname, "lib", "value.cjs"), "x")),
   library: readFileSync(join(folder, "library.txt"), "utf8"),
   config: denied(() => readFileSync(join(folder, "etc", "npmrc"))),
   userConfig: denied(() => readFileSync(join(folder, ".npmrc"))),
@@ -83,6 +85,9 @@ it.runIf(process.platform === "win32" && process.arch === "x64").for(["node", "b
       await initializeAveHomeFixture(home);
       const entry = join(own, "hook.cjs");
       writeFileSync(entry, HOOK);
+      const nested = join(own, "lib", "value.cjs");
+      mkdirSync(dirname(nested));
+      writeFileSync(nested, "module.exports = 42;");
 
       const version = join(tools, "versions", "current-build");
       mkdirSync(join(version, "etc"), { recursive: true });
@@ -111,6 +116,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64").for(["node", "b
       setExtensionStartAsker({ ask, notify: () => {} });
 
       const localExecution = { sourceId: "sample", source: "linked", scope: "profile", launchReason: "component-approval",
+        componentLaunchEvidence: () => ({ componentFiles: [entry, nested] }),
         signal: new AbortController().signal, assertStart: () => {}, isCurrent: () => true } as unknown as LocalExecutionAuthority;
       const result = await turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: true, unattendedStage: true }, () => runOneHookScript({
         id: "local:pre", hookType: "pre", command: [name, entry, version], hookPath: entry, configDir: own, source: "config",
@@ -126,9 +132,10 @@ it.runIf(process.platform === "win32" && process.arch === "x64").for(["node", "b
       expect(start.mock.calls[0]?.[1].pathRuntimeImage).toBe(join(version, `${name}.exe`));
       expect(ask).not.toHaveBeenCalled();
       expect(JSON.parse(readFileSync(join(data, "result.json"), "utf8"))).toEqual({
-        bun: name === "bun", library: "library", config: true, userConfig: true, sibling: true, create: true, replace: true,
+        bun: name === "bun", nested: 42, sourceWrite: true, library: "library", config: true, userConfig: true, sibling: true, create: true, replace: true,
       });
       expect(existsSync(join(version, "new.txt"))).toBe(false);
+      expect(readFileSync(nested, "utf8")).toBe("module.exports = 42;");
     } finally {
       setExtensionStartAsker(undefined);
       if (relayStarted) await stopEgressRelayService();

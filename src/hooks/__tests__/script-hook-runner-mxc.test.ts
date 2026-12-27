@@ -258,15 +258,18 @@ describe("plugin hook under a selected container backend", () => {
     expect(state.plainSpawn).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("says whether the host's record makes the package local (%s)", async (local) => {
+  it.each([["node", true], ["bun", true], ["bun", false]] as const)("passes sealed hook files only to local Bun (%s, %s)", async (command, local) => {
     state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"allow"}' }).holder);
-    const hook = pluginHook(["node", `${GEN}\\hook.cjs`]);
+    const componentFiles = [`${GEN}\\hook.cjs`];
+    const hook = pluginHook([command, ...componentFiles]);
     const localExecution = { source: "linked", scope: "user", sourceId: "sample", launchReason: "approved", signal: new AbortController().signal,
+      componentLaunchEvidence: () => ({ componentFiles }),
       assertStart: () => {}, isCurrent: () => true };
     await runOneHookScript({ ...hook, isPluginActivationCurrent: () => true,
       pluginOwner: { ...(hook.pluginOwner as NonNullable<typeof hook.pluginOwner>), ...(local ? { localExecution: localExecution as never } : {}) } }, PAYLOAD);
     expect(state.holderSpawn).toHaveBeenCalledOnce();
     expect(state.holderSpawn.mock.calls[0]?.[0].localPackage).toBe(local || undefined);
+    expect(state.holderSpawn.mock.calls[0]?.[0].componentFiles).toEqual(local && command === "bun" ? componentFiles : undefined);
   });
 
   it.runIf(REAL_PLATFORM === "win32")("reports the exit of a program that starts nothing inside the container, without a card or a host start", async () => {
