@@ -16,6 +16,7 @@ import { createLogger } from "../../lib/logger.js";
 import { isMissingPathError, PRIVATE_FILE_MODE } from "../../lib/atomic-file.js";
 import type { TextNormalizer } from "./text-normalizer.js";
 import { memoryConcepts } from "./memory-concepts.js";
+import { TOPIC_TERMS } from "./topic-terms.js";
 import { balanceBilingualMatches } from "./bilingual-ranking.js";
 import { embeddingQueryText, vectorOnlyFloor } from "./long-memory-query.js";
 import {
@@ -161,8 +162,12 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
   const topics = new Set(memoryConcepts(query));
   if (topics.size === 0) return ranked;
   const korean = /[가-힣]/u.test(query);
+  const general = !hasContext && [...topics].every((topic) => Object.hasOwn(TOPIC_TERMS, topic));
   const candidates = new Set<string>();
   let best = 0;
+  let bestOverlap = 0;
+  let sameScript = false;
+  let headingOnly = false;
   for (const meta of metas.values()) {
     if (!meta.topics) continue;
     const { title, body } = meta.topics;
@@ -174,15 +179,30 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
       overlap++;
     }
     if (overlap * 2 < topics.size) continue;
-    const score = overlap * 2 + Number(heading);
+    // Break ties on broad everyday topics by script, title, then independent
+    // confirmation in the body. None can outweigh another shared concept.
+    const local = general && meta.topics.korean === korean;
+    const repeated = general && heading && title.some((topic) => topics.has(topic) && body.includes(topic));
+    const score = overlap * 8 + Number(local) * 4 + Number(heading) * 2 + Number(repeated);
     if (!score || score < best) continue;
     if (score > best) {
       candidates.clear();
       best = score;
+      bestOverlap = overlap;
+      sameScript = local;
+      headingOnly = heading && !repeated;
     }
     candidates.add(meta.filename);
   }
   if (!best) return ranked;
+  if (general) {
+    if (candidates.size > 3) return ranked;
+    // A lone translated topic or a title already found literally does
+    // not justify displacing existing results.
+    if (bestOverlap === 1 && ranked.length && (!sameScript || (headingOnly && ranked.some((key) => candidates.has(key))))) return ranked;
+    const literal = ranked.slice(0, sameScript ? 1 : 2);
+    return [...new Set([...literal, ...candidates])];
+  }
   if (candidates.size > 2) {
     if (hasContext || ranked.some((key) => candidates.has(key))) return ranked;
     // Language can break a broad tie. Do not discard the only translation
@@ -259,8 +279,8 @@ export class MemoryRetrievalIndex {
           const weak = new Set(vectors.filter((hit) => hit.score < floor).map((hit) => hit.filename));
           fused = fused.filter((key) => !weak.has(key) || rankings.some(({ keys }) => keys.includes(key)));
         }
-        if (options.pruneWeakMatches && languageMargin !== undefined && current === context && context === vectorText) {
-          fused = balanceBilingualMatches(fused, currentHits, scores, (key) => metas.get(key)?.topics?.korean === true, minSimilarity, languageMargin);
+        if (options.pruneWeakMatches && languageMargin !== undefined && scores.length === metas.size && current === context && context === vectorText) {
+          fused = balanceBilingualMatches(fused, currentHits, scores, (key) => metas.get(key)?.topics?.korean === true, minSimilarity, languageMargin, /[가-힣]/u.test(current));
         }
       } else {
         fused = rankings.length === 1 ? rankings[0]?.keys ?? [] : reciprocalRankFusion(rankings);
@@ -466,7 +486,7 @@ export class MemoryRetrievalIndex {
     const korean = terms.some((term) => /[가-힣]/u.test(term));
     // With no title evidence, a single shared body term is weak evidence.
     // Preserve ties, pins and any stronger match. Check only bounded rows.
-    if (requested.size >= 2 && terms.length <= MAX_QUERY_TERMS && sorted.length > 1 && sorted.length <= MAX_QUERY_TERMS
+    if (!korean && requested.size >= 2 && terms.length <= MAX_QUERY_TERMS && sorted.length > 1 && sorted.length <= MAX_QUERY_TERMS
       && !sorted.some((hit) => hit.titleTerms?.split(" ").some((term) => requested.has(term)))) {
       const bodies = db.prepare(`SELECT body_terms AS words FROM notes_fts
         WHERE rowid IN (SELECT value FROM json_each(?)) AND length(CAST(body_terms AS BLOB)) <= 4096`)
