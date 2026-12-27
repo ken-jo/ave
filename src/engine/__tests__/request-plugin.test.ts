@@ -114,7 +114,7 @@ function makeLoop(opts: {
       getSecret: () => "test-key",
     },
     systemPromptBuilder: {
-      build: () => "system " + toolSources,
+      build: () => `system ${toolSources}`,
       setToolScope: (scope: ToolOfferScope) => {
         toolSources = toolRegistry.getToolSchemasForScope(scope).filter((entry) => entry.source !== "builtin")
           .map((entry) => entry.name).join(" ");
