@@ -7,6 +7,7 @@ import { ConversationLoop } from "../conversation-loop.js";
 import type { ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage } from "../llm/types.js";
 import { estimateMessagesTokens } from "../auto-compact.js";
+import { withSummaryBoundary } from "../structured-compact.js";
 import { wireHookSystem } from "../../boot/steps/hook-system-wiring.js";
 import { t } from "../../i18n/index.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -524,38 +525,54 @@ describe("ConversationLoop.resetAndResume", () => {
     ).toBe(60_000);
   });
 
-  it("passes resumed history plus the new user turn to the LLM provider", async () => {
-    const history: GenericMessage[] = [
+  it.each(["plain", "compacted"])("passes all resumed rows and the new turn under the same session cache key (%s)", async (kind) => {
+    const tail = makeConversationLoopLongHistory(96);
+    // Keep an earlier tool pair outside the most recent display page.
+    tail.splice(1, 0,
+      { role: "assistant", content: "", toolCalls: [{ id: "earlier", name: "lookup", input: { item: "first" } }] },
+      { role: "tool_result", toolUseId: "earlier", toolName: "lookup", content: "earlier result" },
+    );
+    const history: GenericMessage[] = kind === "compacted" ? withSummaryBoundary(tail, {
+      compactNum: 3, summary: "Stored context before the retained turns",
+    }) : [
       { role: "user", content: "old question" },
       { role: "assistant", content: "old answer" },
     ];
-    const mem = resumeMemory(history);
+    history.forEach((row, index) => { row.meta = { ...row.meta, messageId: `saved-${index}` }; });
+    const mem = resumeMemory(structuredClone(history));
     const loop = new ConversationLoop(resumeDeps({
       memoryManager: mem,
-      settingsService: makeConversationLoopSettings(false, "gpt-4o", "openai",
-        ),
-    }),
-    );
-    let providerMessages: GenericMessage[] = [];
+      settingsService: makeConversationLoopSettings(false, "gpt-4o", "openai"),
+    }));
+    const requests: { messages: GenericMessage[]; promptCacheKey?: string }[] = [];
     const fakeProvider = {
       vendor: "openai" as const,
-      streamTurn: async function* (params: { messages: GenericMessage[] }) {
-        providerMessages = params.messages.map((message) => ({ ...message }));
+      streamTurn: async function* ({ messages, promptCacheKey }: { messages: GenericMessage[]; promptCacheKey?: string }) {
+        requests.push({ messages: structuredClone(messages), promptCacheKey });
         yield { type: "text_delta" as const, text: "new answer" };
         yield { type: "message_complete" as const };
       },
     };
     (loop as unknown as { provider: typeof fakeProvider }).provider = fakeProvider;
 
-    expect((await loop.resetAndResume("08001f8f-a6f5-4bb9-820d-df1e8366af93")).ok).toBe(true);
-    await loop.runTurn("new question", undefined, undefined, { ...userKeyboardTurn(),
+    expect(await loop.resetAndResume(RESUME_SESSION_ID)).toMatchObject({ ok: true, compacted: false, removedMessageCount: 0 });
+    expect(loop.getHistory().getMessages()).toEqual(history);
+    expect(loop.getHistory().getUserQuoteTexts(RESUME_SESSION_ID)).toEqual([]);
+    expect(loop.getCumulativeUsage().inputTokens).toBe(estimateMessagesTokens(history));
+    expect(requests).toHaveLength(0);
+    await loop.runTurn("new question", undefined, undefined, userKeyboardTurn());
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    if (!request) throw new Error("Expected a resumed request");
+    expect(request.promptCacheKey).toBe(RESUME_SESSION_ID);
+    const expected = history.map((row, index) => {
+      if (row.role !== "tool_result") return row;
+      // The stored ID stays in history. Tool result metadata is host-only.
+      expect(request.messages[index]).not.toHaveProperty("meta");
+      const { meta: _meta, ...wire } = row;
+      return wire;
     });
-
-    expect(providerMessages.map((message) => message.content)).toEqual([
-      "old question",
-      "old answer",
-      "new question",
-    ]);
+    expect(request.messages).toMatchObject([...expected, { role: "user", content: "new question" }]);
   });
 
   it("does not dispatch slash commands from non-keyboard origin", async () => {
