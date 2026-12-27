@@ -26,6 +26,9 @@ import { cardGate, probe } from "../../__tests__/support/forced-shell-card.js";
 import { runWithTurnDenials } from "../pipeline/turn-denials.js";
 import { NO_APPROVER_MESSAGE, SHELL_UNRESOLVED_OPERAND_REASON } from "../../permissions/decision-pipeline.js";
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
+import * as sandboxCapability from "../../permissions/sandbox-capability.js";
+import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
+import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
 
 beforeEach(() => {
   if (process.platform !== "win32") vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
@@ -217,6 +220,25 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
       [{ id: "ps-preflight", name: "powershell", input: { command, timeoutSeconds: 5 } }],
       { sessionId: "ps-preflight", permissionContext: { trustOrigin: "user-keyboard", ...(headless ? { headless: true } : {}) } },
     ));
+
+  it.each(["npm test", "node build.js"])("keeps isolated PowerShell project work off the approval dock for %s", async command => {
+    const plan = buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" });
+    const issued = vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockReturnValue(plan);
+    try {
+      const argv = command.split(" ");
+      parsedAs({ errors: [], redirections: [], unsupported: [], members: [], commands: [{ name: argv[0] ?? "", text: command, arguments: argv.map(literal) }] });
+      const execute = vi.fn();
+      const approvals = cardGate("deny-once");
+      const pm = manager();
+      pm.setMode("strict");
+      const [result] = await run(pm, approvals.gate, execute, command);
+      expect(approvals.cards()).toHaveLength(0);
+      expect(result?.content).toBe("executed");
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      issued.mockRestore();
+    }
+  });
 
   it("refuses a structural refusal before any card, with the reason the tool would give", async () => {
     parsedAs(parseError);

@@ -135,7 +135,7 @@ export function proveStaticArgv(argv: readonly (string | undefined)[], dialect: 
   const evaluation = (indexes: readonly number[]): StaticArgvProof => ({ kind: "literal-evaluation", payloadIndexes: indexes, changesState: false });
   if (argv.length === 0) return UNPROVEN;
   // Without a grammar we cannot interpret switches, attached values, or command strings.
-  let plainWords = dialect === "bash";
+  let plainWords = dialect === "bash" || !argv[0]?.includes("/");
   for (let index = 0; index < argv.length; index += 1) {
     const word = read(index);
     if (word === undefined) return UNPROVEN;

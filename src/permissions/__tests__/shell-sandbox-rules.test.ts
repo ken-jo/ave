@@ -27,7 +27,7 @@ import { VerdictCache } from "../reviewer/verdict-cache.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { buildIssuedHostShellExecutionPlan as buildHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { mxcShellCapability, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
-import { definitelyTraversesPowerShellRecursively, mayTraversePowerShellRecursively } from "../rules/powershell-exfiltration.js";
+import { definitelyTraversesPowerShellRecursively, inspectPowerShellCommand, inspectPowerShellPermissionPaths, mayTraversePowerShellRecursively, powerShellRuleShape } from "../rules/powershell-exfiltration.js";
 import { HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { SHELL_ANALYSIS_LIMITS } from "../../shared/shell-parser.js";
 
@@ -429,13 +429,67 @@ function executorWithDock(options: {
 
 describe("contained project work", () => {
   const plan = () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" });
-  function projectCommand(command: string, extra: PermissionCheckContext = {}) {
-    return manager.checkDetailed("bash", "builtin", "shell", null, {
+  function projectCommand(command: string, extra: PermissionCheckContext = {}, dialect: "bash" | "powershell" = "bash") {
+    return manager.checkDetailed(dialect, "builtin", "shell", null, {
       sessionId: "chat", trustOrigin: "llm-tool-arg", nativeToolLaunch: true, invocationCwd: dir, invocationSubject: { command },
-      ruleSubject: { kind: "shell", dialect: "bash", command, cwd: dir },
+      ruleSubject: { kind: "shell", dialect, command, cwd: dir },
       hostShellExecutionPlan: plan(), shellExecution: { runsSandboxed: true }, ...extra,
     });
   }
+
+  describe("PowerShell project tasks", () => {
+    const checkPS = (command: string, extra: PermissionCheckContext = {}) => projectCommand(command, extra, "powershell");
+    it.each(["npm test", "node build.js"])("retains opaque rule evidence for %s while distinguishing path uncertainty", command => {
+      expect(powerShellRuleShape(command)).toMatchObject({ ok: true, opaque: expect.any(String) });
+      expect(inspectPowerShellCommand(command, dir, undefined, plan())).toMatchObject({ outcome: "unproven", unregisteredProgramOnly: true });
+      expect(inspectPowerShellPermissionPaths(command, dir)).toMatchObject({ unproven: true, literalProgramArgv: command.split(" ") });
+      for (const mode of ["strict", "auto", "allow"] as const) {
+        manager.setMode(mode);
+        expect(checkPS(command)).toMatchObject({ decision: "allow", reasonCode: mode === "allow" ? "allow-mode" : "sandboxed-shell" });
+      }
+      manager.setMode("strict");
+      for (const action of ["ask", "deny"] as const) {
+        manager.setRules([withCurrentShellRuleVersion({ pattern: `PowerShell(${command})`, action })]);
+        expect(checkPS(command).decision).toBe(action);
+      }
+    });
+
+    it("keeps ambiguous execution, dynamic paths, unsupported arguments and other floors", () => {
+      for (const command of [
+        "./gradlew build", "nodejs build.js", "node0 build.js", "node.exe build.js", "npm.cmd test", "npm exec build", "npm test --future", "npx test",
+        "node $script", "$X file", "node *.js", "node .env", "node .git/config.js", "node ../script.js",
+        "python x.py --out ../z", "node https://example.invalid/file.js", "node build.js >output", "node build.js; npm test",
+        "& npm test", "npm test;", "npm test # note", "CI=1 npm test", "node -e 'run()'", "node build.js &",
+      ]) expect(checkPS(command).decision, command).not.toBe("allow");
+    });
+
+    it("binds a script to its own project and the issued Windows container route", () => {
+      const cwd = join(root, "second-project");
+      mkdirSync(cwd);
+      writeFileSync(join(cwd, "build.js"), "// project fixture");
+      const command = "node build.js";
+      const ruleSubject = { kind: "shell", dialect: "powershell", command, cwd } as const;
+      expect(checkPS(command, { invocationCwd: cwd, ruleSubject })).toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });
+      expect(checkPS(command, { invocationCwd: dir, ruleSubject }).decision).not.toBe("allow");
+      const hostShellExecutionPlan = buildHostShellExecutionPlan({
+        platform: "linux", requestedSandbox: true, shellSubstrate: "mxc",
+        activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture containment",
+          confines: { filesystem: true, process: true, network: true } },
+      });
+      expect(hostShellExecutionPlan.sandboxed).toBe(true);
+      expect(checkPS(command, { invocationCwd: cwd, ruleSubject, hostShellExecutionPlan }).decision).not.toBe("allow");
+    });
+
+    it("requires an issued confined plan and an attended first-party call", () => {
+      const command = "npm test";
+      setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
+      for (const extra of [
+        { headless: true }, { ownerUnattended: true }, { trustOrigin: "file-content" }, { sessionId: "child" },
+        { invocationSubject: { command, run_in_background: true } }, { nativeToolLaunch: undefined },
+        { hostShellExecutionPlan: { ...plan() } }, { hostShellExecutionPlan: undefined }, { shellExecution: { runsSandboxed: false } },
+      ] satisfies PermissionCheckContext[]) expect(checkPS(command, extra).decision, JSON.stringify(extra)).not.toBe("allow");
+    });
+  });
 
   it("keeps other commands, patterns, indirect execution and sensitive or outside operands out of the exception", () => {
     expect(projectCommand("cp source target").decision).toBe("allow");

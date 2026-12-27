@@ -320,11 +320,20 @@ File, stdin and network indirection remain accepted content limits only after a
 registered grammar consumes the known outer command and all its literal
 operands. The host then does not read a script, manifest or input stream to
 predict effects. An unregistered executable remains unproven for saved rules and
-host execution. For an isolated Bash invocation in an attended local chat, the
+host execution. For an isolated invocation in an attended local chat, the
 [decision tree](permission-decision-tree.md) permits a literal project program
 when only the executable lacks a grammar. The host checks each named path in
 the project and retains the independent network and protected-path checks.
 Unsupported arguments of a registered command remain unproven.
+
+Bash and Windows PowerShell each supply their own literal argument evidence.
+PowerShell also requires an issued MXC plan with pinned startup. Its static
+program keeps the opaque rule verdict while the path scan checks for separate
+uncertainty. Only a direct project task or file interpreter call with matching
+literal words can qualify. Aliases, executable paths, redirections and unresolved
+arguments keep their existing decisions. An extensionless path such as
+`./gradlew` does not identify the executable PowerShell would select.
+
 Runtime argv producers,
 including `xargs`, command-launching `find` forms, parallel runners and a
 PowerShell pipeline into `&` or `Start-Process`, are always unproven.

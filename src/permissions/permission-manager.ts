@@ -710,29 +710,37 @@ const PROJECT_TASK_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 
 /** A single literal invocation can qualify for containment without becoming eligible for a saved rule. */
 function literalProjectWork(
-  parsed: ReturnType<typeof parseShellFloorCommand>, cwd: string, project: string, paths: readonly PermissionPathEvidence[],
-  signals: ShellFloorSignals, shape: Extract<ShellRuleShape, { ok: true }>,
+  input: { parsed: ReturnType<typeof parseShellFloorCommand>; shape: Extract<ShellRuleShape, { ok: true }> } | { powerShellArgv: readonly string[] },
+  cwd: string, project: string, paths: readonly PermissionPathEvidence[], signals: ShellFloorSignals,
 ): "program" | "transfer" | false {
-  const { analysis } = parsed;
-  if (!analysis.ok || analysis.program.kind !== "sequence" || analysis.program.statements.length !== 1) return false;
-  const statement = analysis.program.statements[0];
-  if (statement?.kind !== "command" || statement.assignments.length || statement.redirects.length) return false;
-  const argv = statement.words.map(staticShellWord);
+  let argv: readonly (string | undefined)[];
+  if ("powerShellArgv" in input) {
+    if (!signals.unregisteredProgramOnly) return false;
+    argv = input.powerShellArgv;
+  } else {
+    const { analysis } = input.parsed;
+    if (!analysis.ok || analysis.program.kind !== "sequence" || analysis.program.statements.length !== 1) return false;
+    const statement = analysis.program.statements[0];
+    if (statement?.kind !== "command" || statement.assignments.length || statement.redirects.length || /[*?[\]{}]/u.test(input.parsed.command)) return false;
+    argv = statement.words.map(staticShellWord);
+  }
   const [name, ...args] = argv;
-  if (!name || /[*?[\]{}]/u.test(parsed.command)) return false;
+  if (!name) return false;
   let work: "program" | "transfer";
   if (signals.unregisteredProgramOnly) {
-    if (shape.allowBlockers.length || shape.commands[0]?.allowBlockers.length !== 0) return false;
     // Account for every word the path reader must see, including a relative executable.
     const local = name.startsWith("./");
     if (paths.length !== args.length + Number(local)) return false;
-    const runner = opaqueRunnerReason(argv);
-    if (shape.ordinaryAsk !== (runner ?? signals.ordinaryAsk)) return false;
+    if ("shape" in input) {
+      const { shape } = input;
+      if (shape.allowBlockers.length || shape.commands[0]?.allowBlockers.length !== 0) return false;
+      const runner = opaqueRunnerReason(argv);
+      if (shape.ordinaryAsk !== (runner ?? signals.ordinaryAsk) || runner && !PROJECT_TASK_RUNNERS.has(name)) return false;
+    }
     const task = args.at(-1) === "build" || args.at(-1) === "test";
-    const program = programName(name);
-    if (runner !== null) {
-      if (!PROJECT_TASK_RUNNERS.has(name) || !task ||
-          !(args.length === 1 && args[0] === "test" || args.length === 2 && args[0] === "run")) return false;
+    const program = "powerShellArgv" in input ? name : programName(name);
+    if (PROJECT_TASK_RUNNERS.has(name)) {
+      if (!task || !(args.length === 1 && args[0] === "test" || args.length === 2 && args[0] === "run")) return false;
     } else if (FILE_INTERPRETERS.includes(program)) {
       if (args.length !== 1 || !/[^/]+\.[\w-]+$/u.test(args[0] ?? "")) return false;
     } else if (!local || INTERPRETERS.includes(program) || args.length && !(args.length === 1 && task)) return false;
@@ -2668,7 +2676,7 @@ export class PermissionManager {
     // conversation, and a literal pwd or echo in an approved project root runs without a card. Over the remote connection the person
     // gets both as at this computer (owner decision 2026-12-24).
     const conversationCwd = cwdIdentity?.realpath ?? requestedRuleSubject?.cwd;
-    const conversationCommand = category === "shell" && source === "builtin" && (toolName === "bash" || toolName === "powershell") &&
+    const attendedCommand = category === "shell" && source === "builtin" && (toolName === "bash" || toolName === "powershell") &&
       requestedRuleSubject !== undefined && requestedRuleSubject.dialect === toolName && requestedRuleSubject.hostTerminal === undefined &&
       conversationCwd !== undefined && command !== undefined && context.sessionId !== undefined && context.sessionId.length > 0 &&
       !headless && !unattended && !context.ownerUnattended && (context.remoteControllerAuthority === undefined || isRemoteConnection(context.remoteControllerAuthority)) &&
@@ -2676,25 +2684,29 @@ export class PermissionManager {
       !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId)) &&
       admissionDenial === undefined && rules.deny === undefined && rules.ask === undefined && ruleAnalysisAsk === undefined &&
       !exfiltration && !secretRead && !shellAnalysisLimited && !ruleProofLimited && !context.manualRerun && !competingFloor &&
-      shellPaths?.unproven == null && powerShellPaths?.unproven !== true &&
+      shellPaths?.unproven == null &&
       // Inside the sandbox-unavailable floor only the Git Bash host plan qualifies, as for its saved exact rules: any other fallback
       // from a requested sandbox to the host keeps its forced card (consent to run outside the sandbox).
       (floor === undefined || floor.code === "sandbox-unavailable" && isGitBashHostPlan(context.hostShellExecutionPlan) && exactRulePassesUnsandboxedShellAsk(context.hostShellExecutionPlan)) &&
       (toolName === "powershell" ? parsedPowerShell !== undefined && !parsedPowerShell.analysisLimited
         : shellShape?.ok === true && shellShape.hidden.length === 0 &&
           shellShape.commands.every(leaf => typeof leaf.argv[0] === "string" && !RUNS_OTHER_CODE.has(leaf.argv[0])));
+    const conversationCommand = attendedCommand && powerShellPaths?.unproven !== true;
     // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
     const conversationEligible = conversationCommand && (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
       || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
-    const containedProjectWork = toolName === "bash" && shellShape?.ok && shellShape.commands.length === 1 &&
-      conversationEligible && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
+    const containedProjectWork = attendedCommand && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
       !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) && context.remoteControllerAuthority === undefined &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
       (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg") && !context.onlyFileReads &&
       context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && subject?.command === command && !subject?.run_in_background &&
-      floor === undefined && parsed && shellPaths && shellSignals && context.invocationCwd !== undefined &&
-      literalProjectWork(parsed, conversationCwd, context.invocationCwd, shellPaths.paths, shellSignals, shellShape);
+      floor === undefined && shellSignals && context.invocationCwd !== undefined &&
+      (toolName === "bash" ? parsed && shellPaths && shellShape?.ok && shellShape.commands.length === 1 &&
+        literalProjectWork({ parsed, shape: shellShape }, conversationCwd, context.invocationCwd, shellPaths.paths, shellSignals)
+      : !containedReadAnalysis && powerShellPaths?.literalProgramArgv && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan) &&
+        literalProjectWork({ powerShellArgv: powerShellPaths.literalProgramArgv }, conversationCwd, context.invocationCwd, powerShellPaths.paths, shellSignals));
+    const unresolvedPath = shellPaths?.unproven != null || powerShellPaths?.unproven === true && containedProjectWork !== "program";
     const shellDestructive = ruleSubject !== undefined && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {
       const wrapped = wrapperCommand(leaf.argv);
       const argv = wrapped.ordinaryAsk === undefined && wrapped.code === undefined && wrapped.candidateRange === undefined && !wrapped.runtimeArgv && !wrapped.nestedDialect ? leaf.argv.slice(wrapped.index) : leaf.argv;
@@ -2776,7 +2788,7 @@ export class PermissionManager {
         ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant,
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
         } } : {}) } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && containedProjectWork !== "program" && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(shellPaths?.unproven != null || powerShellPaths?.unproven === true ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && containedProjectWork !== "program" && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const result = this.pipelineResult(request, context, context.reportUnattendedDenials);
     if (result.decision === "allow" && result.reasonCode === "floor-session-allow" && requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {
