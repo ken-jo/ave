@@ -4,6 +4,7 @@
 const MODEL_FACING_PREFIXES = ["be_", "shellExecution.", "sandboxPolicy."] as const;
 const MODEL_FACING_KEYS: ReadonlySet<string> = new Set([
   "app.retiredModelNoticeTitle",
+  "formatIpcError.pluginStartAwaitingAnswer",
   "routinePanel.naturalRoutinePrompt",
   "pluginPromptOrigin.notDirectInput",
   "pluginPromptOrigin.packageAuthored",

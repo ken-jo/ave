@@ -1,6 +1,7 @@
 import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
+import { isPluginStartAwaitingAnswer } from "../../permissions/extension-start-consent.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserHandbacks } from "../browser-handbacks.js";
 import { execTurnRequested } from "../../main/exec-mode.js";
@@ -1877,7 +1878,13 @@ export async function queryLoop(
       const pluginExpansionsBefore = pluginExpansions;
       const requestedPluginExpansions = interceptedMetaGate.approved
         .filter((toolUse) => toolUse.name === REQUEST_PLUGIN_TOOL).length;
+      // A pending start must not reveal an extension outside this session's scope.
+      const awaitingPluginAnswer = (id: string) =>
+        !!self.deps.pluginRuntime && isPluginStartAwaitingAnswer(id)
+        && self.filterAllowedPluginIds([id]).length > 0
+        && (self.deps.pluginRuntime.isPluginEnabled(id) !== false || self.deps.allowedPluginIds?.has(id) === true);
       const pluginOutcome = handleRequestPlugin(interceptedMetaGate.approved, {
+        awaitingPluginAnswer,
         turnExpansions: pluginExpansions,
         sessionExpansions: self.sessionPluginExpansions,
         activePluginIds: scope.activePluginIds,
@@ -2157,6 +2164,7 @@ export async function queryLoop(
               if (toolUse.name === REQUEST_PLUGIN_TOOL) {
                 const sessionActivatedBefore = new Set(self.sessionActivatedPluginIds);
                 const outcome = handleRequestPlugin([toolUse], {
+                  awaitingPluginAnswer,
                   turnExpansions: pluginExpansions,
                   sessionExpansions: self.sessionPluginExpansions,
                   activePluginIds: scope.activePluginIds,
@@ -2674,6 +2682,7 @@ const MAX_PLUGIN_EXPANSION = 2;
 const MAX_SESSION_PLUGIN_EXPANSION = 6;
 
 interface PluginExpansionState {
+  awaitingPluginAnswer: (pluginId: string) => boolean;
   turnExpansions: number;
 
   sessionExpansions: number;
@@ -2727,7 +2736,9 @@ function handleRequestPlugin(
     } else if (!availableIds.includes(pluginId)) {
       results.push({
         tool_use_id: tu.id,
-        content: t("be_pluginExpansion.unknownPluginId", { pluginId, available: availableIds.join(", ") || t("be_pluginExpansion.noneAvailable") }),
+        content: state.awaitingPluginAnswer(pluginId)
+          ? t("formatIpcError.pluginStartAwaitingAnswer")
+          : t("be_pluginExpansion.unknownPluginId", { pluginId, available: availableIds.join(", ") || t("be_pluginExpansion.noneAvailable") }),
         is_error: true,
         hostRefused: true,
       });

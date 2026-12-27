@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, onTestFinished } from "vitest";
+import { deferExtensionStart, dropExtensionStart, pluginChildStartKey } from "../../permissions/extension-start-consent.js";
 
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnInput,
@@ -234,7 +235,16 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     expect(searchResult?.content).toContain("이미 로드");
   });
 
-  it("returns error tool_result for unknown pluginId", async () => {
+  it.each([
+    { pending: false, restricted: false, expected: "알 수 없는 익스텐션 ID" },
+    { pending: true, restricted: false, expected: "시작 요청에 대한 답변을 기다리고 있습니다" },
+    { pending: true, restricted: true, expected: "알 수 없는 익스텐션 ID" },
+  ])("refuses an unavailable extension without disclosing out-of-scope starts ($pending, $restricted)", async ({ pending, restricted, expected }) => {
+    if (pending) {
+      const key = pluginChildStartKey("nope.nope");
+      onTestFinished(() => dropExtensionStart(key));
+      deferExtensionStart({ key, identity: "fixture", kind: "plugin-child", label: "Example", cause: "no-backend" });
+    }
     const provider = new RecordingProvider([
       [
         {
@@ -253,6 +263,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     const loop = makeLoop({
       provider,
       availablePluginIds: ["com.example.meeting"],
+      ...(restricted ? { allowedPluginIds: ["com.example.meeting"] } : {}),
     });
     const result = await loop.runTurn("아무거나", undefined, undefined, {
       ...userKeyboardTurn(),
@@ -263,7 +274,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
       | { content: string; isError?: boolean }
       | undefined;
     expect(toolResult?.isError).toBe(true);
-    expect(toolResult?.content).toContain("알 수 없는 익스텐션 ID");
+    expect(toolResult?.content).toContain(expected);
   });
 
   it("rejects request_plugin for a loaded but inactive plugin", async () => {

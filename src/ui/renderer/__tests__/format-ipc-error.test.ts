@@ -31,6 +31,8 @@ describe("invoke error code allowlist", () => {
 
 describe("formatIpcError (SOT — #830)", () => {
   it.each([
+    ["en", "plugin-start-awaiting-answer", "This extension is waiting for you to answer its start request."],
+    ["ko", "plugin-start-awaiting-answer", "이 익스텐션의 시작 요청에 대한 답변을 기다리고 있습니다."],
     ["en", "subscription-runtime-unauthenticated", "The subscription runtime publisher could not be verified. Follow the official setup guide to verify or reinstall it, then check again."],
     ["ko", "subscription-runtime-unauthenticated", "구독 실행 환경의 배포자를 확인할 수 없습니다. 공식 설치 안내에 따라 서명을 확인하거나 다시 설치한 뒤 다시 확인하세요."],
     ["en", "subscription-runtime-release-metadata-unavailable", "The subscription runtime release could not be verified: on Linux, Ave checks Anthropic's signed release manifest from downloads.claude.ai, and that host could not be reached. Allow HTTPS access to downloads.claude.ai (directly or through the system proxy), then check again. Verification has no offline bypass."],

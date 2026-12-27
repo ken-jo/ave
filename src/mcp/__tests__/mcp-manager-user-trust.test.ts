@@ -389,6 +389,47 @@ describe("local route review", () => {
     return { owner, approve: (present = () => true) => owner.startServer(local.id, fingerprint, { mode: "off", image: image.identity }, present) };
   }
 
+  it.each([true, false])("keeps isolation %s on a command import, but removes the previous approval", async (sandboxEnabled) => {
+    const { owner, approve } = await reviewOff();
+    if (sandboxEnabled) await owner.startServer(local.id, userServerFingerprint(local), { mode: "on" }, () => true);
+    else await approve();
+    expect((await owner.getManagementState()).servers[local.id].trusted).toBe(true);
+    connect.mockClear();
+    const replacement = { ...config, command: "replacement", auth: "none" as const };
+    await expect(owner.addConfig(replacement, { replaceExisting: true, keepIsolation: "import" }))
+      .resolves.toEqual({ connected: false, requiresTrust: true });
+    expect(connect).not.toHaveBeenCalled();
+    if (!sandboxEnabled) expect(disconnect).toHaveBeenCalledWith(true);
+    expect(stored.has(userServerTrustSecretId(local.id))).toBe(false);
+    const reopened = manager();
+    expect(await reopened.loadFromConfig()).toEqual([{ ...replacement, sandboxEnabled }]);
+    expect((await reopened.getManagementState()).servers[local.id].trusted).toBe(false);
+  });
+
+  it("replaces only the imported command's package and trust in a Windows selection", async () => {
+    const original = { ...config, sandboxEnabled: false };
+    const other = { ...config, id: "other" };
+    const key = userServerTrustSecretId(config.id);
+    const otherKey = userServerTrustSecretId(other.id);
+    const revision = "11111111-1111-1111-1111-111111111111";
+    const packages = { [config.id]: { record: { name: config.id } }, other: { record: { name: other.id } } };
+    await writeFile(configPath, JSON.stringify({
+      version: 2, servers: [original, other], packages, credentials: { [key]: revision, [otherKey]: revision },
+    }));
+    const windows = vi.spyOn(selection, "usesWindowsMcpSelection").mockReturnValue(true);
+    try {
+      const changed = { ...config, command: "replacement" };
+      await manager().addConfig(changed, { replaceExisting: true, keepIsolation: "import" });
+      expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({
+        version: 2, servers: [{ ...changed, sandboxEnabled: false }, other],
+        packages: { other: packages.other }, credentials: { [otherKey]: revision },
+      });
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      windows.mockRestore();
+    }
+  });
+
   it("preserves a concurrent edit during rollback staging", async () => {
     const { owner, approve } = await reviewOff();
     const edited = JSON.stringify({ servers: [{ ...local, args: ["external"] }] });
