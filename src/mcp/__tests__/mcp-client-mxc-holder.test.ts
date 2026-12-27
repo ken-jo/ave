@@ -93,6 +93,7 @@ vi.mock("../../permissions/os-sandbox.js", async (original) => ({
   cleanupSandboxAfterCommand: async () => undefined,
 }));
 
+vi.mock("../../main/uv-runtime.js", () => ({ resolveBundledUvBinaryPath: () => "C:\\ave\\uv.exe" }));
 const { McpClient } = await import("../mcp-client.js");
 const { windowsExtensionKey } = await import("../../permissions/windows-extension-lifecycle.js");
 const { ToolRegistry } = await import("../../tools/registry.js");
@@ -1276,6 +1277,33 @@ describe("MCP transport selection", () => {
     await client({ command: "ave-mcp-missing-binary" }).connect().catch(() => undefined);
     expect(state.holderSpawn).not.toHaveBeenCalled();
   });
+});
+
+it.skipIf(process.arch !== "x64").each([
+  { approved: true, args: ["mcp-server-git==2026.12.18"], adapt: true },
+  { approved: false, args: ["mcp-server-git==2026.12.18"], adapt: false },
+  { approved: true, args: ["mcp-server-git"], adapt: false },
+  { approved: true, args: ["mcp-server-git==1.2.3", "--extra"], adapt: false },
+  { approved: true, args: ["unrelated==1.2.3"], adapt: false },
+])("keeps the confined launcher scope and refuses fallback for $args (approved=$approved)", async ({ approved, args, adapt }) => {
+  const substrate = windowsSubstrateFor({ windowsBuild: null, shellRequested: false, workerRequested: false, mcpRequested: true,
+    mxc: { state: "checking" }, extensionMxc: { state: "available" } }, "proxy-only");
+  setWindowsSandboxSubstrate(substrate, undefined, undefined, undefined, true);
+  state.selected = false;
+  state.holderSpawn.mockRejectedValueOnce(new Error("Native creation refused"));
+  const mcp = client({ command: "uvx", args, sandboxEnabled: true }, undefined, undefined, { ownerApprovedMcp: approved });
+  await expect(mcp.connect()).rejects.toThrow("Native creation refused");
+  expect(state.holderSpawn).toHaveBeenCalledTimes(1);
+  const [input] = state.holderSpawn.mock.calls[0];
+  expect(input).toMatchObject({ command: "C:\\ave\\uv.exe", requiresMcpHolder: true, allowRead: [], allowWrite: ["C:\\ave\\mcp\\fs\\sandbox"] });
+  if (adapt) {
+    const { MANAGED_PYTHON_VERSION, SELF_PIPE_SOURCE } = await import("../../permissions/managed-python-worker.js");
+    expect(input.args).toEqual(["tool", "run", "--managed-python", "--python", MANAGED_PYTHON_VERSION,
+      "--from", args[0], "python", "-I", "-S", "-B", "-c", expect.stringContaining(JSON.stringify(SELF_PIPE_SOURCE)), args[0], "mcp_server_git:main"]);
+    expect(input.args[12]).not.toMatch(/[\0\r\n]/u);
+  } else expect(input.args).toEqual(["tool", "run", ...args]);
+  expect(state.startTrusted).not.toHaveBeenCalled();
+  expect(state.jobHelperSpawn).not.toHaveBeenCalled();
 });
 
 it.each(["checking", "unavailable", "rejected", "create failure"] as const)(

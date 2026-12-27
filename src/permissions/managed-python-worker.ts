@@ -14,7 +14,7 @@ import { hasUntrustedAclWriters } from "./mxc-install-acl.js";
 import { createMxcImageDaclReader, type MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
 import type { PluginWorkerSpec } from "../plugins/public-contract.js";
 
-const MANAGED_PYTHON_VERSION = resolveUvTarget("win32", "x64").managedPython?.key
+export const MANAGED_PYTHON_VERSION = resolveUvTarget("win32", "x64").managedPython?.key
   .match(/^cpython-(\d+\.\d+\.\d+)-/u)?.[1];
 
 // Bytecode fingerprints of the CPython proactor internals the shim overrides, generated from the pinned Windows runtime.
