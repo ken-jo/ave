@@ -57,8 +57,38 @@ it.each(["append", "rewrite"])("sees a concurrent schedule %s after owned progre
     return result;
   });
   expect(await sessions.appendSessionProgress(ID, rows)).toBe("appended");
+  vi.mocked(readFileSync).mockClear();
   expect(sessions.listScheduleRunRecords(ID)).toEqual([record]);
-  expect(readFileSync).toHaveBeenCalledWith(path, "utf-8");
+  expect(readFileSync).toHaveBeenCalledWith(path);
+});
+
+it("reads sparse schedule lines once in file order, including an unterminated last record", async () => {
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  expect(sessions.listScheduleRunRecords(ID)).toEqual([]);
+  await sessions.saveSession(ID, ROWS);
+  const run = { routineId: "digest", firedAt: "2026-01-01T12:00:00.000Z", status: "done" };
+  const first = { kind: "schedule-run", id: scheduleRunKey(run.routineId, run.firedAt), title: "schedule-run", recordedAt: 42, run };
+  const lastRun = { ...run, firedAt: "2026-01-02T12:00:00.000Z" };
+  const last = { ...first, id: scheduleRunKey(run.routineId, lastRun.firedAt), run: lastRun, title: "회의 기록" };
+  const content = JSON.stringify({ role: "user", content: "대화".repeat(4096) });
+  writeFileSync(path, [
+    JSON.stringify(first),
+    content,
+    JSON.stringify({ role: "user", content: "schedule-run" }),
+    '{"kind":"schedule-run",',
+    JSON.stringify({ ...first, id: "invalid" }),
+    "",
+    JSON.stringify(last),
+  ].join("\r\n"));
+  expect(sessions.listScheduleRunRecords(ID)).toEqual([first, last]);
+  writeFileSync(path, content);
+  expect(sessions.listScheduleRunRecords(ID)).toEqual([]);
+});
+
+it("propagates a schedule transcript read failure other than a missing path", () => {
+  const error = Object.assign(new Error("Read denied"), { code: "EACCES" });
+  vi.mocked(readFileSync).mockImplementationOnce(() => { throw error; });
+  expect(() => sessions.listScheduleRunRecords(ID)).toThrow(error);
 });
 
 it("reads only the selected entry for live and saved history titles", async () => {
