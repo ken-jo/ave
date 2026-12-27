@@ -2193,6 +2193,18 @@ export class SettingsService {
     return this.secretReadable(key) && await this.secretStore.has(credentialKey) && this.secretReadable(key) && credentialKey === this.providerContentCredentialKey(key);
   }
 
+  /** The disconnected model picker may ask about many vendors. Check candidates in order and revalidate each live binding. */
+  async hasAnyStoredSecret(keys: readonly string[]): Promise<boolean> {
+    const requested = keys.filter(key => this.secretReadable(key))
+      .map(key => ({ key, credential: this.providerContentCredentialKey(key) }));
+    if (!requested.length) return false;
+    const stored = new Set(this.secretStore.storedCandidates(requested.map(item => item.credential)));
+    for (const { key, credential } of requested) {
+      if (stored.has(credential) && credential === this.providerContentCredentialKey(key) && await this.hasStoredSecret(key)) return true;
+    }
+    return false;
+  }
+
   async deleteSecret(key: string): Promise<void> {
     await this.secretStore.delete(this.providerContentCredentialKey(key));
     this.withheldSecretKeys.delete(key);

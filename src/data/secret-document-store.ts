@@ -394,6 +394,14 @@ export class SecretDocumentStore {
     return { fingerprint: documentFingerprint(raw), mutation: state.document.mutation ?? null };
   }
 
+  /** Discard absent names in one read. A candidate still needs the normal presence and encryption checks. */
+  storedCandidates(keys: readonly string[]): string[] {
+    for (const key of keys) validateSecretKey(key);
+    const state = this.readCommittedState();
+    this.assertCompatibleBackend(state);
+    return keys.filter(key => Object.hasOwn(state.document.entries, key));
+  }
+
   async has(key: string): Promise<boolean> {
     validateSecretKey(key);
     const state = this.readCommittedState();

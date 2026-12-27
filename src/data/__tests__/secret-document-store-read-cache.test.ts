@@ -32,7 +32,7 @@ vi.mock("../../shared/windows-path-facts.js", async (importOriginal) => {
   };
 });
 
-const { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } = await import("node:fs");
+const { lstatSync, mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const { cleanupTmpDir } = await import("../../__tests__/support/tmp-dir-teardown.js");
@@ -84,6 +84,32 @@ describe("SecretDocumentStore committed-document reads", () => {
     expect(await store.getMany(["alpha", "missing", "beta"])).toEqual(new Map([["alpha", "first"], ["missing", null], ["beta", "second"]]));
     expect(reads.count).toBe(1);
     for (const key of ["alpha", "missing", "beta"]) expect(await store.getMany([key])).toEqual(new Map([[key, await store.get(key)]]));
+  });
+
+  it("checks candidate names in one document without decrypting or retaining a result across calls", async () => {
+    const enc = encryption();
+    const store = new SecretDocumentStore({ path, policy: "packaged", encryption: enc });
+    const writer = new SecretDocumentStore({ path, policy: "packaged", encryption: enc });
+    const keys = ["missing", "beta"];
+    expect(store.storedCandidates(keys)).toEqual([]);
+    await writer.set("beta", "fixture-value");
+    reads.count = 0;
+    expect(store.storedCandidates(keys)).toEqual(["beta"]);
+    expect(reads.count).toBe(1);
+    expect(enc.decryptStringAsync).not.toHaveBeenCalled();
+    await writer.delete("beta");
+    expect(store.storedCandidates(keys)).toEqual([]);
+    writeFileSync(path, "{");
+    expect(() => store.storedCandidates(keys)).toThrow();
+  });
+
+  it("refuses an incompatible document even for an absent candidate", async () => {
+    const writer = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    await writer.set("alpha", "fixture-value");
+    const store = new SecretDocumentStore({
+      path, policy: "packaged", encryption: { ...encryption(), getSelectedStorageBackend: () => "external_key" },
+    });
+    expect(() => store.storedCandidates(["beta"])).toThrow("different encryption backend");
   });
 
   it("still decrypts on every get rather than retaining plaintext", async () => {
@@ -145,6 +171,18 @@ describe.runIf(process.platform === "win32")("SecretDocumentStore verified-absen
     for (const directory of cleanup.splice(0)) await cleanupTmpDir(directory);
   });
 
+  // Multiple creations can share one Windows timestamp. Establish the changed
+  // directory stamp before testing the store, without retrying the store call.
+  async function changeParentStamp() {
+    const stamp = () => lstatSync(root, { bigint: true }).ctimeNs;
+    const before = stamp();
+    let next = 0;
+    await vi.waitFor(() => {
+      writeFileSync(join(root, `sibling-${next++}.txt`), "x", { flag: "wx" });
+      expect(stamp()).not.toBe(before);
+    });
+  }
+
   it("pins an absent document in one read, then serves repeated get/has without pinning", async () => {
     const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
     for (let index = 0; index < 51; index++) {
@@ -186,7 +224,7 @@ describe.runIf(process.platform === "win32")("SecretDocumentStore verified-absen
   it("re-pins once an entry is created beside the document", async () => {
     const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
     expect(await store.get("alpha")).toBeNull();
-    writeFileSync(join(root, "sibling.txt"), "x");
+    await changeParentStamp();
     expect(await store.get("alpha")).toBeNull();
     expect(reads.count).toBe(2);
   });
@@ -212,7 +250,7 @@ describe.runIf(process.platform === "win32")("SecretDocumentStore verified-absen
     expect(await store.get("alpha")).toBeNull();
     expect(pins.count).toBeGreaterThan(before);
 
-    writeFileSync(join(root, "sibling.txt"), "x");
+    await changeParentStamp();
     pins.fail = true;
     await expect(store.get("alpha")).rejects.toThrow();
     await expect(store.has("alpha")).rejects.toThrow();

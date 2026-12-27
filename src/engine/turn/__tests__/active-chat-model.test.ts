@@ -71,6 +71,28 @@ describe("main's active chat model", () => {
     });
   });
 
+  it("groups fallback presence checks anew for each disconnected model query", async () => {
+    const service = fakeSettings({});
+    service.hasAnyStoredSecret = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    expect(await resolveMainActiveChatModel(service)).toMatchObject({ reason: "no-connected-provider" });
+    expect(await resolveMainActiveChatModel(service)).toMatchObject({ reason: "no-model-selected" });
+    expect(service.hasAnyStoredSecret).toHaveBeenCalledTimes(2);
+    expect(service.hasAnyStoredSecret).toHaveBeenCalledWith(expect.arrayContaining(["llm.apiKey.openai", "llm.apiKey.claude"]));
+    expect(service.hasStoredSecret).toHaveBeenCalledTimes(2);
+    expect(service.getSecret).not.toHaveBeenCalled();
+  });
+
+  it("retains failures before a keyless route and stops checking after that route", async () => {
+    const service = fakeSettings({ llm: { vendors: {
+      "vertex-ai": { ...getLlmVendorSettings({}, "vertex-ai"), vertexProject: "example-project" },
+    } } });
+    const check = vi.fn().mockRejectedValueOnce(new Error("read failed")).mockResolvedValue(false);
+    service.hasAnyStoredSecret = check;
+    await expect(resolveMainActiveChatModel(service)).rejects.toThrow("read failed");
+    expect(await resolveMainActiveChatModel(service)).toMatchObject({ reason: "no-model-selected" });
+    expect(check).toHaveBeenLastCalledWith(["llm.apiKey.claude", "llm.apiKey.openai", "llm.apiKey.gemini", "llm.apiKey.azure-foundry"]);
+  });
+
   it("projects the typed none into the renderer snapshot instead of the vendor default", async () => {
     const snapshot = await rendererSettingsSnapshot(fakeSettings({}));
     expect(snapshot.activeChatModel).toEqual({ kind: "none", reason: "no-connected-provider" });
