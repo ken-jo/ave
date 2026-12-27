@@ -87,6 +87,42 @@ describe("memory retrieval — lexical index", () => {
     expect(titles(memory.selectRelevantMemories("CAN"))).toEqual(["CAN"]);
   });
 
+  it("uses bilingual subject evidence only for prompt selection, in the current project", async () => {
+    const memory = manager();
+    await save(memory, "Hotel reservation", "Book a quiet room.", ALPHA);
+    await save(memory, "Hotel reservation", "Another project.", BETA);
+    await save(memory, "글자 크기", "열두 포인트.", ALPHA);
+    expect(titles(memory.selectRelevantMemories("호텔 예약은?", ALPHA))).toEqual(["Hotel reservation"]);
+    expect(titles(memory.selectRelevantMemories("font size", ALPHA))).toEqual(["글자 크기"]);
+    expect(memory.searchModelVisibleMemories("호텔 예약", ALPHA)).toEqual([]);
+    expect(titles(memory.selectRelevantMemories("font size", BETA))).toEqual([]);
+    await save(memory, "Hotel reservation", "Spare keys.", ALPHA);
+    expect(titles(memory.selectRelevantMemories("예약", ALPHA))).toEqual(["Hotel reservation"]);
+  });
+
+  it("avoids ambiguous expansion and preserves unmatched pins", async () => {
+    const memory = manager();
+    await save(memory, "Always", "Be precise.", { pinned: true });
+    for (const city of ["Rome", "Paris", "Vienna"]) await save(memory, city, "Hotel bookings.");
+    expect(titles(memory.selectRelevantMemories("호텔"))).toEqual(["Always"]);
+    expect(titles(memory.selectRelevantMemories("Paris"))).toEqual(["Paris", "Always"]);
+  });
+
+  it("drops a weaker partial heading only for automatic selection in the same script", async () => {
+    const memory = manager();
+    await save(memory, "Aster violet", "Chosen mark.");
+    await save(memory, "Aster amber", "Other mark.");
+    await save(memory, "Aster 표식", "보관 중.");
+    await save(memory, "Iris violet", "Retired mark.");
+    await save(memory, "Rose violet", "Older mark.");
+    const query = "Aster violet";
+    const selected = titles(memory.selectRelevantMemories(query));
+    expect(selected).toContain("Aster violet");
+    expect(selected).toContain("Aster 표식");
+    expect(selected).not.toContain("Aster amber");
+    expect(memory.searchModelVisibleMemories(query).map((entry) => entry.title)).toContain("Aster amber");
+  });
+
   it("judges a short follow-up together with the previous two turns", async () => {
     const memory = manager();
     await save(memory, "Test command", "Run the suite with bun run test:vitest.");
@@ -302,6 +338,26 @@ function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
 }
 
 describe("memory retrieval — hybrid ranking", () => {
+  it("measures the cosine window against visible notes and keeps the absolute floor", async () => {
+    const provider: MemoryEmbeddingProvider = {
+      id: "local-test", dimensions: 2, minSimilarity: 0.8, maxSimilarityGap: 0.03,
+      embed: async (texts) => texts.map((text) => {
+        const score = text.includes("Falcon") ? 0.91 : text.includes("Hawk") ? 0.84 : text.includes("Wren") ? 0.79 : 1;
+        return Float32Array.of(score, Math.sqrt(1 - score ** 2));
+      }),
+    };
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => provider } } });
+    await save(memory, "Falcon", "Near.", ALPHA);
+    await save(memory, "Hawk", "Farther.");
+    await save(memory, "Wren", "Below.");
+    await save(memory, "Eagle", "Exact.", BETA);
+    await memory.prepareMemoryQuery("raptor");
+    await memory.startMemoryEmbeddingBackfill();
+    expect(titles(memory.selectRelevantMemories("raptor", ALPHA))).toEqual(["Falcon"]);
+    expect(titles(memory.selectRelevantMemories("raptor"))).toEqual(["Hawk"]);
+    expect(memory.searchModelVisibleMemories("raptor", ALPHA).map((entry) => entry.title)).toContain("Hawk");
+  });
+
   it("retains the original lexical terms when fusing a prepared query vector", async () => {
     const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => conceptEmbedder([]) } } });
     await save(memory, "CAN", "Controller area network.");

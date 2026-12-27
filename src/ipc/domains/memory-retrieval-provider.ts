@@ -23,8 +23,8 @@ export function localModelProvider(embedTexts: (texts: string[], signal?: AbortS
     dimensions: LOCAL_MODEL_DIMENSIONS,
     minSimilarity: LOCAL_MODEL_MIN_SIMILARITY,
     // A high-confidence hit should not pull in the entire tail above the absolute
-    // floor. A 0.03 window retained the top-six targets on two bilingual samples.
-    maxSimilarityGap: 0.03,
+    // floor. A narrower 0.03 window lost a cross-language target in testing.
+    maxSimilarityGap: 0.05,
     embed: async (texts, signal, purpose) => (await embedTexts([...texts], signal, purpose)).map(vector => Float32Array.from(vector)),
   };
 }

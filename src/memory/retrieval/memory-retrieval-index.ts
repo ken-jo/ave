@@ -172,8 +172,7 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
       overlap++;
     }
     if (overlap * 2 < topics.size) continue;
-    // Compare overlap first, then title evidence, then the language of the title.
-    const score = overlap * 4 + Number(heading) * 2 + Number(korean === meta.topics.korean);
+    const score = overlap * 2 + Number(heading);
     if (!score || score < best) continue;
     if (score > best) {
       candidates.clear();
@@ -181,11 +180,21 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
     }
     candidates.add(meta.filename);
   }
-  if (!best || candidates.size > 2) return ranked;
+  if (!best) return ranked;
+  if (candidates.size > 2) {
+    if (hasContext) return ranked;
+    // Language can break a broad tie. Do not discard the only translation
+    // when there are just two candidates.
+    for (const key of candidates) if (metas.get(key)?.topics?.korean !== korean) candidates.delete(key);
+    if (!candidates.size || candidates.size > 2) return ranked;
+  }
   // Prefer literal matches on the same subject. Keep the leading literal result
   // even when its wording is outside the vocabulary.
   const focused = ranked.filter((key) => candidates.has(key));
-  return [...new Set([...focused, ...ranked.slice(0, 1), ...candidates, ...(hasContext ? ranked : [])])];
+  if (hasContext && !focused.length) return ranked;
+  const preferred = (key: string) => Number(metas.get(key)?.topics?.korean === korean);
+  const subjects = [...candidates].sort((a, b) => preferred(b) - preferred(a) || a.localeCompare(b));
+  return [...new Set([...focused, ...ranked.slice(0, 1), ...subjects])];
 }
 
 export class MemoryRetrievalIndex {
@@ -228,7 +237,7 @@ export class MemoryRetrievalIndex {
       );
       const currentTerms = terms(current);
       const rankings: Array<{ keys: string[] }> = [];
-      if (currentTerms.length > 0) rankings.push({ keys: this.lexical(db, currentTerms, metas, options.pruneWeakMatches) });
+      if (currentTerms.length > 0) rankings.push({ keys: this.lexical(db, currentTerms, metas, options.pruneWeakMatches, !queryVector && context === current) });
       if (context !== current) {
         const contextTerms = terms(context);
         if (contextTerms.length > 0) rankings.push({ keys: this.lexical(db, contextTerms, metas, options.pruneWeakMatches) });
@@ -411,23 +420,38 @@ export class MemoryRetrievalIndex {
     return this.provider;
   }
 
-  private lexical(db: BetterSqlite3.Database, terms: readonly string[], metas: ReadonlyMap<string, IndexedNoteMeta>, prune: boolean): string[] {
+  private lexical(db: BetterSqlite3.Database, terms: readonly string[], metas: ReadonlyMap<string, IndexedNoteMeta>, prune: boolean, focus = false): string[] {
     const match = ftsQuery(terms);
     if (match === undefined) return [];
-    const hits = (db.prepare(`SELECT n.filename AS filename, -bm25(notes_fts, 0, 0, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS score
-      FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid WHERE notes_fts MATCH ?`).all(match) as Array<{ filename: string; score: number }>)
+    const hits = (db.prepare(`SELECT n.filename AS filename, ${prune && focus ? "title_terms" : "NULL"} AS titleTerms, -bm25(notes_fts, 0, 0, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS score
+      FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid WHERE notes_fts MATCH ?`).all(match) as Array<{ filename: string; titleTerms: string | null; score: number }>)
       .flatMap((hit) => {
         const meta = metas.get(hit.filename);
         return meta ? [{ ...hit, meta }] : [];
       });
-    const best = hits.reduce((top, hit) => Math.max(top, hit.score), 0);
-    return hits
-      .filter((hit) => hit.score > 0 && (!prune || hit.score >= best * MIN_RELATIVE_SCORE))
+    const sorted = hits
       .sort((left, right) =>
         right.score - left.score
         || Number(right.meta.pinned) - Number(left.meta.pinned)
         || right.meta.updatedAt.localeCompare(left.meta.updatedAt)
-        || left.filename.localeCompare(right.filename))
+        || left.filename.localeCompare(right.filename));
+    const best = sorted[0];
+    if (!best) return [];
+    // A weaker heading matching just a subset of the winning heading's
+    // query words adds noise. Preserve ties and headings with distinct evidence.
+    const requested = new Set(best.titleTerms ? [...new Set(terms)].slice(0, MAX_QUERY_TERMS) : []);
+    const shared = new Set(best.titleTerms?.split(" ").filter((term) => requested.has(term)));
+    const korean = terms.some((term) => /[가-힣]/u.test(term));
+    return sorted
+      .filter((hit) => hit.score > 0 && (!prune || hit.score >= best.score * MIN_RELATIVE_SCORE))
+      .filter((hit) => {
+        if (shared.size < 2 || hit.score >= best.score) return true;
+        // Shared names and acronyms may be the only literal bridge to a
+        // translation. Compare coverage only within the query's script.
+        if (hit.meta.topics?.korean !== korean || best.meta.topics?.korean !== korean) return true;
+        const words = new Set(hit.titleTerms?.split(" ").filter((term) => requested.has(term)));
+        return !words.size || words.size >= shared.size || [...words].some((word) => !shared.has(word));
+      })
       .map((hit) => hit.filename);
   }
 
