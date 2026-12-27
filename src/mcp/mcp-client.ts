@@ -72,7 +72,7 @@ import {
 import { isMcpAppUiUri } from "../shared/mcp-app-partition.js";
 import { raceWithAbort, sleep } from "../shared/abortable-deadline.js";
 import { createLogger } from "../lib/logger.js";
-import { batchFileRefusal, resolveHostLaunch, resolveStdioSpawnCommand, resolveWindowsNpx, type StdioSpawnCommand } from "./stdio-command.js";
+import { batchFileRefusal, resolveContainedUvx, resolveHostLaunch, resolveStdioSpawnCommand, resolveWindowsNpx, type StdioSpawnCommand } from "./stdio-command.js";
 export { resolveStdioSpawnCommand } from "./stdio-command.js";
 import {
   assertManagedChildProcessAdmissionOpen,
@@ -2257,7 +2257,9 @@ class StdioTransport implements McpTransport {
     if (process.platform === "win32") assertMxcHolderNotBashForm(spawnCommand.command);
     const access = this.stdioAccess?.access;
     const ownerApprovedMcp = process.platform === "win32" && this.stdioAccess?.ownerApprovedMcp === true;
-    const launch = ownerApprovedMcp ? resolveWindowsNpx(spawnCommand, baseEnv) : spawnCommand;
+    const launch = ownerApprovedMcp && this.config.sandboxEnabled === true && this.config.command === "uvx"
+      ? await resolveContainedUvx(spawnCommand)
+      : ownerApprovedMcp ? resolveWindowsNpx(spawnCommand, baseEnv) : spawnCommand;
     const script = "script" in launch && typeof launch.script === "string" ? launch.script : undefined;
     const { data, program } = this.stdioAccess?.folders ?? {};
     if (data) await prepareMcpDataFolder(data);
