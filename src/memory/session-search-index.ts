@@ -116,9 +116,9 @@ const INSERT_SESSION_ROW = `INSERT INTO sessions_fts
   (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
   VALUES (?, ?, ?, ?, ?, ?, ?)`;
 
-function insertSessionRow(insert: BetterSqlite3.Statement, input: IndexedSessionInput): void {
-  insert.run(input.sessionId, input.content, input.timestamp, input.sessionKind,
-    input.routineId ?? "", input.projectRoot ?? "", input.title ?? "");
+function insertSessionRow(insert: BetterSqlite3.Statement, input: IndexedSessionInput): number | bigint {
+  return insert.run(input.sessionId, input.content, input.timestamp, input.sessionKind,
+    input.routineId ?? "", input.projectRoot ?? "", input.title ?? "").lastInsertRowid;
 }
 
 // Keep each database instance bound to its owning manager's namespace.
@@ -126,6 +126,8 @@ export class SessionSearchIndex {
   private readonly dbPath: string;
   private readonly dir: string;
   private db: BetterSqlite3.Database | null = null;
+  // Windows reopens the index between operations. This hint only directs a fresh lookup on the admitted connection.
+  private lastRow?: { sessionId: string; rowid: number | bigint };
 
   constructor(aveDir: string) {
     this.dir = join(aveDir, "search");
@@ -216,8 +218,14 @@ export class SessionSearchIndex {
   hasSession(sessionId: string): boolean {
     if (!this.db) return false;
     try {
-      // The last projected session is normally the most recently inserted row.
-      return this.db.prepare("SELECT 1 FROM sessions_fts WHERE sessionId = ? ORDER BY rowid DESC LIMIT 1").get(sessionId) !== undefined;
+      const hint = this.lastRow;
+      if (hint?.sessionId === sessionId && this.db.prepare("SELECT 1 FROM sessions_fts WHERE rowid = ? AND sessionId = ?")
+        .get(hint.rowid, sessionId) !== undefined) return true;
+      // A rebuild or a concurrent writer can move the row, reuse its id or leave duplicates.
+      const row = this.db.prepare("SELECT rowid FROM sessions_fts WHERE sessionId = ? ORDER BY rowid DESC LIMIT 1")
+        .safeIntegers().get(sessionId) as { rowid: bigint } | undefined;
+      if (row) this.lastRow = { sessionId, rowid: row.rowid };
+      return row !== undefined;
     } catch {
       return false;
     }
@@ -245,18 +253,6 @@ export class SessionSearchIndex {
 
       const clauses: string[] = [];
       const params: unknown[] = [];
-      let matchedMessageExpr: string;
-      if (useLike) {
-        clauses.push("lower(content) LIKE lower(?) ESCAPE ?");
-        params.push(`%${escapeLikePattern(trimmed)}%`, LIKE_ESCAPE);
-        // LIKE returns raw content for the bounded match-centered excerpt because snippet() requires MATCH.
-        matchedMessageExpr = "content";
-      } else {
-        clauses.push("sessions_fts MATCH ?");
-        params.push(escapeFtsQuery(trimmed));
-        matchedMessageExpr = `snippet(sessions_fts, 1, '', '', '…', ${SNIPPET_TOKENS})`;
-      }
-
       if (kind !== "all") {
         clauses.push("sessionKind = ?");
         params.push(kind);
@@ -273,6 +269,17 @@ export class SessionSearchIndex {
           clauses.push("projectRoot = ?");
           params.push(options.projectRoot);
         }
+      }
+      let matchedMessageExpr: string;
+      if (useLike) {
+        // Check scope first. SQLite LIKE already folds ASCII just like lower(), without copying each transcript.
+        clauses.push("content LIKE ? ESCAPE ?");
+        params.push(`%${escapeLikePattern(trimmed)}%`, LIKE_ESCAPE);
+        matchedMessageExpr = "content";
+      } else {
+        clauses.push("sessions_fts MATCH ?");
+        params.push(escapeFtsQuery(trimmed));
+        matchedMessageExpr = `snippet(sessions_fts, 1, '', '', '…', ${SNIPPET_TOKENS})`;
       }
       const sql = `
         SELECT sessionId, title, timestamp, sessionKind,
@@ -358,10 +365,11 @@ export class SessionSearchIndex {
     const db = this.db;
     if (!db) return false;
     try {
-      db.transaction(() => {
+      const rowid = db.transaction(() => {
         db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(input.sessionId);
-        insertSessionRow(db.prepare(INSERT_SESSION_ROW), input);
+        return insertSessionRow(db.prepare(INSERT_SESSION_ROW), input);
       })();
+      this.lastRow = { sessionId: input.sessionId, rowid };
       return true;
     } catch (err) {
       log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
