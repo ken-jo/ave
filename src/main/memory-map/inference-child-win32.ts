@@ -17,7 +17,8 @@ import { buildSafeChildEnv } from '../../tools/safe-env.js';
 import { mainDir } from '../main-paths.js';
 import { ManagedExitUnconfirmedError, spawnManaged } from '../managed-child-processes.js';
 import { MemoryMapHostError } from './errors.js';
-import { checkedInferenceFrameBytes, INFERENCE_FILES, INFERENCE_PREFIX_BYTES } from './inference-request.js';
+import { checkedInferenceFrameBytes, INFERENCE_FILES, INFERENCE_PREFIX_BYTES, INFERENCE_SESSION_ARG } from './inference-request.js';
+import { InferenceSession } from './inference-session.js';
 import { assertLocalEmbeddingRuntime, bindLocalEmbeddingRuntime, refreshLocalInferenceAdmission, type LocalInferenceRoute } from './local-runtime-win32.js';
 import type { ModelFile } from './model-manifest.js';
 import type { MemoryInferenceTask } from './worker-client.js';
@@ -93,7 +94,7 @@ function sandboxHomeOrRefusal(onExitConfirmed: () => void, onExitLost: () => voi
   }
 }
 
-async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal: AbortSignal, beginWorker?: BeginMemoryWorker): Promise<{
+async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal: AbortSignal, beginWorker?: BeginMemoryWorker, session = false): Promise<{
   input: Readable; output: Writable; stop: () => void | Promise<void>; assertStillValid: () => void; drainOutput?: true;
 }> {
   signal.throwIfAborted();
@@ -113,7 +114,7 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
     const holder = await spawnMxcBundledHolder({
       label: INFERENCE_CHILD_LABEL,
       command: hostExecutable(),
-      args: [mxcHolderAppEntry(entry)],
+      args: session ? [mxcHolderAppEntry(entry), INFERENCE_SESSION_ARG] : [mxcHolderAppEntry(entry)],
       baseEnv,
       holderEnv: TELEMETRY_OPT_OUT,
       allowRead: runtimeReadRoots,
@@ -145,6 +146,7 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
     }
   }
 
+  if (session) throw new MemoryMapHostError('local-runtime-unavailable');
   const exit = beginWorker?.('unconfined');
   const home = sandboxHomeOrRefusal(() => exit?.confirmed(), () => exit?.lost());
   try {
@@ -162,6 +164,33 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
     await home.stop();
     throw error;
   }
+}
+
+/** The original route receipt and the holder's input fence span the session.
+ * Never start a replacement until its predecessor's exit was confirmed. */
+export function createMxcRetrievalSession(assertAdmitted: () => void) {
+  let closing: Promise<void> | undefined;
+  return new InferenceSession({
+    spawn: async signal => {
+      const admission = await refreshLocalInferenceAdmission();
+      await closing;
+      const child = await spawnInferenceChild(() => {
+        assertAdmitted();
+        return assertLocalEmbeddingRuntime(false, admission);
+      }, signal, undefined, true);
+      return {
+        ...child,
+        stop: () => {
+          closing = Promise.resolve(child.stop());
+          return closing;
+        },
+      };
+    },
+    writeFirstFrame: writeRequest,
+    assertAdmitted,
+    idleMs: 10 * 60_000,
+    requestTimeoutMs: 120_000,
+  });
 }
 
 export async function runInferenceChild<T>(folder: string, task: MemoryInferenceTask, signal: AbortSignal,

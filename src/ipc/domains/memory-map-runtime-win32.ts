@@ -15,6 +15,7 @@ import { assertLocalEmbeddingRuntime, bindLocalEmbeddingRuntime, refreshLocalInf
 import type { WindowsBackgroundAdmission } from '../../permissions/windows-background-features.js';
 import type { MemoryEmbeddingPurpose } from '../../memory/retrieval/embedding-provider.js';
 import { runMemoryWorker, type OnInferenceAdmission } from '../../main/memory-map/worker-client-win32.js';
+import { createMxcRetrievalSession } from '../../main/memory-map/inference-child-win32.js';
 import { BuildRegistry } from '../../main/memory-map/build-registry-win32.js';
 import { LocalModelManager, MemoryModelError, registerModelBuild } from '../../main/memory-map/model-manager-win32.js';
 import { createModelDownload } from '../../main/memory-map/model-download-win32.js';
@@ -55,7 +56,7 @@ export interface MemoryMapRuntime {
   readSource(id: string, rawScope: unknown, contentRevision: string): NoteEntry | undefined;
   /** Memory retrieval's local embeddings: the same verified model, admission and inference route as the memory map. */
   embedForRetrieval(texts: string[], signal: AbortSignal, purpose: MemoryEmbeddingPurpose): Promise<number[][]>;
-  /** Nothing is kept warm on Windows: each request runs in its own child, whose exit is confirmed before its result. */
+  /** Refuse pending retrieval and stop the offline child on disable or shutdown. */
   releaseRetrieval(): void;
 }
 
@@ -76,6 +77,15 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
     return bindLocalEmbeddingRuntime(() => localRuntime(admission)).assertStillValid;
   };
   const registry = new BuildRegistry();
+  let retrievalGeneration = 0;
+  let retrievalSession: ReturnType<typeof createMxcRetrievalSession> | undefined;
+  const releaseRetrieval = () => {
+    retrievalGeneration++;
+    retrievalSession?.stop();
+  };
+  const assertRetrievalEnabled = () => {
+    if (deps.settingsService.get('features')?.memoryRetrievalEmbeddings !== true) throw new MemoryMapHostError('request-stale');
+  };
   let modelGeneration = 0;
   let settingsGeneration = 0;
   let settingsWrite: Promise<unknown> = Promise.resolve();
@@ -110,14 +120,18 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       throw error;
     }
   };
-  const validatedModelPath = async (signal: AbortSignal, onAdmission?: OnInferenceAdmission) => {
+  const validatedModel = async (signal: AbortSignal) => {
     const admission = await refreshLocalInferenceAdmission();
     signal.throwIfAborted();
-    const { assertStillValid } = bindLocalEmbeddingRuntime(() => localRuntime(admission));
+    const { route, assertStillValid } = bindLocalEmbeddingRuntime(() => localRuntime(admission));
     if (!deps.settingsService.get('memoryEmbedding')?.localModelPath) throw new MemoryMapHostError('model-unconfigured');
     const folder = await model.validatedPath(signal);
     signal.throwIfAborted();
     assertStillValid();
+    return { folder, route, assertStillValid };
+  };
+  const validatedModelPath = async (signal: AbortSignal, onAdmission?: OnInferenceAdmission) => {
+    const { folder, assertStillValid } = await validatedModel(signal);
     onAdmission?.(assertStillValid);
     return folder;
   };
@@ -143,6 +157,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
     assertCurrentModelRequest(generation);
     localRuntime(admission);
     registry.stopAll('model');
+    releaseRetrieval();
     return start(status => {
       if (validateHostRendererSender(event)) sendToWebContents(event.sender, CHANNELS.memoryMap.modelProgress, status);
     });
@@ -291,11 +306,24 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       if (error instanceof ManagedExitUnconfirmedError || error instanceof MxcProcessCleanupError) return 'local-runtime-unavailable';
       return error instanceof MemoryModelError || error instanceof MemoryMapHostError ? error.code : undefined;
     },
-    releaseRetrieval: () => {},
-    embedForRetrieval: async (texts, signal) => {
-      const folder = await validatedModelPath(signal);
+    releaseRetrieval,
+    embedForRetrieval: async (texts, signal, purpose) => {
+      const generation = retrievalGeneration;
+      const { folder, route, assertStillValid } = await validatedModel(signal);
+      if (generation !== retrievalGeneration) throw new MemoryMapHostError('request-stale');
+      signal.throwIfAborted();
+      assertStillValid();
       const releaseModel = registerModelBuild(folder);
       try {
+        if (route === 'mxc') {
+          retrievalSession ??= createMxcRetrievalSession(assertRetrievalEnabled);
+          const vectors = await retrievalSession.run<number[][]>(folder, { kind: 'embed-batch', texts, jobId: randomUUID() }, signal, purpose);
+          if (generation !== retrievalGeneration) throw new MemoryMapHostError('request-stale');
+          assertStillValid();
+          return vectors;
+        }
+        // An explicitly enabled host process remains single-use.
+        retrievalSession?.stop();
         let assertInference: (() => void) | undefined;
         const vectors = await runMemoryWorker<number[][]>(folder, { kind: 'embed-batch', texts, jobId: randomUUID() }, signal, undefined,
           (assertStillValid) => { assertInference = assertStillValid; }, undefined, localInferencePreference);
