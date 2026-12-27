@@ -143,11 +143,12 @@ export class WindowsSessionRepository extends SessionRepository {
         if (policy === "paused") return { unanswered: "off" };
         return { unanswered: policy === "inactive" && readPolicy() !== "inactive" ? "busy" : "unavailable" };
       }
-      const result = super.searchSessions(query, options);
+      let unavailable = false;
+      const result = super.searchSessions(query, options, () => { unavailable = true; });
       onAdmission?.(() => {
         if (revision !== this.searchSourceRevision || this.searchSourceWrites !== 0 || admit() !== policy) throw new Error("Session search authorization changed");
       });
-      return result;
+      return unavailable && !result.length ? { unanswered: "unavailable" as const } : result;
     });
   }
 

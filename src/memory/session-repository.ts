@@ -53,7 +53,7 @@ import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
-import { scanMatchingJsonlLines } from "./session-jsonl.js";
+import { scanMatchingJsonlLines, scanMatchingLinesForDisplay } from "./session-jsonl.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import { type ArchivedHistory, historyCursor, historyRevision, isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
 import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
@@ -1051,7 +1051,8 @@ export class SessionRepository {
     this.searchIndex.close();
   }
 
-  searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
+  searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
+    onUnavailable?: () => void): SessionSearchEntry[] {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
     // Display unwrapped titles and snippets while keeping the raw source tags searchable.
@@ -1060,7 +1061,7 @@ export class SessionRepository {
       routineId: options.routineId,
       projectRoot: options.projectRoot,
       includeUnscoped: options.includeUnscoped,
-    }))?.map((hit) => ({
+    }, onUnavailable))?.map((hit) => ({
       ...hit,
       ...(hit.title ? { title: unwrapStagedText(hit.title, t) } : {}),
       matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),
@@ -1369,6 +1370,19 @@ export class SessionRepository {
     return this.loadSessionMetadata(sessionId);
   }
 
+  // One index row requires a single text value. Never scan a paged source in a
+  // synchronous rebuild or let an old full-text row stand in for it.
+  private sessionSearchInput(sessionId: string, metadata: SessionMetadata | null, messages?: unknown[]) {
+    if (this.isLargeSession(sessionId)) {
+      return {
+        sessionId, unavailable: true, content: "", timestamp: "",
+        sessionKind: metadata?.sessionKind ?? "main", routineId: metadata?.routineId, projectRoot: metadata?.projectRoot,
+      } satisfies IndexedSessionInput;
+    }
+    const rows = messages ?? this.loadSession(sessionId);
+    return rows && this.buildIndexInput(sessionId, rows, metadata);
+  }
+
   // Only persisted rows can be reused on rename. Live tool output may have been stripped on disk.
   protected writeSessionSearchRow(sessionId: string, messages?: unknown[]): boolean {
     const metadata = this.readSessionMetadataForSearch(sessionId);
@@ -1379,8 +1393,7 @@ export class SessionRepository {
     // The index may have been replaced between operations while the transcript stayed unchanged.
     if (projection && this.lastProjection === projection && this.searchIndex.hasSession(sessionId)) return true;
     this.lastProjection = undefined;
-    const rows = messages ?? this.loadSession(sessionId);
-    const input = rows && this.buildIndexInput(sessionId, rows, metadata);
+    const input = this.sessionSearchInput(sessionId, metadata, messages);
     if (!input) return this.searchIndex.deleteSessionAdmitted(sessionId);
     if (!this.searchIndex.upsertSessionAdmitted(input)) return false;
     this.lastProjection = projection;
@@ -1395,9 +1408,7 @@ export class SessionRepository {
     for (const file of this.listSessionJsonlFiles().sort()) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
-      const messages = this.loadSession(sessionId);
-      if (!Array.isArray(messages)) continue;
-      const input = this.buildIndexInput(sessionId, messages, this.readSessionMetadataForSearch(sessionId));
+      const input = this.sessionSearchInput(sessionId, this.readSessionMetadataForSearch(sessionId));
       if (input) yield input;
     }
   }
@@ -1459,10 +1470,8 @@ export class SessionRepository {
       for (const file of sessionFiles) {
         const stem = file.replace(".jsonl", "");
         if (!UUID_RE.test(stem)) continue;
-        const messages = this.loadSession(stem);
-        if (!Array.isArray(messages)) continue;
         // Keep one index handle across the bulk rebuild.
-        const input = this.buildIndexInput(stem, messages);
+        const input = this.sessionSearchInput(stem, this.readSessionMetadataForSearch(stem));
         if (input) this.searchIndex.upsertSession(input);
         else this.searchIndex.deleteSession(stem);
       }
@@ -1535,6 +1544,14 @@ export class SessionRepository {
   listScheduleRunRecords(sessionId: string): ScheduleRunRecord[] {
     if (!isValidSessionId(sessionId)) return [];
     return this.readScheduleRunRecords(join(this.sessionsDir, `${sessionId}.jsonl`)) ?? [];
+  }
+
+  async listDisplayedScheduleRuns(sessionId: string): Promise<ScheduleRunRecord[]> {
+    if (!this.isLargeSession(sessionId)) return this.listScheduleRunRecords(sessionId);
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    const records: ScheduleRunRecord[] = [];
+    await scanMatchingLinesForDisplay(path, SCHEDULE_RUN_MARKER, line => collectScheduleRun(line, records));
+    return records;
   }
 
   async appendScheduleRunRecord(sessionId: string, title: string, run: RoutineRun): Promise<boolean> {

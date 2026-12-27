@@ -40,6 +40,7 @@ function isIndexCorruption(error: unknown): boolean {
 export interface IndexedSessionInput {
   sessionId: string;
   content: string;
+  unavailable?: boolean;
   // Use transcript mtime for conversation timestamps; rebuild time must not make old sessions appear new.
   timestamp: string;
   sessionKind: SessionKind;
@@ -116,9 +117,11 @@ const INSERT_SESSION_ROW = `INSERT INTO sessions_fts
   (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
   VALUES (?, ?, ?, ?, ?, ?, ?)`;
 
-function insertSessionRow(insert: BetterSqlite3.Statement, input: IndexedSessionInput): number | bigint {
-  return insert.run(input.sessionId, input.content, input.timestamp, input.sessionKind,
+function insertSessionRow(db: BetterSqlite3.Database, insert: BetterSqlite3.Statement, input: IndexedSessionInput): number | bigint {
+  const rowid = insert.run(input.sessionId, input.content, input.timestamp, input.sessionKind,
     input.routineId ?? "", input.projectRoot ?? "", input.title ?? "").lastInsertRowid;
+  if (input.unavailable) db.prepare("INSERT INTO session_search_gaps (sessionId, sourceRow) VALUES (?, ?)").run(input.sessionId, rowid);
+  return rowid;
 }
 
 // Keep each database instance bound to its owning manager's namespace.
@@ -159,7 +162,8 @@ export class SessionSearchIndex {
           projectRoot UNINDEXED,
           title UNINDEXED,
           tokenize='trigram'
-        );`,
+        );
+        CREATE TABLE IF NOT EXISTS session_search_gaps (sessionId TEXT PRIMARY KEY, sourceRow INTEGER NOT NULL);`,
       );
       this.db = db;
       try {
@@ -241,7 +245,7 @@ export class SessionSearchIndex {
   }
 
   // Match three-plus code points with escaped trigram FTS, two with escaped LIKE, and reject shorter queries.
-  query(rawQuery: string, options: SessionSearchIndexQueryOptions = {}): SessionSearchIndexHit[] {
+  query(rawQuery: string, options: SessionSearchIndexQueryOptions = {}, onUnavailable?: () => void): SessionSearchIndexHit[] {
     if (!this.db) return [];
     const trimmed = rawQuery.trim();
     const cpLen = codePointLength(trimmed);
@@ -270,6 +274,7 @@ export class SessionSearchIndex {
           params.push(options.projectRoot);
         }
       }
+      const scopeSize = params.length;
       let matchedMessageExpr: string;
       if (useLike) {
         // Check scope first. SQLite LIKE already folds ASCII just like lower(), without copying each transcript.
@@ -296,6 +301,12 @@ export class SessionSearchIndex {
         sessionKind: SessionKind;
         matchedMessage: string;
       }>;
+      // Reuse the same admitted connection and scope. A missed search can be
+      // inconclusive, but a gap must never hide matches from other sessions.
+      if (!rows.length && onUnavailable && this.db.prepare(`
+        SELECT 1 FROM session_search_gaps g CROSS JOIN sessions_fts f
+        WHERE f.rowid = g.sourceRow AND f.sessionId = g.sessionId AND ${clauses.slice(0, -1).join(" AND ") || "1"} LIMIT 1
+      `).get(...params.slice(0, scopeSize))) onUnavailable();
       return rows.map((row) => ({
         sessionId: row.sessionId,
         ...(row.title ? { title: row.title } : {}),
@@ -347,11 +358,11 @@ export class SessionSearchIndex {
     const db = this.db;
     if (!db) throw new Error("search index must be open for rebuild");
     db.transaction(() => {
-      db.exec("DELETE FROM sessions_fts");
+      db.exec("DELETE FROM sessions_fts; DELETE FROM session_search_gaps");
       const insert = db.prepare(INSERT_SESSION_ROW);
       let expectedRows = 0;
       for (const input of inputs) {
-        insertSessionRow(insert, input);
+        insertSessionRow(db, insert, input);
         expectedRows += 1;
       }
       const actualRows = this.rowCount({ onCorruption: "throw" });
@@ -367,7 +378,8 @@ export class SessionSearchIndex {
     try {
       const rowid = db.transaction(() => {
         db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(input.sessionId);
-        return insertSessionRow(db.prepare(INSERT_SESSION_ROW), input);
+        db.prepare("DELETE FROM session_search_gaps WHERE sessionId = ?").run(input.sessionId);
+        return insertSessionRow(db, db.prepare(INSERT_SESSION_ROW), input);
       })();
       this.lastRow = { sessionId: input.sessionId, rowid };
       return true;
@@ -380,7 +392,11 @@ export class SessionSearchIndex {
   deleteSessionAdmitted(sessionId: string): boolean {
     if (!this.db) return false;
     try {
-      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
+      const db = this.db;
+      db.transaction(() => {
+        db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
+        db.prepare("DELETE FROM session_search_gaps WHERE sessionId = ?").run(sessionId);
+      })();
       return true;
     } catch (err) {
       log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);

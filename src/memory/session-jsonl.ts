@@ -1,5 +1,6 @@
 import { hash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, statSync, type BigIntStats } from "node:fs";
+import { openReadOnlyFile } from "../shared/ave-home-authority.js";
 
 const CHUNK_BYTES = 1024 * 1024;
 // A single decoded record must fit in memory. A resource limit is never a malformed line.
@@ -81,13 +82,39 @@ function scanChunks(path: string, cursor: number, visitor: ScanHooks,
 /** Decode sparse candidates only. Keep a marker-sized overlap and the start offset of the unfinished line.
  * A matching line spanning blocks can be read back from the same verified descriptor without buffering unrelated rows. */
 export function scanMatchingJsonlLines(path: string, marker: string, visit: (line: string) => void): void {
+  scanChunks(path, 0, {}, matchingLines(marker, visit));
+}
+
+/** Yield between blocks so opening a conversation does not wait for the schedule scan. */
+export async function scanMatchingLinesForDisplay(path: string, marker: string, visit: (line: string) => void) {
+  const accept = matchingLines(marker, visit);
+  const file = await openReadOnlyFile(path);
+  try {
+    const version = await file.stat({ bigint: true });
+    const size = Number(version.size);
+    if (!version.isFile() || !Number.isSafeInteger(size)) throw new Error("Invalid session source");
+    const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
+    for (let offset = 0; offset < size;) {
+      const { bytesRead } = await file.read(buffer, 0, Math.min(size - offset, CHUNK_BYTES), offset);
+      if (!bytesRead) throw new Error("Session source changed during scan");
+      accept(buffer.subarray(0, bytesRead), offset, offset + bytesRead === size, file.fd);
+      offset += bytesRead;
+    }
+    checkVersion(version, await file.stat({ bigint: true }));
+    checkVersion(version, statSync(path, { bigint: true }));
+  } finally {
+    await file.close();
+  }
+}
+
+function matchingLines(marker: string, visit: (line: string) => void) {
   const needle = Buffer.from(marker);
   if (!needle.length || needle.length > CHUNK_BYTES || needle.includes(10)) throw new RangeError("Invalid session line marker");
   const overlap = needle.length - 1;
   let suffix = Buffer.alloc(0);
   let rowStart = 0;
   let pending = false;
-  scanChunks(path, 0, {}, (data, offset, last, fd) => {
+  return (data: Buffer, offset: number, last: boolean, fd: number) => {
     const split = suffix.length > 0 && Buffer.concat([suffix, data.subarray(0, overlap)]).includes(needle);
     let hit = pending || split ? 0 : data.indexOf(needle);
     while (hit !== -1) {
@@ -112,7 +139,7 @@ export function scanMatchingJsonlLines(path: string, marker: string, visit: (lin
     const newline = data.lastIndexOf(10);
     if (newline !== -1) rowStart = offset + newline + 1;
     suffix = Buffer.from(data.subarray(Math.max(0, data.length - overlap)));
-  });
+  };
 }
 
 /** Only resume at a verified LF. An unterminated row is provisional even when it already parses. */
