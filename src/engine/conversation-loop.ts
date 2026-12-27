@@ -11,6 +11,7 @@ import { promptCacheLifetimeMs } from "./llm/vercel/prompt-cache.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
 import { ToolExecutor } from "../tools/executor.js";
+import type { Tool } from "../tools/base.js";
 import type { ConversationAnswers, SessionFolderGrant } from "../tools/executor-contract.js";
 import { endShellSession } from "../tools/shell-tools.js";
 import { disposeSessionFileReads } from "../tools/file-read-state.js";
@@ -1317,8 +1318,15 @@ export class ConversationLoop {
       : result;
   }
 
+  // Keep provenance off the serialized definition and only while the request still owns it.
+  private readonly schemaTools = new WeakMap<ToolSchema, Tool>();
+
   rebuildToolSchemas(scope: ToolScope): ToolSchema[] {
     const schemas = rebuildToolSchemas(this.deps.toolRegistry, scope);
+    for (const schema of schemas) {
+      const tool = this.deps.toolRegistry.findByName(schema.name);
+      if (tool) this.schemaTools.set(schema, tool);
+    }
     // A route whose model cannot take image input is not offered image-only tools; its estimates count the same list.
     return currentRouteRefusesImageInput(this)
       ? schemas.filter((schema) => this.deps.toolRegistry.findByName(schema.name)?.requiresImageInput !== true)
@@ -1331,7 +1339,7 @@ export class ConversationLoop {
     projection: RequestInputProjection | null,
     lookedUpToolNames: readonly string[] = [],
   ): ToolExposureMetrics {
-    return buildToolExposureMetrics(this.deps.toolRegistry, scope, toolSchemas, projection, lookedUpToolNames);
+    return buildToolExposureMetrics(this.deps.toolRegistry, scope, toolSchemas, projection, lookedUpToolNames, this.schemaTools);
   }
 
   buildProviderRequestDiagnostics(

@@ -2,6 +2,7 @@
 // Registered app-only tools must neither appear nor count toward model exposure.
 import { isLLMVendor, type GenericMessage, type ToolSchema } from "../llm/types.js";
 import type { ToolRegistry } from "../../tools/registry.js";
+import type { Tool } from "../../tools/base.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { ToolSource } from "../../tools/types.js";
 import type { RequestInputProjection } from "../request-input-projection.js";
@@ -34,8 +35,16 @@ export function buildToolExposureMetrics(
     toolSchemas: ToolSchema[],
     projection: RequestInputProjection | null,
     lookedUpToolNames: readonly string[] = [],
+    schemaTools?: WeakMap<ToolSchema, Tool>,
   ): ToolExposureMetrics {
-    const loadedEntries = toolRegistry.getToolSchemasForScope(scope);
+    // Only reuse conversions for the exact tools that produced this request. Re-evaluate the
+    // current scope, including tools added, replaced or withheld since the request was built.
+    const converted = new Map<Tool, unknown>();
+    for (const schema of toolSchemas) {
+      const tool = schemaTools?.get(schema);
+      if (tool) converted.set(tool, schema.inputSchema);
+    }
+    const loadedEntries = toolRegistry.getToolSchemasForScope(scope, converted);
     // Builtins deferred for an absent surface are not plugin/external exposure; they stay out of these counts.
     const catalogEntries = toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin");
     const loadedToolSourceCounts = emptyToolSourceCounts();

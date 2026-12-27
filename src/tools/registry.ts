@@ -76,10 +76,10 @@ function schemaEntryForTool(tool: Tool, inputSchema: unknown): ToolSchemaEntry {
   };
 }
 
-function schemaEntryOrNull(tool: Tool): ToolSchemaEntry | null {
+function schemaEntryOrNull(tool: Tool, converted?: ReadonlyMap<Tool, unknown>): ToolSchemaEntry | null {
   // Warn and drop malformed schemas without failing the whole turn's tool scope.
   try {
-    return schemaEntryForTool(tool, tool.toJsonSchema());
+    return schemaEntryForTool(tool, converted?.has(tool) ? converted.get(tool) : tool.toJsonSchema());
   } catch (err) {
     log.warn(`toJsonSchema failed for '${tool.name}': %s`, (err as Error).message);
     return null;
@@ -522,9 +522,10 @@ export class ToolRegistry {
   }
 
   /** The tool list of a request. It depends on the run alone, never on what the conversation looked up. */
-  getToolSchemasForScope(scope: ToolOfferScope): ToolSchemaEntry[] {
+  getToolSchemasForScope(scope: ToolOfferScope, converted?: ReadonlyMap<Tool, unknown>): ToolSchemaEntry[] {
     const entries = this.offeredInScope(scope).filter((tool) => !isHeldBack(tool, scope))
-      .map((tool) => schemaEntryOrNull(tool)).filter((entry): entry is ToolSchemaEntry => entry !== null);
+      .map((tool) => schemaEntryOrNull(tool, converted))
+      .filter((entry): entry is ToolSchemaEntry => entry !== null);
     if (!scope.holdBuiltins || scope.loadedToolNames || scope.deferral !== false) return entries;
     // Reconnecting servers can register in a different order. Keep the builtin order and give the
     // external definitions and their system-prompt source lines the same locale-independent order.
