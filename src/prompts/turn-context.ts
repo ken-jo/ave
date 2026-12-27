@@ -40,6 +40,27 @@ function clearedText(key: string): string | undefined {
   return listed && `The earlier list of ${neutralizeFenceClose(key.slice(at + 1), "turn-context")} ${listed} no longer applies.`;
 }
 
+// A reconnect may reorder the same tools. Compare only the two single-line
+// entry formats produced by toolSourceLines. Never reorder the text sent or stored.
+function isReorderedServerList({ key, text }: TurnContextItem, previous: string | undefined): boolean {
+  if (!key.startsWith("toolCatalog:mcp:") || !previous || previous.length !== text.length) return false;
+  const start = `<tool-catalog>\n### ${key.slice("toolCatalog:".length)}\n`;
+  const end = "\n</tool-catalog>";
+  if (!text.startsWith(start) || !previous.startsWith(start) || !text.endsWith(end) || !previous.endsWith(end)) return false;
+  const before = previous.slice(start.length, -end.length).split("\n");
+  const after = text.slice(start.length, -end.length).split("\n");
+  if (before.length !== after.length || before.length < 2) return false;
+  const sameEntries = (left: string[], right: string[], format: RegExp) => {
+    if (left.length !== right.length || !left.every(entry => format.test(entry))) return false;
+    right.sort();
+    return left.sort().every((entry, i) => entry === right[i]);
+  };
+  if (before.length === 2 && before[0] === after[0] && !before[0]?.startsWith("- **")) {
+    return sameEntries((before[1] ?? "").split(", "), (after[1] ?? "").split(", "), /^[a-zA-Z0-9_.-]+$/);
+  }
+  return sameEntries(before, after, /^- \*\*[a-zA-Z0-9_.-]+\*\*: /);
+}
+
 export interface RenderedTurnContext {
   /** The block to send, or undefined when nothing changed. */
   text: string | undefined;
@@ -60,7 +81,8 @@ export function renderTurnContext(
   const present = new Set<string>();
   for (const item of items) {
     present.add(item.key);
-    if (!item.perTurn && baseline[item.key] === item.text) continue;
+    const previous = baseline[item.key];
+    if (!item.perTurn && (previous === item.text || isReorderedServerList(item, previous))) continue;
     // Item text carries untrusted data (memory, app context, server guidance); it must not close the block early.
     lines.push(neutralizeFenceClose(item.text, "turn-context"));
     if (!item.perTurn) emitted[item.key] = item.text;

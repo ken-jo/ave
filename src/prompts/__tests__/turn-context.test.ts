@@ -12,6 +12,32 @@ const TITLE: TurnContextItem = { key: "title", text: "Current session title: \"R
 const MEMORY: TurnContextItem = { key: "memory", text: "<ave-user-memory>\nnote A\n</ave-user-memory>" };
 
 describe("renderTurnContext", () => {
+  it.each([
+    ["- **a**: First", "- **b**: Second", "\n"],
+    ["a", "b", ", "],
+  ] as const)("retains the first order of an unchanged server list starting with %s", (a, b, separator) => {
+    const list = (...rows: string[]) => ({
+      key: "toolCatalog:mcp:local",
+      text: ["<tool-catalog>", "### mcp:local", ...(separator === ", " ? ["Names only"] : []), rows.join(separator), "</tool-catalog>"].join("\n"),
+    });
+    const first = list(b, a);
+    const original = renderTurnContext([first]);
+    expect(original.emitted).toEqual({ [first.key]: first.text });
+    expect(original.text).toContain(first.text);
+    expect(renderTurnContext([list(a, b)], original.emitted)).toEqual({ text: undefined, emitted: {} });
+    for (const changed of [list(a, `${b}2`), list(a, b.replace("b", "c")), list(b), list(a, a), list(b, a, a)]) {
+      expect(renderTurnContext([changed], original.emitted).emitted).toEqual({ [changed.key]: changed.text });
+    }
+    expect(renderTurnContext([{ ...list(a, b), perTurn: true }], original.emitted).text).toContain(list(a, b).text);
+    expect(renderTurnContext([], original.emitted).emitted).toEqual({ [first.key]: "" });
+    expect(renderTurnContext([list(a, b)], {}).text).toContain(list(a, b).text);
+  });
+
+  it("keeps order significant outside server tool listings", () => {
+    const item = { key: "skills:mcp:local", text: "a\nb" };
+    expect(renderTurnContext([item], { [item.key]: "b\na" }).text).toContain(item.text);
+  });
+
   it("does not call a first block partial because skill memory, which shares the state, was written", () => {
     const rendered = renderTurnContext([DATE, TITLE], turnContextBaseline({ skillMemory: "<ave-skill-memory>x</ave-skill-memory>" }));
     expect(rendered.text).toContain(DATE.text);
