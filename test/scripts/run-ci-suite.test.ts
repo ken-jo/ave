@@ -349,7 +349,9 @@ describe("CI test selection fallbacks", () => {
       expect(files.length).toBeGreaterThan(count);
       const sequencer = new CiVitestSequencer(context);
       const byCount = new BaseSequencer(context);
-      const times = JSON.parse(readFileSync(resolve(root, "config/linux-test-times.json"), "utf8")).files as Record<string, number>;
+      const { files: times, scriptTestWeightMs } = JSON.parse(readFileSync(resolve(root, "config/linux-test-times.json"), "utf8")) as {
+        files: Record<string, number>; scriptTestWeightMs: number;
+      };
       const weight = (specs: typeof files) => specs.reduce((sum, spec) => {
         const path = spec.moduleId.slice(root.length + 1).replaceAll("\\", "/");
         return sum + (times[path] ?? 0) + 1000;
@@ -371,6 +373,10 @@ describe("CI test selection fallbacks", () => {
       expect(combined).toEqual(keys(files));
       expect(new Set(combined).size).toBe(combined.length);
       expect(Math.max(...weightedLoads)).toBeLessThan(Math.max(...countLoads));
+      // The script step runs once, on shard one. Balance the combined loads to within one fallback suite.
+      expect(scriptTestWeightMs).toBeGreaterThan(0);
+      const combinedLoads = weightedLoads.map((load, index) => index === 0 ? load + scriptTestWeightMs : load);
+      expect(Math.max(...combinedLoads) - Math.min(...combinedLoads)).toBeLessThanOrEqual(1000);
 
       const affected = { mode: "affected" as const, reason: "traced", tests: files.slice(0, 501)
         .map(spec => spec.moduleId.slice(root.length + 1).replaceAll("\\", "/")) };
