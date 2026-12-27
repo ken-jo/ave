@@ -262,6 +262,7 @@ it("edits a missing proposal project explicitly and reviews the new project by n
   fireEvent.change(scope, { target: { value: project.projectRoot } });
   fireEvent.click(review);
   expect(await dialog.findByText(t("workflowTemplates.projectScope", { project: project.projectName }), { selector: "p" })).toBeVisible();
+  expect(dialog.getAllByText(t("workflowTemplates.confirmationDescription"))).toHaveLength(1);
   expect(element.textContent).not.toContain("/private/");
   expect(draftWorkflowTemplate).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({
     scope: { kind: "project", projectRoot: project.projectRoot },

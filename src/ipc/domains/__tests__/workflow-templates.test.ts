@@ -498,10 +498,10 @@ it("keeps a changed proposal as a draft if the selected project disappears befor
       const { draft } = await store.get(template.id);
       if (!draft) throw new Error("Missing reviewed draft");
       const input = { expectedGraphHash: draft.graphHash, expectedDraftRevision: draft.revision };
-      const confirm = store.confirmDraft.bind(store);
+      const saveReviewedDraft = store.confirmDraft.bind(store);
       vi.spyOn(store, "confirmDraft").mockImplementationOnce((...args) => {
         resolve.mockReturnValue({ authorized: false, project: null });
-        return confirm(...args);
+        return saveReviewedDraft(...args);
       });
       expect(await confirmTemplateWithGesture(event, template.id, input)).toEqual({ ok: false, error: "scope-not-authorised" });
       expect(await store.get(template.id)).toMatchObject({ draft: { scope }, versions: [] });

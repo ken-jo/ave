@@ -118,7 +118,7 @@ function Proposal({ id }: { id: string }) {
         <DialogContent ref={dialog} size={editing ? "2xl" : "lg"} onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }}>
           <DialogHeader>
             <DialogTitle>{proposal ? revealHiddenCharacters(proposal.draft.name, { lineBreaks: true }) : t("workflowTemplates.review")}</DialogTitle>
-            <DialogDescription>{t("workflowTemplates.confirmationDescription")}</DialogDescription>
+            <DialogDescription>{t(editing ? "workflowTemplates.editProposal" : "workflowTemplates.confirmationDescription")}</DialogDescription>
           </DialogHeader>
           {proposal && editing ? (
             <WorkflowDraftReview api={window.aveApi} templateId={null} initialDraft={proposal.draft} projects={projects}
