@@ -3,7 +3,7 @@ import { act, fireEvent, render, renderHook, waitFor } from "@testing-library/re
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../helpers.js";
 import { makeMockAveApi } from "../mock-ave-api.js";
-import type { SavedChatHistory } from "../../../src/shared/chat-history-types.js";
+import type { RefusedChatHistory, SavedChatHistory } from "../../../src/shared/chat-history-types.js";
 import { EarlierMessagesButton } from "../../../src/ui/renderer/components/ChatTranscript.js";
 import { useChatState } from "../../../src/ui/renderer/hooks/use-chat-state.js";
 import { useCurrentSession } from "../../../src/ui/renderer/hooks/use-sessions.js";
@@ -28,13 +28,66 @@ async function mount() {
       if (!chat.earlierMessages) throw new Error("Expected earlier messages");
       return chat.earlierMessages.load();
     };
-    return { ...chat, loadEarlier, open: (id: string) => session.handleLoadSession(id, chat.applyLoadedSession) };
+    return { ...chat, openingSession: session.openingSession, loadEarlier, open: (id: string) => session.handleLoadSession(id, chat.applyLoadedSession) };
   });
   await waitFor(() => expect(result.current.entries).toHaveLength(2));
   return { result, history, emitChatStream, api };
 }
 
 describe("earlier conversation turns", () => {
+  it("shows a pending open only during the read, including a failed initial read that keeps input locked", async () => {
+    const { api } = makeMockAveApi();
+    const initial = deferred<RefusedChatHistory>();
+    const bound = api as unknown as AveApi;
+    vi.spyOn(bound, "chatGetHistory").mockReturnValueOnce(initial.promise);
+    const { result } = renderHook(() => useCurrentSession(bound));
+    expect(result.current.openingSession).toBe(true);
+    await act(async () => initial.resolve({ ok: false, error: "chat-group-closed" }));
+    expect(result.current.openingSession).toBe(false);
+    expect(result.current.sessionChangePending).toBe(true);
+  });
+
+  it("tracks a delayed switch until the selected conversation is applied", async () => {
+    const { result, history } = await mount();
+    const pending = deferred<SavedChatHistory>();
+    history.mockReturnValueOnce(pending.promise);
+    await act(async () => { void result.current.open("two"); });
+    expect(result.current.openingSession).toBe(true);
+    await act(async () => pending.resolve(page(4)));
+    expect(result.current.openingSession).toBe(false);
+  });
+
+  it("keeps progress out of transcript rows and clears it before the model starts", async () => {
+    const { result, emitChatStream } = await mount();
+    const original = result.current.entries;
+    act(() => { result.current.beginStreamingRequest(); });
+    for (const stage of ["reading", "planning", "summarizing", "merging", "archiving", "ready"] as const) {
+      const progress = stage === "summarizing" ? { stage, current: 2, total: 3 } : { stage };
+      act(() => emitChatStream({ type: "resume_progress", streamId: 5, ...progress }));
+      expect(result.current.resumeProgress).toEqual(progress);
+      expect(result.current.entries).toBe(original);
+    }
+    act(() => emitChatStream({ type: "text_delta", streamId: 5, text: "answer" }));
+    expect(result.current.resumeProgress).toBeUndefined();
+  });
+
+  it.each(["interrupt", "switch", "error", "done"])("drops progress and ignores old frames on %s", async (cause) => {
+    const { result, emitChatStream } = await mount();
+    const frame = { type: "resume_progress", streamId: 3, stage: "reading" } as const;
+    act(() => {
+      result.current.beginStreamingRequest();
+      emitChatStream(frame);
+    });
+    expect(result.current.resumeProgress?.stage).toBe("reading");
+    act(() => {
+      if (cause === "interrupt") result.current.markLastAssistantInterrupted();
+      else if (cause === "switch") result.current.applyLoadedSession([]);
+      else emitChatStream({ type: cause, streamId: 3 });
+      emitChatStream(frame);
+    });
+    expect(result.current.resumeProgress).toBeUndefined();
+  });
+
   it("restores a live cursor, coalesces demand and keeps the newest row identity", async () => {
     const { result, history } = await mount();
     const tail = result.current.entries;
@@ -123,7 +176,11 @@ describe("earlier conversation turns", () => {
     current.scrollTop = 20;
     fireEvent.scroll(current);
     expect(load).toHaveBeenCalledTimes(1);
+    rerender(<EarlierMessagesButton viewport={{ current }} history={{ status: "loading", load }} />);
+    expect(getByRole("button")).toBeDisabled();
+    expect(getByRole("button").querySelector("[data-loader]")).toBeTruthy();
     rerender(<EarlierMessagesButton viewport={{ current }} history={{ status: "failed", load }} />);
+    expect(getByRole("button").querySelector("[data-loader]")).toBeNull();
     fireEvent.wheel(current, { deltaY: -80 });
     expect(load).toHaveBeenCalledTimes(1);
     fireEvent.click(getByRole("button"));

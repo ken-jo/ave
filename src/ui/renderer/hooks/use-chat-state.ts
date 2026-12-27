@@ -31,6 +31,7 @@ import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { formatIpcError, resolveIpcErrorKey } from "../format-ipc-error.js";
 import type { LiveChatHistory } from "../../../shared/chat-history-types.js";
+import type { ResumeProgress } from "../../../shared/compact-status.js";
 import type { AveApi } from "../types.js";
 import { RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
 import { suggestedRepliesStore } from "./use-suggested-replies.js";
@@ -77,14 +78,24 @@ export function useChatState(
   const { earlierMessages, reset: resetHistoryPage, cancel: cancelHistoryRead, afterTurn } =
     useEarlierMessages(api, prependHistory, initialHistory);
   const [streaming, updateStreaming] = useState(false);
+  // Progress precedes the first model round. Keep it out of entries, exports and replay.
+  const [resumeProgress, publishResumeProgress] = useState<ResumeProgress>();
+  const resuming = useRef(false);
+  const setResumeProgress = useCallback((progress: ResumeProgress | undefined) => {
+    // The first response frame clears the notice. Later tokens need no state update.
+    if (!progress && !resuming.current) return;
+    resuming.current = Boolean(progress);
+    publishResumeProgress(progress);
+  }, []);
   const streamingRef = useRef(false);
   const isStreaming = useCallback(() => streamingRef.current, []);
   const setStreaming = useCallback((active: boolean) => {
+    if (!active) setResumeProgress(undefined);
     if (active) cancelHistoryRead();
     else if (streamingRef.current) void afterTurn();
     streamingRef.current = active;
     updateStreaming(active);
-  }, [cancelHistoryRead, afterTurn]);
+  }, [cancelHistoryRead, afterTurn, setResumeProgress]);
   /** True while a pre-turn auto-compact is running. */
   const [isCompacting, setIsCompacting] = useState(false);
   /** Retain compact triggerSource until notice/done so force-recover overrides can be labeled. */
@@ -117,6 +128,7 @@ export function useChatState(
     notices: ChatEntry[];
   } | null>(null);
   const releaseActiveStream = useCallback(() => {
+    setResumeProgress(undefined);
     activeReplay.current = null;
     clearTimeout(pendingDelta.current?.timer);
     pendingDelta.current = undefined;
@@ -130,7 +142,7 @@ export function useChatState(
     activeStreamIdRef.current = null;
     boundariesRef.current.clear();
     supersededStreamIdRef.current = null;
-  }, []);
+  }, [setResumeProgress]);
   const streamingRequestRef = useRef(0);
   const assistantRoundRef = useRef<AssistantRoundView | null>(null);
 
@@ -246,6 +258,7 @@ export function useChatState(
             );
             suggestions.reset();
             supersededStreamIdRef.current = null;
+            setResumeProgress(undefined);
             activeStreamIdRef.current = streamId;
             if (debugStreamEnabled) debugLog("stream", "activeStreamId:supersede", { streamId });
           } else if (!retiredToolEnd) {
@@ -262,6 +275,19 @@ export function useChatState(
       }
       if (pendingDelta.current && ev.type !== pendingDelta.current.type) flushStreamingText();
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, boundariesRef.current, setEntries, thoughtRef.current)) return;
+      if (ev.type === "resume_progress") {
+        if (ev.stage && (streamId === null || streamId !== supersededStreamIdRef.current)) {
+          setResumeProgress({
+            stage: ev.stage,
+            ...(ev.current !== undefined && { current: ev.current }),
+            ...(ev.total !== undefined && { total: ev.total }),
+          });
+        }
+        return;
+      }
+      if (resuming.current && (ev.type === "llm_status" || ev.type === "text_replaced" || ev.type === "text_delta"
+        || ev.type === "reasoning_delta" || ev.type === "assistant_round" || ev.type === "tool_start"
+        || ev.type === "compact_failed" || ev.type === "compact_started")) setResumeProgress(undefined);
       if (ev.replayState === "pending" && streamId !== null) {
         activeReplay.current = { streamId, requestId: streamingRequestRef.current, state: "pending", notices: [] };
         setStreaming(true);
@@ -420,7 +446,7 @@ export function useChatState(
         delete w.__aveChatStream;
       }
     };
-  }, [flushStreamingText, api, cancelHistoryRead, releaseActiveStream, setStreaming, suggestions]);
+  }, [flushStreamingText, api, cancelHistoryRead, releaseActiveStream, setStreaming, setResumeProgress, suggestions]);
 
   // Imperative method exposed to App.tsx — App owns the trigger-import
   // listener (it has access to handleAsk for the auto-fired chat
@@ -482,10 +508,11 @@ export function useChatState(
   /** Only mark the current tail turn interrupted; the abort initiator supplies the live badge and persisted metadata restores
    * it after reload. */
   const markLastAssistantInterrupted = useCallback(() => {
+    setResumeProgress(undefined);
     flushStreamingText();
     supersededStreamIdRef.current = activeStreamIdRef.current;
     setEntries(markTurnAssistantInterrupted);
-  }, [flushStreamingText]);
+  }, [flushStreamingText, setResumeProgress]);
   // The host refused the interrupting send at admission, so the turn it would have cut short is still running untouched.
   const unmarkLastAssistantInterrupted = useCallback(() => {
     supersededStreamIdRef.current = null;
@@ -797,6 +824,7 @@ export function useChatState(
   return {
     entries,
     streaming,
+    resumeProgress,
     isStreaming,
     ownStreamId,
     setStreaming,

@@ -25,6 +25,8 @@ export interface ChatContextValue {
   // Chat state
   entries: ChatEntry[];
   earlierMessages?: EarlierMessages;
+  openingSession?: boolean;
+  resumeProgress?: import("../../../shared/compact-status.js").ResumeProgress | undefined;
   streaming: boolean;
   editBusy: boolean;
   question: string;
