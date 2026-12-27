@@ -76,7 +76,9 @@ import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
 import { type CommandText, patternNameTest } from "./command-pattern-names.js";
 import { POWERSHELL_DRIVE_REMOVAL_REASON } from "./rules/powershell-exfiltration.js";
-import { CLONES_REPOSITORY, CREATES_REPOSITORY, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
+import { CLONES_REPOSITORY, CREATES_REPOSITORY, isGitSshRepository, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
+import { maskGitCommandForApproval } from "../shared/dlp.js";
+import { MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
 import { admitLocalRoute, isLocalityFailure, judgeOrRefuse, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
@@ -93,6 +95,34 @@ function maskExtensionStartArgsForDisplay(args: unknown, detections: Set<string>
     ...(maskArgsForDisplay(rest, detections) as Record<string, unknown>),
     starts: starts.map(({ id, ...row }) => ({ id, ...(maskArgsForDisplay(row, detections) as Record<string, unknown>) })),
   };
+}
+
+// Only direct, literal words common to both shells. Quotes may enclose a whole word.
+// Keep mixed syntax, multiple addresses and all other argument positions on ordinary masking.
+function gitRepositoryForCard(command: string): string | undefined {
+  if (command.length > MAX_LITERAL_COMMAND_LENGTH || !/^git(?:\.exe)?[ \t]/i.test(command)
+    || !command.includes("@") || command.indexOf("@") !== command.lastIndexOf("@")) return undefined;
+  const argv = command.split(/[ \t]+/).map(word => word.replace(/^(["'])(.*)\1$/, "$2"));
+  if (!argv.every(word => /^[\w./:@=+-]+$/.test(word))) return undefined;
+  const index = argv.findIndex(word => word.includes("@"));
+  return isGitSshRepository(argv, index) ? argv[index] : undefined;
+}
+
+// Exact host consent and the renderer must see the same command. Other surfaces retain ordinary masking.
+function maskToolCardArgs(request: ApprovalRequest, detections: Set<string>): unknown {
+  const args = request.args;
+  if (request.source === "builtin" && request.category === "tool" && request.toolCategory === "shell"
+    && (request.kind === undefined || request.kind === "tool") && (request.toolName === "bash" || request.toolName === "powershell")
+    && args && typeof args === "object" && !Array.isArray(args) && "command" in args && typeof args.command === "string") {
+    const repository = gitRepositoryForCard(args.command);
+    if (repository !== undefined) {
+      const { command, ...rest } = args;
+      const result = maskGitCommandForApproval(command, repository);
+      for (const hit of result.detections) detections.add(hit);
+      return { command: result.masked, ...(maskArgsForDisplay(rest, detections) as Record<string, unknown>) };
+    }
+  }
+  return maskArgsForDisplay(args, detections);
 }
 
 function maskApprovalPurposeForDisplay(
@@ -2342,7 +2372,7 @@ export class ApprovalGate implements ApprovalPort {
     if (isAborted()) return denyForAbortedTurn(fullReq, executionPlanAudit);
 
     if (shellDirectory !== undefined) {
-      const displayedArgs = maskArgsForDisplay(fullReq.args, new Set<string>());
+      const displayedArgs = maskToolCardArgs(fullReq, new Set<string>());
       const cwd = boundShellCwd ?? shellDirectory.binding.resolvedCwd;
       if ((oneShotPermitBinding !== undefined && canonicalStringify(displayedArgs) !== canonicalStringify(fullReq.args)) ||
           maskSensitiveData(cwd).masked !== cwd) {
@@ -2619,7 +2649,7 @@ export class ApprovalGate implements ApprovalPort {
               ...signedReq,
               args: fullReq.kind === "extension-start"
                 ? maskExtensionStartArgsForDisplay(fullReq.args, dlpHits)
-                : maskArgsForDisplay(fullReq.args, dlpHits),
+                : maskToolCardArgs(fullReq, dlpHits),
               ...(signedReq.approvalPurpose
                 ? {
                     approvalPurpose: maskApprovalPurposeForDisplay(

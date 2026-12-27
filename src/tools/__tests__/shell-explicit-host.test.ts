@@ -13,24 +13,25 @@ import { judgedAnswer, toolUseAnswer } from "../../__tests__/support/standing-an
 import { toolUseAction } from "../../permissions/pending-answer-policy.js";
 import { BashTool, BashToolInputSchema, PowerShellTool, PowerShellToolInputSchema } from "../shell-tools.js";
 import { approvalFailureOutcome } from "../pipeline/approval-outcome.js";
+import { maskArgsForDisplay } from "../../shared/approval-args-display.js";
 
 withSourceHostResources();
 
 const HOST_INPUT = { command: "printf approved > host-marker.txt", executionMode: "host" as const, justification: "Verify the explicitly requested host route", timeoutSeconds: 5 };
 const temporaryDirectories: string[] = [];
 const approvalDirectories: ReturnType<typeof createShellApprovalDirectory>[] = [];
-function prepare() {
+function prepare(toolName: "bash" | "powershell" = "bash", args = HOST_INPUT) {
   const cwd = mkdtempSync(join(tmpdir(), "host-shell-approval-"));
   temporaryDirectories.push(cwd);
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "fixture capability", confines: { filesystem: true, process: true, network: true } });
   const plan = getHostShellExecutionPlan("host");
-  const binding = buildHostShellExecutionPermitBinding({ plan, toolName: "bash", toolUseId: "host-once", rawInput: HOST_INPUT, executionCwd: cwd, extraAllowedDirectories: [] })!;
+  const binding = buildHostShellExecutionPermitBinding({ plan, toolName, toolUseId: "host-once", rawInput: args, executionCwd: cwd, extraAllowedDirectories: [] })!;
   const webContents = { send: vi.fn(), isDestroyed: () => false };
   const gate = new ApprovalGate(testSurface(webContents));
   const directory = createShellApprovalDirectory(binding);
   approvalDirectories.push(directory);
-  const request: ApprovalRequestInput = { id: "host-once", category: "tool", toolCategory: "shell", toolName: "bash", args: HOST_INPUT, source: "builtin", createdAt: Date.now(), reason: "Explicit host execution", allowedChoices: ["allow-once", "deny-once"], forceExplicit: true, hostShellExecutionPermitBinding: binding, processCwd: { directory } };
+  const request: ApprovalRequestInput = { id: "host-once", category: "tool", toolCategory: "shell", toolName, args, source: "builtin", createdAt: Date.now(), reason: "Explicit host execution", allowedChoices: ["allow-once", "deny-once"], forceExplicit: true, hostShellExecutionPermitBinding: binding, processCwd: { directory } };
   return { cwd, plan, binding, webContents, gate, request };
 }
 afterEach(async () => {
@@ -42,6 +43,39 @@ afterEach(async () => {
 
 
 describe("explicit host shell authorization", () => {
+  it.each(["bash", "powershell"] as const)("shows a literal Git SSH repository on the %s card only", async (toolName) => {
+    for (const command of [
+      "git clone git@example.invalid:me/repo.git",
+      "git remote add origin 'user@example.invalid:team/repo'",
+      "git fetch --prune git@example.invalid:project.git",
+    ]) {
+      const args = { ...HOST_INPUT, command };
+      const { gate, request, webContents } = prepare(toolName, args);
+      const pending = gate.requestAndWait(request);
+      const displayed = webContents.send.mock.calls.find(([channel]) => channel === IPC_APPROVAL_REQUEST)?.[1] as ApprovalRequest | undefined;
+      if (!displayed) throw new Error("Expected an exact shell approval card");
+      expect(displayed.args).toEqual(args);
+      expect(maskArgsForDisplay(args, new Set())).toMatchObject({ command: expect.stringContaining("***@example.invalid") });
+      gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: displayed.nonce, hmac: displayed.hmac }, testSurface(webContents));
+      expect((await pending).choice).toBe("deny-once");
+    }
+  });
+
+  it.each([
+    "git clone git@example.invalid:me/repo.git live-abcdefgh",
+    "git clone live-abcdefgh@example.invalid:me/repo.git",
+    "git clone 01012345678@example.invalid:me/repo.git",
+    "git clone git@example.invalid: /repo",
+    "git clone origin git@example.invalid:me/repo.git",
+    "echo git@example.invalid:me/repo.git",
+    "git clone git@example.invalid:me/repo.git && echo me@example.invalid",
+  ])("keeps exact consent closed when the card would hide part of %s", async (command) => {
+    const { gate, request, webContents } = prepare("bash", { ...HOST_INPUT, command });
+    const decision = await gate.requestAndWait(request);
+    expect(isHostApprovalRejectedDecision(decision)).toBe(true);
+    expect(webContents.send.mock.calls.some(([channel]) => channel === IPC_APPROVAL_REQUEST)).toBe(false);
+  });
+
   it.each(["host", "default"] as const)("does not ask for %s host consent when the exact action would be masked", async (executionMode) => {
     for (const field of ["command", "justification", "cwd"] as const) {
       const { cwd, gate, request, webContents } = prepare();
