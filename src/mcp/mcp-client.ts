@@ -2434,7 +2434,7 @@ class StdioTransport implements McpTransport {
     };
     const timer = setTimeout(finish, TOOL_TIMEOUT_POLICY.mcpStdioStopMs);
     timer.unref();
-    if (stderr.closed) return finish();
+    if (stderr.closed) { finish(); return; }
     stderr.once("end", finish);
     stderr.once("close", finish);
   }
