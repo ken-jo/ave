@@ -773,7 +773,7 @@ export class MarketplaceService implements RetirementEntryLookup {
 
   async refresh(id?: string): Promise<SourceView[]> {
     return this.operation(async () => {
-      if (id !== undefined) await this.syncAndEnforce([this.source(id).id]);
+      if (id !== undefined) await this.syncAndEnforce([this.source(id).id], "targeted");
       else await this.syncAll();
       return this.listSources();
     });
@@ -807,17 +807,29 @@ export class MarketplaceService implements RetirementEntryLookup {
       }
       if (shouldSyncSource(this.registry, source, read.state, bound.has(source.id))) ids.push(source.id);
     }
-    return { results: await this.syncAndEnforce(ids, signal), broken };
+    return { results: await this.syncAndEnforce(ids, "discovery", signal), broken };
   }
 
-  private async syncAndEnforce(ids: readonly string[], signal?: AbortSignal): Promise<Map<string, SyncResult>> {
+  private async syncAndEnforce(ids: readonly string[], mode: "targeted" | "discovery", signal?: AbortSignal): Promise<Map<string, SyncResult>> {
     // Every source finishes; a failure outside a sync result (a bug, an unreadable file) is reported after.
     const settled = await Promise.allSettled(ids.map((sourceId) => this.syncOne(sourceId, signal)));
     // A moved pin may carry new revocations; they take effect before anything else happens.
     await this.enforceRevocations(signal);
-    const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
-    if (failed) throw failed.reason;
-    return new Map(ids.map((sourceId, index) => [sourceId, (settled[index] as PromiseFulfilledResult<SyncResult>).value]));
+    const results = new Map<string, SyncResult>();
+    for (const [index, item] of settled.entries()) {
+      const id = ids[index];
+      if (id === undefined) throw new Error("marketplace sync result has no matching source");
+      if (item.status === "fulfilled") {
+        results.set(id, item.value);
+        continue;
+      }
+      // Explicit refresh must still return the repair reason to its caller.
+      const error: unknown = item.reason;
+      if (mode !== "discovery" || !isMarketplaceError(error) || error.code !== "SOURCE_LOCAL_DATA_DAMAGED") throw error;
+      results.set(id, { status: "failed", code: error.code, message: error.message, pinnedCommit: null,
+        ...(error.detail ? { detail: error.detail } : {}) });
+    }
+    return results;
   }
 
   async setEnabled(id: string, enabled: boolean): Promise<SourceView> {

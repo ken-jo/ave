@@ -9,13 +9,16 @@ export interface InstalledOrigin {
   commit: string;
 }
 
-export type OriginReader = () => Promise<readonly InstalledOrigin[]>;
+/** A scoped read may omit other sources. Callers that omit the id need the complete inventory. */
+type SourceMaintenance = "remove-source" | "repair-source";
+export type OriginReader = (sourceId?: string, maintenance?: SourceMaintenance) => Promise<readonly InstalledOrigin[]>;
+export type RetainedCommits = (sourceId: string, maintenance?: SourceMaintenance) => Promise<ReadonlySet<string>>;
 
-export function retainedCommitsFrom(readers: readonly OriginReader[]): (sourceId: string) => Promise<ReadonlySet<string>> {
-  return async (sourceId) => {
+export function retainedCommitsFrom(readers: readonly OriginReader[]): RetainedCommits {
+  return async (sourceId, maintenance) => {
     const commits = new Set<string>();
     for (const read of readers) {
-      for (const origin of await read()) {
+      for (const origin of await read(sourceId, maintenance)) {
         if (origin.sourceId === sourceId) commits.add(origin.commit);
       }
     }
