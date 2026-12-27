@@ -563,13 +563,20 @@ describe("remote authorization", () => {
       const boundary = bootWindowsHomeDriftFixture(parent);
       const configPath = join(boundary.home, "mcp", "servers.json");
       const config: McpHttpServerConfig = { id: "remote", transport: "http", url: state.resource, auth: "oauth", allowPrivateNetworks: true };
-      const governance = new McpGovernance(join(boundary.home, "mcp", "policy.json"));
+      const policy = join(boundary.home, "mcp", "policy.json");
+      if (phase !== "bundled entry") {
+        await writeAuthorityFileAtomicAtPath(policy, JSON.stringify({
+          version: "1.0", defaultPolicy: "deny", servers: [],
+          globalRules: { maxServersTotal: 1, blockedUrlPatterns: [], allowedUrlPatterns: ["127.0.0.1"],
+            allowPrivateNetworks: true, allowUserApprovedServers: true, policyRefreshIntervalMs: 1_800_000 },
+        }));
+      }
+      const governance = new McpGovernance(policy);
       const manager = new McpManager(governance, new ToolRegistry(), networkFetch, configPath, undefined, undefined, secrets,
         { secrets, redirectCatchers: catchers, openAuthorizationUrl });
       const catcher = vi.spyOn(catchers, "open");
       const ensurePublicHttpUrl = networkGuard.ensurePublicHttpUrl;
       const dns = vi.spyOn(networkGuard, "ensurePublicHttpUrl");
-      const validate = vi.spyOn(governance, "validateServer").mockReturnValue({ valid: true });
       try {
         let serverId = config.id;
         if (phase === "bundled entry") {
@@ -591,7 +598,10 @@ describe("remote authorization", () => {
           serverId = bundledConfigId({ kind: "plugin", name: owner.pluginId }, "remote");
           boundary.restamp();
         } else {
-          await writeAuthorityFileAtomicAtPath(configPath, JSON.stringify({ servers: [config] }));
+          // Exercise home drift after an approved selection reaches the OAuth boundary.
+          const approve = vi.fn();
+          await manager.addConfig(config, { replaceExisting: false, approve });
+          expect(approve).toHaveBeenCalledOnce();
           if (phase === "user listener") {
             vi.mocked(networkFetch).mockImplementation(async (input, init) => {
               const response = await fetch(input, init);
@@ -606,10 +616,12 @@ describe("remote authorization", () => {
             });
           }
         }
+        // Saving the server can probe it. Count only requests from the explicit sign-in.
+        const beforeAuthentication = vi.mocked(networkFetch).mock.calls.length;
         const outcome: unknown = await manager.authenticate(serverId).catch((error: unknown) => error);
         expect({
           outcome,
-          dispatched: vi.mocked(networkFetch).mock.calls.length > 0,
+          dispatched: vi.mocked(networkFetch).mock.calls.length > beforeAuthentication,
           listenerStarts: catcher.mock.calls.length,
           browserStarts: openAuthorizationUrl.mock.calls.length,
         }).toMatchObject({
@@ -620,7 +632,6 @@ describe("remote authorization", () => {
         });
       } finally {
         dns.mockRestore();
-        validate.mockRestore();
         catcher.mockRestore();
         await manager.disconnectAll();
         boundary.close();
