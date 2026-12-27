@@ -97,10 +97,12 @@ it("reads schedule markers and UTF-8 titles across blocks without a whole transc
   const block = 1024 * 1024;
   const marker = '"schedule-run"';
   const splits = [0, ...Array.from({ length: marker.length }, (_, i) => line.indexOf(marker) + i), line.indexOf("회의") + 1, Buffer.byteLength(line)];
+  vi.spyOn(sessions, "isLargeSession").mockReturnValue(true);
   vi.mocked(readFileSync).mockClear();
   for (const split of splits) {
     writeFileSync(path, `${" ".repeat(block - split - 1)}\n${line}\r\n${line}`);
     expect(sessions.listScheduleRunRecords(ID)).toEqual([record, record]);
+    await expect(sessions.listDisplayedScheduleRuns(ID)).resolves.toEqual([record, record]);
   }
   // The marker can be an ordinary string value, even in a large historical row.
   writeFileSync(path, `{"label":${marker},"text":"${"x".repeat(32 * block)}"}\n${line}\n`);
