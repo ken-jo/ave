@@ -215,6 +215,14 @@ function activeLlmIdentity(
   });
 }
 
+function isPanelWidthPatch(patch: { system?: unknown } | undefined): boolean {
+  const system = patch?.system;
+  if (!patch || Object.keys(patch).length !== 1 || !system || typeof system !== "object") return false;
+  const [entry, ...rest] = Object.entries(system);
+  return entry !== undefined && rest.length === 0 && Number.isFinite(entry[1])
+    && ["sidebarWidth", "sidePanelWidth", "sidePanelFileTreeWidth"].includes(entry[0]);
+}
+
 function sameLlmSettings(left: LLMSettings, right: LLMSettings): boolean {
   return canonicalStringify(left) === canonicalStringify(right);
 }
@@ -911,15 +919,13 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     // Reviewer LLM follows the active chat provider/model. Capture the active identity before patching
     // so provider/model/baseUrl/Vertex changes can refresh reviewer wiring and cache scope immediately.
     const prevLlm = settingsService.get("llm");
-    const prevActiveLlmIdentity = activeLlmIdentity(prevLlm, settingsService.get("marketplace").installedProviderPresets);
+    const prevPresets = settingsService.get("marketplace").installedProviderPresets;
+    const prevActiveLlmIdentity = activeLlmIdentity(prevLlm, prevPresets);
     // Legacy guard: still detect Foundry baseUrl changes even when the active provider is not Foundry, preserving the prior explicit rewire.
     const prevBaseUrl = prevLlm.vendors?.["azure-foundry"]?.baseUrl ?? null;
     // The sandbox runtime dynamic-endpoint union: capture EVERY vendor baseUrl so a change to any user-configured endpoint (e.g.
     // the indexer's Azure OpenAI resource) triggers a sandbox network live-refresh, not just an active/Foundry change.
-    const prevVendorBaseUrlSig = llmRouteBaseUrlSignature(
-      prevLlm,
-      settingsService.get("marketplace").installedProviderPresets,
-    );
+    const prevVendorBaseUrlSig = llmRouteBaseUrlSignature(prevLlm, prevPresets);
     // Capture shortcut/startup signature so we only re-register on change.
     const prevShortcutStartupSig = shortcutStartupSignature(
       settingsService.get("shortcuts"),
@@ -927,6 +933,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     );
     if (partial?.system?.mainLayout !== undefined) return { ok: false, error: "bad-request" };
     if (mainLayout) partial = { ...partial, system: { ...partial.system, mainLayout } };
+    const widthOnly = isPanelWidthPatch(partial);
     if (choosesChatModel(llmPatch, prevLlm)) ++activeChatRuntimeSelectionIntentRevision;
     let switchRefused = false;
     const persistSettings = switchAdmission === undefined
@@ -959,7 +966,8 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     };
     const newLlm = appliedLlm;
     const ownsAppliedLlm = sameLlmSettings(settingsService.get("llm"), appliedLlm);
-    const newActiveLlmIdentity = activeLlmIdentity(newLlm, settingsService.get("marketplace").installedProviderPresets);
+    const currentPresets = settingsService.get("marketplace").installedProviderPresets;
+    const newActiveLlmIdentity = activeLlmIdentity(newLlm, currentPresets);
     const newBaseUrl = newLlm.vendors?.["azure-foundry"]?.baseUrl ?? null;
     if (
       ownsAppliedLlm
@@ -1010,7 +1018,12 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
         };
       }
     }
-    await refreshChatRuntimeProviders(deps);
+    // Resizing a panel leaves every chat's provider intact. A concurrent
+    // selection or preset change still takes the normal refresh path.
+    if (!widthOnly || !ownsAppliedLlm || prevActiveLlmIdentity !== newActiveLlmIdentity
+      || !sameLlmSettings(prevLlm, newLlm) || canonicalStringify(prevPresets ?? []) !== canonicalStringify(currentPresets ?? [])) {
+      await refreshChatRuntimeProviders(deps);
+    }
     // #893; vendor/baseUrl may have changed; re-sync the plugin wildcard so `hostApi.config.get("hostApiKey")` stays consistent with the active vendor.
     deps.refreshActiveLlmWildcard?.();
     // The sandbox runtime dynamic-endpoint union: when any vendor baseUrl changed, recompute the shared strict-union and live-swap the sandbox network config so
