@@ -110,6 +110,43 @@ describe("settings.update shortcut bindings", () => {
 });
 
 describe("settings.update shortcut/startup reconcile", () => {
+  it.each(["sidebarWidth", "sidePanelWidth", "sidePanelFileTreeWidth"])("persists %s without replacing the chat provider", async (key) => {
+    const deps = makeDeps({ flip: "none" });
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+    const patch = { system: { [key]: 340 } };
+    await invoke("ave:settings:update", patch);
+    expect(deps.settingsService.patch).toHaveBeenCalledWith(patch);
+    expect(deps.conversationLoop.refreshProvider).not.toHaveBeenCalled();
+    expect(deps.getAppWindows).toHaveBeenCalled();
+  });
+
+  it("refreshes after a provider change while the panel save is pending", async () => {
+    const deps = makeDeps({ flip: "none" });
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+    const read = deps.settingsService.get.getMockImplementation();
+    deps.settingsService.patch.mockImplementationOnce(async (patch) => {
+      await Promise.resolve();
+      deps.settingsService.get.mockImplementation(key => key === "llm" ? { ...read?.(key), provider: "claude" } : read?.(key) ?? {});
+      return patch;
+    });
+    await invoke("ave:settings:update", { system: { sidebarWidth: 340 } });
+    expect(deps.conversationLoop.refreshProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [{ system: { sidebarWidth: 340, launchMinimized: true } }, false],
+    [{ system: { sidebarWidth: 340 }, chat: { fontScale: 1.1 } }, false],
+    [{ system: { sidebarWidth: 340 } }, true],
+  ] as const)("retains provider refresh for mixed saves or a changed selection (%o, %s)", async (patch, llmChanges) => {
+    const deps = makeDeps({ flip: "none", llmChanges });
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+    await invoke("ave:settings:update", patch);
+    expect(deps.conversationLoop.refreshProvider).toHaveBeenCalledTimes(1);
+  });
+
   it("reconciles OS state when the shortcut block changes (baseline)", async () => {
     const deps = makeDeps({ flip: "shortcuts" });
     const { registerSettingsHandlers } = await import("../settings.js");
