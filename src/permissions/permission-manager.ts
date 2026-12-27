@@ -8,7 +8,7 @@ import { inspectShellPermissionPaths } from "./rules/literal-shell-inspection.js
 import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { isReadOnlyCommand } from "./reviewer/host-risk-inspector.js";
-import { wrapperCommand } from "./rules/shell-prefix-policy.js";
+import { opaqueRunnerReason, wrapperCommand } from "./rules/shell-prefix-policy.js";
 import { hasVerifiedHostRead, verifiedShellParsed } from "./verified-shell-command.js";
 import { currentHostTerminalTurn } from "../tools/host-terminal-turn.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -60,7 +60,7 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPo
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
-import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
+import { FILE_INTERPRETERS, INTERPRETERS, isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, programName } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
@@ -705,19 +705,35 @@ function unattendedLaneDecidesMode(request: PermissionDecisionRequest | undefine
   return request?.unattended !== undefined && !isNativeShellRequest(request.tool) && !request.fileWrite?.headlessEdit;
 }
 
-/** A single literal transfer can qualify for this invocation even though it can never be a saved shell rule. */
-function literalProjectTransfer(
+/** A single literal invocation can qualify for containment without becoming eligible for a saved rule. */
+function literalProjectWork(
   parsed: ReturnType<typeof parseShellFloorCommand>, cwd: string, project: string, paths: readonly PermissionPathEvidence[],
+  unregistered: boolean,
 ): boolean {
   const { analysis } = parsed;
   if (!analysis.ok || analysis.program.kind !== "sequence" || analysis.program.statements.length !== 1) return false;
   const statement = analysis.program.statements[0];
   if (statement?.kind !== "command" || statement.assignments.length || statement.redirects.length) return false;
-  const [name, ...args] = statement.words.map(staticShellWord);
-  if ((name !== "cp" && name !== "mv") || /[*?[\]{}]/u.test(parsed.command)) return false;
-  if (args[0] === "-n" || args[0] === "-f") args.shift();
-  if (args[0] === "--") args.shift();
-  if (args.length < 2 || args.length !== paths.length || args.some(arg => !arg || arg.startsWith("-") || arg.startsWith("~"))) return false;
+  const argv = statement.words.map(staticShellWord);
+  const [name, ...args] = argv;
+  if (!name || /[*?[\]{}]/u.test(parsed.command)) return false;
+  if (unregistered) {
+    // Account for every word the path reader must see, including a relative executable.
+    const local = name.startsWith("./");
+    if (paths.length !== args.length + Number(local)) return false;
+    const build = (args.length === 1 || args.length === 2 && args[0] === "run") && (args.at(-1) === "build" || args.at(-1) === "test");
+    const program = programName(name);
+    if (opaqueRunnerReason(argv) !== null) {
+      if (!build) return false;
+    } else if (FILE_INTERPRETERS.includes(program)) {
+      if (args.length !== 1 || !/[^/]+\.[\w-]+$/u.test(args[0] ?? "")) return false;
+    } else if (!local || INTERPRETERS.includes(program) || args.length && !build) return false;
+  } else {
+    if (name !== "cp" && name !== "mv") return false;
+    if (args[0] === "-n" || args[0] === "-f") args.shift();
+    if (args[0] === "--") args.shift();
+    if (args.length < 2 || args.length !== paths.length || args.some(arg => !arg || arg.startsWith("-") || arg.startsWith("~"))) return false;
+  }
   const contains = createProjectMembership(project);
   // A protected read need not have a write floor. Check the source as well as the destination.
   return contains(cwd) && paths.every(path => path.secret === null && !path.protectedControl && !path.projectEscape &&
@@ -2660,19 +2676,23 @@ export class PermissionManager {
     // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
     const conversationEligible = conversationCommand && (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
       || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
-    const containedTransfer = toolName === "bash" && shellShape?.ok && shellShape.commands.length === 1 &&
+    const containedProjectWork = toolName === "bash" && shellShape?.ok && shellShape.commands.length === 1 &&
       conversationEligible && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
       !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) && context.remoteControllerAuthority === undefined &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
       (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg") && !context.onlyFileReads &&
       context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && subject?.command === command && !subject?.run_in_background &&
-      floor === undefined && parsed && shellSignals?.outcome === "static-complete" && shellPaths && context.invocationCwd !== undefined &&
-      literalProjectTransfer(parsed, conversationCwd, context.invocationCwd, shellPaths.paths);
+      floor === undefined && parsed && shellPaths && context.invocationCwd !== undefined &&
+      (shellSignals?.outcome === "static-complete" || shellSignals?.unregisteredProgramOnly === true) &&
+      literalProjectWork(parsed, conversationCwd, context.invocationCwd, shellPaths.paths, shellSignals.unregisteredProgramOnly === true);
+    const containedProgram = containedProjectWork && shellSignals.unregisteredProgramOnly &&
+      shellShape.allowBlockers.length === 0 && shellShape.commands[0]?.allowBlockers.length === 0 &&
+      (shellShape.ordinaryAsk === shellSignals.ordinaryAsk || shellShape.ordinaryAsk === opaqueRunnerReason(shellShape.commands[0].argv));
     const shellDestructive = ruleSubject !== undefined && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {
       const wrapped = wrapperCommand(leaf.argv);
       const argv = wrapped.ordinaryAsk === undefined && wrapped.code === undefined && wrapped.candidateRange === undefined && !wrapped.runtimeArgv && !wrapped.nestedDialect ? leaf.argv.slice(wrapped.index) : leaf.argv;
-      const transfer = containedTransfer && (argv[0] === "cp" || argv[0] === "mv");
+      const transfer = containedProjectWork && shellSignals.outcome === "static-complete" && (argv[0] === "cp" || argv[0] === "mv");
       return isDestructiveShellArgv(argv) || (!transfer && noReusableRuleReason(argv.map((arg) => arg ?? "")) !== null);
     })));
     // The command the person already allowed for the conversation passes after any file, page or extension; a new one is not offered the choice there.
@@ -2751,7 +2771,7 @@ export class PermissionManager {
         ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant,
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
         } } : {}) } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(shellPaths?.unproven != null || powerShellPaths?.unproven === true ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && !containedProgram && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(shellPaths?.unproven != null || powerShellPaths?.unproven === true ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const result = this.pipelineResult(request, context, context.reportUnattendedDenials);
     if (result.decision === "allow" && result.reasonCode === "floor-session-allow" && requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {

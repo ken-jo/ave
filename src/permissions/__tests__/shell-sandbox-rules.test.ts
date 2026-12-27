@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { PermissionManager, type PermissionCheckContext } from "../permission-manager.js";
 import { withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
 import { refusedShellPrefix } from "../rules/shell-prefix-values.js";
+import { inspectShellCommand } from "../rules/literal-shell-inspection.js";
 import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
 import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, lookupApproval, recordApproval, setApprovalConversationRootResolver, __resetSessionStoreForTest } from "../user-approval-store.js";
@@ -426,9 +427,9 @@ function executorWithDock(options: {
   return { run, requests, input, send };
 }
 
-describe("contained project file transfers", () => {
+describe("contained project work", () => {
   const plan = () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" });
-  function transfer(command: string, extra: PermissionCheckContext = {}) {
+  function projectCommand(command: string, extra: PermissionCheckContext = {}) {
     return manager.checkDetailed("bash", "builtin", "shell", null, {
       sessionId: "chat", trustOrigin: "llm-tool-arg", nativeToolLaunch: true, invocationCwd: dir, invocationSubject: { command },
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd: dir },
@@ -437,24 +438,23 @@ describe("contained project file transfers", () => {
   }
 
   it("keeps other commands, patterns, indirect execution and sensitive or outside operands out of the exception", () => {
-    expect(transfer("cp source target").decision).toBe("allow");
+    expect(projectCommand("cp source target").decision).toBe("allow");
     for (const command of [
       "cp *.txt folder", "mv {a,b} folder", "cp $src target", "cp source target >log", "cp source target && echo done",
       "cp .env target", "mv source .env", "cp source .git/config", "cp .git/config target", "cp ../source target", "mv source ../target",
       "truncate -s 0 target", "tee target", "unlink target", "install source target", "rm -f target",
-    ]) expect(transfer(command).decision, command).not.toBe("allow");
+    ]) expect(projectCommand(command).decision, command).not.toBe("allow");
   });
 
   it.each(["strict", "auto", "allow"] as const)("retains the protective signals for sensitive and outside operands in %s", mode => {
     manager.setMode(mode);
     for (const command of ["cp .env target", "cp source .env", "mv source .git/config", "cp .git/config target", "mv source ../target"]) {
-      expect(transfer(command).pipelineRequest?.shell?.destructive, command).toBe(true);
+      expect(projectCommand(command).pipelineRequest?.shell?.destructive, command).toBe(true);
     }
   });
 
-  it("requires an attended, trusted, isolated foreground call in its own conversation", () => {
-    const command = "mv source target";
-    expect(transfer(command).decision).toBe("allow");
+  it.each(["mv source target", "npm test", "node build.js", "./gradlew build"])("requires an attended, trusted, isolated foreground call for %s", command => {
+    expect(projectCommand(command).decision).toBe("allow");
     setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
     for (const extra of [
       { headless: true }, { ownerUnattended: true }, { trustOrigin: "file-content" }, { sessionId: "child" },
@@ -462,11 +462,11 @@ describe("contained project file transfers", () => {
       { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined },
       { hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: windowsProxyOnlyCapability() }) },
     ] satisfies PermissionCheckContext[]) {
-      expect(transfer(command, extra).decision, JSON.stringify(extra)).not.toBe("allow");
+      expect(projectCommand(command, extra).decision, JSON.stringify(extra)).not.toBe("allow");
     }
     const release = withholdSessionAuthorityFor("chat");
     try {
-      expect(transfer(command).decision).not.toBe("allow");
+      expect(projectCommand(command).decision).not.toBe("allow");
     } finally {
       release();
     }
@@ -477,12 +477,39 @@ describe("contained project file transfers", () => {
       expect(refusedShellPrefix([name, "source", "target"], false)).toBe("destructive");
       for (const action of ["deny", "ask"] as const) {
         manager.setRules([withCurrentShellRuleVersion({ pattern: `Bash(${name} *)`, action })]);
-        expect(transfer(`${name} source target`).decision).toBe(action);
+        expect(projectCommand(`${name} source target`).decision).toBe(action);
       }
+    }
+    for (const action of ["deny", "ask"] as const) {
+      manager.setRules([withCurrentShellRuleVersion({ pattern: "Bash(npm test)", action })]);
+      expect(projectCommand("npm test").decision).toBe(action);
     }
   });
 
-  it.each(["strict", "auto", "allow"] as const)("runs a literal copy or move without a card in %s", async mode => {
+  it("distinguishes unregistered programs from unsupported arguments, dynamic commands and launchers", () => {
+    for (const command of ["npm test", "node build.js", "./gradlew build"]) {
+      expect(inspectShellCommand(command, dir), command).toMatchObject({ outcome: "unproven", unregisteredProgramOnly: true });
+    }
+    for (const command of [
+      "cp --unknown a b", "./cp --unknown source target", "$X file", "node -e 'run()'", "node $(echo file)", "eval 'npm test'", "source file",
+      "xargs node", "find . -exec node build.js \\;", "npm exec build", "bash -c 'npm test'", "CI=1 npm test",
+      "cd sub && npm test", "mkdir x && npm test", "node build.js >output", "node build.js &", "ssh test", "wget test",
+    ]) expect(inspectShellCommand(command, dir), command).not.toHaveProperty("unregisteredProgramOnly");
+  });
+
+  it.each(["strict", "auto"] as const)("keeps other signals and uncertain operands in %s", mode => {
+    manager.setMode(mode);
+    for (const command of [
+      "npm publish", "npm exec build", "npm test --script-shell=./e.sh", "node -e 'run()'", "CI=1 npm test",
+      "psql data.py", "./psql test", "awk code.js", "node inspect", "npx test", "./cp test", "./ssh test",
+      "cd sub && npm test", "mkdir x && npm test", "bash -c 'npm test'", "env npm test", "node *.js",
+      "node .env", "node .git/config", "node ../x.js", "python x.py --out ../z", "python x.py --out=../z",
+      "node /tmp/x.js", "./gradlew ../x", "node https://example.invalid/file.js", "ssh test", "wget test", "gh test",
+      "git reset --hard", "git clean -fd", "rm -r folder", "truncate target", "$X build", "./tool $(echo value)",
+    ]) expect(projectCommand(command).decision, command).not.toBe("allow");
+  });
+
+  it.each(["strict", "auto", "allow"] as const)("runs literal project work without a card in %s", async mode => {
     manager.setMode(mode);
     writeFileSync(join(dir, "source"), "project data");
     writeFileSync(join(dir, "target"), "previous");
@@ -490,13 +517,17 @@ describe("contained project file transfers", () => {
     const issued = vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockReturnValue(plan());
     const launch = vi.spyOn(BashTool.prototype, "execute").mockResolvedValue({ output: "ready", isError: false });
     try {
-      for (const command of ["cp source new", "mv source target", "cp source folder", "mv folder renamed", "cp -n source target", "mv -f source target", "cp source target folder"]) {
+      const commands = [
+        "cp source new", "mv source target", "cp source folder", "mv folder renamed", "cp -n source target", "mv -f source target", "cp source target folder",
+        "npm test", "npm run build", "node build.js", "python x.py", "./gradlew build", "./scripts/check.sh",
+      ];
+      for (const command of commands) {
         const { run, requests } = executorWithDock({ executionMode: "sandbox", validatedCommand: command, answer: () => "deny-once" });
         const [result] = await run();
         expect(requests, command).toHaveLength(0);
         expect(result?.content, command).toBe("ready");
       }
-      expect(launch).toHaveBeenCalledTimes(7);
+      expect(launch).toHaveBeenCalledTimes(commands.length);
     } finally {
       launch.mockRestore();
       issued.mockRestore();

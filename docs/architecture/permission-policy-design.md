@@ -319,8 +319,12 @@ another invocation actually observes the change.
 File, stdin and network indirection remain accepted content limits only after a
 registered grammar consumes the known outer command and all its literal
 operands. The host then does not read a script, manifest or input stream to
-predict effects. An unknown command or argument grammar remains unproven; there
-is no fallback for a script or build form outside its registered grammar.
+predict effects. An unregistered executable remains unproven for saved rules and
+host execution. For an isolated Bash invocation in an attended local chat, the
+[decision tree](permission-decision-tree.md) permits a literal project program
+when only the executable lacks a grammar. The host checks each named path in
+the project and retains the independent network and protected-path checks.
+Unsupported arguments of a registered command remain unproven.
 Runtime argv producers,
 including `xargs`, command-launching `find` forms, parallel runners and a
 PowerShell pipeline into `&` or `Start-Process`, are always unproven.
