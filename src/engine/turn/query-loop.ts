@@ -280,6 +280,17 @@ export async function queryLoop(
       return withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
     };
     let toolSchemas: ToolSchema[] = rebuildTurnToolSchemas();
+    const refreshActivatedTools = () => {
+      scope.deferral = self.shouldDeferToolSchemas(scope.activePluginIds);
+      const next = rebuildTurnToolSchemas();
+      // When activation changes the list, update its source lines in the same request.
+      // Otherwise the next turn changes the cached prefix a second time.
+      if (scope.holdBuiltins && !scope.loadedToolNames &&
+        (next.length !== toolSchemas.length || next.some((tool, index) => tool.name !== toolSchemas[index]?.name))) {
+        systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
+      }
+      toolSchemas = next;
+    };
     const pluginActivationMessage = (content: string): string => {
       const loadedCount = toolSchemas.filter((tool) => self.deps.toolRegistry.findByName(tool.name)?.source !== "builtin").length;
       if (!scope.deferral) return t("be_conversationLoop.pluginToolsEager", { content, loadedCount });
@@ -1885,10 +1896,7 @@ export async function queryLoop(
       }
 
       const rebuiltAfterPlugin = pluginOutcome.activatedPluginIds.length > 0;
-      if (rebuiltAfterPlugin) {
-        scope.deferral = self.shouldDeferToolSchemas(scope.activePluginIds);
-        toolSchemas = rebuildTurnToolSchemas();
-      }
+      if (rebuiltAfterPlugin) refreshActivatedTools();
       for (const rr of pluginOutcome.results) {
         if (rr.hostRefused) refusedToolCalls += 1;
         // Eager activation exposes the full suite immediately; only deferred mode needs search guidance.
@@ -2149,10 +2157,7 @@ export async function queryLoop(
                 }
 
                 const rebuilt = outcome.activatedPluginIds.length > 0;
-                if (rebuilt) {
-                  scope.deferral = self.shouldDeferToolSchemas(scope.activePluginIds);
-                  toolSchemas = rebuildTurnToolSchemas();
-                }
+                if (rebuilt) refreshActivatedTools();
                 const result = outcome.results[0];
                 if (!result) return null;
                 const content = !result.is_error && rebuilt ? pluginActivationMessage(result.content) : result.content;

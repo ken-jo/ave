@@ -97,7 +97,7 @@ export interface ToolOfferScope {
   includeBuiltins: boolean;
   includeMcp: boolean;
   includeEgress: boolean;
-  /** From the token limit on extension and MCP tools are held back; absent means they are. */
+  /** At either the count or token limit extension and MCP tools are held back; absent means they are. */
   deferral?: boolean;
   /** Builtins with {@link Tool.onDemand} are held back. */
   holdBuiltins?: boolean;
@@ -523,8 +523,16 @@ export class ToolRegistry {
 
   /** The tool list of a request. It depends on the run alone, never on what the conversation looked up. */
   getToolSchemasForScope(scope: ToolOfferScope): ToolSchemaEntry[] {
-    return this.offeredInScope(scope).filter((tool) => !isHeldBack(tool, scope))
+    const entries = this.offeredInScope(scope).filter((tool) => !isHeldBack(tool, scope))
       .map((tool) => schemaEntryOrNull(tool)).filter((entry): entry is ToolSchemaEntry => entry !== null);
+    if (!scope.holdBuiltins || scope.loadedToolNames || scope.deferral !== false) return entries;
+    // Reconnecting servers can register in a different order. Keep the builtin order and give the
+    // external definitions and their system-prompt source lines the same locale-independent order.
+    return entries.sort((a, b) => {
+      if (a.source === "builtin") return b.source === "builtin" ? 0 : -1;
+      if (b.source === "builtin") return 1;
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
   }
 
   /** The offered tools that are not in the list: the model sees a line each, looks one up and calls it through call_tool. */

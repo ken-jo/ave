@@ -1,9 +1,11 @@
 /**
  * How much text of installed extensions and servers a request carries before their tools are held back, in tokens of
- * `estimateTokens`, the measure a request is sized with. Below it their definitions stand in the tool list, which spares the
- * lookup; from it on each tool has a line. Builtins have their own rule (`Tool.onDemand`).
+ * `estimateTokens`, the measure a request is sized with. At either limit each tool gets a line instead of a definition.
+ * Builtins have their own rule (`Tool.onDemand`).
  */
 export const EXTENSION_TOOL_TOKEN_LIMIT = 8_000;
+/** Keep even very short definitions from filling the provider's tool list. */
+export const EAGER_TOOL_EXPOSURE_CEILING = 200;
 
 /** How much the lines of held-back extension tools and of skills may take together, by the same measure. */
 const ON_DEMAND_LINE_TOKEN_LIMIT = 8_000;

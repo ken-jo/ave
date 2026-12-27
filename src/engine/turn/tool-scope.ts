@@ -1,7 +1,7 @@
 import type { ToolSchema } from "../llm/types.js";
 import type { RoutineScope } from "../../shared/routines-types.js";
 import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../../tools/registry.js";
-import { EXTENSION_TOOL_TOKEN_LIMIT } from "../../shared/tool-exposure-policy.js";
+import { EAGER_TOOL_EXPOSURE_CEILING, EXTENSION_TOOL_TOKEN_LIMIT } from "../../shared/tool-exposure-policy.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
 import { createLogger } from "../../lib/logger.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
@@ -164,7 +164,7 @@ function canLookUpTools(deps: ConversationLoopDeps, workspace?: string, sessionI
 }
 
 /**
- * Whether the extension and MCP tools in scope are held back: once all their definitions together reach the limit. A
+ * Whether the extension and MCP tools in scope are held back: once their number or total size reaches its limit. A
  * conversation that holds them back goes on doing so, also when a server leaves, so its tool list changes at most once for this.
  */
 export function shouldDeferToolSchemas(deps: ConversationLoopDeps, activePluginIds: Set<string>, workspace?: string, alreadyHeldBack = false,
@@ -172,6 +172,7 @@ export function shouldDeferToolSchemas(deps: ConversationLoopDeps, activePluginI
     if (!canLookUpTools(deps, workspace)) return false;
     if (alreadyHeldBack) return true;
     const inScope = scopedToolNameSet(deps, activePluginIds, workspace);
+    if (inScope.size >= EAGER_TOOL_EXPOSURE_CEILING) return true;
     let tokens = 0;
     return inScope.size > 0 && deps.toolRegistry.getToolSchemas(workspace).some((entry) => {
       if (!inScope.has(entry.name)) return false;
