@@ -18,7 +18,7 @@ export function regularTranscript(path: string) {
 
 // A renderer page can omit fields and start in a tool batch. Never build a
 // model request from it. Read the original bytes and pin identity on every pass.
-export async function* records(path: string, version: BigIntStats, signal: AbortSignal) {
+async function* records(path: string, version: BigIntStats, signal?: AbortSignal) {
   const fd = await openReadOnlyFile(path);
   try {
     checkVersion(version, await fd.stat({ bigint: true }));
@@ -28,7 +28,7 @@ export async function* records(path: string, version: BigIntStats, signal: Abort
     let start = 0;
     let position = 0;
     while (true) {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       const { bytesRead } = await fd.read(chunk, 0, chunk.length, position);
       const bytes = chunk.subarray(0, bytesRead);
       let from = 0;
@@ -56,6 +56,17 @@ export async function* records(path: string, version: BigIntStats, signal: Abort
   } finally {
     await fd.close();
   }
+}
+
+/** Preserve usage accounting without retaining the transcript or tool outputs. */
+export async function readLargeUsage(path: string, file: BigIntStats, version?: string) {
+  const messages: unknown[] = [];
+  for await (const { row } of records(path, file)) {
+    if (!isRecord(row) || row.role !== "assistant" || !isRecord(row.meta)) continue;
+    const { messageId, createdAt, turnSummary } = row.meta;
+    if (isRecord(turnSummary)) messages.push({ role: "assistant", meta: { messageId, createdAt, turnSummary } });
+  }
+  return { messages, version };
 }
 
 export async function inspectLargeTranscript(path: string, version: BigIntStats, signal: AbortSignal) {

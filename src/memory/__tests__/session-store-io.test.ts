@@ -12,6 +12,7 @@ import * as journal from "../session-turn-journal.js";
 import { SessionRepository } from "../session-repository.js";
 import { scanMatchingJsonlLines } from "../session-jsonl.js";
 import { LARGE_SESSION_BYTES } from "../session-history-page.js";
+import { readLargeUsage, regularTranscript } from "../large-session-resume.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex } from "../session-search-index.js";
 
@@ -121,6 +122,23 @@ it("propagates a schedule transcript read failure other than a missing path", as
   const error = Object.assign(new Error("Read denied"), { code: "EACCES" });
   vi.mocked(readSync).mockImplementationOnce(() => { throw error; });
   expect(() => sessions.listScheduleRunRecords(ID)).toThrow(error);
+});
+
+it("keeps usage rows across chunk boundaries without retaining the transcript", async () => {
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  const meta = { messageId: "answer", createdAt: 123456, turnSummary: { costUsd: 0.6 } };
+  await sessions.saveSession(ID, ROWS);
+  appendFileSync(path, [
+    { role: "assistant", content: "a".repeat(1_050_000), meta },
+    { role: "tool_result", content: "b".repeat(1_050_000), meta },
+    { role: "assistant", content: "no usage yet" },
+  ].map(row => JSON.stringify(row)).join("\n"));
+  const file = regularTranscript(path);
+  expect(await readLargeUsage(path, file, "version")).toEqual({
+    version: "version", messages: [{ role: "assistant", meta }],
+  });
+  appendFileSync(path, "\n");
+  await expect(readLargeUsage(path, file)).rejects.toThrow("changed");
 });
 
 it("pages complete turns on the ordinary open path without reading the full transcript", async () => {

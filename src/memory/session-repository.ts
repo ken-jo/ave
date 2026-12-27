@@ -56,7 +56,7 @@ import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import { scanMatchingJsonlLines } from "./session-jsonl.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import { isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
-import { inspectLargeTranscript, regularTranscript } from "./large-session-resume.js";
+import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
 import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import {
   appendJsonlRecords, appendObservers,
@@ -1633,7 +1633,7 @@ export class SessionRepository {
   }
 
   loadSessionForUsage(sessionId: string, previousVersion?: string):
-    "unchanged" | { messages: unknown[]; version?: string } | null {
+    "unchanged" | { messages: unknown[]; version?: string } | null | ReturnType<typeof readLargeUsage> {
     if (!isValidSessionId(sessionId)) return null;
     // Bind the version to the bytes we read even if the path changes targets and back.
     let fd: number;
@@ -1646,8 +1646,11 @@ export class SessionRepository {
     try {
       const version = this.isTurnJournalLive(sessionId)
         ? undefined : usageVersion(fd, turnInflightPath(this.sessionsDir, sessionId));
-      if (fstatSync(fd).size >= LARGE_SESSION_BYTES) throw new RangeError("Session usage requires a bounded scan");
       if (version && version === previousVersion) return "unchanged";
+      const file = fstatSync(fd, { bigint: true });
+      if (file.size >= LARGE_SESSION_BYTES) {
+        return readLargeUsage(join(this.sessionsDir, `${sessionId}.jsonl`), file, version);
+      }
       const loaded = this.decodeSession(sessionId, readFileSync(fd, "utf-8"));
       // Only a user row in the transcript itself rules out checkpoint recovery on future reads.
       if (version && loaded.transcriptOnly && loaded.messages.some(isRenderableUserRecord) && version === usageVersion(fd)) {
