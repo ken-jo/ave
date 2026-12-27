@@ -44,6 +44,8 @@ import { guideAnchor } from "../../onboarding/surface-guides.js";
 
 type View = "browse" | "sources" | "direct" | "studio" | "local";
 
+const SEARCH_DEBOUNCE_MS = 120;
+
 const REVOKED_NOTICE_KEYS = {
   uninstalled: "gitMarketplace.boot.revoked.uninstalled",
   required: "gitMarketplace.boot.revoked.required",
@@ -222,13 +224,14 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
     return result.ok ? result.value : null;
   }, [market]);
 
-  // Each keystroke asks again; only the newest request's answer may land, whatever order they return in.
+  const search = query.trim();
+  const previousSearch = useRef(search);
   const catalogRequestRef = useRef(0);
-  const loadCatalog = useCallback(async () => {
+  const readCatalog = useCallback(async () => {
     const request = ++catalogRequestRef.current;
     const result = await market.listCatalog({
       ...(sourceId ? { sourceId } : {}),
-      ...(query.trim() ? { query: query.trim() } : {}),
+      ...(search ? { query: search } : {}),
       ...(installedOnly ? { installedOnly } : {}),
     });
     if (request !== catalogRequestRef.current) return;
@@ -238,18 +241,26 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
     } else {
       setFailure(result);
     }
-  }, [market, sourceId, query, installedOnly]);
+  }, [market, sourceId, search, installedOnly]);
 
+  // Events and completed mutations refresh immediately with the current filters, even during a search.
+  const loadCatalogRef = useRef(readCatalog);
+  const loadCatalog = useCallback(() => loadCatalogRef.current(), []);
   useEffect(() => {
-    void loadCatalog();
-  }, [loadCatalog]);
-
-  // The events re-read the catalog with the current filters; a ref keeps a keystroke in the search box from re-subscribing
-  // and re-reading the sources.
-  const loadCatalogRef = useRef(loadCatalog);
-  useEffect(() => {
-    loadCatalogRef.current = loadCatalog;
-  });
+    loadCatalogRef.current = readCatalog;
+    const typing = search !== "" && previousSearch.current !== search;
+    previousSearch.current = search;
+    if (!typing) {
+      void readCatalog();
+      return;
+    }
+    // Discard older answers now. An immediate refresh also supersedes this timer.
+    const request = ++catalogRequestRef.current;
+    const timer = window.setTimeout(() => {
+      if (request === catalogRequestRef.current) void readCatalog();
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [readCatalog, search]);
 
   useEffect(() => {
     void loadSources().then((list) => {
@@ -260,16 +271,16 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
     });
     const offCatalog = market.onCatalogChanged(() => {
       void loadSources();
-      void loadCatalogRef.current();
+      void loadCatalog();
     });
     const offSync = market.onSyncProgress(() => void loadSources());
-    const offRecovery = api.installedContent?.onChanged(() => void loadCatalogRef.current());
+    const offRecovery = api.installedContent?.onChanged(() => void loadCatalog());
     return () => {
       offCatalog();
       offSync();
       offRecovery?.();
     };
-  }, [api.installedContent, market, loadSources]);
+  }, [api.installedContent, market, loadSources, loadCatalog]);
 
   // A deep link opens the confirming UI only: the package sheet or the Add dialog.
   useEffect(() => {

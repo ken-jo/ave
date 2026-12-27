@@ -491,6 +491,35 @@ describe("local route review", () => {
     } finally { stage.mockRestore(); }
   });
 
+  it("reads one Windows selection per management request and picks up trust changes on refresh", async () => {
+    const owner = manager();
+    const other = { ...local, id: "other-notes" };
+    const key = userServerTrustSecretId(local.id);
+    const revision = "11111111-1111-1111-1111-111111111111";
+    const document = (credentials: Record<string, string>) =>
+      JSON.stringify({ version: 2, servers: [local, other], credentials, packages: {} });
+    stored.set(selection.mcpSelectedCredentialKey(key, revision), userServerFingerprint(local));
+    await writeFile(configPath, document({ [key]: revision }));
+    const windows = vi.spyOn(selection, "usesWindowsMcpSelection").mockReturnValue(true);
+    const parseSelection = vi.spyOn(selection, "parseMcpSelection");
+    const reread = vi.spyOn(selection, "readMcpSelection");
+    try {
+      expect((await owner.getManagementState()).servers).toMatchObject({
+        [local.id]: { trusted: true }, [other.id]: { trusted: false },
+      });
+      expect(parseSelection).toHaveBeenCalledOnce();
+      await writeFile(configPath, document({}));
+      expect((await owner.getManagementState()).servers[local.id].trusted).toBe(false);
+      expect(parseSelection).toHaveBeenCalledTimes(2);
+      expect(reread).not.toHaveBeenCalled();
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      reread.mockRestore();
+      parseSelection.mockRestore();
+      windows.mockRestore();
+    }
+  });
+
   it("never combines a superseded trust receipt with a replacement selector", async () => {
     const owner = manager();
     const key = userServerTrustSecretId(local.id);
