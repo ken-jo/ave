@@ -497,6 +497,19 @@ describe("contained project work", () => {
     ]) expect(inspectShellCommand(command, dir), command).not.toHaveProperty("unregisteredProgramOnly");
   });
 
+  it("limits project tasks to the exact local task forms, independently of other opaque runners", () => {
+    for (const name of ["npm", "pnpm", "yarn", "bun"]) {
+      for (const task of ["test", "run test", "run build"]) {
+        const command = `${name} ${task}`;
+        expect(projectCommand(command).decision, command).toBe("allow");
+      }
+    }
+    for (const command of [
+      "npm build", "npm run check", "npm test extra", "./npm test", "npm.cmd test", "yarnpkg test",
+      "deno test", "pipx test", "npx test", "bunx test", "uvx test", "corepack test",
+    ]) expect(projectCommand(command).decision, command).not.toBe("allow");
+  });
+
   it.each(["strict", "auto"] as const)("keeps other signals and uncertain operands in %s", mode => {
     manager.setMode(mode);
     for (const command of [
