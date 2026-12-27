@@ -19,7 +19,9 @@ function groupBySource<T extends ToolProvenanceEntry>(entries: readonly T[]): Ma
   const groups = new Map<string, T[]>();
   for (const entry of entries) {
     const label = toolProvenanceLabel(entry);
-    groups.set(label, [...groups.get(label) ?? [], entry]);
+    const group = groups.get(label);
+    if (group) group.push(entry);
+    else groups.set(label, [entry]);
   }
   return groups;
 }
