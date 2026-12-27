@@ -154,7 +154,7 @@ export function freezeBoundary(boundary: CompactBoundary): Readonly<CompactBound
 
 /** Keep summaries in history so compaction preserves the cached system prefix.
  * Fence prior content as context; only messages outside that fence may direct action. */
-function renderCompactSummaryMessage(compactNum: number, summary: string): string {
+export function renderCompactSummaryMessage(compactNum: number, summary: string): string {
   return [
     t("be_structuredCompact.boundaryStub", { n: String(compactNum) }),
     "",
@@ -222,7 +222,7 @@ const MAX_PARSE_RETRY = 1;
 // Bound user-supplied compact focus as a phrase rather than a document.
 const MAX_COMPACT_FOCUS_CHARS = 2_000;
 
-const TOOL_BOUNDARY_LEDGER_K = 5;
+export const TOOL_BOUNDARY_LEDGER_K = 5;
 
 const LEDGER_RESULT_MAX = 200;
 
@@ -996,27 +996,27 @@ function clampDropBeforeLatestRenderableUser(messages: GenericMessage[], dropCou
   return dropCount;
 }
 
-function renderConversation(messages: GenericMessage[]): string {
+export function renderConversation(messages: GenericMessage[], clip = true): string {
   const lines: string[] = [];
   for (const msg of messages) {
     if (msg.role === "user") {
       const text = userContentText(msg.content);
       // Keep schedule result envelopes intact, including their provenance and closing fence.
-      lines.push(msg.meta?.scheduleRunId !== undefined ? text : `[user] ${text.slice(0, 800)}`);
+      lines.push(msg.meta?.scheduleRunId !== undefined ? text : `[user] ${clip ? text.slice(0, 800) : text}`);
     } else if (msg.role === "assistant") {
       const tool = msg.toolCalls && msg.toolCalls.length > 0
         ? ` (called: ${msg.toolCalls.map((t) => t.name).join(", ")})`
         : "";
-      lines.push(`[assistant${tool}] ${msg.content.slice(0, 800)}`);
+      lines.push(`[assistant${tool}] ${clip ? msg.content.slice(0, 800) : msg.content}`);
     } else {
       const errFlag = msg.isError ? " [error]" : "";
-      lines.push(`[tool_result ${msg.toolName ?? "?"}${errFlag}] ${msg.content.slice(0, 400)}`);
+      lines.push(`[tool_result ${msg.toolName ?? "?"}${errFlag}] ${clip ? msg.content.slice(0, 400) : msg.content}`);
     }
   }
   return lines.join("\n");
 }
 
-async function callSummaryLLM(args: {
+export async function callSummaryLLM(args: {
   memoryReviewer: CompactRecapReviewer;
   conversationText: string;
   compactNum: number;
@@ -1062,7 +1062,7 @@ async function callSummaryLLM(args: {
   })).trim();
 }
 
-function collectPinned(messages: GenericMessage[]): string[] {
+export function collectPinned(messages: GenericMessage[]): string[] {
   const pinned = new Set<string>();
   for (const msg of messages) {
     if (msg.role === "tool_result" && msg.toolName === "skill") {
@@ -1081,9 +1081,8 @@ function collectPinned(messages: GenericMessage[]): string[] {
   return Array.from(pinned);
 }
 
-function makeToolLedger(messages: GenericMessage[], k: number): ToolCallSummary[] {
+export function makeToolLedger(messages: GenericMessage[], k: number, round = 0): ToolCallSummary[] {
   const entries: ToolCallSummary[] = [];
-  let round = 0;
   for (const msg of messages) {
     if (msg.role === "assistant" && msg.toolCalls && msg.toolCalls.length > 0) {
       round++;

@@ -706,12 +706,14 @@ export class ConversationLoop {
     abortSignal?: AbortSignal,
     outputTokenLimit?: number,
     rejectCutOff?: boolean,
+    singleTry?: true,
   ): Promise<string> {
     const llm = conversationLlmSettings(this);
     const { installedProviderPresets } = this.deps.settingsService.get("marketplace");
     const selection = compactionModelSelection(llm, installedProviderPresets);
     const options = {
       strictLength: true,
+      ...(singleTry ? { singleTry } : {}),
       installedProviderPresets,
       functionId: MODEL_CALL_FUNCTION_IDS.compaction,
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
@@ -722,7 +724,9 @@ export class ConversationLoop {
     }
     if (!selection.model) {
       const modelOverride = conversationModelOverride(this);
-      const provider = await buildProvider({ ...this.deps, modelOverride }, { route: this.#conversationRoute });
+      const provider = await buildProvider({ ...this.deps, modelOverride }, {
+        route: this.#conversationRoute, ...(singleTry ? { fallbackEnabled: false } : {}),
+      });
       return generateTextForRoute(provider, llm, prompt, systemPrompt, abortSignal, {
         ...options, modelOverride,
       });
