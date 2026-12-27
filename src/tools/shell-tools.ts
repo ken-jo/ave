@@ -1,3 +1,4 @@
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { hostExecutable } from "../main/host-resources.js";
 import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/rules/windows-shell-executable.js";
 import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
@@ -4148,6 +4149,7 @@ export function createBashOutputTool(
       "Read output produced since your last check from a background shell started by `bash` " +
       "with run_in_background: true. Returns the new output plus the shell's status " +
       "(running | exited | killed | failed), exit code and observed termination signal. " +
+      "To stop it, use bash_kill. If it is not listed, look it up with tool_search. " +
       "Set waitMs to wait for new output or completion. Set waitFor: 'completion' to keep waiting " +
       "through progress output within that same waitMs limit. If spillAvailable is true, use spillOffset to read the retained full-output artifact.",
     source: "builtin",
@@ -4235,6 +4237,7 @@ export function createBashKillTool(
 ): Tool {
   const tool = createDynamicTool({
     name: "bash_kill",
+    onDemand: onDemandBuiltins.bash_kill(),
     description:
       "Terminate a background shell started by `bash` with run_in_background: true, by its shell id. " +
       "Returns the shell's final status and any remaining unread output.",

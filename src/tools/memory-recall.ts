@@ -1,3 +1,4 @@
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { t } from "../i18n/index.js";
 import { createDynamicTool, toolSessionId, type Tool, type ToolExecutionContext, type ToolExecutionResult } from "./base.js";
 import type { MemoryManager, NoteEntry } from "../memory/memory-manager.js";
@@ -144,6 +145,7 @@ function createMemorySearchTool(deps: MemoryRecallToolDeps): Tool {
             ...(query ? { query } : {}),
             total: matches.length,
             memories: page.map(visibleEntrySummary),
+            ...(page.length > 0 ? { readWith: "memory_read" } : {}),
             ...(matches.length > limit ? { truncated: true } : {}),
           }),
           isError: false,
@@ -158,6 +160,7 @@ function createMemorySearchTool(deps: MemoryRecallToolDeps): Tool {
 function createMemoryReadTool(deps: MemoryRecallToolDeps): Tool {
   return createDynamicTool({
     name: "memory_read",
+    onDemand: onDemandBuiltins.memory_read(),
     description:
       "Read one long-term memory in full by the id memory_search returned. Only active memories visible to " +
       "the current project can be read. " +

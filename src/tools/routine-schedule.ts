@@ -1,3 +1,4 @@
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { isRoutinePanelRequest } from "../shared/routine-panel-request.js";
 // Persist future-triggered routines across restarts; calendar-event lookup belongs to plugins.
 import { t } from "../i18n/index.js";
@@ -135,6 +136,7 @@ function errorResult(message: string): { output: string; isError: true } {
 export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineScheduleToolDeps): Tool {
   return createDynamicTool({
     name: "routine_schedule",
+    onDemand: onDemandBuiltins.routine_schedule(),
     resultReadAsJson: true,
     description: t("be_routineSchedule.toolDescription"),
     source: "builtin",

@@ -560,7 +560,7 @@ export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner"
     name: "agent_status",
     onDemand: {
       when: t("be_onDemand.agent_status"),
-      searchWords: "helper sub-agent progress status far background research result 도우미 에이전트 진행 상태 얼마나 백그라운드 조사 결과",
+      searchWords: "helper sub-agent progress status far background research result 도우미 에이전트 진행 상태 얼마나 백그라운드 조사 결과 delegated assigned finished done task check update 맡겨 맡긴 시킨 부탁 어디까지 됐어 끝났 진척 상황",
     },
     // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
     externalContentResult: true,
