@@ -1057,7 +1057,7 @@ class SessionActivationTracker {
 // Use the shared registry-manifest trust predicate so boot and runtime accept the same paths.
 
 /** Refused registry rows remain diagnostic cards but never enter the executable load plan. */
-export type RegistryLoadRefusal = {
+type RegistryLoadRefusal = {
   pluginId: string;
   /** The resolved candidate, for the diagnostic the user is shown. Never read. */
   manifestPath: string;
