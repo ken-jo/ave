@@ -56,8 +56,7 @@ import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import { scanMatchingJsonlLines, scanMatchingLinesForDisplay } from "./session-jsonl.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import { type ArchivedHistory, historyCursor, historyRevision, isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
-import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
-import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
+import { copyLargeCheckpoint, inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
 import {
   appendJsonlRecords, appendObservers,
   orderToolResultRows,
@@ -1710,15 +1709,7 @@ export class SessionRepository {
         await withFileLock(path, async () => {
           signal.throwIfAborted();
           validate();
-          const folder = join(this.checkpointsDir, sessionId);
-          const disk = bindAveHomeFiles(folder, this.aveDir);
-          for (const dir of [this.checkpointsDir, folder]) {
-            await disk.mkdir(dir, { recursive: true, mode: 0o700 });
-            if (!lstatSync(dir).isDirectory()) throw new Error("Invalid checkpoint directory");
-          }
-          const checkpoint = join(folder, `${boundary.compactNum}.jsonl`);
-          // Never replace a previous snapshot, even after a failed metadata update.
-          await disk.copyFile(path, checkpoint, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+          const checkpoint = await copyLargeCheckpoint(this.aveDir, this.checkpointsDir, sessionId, boundary.compactNum, path);
           await syncExistingFile(checkpoint);
           const snapshot = regularTranscript(checkpoint);
           if (snapshot.size !== version.size) throw new Error("Incomplete large session checkpoint");

@@ -1,5 +1,6 @@
-import { lstatSync, type BigIntStats } from "node:fs";
-import { openReadOnlyFile } from "../shared/ave-home-authority.js";
+import { constants, lstatSync, type BigIntStats } from "node:fs";
+import { join } from "node:path";
+import { bindAveHomeFiles, openReadOnlyFile } from "../shared/ave-home-authority.js";
 import { isRecord } from "../shared/is-record.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
 import { checkVersion } from "./session-jsonl.js";
@@ -7,6 +8,23 @@ import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 
 const MIB = 1024 * 1024;
 const MAX_ROW = 32 * MIB;
+
+/** Only the bound checkpoint writer creates directories or publishes the original. */
+export async function copyLargeCheckpoint(
+  home: string, root: string, sessionId: string, number: number | undefined, source: string,
+) {
+  if (!Number.isSafeInteger(number) || number === undefined || number < 0) throw new Error("Invalid checkpoint number");
+  const folder = join(root, sessionId);
+  const disk = bindAveHomeFiles(folder, home);
+  for (const dir of [root, folder]) {
+    await disk.mkdir(dir, { recursive: true, mode: 0o700 });
+    if (!lstatSync(dir).isDirectory()) throw new Error("Invalid checkpoint directory");
+  }
+  // Never replace a previous snapshot, even after a failed metadata update.
+  const checkpoint = join(folder, `${number}.jsonl`);
+  await disk.copyFile(source, checkpoint, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+  return checkpoint;
+}
 
 export function regularTranscript(path: string) {
   const file = lstatSync(path, { bigint: true });

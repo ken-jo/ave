@@ -1,6 +1,6 @@
 import { hash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, statSync, type BigIntStats } from "node:fs";
-import { openReadOnlyFile } from "../shared/ave-home-authority.js";
+import { closeSync, fstatSync, readSync, statSync, type BigIntStats } from "node:fs";
+import { openNonblockingReadOnlyFileSync, openReadOnlyFile } from "../shared/ave-home-authority.js";
 
 const CHUNK_BYTES = 1024 * 1024;
 // A single decoded record must fit in memory. A resource limit is never a malformed line.
@@ -45,7 +45,7 @@ export function readExactly(fd: number, buffer: Buffer, size: number, offset: nu
 
 function scanChunks(path: string, cursor: number, visitor: ScanHooks,
   visit: (data: Buffer, offset: number, last: boolean, fd: number) => void) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openNonblockingReadOnlyFileSync(path);
   try {
     const before = fstatSync(fd, { bigint: true });
     const bytes = Number(before.size);
