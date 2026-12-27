@@ -18,6 +18,8 @@ export interface MemoryEmbeddingProvider {
    * every pair above 0.7), so the floor belongs to the model and is calibrated for it.
    */
   readonly minSimilarity: number;
+  /** Optional model-calibrated distance below the best visible match for automatic injection. */
+  readonly maxSimilarityGap?: number;
   /**
    * One unit-length or raw vector per text, in order. Cosine similarity is computed by the caller. `purpose` lets a provider
    * that serializes requests serve a turn's query before queued background work.

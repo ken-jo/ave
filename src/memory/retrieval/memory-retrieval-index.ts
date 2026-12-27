@@ -15,6 +15,7 @@ import type BetterSqlite3 from "better-sqlite3";
 import { createLogger } from "../../lib/logger.js";
 import { isMissingPathError, PRIVATE_FILE_MODE } from "../../lib/atomic-file.js";
 import type { TextNormalizer } from "./text-normalizer.js";
+import { memoryConcepts } from "./memory-concepts.js";
 import {
   cosineSimilarity,
   decodeVector,
@@ -58,6 +59,7 @@ function loadSqlite(): typeof BetterSqlite3 {
 /** What the index keeps per note to decide visibility and order without opening the file. */
 export interface IndexedNoteMeta {
   filename: string;
+  topics?: { title: string[]; body: string[]; korean: boolean };
   id?: string;
   projectRoot?: string;
   projectName?: string;
@@ -152,6 +154,40 @@ function retrievalText(input: MemoryRetrievalQuery): { current: string; context:
   return { current: input.query, context: [...previous, input.query].join("\n") };
 }
 
+/** Resolve a specific topic across languages. Never expand a broad or ambiguous match. */
+function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<string, IndexedNoteMeta>, hasContext: boolean): string[] {
+  const topics = new Set(memoryConcepts(query));
+  if (topics.size === 0) return ranked;
+  const korean = /[가-힣]/u.test(query);
+  const candidates = new Set<string>();
+  let best = 0;
+  for (const meta of metas.values()) {
+    if (!meta.topics) continue;
+    const { title, body } = meta.topics;
+    let overlap = 0;
+    let heading = false;
+    for (const topic of topics) {
+      if (title.includes(topic)) heading = true;
+      else if (!body.includes(topic)) continue;
+      overlap++;
+    }
+    if (overlap * 2 < topics.size) continue;
+    // Compare overlap first, then title evidence, then the language of the title.
+    const score = overlap * 4 + Number(heading) * 2 + Number(korean === meta.topics.korean);
+    if (!score || score < best) continue;
+    if (score > best) {
+      candidates.clear();
+      best = score;
+    }
+    candidates.add(meta.filename);
+  }
+  if (!best || candidates.size > 2) return ranked;
+  // Prefer literal matches on the same subject. Keep the leading literal result
+  // even when its wording is outside the vocabulary.
+  const focused = ranked.filter((key) => candidates.has(key));
+  return [...new Set([...focused, ...ranked.slice(0, 1), ...candidates, ...(hasContext ? ranked : [])])];
+}
+
 export class MemoryRetrievalIndex {
   private readonly options: MemoryRetrievalIndexOptions;
   private provider: Promise<MemoryEmbeddingProvider> | undefined;
@@ -198,10 +234,11 @@ export class MemoryRetrievalIndex {
         if (contextTerms.length > 0) rankings.push({ keys: this.lexical(db, contextTerms, metas, options.pruneWeakMatches) });
       }
       if (queryVector && this.queryProvider && rankings.length > 0) {
-        rankings.push({ keys: this.semantic(db, queryVector, this.queryProvider.minSimilarity, metas) });
+        rankings.push({ keys: this.semantic(db, queryVector, this.queryProvider, metas, options.pruneWeakMatches) });
       }
       const fused = rankings.length === 1 ? rankings[0]?.keys ?? [] : reciprocalRankFusion(rankings);
-      const matched = options.substring ? [...fused, ...this.substringMatches(db, options.substring, metas, new Set(fused))] : fused;
+      const automatic = options.pruneWeakMatches && !queryVector ? focusOnSubject(current, fused, metas, context !== current) : fused;
+      const matched = options.substring ? [...automatic, ...this.substringMatches(db, options.substring, metas, new Set(automatic))] : automatic;
       if (!options.includeUnmatchedPinned) return matched;
       const seen = new Set(matched);
       const pinned = [...metas.values()]
@@ -419,14 +456,15 @@ export class MemoryRetrievalIndex {
       .map((hit) => hit.filename);
   }
 
-  private semantic(db: BetterSqlite3.Database, queryVector: Float32Array, minSimilarity: number, metas: ReadonlyMap<string, IndexedNoteMeta>): string[] {
+  private semantic(db: BetterSqlite3.Database, queryVector: Float32Array, provider: MemoryEmbeddingProvider, metas: ReadonlyMap<string, IndexedNoteMeta>, prune: boolean): string[] {
     const dimensions = queryVector.length;
     const rows = db.prepare("SELECT filename, vector FROM note_vectors").all() as Array<{ filename: string; vector: Buffer }>;
     return rows
       .filter((row) => metas.has(row.filename) && row.vector.byteLength === dimensions * 4)
       .map((row) => ({ filename: row.filename, score: cosineSimilarity(queryVector, decodeVector(row.vector, dimensions)) }))
       .sort((left, right) => right.score - left.score || left.filename.localeCompare(right.filename))
-      .filter((row) => row.score >= minSimilarity)
+      .filter((row, _index, sorted) => row.score >= provider.minSimilarity &&
+        (!prune || provider.maxSimilarityGap === undefined || row.score >= (sorted[0]?.score ?? 0) - provider.maxSimilarityGap))
       .slice(0, SEMANTIC_TOP_K)
       .map((row) => row.filename);
   }
@@ -483,7 +521,8 @@ export class MemoryRetrievalIndex {
   private indexFile(db: BetterSqlite3.Database, filename: string, stat: { size: number; mtimeMs: number }, rowid: number | undefined): void {
     const note = this.options.readNote(filename);
     const { title = "", body = "", ...meta } = note ?? {};
-    const metaJson = note ? JSON.stringify(meta) : "{}";
+    const topics = note && { title: memoryConcepts(title), body: memoryConcepts(body), korean: /[가-힣]/u.test(title) };
+    const metaJson = note ? JSON.stringify({ ...meta, topics }) : "{}";
     if (rowid !== undefined) {
       db.prepare("DELETE FROM notes_fts WHERE rowid = ?").run(rowid);
       db.prepare("DELETE FROM note_vectors WHERE filename = ?").run(filename);
