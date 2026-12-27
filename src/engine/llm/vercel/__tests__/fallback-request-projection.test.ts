@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resolveImageTokenRoute } from "../../../../shared/context-budget.js";
+import * as tokenEstimate from "../../../../shared/token-estimate.js";
+import * as autoCompact from "../../../auto-compact.js";
 import { estimateRequestInputProjection } from "../../../request-input-projection.js";
 import type {
   LLMProvider,
@@ -45,6 +48,44 @@ afterEach(() => {
 });
 
 describe("fallback request projection", () => {
+  it("counts the shared prompt and tools once but projects messages in each eligible route's order", () => {
+    const primary = makeProvider("openai");
+    const chain: FallbackChainEntry[] = [
+      { provider: "claude", model: "claude-haiku-4-5" },
+      { provider: "gemini", model: "gemini-2.5-flash" },
+    ];
+    const wrapped = new FallbackProvider(primary, chain, vi.fn(() => "fixture-key"));
+    let description = "Read a file";
+    const request: ProviderRequestInputProjectionParams = {
+      ...input,
+      messages: [],
+      toolSchemas: [{ name: "read_file", inputSchema: { type: "object", properties: {} }, get description() { return description; } }],
+    };
+    const estimate = vi.spyOn(tokenEstimate, "estimateTokens");
+    const messages = vi.spyOn(autoCompact, "estimateMessagesTokens");
+    const first = wrapped.projectRequestInput(request);
+    if (!first) throw new Error("Expected an initial request projection");
+    expect(estimate.mock.calls).toEqual([
+      [JSON.stringify({ role: "system", content: request.systemPrompt })],
+      [JSON.stringify({ tools: request.toolSchemas })],
+    ]);
+    expect(messages.mock.calls.map(([, route]) => route)).toEqual([
+      { vendor: primary.vendor, imageRoute: input.imageTokenRoute },
+      ...chain.map(({ provider: vendor, model }) => ({
+        vendor, imageRoute: resolveImageTokenRoute({ vendor, model }),
+      })),
+    ]);
+
+    // Both the input object and the tool array can be reused between rounds.
+    request.systemPrompt += " Updated instructions.".repeat(10);
+    description += " New details.".repeat(10);
+    const next = wrapped.projectRequestInput(request);
+    expect(estimate).toHaveBeenCalledTimes(4);
+    expect(next?.systemPromptTokens).toBeGreaterThan(first.systemPromptTokens);
+    expect(next?.toolSchemaTokens).toBeGreaterThan(first.toolSchemaTokens);
+    expect(next).toEqual(estimateRequestInputProjection(request, primary));
+  });
+
   it("reserves signed history for a configured fallback before that route is lazily constructed", async () => {
     vi.useFakeTimers();
     const primary: LLMProvider = {

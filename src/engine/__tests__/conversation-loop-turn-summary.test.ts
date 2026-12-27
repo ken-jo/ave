@@ -520,6 +520,45 @@ describe("ConversationLoop onTurnSummary", () => {
     expect(await sentToolsFor("gpt-5.4-mini")).toEqual(expect.arrayContaining(["read_file", "view_image"]));
   });
 
+  it("counts the current tool offer without converting an unchanged request twice", () => {
+    const registry = new ToolRegistry();
+    let visible = true;
+    const serverTool = (name: string, mcpServerId: string) => createDynamicTool({
+      name, mcpServerId, source: "mcp", category: "read", description: name,
+      offeredInSession: () => visible,
+      jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: "", isError: false }),
+    });
+    const a = serverTool("alpha", "first");
+    const z = serverTool("zeta", "last");
+    const convert = vi.spyOn(a, "toJsonSchema");
+    registry.registerBatch([z, a]);
+    const loop = createLoopWithRegistry({ vendor: "openai", async *streamTurn() {} }, registry);
+    const scope = { activePluginIds: new Set<string>(), includeBuiltins: true, includeMcp: true, includeEgress: true,
+      holdBuiltins: true, deferral: false, sessionId: "session" };
+    convert.mockClear();
+    const schemas = loop.rebuildToolSchemas(scope);
+    const bytes = JSON.stringify(schemas);
+    expect(schemas.map((tool) => tool.name)).toEqual(["alpha", "zeta"]);
+    const metrics = () => loop.buildToolExposureMetrics(scope, [...schemas], null);
+    expect(metrics().loadedMcpServerIds).toEqual(["first", "last"]);
+    expect(metrics().loadedToolSourceCounts.mcp).toBe(2);
+    expect(convert).toHaveBeenCalledTimes(1);
+    visible = false;
+    expect(metrics().loadedMcpServerIds).toEqual([]);
+    visible = true;
+
+    registry.unregisterByMcp("first");
+    const replacement = serverTool("alpha", "new");
+    const replace = vi.spyOn(replacement, "toJsonSchema");
+    registry.register(replacement);
+    expect(metrics().loadedMcpServerIds).toEqual(["new", "last"]);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(schemas)).toBe(bytes);
+    loop.rebuildToolSchemas(scope);
+    expect(replace).toHaveBeenCalledTimes(2);
+  });
+
   it("estimates a text-only route's request with the tools and images the wire sends", () => {
     const toolRegistry = new ToolRegistry();
     const readOnlyTool = (name: string) => createDynamicTool({

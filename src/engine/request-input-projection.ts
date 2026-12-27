@@ -36,10 +36,29 @@ function isValidProviderRequestInputProjection(value: unknown): value is Request
     && totalTokens === systemPromptTokens + messageTokens + toolSchemaTokens;
 }
 
+type ProjectionProvider = Pick<LLMProvider, "projectRequestInput"> & Partial<Pick<LLMProvider, "vendor">>;
+type SharedTokenCounts = Partial<Pick<RequestInputProjection, "systemPromptTokens" | "toolSchemaTokens">>;
+
 // Compute pressure in the engine from the exact prompt, wire messages, and exposed schemas sent.
 export function estimateRequestInputProjection(
   input: RequestInputProjectionInput,
-  provider?: Pick<LLMProvider, "projectRequestInput"> & Partial<Pick<LLMProvider, "vendor">>,
+  provider?: ProjectionProvider,
+): RequestInputProjection {
+  return projectRoute(input, provider, {});
+}
+
+// One synchronous route comparison owns these counts. A later request may reuse
+// the same inputs with different tool descriptions, so never keep them on a provider.
+export function createRequestInputProjector(input: RequestInputProjectionInput) {
+  const shared: SharedTokenCounts = {};
+  return (provider: ProjectionProvider, imageTokenRoute?: RequestInputProjectionInput["imageTokenRoute"]) =>
+    projectRoute(imageTokenRoute === undefined ? input : { ...input, imageTokenRoute }, provider, shared);
+}
+
+function projectRoute(
+  input: RequestInputProjectionInput,
+  provider: ProjectionProvider | undefined,
+  shared: SharedTokenCounts,
 ): RequestInputProjection {
   try {
     const providerProjection = provider?.projectRequestInput?.(input);
@@ -47,7 +66,8 @@ export function estimateRequestInputProjection(
   } catch {
     // Projection hooks are advisory and must not introduce preflight or compaction failures.
   }
-  const systemPromptTokens = input.systemPrompt.trim().length > 0
+  // A native projection owns all of its counts. Share only the common estimator's work.
+  shared.systemPromptTokens ??= input.systemPrompt.trim().length > 0
     ? estimateTokens(JSON.stringify({ role: "system", content: input.systemPrompt }))
     : 0;
   // Independent transports own projection; shared API estimates count live images, never compacted stubs.
@@ -55,9 +75,10 @@ export function estimateRequestInputProjection(
     ...(provider?.vendor !== undefined ? { vendor: provider.vendor } : {}),
     imageRoute: input.imageTokenRoute,
   });
-  const toolSchemaTokens = input.toolSchemas.length > 0
+  shared.toolSchemaTokens ??= input.toolSchemas.length > 0
     ? estimateTokens(JSON.stringify({ tools: input.toolSchemas }))
     : 0;
+  const { systemPromptTokens, toolSchemaTokens } = shared;
   return {
     totalTokens: systemPromptTokens + messageTokens + toolSchemaTokens,
     systemPromptTokens,
