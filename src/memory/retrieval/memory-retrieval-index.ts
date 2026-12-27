@@ -130,6 +130,17 @@ function isCorruption(error: unknown): boolean {
   return typeof code === "string" && (code === "SQLITE_NOTADB" || code.startsWith("SQLITE_CORRUPT"));
 }
 
+// Remove question filler before stemming ("where" also indexes "wher").
+// Keep uppercase abbreviations such as CAN and WHO intact.
+const FUNCTION_WORDS = new Set(
+  "am an are be been being can could did do does had has have how is it its should that the these this those was were what when where which who why will would".split(" "),
+);
+
+function withoutQuestionFiller(text: string): string {
+  return text.replace(/[\p{L}\p{N}\p{M}_]+/gu, (word) =>
+    FUNCTION_WORDS.has(word.toLowerCase()) && word !== word.toUpperCase() ? " " : word);
+}
+
 function ftsQuery(terms: readonly string[]): string | undefined {
   const unique = [...new Set(terms)].slice(0, MAX_QUERY_TERMS);
   // Each term is one quoted FTS string, so quotes, `*`, `:` and operator words in user text stay literal.
@@ -174,14 +185,18 @@ export class MemoryRetrievalIndex {
       this.reconcile(db);
       const metas = this.visibleMetas(db, options.visible);
       const { current, context } = retrievalText(input);
-      const currentTerms = this.options.normalizer.terms(current);
+      const queryVector = this.embeddings?.isEnabled() ? this.queryVectors.get(context) : undefined;
+      // Leave explicit search and the lexical input to hybrid rank fusion unchanged.
+      const terms = (text: string) => this.options.normalizer.terms(
+        options.pruneWeakMatches && !queryVector ? withoutQuestionFiller(text) : text,
+      );
+      const currentTerms = terms(current);
       const rankings: Array<{ keys: string[] }> = [];
       if (currentTerms.length > 0) rankings.push({ keys: this.lexical(db, currentTerms, metas, options.pruneWeakMatches) });
       if (context !== current) {
-        const contextTerms = this.options.normalizer.terms(context);
+        const contextTerms = terms(context);
         if (contextTerms.length > 0) rankings.push({ keys: this.lexical(db, contextTerms, metas, options.pruneWeakMatches) });
       }
-      const queryVector = this.embeddings?.isEnabled() ? this.queryVectors.get(context) : undefined;
       if (queryVector && this.queryProvider && rankings.length > 0) {
         rankings.push({ keys: this.semantic(db, queryVector, this.queryProvider.minSimilarity, metas) });
       }

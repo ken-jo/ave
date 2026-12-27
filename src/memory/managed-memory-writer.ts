@@ -37,7 +37,7 @@ export interface MemoryDecisionReviewer {
   review(task: "write-decision", prompt: string, options?: MemoryReviewerCallOptions): Promise<string>;
 }
 
-type ManagedStore = Pick<MemoryManager, "saveMemory" | "updateMemoryById" | "retireMemoryById" | "searchModelVisibleMemories">;
+type ManagedStore = Pick<MemoryManager, "saveMemory" | "updateMemoryById" | "retireMemoryById" | "searchModelVisibleMemories" | "readManagedMemoryAt">;
 
 /** The candidate's own scope only: a project memory is never compared with (or merged into) global or another project's. */
 function inExactScope(entry: NoteEntry, scope: ProjectScopedMemoryOptions): boolean {
@@ -86,7 +86,8 @@ export interface ManagedMemoryWriterDeps {
  * Every new memory goes through one model decision before it is stored: add, update, merge, retire superseded notes, or
  * nothing because it is already stored. The decision runs after the caller's own checks (taint, approval, DLP) and only
  * chooses among host operations; the host validates every id and text and keeps the write deterministic when it cannot:
- * no related notes, no model, a model or network failure, or an invalid answer all add the candidate as a new memory.
+ * no related notes, no model, a model or network failure, or an invalid answer all try to create a new memory.
+ * A title conflict is reported to the caller. Only a verified rewrite may replace an existing note.
  */
 export class ManagedMemoryWriter {
   private readonly lookup: MemoryRelatedLookup;
@@ -117,7 +118,7 @@ export class ManagedMemoryWriter {
         log.warn("memory write decision fell back to ADD: %s", decision.fallback);
       }
       const saved = await this.deps.store.saveMemory(candidate.title, candidate.content,
-        { ...options, ...(expiresAt ? { expiresAt } : {}) }, actor, requestedIn);
+        { ...options, ...(expiresAt ? { expiresAt } : {}) }, actor, requestedIn, "create");
       return { status: "saved", saved, decision, retired: [], usage };
     };
 
@@ -152,10 +153,14 @@ export class ManagedMemoryWriter {
     const decision = parsed.decision;
     const chosen: ManagedWriteDecision = { action: decision.action, reason: decision.reason };
     if (decision.action === "NOOP") {
-      // The validator accepted only an id from `related`, so the memory that holds the candidate is among them.
+      // The reviewer saw a snapshot. A newer edit or deletion must not be
+      // reported as already stored, or silently undone by a fallback save.
       const holder = related.find((entry) => entry.id?.toLowerCase() === decision.id);
-      if (!holder) throw new Error("memory write decision: NOOP id is not among the related memories");
-      return { status: "unchanged", entry: holder, decision: chosen, usage };
+      const current = holder?.id && this.deps.store.readManagedMemoryAt(holder.filename, holder.id, scope);
+      if (!current || !inExactScope(current, scope) || current.content !== holder?.content) {
+        throw new Error("memory write decision: memory changed since the decision");
+      }
+      return { status: "unchanged", entry: current, decision: chosen, usage };
     }
     if (decision.action === "ADD") return add(chosen, decision.expiresAt);
 
@@ -178,7 +183,7 @@ export class ManagedMemoryWriter {
 
     if (decision.action === "DELETE") {
       // The candidate is stored first, so a failed retirement can leave a duplicate but never lose the new memory.
-      const saved = await this.deps.store.saveMemory(candidate.title, candidate.content, options, actor, requestedIn);
+      const saved = await this.deps.store.saveMemory(candidate.title, candidate.content, options, actor, requestedIn, "create");
       const newId = saved.entry.id?.toLowerCase();
       if (!newId) throw new Error("memory write decision: a managed save returned no id");
       const retired = await retire(decision.ids.filter((id) => id !== newId), newId);
@@ -200,7 +205,9 @@ export class ManagedMemoryWriter {
         ...(decision.expiresAt ? { expiresAt: decision.expiresAt } : {}),
       }, actor, requestedIn);
     } catch (error) {
-      // A refused rewrite (title taken, memory changed meanwhile) wrote nothing; keep the candidate as its own memory.
+      // Do not recreate the reviewed memory after a deletion or rename. A
+      // differently titled candidate can still stand on its own.
+      if (candidate.title.trim() === shown.title) throw error;
       return add({ action: "ADD", reason: decision.reason, fallback: `apply-failed:${(error as Error).message.slice(0, 80)}` });
     }
     const retired = decision.action === "MERGE" ? await retire(absorbed, targetId) : [];
