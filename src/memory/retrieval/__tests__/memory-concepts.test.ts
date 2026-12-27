@@ -47,6 +47,7 @@ describe("memory concept matching", () => {
     "work new review branch sign light dark record leave quote due datebook",
     "언어학 개발자팀 사용자 문서 좋아합니다 중요합니다",
     "Korean food and English breakfast",
+    "Remove quotation marks from the answer",
     "영수증했다 호텔해주세요 비건되면",
     "",
   ])("avoids ambiguous words, substrings and unrelated suffixes in %s", text => {

@@ -79,7 +79,7 @@ const CONCEPTS: Readonly<Record<string, readonly string[]>> = {
   "accounting": ["accounting", "bookkeeping", "회계", "장부 기장"],
   "budget": ["budget", "budgets", "budgeting", "예산", "예산 편성"],
   "price": ["price", "prices", "pricing", "가격", "판매가"],
-  "price-quote": ["price quote", "price quotes", "price quotation", "cost estimate", "quotation", "quotations", "견적서", "가격 견적", "견적"],
+  "price-quote": ["price quote", "price quotes", "price quotation", "price quotations", "cost estimate", "sales quote", "sales quotation", "freight quote", "freight quotation", "freight quotations", "견적서", "가격 견적", "견적"],
   "invoice": ["invoice", "invoices", "invoicing", "청구서", "대금 청구서", "인보이스"],
   "receipt": ["receipt", "receipts", "영수증", "결제 영수증"],
   "reimbursement": ["reimbursement", "reimbursements", "경비 정산", "비용 정산"],
@@ -103,7 +103,7 @@ const CONCEPTS: Readonly<Record<string, readonly string[]>> = {
   "packaging": ["packaging", "포장하다", "포장재"],
 
   // Writing, travel and personal preferences
-  "reply": ["reply", "replies", "answer", "answers", "응답하다", "대답하다", "답변하다"],
+  "reply": ["reply", "replies", "대답하다", "답변하다"],
   "tone": ["tone", "writing style", "말투", "어조", "문체"],
   "summary": ["summary", "summaries", "summarize", "recap", "요약하다", "개요"],
   "pronunciation": ["pronunciation", "pronounce", "발음하다"],

@@ -135,7 +135,7 @@ function isCorruption(error: unknown): boolean {
 // Remove question filler before stemming ("where" also indexes "wher").
 // Keep uppercase abbreviations such as CAN and WHO intact.
 const FUNCTION_WORDS = new Set(
-  "am an are be been being can could did do does had has have how is it its should that the these this those was were what when where which who why will would".split(" "),
+  "am an are be been being can could did do does had has have how is it its should that the these this those to was were what when where which who why will would".split(" "),
 );
 
 function withoutQuestionFiller(text: string): string {
@@ -155,7 +155,7 @@ function retrievalText(input: MemoryRetrievalQuery): { current: string; context:
 }
 
 /** Resolve a specific topic across languages. Never expand a broad or ambiguous match. */
-function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<string, IndexedNoteMeta>, hasContext: boolean): string[] {
+function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<string, IndexedNoteMeta>, hasContext: boolean, hasCurrentHit: boolean): string[] {
   const topics = new Set(memoryConcepts(query));
   if (topics.size === 0) return ranked;
   const korean = /[가-힣]/u.test(query);
@@ -182,7 +182,7 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
   }
   if (!best) return ranked;
   if (candidates.size > 2) {
-    if (hasContext) return ranked;
+    if (hasContext || ranked.some((key) => candidates.has(key))) return ranked;
     // Language can break a broad tie. Do not discard the only translation
     // when there are just two candidates.
     for (const key of candidates) if (metas.get(key)?.topics?.korean !== korean) candidates.delete(key);
@@ -191,9 +191,10 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
   // Prefer literal matches on the same subject. Keep the leading literal result
   // even when its wording is outside the vocabulary.
   const focused = ranked.filter((key) => candidates.has(key));
-  if (hasContext && !focused.length) return ranked;
+  if (hasContext && hasCurrentHit && !focused.length) return ranked;
   const preferred = (key: string) => Number(metas.get(key)?.topics?.korean === korean);
   const subjects = [...candidates].sort((a, b) => preferred(b) - preferred(a) || a.localeCompare(b));
+  if (hasContext && !hasCurrentHit && !focused.length) return subjects;
   return [...new Set([...focused, ...ranked.slice(0, 1), ...subjects])];
 }
 
@@ -237,17 +238,30 @@ export class MemoryRetrievalIndex {
       );
       const currentTerms = terms(current);
       const rankings: Array<{ keys: string[] }> = [];
-      if (currentTerms.length > 0) rankings.push({ keys: this.lexical(db, currentTerms, metas, options.pruneWeakMatches, !queryVector && context === current) });
+      const currentHits = this.lexical(db, currentTerms, metas, options.pruneWeakMatches, !queryVector && context === current);
+      if (currentTerms.length > 0) rankings.push({ keys: currentHits });
       if (context !== current) {
         const contextTerms = terms(context);
         if (contextTerms.length > 0) rankings.push({ keys: this.lexical(db, contextTerms, metas, options.pruneWeakMatches) });
       }
+      let fused: string[];
       if (queryVector && this.queryProvider && rankings.length > 0) {
-        rankings.push({ keys: this.semantic(db, queryVector, this.queryProvider, metas, options.pruneWeakMatches) });
+        const { minSimilarity, maxSimilarityGap } = this.queryProvider;
+        const vectors = this.semantic(db, queryVector, minSimilarity, metas);
+        fused = reciprocalRankFusion([...rankings, { keys: vectors.map((hit) => hit.filename) }]);
+        if (options.pruneWeakMatches && maxSimilarityGap !== undefined && vectors[0]) {
+          // Fuse first. A weak vector can still corroborate a literal match.
+          const floor = vectors[0].score - maxSimilarityGap;
+          const weak = new Set(vectors.filter((hit) => hit.score < floor).map((hit) => hit.filename));
+          fused = fused.filter((key) => !weak.has(key) || rankings.some(({ keys }) => keys.includes(key)));
+        }
+      } else {
+        fused = rankings.length === 1 ? rankings[0]?.keys ?? [] : reciprocalRankFusion(rankings);
+        if (options.pruneWeakMatches && currentTerms.length <= MAX_QUERY_TERMS) {
+          fused = focusOnSubject(current, fused, metas, context !== current, currentHits.length > 0);
+        }
       }
-      const fused = rankings.length === 1 ? rankings[0]?.keys ?? [] : reciprocalRankFusion(rankings);
-      const automatic = options.pruneWeakMatches && !queryVector ? focusOnSubject(current, fused, metas, context !== current) : fused;
-      const matched = options.substring ? [...automatic, ...this.substringMatches(db, options.substring, metas, new Set(automatic))] : automatic;
+      const matched = options.substring ? [...fused, ...this.substringMatches(db, options.substring, metas, new Set(fused))] : fused;
       if (!options.includeUnmatchedPinned) return matched;
       const seen = new Set(matched);
       const pinned = [...metas.values()]
@@ -480,17 +494,15 @@ export class MemoryRetrievalIndex {
       .map((hit) => hit.filename);
   }
 
-  private semantic(db: BetterSqlite3.Database, queryVector: Float32Array, provider: MemoryEmbeddingProvider, metas: ReadonlyMap<string, IndexedNoteMeta>, prune: boolean): string[] {
+  private semantic(db: BetterSqlite3.Database, queryVector: Float32Array, minSimilarity: number, metas: ReadonlyMap<string, IndexedNoteMeta>) {
     const dimensions = queryVector.length;
     const rows = db.prepare("SELECT filename, vector FROM note_vectors").all() as Array<{ filename: string; vector: Buffer }>;
     return rows
       .filter((row) => metas.has(row.filename) && row.vector.byteLength === dimensions * 4)
       .map((row) => ({ filename: row.filename, score: cosineSimilarity(queryVector, decodeVector(row.vector, dimensions)) }))
       .sort((left, right) => right.score - left.score || left.filename.localeCompare(right.filename))
-      .filter((row, _index, sorted) => row.score >= provider.minSimilarity &&
-        (!prune || provider.maxSimilarityGap === undefined || row.score >= (sorted[0]?.score ?? 0) - provider.maxSimilarityGap))
-      .slice(0, SEMANTIC_TOP_K)
-      .map((row) => row.filename);
+      .filter((row) => row.score >= minSimilarity)
+      .slice(0, SEMANTIC_TOP_K);
   }
 
   private visibleMetas(db: BetterSqlite3.Database, visible: RankOptions["visible"]): Map<string, IndexedNoteMeta> {

@@ -93,11 +93,28 @@ describe("memory retrieval — lexical index", () => {
     await save(memory, "Hotel reservation", "Another project.", BETA);
     await save(memory, "글자 크기", "열두 포인트.", ALPHA);
     expect(titles(memory.selectRelevantMemories("호텔 예약은?", ALPHA))).toEqual(["Hotel reservation"]);
+    expect(titles(memory.selectRelevantMemories("호텔 예약은?", { ...ALPHA, previousTurns: ["안녕하세요"] }))).toEqual(["Hotel reservation"]);
     expect(titles(memory.selectRelevantMemories("font size", ALPHA))).toEqual(["글자 크기"]);
     expect(memory.searchModelVisibleMemories("호텔 예약", ALPHA)).toEqual([]);
     expect(titles(memory.selectRelevantMemories("font size", BETA))).toEqual([]);
     await save(memory, "Hotel reservation", "Spare keys.", ALPHA);
     expect(titles(memory.selectRelevantMemories("예약", ALPHA))).toEqual(["Hotel reservation"]);
+  });
+
+  it("can change topics across languages without carrying the previous subject", async () => {
+    const memory = manager();
+    await save(memory, "Shipping cost", "Free above thirty.");
+    await save(memory, "Backup", "Weekly.");
+    expect(titles(memory.selectRelevantMemories("배송비", { previousTurns: ["backup"] }))).toEqual(["Shipping cost"]);
+  });
+
+  it("enforces the combined budget when adding a translation changes the dominant script", async () => {
+    const memory = manager();
+    await save(memory, "Invoice", "x".repeat(400));
+    await save(memory, "청구서", "가".repeat(520));
+    const result = memory.selectRelevantMemories("invoice", { tokenBudget: 280 });
+    expect(titles(result)).toEqual(["Invoice"]);
+    expect(result.usedTokens).toBeLessThanOrEqual(280);
   });
 
   it("avoids ambiguous expansion and preserves unmatched pins", async () => {
@@ -341,7 +358,8 @@ describe("memory retrieval — hybrid ranking", () => {
   it("measures the cosine window against visible notes and keeps the absolute floor", async () => {
     const provider: MemoryEmbeddingProvider = {
       id: "local-test", dimensions: 2, minSimilarity: 0.8, maxSimilarityGap: 0.03,
-      embed: async (texts) => texts.map((text) => {
+      embed: async (texts, _signal, purpose) => texts.map((text) => {
+        if (purpose === "query") return Float32Array.of(1, 0);
         const score = text.includes("Falcon") ? 0.91 : text.includes("Hawk") ? 0.84 : text.includes("Wren") ? 0.79 : 1;
         return Float32Array.of(score, Math.sqrt(1 - score ** 2));
       }),
@@ -355,6 +373,8 @@ describe("memory retrieval — hybrid ranking", () => {
     await memory.startMemoryEmbeddingBackfill();
     expect(titles(memory.selectRelevantMemories("raptor", ALPHA))).toEqual(["Falcon"]);
     expect(titles(memory.selectRelevantMemories("raptor"))).toEqual(["Hawk"]);
+    await memory.prepareMemoryQuery("Hawk");
+    expect(titles(memory.selectRelevantMemories("Hawk", ALPHA))[0]).toBe("Hawk");
     expect(memory.searchModelVisibleMemories("raptor", ALPHA).map((entry) => entry.title)).toContain("Hawk");
   });
 

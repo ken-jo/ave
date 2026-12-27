@@ -908,10 +908,13 @@ export class MemoryManager implements PromptMemorySource {
         ? fullSection
         : `${heading}${truncateTextToTokenBudget(body, sectionBudget - budgetTokens(heading))}`;
       if (section.trim() === "" || budgetTokens(section) > remaining) continue;
-      selected.push(entry);
-      context += (context ? separator : "") + section;
       // Recount the whole context: script mix and rounding are not additive.
-      usedTokens = budgetTokens(context);
+      const next = context + (context ? separator : "") + section;
+      const cost = budgetTokens(next);
+      if (cost > tokenBudget) continue;
+      selected.push(entry);
+      context = next;
+      usedTokens = cost;
       remaining = tokenBudget - usedTokens - budgetTokens(separator);
       // Advancing the ranked iterator opens and verifies another note.
       if (selected.length >= maxEntries || remaining < 16) break;
