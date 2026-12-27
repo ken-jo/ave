@@ -130,6 +130,12 @@ function isCorruption(error: unknown): boolean {
   return typeof code === "string" && (code === "SQLITE_NOTADB" || code.startsWith("SQLITE_CORRUPT"));
 }
 
+// Function words alone should not bring unrelated notes into a model request.
+// Keep the index, explicit search and semantic query intact.
+const FUNCTION_WORDS = new Set(
+  "am an are be been being can could did do does had has have how is it its should that the these this those was were what when where which who why will would".split(" "),
+);
+
 function ftsQuery(terms: readonly string[]): string | undefined {
   const unique = [...new Set(terms)].slice(0, MAX_QUERY_TERMS);
   // Each term is one quoted FTS string, so quotes, `*`, `:` and operator words in user text stay literal.
@@ -360,7 +366,7 @@ export class MemoryRetrievalIndex {
   }
 
   private lexical(db: BetterSqlite3.Database, terms: readonly string[], metas: ReadonlyMap<string, IndexedNoteMeta>, prune: boolean): string[] {
-    const match = ftsQuery(terms);
+    const match = ftsQuery(prune ? terms.filter((term) => !FUNCTION_WORDS.has(term)) : terms);
     if (match === undefined) return [];
     const hits = (db.prepare(`SELECT n.filename AS filename, -bm25(notes_fts, 0, 0, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS score
       FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid WHERE notes_fts MATCH ?`).all(match) as Array<{ filename: string; score: number }>)

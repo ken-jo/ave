@@ -68,6 +68,17 @@ describe("memory retrieval — lexical index", () => {
     expect(titles(memory.selectRelevantMemories("scheduled meeting slots"))).toEqual(["Meeting hours"]);
   });
 
+  it("ignores question words alone for injection but still searches their literal text", async () => {
+    const memory = manager();
+    await save(memory, "Team color", "Our color is turquoise.");
+    expect(titles(memory.selectRelevantMemories("What is gravity?"))).toEqual([]);
+    expect(memory.searchModelVisibleMemories("is").map((entry) => entry.title)).toEqual(["Team color"]);
+    expect(titles(memory.selectRelevantMemories("What is turquoise?"))).toEqual(["Team color"]);
+    expect(titles(memory.selectRelevantMemories("Which is it?", { previousTurns: ["turquoise"] }))).toEqual(["Team color"]);
+    await save(memory, "Always", "Keep replies short.", { pinned: true });
+    expect(titles(memory.selectRelevantMemories("What is gravity?"))).toEqual(["Always"]);
+  });
+
   it("judges a short follow-up together with the previous two turns", async () => {
     const memory = manager();
     await save(memory, "Test command", "Run the suite with bun run test:vitest.");
