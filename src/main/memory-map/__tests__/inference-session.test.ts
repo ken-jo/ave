@@ -40,26 +40,31 @@ function realChildSession(overrides: Partial<InferenceSessionOptions> = {}) {
 }
 
 /** A scripted child: each frame the host writes waits until the test answers it. */
-function scriptedSession(overrides: Partial<InferenceSessionOptions> = {}) {
+function scriptedSession(
+  overrides: Partial<InferenceSessionOptions> = {},
+  childOptions: Pick<SessionChild, 'assertStillValid' | 'drainOutput'> = {},
+) {
   const frames: Array<{ answer: (value: unknown) => void; fail: () => void }> = [];
   const children: PassThrough[] = [];
+  const outputs: PassThrough[] = [];
   const stops = vi.fn();
   const spawn = vi.fn(async (): Promise<SessionChild> => {
     const input = new PassThrough();
     const output = new PassThrough();
     children.push(input);
+    outputs.push(output);
     output.on('data', () => {
       frames.push({
         answer: (value) => input.write(`${JSON.stringify({ kind: 'result', value })}\n`),
         fail: () => input.end(),
       });
     });
-    return { input, output, stop: () => { stops(); input.end(); } };
+    return { ...childOptions, input, output, stop: () => { stops(); input.end(); } };
   });
   const session = new InferenceSession({
     spawn, writeFirstFrame, assertAdmitted: () => {}, idleMs: 60_000, requestTimeoutMs: 60_000, ...overrides,
   });
-  return { session, spawn, frames, stops, children };
+  return { session, spawn, frames, stops, children, outputs };
 }
 
 const until = (check: () => boolean) => vi.waitFor(() => { if (!check()) throw new Error('not yet'); });
@@ -67,6 +72,19 @@ const until = (check: () => boolean) => vi.waitFor(() => { if (!check()) throw n
 afterEach(() => { vi.useRealTimers(); });
 
 describe('memory retrieval inference session', () => {
+  it('releases an idle child that exits before the idle deadline', async () => {
+    const { session, children, frames, stops } = scriptedSession();
+    const request = session.run('/model', embed('query'), new AbortController().signal, 'query');
+    await until(() => frames.length === 1);
+    frames[0]?.answer([[1]]);
+    await request;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    children[0]?.end();
+    await until(() => stops.mock.calls.length === 1);
+    session.stop();
+    expect(stops).toHaveBeenCalledTimes(1);
+  });
+
   it('loads the model once and sends only tasks afterwards', async () => {
     const { session, spawn, loads, served } = realChildSession();
     const signal = new AbortController().signal;
@@ -164,6 +182,65 @@ describe('memory retrieval inference session', () => {
     frames[0]?.answer([[1]]);
     await expect(running).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
     session.stop();
+  });
+
+  it.each(['new', 'warm'])('sends no task to an invalid %s child', async (state) => {
+    let valid = true;
+    const invalid = new MemoryMapHostError('local-runtime-unavailable');
+    const { session, frames, stops, spawn } = scriptedSession({}, {
+      assertStillValid() { if (!valid) throw invalid; },
+    });
+    const signal = new AbortController().signal;
+    if (state === 'warm') {
+      const first = session.run('/model', embed('first'), signal, 'query');
+      await until(() => frames.length === 1);
+      frames[0]?.answer([[1]]);
+      await expect(first).resolves.toEqual([[1]]);
+    }
+    valid = false;
+    await expect(session.run('/model', embed('blocked'), signal, 'backfill')).rejects.toBe(invalid);
+    expect(frames).toHaveLength(state === 'warm' ? 1 : 0);
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(stops).toHaveBeenCalledOnce();
+    session.stop();
+  });
+
+  it('withholds a completed frame when the child became invalid and starts fresh on retry', async () => {
+    let valid = true;
+    const invalid = new MemoryMapHostError('local-runtime-unavailable');
+    const { session, frames, stops, spawn } = scriptedSession({}, {
+      assertStillValid() { if (!valid) throw invalid; },
+    });
+    const signal = new AbortController().signal;
+    const running = session.run('/model', embed('first'), signal, 'query');
+    await until(() => frames.length === 1);
+    valid = false;
+    frames[0]?.answer([[1]]);
+    await expect(running).rejects.toBe(invalid);
+    expect(stops).toHaveBeenCalledOnce();
+    valid = true;
+    const retry = session.run('/model', embed('retry'), signal, 'query');
+    await until(() => frames.length === 2);
+    frames[1]?.answer([[2]]);
+    await expect(retry).resolves.toEqual([[2]]);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    session.stop();
+  });
+
+  it.each(['supervisor', 'session'])('leaves output shutdown to the %s', async (owner) => {
+    const { session, frames, stops, outputs } = scriptedSession({}, owner === 'supervisor' ? { drainOutput: true } : {});
+    const running = session.run('/model', embed('first'), new AbortController().signal, 'query');
+    await until(() => frames.length === 1);
+    frames[0]?.answer([[1]]);
+    await expect(running).resolves.toEqual([[1]]);
+    const output = outputs[0];
+    if (!output) throw new Error('missing child output');
+    const end = vi.spyOn(output, 'end');
+    session.stop();
+    await vi.waitFor(() => expect(stops).toHaveBeenCalledOnce());
+    expect(end).toHaveBeenCalledTimes(owner === 'session' ? 1 : 0);
+    expect(output.writable).toBe(owner === 'supervisor');
+    output.destroy();
   });
 
   it('restarts the child for another model folder', async () => {

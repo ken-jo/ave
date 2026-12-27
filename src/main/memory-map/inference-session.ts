@@ -8,13 +8,20 @@ import type { MemoryInferenceTask } from './worker-client.js';
 const log = createLogger('memory-inference-session');
 
 /** The running session child: its pipes and one idempotent way to end it. */
-export interface SessionChild { readonly input: Readable; readonly output: Writable; stop(): void | Promise<void> }
+export interface SessionChild {
+  readonly input: Readable;
+  readonly output: Writable;
+  /** A supervised transport owns its terminal frame and drain. */
+  readonly drainOutput?: true;
+  assertStillValid?(): void;
+  stop(): void | Promise<void>;
+}
 
 export interface InferenceSessionOptions {
   /** Start the child in session mode, confined as the single-request child is. `signal` ends a start in progress. */
   spawn(signal: AbortSignal): Promise<SessionChild>;
   /** Write the first frame: the task and the model files, hashed again while they stream. */
-  writeFirstFrame(output: Writable, folder: string, taskJson: string, lengths: readonly number[]): Promise<void>;
+  writeFirstFrame(output: Writable, folder: string, taskJson: string, lengths: readonly number[], assertCurrent: () => void): Promise<void>;
   /** The inference route admission; checked before every request is written and before every result is returned. */
   assertAdmitted(): void;
   /** Stop a child that has served nothing for this long. */
@@ -157,14 +164,20 @@ export class InferenceSession {
         running = { child, folder: job.folder, lines: createInterface({ input: child.input }), loaded: false, stopped: false };
         this.running = running;
         const started = running;
-        const broken = () => { started.stopped = true; started.lines.emit('broken'); };
-        started.lines.once('close', () => { started.stopped = true; });
+        const closed = () => {
+          started.stopped = true;
+          if (!this.current) this.stopChild(started);
+        };
+        const broken = () => { closed(); started.lines.emit('broken'); };
+        started.lines.once('close', closed);
         // The line reader re-emits its input's errors.
         started.lines.on('error', broken);
         child.input.on('error', broken);
         child.output.on('error', broken);
       }
+      running.child.assertStillValid?.();
       const value = await this.exchange(running, job);
+      running.child.assertStillValid?.();
       this.options.assertAdmitted();
       this.settle(job, undefined, value);
     } catch (error) {
@@ -209,7 +222,10 @@ export class InferenceSession {
       running.lines.once('broken', onBroken);
       if (running.stopped) { onClose(); return; }
       const write = first
-        ? this.options.writeFirstFrame(running.child.output, running.folder, taskJson, lengths)
+        ? this.options.writeFirstFrame(running.child.output, running.folder, taskJson, lengths, () => {
+          this.options.assertAdmitted();
+          running.child.assertStillValid?.();
+        })
         : new Promise<void>((writeResolve, writeReject) => {
           const prefix = Buffer.alloc(INFERENCE_PREFIX_BYTES);
           for (const [index, bytes] of lengths.entries()) prefix.writeUInt32BE(bytes, index * 4);
@@ -226,7 +242,7 @@ export class InferenceSession {
     clearTimeout(this.idleTimer);
     running.stopped = true;
     running.lines.close();
-    running.child.output.end();
+    if (!running.child.drainOutput) running.child.output.end();
     void Promise.resolve().then(() => running.child.stop()).catch((error: unknown) => log.warn(`inference session child stop failed: ${String(error)}`));
   }
 }
