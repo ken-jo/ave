@@ -17,6 +17,9 @@ export interface InstalledRecord extends InstalledPackage {
   /** Management evidence from an unresolved replacement journal. */
   held?: true;
   repairAllowed?: true;
+  removeAllowed?: true;
+  /** Held by a pause of every content install, not by this package alone. */
+  installsPaused?: true;
   installId?: string;
   /** Installed byte digest; null for MCP or missing receipts.
      * A folder digest change at the same version is a refresh. */
@@ -33,11 +36,13 @@ export function contentInstallRecord(entry: LedgerEntry): InstalledRecord {
 }
 
 export function contentInstallRecords(store: ContentStore): InstalledRecord[] {
+  const paused = store.hasRecoveryHold();
   return store.lifecycle().flatMap((state): InstalledRecord[] => {
     if (state.state === "settled") return state.generation ? [contentInstallRecord(state.generation)] : [];
     if (state.state === "removed") return [];
-    const { kind, name, canRepair } = state.target;
-    return [{ kind, name, version: null, sourceId: null, originCommit: null, held: true, ...(canRepair ? { repairAllowed: true } : {}) }];
+    const { kind, name, canRepair, canRemove } = state.target;
+    return [{ kind, name, version: null, sourceId: null, originCommit: null, held: true,
+      ...(canRepair ? { repairAllowed: true } : paused ? { installsPaused: true } : {}), ...(canRemove ? { removeAllowed: true } : {}) }];
   });
 }
 
@@ -72,6 +77,8 @@ export interface PluginInstallerPort {
       componentConsents?: readonly ExtensionComponentConsent[];
       /** The background work review the person was shown and installed; recorded only if the installed scope is that one. */
       backgroundConsent?: string;
+      /** Policy requires this extension, so the install switches it on. */
+      requiredByPolicy?: true;
     },
   ): Promise<{ action: InstallAction; staged: StagedPluginArtifact }>;
   /** What the running version declares it does by itself, and whether everything `staged` declares is already allowed; null when it is not running. */
@@ -81,6 +88,9 @@ export interface PluginInstallerPort {
   stagedFiles(staged: StagedPluginArtifact): PayloadFile[];
   componentApprovals(name: string): ComponentApprovalState[];
   running(name: string): boolean;
+  switchedOff(name: string): boolean;
+  /** The start still in progress, settled when it ends, whatever its result; null when there is none. */
+  pendingStart(name: string): Promise<void> | null;
   retire(name: string, retain: PluginConfigRetention): Promise<void>;
   uninstall(name: string, retain?: PluginConfigRetention): Promise<void>;
 }

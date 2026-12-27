@@ -144,6 +144,7 @@ function proposalItem(action: PluginOnboardingAction): OverlayItem {
 
 function setup() {
   let showOverlay: ((item: OverlayItem) => void) | undefined;
+  let dismissOverlay: ((id: string) => void) | undefined;
   const answer = vi.fn(async () => ({ ok: true as const, pending: [] }));
   const api = {
     onRoutineRunningStarted: vi.fn(() => () => {}),
@@ -156,7 +157,10 @@ function setup() {
       showOverlay = handler;
       return () => {};
     }),
-    onOverlayDismiss: vi.fn(() => () => {}),
+    onOverlayDismiss: vi.fn((handler: (id: string) => void) => {
+      dismissOverlay = handler;
+      return () => {};
+    }),
     onboarding: { answer },
   };
 
@@ -194,6 +198,7 @@ function setup() {
     onSuggestionStaged,
     queueAdd,
     show: (item: OverlayItem) => act(() => showOverlay?.(item)),
+    withdraw: (id: string) => act(() => dismissOverlay?.(id)),
   };
 }
 
@@ -602,6 +607,16 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     expect(s.sendSuggestion).not.toHaveBeenCalled();
     expect(s.onNavigateToSettings).not.toHaveBeenCalled();
     expect(s.answer).toHaveBeenCalledWith("meeting:first-task", "accepted", "en");
+  });
+
+  it("sends and records nothing for a card that main has withdrawn", async () => {
+    const { hook, answer, sendSuggestion, dismiss, show, withdraw } = setup();
+    show(proposalItem({ kind: "composer", prompt: "Start recording" }));
+    withdraw("proposal:meeting:first-task");
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith("proposal:meeting:first-task");
+    await act(() => hook.result.current.handleProposalAnswer("proposal:meeting:first-task", "accepted", TILE));
+    expect(sendSuggestion).not.toHaveBeenCalled();
+    expect(answer).not.toHaveBeenCalled();
   });
 
   it("answers a proposal once — a second click has nothing left to report", async () => {

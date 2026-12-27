@@ -138,6 +138,12 @@ describe("failure sentences (design §18.8)", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
+  it("says that installs are paused in the words of the notice", () => {
+    expect(render({ code: "PACKAGE_ID_CONFLICT", message: MESSAGE, detail: { reason: "installs-paused" } }).key).toBe("gitMarketplace.contentInventoryHeld");
+    expect(render({ code: "PACKAGE_ID_CONFLICT", message: MESSAGE, detail: { reason: "restart-ends-pause" } }).key).toBe("gitMarketplace.contentRestart");
+    expect(render({ code: "PACKAGE_ID_CONFLICT", message: MESSAGE }).key).toBe("gitMarketplace.error.idConflict");
+  });
+
   it("renders the reason-less sentence for a detail that does not belong to the code", () => {
     const plain = render({ code: "SOURCE_UNREACHABLE", message: MESSAGE });
     const foreign = render({ code: "SOURCE_UNREACHABLE", message: MESSAGE, detail: { reason: "token", host: "github.com" } });
@@ -303,6 +309,14 @@ describe("failure sentences by source kind and token state (design §18.8)", () 
       expect(korean).toContain("직접 추가한 소스만 사라지고");
       if (failure.detail?.reason === "unreadable") expect(english).toContain("(EACCES)");
     }
+  });
+
+  it("says that a plugin stays because its stored sign-in could not be deleted", () => {
+    const { en: english, ko: korean } = render({ code: "PACKAGE_SIGN_IN_NOT_DELETED", message: MESSAGE }, OTHER_SUBJECT);
+    expect(english).toBe("The extension's stored sign-in could not be deleted, so the extension was not removed. Try again; if it persists, use Copy details to report it.");
+    expect(korean).toBe("저장된 로그인 정보를 삭제하지 못해 익스텐션을 제거하지 않았습니다. 다시 시도해 보고, 계속되면 '세부 정보 복사'로 문제를 알려 주세요.");
+    expect(english).toContain(en("gitMarketplace.action.copyDetails"));
+    expect(korean).toContain(`'${ko("gitMarketplace.action.copyDetails")}'`);
   });
 
   it("has every sentence key it can read in both catalogs, translated", () => {

@@ -748,6 +748,7 @@ export function SettingsContent({
               api={api}
               initialKind={marketplaceKind}
               onOpenMcpSettings={() => handleTabValueChange("mcp")}
+              onOpenModelSettings={openProviders}
               onOpenPluginSettings={(pluginId) => { setPluginSettingsTarget(pluginId); handleTabValueChange("plugin-config"); }}
             />
           </TabsContent>

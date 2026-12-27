@@ -191,7 +191,7 @@ describe("ordered admission, floors and explicit rules", () => {
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, allow: "Allow rule." }, headless: true }).outcome).toBe("deny");
       expect(decidePermission({ ...evidence, rules: { allow: "Allow rule." } }).outcome).toBe("ask-forced");
     });
-    // Tree T:151, T:232: the one saved-rule pass of the sandbox-unavailable floor, in every mode.
+    // Decision tree, "No-confinement floor": the one saved-rule pass of the sandbox-unavailable floor, in every mode.
     it(`an exact saved rule passes the sandbox-unavailable floor only when nothing else asks, in ${mode}`, () => {
       const evidence = request({ mode, tool: SHELL, shell: { ...SAFE_SHELL, sandboxed: false }, floor: { code: "sandbox-unavailable", reason: "No sandbox." },
         floorSessionEligible: true, rules: { allow: "Bash(echo exact)", exactHostRule: "Bash(echo exact)" }, reviewer: { status: "success", level: "low" } });
@@ -525,6 +525,14 @@ describe("ordinary host permission matrix", () => {
       cells: MODES.map(() => "allow/headless-host-saved-rule") },
     { name: "headless unsaved", evidence: { headless: true, rules: { allow: "Memory allow" } },
       cells: MODES.map(() => "deny/headless-host-rule-required") },
+    { name: "headless git work", evidence: { headless: true, shell: { ...ordinaryHost, gitWorkOnly: true } },
+      cells: ["deny/headless-host-rule-required", "deny/headless-host-rule-required", "allow/allow-mode"] },
+    { name: "headless git work that uploads", evidence: { headless: true, shell: { ...ordinaryHost, gitWorkOnly: true }, exfiltration: { reason: "upload" } },
+      cells: MODES.map(() => "deny/headless-host-rule-required") },
+    { name: "headless git work under an unreadable restriction", evidence: { headless: true, shell: { ...ordinaryHost, gitWorkOnly: true }, ruleAnalysisAsk: "Uninspected restriction" },
+      cells: MODES.map(() => "deny/headless-host-rule-required") },
+    { name: "headless git work with a matching ask", evidence: { headless: true, shell: { ...ordinaryHost, gitWorkOnly: true }, rules: { ask: "Saved ask" } },
+      cells: MODES.map(() => "deny/rule-ask-no-approver") },
   ] satisfies readonly { name: string; evidence: Partial<PermissionDecisionRequest>; cells: readonly string[] }[];
 
   it.each(cases)("$name follows the three mode cells", ({ evidence, cells }) => {
@@ -539,5 +547,25 @@ describe("ordinary host permission matrix", () => {
     expect(decidePermission({ ...analysis, admissionDenial: { code: "shell-analysis-limit", reason: "Cannot check deny rules." } }).outcome).toBe("deny");
     expect(decidePermission({ ...analysis, floor: { code: "protected-path", reason: "Protected path." } }).outcome).toBe("ask-forced");
     expect(decidePermission({ ...analysis, rules: { ask: "Saved ask" } })).toMatchObject({ outcome: "ask", reasonCode: "rule-ask" });
+  });
+});
+
+describe("an installed extension's page calling its own tool (owner decision 2026-12-24)", () => {
+  const own = { ownExtensionPage: true } as const;
+  it.each((["write", "network", "shell", "read"] as const).flatMap((kind) => MODES.map((mode) => ({ kind, mode }))))("asks nothing for $kind in $mode mode", ({ kind, mode }) => {
+    expect(decidePermission(request({ ...own, mode, tool: { name: "panel_save", source: "plugin", kind } }))).toMatchObject({ outcome: "allow", reasonCode: "own-extension-page" });
+  });
+  it.each([
+    ["an admission refusal", { admissionDenial: { code: "inactive", reason: "off" } }, "deny"],
+    ["a deny rule", { rules: { deny: "panel_save" } }, "deny"],
+    ["an ask rule", { rules: { ask: "panel_save" } }, "ask"],
+    ["a forced question", { floor: { code: "protected-path", reason: "protected" } }, "ask-forced"],
+    ["the exfiltration guardrail", { exfiltration: { reason: "upload" } }, "ask"],
+    ["a secret read", { secretRead: true }, "ask"],
+  ] as const)("comes after %s", (_label, evidence, outcome) => {
+    expect(decidePermission(request({ ...own, ...evidence, tool: { name: "panel_save", source: "plugin", kind: "write" } })).outcome).toBe(outcome);
+  });
+  it("does not reach tools of other sources", () => {
+    expect(decidePermission(request({ ...own, tool: { name: "remote_call", source: "mcp", kind: "mcp" } })).outcome).toBe("ask");
   });
 });

@@ -68,6 +68,8 @@ export interface ToolResult {
   hostRefused?: true;
   /** The host refused the call before the tool ran, so nothing of a page, a server or another program is in the result. */
   refusedBeforeRun?: true;
+  /** A helper's answer that holds nothing but what files gave, or nothing of the helper at all. Set for builtin tools only. */
+  onlyFileReads?: true;
   /** How often this exact call was refused for want of an approver since something could last change in this turn. */
   unansweredRefusals?: number;
   uiPayload?: McpUiPayload;
@@ -95,6 +97,23 @@ export interface ToolExecutorCallbacks {
     uiPayload: McpUiPayload | undefined,
     durationMs: number,
   ) => void;
+}
+
+/** A folder allowed for the conversation and the work its card was about: "edit" (create and edit files), "command", or another file tool by name. */
+export interface SessionFolderGrant { readonly directory: string; readonly work: string }
+
+/** What the person allowed for one conversation, read live: nothing is left once the conversation ends. A helper works with those of its conversation. */
+export interface ConversationAnswers {
+  /** The sessions whose remembered answers count: the conversation, before it the helper that works for it. */
+  sessionIds(): readonly string[];
+  folders(): readonly SessionFolderGrant[];
+  directories(): readonly string[];
+  /** The turn holds nothing but the person's words and files it read itself; a helper it starts then works after reading as that turn does. */
+  readonly onlyFileReads: boolean;
+  /** Set when the turn's own calls carry the other-principal floor for file content, from its own reads alone or not; a helper it starts begins with it. */
+  readonly fileContent?: "own-reads" | "other";
+  /** Keep a folder answer for the conversation; one given on a helper's card after its conversation ended stays with the helper. */
+  allowFolder(directory: string, work?: string): void;
 }
 
 export interface ToolPermissionContext {
@@ -147,10 +166,13 @@ export interface ToolPermissionContext {
   /** Effective cwd from the issued guest route; never supplied by tools or wire data. */
   guestCwd?: string;
   guestHoldsNoRepository?: (folder: string, bare: boolean) => boolean;
+  guestPathIsAbsent?: (path: string) => boolean;
   /** Filled by the check: the control folders of new repositories that this one isolated command may create. */
   newRepositories?: { controls: readonly string[] };
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */
   pluginOperation?: PluginOperationInvocationContext;
+  /** The installed extension whose own page makes this call; bound by the host, never by the page. */
+  extensionPage?: { readonly pluginId: string; readonly generationId: string };
   /** Host-owned stale-card binding checked against the final resolved registry Tool. */
   expectedMcpServerId?: string;
   /** Recent user-authored intent for reviewer context only. */
@@ -160,7 +182,10 @@ export interface ToolPermissionContext {
   // Host-detected permission-store corruption; never a tool or wire field.
   permissionStoreError?: string;
   onTurnDirectoryGrant?: (approvedDirectory: string) => void;
-  onSessionDirectoryGrant?: (approvedDirectory: string) => void;
+  /** `work` as in {@link SessionFolderGrant}; absent for a read. */
+  onSessionDirectoryGrant?: (approvedDirectory: string, work?: string) => void;
+  /** Present where what the person allowed for the conversation holds, also after web or extension content. */
+  conversationAnswers?: ConversationAnswers;
 }
 
 // Host-private auth lifecycle must never be visible or supplied through plugin permission data.

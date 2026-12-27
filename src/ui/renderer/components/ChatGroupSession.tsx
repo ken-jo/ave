@@ -65,6 +65,7 @@ import type { AveApi } from "../types.js";
 import type { Attachment } from "../types/attachments.js";
 import type { McpPromptEntry } from "./slash-picker-data.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
+import { requestModelPicker } from "../utils/model-picker-request.js";
 import type { SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { ProcessingDisplayLevel } from "../../../shared/processing-display-level.js";
@@ -602,6 +603,7 @@ export function ChatGroupSession({
     () => Boolean(currentSessionId) && !isInputLocked() && currentSessionId === currentSessionIdRef.current && !isSessionChangePending(currentSessionId),
     [currentSessionId, isSessionChangePending, isInputLocked],
   );
+  const onChooseModel = useCallback(() => { requestModelPicker(currentSessionId); }, [currentSessionId]);
   const { handleAsk: sendMessage } = useSendMessage({
     api, t, streaming, currentSessionId, currentSessionIdRef, canSend, checkApiKey: env.checkApiKey, composeOutgoing,
     appendUserEntry, dropUserEntry, resetStreamAccumulators,
@@ -614,7 +616,7 @@ export function ChatGroupSession({
     activeChatModel: chatEnv.activeChatModel,
     settingsReady: env.settingsLoaded,
     subscriptionRuntimePolicy: chatEnv.subscriptionRuntimePolicy,
-    onOpenSettings: env.onOpenSettings, setQuestion, handleAskRef,
+    onOpenSettings: env.onOpenSettings, onChooseModel, setQuestion, handleAskRef,
   });
   // A send empties the composer before main answers, and a refused one puts the draft back: what the attachments hold in
   // main is given back only once the send has settled without them returning.
@@ -1274,6 +1276,8 @@ export function ChatGroupSession({
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
     publishSideChatSurface: setSideChatSurface,
     hasApiKey: chatEnv.effectiveLlmReady, settingsLoaded: env.settingsLoaded,
+    activeChatModel: chatEnv.activeChatModel,
+    onChooseModel,
     onOpenSettings: env.onOpenSettings,
     onOpenMemory: env.onOpenMemory,
     onOpenRoutine: env.onOpenRoutine,
@@ -1304,7 +1308,7 @@ export function ChatGroupSession({
     llmImageTokenRoute: chatEnv.llmImageTokenRoute,
   }), [
     entries, streaming, editBusy,
-    question, composerDraft, currentSessionId, hidden, env, chatEnv, search, memoryFix, dismissMemoryFix, composerFocusRequest,
+    question, composerDraft, currentSessionId, hidden, env, chatEnv, onChooseModel, search, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     tpmLimit, tpmPct, isTpmOverflow,
     attachments, setAttachments, costEstimate, costBadgeClass,

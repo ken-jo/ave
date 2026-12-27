@@ -2,6 +2,7 @@ import { DEFAULT_LOCALE, normalizeLocale, SUPPORTED_LOCALES, type Locale } from 
 import { loadLocaleMessages } from "../i18n/messages/index.js";
 
 const REVIEW_MESSAGE_KEYS = new Set([
+  "approvalAction.fileData",
   "common.cancel",
   "routinePanel.cronSchedule",
   "routinePanel.repeatLabel",
@@ -86,7 +87,7 @@ export async function loadTailnetWebMessages(locale: Locale): Promise<Record<str
   return Object.fromEntries(Object.entries(messages).filter(([key]) => REVIEW_MESSAGE_KEYS.has(key)
     || key.startsWith("tailnetWorkReviews.") || key.startsWith("reasonCodes.")
     || key.startsWith("workflowSchedule.") || key.startsWith("workflowTemplates.joinReason.")
-    || key === "toolApprovalDialog.allowOnce" || key === "toolApprovalDialog.decisionDeny"));
+    || key === "toolApprovalDialog.allowOnce" || key === "toolApprovalDialog.showFullInput" || key === "toolApprovalDialog.decisionDeny"));
 }
 
 export const TAILNET_WORK_REVIEW_STYLE = `
@@ -214,11 +215,22 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
           facts(node, [[workText("outputOwner"), content.ownerId], [workText("outputServiceEndpoint"), content.serviceEndpoint],
             [workText("outputTarget"), content.target ?? workText("outputTargetUnknown")], [workText("outputCanonicalTarget"), content.canonicalTarget]]);
         }
-        const args = element("pre");
-        args.textContent = content.kind === "app-control" ? reveal(content.argsText) : content.argsText;
-        args.tabIndex = 0;
-        args.setAttribute("aria-label", workText("arguments"));
-        node.append(element("h4", workText("arguments")), args);
+        const argsBlock = (text, label) => {
+          const args = element("pre");
+          args.textContent = text;
+          args.tabIndex = 0;
+          args.setAttribute("aria-label", label);
+          return args;
+        };
+        const fullArgs = content.kind === "app-control" ? reveal(content.argsText) : content.argsText;
+        // An encoded file reads as its size, type and name; what will be sent stays complete below.
+        const namedArgs = card.argsParts?.map(part => typeof part === "string" ? reveal(part)
+          : reveal(JSON.stringify([message("approvalAction.fileData", { size: part.size }), part.type, part.name].filter(Boolean).join(", ")))).join("");
+        node.append(element("h4", workText("arguments")), argsBlock(namedArgs ?? fullArgs, workText("arguments")));
+        if (namedArgs !== undefined) {
+          const full = message("toolApprovalDialog.showFullInput");
+          detail(node, full).append(argsBlock(fullArgs, full));
+        }
         const actions = element("div");
         actions.className = "work-review-actions";
         const status = element("p");

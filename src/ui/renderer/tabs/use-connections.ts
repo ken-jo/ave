@@ -1,12 +1,12 @@
 /** What this computer is connected to, read from the places that own it. */
 import { useCallback, useEffect, useState } from "react";
-import type { OwnComputersSnapshot } from "../../../shared/own-computers.js";
+import type { OwnComputersSnapshot, OwnComputerWay } from "../../../shared/own-computers.js";
 import type { TailnetSharingSnapshot } from "../../../shared/tailnet-sharing.js";
 import type { TelegramConnectionSnapshot } from "../../../shared/telegram-connection.js";
 import type { AveApi } from "../types.js";
 
 export interface Connections {
-  /** Null while Tailscale is not set up on this computer. */
+  /** Null when they could not be read. */
   readonly computers: OwnComputersSnapshot | null;
   readonly sharing: TailnetSharingSnapshot | null;
   /** Null unless an account is connected. */
@@ -17,6 +17,8 @@ export interface Connections {
 
 /** Any owner's answer to a change; what it says beyond yes or no is not shown. */
 export type Change = (run: () => Promise<{ readonly ok: boolean }>) => Promise<boolean>;
+
+const READ_AGAIN_MS = 15_000;
 
 export function useConnections(api: AveApi) {
   const [connections, setConnections] = useState<Connections | null>(null);
@@ -47,6 +49,14 @@ export function useConnections(api: AveApi) {
     return () => { for (const stop of stops) stop(); };
   }, [api, refresh]);
 
+  const isTold = connections?.computers?.outgoing.some(isOverNgrok) !== true;
+  useEffect(() => {
+    if (isTold) return;
+    // Over ngrok only a question shows whether a computer is still there, and reading asks it.
+    const timer = setInterval(() => { void refresh(); }, READ_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [isTold, refresh]);
+
   const change = useCallback<Change>(async (run) => {
     const result = await run().catch(() => null);
     setFailed(result?.ok !== true);
@@ -57,11 +67,17 @@ export function useConnections(api: AveApi) {
 
 export const activePhones = (sharing: TailnetSharingSnapshot | null) => sharing?.pairings.filter(({ state }) => state === "active") ?? [];
 
+interface HasWay { readonly way: OwnComputerWay }
+export const isOverTailscale = ({ way }: HasWay) => way === "tailscale";
+export const isOverNgrok = ({ way }: HasWay) => way === "ngrok";
+
 /** How many rows of the list belong to each of the other tabs. */
 export function countConnections({ computers, sharing, telegram, localApi }: Connections) {
+  const paired = [...computers?.outgoing ?? [], ...computers?.incoming ?? []];
   return {
-    remote: (computers?.outgoing.length ?? 0) + (computers?.incoming.length ?? 0) + activePhones(sharing).length,
-    work: (computers?.workers.length ?? 0) + (computers?.work.length ?? 0),
+    remote: paired.filter(isOverTailscale).length + activePhones(sharing).length,
+    // Over ngrok a computer is connected for work only, and its pairing is the whole connection.
+    work: [...computers?.workers ?? [], ...computers?.work ?? []].filter(isOverTailscale).length + paired.filter(isOverNgrok).length,
     other: (telegram ? 1 : 0) + (localApi ? 1 : 0),
   };
 }

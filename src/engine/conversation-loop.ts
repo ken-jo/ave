@@ -11,6 +11,7 @@ import { promptCacheLifetimeMs } from "./llm/vercel/prompt-cache.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
 import { ToolExecutor } from "../tools/executor.js";
+import type { ConversationAnswers, SessionFolderGrant } from "../tools/executor-contract.js";
 import { endShellSession } from "../tools/shell-tools.js";
 import { disposeSessionFileReads } from "../tools/file-read-state.js";
 import { isActiveSandboxFilesystemContainedForPluginEffects } from "../permissions/sandbox-capability.js";
@@ -65,7 +66,6 @@ import {
   rebuildToolSchemas,
   shouldDeferToolSchemas,
   filterAllowedPluginIds,
-  nextCarryForwardToolNames,
 } from "./turn/tool-scope.js";
 import { buildToolExposureMetrics, buildProviderRequestDiagnostics } from "./turn/tool-exposure.js";
 import { handleCommand, handlePermissionCommand } from "./turn/commands.js";
@@ -123,6 +123,8 @@ export interface GuidanceQueueEntry {
   approvalReasonPrefix?: string;
   /** Host-owned hop context for a message-triggered receiver turn. */
   a2aCausalContext?: A2AAgentCausalContext;
+  /** The host knows that this child report comes from a helper of this conversation that took in nothing but files. */
+  onlyFileReads?: true;
   // Host-owned display provenance is independent of permission provenance and report titles.
   source?: import("./turn/types.js").GuidanceInjectionSource;
   displayText?: string;
@@ -138,7 +140,7 @@ export interface SessionTransitionLease {
 }
 type GuidanceDisposition = Pick<
   GuidanceQueueEntry,
-  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "source" | "displayText" | "steering"
+  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "onlyFileReads" | "source" | "displayText" | "steering"
 >;
 
 function providerBuildErrorKind(error: unknown): string {
@@ -255,13 +257,13 @@ export class ConversationLoop {
 
   lastTurnScope: Set<string> | null = null;
 
-  lastTurnToolNames: Set<string> | null = null;
   sessionPluginExpansions = 0;
   // Session-only activations may expose allowlisted disabled plugins without persisting enabled state.
   // Clear them on reset; main chat cannot activate disabled plugins.
   sessionActivatedPluginIds = new Set<string>();
-  sessionToolSearches = 0;
   sessionAdditionalDirectories: string[] = [];
+  /** For which work a card granted those folders. */
+  private sessionFolderGrants: SessionFolderGrant[] = [];
 
   turnAdditionalDirectories: string[] = [];
 
@@ -983,7 +985,29 @@ export class ConversationLoop {
     return this.wouldWorkspaceRootRemovalAbortTurn(root, options) ? 1 : 0;
   }
 
-  addSessionAdditionalDirectory(path: string): void {
+  /** A folder that left the session list takes its grants with it. */
+  getSessionFolderGrants(): readonly SessionFolderGrant[] {
+    return this.sessionFolderGrants.filter(({ directory }) => this.sessionAdditionalDirectories.includes(directory));
+  }
+
+  /** The answers given in the conversation open now, with those of the conversation this helper works for. */
+  conversationAnswers(onlyFileReads: boolean, fileContent?: ConversationAnswers["fileContent"]): ConversationAnswers {
+    const { sessionId } = this;
+    const { helpedConversation } = this.deps;
+    const whileOpen = <T>(read: () => readonly T[]): readonly T[] => this.sessionId === sessionId ? read() : [];
+    return {
+      onlyFileReads,
+      ...(fileContent && { fileContent }),
+      sessionIds: () => whileOpen(() => [sessionId, ...(helpedConversation?.sessionIds() ?? [])]),
+      folders: () => whileOpen(() => [...this.getSessionFolderGrants(), ...(helpedConversation?.folders() ?? [])]),
+      directories: () => whileOpen(() => [...this.sessionAdditionalDirectories, ...(helpedConversation?.directories() ?? [])]),
+      allowFolder: (directory, work) => helpedConversation?.sessionIds().length
+        ? helpedConversation.allowFolder(directory, work) : this.addSessionAdditionalDirectory(directory, work),
+    };
+  }
+
+  addSessionAdditionalDirectory(path: string, work?: string): void {
+    this.sessionFolderGrants = [...this.getSessionFolderGrants(), ...(work === undefined ? [] : [{ directory: path, work }])];
     if (!this.sessionAdditionalDirectories.includes(path)) {
       this.sessionAdditionalDirectories.push(path);
       // Every session-list mutation must notify permission views in other windows.
@@ -1003,6 +1027,7 @@ export class ConversationLoop {
       ...baseAllowedDirectories(),
       ...(this.deps.getAdditionalDirectories?.() ?? this.deps.additionalDirectories ?? []),
       ...this.sessionAdditionalDirectories,
+      ...(this.deps.helpedConversation?.directories() ?? []),
       ...this.turnAdditionalDirectories,
     ];
   }
@@ -1299,22 +1324,15 @@ export class ConversationLoop {
     scope: ToolScope,
     toolSchemas: ToolSchema[],
     projection: RequestInputProjection | null,
-    promotedToolNames: readonly string[] = [],
+    lookedUpToolNames: readonly string[] = [],
   ): ToolExposureMetrics {
-    return buildToolExposureMetrics(this.deps.toolRegistry, scope, toolSchemas, projection, promotedToolNames);
+    return buildToolExposureMetrics(this.deps.toolRegistry, scope, toolSchemas, projection, lookedUpToolNames);
   }
 
   buildProviderRequestDiagnostics(
     params: Parameters<typeof buildProviderRequestDiagnostics>[1],
   ): ProviderRequestDiagnostics {
     return buildProviderRequestDiagnostics(this.sessionId, params);
-  }
-
-  nextCarryForwardToolNames(
-    scope: ToolScope,
-    toolCalls: Array<{ name: string }>,
-  ): Set<string> {
-    return nextCarryForwardToolNames(this.deps, scope, toolCalls);
   }
 
   async applyBoundaryToSession(
@@ -1346,12 +1364,9 @@ export class ConversationLoop {
     return runPreflightGuard(this, projectionContext, abortSignal, callbacks, options);
   }
 
-  resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId, approvalReasonPrefix?: string): ToolScope {
+  resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
     return resolveToolScope(input, this.deps, {
       lastTurnScope: this.lastTurnScope,
-      lastTurnToolNames: this.lastTurnToolNames,
-      sessionToolSearches: this.sessionToolSearches,
-      approvalReasonPrefix,
       sessionActivatedPluginIds: this.sessionActivatedPluginIds,
     }, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
   }

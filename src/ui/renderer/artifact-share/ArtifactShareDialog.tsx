@@ -11,9 +11,8 @@ import {
   type ArtifactShareMinutes,
   type ArtifactShareStartResult,
 } from "../../../shared/artifact-share.js";
-import { InstallCommandRow } from "../components/InstallCommandRow.js";
-import { NGROK_SIGN_IN_COMMAND } from "../../../shared/ngrok-setup.js";
 import { NgrokInstallGuide } from "../components/NgrokInstallGuide.js";
+import { NgrokSignInHelp } from "../components/NgrokSignInHelp.js";
 import { useCopyFlash } from "../hooks/use-copy-flash.js";
 import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { artifactShareApi, closeShareDialog, prepareShareAgain, startShare, stepAsideForInstall, useArtifactShare } from "./share-store.js";
@@ -105,12 +104,7 @@ function ShareSetup() {
           {minutes === null ? <p className="text-micro" data-testid="artifact-share-until-stopped">{t(isRemoteMainWindow() ? "artifactShare.untilStoppedHintFromAfar" : "artifactShare.untilStoppedHint")}</p> : null}
         </div>
         {installed ? null : <NgrokInstallGuide checking={busy} onCheckAgain={() => void start()} onRun={stepAsideForInstall} />}
-        {needsSignIn ? (
-          <div className="grid gap-2 rounded-md border border-dashed px-3 py-2 text-micro text-muted-foreground" data-testid="artifact-share-sign-in">
-            <p role="alert" className="font-medium text-foreground">{t(isRemoteMainWindow() ? "ngrokSetup.signInNeededFromAfar" : "ngrokSetup.signInNeeded")}</p>
-            <InstallCommandRow command={`${NGROK_SIGN_IN_COMMAND} <${t("ngrokSetup.tokenPlaceholder")}>`} testIdPrefix="ngrok-sign-in" />
-          </div>
-        ) : null}
+        {needsSignIn ? <NgrokSignInHelp testId="artifact-share-sign-in" /> : null}
         {message ? <p role="alert" className="text-destructive" data-testid="artifact-share-failure">{message}</p> : null}
       </div>
       <DialogFooter>

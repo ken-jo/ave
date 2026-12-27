@@ -1266,7 +1266,8 @@ describe("authorable tool annotations", () => {
   it.each([
     [{ readOnlyHint: true }, true], [{ readOnlyHint: false }, true], [{}, true],
     [{ readOnlyHint: "true" }, false], [{ readOnlyHint: true, destructiveHint: true }, false],
-    [{ destructiveHint: false }, false], [{ idempotentHint: true }, false],
+    [{ destructiveHint: true }, true], [{ destructiveHint: false }, true], [{ readOnlyHint: false, destructiveHint: true }, true],
+    [{ readOnlyHint: true, destructiveHint: false }, true], [{ destructiveHint: "true" }, false], [{ idempotentHint: true }, false],
     [{ openWorldHint: false }, false], [{ title: "status" }, false],
   ])("validates annotations %j as %s", async (annotations, accepted) => {
     const validator = await buildManifestValidator();

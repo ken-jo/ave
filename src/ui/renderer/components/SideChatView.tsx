@@ -24,6 +24,7 @@ import type { ComposerSendOptions } from "../hooks/use-send-message.js";
 import { useAttachmentPicker } from "../hooks/use-attachment-picker.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
 import { useSessionComposerDraft } from "../hooks/use-composer-draft.js";
+import { chatSetup, enterOpensSetup, openChatSetup } from "../utils/chat-setup.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { composeOutgoing } from "../utils/compose.js";
 import { collectPromptHistory } from "../utils/prompt-history.js";
@@ -87,7 +88,7 @@ const NOOP_SELECT_PLUGIN = () => {};
 /** What the composer needs to know about the model it sends to. Inside a conversation tile it comes from the tile's chat
  * context; a pane chat, which has no conversation around it, is handed the window's. */
 export type SideChatRuntime = Pick<ChatContextValue,
-  | "hasApiKey" | "settingsLoaded" | "onOpenSettings"
+  | "hasApiKey" | "activeChatModel" | "onChooseModel" | "settingsLoaded" | "onOpenSettings"
   | "subscriptionRuntimePolicy" | "subscriptionImageAttachmentProvider" | "subscriptionFileAttachmentProvider"
   | "subscriptionUnavailableProvider" | "subscriptionPendingProvider"
   | "llmVendor" | "llmModel" | "llmRouteModalities" | "llmImageTokenRoute" | "processingDisplayLevel" | "usageAvailable"
@@ -358,6 +359,7 @@ function SideChatSession({
   // Side chat is a second ConversationLoop, not a second credential policy. Read the app-level readiness contract so it
   // cannot bypass a selected subscription login that is still checking, signed out, or unsupported.
   const hasApiKey = runtime?.hasApiKey ?? null;
+  const setup = chatSetup(runtime?.activeChatModel, hasApiKey);
   const subscriptionRuntimePolicy = runtime?.subscriptionRuntimePolicy;
   const llmModel = runtime?.llmModel;
   const {
@@ -443,6 +445,11 @@ function SideChatSession({
         opts?.onRefused?.();
         return Promise.resolve();
       }
+      if (runtime && enterOpensSetup(setup)) {
+        openChatSetup(setup, runtime);
+        opts?.onRefused?.();
+        return Promise.resolve();
+      }
       const origin = {
         ...(originSessionId ? { originSessionId } : {}),
         ...(boundKind !== undefined && boundTabId !== undefined ? { surface: {
@@ -465,7 +472,7 @@ function SideChatSession({
         ...origin,
       }));
     },
-    [send, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged, setDraft, setAttachments, isComposerSessionCurrent],
+    [send, runtime, setup, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged, setDraft, setAttachments, isComposerSessionCurrent],
   );
 
   // Composer refusals are about this side chat, so they are drawn in its own status row, as the main chat draws its own.
@@ -678,13 +685,12 @@ function SideChatSession({
           canRestoreDraft={canRestoreDraft}
           onRestoreDraft={restoreRefusedDraft}
         />
-        {/* The same no-credential affordance the main dock shows, in the strip
-            above the input box. `hasApiKey` is the app's readiness verdict, so a
-            keyless-ready session never shows it and `null` (probe unresolved)
-            stays silent. */}
-        {hasApiKey === false && runtime ? (
+        {/* The same chip the main dock shows, in the strip above the input box. */}
+        {setup !== null && runtime ? (
           <div className="mb-1.5 flex justify-end" data-testid="side-chat-api-key-chip-slot">
             <ComposerApiKeyChip
+              setup={setup}
+              onChooseModel={runtime.onChooseModel}
               onOpenSettings={runtime.onOpenSettings}
               subscriptionRuntimePolicy={subscriptionRuntimePolicy}
               subscriptionUnavailableProvider={runtime.subscriptionUnavailableProvider}
@@ -718,13 +724,15 @@ function SideChatSession({
             inlinePlugins={NO_INLINE_PLUGINS}
             onSelectPlugin={NOOP_SELECT_PLUGIN}
             disabled={composerInputDisabled}
+            {...(runtime && enterOpensSetup(setup) && attachmentInputsReady && !runtimeUnavailable
+              ? { onEnterWhileDisabled: () => { openChatSetup(setup, runtime); } } : {})}
             covered={approvalHead !== null}
             sendDisabled={composerSendDisabled}
             onWarning={showComposerWarning}
             onImageAttachmentUnavailable={emitAttachmentUnavailable}
             onImageAttachmentLimitExceeded={emitImageAttachmentLimitExceeded}
             placeholder={computeComposerPlaceholder({
-              hasApiKey,
+              setup,
               streaming: composerStreaming,
               subscriptionUnavailable: runtimeUnavailable,
               subscriptionPending: runtimePending,
@@ -751,7 +759,7 @@ function SideChatSession({
                 ? "runtime-pending"
                 : (!imagesEnabled && !filesEnabled)
                 ? "subscription-unsupported"
-                : hasApiKey === false ? "no-api-key" : "limit"}
+                : hasApiKey === false && setup !== null ? setup : "limit"}
               disabledSubscriptionProvider={
                 runtimeImageAttachmentProvider ?? runtimeFileAttachmentProvider
               }

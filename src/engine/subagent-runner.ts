@@ -33,7 +33,8 @@ import { createReadToolResultChunkTool } from "../tools/tool-result-chunk.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "../permissions/stage-workspace-binding.js";
 import { isUnattendedReadTool } from "../tools/base.js";
 import type { Tool } from "../tools/base.js";
-import { TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../tools/registry.js";
+import type { ConversationAnswers } from "../tools/executor-contract.js";
+import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../tools/registry.js";
 import { type MemoryManager } from "../memory/memory-manager.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -235,6 +236,8 @@ export interface SubAgentSpawnInput {
   includeModePreamble?: boolean;
   /** Trusted host execution mode; never accepted from the child model. */
   background?: boolean;
+  /** Host-only: what the person allowed in the conversation this run helps; absent for work of a phone, another computer, a schedule or a template. */
+  conversationAnswers?: ConversationAnswers;
   /** Host-only: the instructions quote data that came from files, so the child's first turn starts at that trust origin. */
   hostInputTaint?: "file-content";
   /** Host-only: marks the child as one stage of an unattended workflow run. Minted by the stage scheduler, never by a model or a renderer. */
@@ -305,6 +308,8 @@ export interface SubAgentSpawnResult {
   resumeRefusal?: "invalid" | "exhausted";
   /** The child's tool trust origin when its turn ended. Absent when the turn did not report one; a caller must then assume the worst. */
   endTrustOrigin?: import("../tools/types.js").ToolTrustOrigin;
+  /** A helper of the conversation whose one run took in nothing but files, by the host's own record. Absent for a resumed run: what an earlier run read is not known here. */
+  onlyFileReads?: true;
 }
 
 /** SOT for "can this persisted child be resumed": the resume gate in `resumeWithPolicy` accepts only INPUT_REQUIRED, and it consumes this same predicate. `agent_list` advertises resumability through
@@ -586,6 +591,7 @@ interface TrackedSubAgentRun {
   error?: string;
   stopReason?: import("./turn/types.js").TurnStopReason;
   suspension?: SubAgentSuspension;
+  onlyFileReads?: true;
   abort?: () => void;
   /** Renderer-facing completion observer, held here rather than threaded through the dozen call sites that
    * finalize a run. `finalizeRun` clears it as it fires, which is what makes the terminal frame single-shot. */
@@ -704,7 +710,7 @@ const SUB_AGENT_TOOL_BLOCKLIST = new Set<string>([
 const OWN_COMPUTER_JOB_TOOLS = new Set<string>([
   "read_file", "read_document", "view_image", "list_files", "glob_files", "grep_files",
   "write_file", "edit_file", "multi_edit", "apply_patch", "copy_path", "move_file", "delete_file", "extract_archive",
-  "bash", "powershell", "bash_output", "bash_kill", "web_search", "web_fetch", "session_tasks", TOOL_SEARCH_TOOL_NAME,
+  "bash", "powershell", "bash_output", "bash_kill", "web_search", "web_fetch", "session_tasks", TOOL_SEARCH_TOOL_NAME, CALL_TOOL_NAME,
 ]);
 
 /** Refuse before running a turn when resume count or cumulative rounds reach their ceiling; repeated resumes must not bypass the per-turn budget. */
@@ -1001,7 +1007,7 @@ export function makeSubAgentApprovalAdapter<T extends ApprovalPort & PendingAnsw
       ...safeReq,
       // Child provenance makes the gate require explicit consent. A regular host-shell ask
       // must carry the matching one-shot choices while retaining its exact native binding.
-      ...(provenance !== null && safeReq.hostShellExecutionPermitBinding !== undefined &&
+      ...(provenance !== null && safeReq.answerSessionId === undefined && safeReq.hostShellExecutionPermitBinding !== undefined &&
         !safeReq.forceExplicit && safeReq.allowedChoices === undefined
         ? { forceExplicit: true, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false }
         : {}),
@@ -1318,6 +1324,11 @@ export class SubAgentRunner {
     }
   }
 
+  /** Whether every one of these mailbox entries is the report of a helper that took in nothing but files. Not known after a restart. */
+  holdsOnlyFileReads(entryIds: readonly string[]): boolean {
+    return this.deps.messageBus?.holdsOnlyFileReads(entryIds) === true;
+  }
+
   /** Retire a durable mailbox report only when the parent has read that run's published completion; polling and delivery must remain single-shot. */
   async peekParentMailbox(parentSessionId: string): Promise<ParentMailboxEntry[]> {
     const bus = this.deps.messageBus;
@@ -1475,6 +1486,8 @@ export class SubAgentRunner {
    * the same session would each load the same pre-increment metadata, run, and last-writer-wins the counter (a lost update that defeats MAX_RESUMES). This in-memory map fail-closes the second concurrent resume of the same id. Single main-process, so a Map keyed on the session id is sufficient; no cross-process contention. */
   private readonly inFlight = new Map<string, InFlightResumeAttempt>();
   private readonly trackedRuns = new Map<string, TrackedSubAgentRun>();
+  /** Snapshots whose report holds nothing but what files gave; see {@link SubAgentSpawnResult.onlyFileReads}. Kept off the snapshot, which the model reads. */
+  private readonly fileReadReports = new WeakSet<SubAgentRunSnapshot>();
 
   private readonly activeChildren = new Map<string, ActiveSubAgentChild>();
   private readonly stageSubAgentScopes = new Map<string, StageSubAgentScope>();
@@ -2112,6 +2125,10 @@ export class SubAgentRunner {
     return this.snapshotRun(run);
   }
 
+  reportsOnlyFileReads(run: SubAgentRunSnapshot): boolean {
+    return this.fileReadReports.has(run);
+  }
+
   /** Only terminalReportPublished may retire a mailbox report; terminal task state can precede the actual result.
    * Record read and delivery independently so polling before enqueue cannot lose or duplicate the report. */
   private markTerminalReportRead(run: TrackedSubAgentRun): void {
@@ -2352,7 +2369,7 @@ export class SubAgentRunner {
     const pendingApproval = run.status === "running"
       ? this.deps.parentDeps.approvalGate?.pendingSessionApproval?.(run.childSessionId)
       : null;
-    return {
+    const snapshot: SubAgentRunSnapshot = {
       ...(run.spawnId ? { spawnId: run.spawnId } : {}),
       childSessionId: run.childSessionId,
       title: run.title,
@@ -2369,6 +2386,8 @@ export class SubAgentRunner {
       ...(run.stopReason !== undefined ? { stopReason: run.stopReason } : {}),
       ...(run.suspension !== undefined ? { suspension: run.suspension } : {}),
     };
+    if (run.onlyFileReads) this.fileReadReports.add(snapshot);
+    return snapshot;
   }
 
   private trackRun(args: {
@@ -2473,7 +2492,10 @@ export class SubAgentRunner {
     if (workBoardItemId !== null) void this.cleanupFinalizedStage(run.childSessionId, workBoardItemId);
     // Ask `updateRun` whether it took the patch: on refusal the summary, error, and transcript above never reached the run either, and only a landed result is a report a reader can be told it
     // has already seen. This is also what separates a finished run from one that merely READS terminal while it unwinds; an abort request and the pre-await terminal claim both get there first.
-    if (run.taskState === taskState) run.terminalReportPublished = true;
+    if (run.taskState === taskState) {
+      run.terminalReportPublished = true;
+      if (result.onlyFileReads) run.onlyFileReads = true;
+    }
     // The renderer frame leaves from HERE, inside the step that publishes the terminal state, and never from the caller that later awaits the run. Between those two points a parent polling `agent_status` used to be able to read `done` and answer from it while the sub-agent panel still showed the run as live.
     // Emitting synchronously after the state write closes that window: no other code can observe the run between the two lines. Fired even when the patch was refused: the frame reports the outcome the runner is returning to its caller, and a run whose result the state machine turned away still has to stop drawing as live.
     const onTerminal = run.onTerminal;
@@ -2963,6 +2985,7 @@ export class SubAgentRunner {
     inputRequired: TurnInputRequired | undefined;
     suspensionSessionId: string;
     endTrustOrigin?: import("../tools/types.js").ToolTrustOrigin;
+    onlyFileReads?: boolean;
   }): SubAgentSpawnResult {
     return {
       summary: args.summary,
@@ -2974,6 +2997,7 @@ export class SubAgentRunner {
       ...(args.ok ? {} : { error: args.failureReason ?? args.summary }),
       ...(args.stopReason ? { stopReason: args.stopReason } : {}),
       ...(args.endTrustOrigin ? { endTrustOrigin: args.endTrustOrigin } : {}),
+      ...(args.onlyFileReads ? { onlyFileReads: true as const } : {}),
       ...(args.ok && args.stopReason === "round-cap"
         ? {
             suspension: createBudgetSuspension(args.suspensionSessionId),
@@ -3137,6 +3161,7 @@ export class SubAgentRunner {
         }
         // The other projects of this computer are not part of what was permitted.
         if (input.ownComputer) childDeps.getAdditionalDirectories = () => [];
+        childDeps.helpedConversation = input.conversationAnswers;
         const child = new ConversationLoop(childDeps);
         childForAbort = child;
         child.initializeConversation(
@@ -3247,7 +3272,7 @@ export class SubAgentRunner {
         spawnMetadata,
       );
       initialMetadataPersisted = true;
-      checkpointChild.release = await trackCodeCheckpointChild(input.originSessionId);
+      checkpointChild.release = await trackCodeCheckpointChild(input.originSessionId, input.conversationAnswers !== undefined);
       if (
         executionPolicy
         && !this.hasAuthoritativeA2AWireProjectBinding(
@@ -3435,6 +3460,7 @@ export class SubAgentRunner {
     let failureReason: string | undefined;
     let childStopReason: import("./turn/types.js").TurnStopReason | undefined;
     let childEndTrustOrigin: import("../tools/types.js").ToolTrustOrigin | undefined;
+    let childOnlyFileReads = false;
     let childInputRequired: TurnInputRequired | undefined;
 
     // Prepend the mode preamble (posture + auto-skill recommendation) to the instructions. The
@@ -3508,6 +3534,7 @@ export class SubAgentRunner {
       lastText = result.text;
       childStopReason = result.stopReason;
       childEndTrustOrigin = result.endTrustOrigin;
+      childOnlyFileReads = result.onlyFileReads === true;
       childInputRequired = result.inputRequired;
       ok = isSuccessfulSubAgentStopReason(childStopReason, childInputRequired);
       if (stageParent && (childStopReason === "round-cap" || childStopReason === "input-required")) {
@@ -3566,6 +3593,7 @@ export class SubAgentRunner {
       failureReason,
       stopReason: childStopReason,
       endTrustOrigin: childEndTrustOrigin,
+      onlyFileReads: childOnlyFileReads,
       inputRequired: childInputRequired,
       suspensionSessionId: child.sessionId,
     });
@@ -3585,6 +3613,7 @@ export class SubAgentRunner {
     originSessionId?: string,
     spawnId?: string,
     background = false,
+    conversationAnswers?: ConversationAnswers,
   ): Promise<SubAgentSpawnResult> {
     return await this.resumeWithPolicy(
       resumeId,
@@ -3594,6 +3623,8 @@ export class SubAgentRunner {
       originSessionId,
       spawnId,
       background,
+      undefined,
+      conversationAnswers,
     );
   }
 
@@ -3847,6 +3878,7 @@ export class SubAgentRunner {
     spawnId?: string,
     background = false,
     executionPolicy?: SubAgentExecutionPolicy,
+    conversationAnswers?: ConversationAnswers,
   ): Promise<SubAgentSpawnResult> {
     // In-flight lock: fail-closed if a resume for THIS session is already running. Checked before any load so
     // two concurrent resumes cannot both read the same pre-increment metadata (lost-update on the counters).
@@ -3893,6 +3925,7 @@ export class SubAgentRunner {
       spawnId,
       background,
       executionPolicy,
+      conversationAnswers,
       attempt,
     ));
     attempt.promise = runPromise;
@@ -3915,6 +3948,7 @@ export class SubAgentRunner {
     spawnId: string | undefined,
     background: boolean,
     executionPolicy: SubAgentExecutionPolicy | undefined,
+    conversationAnswers: ConversationAnswers | undefined,
     attempt: InFlightResumeAttempt & { releaseCheckpointChild?: () => void },
   ): Promise<SubAgentSpawnResult> {
     const cancellation = new AbortController();
@@ -4168,6 +4202,7 @@ export class SubAgentRunner {
       includeAgentSend: true,
     });
 
+    childDeps.helpedConversation = conversationAnswers;
     child = new ConversationLoop(childDeps);
     child.replaceSessionIdentity(resumeId);
     // Rebuild the live route for this identity without carrying a window through suspension.
@@ -4185,7 +4220,7 @@ export class SubAgentRunner {
         'sub-agent resume: failed to load session history for "' + resumeId + '"',
       );
     }
-    attempt.releaseCheckpointChild = await trackCodeCheckpointChild(originSessionId ?? meta.originSessionId);
+    attempt.releaseCheckpointChild = await trackCodeCheckpointChild(originSessionId ?? meta.originSessionId, conversationAnswers !== undefined);
     if (
       executionPolicy
       && !projectRootEquals(child.getSessionProjectRoot(), meta.projectRoot)

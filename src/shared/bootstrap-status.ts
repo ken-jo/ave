@@ -28,7 +28,7 @@ export type AppBootstrapStatus =
       phase: "complete";
       installed: string[];
       /** consentRequired: the extension would start without OS isolation and no one approved it. */
-      failed: Array<{ id: string; error: string; consentRequired?: BootstrapConsentRequired }>;
+      failed: Array<{ id: string; error: string; consentRequired?: BootstrapConsentRequired; reason?: "check-timeout" }>;
       skipped?: BootstrapSkip;
     }
   /** Bootstrap-level failure messages appear verbatim in the renderer banner; pending-review failures are fixed in Settings instead. */

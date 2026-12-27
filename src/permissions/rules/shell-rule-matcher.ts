@@ -8,8 +8,9 @@ import {
 import { isDestructiveShellText } from "../reviewer/risk-classifier.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
 import { isShellFloorLiteralData } from "./shell-floor-policy.js";
-import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./shell-prefix-values.js";
+import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { literalShellBodies } from "../../shared/shell-literal-bodies.js";
 import { literalRuleWord, type RuleSpecifier } from "./rule-specifier.js";
 import { literalShellWord } from "./shell-exfiltration.js";
 import { inspectShellCommand, shellScanOrdinaryAsk, shellScanProofBlocker } from "./literal-shell-inspection.js";
@@ -39,6 +40,8 @@ interface ShellRuleCommand {
   allowBlockers: readonly string[];
   // Set when the command sits after a `|` and so can read the previous stage's output on stdin.
   piped?: true;
+  // The fixed text a here-document gives the command on stdin.
+  hereDocument?: string;
 }
 
 export type ShellRuleShape =
@@ -154,7 +157,9 @@ function buildSyntaxShape(parsed: ParsedShellCommand, hostScan?: { cwd: string |
           if (inner > 0 && inner < argv.length && argv[inner] === undefined) ordinaryAsk ??= "dynamic program name behind a wrapper";
         }
         const rawWords = statement.words.map((word) => literalWord(word) === undefined ? undefined : word.source.raw);
-        commands.push({ argv, rawWords, raw: statement.source.raw, allowBlockers: blockers, ...(downstream > 0 ? { piped: true as const } : {}) });
+        const input = statement.redirects.find((redirect) => redirect.heredocQuoted !== undefined)?.data;
+        const hereDocument = input && staticShellWord(input);
+        commands.push({ argv, rawWords, raw: statement.source.raw, allowBlockers: blockers, ...(downstream > 0 ? { piped: true as const } : {}), ...(hereDocument ? { hereDocument } : {}) });
         return;
       }
       case "sequence":
@@ -337,6 +342,22 @@ export type ShellRuleEvaluation = {
   | { decision: null; askMatch?: never }
 );
 
+/** These commands and those in the fixed text they give a nested shell. For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */
+function withNestedShellText(commands: readonly ShellRuleCommand[]): readonly ShellRuleCommand[] {
+  return commands.flatMap((command) => {
+    const argv = command.argv.slice(wrapperPrefixLength(command.argv));
+    const shell = SHELLS.includes(baseProgram(argv[0] ?? ""));
+    // The first word that is no option: the text of `-c`, or a script, and what follows a script is its own.
+    const operand = argv.findIndex((word, index) => index > 0 && !/^[-+]/u.test(word ?? "-") && !/^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/u.test(argv[index - 1] ?? ""));
+    const texts = literalShellBodies(argv, "bash").filter((body) => body.dialect !== "powershell" && (!shell || operand < 0 || body.index <= operand)).map((body) => body.text);
+    if (command.hereDocument && shell && operand < 0) texts.push(command.hereDocument);
+    return [command, ...texts.flatMap((text) => {
+      const shape = syntaxShapeOf(asParsedShellCommand(text));
+      return shape.ok ? withNestedShellText(shape.commands) : [];
+    })];
+  });
+}
+
 export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet, cwd?: string): ShellRuleEvaluation {
   const parsed = asParsedShellCommand(input);
   const command = parsed.command;
@@ -357,22 +378,22 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
     const visible = shape.ok ? shape.commands : [];
     const ruleLiterals = new Map<BashRuleSpecifier, readonly (string | undefined)[]>();
     const optionSuffixes = new Map<ShellRuleCommand, Map<string, Map<number, number>>>();
-    const matching = (list: readonly ShellRuleInput[]): ShellRuleInput | undefined => list.find((rule) => {
+    const matching = (list: readonly ShellRuleInput[], commands: readonly ShellRuleCommand[]): ShellRuleInput | undefined => list.find((rule) => {
       let tokens = ruleLiterals.get(rule.spec);
       if (tokens === undefined) {
         tokens = rule.spec.tokens.map((raw) => literalRuleWord(raw, "bash"));
         ruleLiterals.set(rule.spec, tokens);
       }
-      return visible.some((cmd) => {
+      return commands.some((cmd) => {
         let suffixes = optionSuffixes.get(cmd);
         if (suffixes === undefined) { suffixes = new Map(); optionSuffixes.set(cmd, suffixes); }
         return matchesBashRuleForRestriction(rule.spec, cmd.argv, tokens, suffixes);
       });
     });
     const analysisComplete = shape.ok && shape.hidden.length === 0;
-    const deny = matching(rules.deny);
+    const deny = rules.deny.length > 0 ? matching(rules.deny, withNestedShellText(visible)) : undefined;
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
-    const ask = matching(rules.ask);
+    const ask = matching(rules.ask, visible);
     if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
     if (!analysisComplete) {
       return {

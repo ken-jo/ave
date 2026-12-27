@@ -30,7 +30,7 @@ import { SettingsPageHeader, SettingsSection } from "../../components/PageShell.
 import { isIpcErrorResult, type AveApi } from "../../types.js";
 import { AddSourceDialog } from "./AddSourceDialog.js";
 import { DirectInstallView } from "./DirectInstallView.js";
-import { KIND_ORDER, exclusionLabel, kindLabel, originLabel, OTHER_SUBJECT, relativeTime, shortSha, stateLabel, studioErrorText, updateStateLabel } from "./labels.js";
+import { KIND_ORDER, exclusionLabel, kindLabel, needsKeyAgain, originLabel, OTHER_SUBJECT, relativeTime, shortSha, stateLabel, studioErrorText, updateStateLabel } from "./labels.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { PackageSheet } from "./PackageSheet.js";
 import { LocalContentView } from "./LocalContentView.js";
@@ -56,6 +56,8 @@ export interface GitMarketplaceTabProps {
   initialKind?: PackageKind | null;
   onOpenMcpSettings: () => void;
   onOpenPluginSettings?: (pluginId: string) => void;
+  /** Where the key of a model provider is entered. */
+  onOpenModelSettings?: () => void;
 }
 
 function stateTone(entry: CatalogEntryView): string {
@@ -76,12 +78,37 @@ function stateTone(entry: CatalogEntryView): string {
   }
 }
 
-function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: CatalogEntryView; onOpen: () => void;
-  onUninstallUnbound: () => void; onExport: (projection: boolean) => void }) {
+/** A package with an update comes first, then an installed one. */
+function listRank(entry: CatalogEntryView): number {
+  switch (entry.state.state) {
+    case "update":
+      return 0;
+    case "installed":
+    case "unbound":
+    case "source-removed":
+      return 1;
+    default:
+      return 2;
+  }
+}
+
+function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport }: { entry: CatalogEntryView; onOpen: () => void;
+  onReinstall: (sourceId: string) => void; onUninstallUnbound: () => void; onExport: (projection: boolean) => void }) {
   const { t } = useTranslation();
   const initials = entry.displayName.replace(/[^A-Za-z0-9가-힣]/gu, "").slice(0, 2) || entry.key.kind.slice(0, 2);
   const bound = entry.key.sourceId !== null;
-  const repair = useInstalledContent().marketplaceRepairPackages?.includes(`${entry.key.kind}:${entry.key.name}`);
+  const unavailable = entry.state.state === "unavailable";
+  const { reinstallSourceId } = entry;
+  const contentKey = `${entry.key.kind}:${entry.key.name}`;
+  const { marketplaceRecoveryPackages, marketplaceRepairPackages } = useInstalledContent();
+  const repair = marketplaceRepairPackages?.includes(contentKey);
+  // A listed package can also be unavailable without being installed, such as one for another platform.
+  const withheld = unavailable && (!bound || marketplaceRecoveryPackages?.includes(contentKey));
+  const reinstall = repair && reinstallSourceId !== undefined && (
+    <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => onReinstall(reinstallSourceId)}>
+      {t("gitMarketplace.action.reinstall")}
+    </Button>
+  );
   return (
     <div
       className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 text-left"
@@ -99,6 +126,11 @@ function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: C
       {entry.incompatibility && (
         <p className="text-micro text-warning" data-testid="git-marketplace:card:incompatibility">{exclusionLabel(t, entry.incompatibility)}</p>
       )}
+      {withheld && (
+        <p className="text-micro text-muted-foreground" data-testid="git-marketplace:card:unavailable">
+          {t(reinstall && needsKeyAgain(entry.key) ? "gitMarketplace.state.keyAgain" : "gitMarketplace.state.withheld")}
+        </p>
+      )}
       <div className="mt-auto flex flex-wrap items-center gap-1.5">
         {entry.sourceOrigin && (
           <Badge variant={entry.sourceOrigin === "official" ? "default" : "outline"} className="h-5 max-w-[10rem] truncate px-1.5 text-tiny" title={originLabel(t, entry.sourceOrigin)}>
@@ -111,6 +143,7 @@ function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: C
           <Badge variant="outline" className="h-5 px-1.5 text-tiny">{t("gitMarketplace.state.sourceUnverified")}</Badge>
         )}
         <Badge variant="secondary" className="h-5 px-1.5 text-tiny">{kindLabel(t, entry.key.kind)}</Badge>
+        {!bound && unavailable && <span className={cn("rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>}
         {entry.key.kind === "agent-plugin" && ["installed", "unbound", "update", "installed-elsewhere", "source-removed"].includes(entry.state.state)
           && <DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="h-6 px-2 text-dense"
             data-testid={`plugin-studio:export-installed:${entry.key.name}`}>{t("pluginStudio.exportInstalled")}</Button></DropdownMenuTrigger>
@@ -118,26 +151,30 @@ function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: C
               <DropdownMenuItem onSelect={() => onExport(true)}>{t("pluginStudio.exportCompatible")}</DropdownMenuItem></DropdownMenuContent>
           </DropdownMenu>}
         {entry.required ? (
-          <span className="ml-auto rounded px-1.5 py-0.5 text-tiny font-medium text-muted-foreground" title={t("gitMarketplace.state.requiredHint")}>
-            {t("gitMarketplace.state.required")}
+          <span className="ml-auto flex items-center gap-1.5">
+            <span className="rounded px-1.5 py-0.5 text-tiny font-medium text-muted-foreground" title={t("gitMarketplace.state.requiredHint")}>
+              {t("gitMarketplace.state.required")}
+            </span>
+            {reinstall}
           </span>
         ) : bound ? (
           <button type="button" onClick={onOpen} className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))} data-testid="git-marketplace:card:state">
             {stateLabel(t, entry.state)}
           </button>
-        ) : entry.state.state === "unavailable" && !repair ? (
-          <span className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>
-        ) : (
-          <Button size="sm" variant="outline" className="ml-auto h-6 px-2 text-dense" onClick={onUninstallUnbound}>
-            {t("gitMarketplace.uninstall.button")}
-          </Button>
+        ) : (!unavailable || repair || entry.removeAllowed) && (
+          <span className="ml-auto flex items-center gap-1.5">
+            {reinstall}
+            <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onUninstallUnbound}>
+              {t("gitMarketplace.uninstall.button")}
+            </Button>
+          </span>
         )}
       </div>
     </div>
   );
 }
 
-export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, onOpenPluginSettings }: GitMarketplaceTabProps) {
+export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, onOpenPluginSettings, onOpenModelSettings }: GitMarketplaceTabProps) {
   const { t, locale } = useTranslation();
   useAppSettingsControls(["marketplace-maintenance"]);
   const market = api.gitMarketplace;
@@ -150,6 +187,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
   const [kind, setKind] = useState<PackageKind | null>(initialKind);
   const [sourceId, setSourceId] = useState<string | null>(null);
   const [installedOnly, setInstalledOnly] = useState(false);
+  const [updatesOnly, setUpdatesOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [sheet, setSheet] = useState<{ key: PackageKeyView; mode: "detail" | "update" } | null>(null);
   const [localPreview, setLocalPreview] = useState<StudioLocalPreview | null>(null);
@@ -279,12 +317,13 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
       if (request.kind === "package") {
         setSheet({ key: request.key, mode: "update" });
       } else {
-        // Every installed package, whatever the list was filtered to, so no update is hidden.
+        // Every installed package the request names, whatever the list was filtered to, so none of them is hidden.
         setSheet(null);
-        setKind(null);
+        setKind(request.packageKind ?? null);
         setSourceId(null);
         setQuery("");
         setInstalledOnly(true);
+        setUpdatesOnly(false);
       }
     };
     take();
@@ -382,14 +421,21 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
     });
   };
 
-  const entries = useMemo(() => (catalog?.entries ?? []).filter((entry) => kind === null || entry.key.kind === kind), [catalog, kind]);
+  const updateCount = useMemo(() => (catalog?.entries ?? []).filter((entry) => entry.state.state === "update").length, [catalog]);
+  const entries = useMemo(
+    () => (catalog?.entries ?? [])
+      .filter((entry) => updatesOnly ? entry.state.state === "update" : kind === null || entry.key.kind === kind)
+      .sort((a, b) => listRank(a) - listRank(b)),
+    [catalog, kind, updatesOnly],
+  );
   const shownSources = sources.filter((source) => source.enabled);
   const total = catalog ? Object.values(catalog.counts).reduce((sum, count) => sum + count, 0) : 0;
 
   const uninstallUnbound = async (entry: CatalogEntryView) => {
     const result = await market.uninstall({ ...entry.key, ...(entry.key.kind === "mcp" ? { removeData: false } : {}) });
+    // A reload that succeeds clears the shown failure, so the refusal is set after it.
+    await loadCatalog();
     if (!result.ok) setFailure(result);
-    void loadCatalog();
   };
 
   /** An add the dialog still shows finished: close it and, for a single package, open the package. */
@@ -600,7 +646,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                 );
               })}
             </div>
-            {/* The kinds wrap among themselves; Installed stays at the strip's end instead of wrapping alone onto a row. */}
+            {/* The kinds wrap among themselves; Updates and Installed stay at the strip's end instead of wrapping alone onto a row. */}
             <div className="flex items-start gap-1 border-b pb-1" role="tablist" aria-label={t("gitMarketplace.kindTabsLabel")}>
               <div className="flex min-w-0 flex-1 flex-wrap gap-1">
               {[null, ...KIND_ORDER].map((item) => (
@@ -608,24 +654,42 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                   key={item ?? "all"}
                   type="button"
                   role="tab"
-                  aria-selected={kind === item && !installedOnly}
+                  aria-selected={kind === item && !installedOnly && !updatesOnly}
                   onClick={() => {
                     setKind(item);
                     setInstalledOnly(false);
+                    setUpdatesOnly(false);
                   }}
-                  className={cn("rounded-md px-2.5 py-1 text-micro", kind === item && !installedOnly ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
+                  className={cn("rounded-md px-2.5 py-1 text-micro", kind === item && !installedOnly && !updatesOnly ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
                   data-testid={`git-marketplace:kind:${item ?? "all"}`}
                 >
                   {item === null ? t("gitMarketplace.kindAll") : kindLabel(t, item)} <span className="text-muted-foreground">{item === null ? total : catalog?.counts[item] ?? 0}</span>
                 </button>
               ))}
               </div>
+              {(updateCount > 0 || updatesOnly) && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={updatesOnly}
+                  onClick={() => {
+                    setUpdatesOnly(true);
+                    setInstalledOnly(false);
+                    setKind(null);
+                  }}
+                  className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro text-info", updatesOnly ? `${SELECTED_ROW_RAISE} font-medium` : "hover:bg-muted/(--opacity-half)")}
+                  data-testid="git-marketplace:updates-tab"
+                >
+                  {t("gitMarketplace.updatesTab")} {updateCount}
+                </button>
+              )}
               <button
                 type="button"
                 role="tab"
                 aria-selected={installedOnly}
                 onClick={() => {
                   setInstalledOnly(true);
+                  setUpdatesOnly(false);
                   setKind(null);
                 }}
                 className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro", installedOnly ? `${SELECTED_ROW_RAISE} font-medium text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground")}
@@ -639,7 +703,8 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
               <p className="text-micro text-muted-foreground">{t("gitMarketplace.loading")}</p>
             ) : entries.length === 0 ? (
               <EmptyState align="center" className="px-0 py-6" data-testid="git-marketplace:empty"
-                title={sources.some((source) => source.status.state === "never-synced" || source.status.state === "syncing") ? t("gitMarketplace.emptySyncing") : t("gitMarketplace.empty")} />
+                title={sources.some((source) => source.status.state === "never-synced" || source.status.state === "syncing") ? t("gitMarketplace.emptySyncing")
+                  : updatesOnly ? t("gitMarketplace.updates.none") : t("gitMarketplace.empty")} />
             ) : (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-2" data-testid="git-marketplace:cards">
                 {entries.map((entry) => (
@@ -647,6 +712,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                     key={`${entry.key.sourceId ?? "unbound"}:${entry.key.kind}:${entry.key.name}`}
                     entry={entry}
                     onOpen={() => entry.key.sourceId !== null && setSheet({ key: { ...entry.key, sourceId: entry.key.sourceId }, mode: entry.state.state === "update" ? "update" : "detail" })}
+                    onReinstall={(sourceId) => setSheet({ key: { ...entry.key, sourceId }, mode: "detail" })}
                     onUninstallUnbound={() => void uninstallUnbound(entry)}
                     onExport={(projection) => void exportInstalled(entry.key.name, projection)}
                   />
@@ -787,6 +853,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
           api={market}
           alertsApi={api}
           onOpenPluginSettings={onOpenPluginSettings}
+          onOpenModelSettings={onOpenModelSettings}
           target={sheet}
           source={sources.find((source) => source.id === sheet.key.sourceId) ?? null}
           onClose={() => setSheet(null)}

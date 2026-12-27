@@ -21,7 +21,7 @@ describe("subscription builtin tool descriptions", () => {
       emitAgentSpawn: vi.fn(),
     });
     const schemas = rebuildToolSchemas(registry, {
-      activePluginIds: new Set(), activeToolNames: new Set(), forcedToolNames: new Set(),
+      activePluginIds: new Set(), holdBuiltins: false,
       includeBuiltins: true, includeMcp: false, includeEgress: true, deferral: true,
     });
     expect(schemas.map(tool => tool.name)).toEqual(expect.arrayContaining([

@@ -241,6 +241,8 @@ export interface ContentStoreOptions {
   sharedAuthority?: object;
   settingsSelections?: () => MarketplaceContentSelection;
   hasRetainedInventory?: () => Promise<boolean>;
+  /** Rejects while a stored sign-in of the Agent Plugin remains. */
+  revokeAgentPluginOAuth?: (name: string) => Promise<void>;
   prepareProjection?: (content: { loaded: LoadedContent[]; broken: BrokenContent[] }) => PreparedContentProjection;
 }
 
@@ -342,11 +344,15 @@ export class ContentStore {
   }
 
   lifecycle(): PackageLifecycle[] {
-    return this.ledger.states();
+    return [...this.ledger.states(), ...this.ledger.leftovers().map((target): PackageLifecycle => ({ state: "withheld-ambiguous", target, retained: [] }))];
   }
 
   hasRecoveryHold(): boolean {
     return this.ledger.hasRecoveryHold();
+  }
+
+  restartEndsPause(): boolean {
+    return this.ledger.restartEndsPause;
   }
 
   list(): LedgerEntry[] {
@@ -355,7 +361,7 @@ export class ContentStore {
 
   hasVerifiedInventory(): boolean {
     return this.ledger.selectionDurable && !this.hasRecoveryHold() && !this.ledger.missing
-      && this.lifecycle().every((state) => state.state === "settled" && !state.pendingRollback || state.state === "removed");
+      && this.ledger.states().every((state) => state.state === "settled" && !state.pendingRollback || state.state === "removed");
   }
 
   hasCurrentInventory(): boolean {
@@ -400,11 +406,13 @@ export class ContentStore {
       }
       const state = this.ledger.lifecycle(plan.kind, plan.name);
       const repairing = state.state === "repairing" || state.state === "withheld-ambiguous";
-      if ((repairing && (!options.repair || !state.target.canRepair || options.adopt))
+      // A held name that can be repaired or removed is the person's first step, also during a pause.
+      const paused = this.hasRecoveryHold() && !(repairing && state.target.canRepair);
+      if (paused || (repairing && (!options.repair || !state.target.canRepair || options.adopt))
         || state.state === "replacing" || state.state === "settled" && state.pendingRollback) {
-        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair");
+        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair",
+          paused ? { detail: { reason: this.restartEndsPause() ? "restart-ends-pause" : "installs-paused" } } : undefined);
       }
-      if (this.hasRecoveryHold() && !repairing) throw new Error("Marketplace content inventory unavailable");
       const admission = await this.settingsAdmission(plan.kind, plan.name, options.repair === true);
       const validateSettingsSelection = admission?.validate;
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
@@ -491,12 +499,11 @@ export class ContentStore {
           await select?.();
         }
         if (previous && !admission) this.removeWhenRetired(previous, activated.retired);
+        await this.ledger.collectLeftover(entry);
         return { action, entry };
       } catch (error) {
-        const discarded = admission && await this.ledger.discardRefusedFirstRevision(entry).catch((error: unknown) => {
-          log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
-          return false;
-        });
+        // A refused repair keeps its intent, so that the next attempt can finish it.
+        const discarded = admission && !admission.repairBasis && await this.#discardRefused(entry);
         const retained = discarded && !this.ledger.selectionDurable
           || this.ledger.list(entry.kind, undefined, "retained").some((row) => row.origin.installId === installId);
         if (!retained) {
@@ -504,6 +511,13 @@ export class ContentStore {
         }
         throw error;
       }
+    });
+  }
+
+  async #discardRefused(entry: LedgerEntry): Promise<boolean> {
+    return this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
+      log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
+      return false;
     });
   }
 
@@ -587,6 +601,23 @@ export class ContentStore {
         throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content selection changed before removal");
       }
       validateRemoval?.();
+      const leftover = this.ledger.leftovers().find((target) => target.kind === kind && target.name === name);
+      if (leftover) {
+        assertNotRequiredByPolicy(policy, kind, name, requiredByPolicy(policy, kind, name)?.source ?? null, "uninstall");
+        await this.ledger.removeLeftover(kind, name);
+        return leftover;
+      }
+      const unlisted = this.ledger.lifecycle(kind, name);
+      if (unlisted.state === "withheld-ambiguous" && unlisted.target.canRemove) {
+        assertNotRequiredByPolicy(policy, kind, name, requiredByPolicy(policy, kind, name)?.source ?? null, "uninstall");
+        // The sign-in goes first: without the files nothing would name it, and it would hold every install.
+        if (kind === "agent-plugin") await this.options.revokeAgentPluginOAuth?.(name);
+        await this.ledger.removeLeftover(kind, name);
+        await this.ledger.refreshMissingInventory(this.options.hasRetainedInventory);
+        const rest = this.ledger.lifecycle(kind, name);
+        // The last files are gone: the ordinary removal can now also drop the selection.
+        if (rest.state !== "withheld-ambiguous" || !rest.target.canRepair) return unlisted.target;
+      }
       const state = this.ledger.lifecycle(kind, name);
       if (state.state === "removed" || state.state === "settled" && !state.generation) return null;
       if (state.state === "replacing" || state.state === "settled" && state.pendingRollback
@@ -621,12 +652,18 @@ export class ContentStore {
         };
         await this.ledger.stageSettingsRevision(removal, validateSettingsSelection, admission?.repairBasis);
       }
-      const activation = await this.options.activation.deactivate(target, loaded && "content" in loaded ? loaded.content : null,
-        entry ? this.packageDir(entry) : undefined, select,
-        removal ? () => { validateSettingsSelection?.(removal); validateRemoval?.(); } : undefined, removal);
-      if (this.ledger.lifecycle(kind, name).state !== "removed") {
-        if (validateSettingsSelection) throw new Error("Content removal selection missing");
-        await select?.();
+      let activation: Awaited<ReturnType<typeof this.options.activation.deactivate>>;
+      try {
+        activation = await this.options.activation.deactivate(target, loaded && "content" in loaded ? loaded.content : null,
+          entry ? this.packageDir(entry) : undefined, select,
+          removal ? () => { validateSettingsSelection?.(removal); validateRemoval?.(); } : undefined, removal);
+        if (this.ledger.lifecycle(kind, name).state !== "removed") {
+          if (validateSettingsSelection) throw new Error("Content removal selection missing");
+          await select?.();
+        }
+      } catch (error) {
+        if (removal && !admission?.repairBasis) await this.#discardRefused(removal);
+        throw error;
       }
       if (!entry || admission || !this.ledger.selectionDurable) return target;
       if (activation) this.removeWhenRetired(entry, activation.retired);

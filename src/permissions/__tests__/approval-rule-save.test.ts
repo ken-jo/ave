@@ -93,7 +93,7 @@ describe("saving a host rule from a card", () => {
 describe("allowing one shell command for the conversation", () => {
   const choice = { action: "allow", scope: "session" } as const;
   const card = (rest: Record<string, unknown> = {}): Snapshot => ({
-    sessionId: "chat", verdictAtApproval: "low",
+    sessionId: "helper", answerSessionId: "chat", verdictAtApproval: "low",
     shellConversationGrant: { subject: "command-subject", policyEpoch: manager.getPolicyEpoch() }, ...rest,
   }) as unknown as Snapshot;
 
@@ -109,7 +109,7 @@ describe("allowing one shell command for the conversation", () => {
   it.each([
     ["an edited rule", {}, { ...choice, pattern: "Bash(rm *)" }, "one-shot-not-recordable"],
     ["a card that showed another risk", { verdictAtApproval: "high" }, choice, "verdict-mismatch"],
-    ["a card without a conversation", { sessionId: undefined }, choice, "missing-session"],
+    ["a card without a conversation", { sessionId: undefined, answerSessionId: undefined }, choice, "missing-session"],
   ])("refuses %s", async (_label, rest, rule, error) => {
     const add = vi.spyOn(manager, "addShellConversationGrant");
     expect(await saveApprovalCardRule(card(rest), rule, SESSION, manager)).toMatchObject({ ok: false, error });

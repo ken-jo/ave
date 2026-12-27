@@ -21,6 +21,8 @@ export const TOOL_TIMEOUT_POLICY = {
   containedHeadlessBackgroundMaxMs: 2 * 60 * 60 * 1_000,
   containedBackgroundStopWaitMs: 30_000,
   globalCeilingMs: 120_000,
+  // A glob_files or list_files walk ends itself here, below their ceiling, and answers with what it found.
+  fileWalkMs: 100_000,
   browserResumeWaitMs: 90_000,
   browserLayoutWakeMs: 3_000,
   browserChallengeProbeMs: 750,
@@ -156,6 +158,8 @@ export const TOOL_TIMEOUT_POLICY = {
   pluginStartupMaxMs: 60_000,
   // Allow retiring generations to drain existing calls before shutdown aborts their scope.
   pluginRetirementDrainMs: 5_000,
+  // The person's switch-off waits this long for open calls, then ends them and runs the stop hook.
+  pluginSwitchOffCallWaitMs: 1_000,
   // Let stdin EOF cleanup finish before the host terminates a surviving child.
   pluginShutdownKillGraceMs: 1_000,
   // The reference child can exit independently of its blocked plugin loop.

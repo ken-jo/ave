@@ -27,7 +27,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isOwnComputerJob, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
-import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, floorComesFromFileReads, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
+import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, conversationAnswersHold, floorComesFromFileReads, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
@@ -220,9 +220,13 @@ async function runTurnInSpan(
       || options.resumesInterruptedTurn === true && continuedTurnHeldOtherInput(self.history.getMessages());
     // An admitted, session-bound remote controller is the user (owner decision 2026-11-02): its turn enters the permission tree with keyboard provenance.
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
-    const toolTrustOrigin = turnStartToolTrustOrigin(permissionInputOrigin, turnInput, attachmentParts);
+    // What the conversation's helpers read counts like its own file reads (owner decision 2026-12-25).
+    const reportsOnlyFileReads = options.reportsOnlyFileReads === true;
+    const wokenByHelper = reportsOnlyFileReads && inputOrigin === "agent-message";
+    const toolTrustOrigin = turnStartToolTrustOrigin(wokenByHelper ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
+    const reportTrustOrigin = reportsOnlyFileReads && isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin;
     let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; fromFileReads?: boolean } = {
-      toolTrustOrigin, overlayTriggerOrigin: options.originSource ?? null, approvalReasonPrefix: options.approvalReasonPrefix,
+      toolTrustOrigin: reportTrustOrigin, overlayTriggerOrigin: options.originSource ?? null, approvalReasonPrefix: options.approvalReasonPrefix,
     };
     const permissionUserIntent = summarizePermissionUserIntent(permissionInputOrigin, turnInput,
   );
@@ -665,7 +669,7 @@ async function runTurnInSpan(
       && !options.routineScope && !turnExtensionPolicyContext.getStore()?.unattendedStage && !self.deps.modelOverride;
     // Only a host-validated plugin-prompt turn may carry turn-scoped plugin ids.
     const resolveScope = () => self.resolveToolScope(input,
-      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId, options.approvalReasonPrefix);
+      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId);
     const delegated = self.sessionKind === "subagent" && !noApprover && !self.deps.modelOverride && !isUnattendedTurn(effectiveSessionId)
       ? options.delegatedTask : undefined;
     const taskMessage = {
@@ -765,6 +769,21 @@ async function runTurnInSpan(
       && options?.unattendedAuthority === undefined && self.sessionKind !== "subagent"
       ? { sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId } : undefined;
     const stuckWatch = judged || delegated ? watchForStuck(self, turnUserMessage.meta.messageId) : undefined;
+    const sentBy = {
+      inputOrigin, keyboardVerified: userKeyboardVerified, remoteControllerAuthority: options.remoteControllerAuthority,
+      delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
+      helper: self.deps.helpedConversation !== undefined && options.unattendedAuthority === undefined,
+      wokenByHelper,
+    };
+    let tookOtherContent = false;
+    // The memory rule marks a report too; here it is only what its helper read.
+    const contentReasons = () => reportsOnlyFileReads
+      ? new Set([...memoryCaptureTaint].filter((reason) => reason !== "initial-guidance" && !(wokenByHelper && reason === "non-keyboard-origin"))) : memoryCaptureTaint;
+    const addedOnlyFileReads = (current: Pick<Parameters<typeof onlyFileReadsAddedContent>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookOtherContent">) => onlyFileReadsAddedContent({
+      ...current, ...sentBy, helper: sentBy.helper && self.deps.helpedConversation?.onlyFileReads === true, tookOtherContent: current.tookOtherContent || resumedOtherContent, startTrustOrigin: toolTrustOrigin, taintReasons: contentReasons(),
+    });
+    // A helper begins as the turn that started or continued it stood, so its calls ask where that turn's own would.
+    const helpedFileContent = sentBy.helper && isUntaintedToolTrustOrigin(toolTrustOrigin) ? self.deps.helpedConversation?.fileContent : undefined;
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
@@ -785,7 +804,7 @@ async function runTurnInSpan(
           unattendedAuthority: options?.unattendedAuthority,
           inputOrigin,
           a2aCausalContext: options?.a2aCausalContext,
-          toolTrustOrigin,
+          toolTrustOrigin: helpedFileContent ? "file-content" : reportTrustOrigin,
           ...(requestAnchor ? { requestAnchor } : {}),
           permissionUserIntent,
           rolePrompt: options?.rolePrompt,
@@ -794,13 +813,11 @@ async function runTurnInSpan(
           memoryQuery,
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
-          onlyFileReadsAddedContent: (current) => onlyFileReadsAddedContent({
-            ...current, tookOtherContent: current.tookOtherContent || resumedOtherContent, inputOrigin, keyboardVerified: userKeyboardVerified, startTrustOrigin: toolTrustOrigin,
-            delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
-            remoteControllerAuthority: options.remoteControllerAuthority, taintReasons: memoryCaptureTaint,
-          }),
+          onOtherContent: () => { tookOtherContent = true; },
+          onlyFileReadsAddedContent: addedOnlyFileReads,
+          conversationAnswersHold: (current) => conversationAnswersHold({ ...current, ...sentBy }),
           floorComesFromFileReads: (current) => floorComesFromFileReads({
-            ...current, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint, resumesOtherInput,
+            ...current, startTrustOrigin: toolTrustOrigin, taintReasons: contentReasons(), resumesOtherInput: resumesOtherInput || helpedFileContent === "other",
           }),
           ...(stuckWatch ? { stuckWatch } : {}),
           ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),
@@ -809,9 +826,9 @@ async function runTurnInSpan(
         },
       ),
     ))));
-    // A child's edits belong to the turn that started it. A job from another own computer has none: it keeps its own, like a chat turn.
+    // A child's edits belong to the turn that started it, which records those of a helper of its conversation. A job from another own computer has none: it keeps its own, like a chat turn.
     const editsForParent = self.sessionKind === "subagent" && options?.remoteControllerAuthority?.kind !== "own-computer";
-    if (editsForParent) await markCodeCheckpointUnavailable();
+    if (editsForParent && self.deps.helpedConversation === undefined) await markCodeCheckpointUnavailable();
     const runQuery = () => runWithLocalOwner(() => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext());
     const { guidanceStepLimitReached, ...queryResult } = self.deps.disableSessionPersistence || editsForParent
       ? await runQuery()
@@ -856,11 +873,6 @@ async function runTurnInSpan(
     // Carry newly activated plugin scope into the next turn; prompt-only scope ends here.
     if (!options?.routineScope) {
       self.lastTurnScope = carriedPluginIds(scope);
-      // Carry only intentional plugin/MCP tool surface, not unused search promotions.
-      self.lastTurnToolNames = self.nextCarryForwardToolNames(
-        scope,
-        result.toolCalls,
-      );
     }
     const postTurnToolExposure = self.buildToolExposureMetrics(
       scope,
@@ -870,7 +882,7 @@ async function runTurnInSpan(
         messages: self.history.getMessages(),
         toolSchemas: result.finalToolSchemas,
       }),
-      result.promotedToolNames,
+      result.lookedUpToolNames,
     );
 
     // Observe terminal Stop before persistence; a lifecycle hook cannot block the internal save chain.
@@ -1158,7 +1170,10 @@ async function runTurnInSpan(
         || options.resumesInterruptedTurn === true || customCommandDisplayText !== undefined,
     }) : null, succeeded, result.toolCalls.length > 0, skillCommand);
     skillEvidenceCommitted = true;
-    return { ...result, route: routeResult.route, endTrustOrigin: lifecycleProvenance.toolTrustOrigin };
+    const end = lifecycleProvenance;
+    const onlyFileReads = addedOnlyFileReads({ trustOrigin: isUntaintedToolTrustOrigin(end.toolTrustOrigin) ? "file-content" : end.toolTrustOrigin,
+      approvalReasonPrefix: end.approvalReasonPrefix, stagedOrigin: end.overlayTriggerOrigin, tookOtherContent });
+    return { ...result, route: routeResult.route, endTrustOrigin: end.toolTrustOrigin, ...(onlyFileReads ? { onlyFileReads: true as const } : {}) };
   } finally {
     if (!skillEvidenceCommitted) void skillMemory?.finish(null, false);
     try {

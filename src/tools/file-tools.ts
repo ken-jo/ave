@@ -36,6 +36,7 @@ import type { PathEffect } from "../permissions/allowed-directories.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
 import { canonicalizePathForMatch, caseFoldForMatch, judgedPathNamesOpenedFile } from "../permissions/sensitive-paths.js";
 import { fileTargetSealFailureKey, openSealedReadTarget, TargetIdentityChangedError, type TargetSeal } from "../permissions/target-seal.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import { resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { displayHostPath } from "../shared/display-safe-text.js";
@@ -100,7 +101,8 @@ import { acquireParseSlot } from "./preview-document-process.js";
 import { readJudgedDocumentInput } from "./preview-document-input.js";
 import { TableDocumentError } from "./table-document-error.js";
 import { DOCUMENT_PARSE_MESSAGES } from "./preview-document-protocol.js";
-import { RENAME_FILE_LOCK_CODES, transientFsLockDelayMs } from "../lib/transient-fs-lock-retry.js";
+import { RENAME_FILE_LOCK_CODES } from "../lib/file-lock-codes.js";
+import { transientFsLockDelayMs } from "../lib/transient-fs-lock-retry.js";
 import { openWindowsStagedWrite } from "./windows-staged-write.js";
 import { MIN_TOOL_RESULT_TOKENS, toolOutputTokenBudget } from "../shared/tool-result-trim.js";
 import { budgetTokens } from "../shared/token-estimate.js";
@@ -155,6 +157,9 @@ const MAX_SCAN_FILES = 50_000;
 const MAX_SCAN_ENTRIES = 75_000;
 /** Directory entries judged under one locality decision while walking. */
 const WALK_JUDGE_CHUNK = 256;
+/** What the brace groups of one search pattern may stand for: every file is compared with all of it. */
+const MAX_GLOB_ALTERNATIVES = 128;
+const MAX_GLOB_ALTERNATIVE_CHARS = 16_384;
 /** How many skipped paths a listing names; the count covers the rest. */
 const MAX_SKIPPED_PATHS_SHOWN = 5;
 const DEFAULT_LIST_DEPTH = 1;
@@ -280,7 +285,9 @@ export const ListFilesInputSchema = FilePathSchema.extend({
 });
 
 export const GlobFilesInputSchema = z.object({
-  pattern: z.string().min(1).describe("Glob pattern relative to path/cwd, e.g. src/**/*.ts."),
+  pattern: z.string().min(1).describe(
+    "Glob pattern relative to path/cwd, e.g. src/**/*.{ts,tsx}. `**` spans folders, `*` and `?` stay within a name, `{a,b}` is either.",
+  ),
   path: z.string().min(1).optional().describe("Search root. Defaults to session cwd."),
   limit: z.number().int().min(1).max(MAX_RESULT_LIMIT).default(DEFAULT_RESULT_LIMIT),
 });
@@ -1027,8 +1034,15 @@ export class ReadDocumentTool extends FileTool<typeof ReadDocumentInputSchema> {
 
 export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
   readonly name = "open_document";
+  readonly onDemand = {
+    when: t("be_onDemand.open_document"),
+    searchWords: "open show view preview pdf excel xlsx xls csv word docx powerpoint pptx hwp spreadsheet document file slides 열어 열기 미리보기 엑셀 워드 파워포인트 한글 문서 파일 스프레드시트 발표자료 슬라이드",
+  };
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly requiresAttendedStage = true;
+  /** A headless turn has no window to open it in, and its call is refused. */
+  readonly offeredInSession = (): boolean => turnExtensionPolicyContext.getStore()?.headless !== true;
   readonly description =
     "Present a local CSV, TSV, XLSX, XLS, ODS, PDF, PPTX, DOCX, ODT, HWP or HWPX to the user. " +
     "HWP and HWPX require the optional document engine and compatible import runtime, and are not supported on macOS yet. " +
@@ -1090,6 +1104,10 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
     return true;
   }
 
+  constructor(private readonly now?: () => number) {
+    super();
+  }
+
   protected async executeTyped(
     input: z.infer<typeof ListFilesInputSchema>,
     ctx: ToolExecutionContext,
@@ -1111,13 +1129,14 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
 
-    const listed = await listEntries(root, input.depth, input.limit, ctx.fileTargetSeal);
+    const listed = await listEntries(root, input.depth, input.limit, ctx.fileTargetSeal, { signal: ctx.abortSignal, now: this.now });
     if (!listed.ok) return listed.error;
     return {
       output: renderListFilesText({
         root,
         entries: listed.value.entries,
         truncated: listed.value.truncated,
+        stoppedAt: listed.value.stoppedAt,
         skippedUnreadable: listed.value.skippedUnreadable,
         includeMtime: input.includeMtime,
       }),
@@ -1145,6 +1164,10 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
     return true;
   }
 
+  constructor(private readonly now?: () => number) {
+    super();
+  }
+
   protected async executeTyped(
     input: z.infer<typeof GlobFilesInputSchema>,
     ctx: ToolExecutionContext,
@@ -1166,7 +1189,7 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
 
-    const listed = await collectFiles(root, { pattern: input.pattern, limit: input.limit + 1 }, ctx.fileTargetSeal);
+    const listed = await collectFiles(root, { pattern: input.pattern, limit: input.limit + 1 }, ctx.fileTargetSeal, { signal: ctx.abortSignal, now: this.now });
     if (!listed.ok) return listed.error;
     const matches = listed.value.files.slice(0, input.limit);
     return {
@@ -1175,6 +1198,7 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
         pattern: input.pattern,
         relativePaths: matches.map((entry) => entry.relativePath),
         truncated: listed.value.truncated,
+        stoppedAt: listed.value.stoppedAt,
         skippedUnreadable: listed.value.truncated
           ? { ...listed.value.skippedUnreadable, scope: "scanned portion only" }
           : listed.value.skippedUnreadable,
@@ -1258,6 +1282,7 @@ async function storeWriteDiff(ctx: ToolExecutionContext, before: string | null, 
 
 export class WriteFileTool extends FileTool<typeof WriteFileInputSchema> {
   readonly name = "write_file";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Create or overwrite a UTF-8 text file. Parent directories are created automatically. " +
@@ -1434,6 +1459,7 @@ abstract class TextEditTool<TSchema extends z.ZodTypeAny> extends FileTool<TSche
 
 export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
   readonly name = "edit_file";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Replace exact text in an existing UTF-8 file. Fails when the match is missing or ambiguous. " +
@@ -1482,6 +1508,7 @@ export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
 
 export class MultiEditTool extends TextEditTool<typeof MultiEditInputSchema> {
   readonly name = "multi_edit";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Apply one or more exact text replacements to an existing UTF-8 file, in order. Fails before writing " +
@@ -1896,6 +1923,10 @@ export class CopyPathTool extends FileTool<typeof CopyPathInputSchema> {
 
 export class ExtractArchiveTool extends FileTool<typeof ExtractArchiveInputSchema> {
   readonly name = "extract_archive";
+  readonly onDemand = {
+    when: t("be_onDemand.extract_archive"),
+    searchWords: "unpack extract decompress uncompress tar tgz gz archive compressed 압축 압축파일 풀어 풀기 해제",
+  };
   readonly unattendedEffect = "safe";
   readonly description =
     "Extract a tar or gzip-compressed tar archive to a new directory within admitted workspace roots. The destination parent must exist. Rejects existing destinations, unsafe paths, links, unsupported entries and malformed archives. ZIP and archive creation are unsupported. Uses owner-only POSIX mode bits where supported and preserves only each file member's owner executable bit; does not copy ACLs. Success means the complete archive was processed without skipped members.";
@@ -2132,7 +2163,8 @@ async function listEntries(
   depth: number,
   limit: number,
   seal?: TargetSeal,
-): Promise<Result<{ entries: ListedEntry[]; truncated: boolean; skippedUnreadable: SkippedUnreadable }>> {
+  stop?: WalkStop,
+): Promise<Result<{ entries: ListedEntry[]; truncated: boolean; stoppedAt?: string; skippedUnreadable: SkippedUnreadable }>> {
   try {
     seal?.verify();
     const rootStat = await stat(root);
@@ -2140,30 +2172,82 @@ async function listEntries(
       return { ok: false, error: toolError(`list_files requires a directory: ${root}`) };
     }
     const entries: ListedEntry[] = [];
-    const state = newWalkState();
+    const state = newWalkState(undefined, stop);
     const secretRoot = process.platform === "win32" ? undefined : sensitiveFilePattern(root) !== null;
     await walk(root, root, depth, limit, entries, { filesOnly: false, secretRoot, skip: createStageWorkspacesSkip(root), seal }, state);
     seal?.verify();
     const truncated = entries.length >= limit || state.truncated;
-    return { ok: true, value: { entries, truncated, skippedUnreadable: state.skipped } };
+    return { ok: true, value: { entries, truncated, stoppedAt: state.stoppedAt, skippedUnreadable: state.skipped } };
   } catch (err) {
     return { ok: false, error: toolError(`list_files failed: ${(err as Error).message}`) };
   }
+}
+
+/**
+ * The patterns the `{a,b}` groups of `pattern` stand for, or undefined when they are too many. Braces that do not pair up or hold no
+ * comma are text, and so is an escaped brace or comma. On Windows a backslash separates folders and escapes nothing.
+ */
+export function globAlternatives(pattern: string): string[] | undefined {
+  const tokens = pattern.match(process.platform === "win32" ? /[{},]|[^{},]+/g : /\\[{},]|[{},]|[^\\{},]+|\\/g) ?? [];
+  const syntax = new Set<number>();
+  const open: { at: number; commas: number[] }[] = [];
+  for (const [at, token] of tokens.entries()) {
+    if (token === "{") open.push({ at, commas: [] });
+    else if (token === ",") open.at(-1)?.commas.push(at);
+    else if (token === "}") {
+      const group = open.pop();
+      if (group?.commas.length) for (const mark of [group.at, ...group.commas, at]) syntax.add(mark);
+    }
+  }
+
+  // Each open group holds the alternatives it has completed; `current` is the one being read. Nothing grows past the limit first.
+  const groups: { before: string[]; done: string[] }[] = [];
+  let current = [""];
+  for (const [at, token] of tokens.entries()) {
+    if (!syntax.has(at)) {
+      const text = token.replace(/^\\(?=[{},]$)/, "");
+      current = current.map(prefix => prefix + text);
+    } else if (token === "{") {
+      groups.push({ before: current, done: [] });
+      current = [""];
+    } else {
+      const group = groups.at(-1);
+      if (group === undefined) continue;
+      group.done = [...group.done, ...current];
+      current = [""];
+      if (group.before.length * group.done.length > MAX_GLOB_ALTERNATIVES) return undefined;
+      if (token === "}") {
+        groups.pop();
+        current = group.before.flatMap(prefix => group.done.map(alternative => prefix + alternative));
+      }
+    }
+  }
+  const unique = [...new Set(current)];
+  const chars = unique.reduce((sum, each) => sum + each.length, 0);
+  return unique.length > 1 && chars > MAX_GLOB_ALTERNATIVE_CHARS ? undefined : unique;
 }
 
 export async function collectFiles(
   root: string,
   request: { pattern: string; limit: number },
   seal?: TargetSeal,
-): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; skippedUnreadable: SkippedUnreadable }>> {
+  stop?: WalkStop,
+): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; stoppedAt?: string; skippedUnreadable: SkippedUnreadable }>> {
   const { limit } = request;
-  const glob = globToRegExp(request.pattern);
+  const patterns = globAlternatives(request.pattern);
+  if (patterns === undefined) {
+    return { ok: false, error: toolError(
+      `file search pattern has too many brace alternatives (at most ${MAX_GLOB_ALTERNATIVES}, ${MAX_GLOB_ALTERNATIVE_CHARS} characters together): use * or search in several calls`,
+    ) };
+  }
+  // One expression for one walk: a file that several alternatives match is still found once, in folder order.
+  const glob = new RegExp(patterns.map(pattern => globToRegExp(pattern).source).join("|"));
   try {
     seal?.verify();
     const rootStat = await stat(root);
     seal?.verify();
     const files: ListedEntry[] = [];
-    const state = newWalkState();
+    const state = newWalkState(undefined, stop);
     if (state.withDrive(() => admissionDeniedFilePattern(root))) {
       return { ok: true, value: { base: root, files, truncated: false, skippedUnreadable: state.skipped } };
     }
@@ -2185,7 +2269,7 @@ export async function collectFiles(
     seal?.verify();
     // A file root is relative to its parent even when the pattern excludes the file.
     const base = rootStat.isFile() ? dirname(root) : root;
-    return { ok: true, value: { base, files, truncated: files.length >= limit || state.truncated, skippedUnreadable: state.skipped } };
+    return { ok: true, value: { base, files, truncated: files.length >= limit || state.truncated, stoppedAt: state.stoppedAt, skippedUnreadable: state.skipped } };
   } catch (err) {
     return { ok: false, error: toolError(`file search failed: ${(err as Error).message}`) };
   }
@@ -2198,16 +2282,39 @@ interface SkippedUnreadable {
   paths: string[];
 }
 
+interface WalkStop {
+  signal?: AbortSignal;
+  now?: () => number;
+}
+
 interface WalkState {
   withDrive: ReturnType<typeof createWindowsDriveOperation>;
   visited: number;
   scannedFiles: number;
   truncated: boolean;
   skipped: SkippedUnreadable;
+  signal?: AbortSignal;
+  outOfTime: () => boolean;
+  /** The folder the walk was in when its time was up, root-relative. */
+  stoppedAt?: string;
 }
 
-function newWalkState(withDrive = createWindowsDriveOperation()): WalkState {
-  return { withDrive, visited: 0, scannedFiles: 0, truncated: false, skipped: { count: 0, paths: [] } };
+function newWalkState(withDrive = createWindowsDriveOperation(), { signal, now = () => performance.now() }: WalkStop = {}): WalkState {
+  const start = now();
+  return {
+    withDrive, visited: 0, scannedFiles: 0, truncated: false, skipped: { count: 0, paths: [] }, signal,
+    outOfTime: () => now() - start >= TOOL_TIMEOUT_POLICY.fileWalkMs,
+  };
+}
+
+/** Asked before each folder read and each chunk: throws once the call was stopped, and ends the walk with what it has when its time is up. */
+function walkEnds(root: string, current: string, state: WalkState): boolean {
+  state.signal?.throwIfAborted();
+  if (state.truncated) return true;
+  if (!state.outOfTime()) return false;
+  state.truncated = true;
+  state.stoppedAt = normalizeRelativePath(relative(root, current)) || ".";
+  return true;
 }
 
 /**
@@ -2291,7 +2398,7 @@ async function walk(
   opts: { filesOnly: boolean; glob?: RegExp; secretRoot: boolean | undefined; skip: (path: string) => boolean; seal?: TargetSeal },
   state: WalkState,
 ): Promise<void> {
-  if (output.length >= limit || remainingDepth < 1 || state.truncated) return;
+  if (output.length >= limit || remainingDepth < 1 || walkEnds(root, current, state)) return;
   let dirents: Dirent[];
   try {
     opts.seal?.verify();
@@ -2310,7 +2417,8 @@ async function walk(
   const enters = (dirent: Dirent) => dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name);
   let start = 0;
   while (start < dirents.length) {
-    if (opts.glob && (output.length >= limit || state.truncated)) return;
+    if (opts.glob && output.length >= limit) return;
+    if (walkEnds(root, current, state)) return;
     // A chunk ends at the first folder the walk enters, so a verdict is never used after that walk's awaits.
     const limitEnd = Math.min(dirents.length, start + WALK_JUDGE_CHUNK);
     // Bound the batch by possible matches. Only readable files passing both judgments count below.
@@ -2330,6 +2438,7 @@ async function walk(
       ? undefined
       : stat(path).then(value => ({ value }), (error: unknown) => ({ error }))));
     // Judged again after the stats' await: what is listed carries a verdict no await separates from its use.
+    state.signal?.throwIfAborted();
     opts.seal?.verify();
     const passedOver = judge(paths);
     for (const [offset, full] of paths.entries()) {

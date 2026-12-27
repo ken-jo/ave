@@ -24,7 +24,6 @@ import { CHANNELS } from "../contract/app-contract.js";
 import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
 import { normalizeAppearance } from "../shared/appearance-settings.js";
 import { normalizeLocale } from "../i18n/index.js";
-import { DEFAULT_SETTINGS } from "../data/settings-defaults.js";
 import { settingsFilePath } from "../data/settings-file-path.js";
 import { isRecord } from "../shared/is-record.js";
 import { resolveAppIconPath } from "./app-icon.js";
@@ -90,7 +89,6 @@ function readCurrentAppearance() {
       stored = settings.appearance;
     } catch (error) {
       log.warn({ err: error }, "Could not read initial appearance");
-      return structuredClone(DEFAULT_SETTINGS.appearance);
     }
   }
   return normalizeAppearance(stored, undefined, app.getPreferredSystemLanguages()[0]);

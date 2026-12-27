@@ -2,6 +2,7 @@ import { decorateToolResult } from "../engine/turn/trust-origin.js";
 import { admitToolInvocationWhileOpen, claimAtToolInvocationSeal, toolInvocationsSealed } from "./invocation-ledger.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { t } from "../i18n/index.js";
+import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
 import { randomUUID } from "node:crypto";
 import type { Tool } from "./base.js";
 import type { ToolRegistry } from "./registry.js";
@@ -793,6 +794,10 @@ export class ToolExecutor {
     if (isRationaleRequiredExecuteOneOutcome(result)) admission.suspend(toolUse.id);
     admission.settle();
     if ("tool_use_id" in result && admission.terminal.denyKind === "cancelled") {
+      if (isExtensionSwitchedOffAbort(admission.terminal.bindAbortSignal().reason)) {
+        const texts = [t("be_executor.extensionSwitchedOff"), t("be_executor.extensionSwitchedOffBeforeRun")];
+        return { result: texts.includes(result.content) ? result : decorateToolResult(result, { content: texts[0], is_error: true }) };
+      }
       const cancelled = t("be_executor.toolExecutionCancelled");
       const content = result.content && result.content !== cancelled ? `${cancelled}\n${result.content}` : cancelled;
       return { result: decorateToolResult(result, { content, is_error: true }) };

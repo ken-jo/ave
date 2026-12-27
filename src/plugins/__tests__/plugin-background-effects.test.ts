@@ -548,6 +548,65 @@ describe("what an update leaves open", () => {
     expect(restarted.allows(wider, "raiseAlert", "urgent")).toBe(true);
   });
 
+  it("asks at switch-on for the work an update added while the extension was off, and refuses it until then", async () => {
+    const store = new PluginBackgroundEffectApprovals(approvalsFile());
+    const first = version(T1, ["digest"]);
+    const switchOff = store.bindSubject("sample", async () => first);
+    store.approve(first);
+    switchOff();
+    expect(await store.currentSubject("sample")).toBeNull();
+
+    const wider = version(T2, ["digest", "urgent"]);
+    await update(store, wider);
+
+    expect(await store.currentSubject("sample")).toBe(wider);
+    expect(store.isApproved(wider)).toBe(false);
+    expect(store.allows(wider, "raiseAlert", "digest")).toBe(true);
+    expect(store.allows(wider, "raiseAlert", "urgent")).toBe(false);
+  });
+
+  describe("by an update while the extension is off, once Ave restarted before the switch-on", () => {
+    /** Off since before this start, updated to `next`, and Ave started once more. */
+    const updatedWhileOff = (path: string, next: ReturnType<typeof version>) => {
+      const session = new PluginBackgroundEffectApprovals(path);
+      session.retain(new Map([["sample", T1]]));
+      session.moveTo(next);
+      const restarted = new PluginBackgroundEffectApprovals(path);
+      restarted.retain(new Map([["sample", T2]]));
+      return restarted;
+    };
+
+    it("keeps what was allowed and opens only the new work", () => {
+      const path = approvalsFile();
+      new PluginBackgroundEffectApprovals(path).approve(version(T1, ["digest"]));
+      const wider = version(T2, ["digest", "urgent"]);
+
+      const restarted = updatedWhileOff(path, wider);
+
+      expect(restarted.allows(wider, "raiseAlert", "digest")).toBe(true);
+      expect(restarted.allows(wider, "raiseAlert", "urgent")).toBe(false);
+      expect(restarted.isApproved(wider)).toBe(false);
+    });
+
+    it("allows nothing when the approval was withdrawn before the update", () => {
+      const path = approvalsFile();
+      const before = new PluginBackgroundEffectApprovals(path);
+      before.approve(version(T1, ["digest"]));
+      before.revoke("sample");
+      const same = version(T2, ["digest"]);
+
+      expect(updatedWhileOff(path, same).allowedWork(same)).toBeNull();
+    });
+
+    it("allows nothing when the update came from another source", () => {
+      const path = approvalsFile();
+      new PluginBackgroundEffectApprovals(path).approve(version(T1, ["digest"]));
+      const other = version(T2, ["digest"], undefined, "other-source");
+
+      expect(updatedWhileOff(path, other).allowedWork(other)).toBeNull();
+    });
+  });
+
   it("asks nothing when an update only removes work, or brings back what was allowed before", async () => {
     const store = new PluginBackgroundEffectApprovals(approvalsFile());
     store.approve(version(T1, ["digest", "urgent"]));

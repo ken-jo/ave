@@ -20,7 +20,7 @@ import type { RequestInputProjection } from "../request-input-projection.js";
 import type { CompressionStatus } from "../../shared/compact-status.js";
 import type { FallbackStatus } from "../llm/vercel/fallback-chain.js";
 import type { ToolCallMeta } from "../../tools/executor.js";
-import type { ToolOutputOptions } from "../../tools/executor-contract.js";
+import type { ConversationAnswers, ToolOutputOptions } from "../../tools/executor-contract.js";
 import type { ChatInputOrigin, GuidanceDropReason, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolSource } from "../../tools/types.js";
@@ -71,6 +71,8 @@ export type TurnDecisionKind =
   | "tool_schema.drop"
   // Malformed argument calls receive an error result instead of execution.
   | "tool_call.invalid_arguments"
+  // A call_tool that names no offered tool, or whose arguments do not fit the one it names.
+  | "tool_call.not_passed_on"
   | "length.continuation"
   | "reasoning_only.continuation"
   | "tool_search"
@@ -211,6 +213,8 @@ export interface RunTurnOptions {
   initialGuidanceDisplayText?: string;
   // Stamp the row actually holding child reports so reload cannot misattribute them to the user.
   subAgentReport?: { title?: string };
+  /** The host knows that every child report in this turn's input comes from helpers of this conversation that took in nothing but files. */
+  reportsOnlyFileReads?: true;
   /** Caller-chosen id for the turn's host-injected input row (initial guidance or an agent message), so the caller can
    * ask afterwards whether the row stayed: committed, or kept by a failed turn that sent it. */
   hostInjectionId?: string;
@@ -276,6 +280,8 @@ export interface TurnResult {
   inputRequired?: TurnInputRequired;
   /** The tool trust origin when the turn ended. Set only by a turn that ran to its end; absent means unknown, never clean. */
   endTrustOrigin?: import("../../tools/types.js").ToolTrustOrigin;
+  /** The turn worked for a person's conversation and took in nothing of others but what its file reads returned. */
+  onlyFileReads?: true;
 }
 
 export interface ConversationLoopDeps {
@@ -348,6 +354,8 @@ export interface ConversationLoopDeps {
   stripRoutineSummary?: boolean;
   // Approval UI capability is independent of routine tool scope.
   approvalSurface?: ApprovalSurface;
+  /** A helper the person's turn started: what was allowed in that conversation. */
+  helpedConversation?: ConversationAnswers;
   additionalDirectories?: readonly string[];
   getAdditionalDirectories?: () => readonly string[];
   isDefaultProjectRoot?: (projectRoot: string) => boolean;
@@ -416,16 +424,16 @@ export interface ToolScope {
   sessionId?: string;
   activePluginIds: Set<string>;
 
-  activeToolNames: Set<string>;
-  forcedToolNames: Set<string>;
+  /** Named by a fixed list: always in the tool list. */
+  loadedToolNames?: ReadonlySet<string>;
   includeBuiltins: boolean;
   // Arbitrary model-chosen egress is off for unattended lanes.
   includeEgress: boolean;
   includeMcp: boolean;
-  // Eager mode exposes all eligible schemas; deferral loads active names and catalogs the remainder.
+  // At or above the exposure ceiling extension and MCP tools stay out of the tool list; see call_tool.
   deferral: boolean;
-  // Builtins whose window surface was absent at turn start; independent of `deferral`, fixed for the turn.
-  deferredBuiltinNames?: ReadonlySet<string>;
+  // Builtins with `onDemand` stay out of the tool list too; decided by the kind of run.
+  holdBuiltins: boolean;
   // Plugins scoped by a user-selected plugin prompt for this turn only; excluded from carried scope.
   turnOnlyPluginIds?: Set<string>;
 }
@@ -435,7 +443,7 @@ export interface ToolExposureMetrics {
   loadedToolSourceCounts: ToolSourceCounts;
   deferredCatalogCount: number;
   deferredCatalogSourceCounts: Pick<ToolSourceCounts, "plugin" | "mcp">;
-  promotedToolNames: string[];
+  lookedUpToolNames: string[];
   loadedPluginIds: string[];
   loadedMcpServerIds: string[];
   deferredPluginIds: string[];

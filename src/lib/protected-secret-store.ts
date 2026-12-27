@@ -26,7 +26,7 @@ import { platformHostFor } from "../main/platform-host.js";
 const SAFE_STORAGE_SECRET_PREFIX = "safe:v1:";
 // `safe:v2:` is AES-256-GCM under the store data key, bound to the entry name.
 const SAFE_STORAGE_ENVELOPE_PREFIX = "safe:v2:";
-const SAFE_STORAGE_ENTRY_SUFFIX = ".safe-storage";
+export const SAFE_STORAGE_ENTRY_SUFFIX = ".safe-storage";
 // A distinct suffix, so no entry name can address the data key file.
 const SAFE_STORAGE_DATA_KEY_FILE = "store-data.safe-storage-key";
 const SAFE_STORAGE_DATA_KEY_FILE_BYTES = 64 * 1024;

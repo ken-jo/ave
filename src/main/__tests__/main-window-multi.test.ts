@@ -555,13 +555,7 @@ describe("main windows", () => {
     expect(readAppearance(win, englishUrl)).toEqual(denied);
   });
 
-  it.each([
-    { saved: "[]", language: "en" },
-    { saved: "42", language: "en" },
-    { saved: "null", language: "en" },
-    { saved: "{", language: "en" },
-    { saved: "{}", language: "ko" },
-  ])("uses the boot locale with saved settings $saved", async ({ saved, language }) => {
+  it.each(["[]", "42", "null", "{", "{}"])("uses the system language for the start picture and the app with saved settings %s", async (saved) => {
     const userDataPath = mkdtempSync(resolve(tmpdir(), "ave-splash-settings-"));
     const systemLocale = "ko-KR";
     electronMock.app.getPath.mockReturnValue(userDataPath);
@@ -578,7 +572,7 @@ describe("main windows", () => {
         userDataPath, systemLocale, sealLegacyMarketplace: true, encryption: unavailableSecretEncryption,
       });
       const bootLocale = settings.get("appearance").language;
-      expect(bootLocale).toBe(language);
+      expect(bootLocale).toBe("ko");
       expect(decodeURIComponent(url)).toContain(`<html lang="${bootLocale}">`);
     } finally {
       electronMock.app.getPath.mockReset();

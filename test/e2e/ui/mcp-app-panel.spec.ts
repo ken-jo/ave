@@ -1,6 +1,7 @@
 import { test, expect, type ElectronFixtures } from './fixtures.js';
 import { buildLlmSettings, quitElectron } from './seeded-electron.js';
 import { admitFixturePlugins } from './admit-fixture-plugins.js';
+import { VIEW_FIXTURE_DISPATCH_MARKER, VIEW_FIXTURE_TOOL } from '../../fixtures/e2e-plugins/view-fixture.js';
 import type { ElectronApplication, Page } from 'playwright';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -236,6 +237,23 @@ test.describe('panel read-only declaration', () => {
       });
       expect(result).toMatchObject({ content: [{ type: 'text', text: JSON.stringify({ state: 'passive-read-completed' }) }] });
       await expect(page.getByRole('button', { name: 'Allow once', exact: true })).toHaveCount(0);
+    } finally { await quitElectron(app); }
+  });
+  test('an extension page calls its own tools without a card, except one written as irreversible', async ({ app: originalApp, mainWindow, aveHome, userDataDir, tempHome }) => {
+    const { app, page } = await admittedApp({ app: originalApp, mainWindow, aveHome, userDataDir, tempHome });
+    const callFromPage = (name: string) => app.evaluate(async ({ webContents }, tool) => {
+      const guest = webContents.getAllWebContents().find((contents) => contents.getURL().startsWith('ave-mcp-app://'));
+      if (!guest) throw new Error('App guest not found');
+      return JSON.stringify(await guest.executeJavaScript(`document.querySelector('iframe').contentWindow.fixtureCall(${JSON.stringify(tool)}).catch((error) => ({ refused: String(error?.message ?? error) }))`));
+    }, name);
+    const allowOnce = page.getByRole('button', { name: 'Allow once', exact: true });
+    try {
+      await openPanel(app, page);
+      expect(await callFromPage(VIEW_FIXTURE_TOOL)).toContain(VIEW_FIXTURE_DISPATCH_MARKER);
+      await expect(allowOnce).toHaveCount(0);
+      const erased = callFromPage('viewfixture_erase');
+      await allowOnce.click();
+      expect(await erased).toContain('erased');
     } finally { await quitElectron(app); }
   });
 });

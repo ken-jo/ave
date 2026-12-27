@@ -7,6 +7,7 @@ type OutputIntake = (input: unknown) => Promise<{ ok: true; id: string } | { ok:
 export function createStageRequestOutputTool(declarations: readonly RequestedOutputDecl[], accept: OutputIntake): Tool {
   return {
     name: STAGE_REQUEST_OUTPUT_TOOL,
+    resultReadAsJson: true,
     source: "builtin",
     category: "read",
     version: "1.0.0",

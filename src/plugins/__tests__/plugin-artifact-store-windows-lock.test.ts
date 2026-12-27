@@ -129,7 +129,7 @@ describe.skipIf(process.platform !== "win32")(
 
           await expect(
             store.extractZipWithCommit("meeting", zip.toBuffer(), async () => undefined),
-          ).rejects.toThrow(/EPERM|EBUSY|EACCES|EEXIST|ENOTEMPTY/);
+          ).rejects.toMatchObject({ reason: "folder", message: expect.stringMatching(/EPERM|EBUSY|EACCES/) });
 
           const preserved = JSON.parse(await readFile(resolve(installDir, "plugin.json"), "utf-8"));
           expect(preserved.version).toBe("old");

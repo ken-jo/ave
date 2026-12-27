@@ -3,6 +3,7 @@ import { Agent, request as httpRequest, type IncomingHttpHeaders } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n/runtime.js";
 import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { startTailnetSurfaceServer } from "../../api/tailnet-surface-server.js";
@@ -97,7 +98,7 @@ function tailnet() {
         stopOwnComputerJob: (id) => { runs.find(({ job }) => job.id === id)?.end({ ok: false, error: "stopped" }); },
         listRunStatuses: () => [],
       };
-      const openJobs = () => openOwnComputerJobs({ runner: () => runner, ways: [work], changed: () => undefined, namespace });
+      const openJobs = (canRun = true) => openOwnComputerJobs({ runner: () => canRun ? runner : undefined, ways: [work], changed: () => undefined, namespace });
       const openWork = () => openWorkPermissions({
         connectedName: ({ computerId }) => receiver.pairedName(computerId), folderPaths: () => PROJECTS, namespace, now,
       });
@@ -546,6 +547,22 @@ describe("jobs from a paired computer", () => {
     };
   }
 
+  it("leaves a job of one way waiting when Ave quits and the other way ends its own", async () => {
+    const { office, computer, folder } = await withFolder();
+    const { runs, jobs, notify, loseFolders, start } = await withTunnel(office);
+    await start("first");
+    await start("second");
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    const from = office.work.peer(computer.id);
+    assert(from);
+    await jobs.start(from, folder, "third", "waits");
+    jobs.close();
+    loseFolders();
+    notify();
+    expect(jobs.list("remote").map(({ state }) => state)).toEqual(["TASK_STATE_CANCELED", "TASK_STATE_CANCELED"]);
+    expect(jobs.list(computer.id)).toMatchObject([{ state: "TASK_STATE_SUBMITTED", text: "waits" }]);
+  });
+
   it("ends a job with the permission it came in under, also when the same computer is permitted again at once", async () => {
     const { office } = await withFolder();
     const { tunnel, runs, jobs, notify, reopen, start } = await withTunnel(office);
@@ -628,6 +645,16 @@ describe("jobs from a paired computer", () => {
     reopened.refresh();
     expect((await run(2)).job).toMatchObject({ id: waiting.id, text: "c" });
     expect(office.runs.filter(({ job }) => job.id === ran.id)).toHaveLength(1);
+  });
+
+  it("says why a job that waited over a restart ended: the person took the permission back afterwards", async () => {
+    const { office, computer, send, run } = await withFolder();
+    for (const text of ["a", "b", "waits"]) await send(text);
+    await run(1);
+    const reopened = await office.openJobs(false);
+    reopened.refresh();
+    await office.work.end(computer.id);
+    expect(reopened.list(computer.id)[0]).toMatchObject({ title: "waits", state: "TASK_STATE_CANCELED", note: t("ownComputerJob.cut") });
   });
 
   it("stops the jobs of a pairing that is cut off and takes their authority away", async () => {

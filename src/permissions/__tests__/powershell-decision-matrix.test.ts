@@ -23,6 +23,7 @@ vi.mock("../../shared/powershell-executable.js", async importOriginal => ({
 const ASK = "ask/shell-approval/-/ask";
 const ALLOW = "allow/allow-mode/-/allow";
 const SANDBOX = "allow/sandboxed-shell/-/sandbox-auto";
+const READ_ONLY = "allow/read-only-shell/-/allow";
 const PROTECTED = "ask/protected-path/protected-path/ask-forced";
 const ESCAPE = "ask/project-escape/project-escape/ask-forced";
 
@@ -54,6 +55,10 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   [String.raw`Remove-Item -Path HKCU:\Soft*`, PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   ["Set-Content -Path HKCU`:\\Soft\\x -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   ["Remove-Item -Path *.txt", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
+  ["Get-Content *.csv", SANDBOX, SANDBOX, SANDBOX, SANDBOX],
+  ["Get-ChildItem *.txt", READ_ONLY, READ_ONLY, READ_ONLY, READ_ONLY],
+  ["Get-ChildItem x.txt", READ_ONLY, READ_ONLY, READ_ONLY, READ_ONLY],
+  ["Remove-Item .git/hooks/*", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   [String.raw`Set-Content -Path HKCU:\Software\Foo -Value y`, ASK, ALLOW, ASK, ALLOW], // main: =, =, SANDBOX, SANDBOX
   [String.raw`Set-Content -Path Registry::HKEY_CURRENT_USER\Software\Foo -Value y`, ASK, ALLOW, ASK, ALLOW], // main: =, =, SANDBOX, SANDBOX
   ["Set-Content -Path Env:fixture -Value y", ASK, ALLOW, ASK, ALLOW], // main: =, =, SANDBOX, SANDBOX

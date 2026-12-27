@@ -130,6 +130,7 @@ import { usePluginLifecycleRefresh } from "./hooks/use-plugin-lifecycle-refresh.
 import type { NotificationToastMeta, ToastItem } from "./hooks/use-status-bar.js";
 import { useWindowNotices } from "./hooks/use-window-notices.js";
 import { useMarketplaceContentRecovery } from "./installed-content.js";
+import { useSettingsResetNotice } from "./hooks/use-settings-reset-notice.js";
 import { NotificationHistoryContext } from "./context/NotificationHistoryContext.js";
 import { useSettings } from "./hooks/use-settings.js";
 import { workBoardApprovalMatchesProject } from "./components/work-board/use-board-approvals.js";
@@ -218,15 +219,16 @@ export function App() {
     pushToast: statusPushToast,
     upsertToast: statusUpsertToast,
   } = useWindowNotices(api);
+  useSettingsResetNotice(api, statusPushToast);
   const marketplaceRecovery = useMarketplaceContentRecovery();
   useEffect(() => {
     if (marketplaceRecovery) {
       statusUpsertToast("marketplace-content-recovery", {
         severity: "warning",
-        message: t(marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
+        message: t(marketplaceRecovery === "restart" ? "gitMarketplace.contentRestart" : marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
       });
-    }
-  }, [marketplaceRecovery, statusUpsertToast, t]);
+    } else notificationHistory.clear("marketplace-content-recovery");
+  }, [marketplaceRecovery, notificationHistory, statusUpsertToast, t]);
 
   // Notification clicks restore and focus the window through notifyClick; other toasts carry no notification.
   const handleStatusToastClick = useCallback(
@@ -1948,11 +1950,14 @@ export function App() {
     openProviderSettings();
     return settingsPresenceKey(paneId);
   }, [openProviderSettings]);
-  const openWelcomeModelPicker = useCallback((follow: (key: string) => void) => {
-    welcomeFollowRef.current = follow;
+  const openModelPicker = useCallback(() => {
     setActiveView("home");
     return requestModelPicker(chatGroupSessions.read(chatGroupsRef.current.focusedId)?.currentSessionId ?? "");
   }, [chatGroupSessions, setActiveView]);
+  const openWelcomeModelPicker = useCallback((follow: (key: string) => void) => {
+    welcomeFollowRef.current = follow;
+    return openModelPicker();
+  }, [openModelPicker]);
   const openGuideDestination = useCallback((destination: GuideDestination) => {
     switch (destination) {
       case "provider": openProviderSettings(); return;
@@ -2500,7 +2505,7 @@ export function App() {
   ]);
 
   const paneChatRuntime = useMemo<SideChatRuntime>(() => ({
-    hasApiKey: effectiveLlmReady, settingsLoaded, onOpenSettings,
+    hasApiKey: effectiveLlmReady, settingsLoaded, onOpenSettings, activeChatModel, onChooseModel: openModelPicker,
     subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
@@ -2508,7 +2513,7 @@ export function App() {
     usageAvailable: apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   }), [
-    effectiveLlmReady, settingsLoaded, onOpenSettings, subscriptionRuntimePolicy,
+    effectiveLlmReady, settingsLoaded, onOpenSettings, activeChatModel, openModelPicker, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
     llmVendor, llmModel, llmRouteModalities, llmImageTokenRoute, processingDisplayLevel, busyEnterMode, apiUsageProjectionAvailable,

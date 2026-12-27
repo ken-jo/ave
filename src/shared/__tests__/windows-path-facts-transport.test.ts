@@ -1632,7 +1632,8 @@ describe("Windows desktop facts lease", () => {
       home._resetAveHomePrivacyForTest();
       await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
     };
-    return { home, child, allowed, root, seal, bindAveHomeAuthority, close, read, pin };
+    const asks = { configuration: read, answer: () => facts.withSharedWindowsPathFacts(pin) };
+    return { facts, home, child, allowed, root, seal, bindAveHomeAuthority, close, asks, pin };
   }
 
   it("shares one helper across home effects and reads the root again before each write", async () => {
@@ -1693,8 +1694,8 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
-  it("asks every configuration path question again through one helper, with the one-shot answers and refusals", async () => {
-    const { child, root, close, read, pin } = await setupHomeWrite();
+  it.each(["configuration", "answer"] as const)("asks every %s path question again through one helper, with the one-shot answers and refusals", async scope => {
+    const { child, root, close, asks: { [scope]: read }, pin } = await setupHomeWrite();
     const outcome = (ask: () => unknown): unknown => {
       try { return ask(); } catch (error) { return error instanceof Error ? { message: error.message, code: (error as NodeJS.ErrnoException).code } : error; }
     };
@@ -1712,7 +1713,7 @@ describe("Windows desktop facts lease", () => {
       setReply(child, "[{}]");
       execute.mockReturnValueOnce(Buffer.from("[{}]"));
       expect(outcome(read)).toEqual(outcome(pin));
-      // Only the comparison reads outside the home scope used a helper of their own.
+      // Only the comparison reads outside the scope used a helper of their own.
       expect(execute).toHaveBeenCalledTimes(rows.length + 2);
       expect(startProcess).toHaveBeenCalledOnce();
       expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
@@ -1722,8 +1723,8 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
-  it.each(["framing", "helper exit", "timeout", "pipe error"])("answers a configuration path question with a one-shot helper after %s", async fault => {
-    const { child, root, close, read } = await setupHomeWrite();
+  it.each((["configuration", "answer"] as const).flatMap(scope => ["framing", "helper exit", "timeout", "pipe error"].map(fault => [scope, fault] as const)))("answers a path question (%s) with a one-shot helper after %s", async (scope, fault) => {
+    const { child, root, close, asks: { [scope]: read } } = await setupHomeWrite();
     try {
       setReply(child, JSON.stringify([DIRECTORY]));
       expect(read()[0]?.exists).toBe(true);
@@ -1742,13 +1743,68 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
-  it("answers a configuration path question with a one-shot helper once the app is closing", async () => {
-    const { root, close, read } = await setupHomeWrite();
+  it.each(["configuration", "answer"] as const)("answers a path question (%s) with a one-shot helper once the app is closing", async scope => {
+    const { root, close, asks: { [scope]: read } } = await setupHomeWrite();
     await close();
     startProcess.mockClear();
     expect(read()[0]?.exists).toBe(false);
     expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", root], expect.anything());
     expect(startProcess).not.toHaveBeenCalled();
+  });
+
+  it("asks through the shared helper only inside the scope, across its awaits", async () => {
+    const { facts, child, root, close, pin } = await setupHomeWrite();
+    try {
+      setReply(child, JSON.stringify([DIRECTORY]));
+      execute.mockReturnValue(Buffer.from(JSON.stringify([MISSING])));
+      let resume = (): void => {};
+      const paused = new Promise<void>(done => { resume = done; });
+      const save = facts.withSharedWindowsPathFacts(async () => {
+        const before = pin();
+        await paused;
+        return [before, pin()].map(rows => rows[0]?.exists);
+      });
+      expect(pin()[0]?.exists).toBe(false);
+      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", root], expect.anything());
+      resume();
+      expect(await save).toEqual([true, true]);
+      expect(child.write).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      await close();
+    }
+  });
+
+  it("keeps refusing a holder start inside an answer once the app is closing", async () => {
+    const { facts, close, pin } = await setupHomeWrite();
+    await close();
+    expect(() => facts.withSharedWindowsPathFacts(() => facts.withWindowsRuntimePathFacts(pin))).toThrow();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("answers a stalled path question of an answer with a one-shot helper in the time left", async () => {
+    const { child, root, close, asks: { answer } } = await setupHomeWrite();
+    const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
+    const budget = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    try {
+      setReply(child, JSON.stringify([DIRECTORY]));
+      expect(answer()[0]?.exists).toBe(true);
+      const port = workers.at(-1)?.port.peer;
+      if (!port) throw new Error("Expected a connected runtime port");
+      vi.spyOn(port, "postMessage").mockImplementationOnce(() => {});
+      let now = 1_000;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.spyOn(Atomics, "wait").mockImplementationOnce((_state, _index, _value, timeout) => {
+        now += timeout ?? budget;
+        return "timed-out";
+      });
+      execute.mockReturnValueOnce(Buffer.from(JSON.stringify([MISSING])));
+      expect(answer()[0]?.exists).toBe(false);
+      expect(child.killed).toBe(true);
+      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", root], expect.objectContaining({ timeout: budget / 2 }));
+    } finally {
+      await close();
+    }
   });
 
   it.each(["healthy", "unverified"])("uses the remaining home write budget for a %s one-shot reply after a stall", async outcome => {

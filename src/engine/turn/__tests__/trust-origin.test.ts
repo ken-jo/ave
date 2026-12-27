@@ -170,7 +170,7 @@ describe("run trust", () => {
 
 describe("onlyFileReadsAddedContent", () => {
   const turn = {
-    inputOrigin: "user-keyboard", keyboardVerified: true, delegated: false, remoteControllerAuthority: undefined, startTrustOrigin: "llm-tool-arg",
+    inputOrigin: "user-keyboard", keyboardVerified: true, delegated: false, helper: false, remoteControllerAuthority: undefined, startTrustOrigin: "llm-tool-arg",
     trustOrigin: "file-content", approvalReasonPrefix: undefined, stagedOrigin: null, taintReasons: new Set(), tookOtherContent: false,
   } satisfies Parameters<typeof onlyFileReadsAddedContent>[0];
 
@@ -181,6 +181,15 @@ describe("onlyFileReadsAddedContent", () => {
 
   it("holds after a web or extension call the host refused before it ran, which only the memory rule counts", () => {
     expect(onlyFileReadsAddedContent({ ...turn, taintReasons: new Set(["external-tool-result"]) })).toBe(true);
+  });
+
+  it("holds for a helper of the conversation, and for no other sub-agent", () => {
+    const helper = { ...turn, inputOrigin: "llm-tool-arg" as const, keyboardVerified: false, delegated: true, helper: true, taintReasons: new Set(["non-keyboard-origin"] as const) };
+    expect(onlyFileReadsAddedContent(helper)).toBe(true);
+    for (const change of [{ helper: false }, { tookOtherContent: true }, { trustOrigin: "agent-message" }, { inputOrigin: "agent-message" }, { inputOrigin: "own-computer" },
+      { approvalReasonPrefix: "A remote agent asked for this." }, { stagedOrigin: "app:cards" }, { remoteControllerAuthority: remoteConnectionFixture().authority }]) {
+      expect(onlyFileReadsAddedContent({ ...helper, ...change } as typeof turn)).toBe(false);
+    }
   });
 
   it("holds for a turn the owner sent over their remote connection", () => {

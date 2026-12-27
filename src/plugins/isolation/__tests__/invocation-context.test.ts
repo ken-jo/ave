@@ -1,4 +1,5 @@
 /** Child host calls must restore the originating invocation context through the real session and effect gate. */
+import { runSwitchableCall } from "../../switched-off-call.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { answeringRequestAndWait } from "../../../__tests__/support/answering-approval-gate.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
@@ -33,12 +34,14 @@ const MANIFEST: PluginManifest = {
     { name: "raise", description: "raise", inputSchema: { type: "object", properties: {} } },
     { name: "raise_after_return", description: "raise later", inputSchema: { type: "object", properties: {} } },
     { name: "raise_then_replay", description: "raise now and again later", inputSchema: { type: "object", properties: {} } },
+    { name: "raise_when_told", description: "raise when told", inputSchema: { type: "object", properties: {} } },
     { name: "subscribe", description: "subscribe", inputSchema: { type: "object", properties: {} } },
   ],
 };
 
 /** Observe late-call refusal by error name; the fixture module shares this test process. */
 const LATE_OUTCOMES = "__invocationContextLateOutcomes";
+const TELL = "__invocationContextTell";
 
 function lateOutcomes(): string[] {
   return (globalThis as Record<string, unknown>)[LATE_OUTCOMES] as string[];
@@ -63,6 +66,19 @@ beforeAll(() => {
     subscribe: async () => {
       context.hostApi.config.onChange("probe", () => undefined);
       return "subscribed";
+    },
+    raise_when_told: async () => {
+      await new Promise((resolve) => { globalThis.${TELL} = resolve; });
+      for (const effect of [
+        () => context.hostApi.raiseAlert({ kind: "reply", key: "told" }),
+        () => context.hostApi.config.set("probe", "told"),
+      ]) {
+        await effect().then(
+          () => globalThis.${LATE_OUTCOMES}.push("done"),
+          (error) => globalThis.${LATE_OUTCOMES}.push(error.name),
+        );
+      }
+      return "late";
     },
     raise_after_return: async () => {
       setTimeout(() => {
@@ -132,6 +148,7 @@ function isolatedLink(): ChildLink {
 interface Probe {
   session: PluginProtocolSession;
   raised: Array<{ key: unknown; toolName: string | undefined }>;
+  setConfig: ReturnType<typeof vi.fn>;
   requestAndWait: ReturnType<typeof vi.fn>;
   stopWatcher: ReturnType<typeof vi.fn>;
   stopSubscription: ReturnType<typeof vi.fn>;
@@ -154,10 +171,11 @@ async function openProbe(options: {
     if (options.subscriptionFailure) throw new Error("subscription cleanup failed");
   });
   const onClosed = vi.fn(async () => undefined);
+  const setConfig = vi.fn(async () => undefined);
   const plain = {
 
 
-    config: { get: () => undefined, set: async () => undefined, onChange: watch },
+    config: { get: () => undefined, set: setConfig, onChange: watch },
     raiseAlert: async (input: { key?: unknown }) => {
       raised.push({ key: input.key, toolName: currentEffectGateContext()?.toolName });
       return { status: "raised", alertId: `alert-${String(input.key)}` };
@@ -195,7 +213,7 @@ async function openProbe(options: {
     table: createBoundHostApiDispatchTable(hostApi, ENVELOPE),
     onClosed,
   });
-  return { session, raised, requestAndWait, stopWatcher, stopSubscription, onClosed };
+  return { session, raised, setConfig, requestAndWait, stopWatcher, stopSubscription, onClosed };
 }
 
 describe("an out-of-process tool's hostApi call runs in its host invocation", () => {
@@ -248,6 +266,32 @@ describe("an out-of-process tool's hostApi call runs in its host invocation", ()
       expect(probe.requestAndWait).not.toHaveBeenCalled();
       expect(probe.raised).toEqual([]);
     } finally {
+      await probe.session.teardown("case over");
+    }
+  });
+
+  it.each([
+    { cut: false, outcomes: ["done", "done"], performed: 1 },
+    { cut: true, outcomes: ["HostApiBoundaryError", "HostApiBoundaryError"], performed: 0 },
+  ])("performs what an open call still asks for unless its extension was switched off (switched off: $cut)", async ({ cut, outcomes, performed }) => {
+    const probe = await openProbe();
+    const switchedOff = new AbortController();
+    const tell = () => (globalThis as Record<string, unknown>)[TELL] as (() => void) | undefined;
+    try {
+      const running = runWithEffectGateContext(
+        { headless: false, approvalSurface: "interactive", toolName: "raise_when_told", sessionId: "session-5" },
+        async () => await runSwitchableCall(switchedOff.signal, async () => await probe.session.instance.handlers.raise_when_told?.()),
+      );
+      await vi.waitFor(() => expect(tell()).toBeTypeOf("function"));
+      if (cut) switchedOff.abort();
+      tell()?.();
+      await running;
+      expect(lateOutcomes()).toEqual(outcomes);
+      expect(probe.raised).toHaveLength(performed);
+      expect(probe.setConfig).toHaveBeenCalledTimes(performed);
+      if (cut) expect(probe.requestAndWait).not.toHaveBeenCalled();
+    } finally {
+      delete (globalThis as Record<string, unknown>)[TELL];
       await probe.session.teardown("case over");
     }
   });

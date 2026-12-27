@@ -70,7 +70,9 @@ export function bootstrapStatusItem(t: Translate, { status, onDismiss, onRetry, 
   return {
     ...problem,
     label: t("bootstrapStatusPill.pillFailed"),
-    message: failed.length === 1
+    message: failed.every((item) => item.reason === "check-timeout")
+      ? t("bootstrapStatusPill.checkTimeout", { names: failed.map((item) => item.id).join(", ") })
+      : failed.length === 1
       ? t("bootstrapStatusPill.singlePluginFailed", { id: failed[0].id })
       : t("bootstrapStatusPill.multiplePluginsFailed", { count: failed.length }),
     detail: { text: failed.length === 1 ? failed[0].error : failed.map((item) => `${item.id}: ${item.error}`).join("\n\n"), raw: true },

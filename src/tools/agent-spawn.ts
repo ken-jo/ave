@@ -121,9 +121,22 @@ function agentSpawnRunsInBackground(metadata: Readonly<Record<string, unknown>>)
   return !stageSpawn && metadata.supportsA2AParentDelivery === true && metadata.approvalSurface !== "unavailable";
 }
 
+/** The tools for a helper that runs, so that none of them needs a lookup. */
+function followUpTools(spawnId: string, childSessionId: string | undefined): Record<string, string> {
+  const id = JSON.stringify({ id: spawnId });
+  return {
+    how: t("be_agentSpawn.followUpHow"),
+    agent_status: `${id}: ${t("be_agentSpawn.followUpStatus")}`,
+    agent_interrupt: `${id}: ${t("be_agentSpawn.followUpInterrupt")}`,
+    ...(childSessionId ? { agent_guide: `${JSON.stringify({ childSessionId, message: "..." })}: ${t("be_agentSpawn.followUpGuide")}` } : {}),
+    agent_list: `{}: ${t("be_agentSpawn.followUpList")}`,
+  };
+}
+
 export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
   return createDynamicTool({
     name: "agent_spawn",
+    resultReadAsJson: true,
     // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
     externalContentResult: true,
     description: t("be_agentSpawn.toolDescription"),
@@ -355,6 +368,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               originSessionId,
               spawnId,
               background,
+              ctx.conversationAnswers,
             )
           : await runner.spawn(
               {
@@ -364,6 +378,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
                 originSessionId,
                 background,
                 projectRoot: ctx.cwd,
+                ...(ctx.conversationAnswers && { conversationAnswers: ctx.conversationAnswers }),
               },
               callbacks,
             );
@@ -393,6 +408,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
                     spawnId,
                     authorizedChildSessionId,
                   ),
+                  ...(result.onlyFileReads ? { onlyFileReads: true as const } : {}),
                 },
                 // Track completion-report delivery so a report read through agent_status is not replayed as steering.
                 { terminalReport: true },
@@ -438,8 +454,11 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               ...(resumeId ? { resumeId } : {}),
               ...(linkedChildSessionId ? { childSessionId: linkedChildSessionId } : {}),
               agentName: profile?.name,
+              next: followUpTools(spawnId, linkedChildSessionId),
             }),
             isError: false,
+            // Only that it started; the helper has said nothing yet.
+            onlyFileReads: true,
           };
         }
 
@@ -509,6 +528,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               : {}),
           }),
           isError: false,
+          ...(result.onlyFileReads ? { onlyFileReads: true as const } : {}),
         };      } catch (err) {
         const message = (err as Error).message ?? "agent_spawn failed";
         // Untracked throws still need a terminal frame; the shared latch suppresses duplicates.
@@ -538,6 +558,10 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
 export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner">): Tool {
   return createDynamicTool({
     name: "agent_status",
+    onDemand: {
+      when: t("be_onDemand.agent_status"),
+      searchWords: "helper sub-agent progress status far background research result 도우미 에이전트 진행 상태 얼마나 백그라운드 조사 결과",
+    },
     // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
     externalContentResult: true,
     // Describe persisted-child lookup before an empty live-run list can be mistaken for completed work.
@@ -580,6 +604,7 @@ export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner"
         return {
           output: JSON.stringify(run ? { run } : { error: `sub-agent run not found: ${id}` }),
           isError: !run,
+          ...(run && runner.reportsOnlyFileReads(run) ? { onlyFileReads: true as const } : {}),
         };
       }
       const runs = runner.listRunStatuses(originSessionId, {
@@ -601,6 +626,7 @@ export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner"
             : {}),
         }),
         isError: false,
+        ...(runs.length > 0 && runs.every((run) => runner.reportsOnlyFileReads(run)) ? { onlyFileReads: true as const } : {}),
       };
     },
   });
@@ -609,6 +635,10 @@ export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner"
 export function createAgentInterruptTool(deps: Pick<AgentSpawnToolDeps, "getRunner">): Tool {
   return createDynamicTool({
     name: "agent_interrupt",
+    onDemand: {
+      when: t("be_onDemand.agent_interrupt"),
+      searchWords: "helper sub-agent stop cancel abort end 도우미 에이전트 멈춰 중단 그만 취소 중지",
+    },
     description: "Request interruption of a running sub-agent by spawnId or childSessionId.",
     source: "builtin",
     category: "meta",

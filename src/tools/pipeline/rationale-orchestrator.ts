@@ -53,6 +53,8 @@ export interface RationaleControlCandidate {
   readonly approvalCacheKey?: string;
   readonly recordTerminalDenial?: (reason: string, stopped?: boolean) => Promise<void>;
   readonly hasSettledHumanDenial?: () => boolean;
+  /** The text for the chat once the switch-off of its extension ended the call. */
+  readonly switchedOffResult?: () => string | undefined;
   readonly requestHumanApproval?: (input: { requestId: string; abortSignal?: AbortSignal }) => Promise<ApprovalDecision>;
   readonly sandboxCapability: Readonly<SandboxCapability>;
   readonly sandboxExecutionPlan: Readonly<Record<string, unknown>>;
@@ -96,6 +98,8 @@ export interface RationaleControlProbe {
   readonly approvalCacheKey?: string;
   readonly recordTerminalDenial?: (reason: string, stopped?: boolean) => Promise<void>;
   readonly hasSettledHumanDenial?: () => boolean;
+  /** The text for the chat once the switch-off of its extension ended the call. */
+  readonly switchedOffResult?: () => string | undefined;
   readonly requestHumanApproval?: (input: { requestId: string; abortSignal?: AbortSignal }) => Promise<ApprovalDecision>;
   readonly sandboxCapability: Readonly<SandboxCapability>;
   readonly sandboxExecutionPlan: Readonly<Record<string, unknown>>;
@@ -206,6 +210,7 @@ export async function maybeMaterializeRationaleControl(
     ...(probe.requestHumanApproval === undefined ? {} : { requestHumanApproval: probe.requestHumanApproval }),
     ...(probe.recordTerminalDenial === undefined ? {} : { recordTerminalDenial: probe.recordTerminalDenial }),
     ...(probe.hasSettledHumanDenial === undefined ? {} : { hasSettledHumanDenial: probe.hasSettledHumanDenial }),
+    ...(probe.switchedOffResult === undefined ? {} : { switchedOffResult: probe.switchedOffResult }),
     sandboxCapability: probe.sandboxCapability,
     sandboxExecutionPlan: probe.sandboxExecutionPlan,
     permission: eligibility.permission,

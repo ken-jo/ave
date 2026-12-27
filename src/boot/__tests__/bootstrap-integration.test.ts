@@ -6,7 +6,7 @@ import * as tracing from "../../engine/telemetry/tracing.js";
 /** Boot integration checks service shape and construction order with heavy dependencies mocked.
  * It does not verify the behavior of closures wired to those mocks. */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { BootHost } from "../host-runtime.js";
 
 // Use a hoisted recorder so mock factories can record construction order.
@@ -299,7 +299,10 @@ vi.mock("../steps/terminal-scrollback-setup.js", () => ({
 }));
 
 vi.mock("../steps/work-board-migration.js", () => ({
-  migrateLegacyPluginBoardToWorkBoard: vi.fn(async () => false),
+  migrateLegacyPluginBoardToWorkBoard: vi.fn(async () => {
+    h.rec("legacyBoardCopied");
+    return false;
+  }),
 }));
 
 vi.mock("../plugin-surface-permissions.js", () => ({
@@ -499,7 +502,11 @@ vi.mock("../../work-board/work-memory.js", () => ({
 }));
 
 vi.mock("../../plugins/marketplace.js", () => ({
-  PluginMarketplaceService: class {},
+  PluginMarketplaceService: class {
+    constructor() {
+      h.rec("extensionStoreCreated");
+    }
+  },
 }));
 vi.mock("../../plugins/plugin-artifact-store.js", () => ({
   PluginArtifactStore: class {},
@@ -508,6 +515,13 @@ vi.mock("../../plugins/orphan-uninstall-sweeper.js", () => ({
   sweepOrphanUninstallDirs: vi.fn(async () => {
     h.rec("tombstonesSwept");
     return { swept: [], failed: [] };
+  }),
+}));
+vi.mock("../../plugins/leftover-stage-sweeper.js", () => ({
+  sweepLeftoverStageDirs: vi.fn(async (installRoot: string) => {
+    h.rec(`leftoverStagesSwept:${basename(installRoot)}`);
+    if (basename(installRoot) === "mcp") throw new Error("folder cannot be listed");
+    return async () => h.rec("leftoverStageRemovalStarted");
   }),
 }));
 vi.mock("../../plugins/plugin-storage-layout.js", async (importOriginal) => ({
@@ -942,6 +956,16 @@ describe("bootstrap() integration lock", () => {
     assertBefore("retirementsRecovered", "startPlugins");
     // Finish boot sweeps before any confined process can write into trees scheduled for deletion.
     assertBefore("tombstonesSwept", "startPlugins");
+    // A failed sweep does not stop boot; the tombstone sweep deletes what it renamed.
+    assertBefore("leftoverStagesSwept:plugins", "tombstonesSwept");
+    // No install or update can begin before the store exists; a later sweep could take its stage for a leftover.
+    assertBefore("leftoverStagesSwept:plugins", "extensionStoreCreated");
+    assertBefore("leftoverStagesSwept:mcp", "extensionStoreCreated");
+    // These steps list the plugins folder; a stage that goes away under them would read as a fault.
+    assertBefore("socketDiscardSwept", "leftoverStageRemovalStarted");
+    assertBefore("hostStorageMigrated", "leftoverStageRemovalStarted");
+    assertBefore("legacyBoardCopied", "leftoverStageRemovalStarted");
+    assertBefore("leftoverStageRemovalStarted", "extensionStoreCreated");
     assertBefore("socketDiscardSwept", "startPlugins");
     // Copy state from data/ to storage/ before confined processes start; plugin loading refuses unmigrated roots.
     assertBefore("hostStorageMigrated", "initPluginRuntime");

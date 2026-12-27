@@ -106,6 +106,18 @@ describe("updateHistoryStore", () => {
     await store.save(history);
     await expect(store.load()).resolves.toEqual({ history, reset: false });
   });
+
+  it.each([
+    ["another Ave", { aveVersion: "0.17.1" }],
+    ["an Ave that did not note its version", {}],
+  ])("forgets the failed attempts of %s and keeps the rest", async (_name, writtenBy) => {
+    const path = join(dir, "updates.json");
+    const before = parseUpdateHistory(file());
+    writeFileSync(path, file(writtenBy));
+    await expect(updateHistoryStore(path, "0.17.2").load()).resolves.toEqual({
+      history: { ...before, packages: { "acme:agent-plugin:notes": before.packages["acme:agent-plugin:notes"] } }, reset: false,
+    });
+  });
 });
 
 describe("the due rules", () => {

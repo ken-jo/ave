@@ -8,6 +8,8 @@ const PIECE_CHARS = 32 * 1024;
 const HOLD_ABOVE_CHARS = 512 * 1024;
 const RELEASE_BELOW_CHARS = 128 * 1024;
 const JOIN_MS = 5;
+/** Dropping the oldest output copies all that is kept, so without a page it waits until as much again has come. */
+const CUT_ABOVE_CHARS = 2 * TERMINAL_REPLAY_MAX_BYTES;
 /** A page that has confirmed nothing for so long is not there any more, and its shells must not stand still for it. */
 const STUCK_MS = 30_000;
 /** Clears a terminal before output whose beginning was dropped. */
@@ -102,6 +104,7 @@ export class RemoteTerminalOutput {
 
   /** The stream goes on after `from`; what was sent later is sent again by it. */
   connect(from: number): void {
+    if (!this.connected) for (const tab of this.tabs.values()) this.cut(tab, TERMINAL_REPLAY_MAX_BYTES);
     this.connected = true;
     this.acknowledge(from);
   }
@@ -125,11 +128,15 @@ export class RemoteTerminalOutput {
     this.tabs.clear();
   }
 
+  /** Keeps the end of what waits, once that is longer than `above`. */
+  private cut(tab: Tab, above: number): void {
+    if (tab.waiting.length <= above) return;
+    tab.waiting = tail(tab.waiting);
+    tab.cut = true;
+  }
+
   private settle(tab: Tab, tabId = tab.info?.tabId): void {
-    if (!this.connected && tab.waiting.length > TERMINAL_REPLAY_MAX_BYTES) {
-      tab.waiting = tail(tab.waiting);
-      tab.cut = true;
-    }
+    if (!this.connected) this.cut(tab, CUT_ABOVE_CHARS);
     const held = this.connected && tab.waiting.length > (tab.held ? RELEASE_BELOW_CHARS : HOLD_ABOVE_CHARS);
     if (held === tab.held || tabId === undefined) return;
     tab.held = held;

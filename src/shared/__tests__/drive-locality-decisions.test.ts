@@ -155,6 +155,17 @@ describe.runIf(process.platform === "win32")("drive locality is proven in each d
     expect(query.mock.calls).toEqual([[drive], [otherDrive], [drive], [otherDrive]]);
   });
 
+  it.each([
+    ["ETIMEDOUT", "Ave could not check in time whether drive K: is on this computer, so it did not use it."],
+    ["ENOENT", "Ave could not check whether drive K: is on this computer, so it did not use it."],
+  ])("says that the drive check gave no answer (%s) instead of naming a refused path", (code, message) => {
+    const failure = windowsPathKindHelperUnavailable(`no answer (${code})`, code);
+    setWindowsDriveQueryForTest(() => { throw failure; });
+    expect(() => localDriveExists("K:")).toThrow(expect.objectContaining({
+      message, code: "ENETWORKSHAREPATH", path: String.raw`\\?\GLOBALROOT\??\K:`, cause: failure,
+    }));
+  });
+
   it("refuses every operand when the drive classifier is unavailable", () => {
     const drive = root.slice(0, 2).toUpperCase();
     const other = drive === "K:" ? "R:" : "K:";

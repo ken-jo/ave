@@ -86,6 +86,7 @@ function makeDeps(appWindows: ReturnType<typeof makeWindow>[], vendorBaseUrl?: s
       replaceLlm: vi.fn(async (llm: unknown) => llm),
       getSecret: vi.fn(() => null),
       hasStoredSecret: vi.fn(() => false),
+      isMarketplaceContentWithheld: vi.fn(() => false),
       setSecret: vi.fn(async () => undefined),
       deleteSecret: vi.fn(async () => undefined),
     },

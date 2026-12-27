@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { CommittedPluginGenerationPublicationError } from "./committed-generation-publication-error.js";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
+import { ExtensionSwitchedOffAbortError } from "../shared/extension-switched-off-abort.js";
 
 interface PluginGenerationIdentity {
   pluginId: string;
@@ -21,6 +22,8 @@ export interface ActivePluginGeneration<TState = unknown> extends PluginGenerati
 
 export interface PluginGenerationLease<TState = unknown> {
   readonly generation: ActivePluginGeneration<TState>;
+  /** Aborts once the person's switch-off stops waiting for this generation's calls; the lease still ends with its work. */
+  readonly switchedOff?: AbortSignal;
   release(): void;
 }
 
@@ -28,6 +31,13 @@ export interface PublishedPluginGenerationTransition {
   readonly retired: Promise<void>;
   markDispatchReady(): Promise<void>;
   markDispatchUnavailable(error: unknown): void;
+}
+
+/** Belongs to one published generation: a local build that starts again brings its id back. */
+interface GenerationLeases {
+  count: number;
+  readonly drainWaiters: Set<() => void>;
+  readonly switchedOff: AbortController;
 }
 
 interface GenerationState<TState> {
@@ -40,8 +50,6 @@ interface GenerationState<TState> {
   };
   pendingTransitions: number;
   transitionWaiters: Array<() => void>;
-  leaseCounts: Map<string, number>;
-  drainWaiters: Map<string, Set<() => void>>;
   transitionTail: Promise<void>;
 }
 
@@ -54,6 +62,7 @@ interface GenerationAdmission<TState> {
   readonly generation: ActivePluginGeneration<TState>;
   readonly isActive: () => boolean;
   readonly released: Promise<void>;
+  readonly switchedOff: AbortSignal;
 }
 
 function freezeGeneration<TState>(candidate: ActivePluginGeneration<TState>): ActivePluginGeneration<TState> {
@@ -89,6 +98,17 @@ export class PluginGenerationCoordinator<TState = unknown> {
     GenerationAdmission<TState>
   >();
 
+  private readonly generationLeases = new WeakMap<ActivePluginGeneration<TState>, GenerationLeases>();
+
+  private leasesOf(generation: ActivePluginGeneration<TState>): GenerationLeases {
+    let leases = this.generationLeases.get(generation);
+    if (!leases) {
+      leases = { count: 0, drainWaiters: new Set(), switchedOff: new AbortController() };
+      this.generationLeases.set(generation, leases);
+    }
+    return leases;
+  }
+
   private stateFor(pluginId: string): GenerationState<TState> {
     let state = this.plugins.get(pluginId);
     if (!state) {
@@ -96,8 +116,6 @@ export class PluginGenerationCoordinator<TState = unknown> {
         pendingTransitions: 0,
         transitionWaiters: [],
         restartAdmissionWaiters: new Set(),
-        leaseCounts: new Map(),
-        drainWaiters: new Map(),
         transitionTail: Promise.resolve(),
       };
       this.plugins.set(pluginId, state);
@@ -205,14 +223,15 @@ export class PluginGenerationCoordinator<TState = unknown> {
     }
     // Check closure at actual lease creation, after every await.
     this.assertFreshAdmissionOpen(pluginId, state);
-    return this.createLease(state, generation);
+    return this.createLease(generation);
   }
 
   /** Keep fresh dispatch closed through replacement readiness, while draining the incumbent. */
   pauseRestartAdmission(pluginId: string, generationId: string | undefined, reason: Error) {
     this.assertAdmissionOpen(pluginId);
     const state = this.stateFor(pluginId);
-    if (state.active?.generationId !== generationId || state.restartAdmission) {
+    const active = state.active;
+    if (active?.generationId !== generationId || state.restartAdmission) {
       throw new Error(`plugin '${pluginId}' generation changed before restart admission closed`);
     }
     state.restartAdmission = reason;
@@ -222,11 +241,11 @@ export class PluginGenerationCoordinator<TState = unknown> {
     const drain = new AbortController();
     return {
       // Post-publication startup has its own admission and can still take a lease before readiness settles.
-      drained: generationId === undefined ? Promise.resolve()
-        : readiness?.generationId === generationId
+      drained: active === undefined ? Promise.resolve()
+        : readiness?.generationId === active.generationId
           ? raceWithAbort(readiness.promise.catch(() => undefined), drain.signal)
-            .then(() => this.waitForDrain(state, generationId, drain.signal))
-          : this.waitForDrain(state, generationId, drain.signal),
+            .then(() => this.waitForDrain(active, drain.signal))
+          : this.waitForDrain(active, drain.signal),
       resume: (cancelDrain = true) => {
         if (state.restartAdmission === reason) delete state.restartAdmission;
         if (cancelDrain) drain.abort();
@@ -235,10 +254,10 @@ export class PluginGenerationCoordinator<TState = unknown> {
   }
 
   private createLease(
-    state: GenerationState<TState>,
     generation: ActivePluginGeneration<TState>,
   ): PluginGenerationLease<TState> {
-    state.leaseCounts.set(generation.generationId, (state.leaseCounts.get(generation.generationId) ?? 0) + 1);
+    const leases = this.leasesOf(generation);
+    leases.count += 1;
     let released = false;
     let signalReleased!: () => void;
     const releaseSettlement = new Promise<void>((resolve) => { signalReleased = resolve; });
@@ -246,21 +265,17 @@ export class PluginGenerationCoordinator<TState = unknown> {
       generation,
       isActive: () => !released,
       released: releaseSettlement,
+      switchedOff: leases.switchedOff.signal,
     });
     const lease = Object.freeze({
       generation,
+      switchedOff: leases.switchedOff.signal,
       release: () => {
         if (released) return;
         released = true;
         signalReleased();
-        const next = (state.leaseCounts.get(generation.generationId) ?? 1) - 1;
-        if (next > 0) {
-          state.leaseCounts.set(generation.generationId, next);
-          return;
-        }
-        state.leaseCounts.delete(generation.generationId);
-        for (const resolve of state.drainWaiters.get(generation.generationId) ?? []) resolve();
-        state.drainWaiters.delete(generation.generationId);
+        leases.count -= 1;
+        if (leases.count === 0) for (const resolve of leases.drainWaiters) resolve();
       },
     });
     this.leaseAdmissions.set(lease, admission);
@@ -281,7 +296,7 @@ export class PluginGenerationCoordinator<TState = unknown> {
         `plugin '${pluginId}' generation '${generationId}' is not active for post-commit startup`,
       );
     }
-    const lease = this.createLease(state, generation);
+    const lease = this.createLease(generation);
     try {
       return await this.runWithLease(lease, operation);
     } finally {
@@ -362,18 +377,21 @@ export class PluginGenerationCoordinator<TState = unknown> {
   ): PluginGenerationLease<TState> {
     const lease = Object.freeze({
       generation: admission.generation,
+      switchedOff: admission.switchedOff,
       release: () => undefined,
     });
     this.leaseAdmissions.set(lease, admission);
     return lease;
   }
 
+  /** `cutCallsAfterMs` bounds the wait for the predecessor's open calls, counted from the published transition. */
   async commit(
     candidate: ActivePluginGeneration<TState> | undefined,
     durableCommit: () => Promise<void>,
     retire?: (predecessor: ActivePluginGeneration<TState>) => Promise<void>,
     pluginId = candidate?.pluginId,
     publish: () => void = () => undefined,
+    cutCallsAfterMs?: number,
   ): Promise<PublishedPluginGenerationTransition> {
     if (!pluginId) throw new Error("pluginId is required for an inactive generation transition");
     if (candidate && candidate.pluginId !== pluginId) throw new Error("candidate plugin identity mismatch");
@@ -414,6 +432,10 @@ export class PluginGenerationCoordinator<TState = unknown> {
         try {
           if (prepared && this.admissionClosure) throw this.admissionClosure.reason(pluginId);
           publishAveHomeAuthority(admitPublication, () => {
+            // An in-place change keeps the calls that the same generation already has.
+            if (prepared && predecessor?.generationId === prepared.generationId) {
+              this.generationLeases.set(prepared, this.leasesOf(predecessor));
+            }
             state.active = prepared;
             state.dispatchReadiness = candidateReadiness;
             // Publish prepared assignment-only projections in the pointer turn with dispatch still closed.
@@ -459,7 +481,8 @@ export class PluginGenerationCoordinator<TState = unknown> {
     }
     const retired = predecessor && predecessor.generationId !== prepared?.generationId
       ? (async () => {
-          await this.waitForDrain(state, predecessor.generationId);
+          if (cutCallsAfterMs === undefined) await this.waitForDrain(predecessor);
+          else await this.cutCalls(predecessor, cutCallsAfterMs);
           await retire?.(predecessor);
         })()
       : Promise.resolve();
@@ -539,7 +562,7 @@ export class PluginGenerationCoordinator<TState = unknown> {
         if (!active || active.generationId !== expectedGenerationId) {
           throw new Error(`plugin '${pluginId}' generation changed before projection transition`);
         }
-        await this.waitForDrain(state, expectedGenerationId);
+        await this.waitForDrain(active);
         await prepare();
         this.assertAdmissionOpen(pluginId);
         publishAveHomeAuthority(admitPublication, publish);
@@ -558,24 +581,32 @@ export class PluginGenerationCoordinator<TState = unknown> {
     await Promise.all([...this.retirements.keys()]);
   }
 
+  private async cutCalls(generation: ActivePluginGeneration<TState>, afterMs: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.waitForDrain(generation),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, afterMs); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    this.leasesOf(generation).switchedOff.abort(new ExtensionSwitchedOffAbortError());
+  }
+
   private async waitForDrain(
-    state: GenerationState<TState>,
-    generationId: string,
+    generation: ActivePluginGeneration<TState>,
     signal?: AbortSignal,
   ): Promise<void> {
-    if ((state.leaseCounts.get(generationId) ?? 0) === 0) return;
-    const waiters = state.drainWaiters.get(generationId) ?? new Set<() => void>();
+    const { drainWaiters, count } = this.leasesOf(generation);
+    if (count === 0) return;
     let wake: () => void = () => undefined;
     const settled = new Promise<void>((resolve) => { wake = resolve; });
-    waiters.add(wake);
-    state.drainWaiters.set(generationId, waiters);
+    drainWaiters.add(wake);
     try {
       await raceWithAbort(settled, signal);
     } finally {
-      waiters.delete(wake);
-      if (waiters.size === 0 && state.drainWaiters.get(generationId) === waiters) {
-        state.drainWaiters.delete(generationId);
-      }
+      drainWaiters.delete(wake);
     }
   }
 }

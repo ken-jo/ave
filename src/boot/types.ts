@@ -136,6 +136,8 @@ export interface AppServices {
     appSessionId: string;
     origin?: "ui" | "mcp-app";
     expectedGenerationId?: string;
+    /** The plugin whose page calls, from the host's binding of that page. */
+    pagePluginId?: string;
   }) => Promise<{
     operationGrantToken: string;
     grantId: string;

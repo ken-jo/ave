@@ -2461,6 +2461,9 @@ class StdioTransport implements McpTransport {
       }
     });
 
+    // A server that closes its input or ends early fails a write after `send` returned. Unheard, that ends the app.
+    this.processStdin?.on("error", (err: Error) => log.warn(`${this.config.id} stdin error: %s`, err.message));
+
     this.process.stderr?.on("data", (chunk: Buffer) => {
       if (this.launchOutput !== undefined && this.launchOutput.length < 4_096) this.launchOutput += chunk.toString("utf-8");
       const text = chunk.toString("utf-8").trim();

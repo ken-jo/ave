@@ -1,15 +1,20 @@
 import type { ReactNode } from "react";
 import { Badge } from "../../../components/ui/badge.js";
 import { cn } from "../../../lib/utils.js";
+import type { OwnComputerWay } from "../../../shared/own-computers.js";
+
+const WAY_NAMES: Record<OwnComputerWay, string> = { tailscale: "Tailscale", ngrok: "ngrok" };
 
 export function Rows({ children }: { children: ReactNode }) {
   return <div className="divide-y divide-border overflow-hidden rounded-lg bg-card shadow-(--depth-plane)">{children}</div>;
 }
 
-export function Row({ name, kind, detail, live, children }: {
+export function Row({ name, kind, way, detail, live, children }: {
   name: string;
   /** What this connection is for, and in which direction. */
   kind?: string;
+  /** Over what the two computers reach each other. */
+  way?: OwnComputerWay;
   detail?: string;
   /** Absent: the line describes something and has no state. */
   live?: boolean;
@@ -21,6 +26,7 @@ export function Row({ name, kind, detail, live, children }: {
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-medium">
           <span className="min-w-0 break-words">{name}</span>
           {kind ? <Badge variant="secondary" className="font-normal">{kind}</Badge> : null}
+          {way ? <Badge variant="outline" className="font-normal text-muted-foreground">{WAY_NAMES[way]}</Badge> : null}
         </div>
         {detail ? (
           <div className="flex min-w-0 items-center gap-2 text-micro text-muted-foreground">

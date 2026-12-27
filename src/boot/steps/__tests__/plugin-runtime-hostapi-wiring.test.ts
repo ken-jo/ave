@@ -31,6 +31,8 @@ import { SettingsService } from "../../../data/settings-store.js";
 import { PluginRuntime } from "../../../plugins/runtime.js";
 import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
+import { WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
+import { getLocale, setLocale } from "../../../i18n/index.js";
 import { assertManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
 import { prepareManagedPythonBootstrap } from "../../../permissions/managed-python-bootstrap-publish.js";
 import { SHELL_FLOOR_INPUT_LIMIT } from "../../../permissions/rules/shell-floor-policy.js";
@@ -83,6 +85,11 @@ const runtimeTestState = vi.hoisted(() => ({
   },
 }));
 
+// The address check resolves names; a test must not ask the real resolver.
+vi.mock("node:dns", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:dns")>(),
+  promises: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
+}));
 vi.mock("electron", () => ({
   app: {
     getPath: vi.fn(() => fixture.root),
@@ -226,6 +233,7 @@ type CreateHostApi = (
   incarnation: {
     registerDisposer: (dispose: () => void) => void;
     trackOperation: <T>(operation: Promise<T>) => Promise<T>;
+    runWorkerStart?: <T>(start: () => Promise<T>) => Promise<T>;
     isActive: () => boolean;
     isLifecycleHookActive: () => boolean;
     generationScope?: HostApiGenerationScope;
@@ -1093,6 +1101,36 @@ describe("HostApi incarnation authority", () => {
     expect(await call(unread, projectionSha256)).toMatchObject({ ok: false, reason: "not-whitelisted" });
   });
 
+  it("says where to check for an update for a worker that cannot be launched", async () => {
+    runtimeTestState.spawnWorker.mockRejectedValue(new WorkerNotLaunchableError("nested grant"));
+    const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-worker-refused-")));
+    const requestAndWait = vi.fn();
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    permissionManager.setMode("allow");
+    const createHostApi = await initAndGetFactory(
+      makeSettingsService(new Map()), vi.fn() as unknown as typeof fetch, { requestAndWait }, { permissionManager });
+    const api = createHostApi("plugin-a", { id: "plugin-a", name: "Sample", config: {} } as never, pluginDataDirIn(root),
+      { registerDisposer: () => {}, trackOperation: <T>(operation: Promise<T>) => operation, isActive: () => true, isLifecycleHookActive: () => false },
+      "plugin-a");
+    const toolCall = { headless: false, approvalSurface: "interactive", sessionId: "tool-session", toolName: "sample" } as const;
+    const refusal = (env?: Record<string, string>) => runWithEffectGateContext(toolCall, () =>
+      api.spawnWorker({ workerId: "w", command: "node", control: "output-only-v1", ...(env ? { env } : {}) } as never))
+      .then(() => undefined, (error: unknown) => error);
+    const plain = "This version of 'Sample' cannot start its helper program in this version of Ave. Check for an update in Settings → Marketplace.";
+    const locale = getLocale();
+    setLocale("en");
+    onTestFinished(() => { setLocale(locale); });
+
+    await expect(refusal()).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: "nested grant" });
+
+    runtimeTestState.spawnWorker.mockClear();
+    permissionManager.setMode("strict");
+    requestAndWait.mockClear();
+    await expect(refusal({ PATH: "inherited", SYSTEMROOT: "inherited" })).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: expect.stringContaining("reserved") });
+    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(runtimeTestState.spawnWorker).not.toHaveBeenCalled();
+  });
+
   it("asks the tool call's own session for a worker nothing confines, and leaves one outside a tool call waiting", async () => {
     const handle = { control: "output-only-v1", pid: 7, stop: vi.fn(), onStdout: vi.fn(), onStderr: vi.fn(), onExit: vi.fn() };
     // The spawn site names the start it refuses; the question and the consent are for exactly that one.
@@ -1197,6 +1235,7 @@ describe("HostApi incarnation authority", () => {
     });
     const disposers: Array<() => void> = [];
     let active = true;
+    let workerStarts = 0;
     const createHostApi = await initAndGetFactory(settings);
     const api = createHostApi(
       "plugin-a",
@@ -1205,6 +1244,10 @@ describe("HostApi incarnation authority", () => {
       {
         registerDisposer: (dispose) => disposers.push(dispose),
         trackOperation: <T>(operation: Promise<T>) => operation,
+        runWorkerStart: (start) => {
+          workerStarts += 1;
+          return start();
+        },
         isActive: () => active,
         isLifecycleHookActive: () => false,
       },
@@ -1223,6 +1266,8 @@ describe("HostApi incarnation authority", () => {
       control: "output-only-v1",
     });
     if (worker.control !== "output-only-v1") throw new Error("expected an output-only handle");
+    // An update holds back and ends the workers that start through the incarnation.
+    expect(workerStarts).toBe(1);
     const stdoutListener = vi.fn();
     const stderrListener = vi.fn();
     const exitListener = vi.fn();

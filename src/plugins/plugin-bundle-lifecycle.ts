@@ -289,10 +289,11 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     pluginId: string,
     durableCommit: () => Promise<T>,
     commitScope?: GenerationCommitScope,
+    cutCallsAfterMs?: number,
   ): Promise<CommittedPluginGeneration<T>> {
     return this.serializeCommitted(
       pluginId,
-      () => this.deactivateNow(pluginId, durableCommit, commitScope),
+      () => this.deactivateNow(pluginId, durableCommit, commitScope, cutCallsAfterMs),
     );
   }
 
@@ -1043,6 +1044,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     pluginId: string,
     durableCommit?: () => Promise<T>,
     commitScope?: GenerationCommitScope,
+    cutCallsAfterMs?: number,
   ): Promise<CommittedPluginGeneration<T>> {
     let result!: T;
     const active = this.coordinator.getActive(pluginId);
@@ -1096,6 +1098,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
           preparedPrompts.publish();
           preparedHooks.publish();
         },
+        cutCallsAfterMs,
       );
       published = commitScope ? await commitScope(publish) : await publish();
       this.deps.onContributionsUpdated();

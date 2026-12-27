@@ -307,7 +307,7 @@ async function main() {
     deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
     previewWorkspaceRootRemoval, removeWorkspaceRoot, startCore,
     maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
-    createOwnComputers, createRemoteEnvironments, createRemoteEnvironmentViews, createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
+    createOwnComputers, createRemoteEnvironments, createRemoteEnvironmentViews, ngrokComputerHost, createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
     stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
     reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
   } = await desktop.connections().catch((cause: unknown) => {
@@ -339,6 +339,8 @@ async function main() {
     | Awaited<ReturnType<typeof createTailnetPairedSharingRuntime>>
     | undefined;
   let ownComputers: Awaited<ReturnType<typeof createOwnComputers>> | undefined;
+  // Before the hooks that createOwnComputers registers: a job that a closing way ends must not make room for one that waits.
+  registerShutdownHook("own-computer-jobs", () => ownComputers?.close());
   let tailnetPairedSharingBootstrapUnavailable = false;
   let tailnetSharingOwnerService:
     | ReturnType<typeof createTailnetSharingOwnerService>
@@ -356,22 +358,6 @@ async function main() {
         runtime: tailnetPairedSharingRuntime,
         getCurrentConversationId,
       });
-      // Its own failure must not take the phone connection down.
-      ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(),
-        async keepConversation(id, title) {
-          const { sessions } = services.memoryManager;
-          if (sessions.hasSessionTranscript(id)) return;
-          await sessions.saveSession(id, []);
-          await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
-        },
-        environments: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
-        createViews: createRemoteEnvironmentViews,
-      })
-        .catch((err: unknown) => {
-          log.error({ err }, "pairing own computers is unavailable");
-          return undefined;
-        });
-      if (isAppQuitRequested()) return;
     }
   } catch (err) {
     tailnetPairedSharingBootstrapUnavailable = true;
@@ -380,6 +366,23 @@ async function main() {
       "tailnet paired sharing failed to initialize; owner controls and listener stay unavailable",
     );
   }
+  if (isAppQuitRequested()) return;
+
+  // Without Tailscale it offers the way through the tunnel only. Its own failure takes nothing else down.
+  ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime?.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(), tunnelHost: ngrokComputerHost,
+    async keepConversation(id, title) {
+      const { sessions } = services.memoryManager;
+      if (sessions.hasSessionTranscript(id)) return;
+      await sessions.saveSession(id, []);
+      await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
+    },
+    environments: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
+    createViews: createRemoteEnvironmentViews,
+  })
+    .catch((err: unknown) => {
+      log.error({ err }, "pairing own computers is unavailable");
+      return undefined;
+    });
   if (isAppQuitRequested()) return;
 
   let telegramConnectionService:
@@ -452,8 +455,6 @@ async function main() {
     log.error({ err }, "telegram connection service failed to initialize (continuing boot)");
   }
   if (isAppQuitRequested()) return;
-
-  registerShutdownHook("own-computer-jobs", () => ownComputers?.close());
 
   const { registerIpcHandlers } = await desktop.ipc().catch((cause: unknown) => {
     throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });

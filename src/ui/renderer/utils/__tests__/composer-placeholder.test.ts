@@ -31,7 +31,7 @@ describe("computeComposerPlaceholder", () => {
   it("API 키 부재 시 안내 문구가 최우선", () => {
     expect(
       computeComposerPlaceholder({
-        hasApiKey: false,
+        setup: "key",
         streaming: false,
         suggestedReplies: ACTIVE,
       }),
@@ -41,7 +41,7 @@ describe("computeComposerPlaceholder", () => {
   it("shows one short placeholder while a response runs", () => {
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: true,
         suggestedReplies: EMPTY,
       }),
@@ -51,7 +51,7 @@ describe("computeComposerPlaceholder", () => {
   it("suggested-replies 가 활성 (text != null, !dismissed) 이면 placeholder 가 빈 문자열", () => {
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: ACTIVE,
       }),
@@ -61,7 +61,7 @@ describe("computeComposerPlaceholder", () => {
   it("suggested-replies 가 dismissed 된 경우는 기본 placeholder 복귀", () => {
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: DISMISSED,
       }),
@@ -72,7 +72,7 @@ describe("computeComposerPlaceholder", () => {
     setPlatform(true);
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: EMPTY,
       }),
@@ -84,7 +84,7 @@ describe("computeComposerPlaceholder", () => {
     setPlatform(false);
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: EMPTY,
       }),
@@ -95,7 +95,7 @@ describe("computeComposerPlaceholder", () => {
     setPlatform(undefined);
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: false,
         suggestedReplies: EMPTY,
       }),
@@ -106,7 +106,7 @@ describe("computeComposerPlaceholder", () => {
     // Even in a transient mixed state, the ghost owns the textarea hint.
     expect(
       computeComposerPlaceholder({
-        hasApiKey: true,
+        setup: null,
         streaming: true,
         suggestedReplies: ACTIVE,
       }),

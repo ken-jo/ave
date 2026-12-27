@@ -94,6 +94,9 @@ import {
   findResolvedShellPathViolation,
   findShellPathPolicyViolation,
   nativeArchiveWriteTargets,
+  type FolderListings,
+  protectedFilesFound,
+  wildcardFilePattern,
   type ShellPathPolicyViolation,
 } from "./shell-path-policy.js";
 export type { PowerShellAstSummary } from "./powershell-ast.js";
@@ -160,7 +163,7 @@ import {
 } from "../permissions/host-shell-execution-permit.js";
 import { admitMxcGitDiscoveryProject } from "../permissions/mxc-git-discovery.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
-import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
+import { withSharedWindowsPathFacts, withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
 import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
 import { spawnWithImageHold } from "./shell-image-hold.js";
@@ -2429,11 +2432,11 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     if (disposableExecution && ctx.verifiedShellCommand !== undefined) {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
     }
-    const cwdViolation = validateShellWorkingDirectory(
+    const cwdViolation = withSharedWindowsPathFacts(() => validateShellWorkingDirectory(
       resolvedCwd,
       ctx.cwd,
       ctx.extraAllowedDirectories,
-    );
+    ));
     if (cwdViolation) {
       const kind = cwdViolation.startsWith("Sensitive")
         ? "sensitive-path"
@@ -2472,14 +2475,14 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     try {
     const enclosingRepository = hostShellPlan.substrate === "mxc" && hostShellPlan.platform === "darwin"
       ? await discoverEnclosingRepository(ctx.cwd, resolvedCwd, ctx.abortSignal) : undefined;
-    const commandPathViolation = findShellPathPolicyViolation(
+    const commandPathViolation = withSharedWindowsPathFacts(() => findShellPathPolicyViolation(
       input.command,
       resolvedCwd,
       ctx.cwd,
       ctx.extraAllowedDirectories,
       ctx.blockReadsOutsideWorkingDirectories === true,
       { ...preparedShellFacts(prepared), enclosingReadRoot: enclosingRepository?.root },
-    );
+    ));
     if (
       commandPathViolation &&
       !(commandPathViolation.kind === "analysis-limit" && ctx.shellAnalysisLimitAdmitted === true) &&
@@ -4480,6 +4483,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
   }
 
   readonly name = "powershell";
+  /** On Windows it is the everyday shell and stays in the list. */
+  readonly onDemand: Tool["onDemand"] = process.platform === "win32" ? undefined : {
+    when: t("be_onDemand.powershell"),
+    searchWords: "pwsh ps1 cmdlet script 파워셸 파워쉘 스크립트",
+  };
   readonly unattendedEffect = "safe";
   private readonly baseDescription = "Run a non-interactive PowerShell command in the local repository under the host's permission checks. " +
     "Prefer the dedicated tools when one fits: grep_files, glob_files or list_files to search and list, read_file " +
@@ -5243,10 +5251,14 @@ function checkPowerShellAstPaths(
       ...(variableCommand ? { fromVariable: true as const } : {}) };
   }
   // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
+  const listings: FolderListings = new Map();
+  const WILDCARD_REFUSAL = "PowerShell provider, home or wildcard path requires an explicit ordinary path. A wildcard may stand only in the last part of a written path; otherwise name the files";
   let unresolved: ShellPathPolicyViolation | null = refusal
     ? { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, unresolvedOperand: true } : null;
   // The effect below is "write" for every command not known to read; only a redirection or a cmdlet that writes each path it names is a certain write.
   let writesOperands = true;
+  // Removing or moving takes a link itself, never its target.
+  let takesLinks = false;
   const inspect = (argument: PowerShellArgument, effect: "read" | "write", literalPath = false, networkUrls = false, providerPath = true): ShellPathPolicyViolation | null => {
     if (argument.kind === "parameter") return argument.argument ? inspect(argument.argument, effect, literalPath, networkUrls, providerPath) : null;
     // Each constant element of an array literal is checked as its own literal operand; any other element stays unresolved.
@@ -5268,10 +5280,19 @@ function checkPowerShellAstPaths(
       return null;
     }
     const path = argument.value;
+    // A wildcard in a written folder is a file of that folder, and each protected name it finds there. A native program reads it in its own way.
+    const pattern = (effect === "read" || providerPath) && !literalPath && !/^(?:~|[a-z][a-z0-9_-]*:(?![\\/]))/i.test(path) ? wildcardFilePattern(path) : undefined;
+    if (pattern && !(networkUrls && isNetworkUrlOperand(path))) {
+      for (const file of [pattern.folder + pattern.name, ...protectedFilesFound(pattern, cwd, listings, effect === "write" && !takesLinks)]) {
+        const violation = inspect({ kind: "literal", text: argument.text, value: file }, effect, true, false, providerPath);
+        if (violation) return violation;
+      }
+      return null;
+    }
     // A network URL names a destination the egress proxy and its card govern. `file:`, UNC and empty-authority forms stay paths.
     if (networkUrls && isNetworkUrlOperand(path)) return null;
     if (path.startsWith("~") || (!literalPath && /[*?\[\]]/.test(path)) || /^[a-z][a-z0-9_-]*:(?![\\/])/i.test(path)) {
-      return { kind: "dynamic-path", reason: "PowerShell provider, home or wildcard path requires an explicit ordinary path", candidate: argument.text };
+      return { kind: "dynamic-path", reason: WILDCARD_REFUSAL, candidate: argument.text };
     }
     // pwsh on a POSIX host reads `\` as a provider path separator; a mixed spelling is checked under both of its readings.
     // A native command receives its argument as spelled (see bindsPowerShellProviderPaths).
@@ -5292,10 +5313,12 @@ function checkPowerShellAstPaths(
   const nullRedirects = ast.redirections.length > 0 && source !== undefined && mayDiscardToPowerShellNull(source);
   for (const redirect of ast.redirections) {
     if (nullRedirects && redirect.kind === "dynamic" && redirect.text.toLowerCase() === "$null") continue;
+    if (redirect.kind === "literal" && wildcardFilePattern(redirect.value)) return { kind: "dynamic-path", reason: WILDCARD_REFUSAL, candidate: redirect.text };
     const violation = inspect(redirect, "write"); if (violation) return violation;
   }
   for (const command of ast.commands) {
     const name = effectPowerShellCommandName(command.name!);
+    takesLinks = name === "remove-item" || name === "move-item";
     writesOperands = FILESYSTEM_COMMANDS.has(name) && name !== "copy-item" && name !== "copy-itemproperty";
     const runtimeReads = powerShellHostScriptReadPaths(ast, source);
     if (isPowerShellWindowsWorkbook(command) && runtimeReads.length === 0) {

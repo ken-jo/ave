@@ -3,12 +3,16 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ALERT_HOST_PLUGIN_ID } from "../../../shared/alerts-types.js";
-import { proposalMessage, routineThumbnailOwner, useOverlayContext } from "../context/OverlayContext.js";
+import { useOnboardingBlocked } from "../../../components/ui/modal-presence.js";
+import { proposalMessage, routineThumbnailOwner, useOverlayContext, type OverlayItem } from "../context/OverlayContext.js";
 import { OverlayCard } from "./OverlayCard.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "./FloatingRightLane.js";
 import type { OverlayCardPlacement } from "./chat-group-session-registry.js";
 import type { OnboardingProposalDisposition } from "../../../main/onboarding-proposal-store.js";
+
+/** Proposals that have been on screen. One that comes back after waiting, in whichever region, has not just arrived. */
+const drawnProposals = new WeakSet<OverlayItem>();
 
 export interface OverlayCardRegionProps {
   /** The tile this region renders inside. */
@@ -63,8 +67,16 @@ export function OverlayCardRegion({
   const [activeIndex, setActiveIndex] = useState(0);
   // Clamped rather than corrected in an effect: the slice can shrink between renders (a card dismissed, or one that followed
   // focus to another tile), and rendering `undefined` for a frame would flash the card away and back.
-  const index = mine.length === 0 ? 0 : Math.min(activeIndex, mine.length - 1);
-  const active = mine[index] ?? null;
+  const chosen = mine[Math.min(activeIndex, mine.length - 1)];
+  // A proposal waits behind Settings and open decisions, also once it has been drawn. It keeps its place here, so it comes
+  // back as it was.
+  const proposalsWait = useOnboardingBlocked();
+  const drawn = proposalsWait ? mine.filter((item) => item.source.kind !== "proposal") : mine;
+  const index = Math.max(0, drawn.indexOf(chosen));
+  const active = drawn[index] ?? null;
+  useEffect(() => {
+    if (active?.source.kind === "proposal") drawnProposals.add(active);
+  }, [active]);
 
   // A card that just arrived is the one the user means. Kept in an effect rather than inside a state updater because
   // StrictMode double-invokes updaters, which would advance twice.
@@ -77,9 +89,10 @@ export function OverlayCardRegion({
   if (!active) return null;
 
   const queueIndex = index + 1;
-  const queueTotal = mine.length;
-  const prev = () => setActiveIndex(Math.max(0, index - 1));
-  const next = () => setActiveIndex(Math.min(mine.length - 1, index + 1));
+  const queueTotal = drawn.length;
+  const go = (to: number) => setActiveIndex(mine.indexOf(drawn[to] ?? active));
+  const prev = () => go(index - 1);
+  const next = () => go(index + 1);
   const expanded = expandedCardIds.has(active.id);
   const onExpandedChange = (value: boolean) => setCardExpanded(active.id, value);
   const pluginId = active.source.kind === "plugin" || active.source.kind === "proposal"
@@ -170,6 +183,7 @@ export function OverlayCardRegion({
               onNever: answer("never"),
             }}
             sendText={sendText}
+            arrives={!drawnProposals.has(active)}
             kind="plugin"
             pluginId={pluginId}
             pluginDisplayName={active.pluginDisplayName}

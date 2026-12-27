@@ -2,7 +2,7 @@
 // are stored answers, not timed snoozes.
 
 import { Loader } from "../../../components/ui/loader.js";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import {
@@ -18,6 +18,7 @@ import {
   TooltipTrigger,
 } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
+import { cn } from "../../../lib/utils.js";
 import { revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { formatMediumDateTime, formatRelativeTime, type RelativeTimeLabels } from "../../../shared/format-time.js";
 
@@ -68,6 +69,8 @@ export interface OverlayCardProps {
   };
   /** The exact message accepting sends, shown in full above the dispositions, with hidden characters spelled out. */
   sendText?: string;
+  /** False when the card was on screen before and waited: it neither slides in nor is announced again. */
+  arrives?: boolean;
 }
 
 function relativeTimeLabels(t: (key: string, vars?: Record<string, string | number>) => string): RelativeTimeLabels {
@@ -100,7 +103,16 @@ export function OverlayCard({
   pluginDisplayName,
   dispositions,
   sendText,
+  arrives = true,
 }: OverlayCardProps) {
+  const [arrived] = useState(arrives);
+  // A proposal comes back at once when what it waited for closes. The second click of the double-click that closed it is
+  // no answer.
+  const clickedRef = useRef(false);
+  const dropStrayClick = (event: MouseEvent) => {
+    if (event.detail > 1 && !clickedRef.current) event.stopPropagation();
+    else clickedRef.current = true;
+  };
   const { t, locale } = useTranslation();
   const [isOverflowing, setIsOverflowing] = useState(false);
   const summaryRef = useRef<HTMLParagraphElement | null>(null);
@@ -128,9 +140,10 @@ export function OverlayCard({
   return (
     <Card
       data-testid="routine-card"
-      className="flex flex-col border-action-view/(--opacity-medium) bg-action-view/(--opacity-faint) shadow-e2 backdrop-blur ave-anim-slide-down"
+      className={cn("flex flex-col border-action-view/(--opacity-medium) bg-action-view/(--opacity-faint) shadow-e2 backdrop-blur", arrived && "ave-anim-slide-down")}
+      onClickCapture={dispositions && dropStrayClick}
       role="status"
-      aria-live="polite"
+      aria-live={arrived ? "polite" : "off"}
       aria-atomic
     >
       <CardHeader className="shrink-0 space-y-0 pb-2">

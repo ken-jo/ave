@@ -3,6 +3,7 @@
 import { createMarketplaceLogger } from "../log.js";
 import { readFile } from "node:fs/promises";
 import { isMissingPathError } from "../../lib/atomic-file.js";
+import { getAveAppVersion } from "../../shared/app-version.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { UPDATE_PACKAGE_STATES, type UpdateDiscoveryResult, type UpdatePackageState } from "../../shared/git-marketplace.js";
@@ -145,14 +146,14 @@ function packageRecord(value: unknown, what: string): PackageUpdateRecord {
   return record;
 }
 
-function parseHistory(text: string, allowRetired: boolean): { history: UpdateHistory; retiredCount: number } {
+function parseHistory(text: string, allowRetired: boolean): { history: UpdateHistory; retiredCount: number; aveVersion: unknown } {
   let value: unknown;
   try {
     value = parseStrictJson(text);
   } catch (error) {
     invalid(errorMessage(error));
   }
-  const file = object(value, "updates.json", ["version", "discovery", "applyCheckAt", "packages"]);
+  const file = object(value, "updates.json", ["version", "aveVersion", "discovery", "applyCheckAt", "packages"]);
   if (file.version !== 1) invalid("version must be 1");
   let discovery: DiscoveryRecord | null = null;
   if (file.discovery !== null) {
@@ -175,7 +176,7 @@ function parseHistory(text: string, allowRetired: boolean): { history: UpdateHis
     if (key.split(":")[1] === "theme") retiredCount += 1;
     else packages[key] = record;
   }
-  return { history: { version: 1, discovery, applyCheckAt: timeOrNull(file.applyCheckAt, "applyCheckAt"), packages }, retiredCount };
+  return { history: { version: 1, discovery, applyCheckAt: timeOrNull(file.applyCheckAt, "applyCheckAt"), packages }, retiredCount, aveVersion: file.aveVersion };
 }
 
 export function parseUpdateHistory(text: string): UpdateHistory {
@@ -190,9 +191,20 @@ export interface UpdateHistoryStore {
   save(history: UpdateHistory): Promise<void>;
 }
 
-export function updateHistoryStore(path: string): UpdateHistoryStore {
+/** Another Ave may update what this one could not, so failed attempts count only for the Ave that made them. */
+function forgetFailedAttempts(history: UpdateHistory): void {
+  for (const [key, record] of Object.entries(history.packages)) {
+    if (record.state === "failed") delete history.packages[key];
+    else if (record.attempts > 0) {
+      record.attempts = 0;
+      delete record.lastError;
+    }
+  }
+}
+
+export function updateHistoryStore(path: string, aveVersion = getAveAppVersion()): UpdateHistoryStore {
   const save = async (history: UpdateHistory) => {
-    await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify(history, null, 2)}\n`);
+    await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify({ ...history, aveVersion }, null, 2)}\n`);
   };
   return {
     save,
@@ -205,7 +217,8 @@ export function updateHistoryStore(path: string): UpdateHistoryStore {
         return { history: emptyUpdateHistory(), reset: true, reason: `cannot be read (${fsErrorCode(error)})` };
       }
       try {
-        const { history, retiredCount } = parseHistory(text, true);
+        const { history, retiredCount, aveVersion: writtenBy } = parseHistory(text, true);
+        if (writtenBy !== aveVersion) forgetFailedAttempts(history);
         if (retiredCount > 0) {
           await save(history);
           log.info({ entriesRemoved: retiredCount }, "Retired update records migrated");

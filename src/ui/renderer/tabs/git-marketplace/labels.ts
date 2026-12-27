@@ -3,9 +3,11 @@ import type { StudioErrorCode } from "../../../../shared/plugin-studio.js";
 import type { TranslateFn as Translate } from "../../../../i18n/translate.js";
 import type { ClaudeDesktopImportFailure } from "../../../../mcp/claude-desktop-import.js";
 import { packageVocabularyKind } from "../../../../shared/marketplace-package-sections.js";
+import { isLLMVendor } from "../../../../shared/llm-vendor-defaults.js";
 import { hasRedaction, type CredentialIssuer, type ReservedPrefix } from "../../../../shared/dlp.js";
 import {
   parseMarketplaceErrorDetail,
+  type CatalogEntryView,
   type GitMarketplaceFailure,
   type MarketplaceErrorDetail,
   type InstallActionView,
@@ -165,11 +167,13 @@ function failedSyncLabel(t: Translate, code: Extract<SourceStatusView, { state: 
     case "PLAN_EXPIRED":
     case "PACKAGE_INCOMPATIBLE":
     case "PACKAGE_COMPAT_UNDECLARED":
+    case "PACKAGE_IN_USE":
     case "PACKAGE_YANKED":
     case "PACKAGE_REVOKED":
     case "PACKAGE_ID_CONFLICT":
     case "PACKAGE_REQUIRED_BY_POLICY":
     case "PACKAGE_POLICY_BLOCKED":
+    case "PACKAGE_SIGN_IN_NOT_DELETED":
     case "ARTIFACT_NOT_PINNED":
     case "ARTIFACT_DIGEST_MISMATCH":
     case "MANIFEST_MISMATCH":
@@ -211,6 +215,11 @@ export function exclusionLabel(t: Translate, reason: VersionExclusionView): stri
   }
 }
 
+/** A model provider from the marketplace does not take its old key back after a reinstall; Ave's own providers keep theirs. */
+export function needsKeyAgain({ kind, name }: Pick<CatalogEntryView["key"], "kind" | "name">): boolean {
+  return kind === "provider" && !isLLMVendor(name);
+}
+
 export function actionLabel(t: Translate, action: InstallActionView): string {
   switch (action.action) {
     case "install": return t("gitMarketplace.action.install");
@@ -221,7 +230,7 @@ export function actionLabel(t: Translate, action: InstallActionView): string {
         case "reinstall": return t("gitMarketplace.action.reinstall");
         case "downgrade": return t("gitMarketplace.action.downgrade");
         case "changed": return t("gitMarketplace.action.changed");
-        case "repair": return t("gitMarketplace.action.repair");
+        case "repair": return t("gitMarketplace.action.reinstall");
       }
   }
 }
@@ -571,12 +580,31 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
       }
       return unhandled(detail);
     }
+    case "PACKAGE_IN_USE": {
+      const detail = parseMarketplaceErrorDetail(code, failure.detail);
+      if (!detail) return t("gitMarketplace.error.inUse");
+      switch (detail.reason) {
+        case "call": return t("gitMarketplace.error.inUse.call", { name: detail.name });
+        case "worker": return t("gitMarketplace.error.inUse.worker", { name: detail.name });
+        case "folder": return t("gitMarketplace.error.inUse.folder", { name: detail.name });
+      }
+      return unhandled(detail);
+    }
     case "PACKAGE_COMPAT_UNDECLARED": return t("gitMarketplace.error.compatUndeclared");
     case "PACKAGE_YANKED": return t("gitMarketplace.error.yanked");
     case "PACKAGE_REVOKED": return t("gitMarketplace.error.revoked");
-    case "PACKAGE_ID_CONFLICT": return t("gitMarketplace.error.idConflict");
+    case "PACKAGE_ID_CONFLICT": {
+      const detail = parseMarketplaceErrorDetail(code, failure.detail);
+      if (!detail) return t("gitMarketplace.error.idConflict");
+      switch (detail.reason) {
+        case "installs-paused": return t("gitMarketplace.contentInventoryHeld");
+        case "restart-ends-pause": return t("gitMarketplace.contentRestart");
+      }
+      return unhandled(detail);
+    }
     case "PACKAGE_REQUIRED_BY_POLICY": return t("gitMarketplace.error.requiredByPolicy");
     case "PACKAGE_POLICY_BLOCKED": return t("gitMarketplace.error.policyBlocked");
+    case "PACKAGE_SIGN_IN_NOT_DELETED": return t("gitMarketplace.error.signInNotDeleted");
     case "ARTIFACT_NOT_PINNED": return t("gitMarketplace.error.artifactNotPinned");
     case "ARTIFACT_DIGEST_MISMATCH": return t("gitMarketplace.error.digestMismatch");
     case "MANIFEST_MISMATCH": return t("gitMarketplace.error.manifestMismatch");
@@ -899,16 +927,6 @@ export function looksLikeFolder(input: string): boolean {
 export function duplicatedSourceId(failure: GitMarketplaceFailure): string | null {
   if (failure.code !== "SOURCE_ID_TAKEN") return null;
   return parseMarketplaceErrorDetail(failure.code, failure.detail)?.existingId ?? null;
-}
-
-/** A long path cut in the middle, keeping its start (the volume or share) and its end (the folder's own name):
- * `/Users/example/…/team/market`. The full path belongs in the tooltip beside it. */
-export function middleTruncate(text: string, max: number = 48): string {
-  const chars = [...text];
-  if (chars.length <= max) return text;
-  const tail = Math.ceil((max - 1) * 0.6);
-  const head = max - 1 - tail;
-  return `${chars.slice(0, head).join("")}…${chars.slice(chars.length - tail).join("")}`;
 }
 
 /** The first seven hex digits of a commit, or of a folder's revision without its `local-` prefix (§18.4.3). */

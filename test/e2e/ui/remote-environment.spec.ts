@@ -1,5 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer as createNetServer } from "node:net";
+import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
@@ -54,6 +55,8 @@ test("a paired computer opens this one, works and answers there as the remote us
   test.setTimeout(240_000);
   const testInfo = test.info();
   const outside = testInfo.outputPath("outside.txt");
+  // Surely outside the project and the temp folders, which are allowed anyway.
+  const beyond = await mkdtemp(join(homedir(), ".E2E-Remote-Write-"));
   const [duringBreak, untilCut] = [later<string>(), later<string>()];
   const model = await startModel({
     "Hello from the laptop": { text: "First answer from the office." },
@@ -62,7 +65,8 @@ test("a paired computer opens this one, works and answers there as the remote us
     "Ask me": { call: ["ask_user_question", { questions: [{ question: "Which one?", choices: ["The first", "The second"] }] }], text: "The first, then." },
     "Make a page": { call: ["render_html", { title: "Sales page", html: MADE_PAGE }], text: "The page is made." },
     "Write another": { call: ["write_file", { path: testInfo.outputPath("another.txt"), content: "too\n" }], text: "Another is written." },
-    "Write a third": { call: ["write_file", { path: testInfo.outputPath("third.txt"), content: "three\n" }], text: "A third is written." },
+    "Write a third": { call: ["write_file", { path: join(beyond, "third.txt"), content: "three\n" }], text: "A third is written." },
+    "Write it anew": { call: ["write_file", { path: join(beyond, "third.txt"), content: "anew\n" }], text: "It is written anew." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
   });
   const settings = buildLlmSettings("openai-compatible", MODEL);
@@ -272,8 +276,9 @@ test("a paired computer opens this one, works and answers there as the remote us
       }
       await forConversation.click();
       await expect(laptop.getByText("A third is written.")).toHaveCount(1);
-      await say("Write a third");
-      await expect(laptop.getByText("A third is written.")).toHaveCount(2);
+      await say("Write it anew");
+      await expect(laptop.getByText("It is written anew.")).toBeVisible();
+      expect(await readFile(join(beyond, "third.txt"), "utf8")).toBe("anew\n");
     });
 
     await test.step("a question is asked there too", async () => {
@@ -459,6 +464,7 @@ test("a paired computer opens this one, works and answers there as the remote us
     await teardownSeededElectron(office);
     await serve.close();
     await model.close();
+    await rm(beyond, { recursive: true, force: true });
   }
 });
 

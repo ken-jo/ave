@@ -188,7 +188,8 @@ describe("SubscriptionLlmProvider", () => {
     });
     expect(payload.text).toContain('"continuationPrefill":true');
     expect(payload.text).toContain('"enableThinking":true');
-    expect(payload.text).toContain("Host tools resolve relative paths and omitted optional cwd values from the active Ave project context.");
+    expect(payload.text).toContain("Host tools resolve relative paths and omitted optional cwd values in this conversation's own folder.");
+    expect(payload.text).toContain("If your own runtime names another working directory, that is its private folder: never pass it to a host tool or name it to the user.");
     expect(payload.text).not.toContain("raw stale tool result");
     expect(payload.text).not.toContain("iVBORw0KGgo=");
 

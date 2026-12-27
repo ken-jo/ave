@@ -1806,6 +1806,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
         getRunner: () =>
           ({
             listRunStatuses,
+            reportsOnlyFileReads: () => false,
             getRunStatus: () => null,
             listPersistedSpawnsForOrigin: () => [],
           }) as never,

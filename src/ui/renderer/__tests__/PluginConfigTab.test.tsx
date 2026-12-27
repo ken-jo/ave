@@ -256,6 +256,26 @@ describe("PluginConfigTab", () => {
     await waitFor(() => expect(listPluginContributionTrust).toHaveBeenCalledTimes(2));
   });
 
+  it("lists the components that wait for approval as soon as the extension is switched on", async () => {
+    let active = false;
+    const row = {
+      kind: "hook" as const, pluginId: "meeting", pluginVersion: "2.0.0", generationId: "a".repeat(64),
+      localId: "audit", fingerprint: "b".repeat(64), approvalDigest: "c".repeat(64), status: "approval_required" as const,
+    };
+    setRendererApi({
+      listPluginCards: vi.fn(async () => [makePluginCard({ active, runtimeLoaded: active, loadStatus: active ? "loaded" : "disabled" })]),
+      listPluginContributionTrust: vi.fn(async () => ({ ok: true as const, rows: active ? [row] : [] })),
+      setPluginEnabled: vi.fn(async () => { active = true; return { ok: true as const }; }),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+
+    render(<PluginConfigTab />);
+    fireEvent.click(await screen.findByTestId("plugin-config:enabled-toggle:meeting"));
+
+    const trust = await screen.findByTestId("plugin-config:contribution-trust:meeting");
+    expect(within(trust).getByRole("button", { name: "승인" })).toBeInTheDocument();
+  });
+
   it("surfaces thrown contribution trust IPC failures", async () => {
     setRendererApi({
       listPluginContributionTrust: vi.fn(async () => {
@@ -1271,7 +1291,7 @@ describe("PluginConfigTab — auth UI", () => {
       const toggle = await screen.findByTestId("plugin-config:enabled-toggle:meeting");
       expect(toggle).toBeDisabled();
       expect(toggle).toHaveAttribute("aria-busy", "true");
-      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent("중지 중… 진행 중인 호출이 끝날 때까지 기다리고 있습니다.");
+      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent(/^중지 중…$/);
       expect(screen.queryByText(/unconfirmed; retry/)).toBeNull();
       fireEvent.click(toggle);
       expect(setPluginEnabled).not.toHaveBeenCalled();
@@ -1309,7 +1329,7 @@ describe("PluginConfigTab — auth UI", () => {
     const expectStopping = () => {
       expect(screen.getByTestId("plugin-config:enabled-toggle:meeting")).toBeDisabled();
       expect(screen.getByTestId("plugin-config:enabled-toggle:meeting")).toHaveAttribute("aria-busy", "true");
-      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent("중지 중… 진행 중인 호출이 끝날 때까지 기다리고 있습니다.");
+      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent(/^중지 중…$/);
     };
     expectStopping();
     vi.useFakeTimers();
@@ -1941,6 +1961,54 @@ it("opens a requested plugin under the existing anchor and updates its unseen ba
   await waitFor(() => expect(screen.queryByTestId("alert-unseen:meeting")).toBeNull());
 });
 
+describe("PluginConfigTab — stopping state", () => {
+  const occurrencesOutsideList = () => screen.getAllByText("중지 중…")
+    .filter((element) => !element.closest('[data-testid^="plugin-config:row:"]'));
+
+  it("shows a stopping extension once in the detail card and announces it", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async (): Promise<PluginCardSummary[]> => [makePluginCard({
+        active: false, runtimeLoaded: false, loadStatus: "disabled" as const, stopping: true,
+      })]),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    const badge = await screen.findByTestId("plugin-config:detail-status:meeting");
+    expect(occurrencesOutsideList()).toHaveLength(1);
+    expect(within(badge).getByRole("status")).toHaveTextContent(/^중지 중…$/);
+  });
+
+  it("replaces the loaded badge while a switch-off is running", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async (): Promise<PluginCardSummary[]> => [makePluginCard({ active: true, runtimeLoaded: true })]),
+      setPluginEnabled: vi.fn(() => new Promise(() => undefined)),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    const toggle = await screen.findByTestId("plugin-config:enabled-toggle:meeting");
+    fireEvent.click(toggle);
+    const badge = screen.getByTestId("plugin-config:detail-status:meeting");
+    expect(badge).toHaveTextContent(/^중지 중…$/);
+    expect(within(badge).getByRole("status")).toBeInTheDocument();
+    expect(occurrencesOutsideList()).toHaveLength(1);
+  });
+
+  it("keeps the explanation beside the stopping badge when switching on is waiting", async () => {
+    setRendererApi({
+      listPluginCards: vi.fn(async (): Promise<PluginCardSummary[]> => [makePluginCard({
+        active: false, runtimeLoaded: false, loadStatus: "disabled" as const, enableKept: true,
+      })]),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    expect(await screen.findByTestId("plugin-config:enable-kept:meeting")).toHaveAttribute("role", "status");
+    const badge = screen.getByTestId("plugin-config:detail-status:meeting");
+    expect(badge).toHaveTextContent(/^중지 중…$/);
+    expect(within(badge).queryByRole("status")).toBeNull();
+    expect(occurrencesOutsideList()).toHaveLength(1);
+  });
+});
+
 /** The Doctor's arm and confinement, and a running plugin's refused attempt (`docs/history/plugin-hostapi-protocol-migration.md` §9.8
  * A1, decisions 51 and 52). */
 describe("PluginConfigTab — where a plugin runs, and a refused attempt", () => {
@@ -2047,6 +2115,17 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
     expect(line.textContent?.includes("시작 당시의 폴더 접근을 유지")).toBe(grantsRetained);
     expect(line).toHaveAttribute("role", "status");
     expect(screen.queryByTestId("plugin-config:doctor-panel:meeting") !== null).toBe(doctor);
+  });
+
+  it.each([
+    ["failed", "이 익스텐션이 제때 멈추지 않아 Ave가 종료했습니다. 다시 쓰려면 껐다가 켜 주세요."],
+    ["disabled", "이 익스텐션이 제때 멈추지 않아 Ave가 종료했습니다."],
+  ] as const)("says that a %s plugin did not stop in time, without repair advice", async (loadStatus, text) => {
+    showCards([{ ...base, id: "meeting", loadStatus, endedAtStopLimit: true }]);
+    render(<PluginConfigTab />);
+    const line = await screen.findByTestId("plugin-config:ended-at-stop-limit:meeting");
+    expect(line.textContent?.trim()).toBe(text);
+    expect(screen.queryByTestId("plugin-config:doctor-panel:meeting")).toBeNull();
   });
 
   it("shows no quarantine line for a plugin that is not quarantined", async () => {

@@ -37,11 +37,11 @@ afterEach(() => {
 });
 
 describe("marketplace changes", () => {
-  it("tells a held inventory apart from named withheld packages", async () => {
+  it.each([[], ["provider:fixture-router"]])("tells a held inventory apart from named withheld packages (named: %s)", async (...named) => {
     const { result } = renderHook(useMarketplaceContentRecovery);
     expect(result.current).toBeUndefined();
     await act(async () => {
-      await ensureInstalledContent({ installedContent: bridge(view({ marketplaceRecoveryPackages: [] })) });
+      await ensureInstalledContent({ installedContent: bridge(view({ marketplaceRecoveryPackages: named, marketplaceInventoryHeld: true })) });
     });
     expect(result.current).toBe("inventory");
   });

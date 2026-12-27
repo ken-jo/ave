@@ -360,6 +360,10 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { computedCall: 1 },
     classification: "computed: a browser tool executor chosen by tool name from the browser executor table; no turn entry",
   },
+  "tools/invocation-runner.ts": {
+    sites: { userKeyboardLiteral: 1 },
+    classification: "names the origins under which a person's answer for the conversation is kept, to find it again; starts no turn and gives none this origin",
+  },
   "tools/pipeline/rationale-control.ts": {
     sites: { userKeyboardLiteral: 2 },
     classification: "the request anchor of a turn already admitted as the user's, and the origin list it validates",

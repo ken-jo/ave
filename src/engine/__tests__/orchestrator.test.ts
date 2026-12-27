@@ -24,7 +24,9 @@ import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { type TurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { createCallTool } from "../../tools/call-tool.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { createToolSearchTool } from "../../tools/tool-search.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { PARENT_ALL_TOOL_SCOPE, SubAgentRunner, type SubAgentSpawnInput } from "../subagent-runner.js";
 import { createProvider } from "../llm/provider-factory.js";
@@ -47,6 +49,9 @@ vi.mock("../telemetry/model-call-usage.js", async (original) => ({
 const EASY = "claude-sonnet-4-5";
 const HARD = "gpt-5.4";
 const PLAN: SubscriptionChatRuntimeSelection = { kind: "subscription", provider: "claude-code", model: "claude-opus-4-5" };
+
+const LIMIT_MS = TOOL_TIMEOUT_POLICY.orchestratorMs;
+const limit = (orchestratorMs: number) => Object.assign(TOOL_TIMEOUT_POLICY, { orchestratorMs });
 
 /** What the judge on 127.0.0.1 was asked, and how it answers. */
 const asked: { state: string; questions: string }[] = [];
@@ -80,6 +85,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await transport.close(); server.closeAllConnections(); server.close(); });
 beforeEach(() => {
+  // A busy test computer is no slow judge. Tests that wait for the limit set the real one.
+  limit(10_000);
   asked.length = 0;
   says({ easy: 0.93 });
   vi.mocked(recordModelCallUsage).mockClear();
@@ -87,6 +94,7 @@ beforeEach(() => {
   vi.stubEnv("AVE_HOME", dir);
 });
 afterEach(async () => {
+  limit(LIMIT_MS);
   vi.unstubAllEnvs();
   await cleanupTmpDir(dir);
 });
@@ -202,6 +210,7 @@ describe("a new conversation gets its model by its task", () => {
 
   it("leaves a judge that missed the limit twice in a row alone for a while, and a test answered in time brings it back", async () => {
     const { entry, models, openLoop } = host();
+    limit(LIMIT_MS);
     judge = () => undefined;
     for (let count = 0; count < 2; count += 1) await send(await openLoop(), "Do it.");
     expect(asked).toHaveLength(2);
@@ -300,6 +309,7 @@ describe("a new conversation gets its model by its task", () => {
 
   it("waits one second at most for a judge that does not answer", async () => {
     const { models, openLoop } = host();
+    limit(LIMIT_MS);
     judge = () => undefined;
     const loop = await openLoop();
     const startedAt = performance.now();
@@ -325,6 +335,7 @@ describe("a new conversation gets its model by its task", () => {
   });
 
   it("does not wait longer for a sign-in check that takes its time, on either side", async () => {
+    limit(LIMIT_MS);
     let checked: Promise<boolean> = new Promise(() => undefined);
     const deps = { isSubscriptionConnected: () => checked };
     const plan = host({ orchestrator: { easy: PLAN }, deps });
@@ -779,6 +790,28 @@ describe("a conversation on the easy model moves up, once", () => {
     expect(models.at(-1)).toBe(HARD);
   });
 
+  it.each<[string, Record<string, unknown>[], string | undefined]>([
+    ["three times with arguments that do not fit", [1, 2, 3].map((id) => ({ name: "rare_item", arguments: { id } })), "tools-failed"],
+    ["twice with the same field beside name", [{ name: "rare_item", id: "a" }, { name: "rare_item", id: "a" }], "same-input-failed"],
+    ["twice with other values beside name", [{ name: "rare_item", id: "a" }, { name: "rare_item", id: "b" }], undefined],
+    ["three times with a name that no tool has", [1, 2, 3].map((id) => ({ name: "no_such_thing", arguments: { id } })), undefined],
+  ])("decides the same way about call_tool used %s", async (_case, inputs, reason) => {
+    const { loop, script, toolRegistry } = await started();
+    toolRegistry.register(createToolSearchTool());
+    toolRegistry.register(createCallTool());
+    toolRegistry.register(createDynamicTool({
+      name: "rare_item", description: "Reads a rare item.", source: "builtin", category: "read", isReadOnly: () => true, onDemand: { when: "rare", searchWords: "rare" },
+      jsonSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } }, execute: async () => ({ output: "id must be text", isError: true }),
+    }));
+    for (const [index, input] of inputs.entries()) script.push([
+      { type: "tool_call", id: `rare-${index}`, name: "call_tool", input },
+      { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 40, outputTokens: 4 } },
+    ]);
+    await send(loop, "Look.");
+    if (reason === undefined) expect(loop.modelPick?.raised).toBeUndefined();
+    else await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason, model: HARD }); });
+  });
+
   it("after the same input failed again, but not after different failures with a success between", async () => {
     const { loop, models, callTool, tool } = await started();
     let calls = 0;
@@ -1063,25 +1096,20 @@ describe("a sub-agent gets its model by its task", () => {
 
   it("runs one whose judge stays silent on the hard model", async () => {
     const { models, spawn } = await delegating();
+    limit(LIMIT_MS);
     judge = () => undefined;
     await spawn();
     expect(models).toEqual([HARD]);
   });
 
   it("asks for several side by side, so that they share the wait", async () => {
-    const { orchestratorMs } = TOOL_TIMEOUT_POLICY;
-    Object.assign(TOOL_TIMEOUT_POLICY, { orchestratorMs: 10_000 });
-    try {
-      const { models, spawn } = await delegating();
-      const answer = judge;
-      // Nobody gets an answer before all four have asked: one after another would end on the hard model.
-      const waiting: ServerResponse[] = [];
-      judge = (response) => { if (waiting.push(response) === 4) waiting.forEach(answer); };
-      await Promise.all(["a", "b", "c", "d"].map((spawnId) => spawn({ spawnId })));
-      expect(models).toEqual([EASY, EASY, EASY, EASY]);
-      expect(asked).toHaveLength(4);
-    } finally {
-      Object.assign(TOOL_TIMEOUT_POLICY, { orchestratorMs });
-    }
+    const { models, spawn } = await delegating();
+    const answer = judge;
+    // Nobody gets an answer before all four have asked: one after another would end on the hard model.
+    const waiting: ServerResponse[] = [];
+    judge = (response) => { if (waiting.push(response) === 4) waiting.forEach(answer); };
+    await Promise.all(["a", "b", "c", "d"].map((spawnId) => spawn({ spawnId })));
+    expect(models).toEqual([EASY, EASY, EASY, EASY]);
+    expect(asked).toHaveLength(4);
   });
 });

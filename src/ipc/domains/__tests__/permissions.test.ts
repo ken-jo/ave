@@ -99,6 +99,8 @@ function makeDeps(options: {
   snapshotToolName?: string;
   snapshotSource?: string;
   snapshotSessionId?: string | null;
+  /** The conversation the asking helper works for. */
+  snapshotAnswerSessionId?: string;
   shellRule?: import("../../../shared/permissions-events.js").ShellRuleApproval;
   shellRuleProjectRoot?: ProjectRuleRootBinding;
   egress?: { host: string; port: number; network: "public" | "local" | "unverified"; rule: string | null; projectCwd?: string; scopes: readonly ("once" | "session" | "project" | "always")[] };
@@ -190,6 +192,7 @@ function makeDeps(options: {
       // verdict from this host snapshot. Tests opt into HIGH explicitly; renderer claims cannot downgrade it into a persistent allow.
       getRequestSnapshot: vi.fn((_requestId: string) => ({
         sessionId: options.snapshotSessionId === null ? undefined : options.snapshotSessionId ?? "conversation-1",
+        answerSessionId: options.snapshotAnswerSessionId ?? options.snapshotSessionId ?? "conversation-1",
         projectCwd: "/srv/project",
         shellRule: options.shellRule,
         shellRuleProjectRoot: options.shellRuleProjectRoot,
@@ -1005,6 +1008,13 @@ describe("CRITICAL-2: user-approval-record HIGH verdict IPC enforcement", () => 
     // A browser session allow belongs to the root conversation, like a shell one.
     expect(recordApprovalMock).toHaveBeenCalledWith("bash_run", '{"command":"ls"}', "user-keyboard",
       expect.objectContaining({ sessionId: "conversation-1" }), expect.objectContaining({ refresh: expect.any(Function), isCurrent: expect.any(Function) }));
+  });
+
+  it("keeps a helper's allow with the conversation it works for", async () => {
+    await setup({ snapshotSessionId: "helper-1", snapshotAnswerSessionId: "conversation-1" });
+    expect(await invoke(PERMISSIONS.userApprovalRecord, { requestId: "req-helper", args: '{"command":"ls"}', scope: "session", verdictAtApproval: "medium", nlJustification: null }))
+      .toMatchObject({ ok: true });
+    expect(recordApprovalMock).toHaveBeenCalledExactlyOnceWith("bash_run", '{"command":"ls"}', "user-keyboard", expect.objectContaining({ sessionId: "conversation-1" }), expect.anything());
   });
 
   it("refuses a non-shell session approval whose request names no conversation", async () => {

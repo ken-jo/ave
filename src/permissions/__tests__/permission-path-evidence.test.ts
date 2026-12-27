@@ -811,7 +811,7 @@ describe("nested evidence limits", () => {
 });
 
 describe("repository push metadata targets", () => {
-  it.each(["git push origin topic", "git push -u https://example.test/repo topic"])("retains a local metadata mutation for %s", (command) => {
+  it.each(["git push origin topic", "git push -u https://example.test/repo topic", "git push --force https://example.test/repo topic", "git push https://example.test/repo :topic"])("retains a local metadata mutation for %s", (command) => {
     expect(inspectShellPermissionPaths(command, project).unknownProtectedWrite).toBeDefined();
   });
   it.each(["git push http://example.test/repo", "git push --dry-run origin topic"])("does not invent a local metadata target for %s", (command) => {

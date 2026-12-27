@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createPluginSurfacePermissionScope,
   pluginPermissionGrantSubject,
@@ -82,5 +85,19 @@ describe("createPluginSurfacePermissionScope", () => {
       "/settings-added",
       "/grant/session",
     ]);
+  });
+
+  it("gives picked folders to the plugin's own page only, until their root is removed", () => {
+    const picked = realpathSync(mkdtempSync(join(tmpdir(), "ave-picked-")));
+    onTestFinished(() => rmSync(picked, { recursive: true, force: true }));
+    const scope = createPluginSurfacePermissionScope({ readPersistedDirectories: () => [] });
+    scope.addPickedFolders("local-indexer", [picked, "/"]);
+    const foldersOf = (context: { ownerPluginId: string; ownPage?: true }) => scope.createPermissionContext(
+      { origin: "mcp-app", ...context }, { headless: false, trustOrigin: "plugin-emitted" }).additionalDirectories;
+    expect(foldersOf({ ownerPluginId: "local-indexer", ownPage: true })).toEqual([picked]);
+    expect(foldersOf({ ownerPluginId: "local-indexer" })).toEqual([]);
+    expect(foldersOf({ ownerPluginId: "meeting", ownPage: true })).toEqual([]);
+    scope.revokeWorkspaceRoot(picked);
+    expect(foldersOf({ ownerPluginId: "local-indexer", ownPage: true })).toEqual([]);
   });
 });

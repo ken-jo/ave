@@ -628,8 +628,9 @@ the card starts the turn where the user is.
 
 The lane a card floats in is the PANE FRAME's, not the conversation's
 (`PaneFrame`'s `lane`, rendered as `FloatingRightLane` at the top-right of the
-frame body). A card is therefore drawn in its pane whatever the pane shows —
-its conversation, Settings, the work board, a plugin view. The routing asks
+frame body). A card is therefore drawn in its pane whatever the pane shows,
+except an onboarding proposal, which waits while Settings or an open decision
+is visible (`useOnboardingBlocked`) and then comes back as it was. The routing asks
 whether the pane is DRAWN (`paneHidden`, the tree's answer), not whether its
 conversation is visible (`hidden`, the tree's or the route's): a routed pane
 draws its lane, and its approval and question cards go into the same frame's

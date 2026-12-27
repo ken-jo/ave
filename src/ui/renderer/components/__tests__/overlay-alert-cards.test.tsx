@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 /** Alert cards refresh within priority bands and report dismissal so the host closes their identity. */
 import "../../../../../test/renderer/setup.js";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadLocaleMessages, setLocale, t } from "../../../../i18n/index.js";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../../components/ui/dialog.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
+import { useGuideHostingBlocker } from "../../onboarding/GuideCue.js";
 import { OverlayCardRegion } from "../OverlayCardRegion.js";
 import {
   OverlayContextProvider,
@@ -264,5 +267,109 @@ describe("alert cards in the overlay queue", () => {
     fireEvent.click(screen.getByTestId("routine-card-dismiss"));
     expect(onAlertDismiss).toHaveBeenCalledWith("alert:a");
     expect(q.ids()).toEqual([]);
+  });
+});
+
+function SettingsView() {
+  useGuideHostingBlocker();
+  return null;
+}
+
+describe("an onboarding proposal that was on screen before something opened", () => {
+  const proposal: OverlayItem = {
+    id: "proposal:meeting:first-task",
+    source: { kind: "proposal", pluginId: "meeting", proposalId: "first-task", action: { kind: "composer", prompt: "Start recording" } },
+    title: "Record this meeting?",
+    summary: "Recording, transcript and summary, in one step.",
+    running: false,
+    primaryActionLabel: "Start recording",
+    createdAt: "2026-09-26T00:00:00.000Z",
+  };
+  function mountUnder() {
+    const addFireRef = createRef<((item: OverlayItem) => void) | null>();
+    const onProposalAnswer = vi.fn();
+    const closed = vi.fn();
+    // A pane draws its lane in another frame while it shows Settings, so the region is a new one each time.
+    const view = (open: "settings" | "dialog" | null) => (
+      <TooltipProvider>
+        <OverlayContextProvider onOpenSession={() => true} addFireRef={addFireRef}>
+          <input aria-label="composer" />
+          {open === "settings" && <SettingsView />}
+          <Dialog open={open === "dialog"} onOpenChange={closed}>
+            <DialogContent><DialogTitle>Question</DialogTitle><DialogDescription>Text</DialogDescription></DialogContent>
+          </Dialog>
+          <OverlayCardRegion
+            key={open === "settings" ? "routed" : "home"}
+            chatGroupId="main"
+            actionChatGroupId="main"
+            overlayCardTile={() => ({ chatGroupId: "main", orphaned: false })}
+            onPluginPrimaryAction={vi.fn()}
+            onProposalAnswer={onProposalAnswer}
+          />
+        </OverlayContextProvider>
+      </TooltipProvider>
+    );
+    const { rerender } = render(view(null));
+    return {
+      onProposalAnswer, closed,
+      add: (item: OverlayItem) => act(() => addFireRef.current?.(item)),
+      open: (what: "settings" | "dialog" | null) => rerender(view(what)),
+    };
+  }
+
+  it("waits behind Settings and comes back as it was", async () => {
+    const window = mountUnder();
+    window.add({ ...proposal });
+    const card = () => screen.queryByText("Record this meeting?")?.closest('[role="status"]') ?? null;
+    expect(card()).toHaveClass("ave-anim-slide-down");
+    expect(card()).toHaveAttribute("aria-live", "polite");
+
+    window.open("settings");
+    expect(card()).toBeNull();
+    const composer = screen.getByLabelText("composer");
+    composer.focus();
+    window.open(null);
+    await waitFor(() => expect(card()).not.toBeNull());
+    expect(card()).not.toHaveClass("ave-anim-slide-down");
+    expect(card()).toHaveAttribute("aria-live", "off");
+    expect(composer).toHaveFocus();
+    expect(window.onProposalAnswer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("overlay-card-disposition-later"));
+    expect(window.onProposalAnswer).toHaveBeenCalledExactlyOnceWith(proposal.id, "later", "main");
+  });
+
+  it("leaves another card where it is, and keeps the place in the queue", () => {
+    const window = mountUnder();
+    window.add(alertItem("a"));
+    window.add({ ...proposal });
+    expect(screen.getByText("Record this meeting?")).toBeInTheDocument();
+    window.open("settings");
+    expect(screen.queryByText("Record this meeting?")).toBeNull();
+    expect(screen.getByText("Mail needing a reply")).toBeInTheDocument();
+    window.open(null);
+    expect(screen.getByText("Record this meeting?")).toBeInTheDocument();
+  });
+
+  it("does not take the click that closes a dialog", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const window = mountUnder();
+    window.add({ ...proposal });
+    window.open("dialog");
+    expect(screen.queryByTestId("overlay-card-dispositions")).toBeNull();
+    // Radix listens for a press outside from the next task on.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    const backdrop = screen.getByRole("dialog").previousElementSibling;
+    if (!backdrop) throw new Error("the dialog has no backdrop");
+    // The dialog closes with the click that ends the press, so the card is not back before it.
+    window.closed.mockImplementation(() => window.open(null));
+    await user.click(backdrop);
+    expect(window.closed).toHaveBeenCalledExactlyOnceWith(false);
+    const accept = await screen.findByTestId("overlay-card-disposition-accept");
+    // The second click of a double-click lands on the card that has just come back.
+    fireEvent.click(accept, { detail: 2 });
+    expect(window.onProposalAnswer).not.toHaveBeenCalled();
+    expect(accept).toBeInTheDocument();
+    fireEvent.click(accept, { detail: 1 });
+    expect(window.onProposalAnswer).toHaveBeenCalledExactlyOnceWith(proposal.id, "accepted", "main");
   });
 });

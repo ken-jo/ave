@@ -116,9 +116,27 @@ export function EnvironmentRequestCard({ name, onAllow, onDecline }: { name: str
   );
 }
 
-function AnswerCard({ testId, title, onAllow, onDecline, children }: {
+/** Another computer used a key of this one. It stays until the person has seen it: somebody else may have had the key. */
+export function PairedByKeyCard({ computer: { name, folders }, onSeen, onCut }: {
+  computer: OwnComputersSnapshot["incoming"][number];
+  onSeen: () => Promise<unknown>;
+  onCut: () => Promise<unknown>;
+}) {
+  const { t } = useTranslation();
+  return (
+    <AnswerCard testId="own-computer-paired" title={t("connections.pairedTitle", { name })} labels={["connections.pairedSeen", "ownComputers.cut"]} onAllow={onSeen} onDecline={onCut}>
+      <p>
+        {folders.length > 0 ? `${t("connections.pairedFolders", { folders: folders.join(", ") })} ` : null}
+        {t("connections.pairedCheck")}
+      </p>
+    </AnswerCard>
+  );
+}
+
+function AnswerCard({ testId, title, labels: [allowKey, declineKey] = ["ownComputers.allow", "ownComputers.decline"], onAllow, onDecline, children }: {
   testId: string;
   title: string;
+  labels?: readonly [string, string];
   onAllow: () => Promise<unknown>;
   onDecline: () => Promise<unknown>;
   children: ReactNode;
@@ -145,9 +163,9 @@ function AnswerCard({ testId, title, onAllow, onDecline, children }: {
         {children}
         <div className="flex gap-2">
           <Button type="button" size="sm" disabled={busy} onClick={() => { void answer(onAllow); }}>
-            {t("ownComputers.allow")}
+            {t(allowKey)}
           </Button>
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { void answer(onDecline); }}>{t("ownComputers.decline")}</Button>
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { void answer(onDecline); }}>{t(declineKey)}</Button>
         </div>
       </div>
     </section>

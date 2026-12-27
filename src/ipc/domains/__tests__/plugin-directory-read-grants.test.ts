@@ -4,6 +4,9 @@ import { EventEmitter } from "node:events";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { ApprovalPersistenceError, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "../../../permissions/approval-persistence-guard.js";
 import { PluginDirectoryReadGrantError } from "../../../permissions/plugin-directory-read-grant-types.js";
+import { planWindowsExtensionHolder } from "../../../permissions/mxc-extension-readiness.js";
+import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../../../permissions/sandbox-capability.js";
+import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { registerPluginDirectoryReadGrants } from "../plugin-directory-read-grants-handler.js";
 
 const fixture = vi.hoisted(() => ({
@@ -171,6 +174,28 @@ describe("folder read approval IPC", () => {
       .toEqual({ ok: false, error: "plugin-read-root-worker-ineligible" });
     expect(fixture.pick).not.toHaveBeenCalled();
     expect(fixture.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { requested: false, expected: {} },
+    { requested: true, expected: { approvalUnavailable: "plugin-read-root-holder-unavailable" } },
+  ])("explains a missing holder only while confinement is requested ($requested)", async ({ requested, expected }) => {
+    const { handle, event, runtime } = setup();
+    runtime.getPluginManifest.mockReturnValue({ capabilities: ["host:approved-directory-read:python-worker"] });
+    runtime.directoryReadApprovalSubject.mockRejectedValue(new PluginDirectoryReadGrantError("plugin-read-root-holder-unavailable"));
+    const mxc = { state: "unavailable", reason: "binary-missing" } as const;
+    const platform = process.platform;
+    setProcessPlatform("win32");
+    setWindowsSandboxSubstrate({
+      mxc, windowsBuild: "10.0.26300", shells: "none", extensions: "none", shellEgressIdentity: "shared", extensionEgressIdentity: "shared",
+      extensionPlan: planWindowsExtensionHolder({ requested, mxc }),
+    });
+    try {
+      expect(await handle(event, { action: "list", pluginId: "indexer" })).toEqual({ ok: true, workerId: null, rows: [], ...expected });
+    } finally {
+      __resetWindowsSandboxSubstrateForTest();
+      setProcessPlatform(platform);
+    }
   });
 
   it.each(["deferred", "failed"] as const)("reports a saved approval when restart is %s", async restart => {

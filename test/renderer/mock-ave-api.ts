@@ -164,7 +164,8 @@ type ApiOverrides = {
  * complete, bootable object instead of a partial one; App reads `llm.provider` during mount and throws on a bare stub. */
 export const MOCK_DEFAULT_SETTINGS = {
   appearance: DEFAULT_APPEARANCE,
-  llm: fakeLlmSettings({ provider: "openai", model: "gpt-4o-mini" }),
+  // A renderer test starts before any model list was fetched, and its stand-in API reaches no provider.
+  llm: { ...fakeLlmSettings({ provider: "openai", model: "gpt-4o-mini" }), modelListCache: {} },
   chat: { systemPrompt: "", autoCompact: true },
   workBoard: { toolApprovalSurface: "chat" },
   webSearch: { provider: "none" },
@@ -687,6 +688,8 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     // Nothing is env-forced by default: a test that cares about the forced notice says so explicitly,
     // and every other test gets the ordinary case rather than a rejected promise from a missing method.
     envForcedSettings: vi.fn(async () => overrides.envForcedSettings ?? []),
+    takeDamagedSettingsNotice: vi.fn(async () => false),
+    revealDamagedSettings: vi.fn(async () => undefined),
     getModelCatalog: vi.fn(async (): Promise<ModelCatalogIpcResult> => overrides.modelCatalog ?? { ok: false, error: "catalog-unavailable" }),
     telemetryAllowedHosts: vi.fn(async () => overrides.telemetryAllowedHosts ?? ["localhost"]),
     onSettingsUpdated: vi.fn((handler: (settings: unknown) => void) => {

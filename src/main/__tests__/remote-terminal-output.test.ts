@@ -85,6 +85,23 @@ describe("terminal output on its way to another computer", () => {
     expect(text.length).toBeLessThanOrEqual(MIB + 2);
   });
 
+  it("shows a page that comes back no more than the end, also when nothing was cut before", () => {
+    const { output, print, shown, open } = setup();
+    open("one");
+    output.disconnect();
+    const lines = Array.from({ length: 1536 }, (_, line) => `${String(line).padStart(1022, "0")}\n`);
+    for (const line of lines) print("one", line);
+    output.connect(0);
+    for (let turn = 0; turn < 20; turn += 1) {
+      vi.advanceTimersByTime(10);
+      output.acknowledge(1_000);
+    }
+    const printed = lines.join("");
+    const kept = printed.slice(-MIB);
+    expect(printed.length).toBeGreaterThan(MIB);
+    expect(shown("one") === `\x1bc${kept.slice(kept.indexOf("\n") + 1)}`).toBe(true);
+  });
+
   it("sends nothing twice that the answer to the page already holds", () => {
     const { output, sent, print, shown } = setup();
     print("one", "before the page asked");

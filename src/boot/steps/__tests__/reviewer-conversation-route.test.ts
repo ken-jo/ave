@@ -19,6 +19,7 @@ import { getLlmVendorSettings, llmVendorModelOptions } from "../../../shared/llm
 import { systemSubagentRouteIdentity } from "../../../shared/system-subagent-model.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { wireReviewerAndPermissions } from "../reviewer-permission-wiring.js";
+import { answeredModelList } from "../../../shared/__tests__/fake-llm-settings.js";
 
 const wired = vi.hoisted(() => ({
   sent: [] as Array<{ vendor: string; model: string }>,
@@ -79,6 +80,7 @@ it.each([
     const llm = structuredClone(DEFAULT_SETTINGS.llm);
     llm.provider = "openai";
     llm.vendors.openai = { ...getLlmVendorSettings(llm.vendors, "openai"), model: "chat-in-settings" };
+    llm.modelListCache = { ...answeredModelList("openai"), ...answeredModelList("claude", undefined, undefined, "conversation-model") };
     const ownModel = llmVendorModelOptions("gemini")[0];
     const ownRoute = systemSubagentRouteIdentity(llm, "gemini");
     const conversationDestination = systemSubagentRouteIdentity(llm, "claude");

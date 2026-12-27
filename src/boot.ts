@@ -54,6 +54,8 @@ import { configureHostExecutable, configureHostResources, getConfiguredHostResou
 import { CHANNELS } from "./contract/app-contract.js";
 import { basename, join, resolve } from "node:path";
 import { sweepOrphanUninstallDirs } from "./plugins/orphan-uninstall-sweeper.js";
+import { sweepLeftoverStageDirs } from "./plugins/leftover-stage-sweeper.js";
+import { isHostInstanceLockHeld } from "./main/host-instance-lock.js";
 import { sweepAgentPluginData } from "./marketplace/content/agent-plugin-data-retirement.js";
 import { migratePluginHostStorage, sweepPluginSocketDiscardDirs } from "./plugins/plugin-storage-layout.js";
 import { preparePluginRegistryForBoot } from "./plugins/plugin-boot-recovery.js";
@@ -451,6 +453,14 @@ export async function bootstrap(
   // Agent plugins' data directories are tombstoned the same way at runtime.
   await sweepAgentPluginData(join(aveHome(), "packages", "ledger.json"), () => settingsService.getSavedMarketplaceContentSelection())
     .catch((err) => log.warn("boot: agent-plugin data tombstone sweep failed (non-fatal): %s", (err as Error).message));
+  // Before the tombstone sweep, which deletes the stages this one may only rename.
+  // MCP server packages hold only `server/`, so their stages are never renamed and need no tombstone sweep.
+  const stageRemovals: (() => Promise<void>)[] = [];
+  for (const installRoot of [sweeperPluginPaths.pluginsRoot, join(aveHome(), "mcp")]) {
+    await sweepLeftoverStageDirs(installRoot, isHostInstanceLockHeld)
+      .then((startRemoval) => stageRemovals.push(startRemoval))
+      .catch((err) => log.warn("boot: leftover install stage sweep failed (non-fatal): %s", (err as Error).message));
+  }
   // Awaited, not fired and forgotten: tombstones are deleted only before any
   // confined process can run, and plugin start (below) begins that phase
   // (lib/confined-process-phase.ts).
@@ -706,6 +716,8 @@ export async function bootstrap(
   ctx.routinesScheduler = routinesScheduler;
 
   await setupWorkBoard(ctx);
+  // In the background, and after the last boot step that lists the plugins folder: the board copy above.
+  for (const startRemoval of stageRemovals) void startRemoval();
   await setupWorkflowStores(ctx, workspaceSessionStores);
   await setupMarketplace(ctx);
   // Before cleanup replay and plugin startup: uninstall events must reach the

@@ -4,42 +4,11 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildE2eBaseSettings, buildLlmSettings, builtMainExists, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { startScriptedModel, type ScriptedStep } from "./scripted-model.js";
-import { TEST_IDS } from "../../../src/shared/test-ids.js";
 
 /**
  * Diff cards and keep/undo, driven by REAL tool calls: a scripted loopback model asks for write_file and
  * edit_file, the app runs them, and the cards are whatever the real tool results produce.
  */
-/**
- * Let the turn run to its final answer. A change to a file the model has just read is asked once, whatever the mode, so
- * each card is answered as the person would, after checking that it shows the requested change. Returns the cards as
- * "tool file".
- */
-async function allowUntil(page: Page, finalText: string): Promise<string[]> {
-  const done = page.getByText(finalText);
-  const dock = page.getByTestId(TEST_IDS.approvalDock).first();
-  const allow = dock.getByTestId(TEST_IDS.approveButton);
-  // "tool file" of the card on screen, or "" when there is none.
-  const shown = (): Promise<string> => dock.evaluateAll((nodes) => {
-    const card = nodes[0];
-    if (!card) return "";
-    const tool = card.querySelector("code")?.textContent ?? "";
-    const target = card.querySelector('[data-testid="approval-action-primary"]')?.textContent ?? "";
-    return `${tool.replace(/^builtin:/u, "")} ${target.split("/").pop() ?? ""}`;
-  });
-  const asked: string[] = [];
-  for (;;) {
-    await expect(done.or(allow).first()).toBeVisible({ timeout: 90_000 });
-    if (await done.isVisible()) return asked;
-    const card = await shown();
-    // A card that asks for an edit shows the change itself before the answer.
-    if (/^(?:edit_file|multi_edit) /u.test(card)) await expect(dock.getByTestId("approval-edit-diff")).toBeVisible();
-    asked.push(card);
-    await allow.click();
-    await expect.poll(shown, { timeout: 30_000 }).not.toBe(card);
-  }
-}
-
 const thirtyLines = Array.from({ length: 30 }, (_, index) => `line ${index + 1}\n`).join("");
 
 async function runScriptedTurn(steps: (directory: string) => ScriptedStep[], prepare: (directory: string) => void,
@@ -93,9 +62,8 @@ test("write and edit cards render the real tool results as numbered line diffs",
       writeFileSync(join(directory, "small.txt"), "before content\n");
     },
     async (page, directory, toolResults, app) => {
-      const asked = await allowUntil(page, "All three files are changed.");
-      // Both changes to existing files were asked.
-      expect(asked.filter((card) => !card.startsWith("read_file "))).toEqual(["edit_file lines.txt", "write_file small.txt"]);
+      // Allow mode asks nothing here, also after a read; a card would keep the final answer away.
+      await expect(page.getByText("All three files are changed.")).toBeVisible({ timeout: 90_000 });
       expect(readFileSync(join(directory, "lines.txt"), "utf8")).toContain("line twenty\n");
 
       // The model never receives file contents back from a write: the diff lives in the host's record.
@@ -195,7 +163,7 @@ test("the latest turn's changes can be undone per file and for the whole turn, w
       writeFileSync(join(directory, "small.txt"), "before content\n");
     },
     async (page, directory) => {
-      await allowUntil(page, "Both files are changed.");
+      await expect(page.getByText("Both files are changed.")).toBeVisible({ timeout: 90_000 });
       const summary = page.getByTestId("latest-turn-summary");
       await expect(summary.getByTestId("latest-turn-summary-file")).toHaveCount(2);
 

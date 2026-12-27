@@ -343,7 +343,7 @@ function selectsExecutionTarget(assignment: string): boolean {
 }
 
 // True when the git leaf (full argv, `argv[0] === "git"`) is read-only. Unconditionally-read subcommands pass immediately. Ambiguous subcommands (`config`, `tag`, `branch`, `remote`) are read-only ONLY when EVERY post-subcommand token is a flag listed in GIT_READ_ONLY_FLAGS — any non-flag operand or write-mode flag escalates to shell. Default-strict: unlisted subcommands (including `commit`, `push`, `merge`, …) are shell.
-function isReadOnlyGitLeaf(argv: readonly string[]): boolean {
+export function isReadOnlyGitLeaf(argv: readonly string[]): boolean {
   const sub = argv[1];
   if (typeof sub !== "string") return false;
   if (READ_ONLY_GIT_SUBCOMMANDS.has(sub)) {

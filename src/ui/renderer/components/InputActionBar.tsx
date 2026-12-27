@@ -39,6 +39,7 @@ import type { ShortcutId } from "../../../shared/shortcuts.js";
 import { useConversationShellRoute } from "../hooks/use-conversation-shell-route.js";
 import { ShellTaskCommands, ShellTasksScope, useShellTasks } from "./ShellTasksPanel.js";
 import { MODEL_CHOOSER_SECTION, MODEL_PROVIDERS_SECTION, requestSettingsSection } from "../utils/app-shell-requests.js";
+import type { ChatSetup } from "../utils/chat-setup.js";
 import { handleModelPickerRequests, modelPickerPresenceKey } from "../utils/model-picker-request.js";
 import { OnboardingSurfaceVisibilityContext, useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 
@@ -60,7 +61,7 @@ export interface InputActionBarProps {
   onAttach: () => void | Promise<void>;
   attachDisabled: boolean;
 
-  attachDisabledReason?: "limit" | "no-api-key" | "subscription-unsupported" | "runtime-pending";
+  attachDisabledReason?: "limit" | ChatSetup | "subscription-unsupported" | "runtime-pending";
   attachDisabledSubscriptionProvider?: string;
   // Leading; role preset (persona). Chosen inside the command menu, as its first submenu; there is no button of its own.
   rolePresets: RolePreset[];
@@ -90,7 +91,7 @@ export interface InputActionBarProps {
 
 function attachButtonLabel(
   disabled: boolean,
-  reason: "limit" | "no-api-key" | "subscription-unsupported" | "runtime-pending",
+  reason: "limit" | ChatSetup | "subscription-unsupported" | "runtime-pending",
   subscriptionProvider?: string,
 ): string {
   if (!disabled) return t("inputActionBar.attachEnabled");
@@ -102,7 +103,9 @@ function attachButtonLabel(
       provider: subscriptionProvider ?? "subscription",
     });
   }
-  if (reason === "no-api-key") return t("inputActionBar.attachDisabledNoApiKey");
+  if (reason === "provider-withheld") return t("chatView.providerWithheldTitle");
+  if (reason === "model") return t("composerPlaceholder.modelMissing");
+  if (reason === "key") return t("inputActionBar.attachDisabledNoApiKey");
   return t("inputActionBar.attachDisabledLimit");
 }
 
@@ -307,7 +310,7 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
 interface AttachButtonProps {
   onAttach: () => void | Promise<void>;
   disabled: boolean;
-  disabledReason?: "limit" | "no-api-key" | "subscription-unsupported" | "runtime-pending";
+  disabledReason?: "limit" | ChatSetup | "subscription-unsupported" | "runtime-pending";
   disabledSubscriptionProvider?: string;
 }
 

@@ -35,6 +35,18 @@ describe("bootstrapStatusItem in the status indicator", () => {
     expect(handlers.onRetry).not.toHaveBeenCalled();
   });
 
+  it("says that Ave could not check the drive in time when that is why every install failed", async () => {
+    const late = { error: RAW, reason: "check-timeout" as const };
+    const { user, open, handlers } = renderStatus({ phase: "complete", installed: [], failed: [{ id: "meeting", ...late }, { id: "local-indexer", ...late }] });
+    const popover = await open();
+    expect(popover).toHaveTextContent("Ave가 드라이브를 제시간에 확인하지 못해 meeting, local-indexer 익스텐션을 설치하지 못했습니다.");
+    await user.click(screen.getByTestId("bootstrap-status-retry"));
+    expect(handlers.onRetry).toHaveBeenCalledOnce();
+    cleanup();
+    renderStatus({ phase: "complete", installed: [], failed: [{ id: "meeting", ...late }, { id: "local-indexer", error: RAW }] });
+    expect(screen.getByTestId("toolbar-status-indicator")).toHaveAccessibleName("익스텐션 설치 실패: 익스텐션 2개를 설치하지 못했습니다.");
+  });
+
   it("explains one failure first, retries only on request, and keeps the raw error behind details", async () => {
     const { user, open, handlers } = renderStatus({ phase: "complete", installed: [], failed: [{ id: "local-indexer", error: RAW }] });
     const pill = screen.getByTestId("toolbar-status-indicator");

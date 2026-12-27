@@ -128,7 +128,7 @@ describe("createRenderHtmlTool.execute", () => {
 
     expect(tool.description).toContain("현재 Ave 앱 테마 색상");
     expect(tool.description).toContain("hsl(var(--primary))");
-    expect(JSON.stringify(tool.toJsonSchema())).toContain("--background");
+    expect(tool.description).toContain("--background");
   });
 
   it("returns an isError result when html is empty/whitespace", async () => {

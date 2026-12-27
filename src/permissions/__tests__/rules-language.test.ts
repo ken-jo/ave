@@ -436,9 +436,7 @@ describe("AST shell matcher", () => {
     ]) {
       expect(evaluateShellRules(command, set), command).toMatchObject({ decision: null, analysisComplete: false });
     }
-    for (const command of ["bash -c 'rm x'", "sh -lc 'rm x'", "python3 -c 'import os'", "eval 'rm x'"]) {
-      expect(evaluateShellRules(command, set).decision, command).toBeNull();
-    }
+    expect(evaluateShellRules("python3 -c 'import os'", set).decision).toBeNull();
     // Without any deny/ask rule, the same input is simply not allowed.
     expect(evaluateShellRules("bash -c 'rm x'", rules({ allow: ["Bash(echo *)"] })).decision).toBeNull();
     // deny > ask: a deny match on a visible command is not demoted by hidden code.
@@ -458,15 +456,8 @@ describe("AST shell matcher", () => {
   it("keeps literal wrapper arguments under explicit visible restrictions", () => {
     const set = rules({ deny: ["Bash(rm *)"] });
     for (const command of [
-      "env sh -c 'rm x'",
-      "nohup bash -c 'rm x'",
-      "timeout 5 sh -c 'rm x'",
-      "xargs -I{} sh -c 'rm {}'",
-      "xargs -I {} sh -c 'rm {}'",
-      "sudo -u root bash -c 'rm x'",
       "env -S 'rm -rf x'",
       "su -c 'rm x'",
-      "busybox sh -c 'rm x'",
     ]) {
       expect(evaluateShellRules(command, set).decision, command).toBeNull();
     }
@@ -546,5 +537,27 @@ describe("bounded prefix suggestions", () => {
     expect(evaluateShellRules(command, rules({ allow: [pattern] })).decision).toBeNull();
     expect(evaluateShellRules(command, rules({ ask: [pattern] })).decision).toBe("ask");
     expect(evaluateShellRules(command, rules({ deny: [pattern] })).decision).toBe("deny");
+  });
+});
+
+describe("the fixed text given to a nested shell (owner decision 2026-12-25)", () => {
+  const written = ["bash -c 'rm x'", "sh -c 'rm x'", "sh -lc 'rm x'", "env sh -c 'rm x'", "bash -euo pipefail -c 'rm x'", "bash --rcfile f -c 'rm x'", "eval 'rm x'", "/bin/bash -c 'cd a && rm x'", "timeout 5 sh -c 'rm x'", "sudo -u root bash -c 'rm x'", "xargs -I{} sh -c 'rm {}'", "bash -c \"bash -c 'rm x'\"",
+    "if true; then bash -c 'rm x'; fi", "sh <<'EOF'\nrm x\nEOF", "bash -s <<EOF\necho a\nrm x\nEOF", "env sh <<'EOF'\nrm x\nEOF"];
+
+  it.each(written)("a deny rule judges it: %s", (command) => {
+    expect(evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] }))).toMatchObject({ decision: "deny", pattern: "Bash(rm *)" });
+  });
+
+  it("leaves other text, and text that no shell runs, alone", () => {
+    for (const command of ["bash -c 'echo hi'", "bash -c 'echo rm x'", "echo 'rm x'", "cat <<'EOF'\nrm x\nEOF", "sh script.sh <<'EOF'\nrm x\nEOF", "bash -c 'cat' <<'EOF'\nrm x\nEOF", "bash -c \"$X\"", "bash script.sh", "bash script.sh -c 'rm x'", "sh -e ./script.sh -c 'rm x'", "bash -euo pipefail script.sh -c 'rm x'"]) {
+      expect(evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision, command).toBeNull();
+    }
+  });
+
+  it("gives ask and allow rules nothing", () => {
+    for (const command of ["bash -c 'npm test'", "sh -c 'npm test'", "bash -c 'npm test && echo x'", "npm test; bash -c 'npm test'", "sh <<'EOF'\nnpm test\nEOF"]) {
+      for (const deny of [[], ["Bash(rm *)"]]) expect(evaluateShellRules(command, rules({ allow: ["Bash(npm test)", "Bash(npm *)", "Bash(echo *)"], deny })).decision, command).toBeNull();
+    }
+    for (const command of written.slice(0, 5)) expect(evaluateShellRules(command, rules({ ask: ["Bash(rm *)"] })).decision, command).toBeNull();
   });
 });

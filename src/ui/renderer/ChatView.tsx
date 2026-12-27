@@ -25,6 +25,7 @@ import { ConversationModelContext } from "./hooks/use-conversation-model.js";
 import { ModelPickLines } from "./components/ModelPickLine.js";
 import { captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./components/Composer.js";
 import { useSuggestedReplies } from "./hooks/use-suggested-replies.js";
+import { chatSetup } from "./utils/chat-setup.js";
 import { hasActiveSuggestedReplies } from "./utils/composer-placeholder.js";
 import type { PluginEntry } from "./types.js";
 import type { QuickAction } from "./components/command-actions.js";
@@ -219,7 +220,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const {
     entries, streaming, editBusy,
     question, appSource, draftIdentity, setQuestion, chatEndRef, currentSessionId, hidden,
-    hasApiKey, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix, composerFocusRequest = null,
+    hasApiKey, activeChatModel, onChooseModel, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix, composerFocusRequest = null,
     searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight, searchCase,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget, autoCompactEnabled,
     tpmLimit, tpmPct,
@@ -1044,7 +1045,23 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
             {transcriptEntries}
           </ContentSearchContext.Provider> : transcriptEntries}
           {trailingMemoryNotices.length > 0 ? renderMemoryNotices(trailingMemoryNotices) : null}
-          {givenJobs.map((job) => <GivenJobCard key={job.id} given={job} api={api.ownComputers} onUseResult={putJobResult} />)}
+          {givenJobs.map((job) => {
+            // Connected with a new key, the same computer has a new id.
+            const again = workChoice.workers.find(({ name, state, folders }) => name === job.computerName && state === "connected" && folders.some(({ id }) => id === job.folder.id));
+            return (
+              <GivenJobCard
+                key={job.id}
+                given={job}
+                worker={workChoice.workers.find(({ computerId }) => computerId === job.computerId)}
+                api={api.ownComputers}
+                onGiveAgain={again ? () => {
+                  chooseWorker(again.computerId, job.folder.id);
+                  setQuestion((draft) => draft ? `${job.text}\n\n${draft}` : job.text);
+                } : undefined}
+                onUseResult={putJobResult}
+              />
+            );
+          })}
         </>}
         chatEndRef={chatEndRef}
         streaming={streaming}
@@ -1102,6 +1119,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         givesWork={workChoice.worker !== null}
         emptyConversation={emptyConversation}
         onOpenSettings={onOpenSettings}
+        setup={chatSetup(activeChatModel, hasApiKey)}
+        onChooseModel={onChooseModel}
         workflowApi={workflowApi}
         api={api}
         currentSessionId={currentSessionId}

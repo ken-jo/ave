@@ -175,6 +175,19 @@ describe("the queue and the rows (§18.7.4, §18.7.5)", () => {
     await waitFor(() => expect(fake.market.applyUpdatesNow).toHaveBeenCalledOnce());
   });
 
+  it("shows why an update was refused without a count when the refusal used up no attempt", async () => {
+    const fake = fakeMarketplace({
+      sources: [team],
+      entries: [entry("team", "plugin", "meeting", { state: { state: "update", from: "1.0.0", to: "1.1.0" } })],
+      updateStatus: updateStatus({ packages: [pkg({ state: "failed", failure: { code: "PACKAGE_IN_USE", detail: { reason: "call", name: "Meeting" }, message: "held", attempts: 0 } })] }),
+    });
+    renderTab(fake);
+    const row = await screen.findByTestId("git-marketplace:updates:row:team:plugin:meeting");
+    expect(within(row).queryByTestId("git-marketplace:updates:attempts")).toBeNull();
+    fireEvent.click(within(row).getByTestId("git-marketplace:updates:details"));
+    expect(within(row).getByTestId("git-marketplace:updates:failure")).toHaveTextContent("아직 요청을 처리하고 있어");
+  });
+
   it("shows a failed update's attempts, its sentence behind Details, and retries through the review", async () => {
     const fake = fakeMarketplace({
       sources: [team],
@@ -721,6 +734,17 @@ describe("the update review's consent rows (§18.7.3)", () => {
     expect(within(sheet).getByTestId("git-marketplace:background-work:consent")).toHaveTextContent("위 작업은 이미 허용되어 있습니다.");
     expect(within(sheet).queryByTestId("background-work:new")).toBeNull();
     expect(within(sheet).getByTestId("git-marketplace:consent-unchanged")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["says when it asks about background work that an update adds to a switched-off extension", true],
+    ["says nothing about background work that an update of a switched-off extension does not add", false],
+  ])("%s", async (_name, adds) => {
+    const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
+    fake.market.planUpdate.mockResolvedValue({ ok: true, value: plan(adds ? { newBackgroundWorkAtSwitchOn: true } : {}) });
+    renderTab(fake);
+    const line = within(await openReview(fake)).queryByTestId("git-marketplace:background-work:at-switch-on");
+    expect(line?.textContent).toBe(adds ? "이 업데이트로 백그라운드 작업이 추가되면 익스텐션을 켤 때 허용할지 묻습니다." : undefined);
   });
 
   it("a code-free change is one row of non-code files and one Approve update that approves every changed component", async () => {

@@ -296,9 +296,18 @@ Use the protocol capability list to check availability.
 `spawnWorker` resolves only after the hello. A worker that writes anything else
 first, answers wrongly or never answers is stopped and the call rejects with
 `worker-control-failed`. Reusing the `workerId` of a worker that is still running or
-stopping rejects with `worker-already-running`. A worker's state directory is a sibling of your `data/`
+stopping rejects with `worker-already-running`. A worker whose `env` names a variable
+the host keeps for the launch (`PATH` everywhere, `SYSTEMROOT`, `WINDIR` and `SYSTEMDRIVE` on Windows) cannot start,
+and in a container neither can one that asks for its plugin's `data/` as a write root, for anything inside it, or
+for a folder above one of the plugin's own paths: the call rejects with `worker-not-launchable`, before the user is asked. Its message is written for the user, and a
+retry changes nothing. A worker's state directory is a sibling of your `data/`
 directory: your plugin process cannot write it, and a worker that kept its state in
 `data/` must rebuild it in the state directory.
+
+On Windows, a worker or local tool server whose read is waiting on standard input can block while it loads some
+native libraries: a C runtime call on descriptor 0 waits for that read, so the first answer comes only when another
+request arrives. Before loading anything, duplicate descriptor 0, read requests from the copy, and point descriptor 0
+at the null device.
 
 ## UI Extensions
 

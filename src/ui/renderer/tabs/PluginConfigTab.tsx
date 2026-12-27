@@ -376,9 +376,11 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     }
   }, []);
 
+  const selectedActive = plugins.find((plugin) => plugin.id === selectedId)?.active;
+  // A switched-off extension has no components to approve; switching it on reads them.
   useEffect(() => {
-    void refreshContributionTrust(selectedId);
-  }, [refreshContributionTrust, selectedId]);
+    void refreshContributionTrust(selectedActive === false ? null : selectedId);
+  }, [refreshContributionTrust, selectedId, selectedActive]);
 
   const handleContributionTrust = useCallback(async (
     row: PluginContributionTrustRow,
@@ -1071,7 +1073,17 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1">
                       <h3 className="min-w-0 break-words text-body-sm font-semibold">{selectedPlugin.name}</h3>
-                      {selectedPlugin.loadStatus && (
+                      {selectedPluginStopping ? (
+                        <span
+                          data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
+                          className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
+                        >
+                          {/* Mounted only while stopping, so a screen reader announces the change. */}
+                          <span role="status" data-testid={`plugin-config:stopping:${selectedPlugin.id}`}>
+                            {t("pluginConfigTab.statusStopping")}
+                          </span>
+                        </span>
+                      ) : selectedPlugin.loadStatus && (
                         selectedPlugin.loadStatus === "loaded" ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
@@ -1079,12 +1091,12 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           >
                             {t("pluginConfigTab.statusLoaded")}
                           </span>
-                        ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.stopping || selectedPlugin.enableKept ? (
+                        ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.enableKept ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
                             className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
                           >
-                            {t(selectedPlugin.stopping || selectedPlugin.enableKept
+                            {t(selectedPlugin.enableKept
                               ? "pluginConfigTab.statusStopping"
                               : selectedPlugin.restarting ? "pluginConfigTab.statusRestarting" : "pluginConfigTab.statusPreparing")}
                           </span>
@@ -1116,15 +1128,6 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {selectedPluginStopping && (
-                      <span
-                        role="status"
-                        data-testid={`plugin-config:stopping:${selectedPlugin.id}`}
-                        className="text-micro text-muted-foreground"
-                      >
-                        {t("pluginConfigTab.stopping")}
-                      </span>
-                    )}
                     {selectedPlugin.enableKept && !selectedPluginStopping && (
                       <span
                         role="status"
@@ -1209,7 +1212,18 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                   </p>
                 ) : null}
 
-                {selectedPlugin.loadStatus === "failed" && (
+                {selectedPlugin.endedAtStopLimit ? (
+                  <p
+                    data-testid={`plugin-config:ended-at-stop-limit:${selectedPlugin.id}`}
+                    role="status"
+                    className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+                  >
+                    {t("pluginConfigTab.endedAtStopLimit")}
+                    {selectedPlugin.loadStatus === "failed" ? ` ${t("pluginConfigTab.endedAtStopLimitSwitch")}` : ""}
+                  </p>
+                ) : null}
+
+                {selectedPlugin.loadStatus === "failed" && !selectedPlugin.endedAtStopLimit && (
                   <div
                     data-testid={`plugin-config:doctor-panel:${selectedPlugin.id}`}
                     className="rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-subtle) px-3 py-2"

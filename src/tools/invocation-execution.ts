@@ -4,9 +4,10 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
 import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-executable-guard.js";
-import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
+import { sessionAuthorityWithheld, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
+import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
 import type { ToolAuditTerminationReason } from "./executor-contract.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, otherPrincipalFloor, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
@@ -36,6 +37,7 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
+import { isCanonicalPowerShellTool } from "./shell-tools.js";
 import { browserActionToolOf, browserApprovalCardFacts, isBrowserActionTool, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
@@ -61,7 +63,7 @@ import { t } from "../i18n/index.js";
 import { fileTargetSealFailureKey, type TargetSeal } from "../permissions/target-seal.js";
 import { createLogger } from "../lib/logger.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
-import type { Tool } from "./base.js";
+import { unknownFieldNote, withInputNote, type Tool } from "./base.js";
 import type { RuntimePlugin } from "../plugins/types.js";
 import type { HookRunner } from "../hooks/hook-runner.js";
 import { HookInputMutationRequest } from "../hooks/hook-influence.js";
@@ -255,6 +257,8 @@ export interface ExecutionStageContext {
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
   checkToolResult: ExecuteOptions["checkToolResult"];
+  /** Without the switch-off of the called extension: a result that is back is still checked to the end. */
+  turnAbortSignal: AbortSignal | undefined;
   toolResultTokenCap: ExecuteOptions["toolResultTokenCap"];
   toolOutputCaptureFactory?: ExecuteOptions["toolOutputCaptureFactory"];
   executionCwd: string;
@@ -331,6 +335,7 @@ export async function executeAuthorizedToolInvocation(
     a2aCausalContext,
     toolResultChunkReader,
     checkToolResult,
+    turnAbortSignal,
     toolResultTokenCap: requestedToolResultTokenCap,
     toolOutputCaptureFactory,
     executionCwd,
@@ -516,6 +521,7 @@ export async function executeAuthorizedToolInvocation(
   let handlerRefused = false;
   let uiPayload: import("../mcp/types.js").McpUiPayload | undefined;
   let rawResult: unknown;
+  let onlyFileReads = false;
   let image: ToolResultImage | undefined;
   let effectUnanswered: PermissionCheckResult | undefined;
   let effectNoApprover = false;
@@ -850,6 +856,8 @@ export async function executeAuthorizedToolInvocation(
   };
   const executionContext: ToolExecutionContext = {
     cwd: executionCwd,
+    ...(tool.source === "builtin" && tool.name === "agent_spawn" && invocationPermissionContext.conversationAnswers && !sessionAuthorityWithheld(sessionId)
+      ? { conversationAnswers: invocationPermissionContext.conversationAnswers } : {}),
     ...(invocationPermissionContext.newRepositories?.controls.length ? { newRepositories: invocationPermissionContext.newRepositories.controls } : {}),
     ...(canonicalBrowser ? {
       authorizeBrowserSite: async (url: string, lifecycleSignal?: AbortSignal): Promise<void> => {
@@ -1311,7 +1319,7 @@ export async function executeAuthorizedToolInvocation(
       ? classifyCurrentRule() : undefined;
     // A forced card is graded for display only: it carries the verdict, never a rule basis.
     const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !permissionResult.pipelineRequest?.userOwnedSurface
-      ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode)) : undefined;
+      ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode), permissionResult.pipelineRequest?.competingFloor?.code) : undefined;
     const readjudicationAssessment = source === "plugin" && context.pluginRuntimeInstance !== undefined &&
       permissionResult.forceModal !== true && !evaluationContext.headless &&
       !permissionResult.pipelineRequest?.userOwnedSurface &&
@@ -1339,7 +1347,7 @@ export async function executeAuthorizedToolInvocation(
       ownerUnattended: invocationPermissionContext.ownerUnattended === true,
       ...(approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) ? { target: approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) } : {}),
           ...approvalTargetAbsence(toolUse.name, source, approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode), executionCwd),
-      ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell",
+      ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell", shell: invocationCategory === "shell", commandText: { command: finalInput.command, powerShell: isCanonicalPowerShellTool(tool) },
         externalContentNote: hostTerminalFacts.hostTerminal?.afterExternalContent === true,
             surfaceReviewFallback: userOwnedSurfaceCardFacts(permissionResult).userOwnedSurfaceReviewFallback === true }),
       sensitivePathPattern, evaluationContext,
@@ -1390,7 +1398,7 @@ export async function executeAuthorizedToolInvocation(
       userOwnedSurface: undefined, userOwnedSurfaceReviewFallback: undefined, reasonCode: undefined,
       ...browserApprovalCardFacts(tool, approvalMemory),
       reason: approvalReasonPrefix ? `${approvalReasonPrefix} ${permissionResult.reason}` : permissionResult.reason,
-      ...approvalReasonFields(permissionResult, { fileTarget: false, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true,
+      ...approvalReasonFields(permissionResult, { fileTarget: false, shell: invocationCategory === "shell", commandText: { command: finalInput.command, powerShell: isCanonicalPowerShellTool(tool) }, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true,
         surfaceReviewFallback: lateSurfaceFacts.userOwnedSurfaceReviewFallback === true }),
       ...(permissionResult.forceModal ? {
         forceExplicit: true as const, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false,
@@ -1511,6 +1519,7 @@ export async function executeAuthorizedToolInvocation(
     if (context.refreshApprovedInvocation && !await context.refreshApprovedInvocation()) throw new Error("Approval authority expired");
     // Rule "Work after reading" lets the command start; a host it then contacts is decided with the floor of the turn.
     const liftedFloor = invocationPermissionContext.onlyFileReads
+      || permissionResult?.pipelineRequest?.shellConversationGranted && invocationPermissionContext.trustOrigin === "file-content"
       ? otherPrincipalFloor("This principal requires local approval for the action.", invocationPermissionContext.floorFromFileReads) : undefined;
     // Only a contained start keeps outside content away until a network contact reports it.
     if (commandRoute !== undefined && commandRoute.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();
@@ -1528,6 +1537,7 @@ export async function executeAuthorizedToolInvocation(
               ...(invocationPermissionContext.onOtherCommandContent ? { onNetworkContact: invocationPermissionContext.onOtherCommandContent } : {}),
               approvalSurface: invocationPermissionContext.approvalSurface,
               unattributedApproval: invocationPermissionContext.unattributedApproval,
+              ...(permissionResult?.pipelineRequest?.ownExtensionPage ? { ownExtensionPage: true as const } : {}),
               toolName: toolUse.name,
               toolUseId: toolUse.id,
               ...(sessionId === undefined ? {} : { sessionId }),
@@ -1690,7 +1700,9 @@ export async function executeAuthorizedToolInvocation(
     });
     indeterminateSettlementTracked = true;
   }
-  const effectPermissionRefusal = effectApprovalRefusal === undefined ? undefined
+  const switchedOff = !outcome.ok && outcome.reason === "user-abort" && isExtensionSwitchedOffAbort(abortSignal?.reason);
+  // The switch-off also withdraws a card of the running call; that is no refusal of its own.
+  const effectPermissionRefusal = effectApprovalRefusal === undefined || switchedOff && effectApprovalRefusal.kind === "host-refused" ? undefined
     : effectApprovalRefusal.kind === "denied" ? refusal(effectApprovalRefusal.fresh.reason, RULE_PROVENANCE)
     : refusal(effectApprovalRefusal.reason, effectApprovalRefusal.kind === "person-denied" ? effectApprovalRefusal.provenance : HOST_PROVENANCE);
   if (effectNoApprover && effectApprovalRefusal?.kind !== "person-denied") {
@@ -1729,6 +1741,7 @@ export async function executeAuthorizedToolInvocation(
     if (result.image) {
       image = result.image;
     }
+    onlyFileReads = source === "builtin" && result.onlyFileReads === true;
     const browserPreview = source === "builtin" ? parseBrowserPreviewImage(result.browserPreview) : null;
     if (browserPreview) meta.browserPreview = browserPreview;
     if (isError) terminationReason = "error";
@@ -1765,7 +1778,8 @@ export async function executeAuthorizedToolInvocation(
             seconds: String(Math.round(effectiveCeilingMs / 1000)),
           })
         : outcome.reason === "user-abort"
-          ? approvalCancellationContent ?? t("be_executor.toolExecutionCancelled")
+          ? switchedOff ? t(handlerAdmissionBlocked ? "be_executor.extensionSwitchedOffBeforeRun" : "be_executor.extensionSwitchedOff")
+            : approvalCancellationContent ?? t("be_executor.toolExecutionCancelled")
           : outcome.error.message || t("be_executor.toolExecutionUnknownError");
     if (cancellationSettlement) {
       // Only the settled output/error is diagnostic text. In particular, a
@@ -1954,7 +1968,7 @@ export async function executeAuthorizedToolInvocation(
 
   // The safety filter reads what the tool brought back before hooks, history and the model do. It decides nothing about the call.
   const isToolText = settledToolDetail !== undefined || (!isRefusalText && interruptionReason === undefined);
-  const checked = isToolText ? await checkToolResult?.({ name: toolUse.name, input: finalInput, content, tokenCap: resultTokenCap, signal: abortSignal }) : undefined;
+  const checked = isToolText ? await checkToolResult?.({ name: toolUse.name, input: finalInput, content, tokenCap: resultTokenCap, signal: turnAbortSignal }) : undefined;
   if (checked) {
     meta.safetyFilter = checked.mark;
     if (checked.content !== undefined) {
@@ -2082,6 +2096,9 @@ export async function executeAuthorizedToolInvocation(
   }
 
   const contentBeforeFeedback = content;
+  // Extension and MCP servers judge their own input, and the browser tools refuse a field they do not have.
+  const fieldNote = tool.source === "builtin" && !isCanonicalBrowserTool(tool) ? unknownFieldNote(tool, toolUse.input) : undefined;
+  if (fieldNote !== undefined) content = withInputNote(tool, content, fieldNote);
   if (postFeedback) content = `${content}\n\n[Hook Feedback]\n${postFeedback}`;
   if (scriptPost.results.length > 0 && scriptPost.decision === "deny") {
     content = `${content}\n\n[Script Hook Feedback]\n${scriptPost.reason}`;
@@ -2172,6 +2189,7 @@ export async function executeAuthorizedToolInvocation(
     ...(hostRefused && { hostRefused: true }),
     ...(uiPayload && { uiPayload }),
     ...(rawResult !== undefined && { rawResult }),
+    ...(onlyFileReads && { onlyFileReads: true }),
     ...(image && { image }),
     ...(outputArtifact ? { outputArtifact } : {}),
     durationMs,

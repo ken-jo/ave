@@ -9,6 +9,7 @@ import type { SubscriptionProviderView } from "../../tabs/SubscriptionProvidersS
 import {
   apiModelOption,
   apiModelOptions,
+  apiRowRequiresApiKey,
   configuredApiRoutes,
   favoriteModelOptions,
   modelListStatesFromCache,
@@ -71,6 +72,14 @@ function planView(id: SubscriptionRuntimeId, status?: SubscriptionProviderView["
   };
 }
 const CONNECTED = { runtime: "ready", connection: "connected" } as const;
+
+describe("apiRowRequiresApiKey", () => {
+  it("does not take a preset that is not installed for the keyless generic endpoint", () => {
+    const catalog = { vendors: { "openai-compatible": { baseUrl: "http://127.0.0.1:4000/v1" } }, presets: new Map() };
+    expect(apiRowRequiresApiKey(catalog, { apiVendorId: "openai-compatible" })).toBe(false);
+    expect(apiRowRequiresApiKey(catalog, { apiVendorId: "openai-compatible", presetId: "gone-router" })).toBe(true);
+  });
+});
 
 describe("offered API models", () => {
   it("leaves out a retired or deprecated model, saved or pinned", () => {

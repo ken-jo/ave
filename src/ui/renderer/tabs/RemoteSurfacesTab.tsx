@@ -12,9 +12,10 @@ import {
 import { ConnectionList } from "./ConnectionList.js";
 import { Row, Rows } from "./connection-rows.js";
 import { GrantWorkDialog } from "./GrantWorkDialog.js";
-import { AddComputerDialog, EnvironmentRequestCard, PairingRequestCard } from "./OwnComputerPairing.js";
+import { AddComputerDialog, EnvironmentRequestCard, PairedByKeyCard, PairingRequestCard } from "./OwnComputerPairing.js";
 import { TailnetAccessContent } from "./TailnetAccessContent.js";
-import { countConnections, useConnections } from "./use-connections.js";
+import { countConnections, isOverNgrok, isOverTailscale, useConnections } from "./use-connections.js";
+import { ConnectByKeyDialog, useKeyLeft, WorkKeyDialog } from "./WorkKeyDialogs.js";
 import type { AveApi } from "../types.js";
 import type { TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
 
@@ -113,7 +114,9 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
   const [expandedRowIds, setExpandedRowIds] = useState<readonly string[]>([]);
   const [tab, setTab] = useState<ConnectionTab>("manage");
   const [adding, setAdding] = useState(false);
-  const [granting, setGranting] = useState(false);
+  const [workDialog, setWorkDialog] = useState<"grant" | "new-key" | "reopen" | "key" | "connect" | null>(null);
+  /** What the last key of this visit releases, for the one after it. */
+  const [keyFolders, setKeyFolders] = useState<readonly string[]>([]);
   const { connections, failed, refresh, change } = useConnections(api);
   const [readings, setReadings] = useState<HostSurfaceReadings>(UNREAD);
 
@@ -196,10 +199,40 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
     wasAsking.current = isAsking;
   }, [connections, isAsking, paired]);
 
+  const ngrok = computers?.ngrok ?? null;
+  const key = ngrok?.key ?? null;
+  const keyLeft = useKeyLeft(key?.until ?? null);
+  // The key on show was used: who came with it is above the tabs, and in the list.
+  const moved = ngrok?.moved ?? [];
+  const hasConnected = computers?.incoming.some(isOverNgrok) ?? false;
+  const [isRenewing, setIsRenewing] = useState(false);
+  const renewKey = async () => {
+    setIsRenewing(true);
+    if (!await change(() => api.ownComputers.newNgrokKey(null))) return;
+    await refresh();
+    setWorkDialog("key");
+  };
+  const movedCount = moved.length;
+  const movedBefore = useRef(movedCount);
+  useEffect(() => {
+    if (movedCount < movedBefore.current && isRenewing && workDialog === "key") setWorkDialog(null);
+    movedBefore.current = movedCount;
+  }, [movedCount, isRenewing, workDialog]);
+  const newcomers = computers?.incoming.filter(({ isNew }) => isNew) ?? [];
+  const newcomerCount = newcomers.length;
+  const newcomersBefore = useRef(newcomerCount);
+  useEffect(() => {
+    if (newcomerCount > newcomersBefore.current && workDialog === "key") {
+      setWorkDialog(null);
+      setTab("manage");
+    }
+    newcomersBefore.current = newcomerCount;
+  }, [newcomerCount, workDialog]);
+
   const counts = connections === null ? { remote: 0, work: 0, other: 0 } : countConnections(connections);
   const request = computers?.request ?? null;
   const environmentRequest = computers?.environmentRequest ?? null;
-  const canPermit = computers?.incoming.filter(({ id }) => !computers.work.some(({ computerId }) => computerId === id)) ?? [];
+  const canPermit = computers?.incoming.filter(isOverTailscale).filter(({ id }) => !computers.work.some(({ computerId }) => computerId === id)) ?? [];
   const openTab = (next: ConnectionTab) => {
     setTab(next);
     void refresh();
@@ -238,6 +271,22 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
           onDecline={() => change(() => api.ownComputers.declineEnvironment(environmentRequest.id))}
         />
       ) : null}
+      {moved.length > 0 ? (
+        <section aria-labelledby="own-computer-moved" className="grid gap-3 rounded-lg bg-card p-4 text-body-sm shadow-(--depth-plane)" data-testid="own-computer-moved">
+          <h3 id="own-computer-moved" className="font-semibold">{t("connections.movedTitle")}</h3>
+          <p role="status">{t("connections.movedText", { names: moved.join(", ") })}</p>
+          <div><Button type="button" size="sm" onClick={() => { void renewKey(); }} data-testid="renew-work-key">{t("connections.newKey")}</Button></div>
+        </section>
+      ) : null}
+      {newcomers.map((computer) => (
+        <PairedByKeyCard
+          key={computer.id}
+          computer={computer}
+          onSeen={() => change(() => api.ownComputers.noticedNgrok(computer.id))}
+          onCut={() => change(() => api.ownComputers.cut(computer.id))}
+        />
+      ))}
+      {connections !== null && computers === null ? <p role="alert" className="text-body-sm text-destructive">{t("connections.unavailable")}</p> : null}
       {failed ? <p role="alert" className="text-body-sm text-destructive">{t("ownComputers.changeFailed")}</p> : null}
       <Tabs value={tab} onValueChange={(next) => openTab(next as ConnectionTab)}>
         <TabsList aria-label={t("settingsContent.tabRemoteSurfaces")} className="h-auto max-w-full flex-wrap justify-start">
@@ -247,15 +296,15 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
         {/* Drawn before the first answer: a link to this page looks for its anchor at once. */}
         {panel("manage", (
           <div data-settings-section="remote-own-computers" tabIndex={-1} className="outline-none">
-            {connections ? <ConnectionList api={api} connections={connections} change={change} onAddRemote={() => openTab("remote")} onAddWork={() => openTab("work")} onOpenOther={() => openTab("other")} /> : null}
+            {connections ? <ConnectionList api={api} connections={connections} change={change} onAddRemote={() => openTab("remote")} onAddWork={() => openTab("work")} onOpenThis={() => setWorkDialog("reopen")} onEnterKey={() => setWorkDialog("connect")} onOpenOther={() => openTab("other")} /> : null}
           </div>
         ))}
 
         {panel("remote", (
           <SettingsSection data-settings-section="remote-environment" title={t("connections.remoteTitle")} description={t("connections.remoteDescription")}>
             <div className="flex flex-col gap-3">
-              {connections ? <Rows>
-                {computers?.available ? (
+              {computers ? <Rows>
+                {computers.tailscale && computers.available ? (
                   <Row name={t("connections.addComputerRow")} detail={t("connections.addComputerHint")}>
                     <Button type="button" size="sm" variant="outline" onClick={() => { setAdding(true); void refresh(); }} data-testid="own-computers-add">{t("ownComputers.add")}</Button>
                   </Row>
@@ -280,15 +329,21 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
           </SettingsSection>
         ))}
 
-        {/* The second way to reach a computer gets its rows in this section, and its choice in GrantWorkDialog. */}
         {panel("work", (
           <SettingsSection data-settings-section="remote-work" title={t("connections.workTitle")} description={t("connections.workDescription")}>
             <div className="grid gap-3">
-              {connections ? <Rows>
-                <Row name={t("connections.giveRow")} detail={t("connections.giveHint")} />
-                <Row name={t("connections.takeRow")} detail={t(canPermit.length > 0 ? "connections.takeHint" : computers?.incoming.length ? "connections.takeAllPermitted" : "connections.takeNeedsRemote")}>
-                  {canPermit.length > 0 ? <Button type="button" size="sm" variant="outline" onClick={() => setGranting(true)} data-testid="grant-work">{t("connections.grant")}</Button> : null}
+              {computers ? <Rows>
+                <Row name={t("connections.giveRow")} detail={t(ngrok ? "connections.giveHintKey" : "connections.giveHint")}>
+                  {ngrok ? <Button type="button" size="sm" variant="outline" onClick={() => setWorkDialog("connect")} data-testid="enter-work-key">{t("connections.enterKey")}</Button> : null}
                 </Row>
+                <Row name={t("connections.takeRow")} detail={t(ngrok || canPermit.length > 0 ? "connections.takeHint" : computers.incoming.length ? "connections.takeAllPermitted" : "connections.takeNeedsRemote")}>
+                  {ngrok || canPermit.length > 0 ? <Button type="button" size="sm" variant="outline" onClick={() => { setKeyFolders([]); setWorkDialog("grant"); }} data-testid="grant-work">{t("connections.grant")}</Button> : null}
+                </Row>
+                {key && keyLeft ? (
+                  <Row name={t("connections.keyWaiting")} detail={t("connections.keyLeft", { left: keyLeft })} way="ngrok">
+                    <Button type="button" size="sm" variant="outline" onClick={() => setWorkDialog("key")} data-testid="show-work-key">{t("connections.showKey")}</Button>
+                  </Row>
+                ) : null}
               </Rows> : null}
               {listed(counts.work)}
             </div>
@@ -320,15 +375,49 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
       </Tabs>
 
       <AddComputerDialog api={api} available={computers?.available ?? null} asking={computers?.asking ?? null} open={adding} onOpenChange={setAdding} change={change} />
-      {granting && computers ? (
+      {workDialog === "connect" ? (
+        <ConnectByKeyDialog
+          connect={api.ownComputers.connectNgrok}
+          onConnected={() => {
+            setWorkDialog(null);
+            openTab("manage");
+          }}
+          onClose={() => setWorkDialog(null)}
+        />
+      ) : null}
+      {workDialog === "key" ? (
+        <WorkKeyDialog
+          keyLine={key}
+          hasConnected={hasConnected}
+          onNewKey={() => { if (isRenewing) void renewKey(); else setWorkDialog("new-key"); }}
+          onDrop={() => {
+            setWorkDialog(null);
+            void change(() => api.ownComputers.dropNgrokKey());
+          }}
+          onClose={() => setWorkDialog(null)}
+        />
+      ) : null}
+      {(workDialog === "grant" || workDialog === "new-key" || workDialog === "reopen") && computers ? (
         <GrantWorkDialog
+          own={api.ownComputers}
+          ngrok={ngrok}
+          hasConnected={hasConnected}
+          purpose={workDialog}
+          folders={keyFolders}
+          refresh={refresh}
+          onKey={(folderIds) => {
+            setKeyFolders(folderIds);
+            setIsRenewing(false);
+            // The key is in the next answer; without it the dialog would say that it is over.
+            void refresh().then(() => setWorkDialog("key"));
+          }}
           computers={canPermit}
           projects={computers.projects}
-          onClose={() => setGranting(false)}
+          onClose={() => setWorkDialog(null)}
           onAllow={async (computerId, folderIds) => {
             const result = await api.ownComputers.allowWork(computerId, folderIds).catch(() => null);
             if (result?.ok !== true) return false;
-            setGranting(false);
+            setWorkDialog(null);
             openTab("manage");
             return true;
           }}

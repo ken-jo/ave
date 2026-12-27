@@ -142,6 +142,8 @@ export interface ComposerProps {
   onSendOtherMode?: () => void;
 
   disabled?: boolean;
+  /** Enter on a written draft while `disabled`: leads to what is missing. The draft stays. */
+  onEnterWhileDisabled?: () => void;
   /** An approval card stands over the composer: its menus close and a drop is refused, so nothing changes the hidden draft. */
   covered?: boolean;
   /** Pause editing while the host is changing the conversation that owns this field. */
@@ -235,6 +237,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onSend,
     onSendOtherMode,
     disabled = false,
+    onEnterWhileDisabled,
     covered = false,
     textareaDisabled = false,
     readOnly = false,
@@ -900,6 +903,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         }
 
         e.preventDefault();
+        if (disabled && text.trim() !== "") onEnterWhileDisabled?.();
         if (disabled || sendDisabled) return;
         if (onSendOtherMode && matchesShortcut("composer.sendOtherMode", e)) onSendOtherMode();
         else onSend(captureUserKeyboardIntent());
@@ -909,6 +913,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       isInputLocked,
       captureUserKeyboardIntent,
       disabled,
+      onEnterWhileDisabled,
       sendDisabled,
       onSend,
       onSendOtherMode,

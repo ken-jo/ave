@@ -12,7 +12,7 @@ import { MemoryManager } from "../../memory/memory-manager.js";
 import { turnInflightPath } from "../../memory/session-turn-journal.js";
 import * as journalStorage from "../../memory/session-turn-journal.js";
 import * as atomicFile from "../../lib/atomic-file.js";
-import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
+import { answeredModelList, fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import { historyToEntries, interruptedTurnOffer } from "../../ui/renderer/utils/history.js";
@@ -546,6 +546,7 @@ describe("mid-stream durability", () => {
 
   it("aborts a held request when opt-out is saved and makes no further attempt", async () => {
     const settingsService = new SettingsService({ userDataPath: dir, encryption: unavailableSecretEncryption });
+    await settingsService.patch({ llm: { modelListCache: answeredModelList(settingsService.get("llm").provider) } });
     const started = signal();
     const fail = signal();
     const provider = new ScriptedProvider([[
@@ -589,6 +590,7 @@ describe("mid-stream durability", () => {
     llm.vendors[vendor] = { ...getLlmVendorSettings(llm.vendors, vendor), model, baseUrl, catalogModel: "azure/gpt-5.4-mini" };
     const route = systemSubagentRouteIdentity(llm, vendor);
     if (!route) throw new Error("Missing fixture deployment route");
+    llm.modelListCache = answeredModelList(llm.provider);
     llm.compactionModelSelection = { vendor, model, route };
     await settingsService.set("llm", llm);
     const llmFetch = vi.fn<typeof fetch>(async () => Response.json({

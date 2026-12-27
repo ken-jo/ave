@@ -13,6 +13,8 @@ import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-l
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import { resolveTrustedRegistryManifestPath } from "./registry-manifest-trust.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
+import { isTransientFsLockError } from "../lib/transient-fs-lock-retry.js";
+import { sleep } from "../shared/abortable-deadline.js";
 
 export function resolveExtensionInstall(registry: PluginRegistry, name: string) {
   const selected = registry.plugins.find((entry) => entry.id === name);
@@ -537,6 +539,21 @@ export function updatePluginRegistry<T = void>(
     throw new Error("Nested plugin registry mutation is not allowed");
   }
   return withInstalledStateMutation(() => withRegistryTransaction(registryPath, mutator));
+}
+
+/**
+ * Try a save up to three times while another program holds the registry file, which only Windows refuses for. For a save
+ * that nobody repeats later; the caller judges anew in `save`, which runs once per try.
+ */
+export async function repeatLockedRegistrySave(save: () => Promise<void>): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await save();
+    } catch (error) {
+      if (attempt >= 3 || process.platform !== "win32" || !isTransientFsLockError(error)) throw error;
+      await sleep(50 * attempt);
+    }
+  }
 }
 
 export function migratePluginRegistry(registryPath: string): Promise<void> {

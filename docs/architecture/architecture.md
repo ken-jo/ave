@@ -1453,9 +1453,15 @@ on. The prefix breaks only at these known points, each one deliberate:
   placeholder; inside a turn, the request image bound (below) replaces the
   oldest images with the same placeholder when compaction could not bring the
   count down.
-- **The tool set changes:** a `tool_search` promotion, a plugin activation, or
-  a tool schema the provider refused rebuilds the tool list, which is the first
-  block of the request. The harness keeps the tool list fixed.
+- **The tool set changes:** the tool list is the first block of the request, and
+  it is rebuilt when an extension or server is activated, switched or connected
+  below the exposure ceiling, or crosses it, when a question about the built-in
+  tools resets the active extensions, when a terminal is bound to the chat, when
+  a turn runs with nobody there, or when the provider refused a tool schema. Looking a tool up does not: `tool_search` answers with
+  the definition as an ordinary result, and `call_tool` passes the call on. The
+  loop turns `call_tool` into the call of the named tool right after the model's
+  answer, so permission, cards, hooks, records and the chat see that tool alone;
+  the provider is sent the call as the model wrote it.
 - **Tool-result clear:** at a turn start, after an idle gap past the cache
   lifetime or where the preflight guard would otherwise compact, older large
   tool results become a stub that names them (below), in one batch.
@@ -2174,6 +2180,13 @@ stores ids only; the quoted text is read from the session when shown, so the
 memory store never copies conversation text. The origin comes from host
 metadata only, never from model or renderer input, and a direct save from the
 memory UI has none.
+
+### Owner decisions on memory
+
+Changing these two sentences needs an owner decision. They came word for word from the [permission decision tree](permission-decision-tree.md) on 2026-12-25 and change no permission decision.
+
+- **Memory after external content (owner decision 2026-12-21):** a turn that took in any MCP or plugin tool result, a web search, web fetch or browser tool result, or another tool result Ave marks as external content cannot write or delete memory (`memory_write`, `memory_delete`) and gets no automatic memory capture, as Codex `memories.disable_on_external_context` does; the refusal names that reason and that the user can ask in a fresh turn. This only narrows the memory tools: every tool call's permission decision, the turn's trust origin and skill-memory evidence are unchanged.
+- **Memory note provenance (owner decision 2026-12-21):** a note in the user's `memories/` store enters prompts, or `memory_search` and `memory_read` results, only when its bytes match the digest Ave recorded in the Ave home trust manifest when it wrote them. A note without a matching digest is held out and listed, never deleted, grants nothing and does not make Ave home trust pending. Notes from before the digest existed are re-admitted once, at the first attended session with no pending Ave home review, only when Ave's own change history vouches for them.
 
 ## Insights
 
@@ -3168,7 +3181,7 @@ Key boundaries:
   the user's message in the conversation that showed the card, through the
   ordinary send path; the composer's draft stays as it is. A sentence that
   cannot be sent leaves the card unanswered, and one that reads as a slash command
-  is not offered. Nothing is sent without that press,
+  is not offered. Switching the extension off or removing it takes its card back without an answer. Nothing is sent without that press,
   and undeclared or unusable extensions produce no proposal. The host validates both halves of the path against the tabs and
   sections its build ships and rejects the manifest otherwise;
 - no package locks or privileges itself. The manifest's retired
@@ -3335,7 +3348,7 @@ staged declarations to the single-use plan before any dependency fetch.
 
 Installing these artifacts is host install work, not a plugin effect, and runs
 no plugin code ([permission decision tree](permission-decision-tree.md),
-Standalone reverse HostApi effects). The host seals them during a marketplace
+Extension dependencies). The host seals them during a marketplace
 install or update, before the new generation is promoted, and at first start
 when a root is missing. Downloads use the marketplace network gate with an
 exact size pin. The package byte ceiling applies only to marketplace packages.
@@ -3672,7 +3685,7 @@ approval choices, rules and requirements remain unchanged.
 
 New installs use Default (`strict`). The modes are Default, auto and Allow: Allow writes merged into Default (owner decision 2026-12-11, "3개로 합치기"), and a stored legacy `default` is read and written back as `strict`; an unknown stored mode is refused. Eligible checkpoint-backed project writes pass in every mode; Default runs them only in chat turns the user sent (owner decisions 2026-12-11, see the [permission decision tree](permission-decision-tree.md)). Ordinary reads remain allowed. Secret reads use mode/rules; secret writes follow file rules. Host credential stores and the process ownership lock remain admission-denied. Exact lexical/canonical identity, all-target checks and checkpoint recovery remain required. Ordinary outside writes use one folder/invocation card. See [Project file writes](permission-policy-design.md#project-file-writes) for eligibility and recovery.
 
-Owner-away cards wait without a timeout by default; optional `permissions.ownerAwayAutoSkipMinutes` denies after N minutes (0 means unlimited). Explicit ask rules need a live human before mode or review. An eligible ask-rule card allows the exact invocation once or for the acting conversation. A headless ordinary host command requires a current saved rule and its live launch binding. Other ordinary Auto requests can reach review, and a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
+Owner-away cards wait without a timeout by default; optional `permissions.ownerAwayAutoSkipMinutes` denies after N minutes (0 means unlimited). Explicit ask rules need a live human before mode or review. An eligible ask-rule card allows the exact invocation once or for the acting conversation. A headless ordinary host command requires a current saved rule and its live launch binding, except everyday Git work, Git reads and a new repository in Allow mode with isolation off. Other ordinary Auto requests can reach review, and a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
 
 Permission-policy file precedence, conservative handling of administrative read
 failures, and edit locking follow [Policy Files](permission-policy-design.md#policy-files).
@@ -3801,7 +3814,7 @@ The boot sandbox gate decision precedes every stdio MCP server spawn and every
 plugin start, enforced by the boot-order test (`bootstrap-integration.test.ts`)
 and the `StdioTransport` guard that refuses a spawn while the gate is undecided.
 
-A shell on an ordinary host plan follows the [decision tree](permission-decision-tree.md). Admission, deny rules, forced floors and explicit ask rules take precedence. An attended command can pass with a matching rule, permitted remembered authority, verified local read or the ordinary mode decision. Only the native verifier's whole-invocation proof yields `verified-host-read`. An ordinary host command without an approver requires a current saved user or project allow and a live launch permit before spawn. The verifier and the rule matcher retain their existing boundaries for contained execution. Command-text upload signals still use the ordinary guardrail. Actual sandboxed connections pass the egress proxy's destination policy.
+A shell on an ordinary host plan follows the [decision tree](permission-decision-tree.md). Admission, deny rules, forced floors and explicit ask rules take precedence. An attended command can pass with a matching rule, permitted remembered authority, verified local read or the ordinary mode decision. Only the native verifier's whole-invocation proof yields `verified-host-read`. An ordinary host command without an approver requires a current saved user or project allow and a live launch permit before spawn, except that Git work in Allow mode with isolation off needs no saved allow. The verifier and the rule matcher retain their existing boundaries for contained execution. Command-text upload signals still use the ordinary guardrail. Actual sandboxed connections pass the egress proxy's destination policy.
 
 Exact shell-rule identity preserves literal raw words, including case, module qualifier and quoting; normalization for detection does not change that identity. Versioned rule matching and literal analysis supply evidence rather than a separate exact-only host-shell policy.
 
@@ -5173,7 +5186,10 @@ in its directory.
   restart until Ave restarts, and adds that its contained process keeps the
   folder access it started with only when `grantsRetained` is true, i.e. a
   quarantined sandbox grant incarnation is still registered (stop, drain and
-  startup quarantines hold no quarantined grant incarnation). A folder removal whose revocation did not
+  startup quarantines hold no quarantined grant incarnation). Outside a container, a stop
+  that reaches its limit counts as finished once the exit is confirmed: the card says that
+  the plugin was ended (`endedAtStopLimit`) and the user can switch it off and on; Ave
+  does not replace it by itself. A folder removal whose revocation did not
   finish (`cleanupPending`) reports that as status text, never a confirmation,
   because the user performed the removal. The MCP tab re-reads server state
   when the window regains focus or becomes visible.

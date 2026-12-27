@@ -691,6 +691,59 @@ describe("enforceMutatingEffects — dedup (one grant ends repeats, never widene
   });
 });
 
+describe("an alert the extension declared and the person allowed, raised inside a tool call (owner decision 2026-12-25)", () => {
+  const allowed = async (path: string, target: string | undefined) => path === "raiseAlert" && target === "reply";
+  const open = (standaloneScope?: typeof allowed) => {
+    const log: string[] = [];
+    const { gate, requests } = makeGate("deny-once");
+    const api = enforceMutatingEffects({ ...makeApi(log), raiseAlert: async (input: { kind: string }) => { log.push(`alert:${input.kind}`); } },
+      { ...deps(gate), ...(standaloneScope && { standaloneScope }) });
+    const inTool = <T>(work: () => Promise<T>, context: Partial<EffectGateContext> = {}) => runWithEffectGateContext({ headless: false, toolName: "t", sessionId: "s", ...context }, work);
+    return { api, log, requests, inTool };
+  };
+
+  it.each(["strict", "auto", "allow"] as const)("asks nobody in %s mode, with and without a person", async (mode) => {
+    permissionManager.setMode(mode);
+    const review = vi.spyOn(permissionManager, "dispatchReviewer");
+    const { api, log, requests, inTool } = open(allowed);
+    await inTool(() => api.raiseAlert({ kind: "reply" }));
+    await inTool(() => api.raiseAlert({ kind: "reply" }), { headless: true });
+    expect(log).toEqual(["alert:reply", "alert:reply"]);
+    expect(requests).toHaveLength(0);
+    expect(review).not.toHaveBeenCalled();
+  });
+
+  it("still asks for another kind, for an alert nobody allowed and for every other effect of the call", async () => {
+    const { api, log, requests, inTool } = open(async (path, target) => path !== "raiseAlert" || target === "reply");
+    await expect(inTool(() => api.raiseAlert({ kind: "advert" }))).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    await expect(inTool(() => api.storage.write("a.txt", "1"))).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    await expect(inTool(() => api.spawnWorker({ command: "x" }))).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    const undeclared = open();
+    await expect(undeclared.inTool(() => undeclared.api.raiseAlert({ kind: "reply" }))).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    expect(requests).toHaveLength(3);
+    expect(undeclared.requests).toHaveLength(1);
+    expect([...log, ...undeclared.log]).toEqual([]);
+  });
+
+  it("comes after a deny rule, an ask rule, a forced floor and the end of the call", async () => {
+    const { api, log, requests, inTool } = open(allowed);
+    const raise = () => api.raiseAlert({ kind: "reply" });
+    const floor = { code: "other-principal" as const, reason: "x" };
+    await expect(inTool(raise, { permissionContext: { floor } })).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    expect(requests).toHaveLength(1);
+    await expect(inTool(raise, { headless: true, permissionContext: { floor } })).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    permissionManager.setRules([{ pattern: "effect_raiseAlert", action: "ask" }]);
+    await expect(inTool(raise)).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    expect(requests).toHaveLength(2);
+    permissionManager.setRules([{ pattern: "effect_raiseAlert", action: "deny" }]);
+    await expect(inTool(raise)).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    permissionManager.setRules([]);
+    await expect(inTool(raise, { abortSignal: AbortSignal.abort(new Error("over")) })).rejects.toThrow("over");
+    expect(requests).toHaveLength(2);
+    expect(log).toEqual([]);
+  });
+});
+
 describe("invalid effect arguments fail before mutation", () => {
   it("a throwing getter cannot gain a broader descriptor grant", async () => {
     const log: string[] = [];

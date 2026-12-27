@@ -73,11 +73,22 @@ export interface McpAppBridgeDeps {
   updateModelContext(params: unknown): Promise<McpUiModelContextOutcome>;
 }
 
+/** Undeclared calls already logged; module-wide because a page's bridge is rebuilt whenever its card remounts. */
+const loggedUndeclaredCalls = new Set<string>();
+
+/** Tell the page's author which declaration a refused call misses: names only, once per page and method. */
+function logUndeclaredCall(page: Pick<McpUiPayload, "serverId" | "resourceUri">, method: string, missing: string): void {
+  const key = JSON.stringify([page.serverId, page.resourceUri, method]);
+  if (loggedUndeclaredCalls.has(key)) return;
+  loggedUndeclaredCalls.add(key);
+  console.warn(`[mcp-app] ${JSON.stringify(page.serverId)} page ${JSON.stringify(page.resourceUri)} called "${method}", but its hostCapabilities do not declare "${missing}"`);
+}
+
 /** Pass null as the first bridge constructor argument; the real client stays in main and must not enter the renderer
  * bundle. Use singular handler setters while extensionless declaration imports hide inherited event methods under
  * NodeNext. */
 export function createMcpAppBridge(
-  payload: Pick<McpUiPayload, "serverId">,
+  payload: Pick<McpUiPayload, "serverId" | "resourceUri">,
   html: string,
   el: BridgeWebviewElement,
   hostContext: McpUiHostContext,
@@ -89,6 +100,8 @@ export function createMcpAppBridge(
   // Derive advertised capabilities and handler registration from one table; register after construction and before connect.
   const handlers: Array<{
     capability?: McpAppHostCapabilities;
+    /** The request the capability opens. */
+    method?: string;
     register(bridge: AppBridge): void;
   }> = [
     // Sandbox handshake (internal notification — no advertised capability).
@@ -100,6 +113,7 @@ export function createMcpAppBridge(
     // `resources/read` proxy → advertises `serverResources`.
     {
       capability: { serverResources: {} },
+      method: "resources/read",
       register: (bridge) => {
         bridge.onreadresource = createOnReadResource({ serverId: payload.serverId });
       },
@@ -110,6 +124,7 @@ export function createMcpAppBridge(
     // and runs it through the host's risk/consent gate.
     {
       capability: { serverTools: {} },
+      method: "tools/call",
       register: (bridge) => {
         bridge.oncalltool = createOnCallTool({ callTool: deps.callTool });
       },
@@ -120,6 +135,7 @@ export function createMcpAppBridge(
     // conversation; main owns the turn policy and answers `{ isError? }` only.
     {
       capability: { message: { text: {} } },
+      method: "ui/message",
       register: (bridge) => {
         bridge.onmessage = createOnMessage({ postMessage: deps.postMessage });
       },
@@ -130,6 +146,7 @@ export function createMcpAppBridge(
     // would invite a payload the host silently drops.
     {
       capability: { updateModelContext: { text: {}, structuredContent: {} } },
+      method: "ui/update-model-context",
       register: (bridge) => {
         bridge.onupdatemodelcontext = createOnUpdateModelContext({
           updateModelContext: deps.updateModelContext,
@@ -141,6 +158,7 @@ export function createMcpAppBridge(
     // fetch app-supplied URIs), and the user's save dialog authorizes the write.
     {
       capability: { downloadFile: {} },
+      method: "ui/download-file",
       register: (bridge) => {
         bridge.ondownloadfile = createOnDownloadFile({ downloadFile: deps.downloadFile });
       },
@@ -148,6 +166,7 @@ export function createMcpAppBridge(
     // `ui/open-link` → advertises `openLinks`.
     {
       capability: { openLinks: {} },
+      method: "ui/open-link",
       register: (bridge) => {
         bridge.onopenlink = createOnOpenLink({ openLink: deps.openLink });
       },
@@ -195,6 +214,17 @@ export function createMcpAppBridge(
   // Register EVERY handler before `connect()` — a late assignment would race the guest's first frames (the relay preload
   // announces sandbox-proxy-ready the moment the proxy document loads, which can beat `connect()`).
   for (const handler of activeHandlers) handler.register(bridge);
+
+  // `connect()` keeps a listener that is already set and calls it first, so this only observes; the SDK still answers.
+  const undeclared = new Map(handlers.flatMap(({ capability, method }) => {
+    const missing = Object.keys(capability ?? {}).find((key) => !declared.has(key));
+    return method !== undefined && missing !== undefined ? [[method, missing] as const] : [];
+  }));
+  transport.onmessage = (message) => {
+    const method = "method" in message ? message.method : undefined;
+    const missing = method === undefined ? undefined : undeclared.get(method);
+    if (method !== undefined && missing !== undefined) logUndeclaredCall(payload, method, missing);
+  };
 
   return { bridge, transport, connected: bridge.connect(transport) };
 }

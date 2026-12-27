@@ -3,6 +3,7 @@ import type { AuditDenyKind, PermissionAuditEntryInput } from "./pipeline/permis
 import { createLogger } from "../lib/logger.js";
 import { answeredApprovalProvenance, isAnsweredApprovalDenial, type ApprovalDecision } from "../permissions/approval-gate.js";
 import { errorMessage } from "../shared/error-message.js";
+import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
 import { HostExitAbortError, isHostExitAbort } from "../shared/host-exit-abort.js";
 import { abortSupersedesApprovalDecision, approvalFailureOutcome, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
 import type { PermissionCheckResult } from "../permissions/permission-manager.js";
@@ -250,7 +251,8 @@ class TerminalLedger implements InvocationTerminal {
    */
   #abortCancellation(settledApproval: boolean): string | undefined {
     if (!this.#signal.aborted || settledApproval || this.#integrityFailure) return undefined;
-    return isHostExitAbort(this.#signal.reason) ? "host-shutdown" : "user aborted turn";
+    return isHostExitAbort(this.#signal.reason) ? "host-shutdown"
+      : isExtensionSwitchedOffAbort(this.#signal.reason) ? "extension switched off" : "user aborted turn";
   }
 
   #track(append: Promise<unknown>): void {
@@ -313,6 +315,7 @@ function suspensionKey(ledger: TerminalLedger): string {
 }
 
 export type ToolInvocationAdmission = {
+  /** The caller's stop and the host's; the terminal's own signal also carries what a resumed attempt was bound to. */
   signal: AbortSignal;
   terminal: InvocationTerminal;
   /** The invocation returned a rationale card for this tool use; the card holds its row. */
@@ -325,7 +328,8 @@ export function admitToolInvocation(tool: string, parent?: AbortSignal, resumeOf
   const held = resumeOf === undefined ? undefined : suspendedTerminals.get(resumeOf);
   let ledger = held ?? new TerminalLedger(tool, 1, shutdown.signal, createPermissionCorrelationId());
   if (held) held.adopt();
-  const signal = ledger.bindAbortSignal(parent);
+  ledger.bindAbortSignal(parent);
+  const signal = parent ? AbortSignal.any([shutdown.signal, parent]) : shutdown.signal;
   if (admissionClosed) {
     // Its denial can no longer be written, so refuse it and fail the shutdown.
     log.error("tool invocation admitted after shutdown closed admission: %s", tool);

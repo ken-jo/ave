@@ -39,7 +39,6 @@ import {
   type RetirementSuccessors,
 } from "../shared/alerts-types.js";
 import {
-  DEFAULT_LLM_VENDOR,
   getLlmVendorSettings,
   isLLMVendor,
   isMarketplaceEligibleLLMVendor,
@@ -233,13 +232,8 @@ function isMarketplaceProviderPresetInstalled(
 function normalizeActiveMarketplaceProviderPresetId(
   provider: LLMVendor,
   requested: unknown,
-  installedProviderPresets: readonly MarketplaceInstalledProviderPreset[] | undefined,
 ): string | undefined {
-  if (provider !== "openai-compatible") return undefined;
-  if (!isMarketplaceProviderPresetId(requested)) return undefined;
-  return isMarketplaceProviderPresetInstalled(requested, installedProviderPresets)
-    ? requested
-    : undefined;
+  return provider === "openai-compatible" && isMarketplaceProviderPresetId(requested) ? requested : undefined;
 }
 
 function marketplaceProviderPresetForId(
@@ -485,29 +479,20 @@ export function mergeLlmPatch(
     vendors[vendorId] = getLlmVendorSettings(vendors, vendorId);
   }
   // Coerce unknown stored providers before runtime consumers index vendor blocks.
-  const requestedProvider: LLMVendor = isLLMVendor(partial.provider)
+  const provider: LLMVendor = isLLMVendor(partial.provider)
     ? partial.provider
     : base.provider;
-  const provider = requestedProvider;
   const requestedMarketplaceProviderPresetId =
     partial.marketplaceProviderPresetId !== undefined
       ? partial.marketplaceProviderPresetId
       : base.marketplaceProviderPresetId;
-  let activeProvider = provider;
+  // A preset that is withheld or removed stays selected and serves nothing; no other provider takes its place unasked.
   const marketplaceProviderPresetId = normalizeActiveMarketplaceProviderPresetId(
     provider,
     requestedMarketplaceProviderPresetId,
-    installedProviderPresets,
   );
-  const removedActiveMarketplaceProviderPreset =
-    provider === "openai-compatible" &&
-    isMarketplaceProviderPresetId(requestedMarketplaceProviderPresetId) &&
-    !marketplaceProviderPresetId;
-  if (removedActiveMarketplaceProviderPreset) {
-    activeProvider = DEFAULT_LLM_VENDOR;
-  }
   // Clearing a preset must preserve the user's generic provider settings.
-  vendors[activeProvider] = getLlmVendorSettings(vendors, activeProvider);
+  vendors[provider] = getLlmVendorSettings(vendors, provider);
   const fallbackChain = (partial.fallbackChain ?? base.fallbackChain)
     .filter((entry) =>
       isLLMVendor(entry.provider) &&
@@ -516,12 +501,9 @@ export function mergeLlmPatch(
     // Only an explicit `true` marks a route for mid-conversation use.
     .map(({ provider, model, midConversation }) => ({ provider, model, ...(midConversation === true ? { midConversation } : {}) }));
   const isProviderSelectionAccepted = isLLMVendor(partial.provider)
-    && activeProvider === partial.provider
-    && !removedActiveMarketplaceProviderPreset
-    && (activeProvider !== "openai-compatible"
+    && (provider !== "openai-compatible"
       || !requestedMarketplaceProviderPresetId
-      || (typeof requestedMarketplaceProviderPresetId === "string"
-        && marketplaceProviderPresetId === requestedMarketplaceProviderPresetId.trim()));
+      || isMarketplaceProviderPresetInstalled(marketplaceProviderPresetId, installedProviderPresets));
   const modelListCache = normalizeLlmModelListCache(
     "modelListCache" in partial ? partial.modelListCache : base.modelListCache,
     installedProviderPresets,
@@ -529,7 +511,7 @@ export function mergeLlmPatch(
   const dismissedModelDeprecations = mergeModelDeprecationDismissals(base.dismissedModelDeprecations, partial.dismissedModelDeprecations);
   const normalized: LLMSettings = {
     activeChatRuntime,
-    provider: activeProvider,
+    provider,
     ...(marketplaceProviderPresetId ? { marketplaceProviderPresetId } : {}),
     vendors,
     streamSmoothing: base.streamSmoothing,
