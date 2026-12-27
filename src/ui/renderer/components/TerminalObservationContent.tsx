@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { requestTerminalAt } from "../utils/app-shell-requests.js";
 import { cn } from "../../../lib/utils.js";
 import { useTranslation } from "../../../i18n/react.js";
+import type { TranscriptView } from "../state/transcript-view.js";
+import { KeptDetails } from "./KeptDetails.js";
 import type { EgressDecisionBasis } from "../../../permissions/egress-observation.js";
 import { isEgressGrantScope, type EgressGrantScope } from "../../../shared/egress-grant-scopes.js";
 import {
@@ -215,8 +217,8 @@ function useRunningClock(runningId: string | undefined): number {
 export type TerminalObservationState = ReturnType<typeof useTerminalObservation>;
 
 /** Read-only command presentation; callers select commands by their authenticated tool identity. */
-export function TerminalObservationCommands({ observation, commands = observation.commands }: {
-  observation: TerminalObservationState; commands?: TerminalObservedCommand[];
+export function TerminalObservationCommands({ observation, commands = observation.commands, view }: {
+  observation: TerminalObservationState; commands?: TerminalObservedCommand[]; view?: TranscriptView;
 }) {
   const { t } = useTranslation();
   const { sessionId, error } = observation;
@@ -260,7 +262,7 @@ export function TerminalObservationCommands({ observation, commands = observatio
               if (event.nativeEvent.isTrusted) requestTerminalAt({ dir: command.cwd, command: command.command });
             }}
           >{t("terminalObservation.openInTerminal")}</button> : null}
-          <details className="group py-1" data-testid="terminal-observation-command-row" data-command-id={command.id}>
+          <KeptDetails view={view} foldKey={`command:${command.id}`} className="group py-1" data-testid="terminal-observation-command-row" data-command-id={command.id}>
             <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-dense marker:hidden">
               <span aria-hidden="true" className="text-muted-foreground">›</span>
               <span className="min-w-0 flex-1 truncate font-mono" title={command.command}>{command.command}</span>
@@ -312,7 +314,7 @@ export function TerminalObservationCommands({ observation, commands = observatio
                 })}
               </ul> : null}
             </div>
-          </details>
+          </KeptDetails>
         </li>)}
       </ol> : null}
     </section>

@@ -21,7 +21,6 @@ import { Bot, Brain, ChevronDown, ChevronRight, GitBranch, Pencil, Undo2 } from 
 import type { ChatEntry, CheckpointTrigger } from "../../../lib/chat-stream-state.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import { debugLog } from "../../../lib/debug-stream.js";
-import { detectFromStream } from "../../../lib/stream-markers.js";
 import { formatDuration, KOREAN_DURATION_UNITS } from "../../../lib/turn-summary-format.js";
 import { highlightText } from "../utils/html-preview.js";
 import { trustOriginLabel } from "../utils/trust-origin-label.js";
@@ -32,8 +31,10 @@ import { TerminalObservationCommands, useTerminalObservation } from "./TerminalO
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { SafetyFilterSummary } from "./SafetyFilterNote.js";
 import { AssistantCard } from "./AssistantCard.js";
+import { transcriptCopy } from "./TranscriptCopy.js";
 import { SentMessageBody } from "./SentMessageBody.js";
 import { sentMessageControls } from "../utils/sent-message.js";
+import { KeptDetails } from "./KeptDetails.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { UserMessageEditor } from "./UserMessageEditor.js";
 import { ToolGroupCard, toolSandboxModes } from "./ToolGroupCard.js";
@@ -47,20 +48,10 @@ import {
   type ProcessingDisplayLevel,
 } from "../../../shared/processing-display-level.js";
 import { shouldShowAssistantEntry } from "../utils/processing-display-policy.js";
+import { assistantCopyText, transcriptMessages } from "../state/transcript-text.js";
 import { fileMentionReferenceLabel, parseFileMentionReferences } from "../../../shared/file-mention-reference.js";
 import { fileMentionPreviewTarget, type ChatPreviewTarget } from "../preview/preview-targets.js";
 import { EnterScope, useEntersLive } from "../../../components/ui/motion/enter-scope.js";
-
-const copyTextByEntry = new WeakMap<Extract<ChatEntry, { kind: "assistant" }>, string>();
-
-function assistantCopyText(entry: Extract<ChatEntry, { kind: "assistant" }>): string | undefined {
-  let text = copyTextByEntry.get(entry);
-  if (text === undefined) {
-    text = detectFromStream(entry.text || "").cleanedText;
-    copyTextByEntry.set(entry, text);
-  }
-  return text || undefined;
-}
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -271,7 +262,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const turns = useTranscriptTurns(entries, streaming);
   const records = onOpenRoutine ? scheduleRunRecords : undefined;
   const range = useTranscriptWindow(windowing, turns, currentSessionId,
-    [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records);
+    [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records,
+    part => transcriptCopy(transcriptMessages(part ? turns.slice(...part) : turns, processingDisplayLevel, view), !!part, !!onPreviewTarget));
   const windowed = !!range;
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;
@@ -417,7 +409,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const pushTerminalCommands = (groups: ChatEntry[], key: string): void => {
     const toolIds = new Set(groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []) : []));
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
-    if (commands.length > 0) rendered.push(<TerminalObservationCommands key={key} observation={terminalObservation} commands={commands} />);
+    if (commands.length > 0) rendered.push(<TerminalObservationCommands view={view} key={key} observation={terminalObservation} commands={commands} />);
   };
   // Pages the agent opened, and what the safety filter held back, stay reachable below the turn's work, which folds away when the turn ends.
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
@@ -735,6 +727,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <CheckpointDivider
           key={`cp-${idx}`}
+          view={view}
           rowKey={control(idx, "checkpoint", entry).key}
           trigger={entry.trigger}
           messageCount={entry.removedMessages}
@@ -1048,7 +1041,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     const refusedCommands = terminalObservation.commands.filter((command) =>
       command.route?.kind === "not-run" && !callCounts.has(command.toolUseId));
     if (refusedCommands.length > 0 || terminalObservation.error) {
-      rendered.push(<TerminalObservationCommands key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
+      rendered.push(<TerminalObservationCommands view={view} key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
     }
   }
   if (last) pushScheduleRecordsThrough(Infinity);
@@ -1094,8 +1087,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // The turn object covers the immutable entries, their absolute positions, classification and
   // preceding answer. The render callback covers shared props. Compare the remaining per-turn
   // inputs below, including the incoming schedule cursor, and replay the original flat siblings.
-  const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn]);
-  const budget = useMemo(() => windowed ? new RenderBudget(cache) : undefined, [cache, windowed]);
+  // A budget smaller than the rows held on the page would render the rest of them again on every update.
+  const held = !!range?.held;
+  const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn, held]);
+  const budget = useMemo(() => windowed && !held ? new RenderBudget(cache) : undefined, [cache, windowed, held]);
   useLayoutEffect(() => budget?.attach(view.document), [budget, view]);
   const selected = range?.reveal ?? (searchOpen ? searchMatches?.[searchIdx] : undefined);
   let firstRecord = range?.firstRecord ?? 0;
@@ -1137,14 +1132,21 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   useLayoutEffect(() => {
     if (windowed) retainTimeline(view, turns, records);
   }, [view, windowed, turns, records]);
-  if (range) {
-    rendered.unshift(<div key="window-start" data-window-start="" aria-hidden="true" style={{ height: range.before, margin: 0 }} />);
-    rendered.push(<div key="window-end" aria-hidden="true" data-window-end="" style={{ height: range.after, margin: 0 }} />);
-  }
+  const rows = range ? [
+    <div key="window" className="min-w-0" style={{ margin: 0 }}>
+      <div data-window-start="" aria-hidden="true" style={{ height: range.before }} />
+      <div data-window-rows="" className="sticky flow-root min-w-0 space-y-4">
+        {rendered}
+        {/* Keeps the gap below the last row inside. */}
+        <div key="window-last" aria-hidden="true" />
+      </div>
+      <div aria-hidden="true" data-window-end="" style={{ height: range.after }} />
+    </div>,
+  ] : rendered;
 
   const draft = view.editing;
   if (draft && edit && !viewMode && editor < 0 && !editBusy) {
-    rendered.push(
+    rows.push(
       <div key={`editor-${draft.key}`} ref={detached} data-transcript-row="detached-editor">
         <UserMessageEditor control={{ view, key: draft.key }} initialText={draft.text}
           busy={editBusy} onCancel={() => view.edit()} />
@@ -1161,7 +1163,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   return (
     <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds} entryCount={windowed ? entries.length : 0}>
       <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
-        {range ? <><ProgressiveBlocksContext.Provider value={range.blocks}>{rendered}</ProgressiveBlocksContext.Provider>
+        {range ? <><ProgressiveBlocksContext.Provider value={range.blocks}>{rows}</ProgressiveBlocksContext.Provider>
         {windowing?.overlayHost && createPortal(<>
           {range.indicator && <div className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</div>}
           {range.notice && <div role="status" className="pointer-events-none absolute inset-x-4 bottom-14 z-10 flex justify-end">
@@ -1171,7 +1173,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
             </div>
           </div>}
-        </>, windowing.overlayHost)}</> : rendered}
+        </>, windowing.overlayHost)}</> : rows}
       </GuideReplyShownContext.Provider>
     </EnterScope>
   );
@@ -1193,7 +1195,7 @@ function renderUserMessageText(text: string, searchHighlight: string, onPreviewT
     parts.push(<span key={`text-${position}`}>{plain(text.slice(position, start))}</span>);
     const label = fileMentionReferenceLabel(reference);
     parts.push(
-      <button key={`reference-${start}`} type="button" data-file-mention={window.ave?.env?.transcriptWindow || undefined}
+      <button key={`reference-${start}`} type="button" data-file-mention=""
         className="inline rounded bg-message-user-muted/(--opacity-soft) px-1.5 py-0.5 align-baseline font-mono text-micro hover:bg-message-user-muted/(--opacity-muted) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         title={reference.turnId}
         onClick={() => onPreviewTarget(fileMentionPreviewTarget(reference))}>
@@ -1226,10 +1228,12 @@ function SessionResumeDivider({ rowKey, preambleChars }: { rowKey?: string; prea
   );
 }
 
-export function SummaryToast({ summary }: { summary: string }) {
+export function SummaryToast({ summary, view, rowKey }: { summary: string; view?: TranscriptView; rowKey?: string }) {
   const { t } = useTranslation();
   return (
-    <details
+    <KeptDetails
+      view={view}
+      foldKey={`summary:${rowKey}`}
       data-testid="summary-toast"
       className="group w-full min-w-0 max-w-full text-foreground"
     >
@@ -1245,7 +1249,7 @@ export function SummaryToast({ summary }: { summary: string }) {
           {summary}
         </ReactMarkdown>
       </div>
-    </details>
+    </KeptDetails>
   );
 }
 
@@ -1434,6 +1438,7 @@ const TRIGGER_VARIANTS: Record<CheckpointTrigger | "default", Variant> = {
 };
 
 export function CheckpointDivider({
+  view,
   rowKey,
   trigger,
   messageCount,
@@ -1445,6 +1450,7 @@ export function CheckpointDivider({
   onEnterView,
   onBranchFrom,
 }: {
+  view?: TranscriptView;
   rowKey?: string;
   trigger?: CheckpointTrigger;
   messageCount: number;
@@ -1532,7 +1538,7 @@ export function CheckpointDivider({
           )}
         </div>
       )}
-      {summary && <SummaryToast summary={summary} />}
+      {summary && <SummaryToast summary={summary} view={view} rowKey={rowKey} />}
     </div>
   );
 }

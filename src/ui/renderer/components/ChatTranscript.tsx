@@ -17,7 +17,6 @@ export interface ChatTranscriptProps {
   transcriptEntries: React.ReactNode;
   chatEndRef: RefObject<HTMLDivElement | null>;
   streaming?: boolean;
-  windowed?: boolean;
   /** Shown in place of the transcript on an empty conversation (suggested tasks). */
   emptyState?: React.ReactNode;
 }
@@ -35,7 +34,6 @@ export function ChatTranscript({
   chatEndRef,
   emptyState,
   streaming = false,
-  windowed = false,
 }: ChatTranscriptProps) {
   const { t } = useTranslation();
   // Hold ARIA log announcements while streaming; announce completion once from a separate status node.
@@ -54,11 +52,10 @@ export function ChatTranscript({
       {completionNotice}
     </div>
     <ScrollArea type="always" className="ave-chat-scroll h-full min-h-0 min-w-0 max-w-full" viewportRef={scrollViewportRef}><div
-      className={`min-w-0 overflow-x-hidden space-y-4 py-5 ${readingColumnClass}`}
+      className={`min-w-0 overflow-x-clip space-y-4 py-5 ${readingColumnClass}`}
       role="log"
       aria-label={t("chatView.transcriptLabel")}
       aria-busy={streaming}
-      aria-live={windowed ? "off" : undefined}
       data-testid="chat-transcript-log"
     >
       <TranscriptLogContext.Provider value>

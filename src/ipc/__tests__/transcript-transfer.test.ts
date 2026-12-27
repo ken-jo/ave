@@ -18,13 +18,11 @@ vi.mock("../../main/app-state.js", () => ({ mainWindowForContents: () => ({}) })
 vi.mock("../../main/transcript-copy.js", () => ({ expireTranscriptCopies: async () => {}, transferTranscript: boundary.publish }));
 
 afterEach(() => {
-  vi.unstubAllEnvs();
   vi.clearAllMocks();
   boundary.handlers.clear();
 });
 
 it("binds transcript transfer to the main frame, tile, document and current live session", () => {
-  vi.stubEnv("AVE_TRANSCRIPT_WINDOW", "0");
   const sessionId = randomUUID();
   const document = new AbortController();
   const mainFrame = {};
@@ -39,8 +37,6 @@ it("binds transcript transfer to the main frame, tile, document and current live
   if (!transfer) throw new Error("Missing transfer handler");
   const request = { action: "copy", text: "display text", sessionId };
   const failure = { ok: false, error: "transfer-failed" };
-  expect(transfer(frame, request, "tile")).toEqual(failure);
-  vi.stubEnv("AVE_TRANSCRIPT_WINDOW", "1");
   boundary.validate.mockReturnValueOnce(false);
   expect(transfer(frame, request, "tile")).toEqual(failure);
   expect(transfer({ ...frame, senderFrame: {} }, request, "tile")).toEqual(failure);

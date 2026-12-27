@@ -10,6 +10,7 @@ import { OBSERVATION_LIMITS, type AgentObservationEvent, type TerminalObservedCo
 import { en } from "../../../../i18n/messages/en.js";
 import type { EgressGrantScope } from "../../../../shared/egress-grant-scopes.js";
 import type { EgressDecisionBasis } from "../../../../permissions/egress-observation.js";
+import { windowNavigation } from "../../state/transcript-range.js";
 import { handleTerminalAtRequests } from "../../utils/app-shell-requests.js";
 import { ko } from "../../../../i18n/messages/ko.js";
 
@@ -360,6 +361,31 @@ describe("conversation-owned inline terminal commands", () => {
     ]));
     for (const group of screen.getAllByTestId("work-group")) fireEvent.click(within(group).getAllByRole("button")[0]!);
     expect(screen.getAllByTestId("tool-sandbox").map((chip) => chip.getAttribute("data-sandbox-mode"))).toEqual(["isolated", "unconfined"]);
+  });
+
+  it("keeps the output of a command open while its row is out of the page", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const later: ChatEntry[] = Array.from({ length: 100 }, (_, i) => ({ kind: "user", text: `later ${i}`, messageId: `l${i}` }));
+    const { unmount } = render(<TooltipProvider><TranscriptRenderer entries={[...entries, ...later]} streaming={false} currentSessionId={SESSION}
+      observeTerminal windowing={{ viewport: { current: host }, hidden: false }} /></TooltipProvider>, { container: host });
+    try {
+      await waitFor(() => expect(acknowledge).toHaveBeenCalledWith({ action: "subscribe-terminal", sessionId: SESSION }));
+      await emit(snapshot(1, [command({ status: "completed", exitCode: 0 })]));
+      const row = () => screen.queryByTestId<HTMLDetailsElement>("terminal-observation-command-row");
+      act(() => windowNavigation(host)?.around(1));
+      await act(async () => {
+        row()?.querySelector("summary")?.click();
+        await new Promise((done) => setTimeout(done)); // The details element reports its change in a later task.
+      });
+      act(() => windowNavigation(host)?.latest());
+      expect(row()).toBeNull();
+      act(() => windowNavigation(host)?.around(1));
+      expect(row()?.open).toBe(true);
+    } finally {
+      unmount();
+      host.remove();
+    }
   });
 
   it("releases while hidden, subscribes afresh when shown again and keeps expanded rows", async () => {

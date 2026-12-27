@@ -23,6 +23,9 @@ const state = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => state.handles.set(channel, handler) },
 }));
+// Registering chat handlers also checks the transcript copy directory on the selected platform.
+vi.mock('../../shared/windows-path-facts.js', async (original) =>
+  (await import('../../__tests__/support/simulated-win32-drive.js')).simulatedWindowsPathFacts(await original()));
 vi.mock('../../main/memory-map/host.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../main/memory-map/host.js')>(),
   MemoryMapHost: class { get = state.getGraph; cancel() {} },
@@ -151,7 +154,7 @@ it('lets provider work go on under the saved consent when a new choice fails', a
 });
 
 const transcriptsOn = () => {
-  for (const name of ['AVE_TRANSCRIPT_WINDOW', 'AVE_TRANSCRIPT_PAGES', 'AVE_TRANSCRIPT_INDEX']) vi.stubEnv(name, '1');
+  for (const name of ['AVE_TRANSCRIPT_PAGES', 'AVE_TRANSCRIPT_INDEX']) vi.stubEnv(name, '1');
   onTestFinished(() => { vi.unstubAllEnvs(); });
 };
 

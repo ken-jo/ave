@@ -1,5 +1,5 @@
 import type { TranscriptView } from "../state/transcript-view.js";
-import { bindTranscriptSelection, TranscriptSelection } from "../state/transcript-selection.js";
+import { bindTranscriptSelection, TranscriptSelection, WHOLE_TURNS } from "../state/transcript-selection.js";
 import type { Transfer, TransferResult } from "../../../shared/transcript-blocks.js";
 import { type RefObject, useLayoutEffect, useMemo, useReducer } from "react";
 import { flushSync } from "react-dom";
@@ -31,19 +31,45 @@ const HOLD_VIEWS = 6;
 
 // Read each sibling once. A scroll correction changes the viewport-relative
 // coordinates uniformly, so capturing its next anchor can reuse the batch.
-function measureRows(root: HTMLElement) {
+function measureRows(root: HTMLElement, shift = 0, skip?: (turn: number) => boolean) {
   return Array.from(root.querySelectorAll<HTMLElement>("[data-window-turn]"), marker => {
     const siblings: DOMRect[] = [];
+    const index = Number(marker.dataset.windowTurn);
+    if (skip?.(index)) return { index, siblings };
     for (let row = marker.nextElementSibling; row && !row.hasAttribute("data-window-turn") && !row.hasAttribute("data-window-end");
       row = row.nextElementSibling) {
       const bounds = row.getBoundingClientRect();
+      bounds.y -= shift;
       if (bounds.height > 0) siblings.push(bounds);
     }
-    return { index: Number(marker.dataset.windowTurn), siblings };
+    return { index, siblings };
   });
 }
 
-function capture(root: HTMLElement, turns: TranscriptTurn[], rows = measureRows(root), moved = 0): Anchor | undefined {
+// How far the mounted rows are from their place in the list while they stick to the view.
+function stuck(root: HTMLElement) {
+  const start = root.querySelector("[data-window-start]")?.getBoundingClientRect().bottom ?? 0;
+  return (root.querySelector("[data-window-rows]")?.getBoundingClientRect().top ?? start) - start;
+}
+
+// Device pixels that the browser paints ahead around the view.
+const PAINTED_AHEAD = 300;
+
+// The browser draws a scroll before any script hears of it, so a long step can show space where no row is mounted or painted
+// yet. The rows follow such a step only as far as they are painted, and stick there until the next layout.
+function stick(root: HTMLElement) {
+  const rows = root.querySelector<HTMLElement>("[data-window-rows]");
+  if (!rows) return;
+  const view = root.getBoundingClientRect();
+  const { top, bottom, height } = rows.getBoundingClientRect();
+  const shift = stuck(root);
+  const ahead = PAINTED_AHEAD / (root.ownerDocument.defaultView?.devicePixelRatio || 1);
+  const inset = (gap: number) => `${Math.min(0, Math.max(view.height - height, gap - ahead))}px`;
+  rows.style.top = inset(top - shift - view.top);
+  rows.style.bottom = inset(view.bottom - bottom + shift);
+}
+
+function capture(root: HTMLElement, turns: TranscriptTurn[], shift = stuck(root), rows = measureRows(root, shift), moved = 0, line = true): Anchor | undefined {
   const rect = root.getBoundingClientRect();
   const top = root.scrollTop;
   let fallback: Anchor | undefined;
@@ -58,7 +84,7 @@ function capture(root: HTMLElement, turns: TranscriptTurn[], rows = measureRows(
       if (bounds.bottom - moved > rect.top && (y <= 0 || !fallback)) fallback = anchor;
     }
   }
-  if (fallback && fallback.y <= 0) {
+  if (line && fallback && fallback.y <= 0 && !shift) {
     const text = root.ownerDocument.caretRangeFromPoint?.(rect.left + rect.width / 2, rect.top + 12);
     if (text && root.contains(text.startContainer) && text.startContainer.nodeType === Node.TEXT_NODE) {
       fallback.text = text;
@@ -70,22 +96,34 @@ function capture(root: HTMLElement, turns: TranscriptTurn[], rows = measureRows(
 
 function windowState() {
   return {
-    previous: undefined as ReturnType<TranscriptHeights["range"]> | undefined,
+    previous: undefined as (ReturnType<TranscriptHeights["range"]> & { held: boolean }) | undefined,
     blocks: new WeakMap<object, number>(),
     selection: new TranscriptSelection(), snapshot: new LocalTranscriptRange(), heights: new TranscriptHeights(), turns: [] as TranscriptTurn[],
+    copy: (_part?: [first: number, end?: number]) => ({ text: "", html: "" }),
     reveal: undefined as number | undefined,
     notice: undefined as TransferResult | undefined,
     origin: 0, top: 0, height: 800, lead: 0, pinned: true, layout: "", dragging: false,
     anchor: undefined as Anchor | undefined, target: undefined as number | undefined,
     frame: 0, restoring: true, locked: false,
+    span: undefined as { first: number; last: number } | undefined, // Turns that stay mounted for a selection.
+    shown: undefined as TranscriptTurn[] | undefined, live: false,
   };
+}
+
+function rangeOf(state: ReturnType<typeof windowState>, count: number, keep?: number) {
+  const range = state.heights.range(state.pinned ? state.heights.top(count) : state.top, state.height, state.origin, state.lead, keep);
+  const span = count <= WHOLE_TURNS ? { first: 0, last: count } : state.span;
+  if (!span) return { ...range, held: false };
+  const first = Math.min(range.first, span.first);
+  const end = Math.min(count, Math.max(range.end, span.last + 1));
+  return { first, end, base: 0, before: state.heights.top(first), after: state.heights.top(count) - state.heights.top(end), held: true };
 }
 
 const views = new WeakMap<TranscriptView, ReturnType<typeof windowState>>();
 
 export function useTranscriptWindow(
   options: WindowOptions | undefined, turns: TranscriptTurn[], scope: string, style: string,
-  owner: TranscriptView, records?: readonly ScheduleRunRecord[],
+  owner: TranscriptView, records?: readonly ScheduleRunRecord[], copy = (_part?: [first: number, end?: number]) => ({ text: "", html: "" }),
 ) {
   const viewport = options?.viewport;
   const hidden = options?.hidden;
@@ -119,15 +157,15 @@ export function useTranscriptWindow(
       } else state.anchor = undefined;
     }
     state.turns = turns;
+    state.copy = copy;
     if (state.anchor && previousTop !== undefined && !state.pinned) {
       state.top += state.heights.top(state.anchor.index) - previousTop;
     }
   }
   const enabled = state?.snapshot.supported;
-  const pixel = state?.pinned ? state.heights.top(turns.length) : state?.top;
   const range = enabled && state
     ? ((state.locked || hidden) && state.previous && state.previous.end <= turns.length ? state.previous
-      : state.heights.range(pixel ?? 0, state.height, state.origin, state.lead, state.pinned ? undefined : state.anchor?.index))
+      : rangeOf(state, turns.length, state.pinned ? undefined : state.anchor?.index))
     : undefined;
 
   useLayoutEffect(() => {
@@ -136,7 +174,11 @@ export function useTranscriptWindow(
     return bindTranscriptSelection(root, () => state.turns, scope, transfer, result => {
       state.notice = result;
       redraw();
-    }, state.selection, index => windowNavigation(root)?.around(index));
+    }, state.selection, index => windowNavigation(root)?.around(index), (first, last) => {
+      if (first === state.span?.first && last === state.span?.last) return;
+      state.span = first === undefined || last === undefined ? undefined : { first, last };
+      if (state.turns.length > WHOLE_TURNS) flushSync(redraw);
+    }, part => state.copy(part));
   }, [state, element, enabled, scope, transfer, hidden]);
 
   useLayoutEffect(() => {
@@ -154,6 +196,14 @@ export function useTranscriptWindow(
       });
     };
     let time = performance.now();
+    // Home or End was pressed, and no scroll has answered it yet.
+    let edge = 0;
+    const key = (event: Event) => {
+      const { key, metaKey, shiftKey, altKey, defaultPrevented, target } = event as KeyboardEvent;
+      const typing = (target as Element | null)?.closest?.("textarea,input,select,[contenteditable=true]");
+      edge = event.type !== "keydown" || defaultPrevented || shiftKey || altKey || typing ? 0
+        : key === "Home" || (metaKey && key === "ArrowUp") ? -1 : key === "End" || (metaKey && key === "ArrowDown") ? 1 : 0;
+    };
     const scroll = () => {
       if (!root.clientHeight) return;
       if (state.locked && state.anchor) {
@@ -165,6 +215,13 @@ export function useTranscriptWindow(
       if (requested !== root.scrollTop) root.scrollTop = requested;
       const delta = root.scrollTop + state.origin - state.top;
       if (Math.abs(delta) < 1) return;
+      const jump = Math.sign(delta) === edge && state.previous && state.previous.end - state.previous.first < state.turns.length;
+      edge = 0;
+      if (jump) {
+        // The browser animates to the end that it knew when the key went down. The rows measured on the way move that end.
+        flushSync(() => delta < 0 ? navigate(-1) : navigate());
+        return;
+      }
       state.target = undefined;
       const revealed = state.reveal !== undefined;
       state.reveal = undefined;
@@ -181,9 +238,8 @@ export function useTranscriptWindow(
       state.lead = Math.sign(delta) * Math.min(2, Math.floor(34 * Math.abs(delta) / Math.max(1, now - time) / state.height));
       time = now;
       if (!revealed && !state.dragging && !state.selection.dragging && state.previous && !state.frame) {
-        const next = state.heights.range(state.pinned ? state.heights.top(state.turns.length) : state.top,
-          state.height, state.origin, state.lead);
-        if (next.first === state.previous.first && next.end === state.previous.end && next.base === state.origin) return;
+        const next = rangeOf(state, state.turns.length);
+        if (next.first === state.previous.first && next.end === state.previous.end && next.base === state.origin) return stick(root);
       }
       frame();
     };
@@ -192,7 +248,7 @@ export function useTranscriptWindow(
       state.reveal = reveal ? index : undefined;
       state.pinned = index === undefined;
       state.anchor = undefined;
-      state.target = index;
+      state.target = index === -1 ? undefined : index;
       state.top = state.heights.top(index === undefined ? state.turns.length : locateTurn(state.turns, index));
       state.restoring = true;
       redraw();
@@ -202,6 +258,8 @@ export function useTranscriptWindow(
     observer?.observe(root);
     const column = root.querySelector('[role="log"]');
     if (column) observer?.observe(column);
+    state.shown = state.turns;
+    state.live = false;
     const drag = (event: Event) => {
       if (event.type === "pointerdown" && !(event.target as Element)?.closest('[data-radix-scroll-area-thumb],[data-orientation="vertical"]')) return;
       if (event.type !== "pointerdown" && !state.dragging) return;
@@ -214,6 +272,7 @@ export function useTranscriptWindow(
     };
     const container = root.parentElement;
     root.addEventListener("scroll", scroll, { passive: true });
+    for (const name of ["keydown", "wheel", "pointerdown"]) win.addEventListener(name, key, { passive: true });
     container?.addEventListener("pointerdown", drag, true);
     win.addEventListener("pointerup", drag);
     win.addEventListener("pointercancel", drag);
@@ -227,8 +286,10 @@ export function useTranscriptWindow(
       state.frame = 0;
       state.restoring = true;
       state.locked = state.dragging = false;
+      column?.removeAttribute("aria-live");
       root.style.overflowAnchor = old;
       root.removeEventListener("scroll", scroll);
+      for (const name of ["keydown", "wheel", "pointerdown"]) win.removeEventListener(name, key);
       container?.removeEventListener("pointerdown", drag, true);
       win.removeEventListener("pointerup", drag);
       win.removeEventListener("pointercancel", drag);
@@ -241,6 +302,7 @@ export function useTranscriptWindow(
   useLayoutEffect(() => {
     const root = element;
     if (!range || !state || !root || hidden) return;
+    const grown = state.span && state.previous && (range.first < state.previous.first || range.end > state.previous.end);
     state.previous = range;
     if (!root.clientHeight) return;
     state.selection.onLayout?.();
@@ -254,22 +316,35 @@ export function useTranscriptWindow(
       state.heights = new TranscriptHeights();
       state.heights.resize(turns.length);
     }
-    const rows = measureRows(root);
+    const mounted = root.querySelector<HTMLElement>("[data-window-rows]");
+    if (mounted) mounted.style.top = mounted.style.bottom = "auto"; // Measure the rows in their place.
+    // Rows held for a selection can be the whole conversation. Away from the view one measurement of each will do
+    // while the first and the last of them are as far apart as measured. The last turn can be growing.
+    const near = state.span && state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, 0, 0,
+      state.pinned ? undefined : state.anchor?.index);
     const end = root.querySelector("[data-window-end]")?.getBoundingClientRect().top;
-    const positions = rows.map(row => row.siblings[0]?.top);
-    let next = end;
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const y = positions[i];
-      if (next !== undefined && y !== undefined) state.heights.measure(range.first + i, next - y);
-      if (y !== undefined) next = y;
-    }
+    const measure = (skip?: (turn: number) => boolean) => {
+      const rows = measureRows(root, 0, skip);
+      let next = end;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const y = rows[i].siblings[0]?.top;
+        if (next !== undefined && y !== undefined) state.heights.measure(range.first + i, next - y);
+        if (y !== undefined || skip) next = y;
+      }
+      return rows;
+    };
+    let rows = measure(near && (turn => (turn < near.first || turn >= near.end) && turn > range.first && turn < turns.length - 1
+      && state.heights.has(turn)));
+    const start = rows[0]?.siblings[0]?.top;
+    if (near && start !== undefined && end !== undefined
+      && Math.abs(end - start - state.heights.top(range.end) + state.heights.top(range.first)) >= 1) rows = measure();
     state.height = root.clientHeight;
     const anchor = state.anchor;
     const top = root.scrollTop;
     let held: Anchor | undefined;
     if (state.target !== undefined) {
       const target = findHit(root, state.target);
-      const y = target?.getBoundingClientRect().top ?? positions[locateTurn(turns, state.target) - range.first];
+      const y = target?.getBoundingClientRect().top ?? rows[locateTurn(turns, state.target) - range.first]?.siblings[0]?.top;
       if (y !== undefined) {
         const inset = parseFloat(root.style.scrollPaddingTop) || 0;
         root.scrollTop += y - root.getBoundingClientRect().top - inset
@@ -293,8 +368,16 @@ export function useTranscriptWindow(
     // corrections can shift the logical start of this window by many screens.
     // Translate through the mounted first row before locating the next range.
     state.top = state.heights.top(range.first) + root.scrollTop - range.before;
-    state.anchor = capture(root, turns, rows, root.scrollTop - top) ?? (held && { ...held, top: root.scrollTop });
-    const updated = state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, state.origin, state.lead);
+    // The end needs no line of text to hold on to, and a line held in place stays the one. Looking one up lays out again.
+    // A long step leaves its line far outside the view. The next range would drop that row and a redraw would mount it again.
+    state.anchor = held?.text?.startContainer.isConnected && Math.abs(held.y) < state.height ? { ...held, top: root.scrollTop }
+      : capture(root, turns, 0, rows, root.scrollTop - top, !state.pinned) ?? (held && { ...held, top: root.scrollTop });
+    if (range.first > 0 || range.end < turns.length) stick(root);
+    // Rows that a scroll mounts are not news. Rows that arrive while the end is in view are.
+    state.live = state.pinned && ((state.live && !grown) || turns !== state.shown);
+    state.shown = turns;
+    column.setAttribute("aria-live", state.live || (!state.span && range.first === 0 && range.end === turns.length) ? "polite" : "off");
+    const updated = rangeOf(state, turns.length);
     if (!state.locked && (updated.first !== range.first || updated.end !== range.end
       || Math.abs(updated.before - range.before) >= 1 || Math.abs(updated.after - range.after) >= 1)) redraw();
   });

@@ -43,7 +43,6 @@ export function useSearch(
   }, []);
 
   const turns = useTranscriptTurns(query ? entries : EMPTY_ENTRIES, streaming);
-  const windowed = window.ave?.env?.transcriptWindow === true;
   const [extended, setExtended] = useState(false);
   const find = useMemo(() => transcriptFinder(query, caseSensitive, processingDisplayLevel, extended),
     [query, caseSensitive, processingDisplayLevel, extended]);
@@ -51,9 +50,8 @@ export function useSearch(
   const first = turns[0];
   const start = scan?.find === find && scan.first === first ? Math.min(turns.length, scan.start) : 0;
   const end = useMemo(() => {
-    if (!query) return 0;
-    return windowed ? searchBlockEnd(turns, start, extended) : turns.length;
-  }, [query, windowed, turns, start, extended]);
+    return query ? searchBlockEnd(turns, start, extended) : 0;
+  }, [query, turns, start, extended]);
   useEffect(() => {
     if (!query || end >= turns.length) return;
     const frame = window.requestAnimationFrame(() => setScan({ find, first, start: end }));
@@ -125,7 +123,7 @@ export function useSearch(
     highlight,
     changeQuery,
     toggleCase,
-    extended, toggleExtended: windowed ? toggleExtended : undefined, progress,
+    extended, toggleExtended, progress,
     openOverlay,
     toggleOverlay,
     closeOverlay,

@@ -51,10 +51,8 @@ function rememberGesture(event: Event) {
   transferGesture = event;
   setTimeout(() => { if (transferGesture === event) transferGesture = undefined; }, 0);
 }
-if (process.env.AVE_TRANSCRIPT_WINDOW === "1") {
-  globalThis.document?.addEventListener("copy", rememberGesture, true);
-  globalThis.document?.addEventListener("click", rememberGesture, true);
-}
+globalThis.document?.addEventListener("copy", rememberGesture, true);
+globalThis.document?.addEventListener("click", rememberGesture, true);
 
 function transcriptTransfer(chatGroupId: string): import("../shared/transcript-blocks.js").Transfer {
   return async request => {

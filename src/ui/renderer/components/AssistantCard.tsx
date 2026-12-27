@@ -2,7 +2,7 @@ import { isReportableTurnFailure } from "../../../shared/error-report.js";
 import { ReportProblemButton } from "./ReportProblem.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import { memo, useMemo } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
@@ -18,6 +18,8 @@ import { replaceToolNamesInText } from "../utils/tool-display.js";
 import { detectFromStream } from "../../../lib/stream-markers.js";
 import { usePaneChatNavigation } from "../context/PaneChatNavigationContext.js";
 import { GuideShownMark } from "../onboarding/GuideShownMark.js";
+
+type AssistantEntry = Extract<ChatEntry, { kind: "assistant" }>;
 
 /**
  * Trailing "[중단됨]"-style markers that older engine versions appended to the
@@ -43,7 +45,7 @@ function AssistantCardImpl({
   isFinal = true,
   enterId,
 }: {
-  entry: Extract<ChatEntry, { kind: "assistant" }>;
+  entry: AssistantEntry;
   actions?: { onRetry?: () => void; onFork?: () => void; onToggleStar?: () => void };
   isStarred?: boolean;
   isFinal?: boolean;
@@ -76,11 +78,10 @@ function AssistantCardImpl({
       : t("assistantCard.title");
   const legacySplit = useMemo(() => splitLegacyInterruptTail(entry.text || ""), [entry.text]);
   const wasInterrupted = entry.interrupted === true || legacySplit.hadMarker;
-  const displayText = useMemo(() => detectFromStream(legacySplit.text).cleanedText, [legacySplit.text]);
-  const renderedText = useMemo(() => replaceToolNamesInText(displayText), [displayText]);
+  const answer = useMemo(() => answerMarkdown(legacySplit.text, entry.route), [legacySplit.text, entry.route]);
   const markdownText = noticePane
     ? t("assistantCard.conversationOpenInPane", { surface: noticePane.name })
-    : entry.route === "command" ? preserveCommandLineBreaks(renderedText) : renderedText;
+    : answer;
   const hasRenderableText = markdownText.trim().length > 0;
   const hasHeaderTitle = title.trim().length > 0;
   const showHeader = actions !== undefined || isSystemNotice || wasInterrupted || (entry.streaming && hasHeaderTitle);
@@ -186,13 +187,7 @@ function AssistantCardImpl({
         data-testid="assistant-message-body"
       >
         {entry.answerSucceeded && hasRenderableText ? <GuideShownMark key={entry.messageId} milestone="reply" shown /> : null}
-        <ReactMarkdown
-          remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-          urlTransform={markdownUrlTransform}
-          components={ASSISTANT_MARKDOWN_COMPONENTS}
-        >
-          {entry.streaming ? clampDanglingMarkdownLink(markdownText) : markdownText}
-        </ReactMarkdown>
+        <AnswerMarkdown text={markdownText} streaming={entry.streaming} components={ASSISTANT_MARKDOWN_COMPONENTS} />
       </div>
 
       {noticePane ? (
@@ -207,6 +202,23 @@ function AssistantCardImpl({
       ) : null}
     </div>
   );
+}
+
+function answerMarkdown(text: string, route: AssistantEntry["route"]): string {
+  const shown = replaceToolNamesInText(detectFromStream(text).cleanedText);
+  return route === "command" ? preserveCommandLineBreaks(shown) : shown;
+}
+
+function AnswerMarkdown({ text, streaming, components }: { text: string; streaming?: boolean; components: Components }) {
+  return <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS} urlTransform={markdownUrlTransform} components={components}>
+    {streaming ? clampDanglingMarkdownLink(text) : text}
+  </ReactMarkdown>;
+}
+
+/** An answer as formatted text for a copy, without the controls of its card. */
+export function AnswerForCopy({ entry }: { entry: AssistantEntry }) {
+  const { text } = splitLegacyInterruptTail(entry.text || "");
+  return <AnswerMarkdown text={answerMarkdown(text, entry.route)} streaming={entry.streaming} components={MARKDOWN_SAFE_COMPONENTS} />;
 }
 
 function preserveCommandLineBreaks(text: string): string {

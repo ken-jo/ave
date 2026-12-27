@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { isToolResultStubContent } from "../../../shared/tool-result-stub.js";
 import { textRevision, valueRevision } from "../utils/chat-entry-revision.js";
@@ -112,6 +112,8 @@ export class TranscriptView {
   private activeTurn?: string;
   private readonly listeners = new Map<string, Set<() => void>>();
   private draft?: Draft;
+  /** Parts of rows that the user opened or closed, by key. */
+  readonly folds = new Map<string, boolean>();
   private closed = false;
   scroll?: SavedChatScrollPosition;
 
@@ -132,6 +134,7 @@ export class TranscriptView {
   release() {
     this.closed = true;
     this.saved.clear();
+    this.folds.clear();
     this.bytes = 0;
     this.activeTurn = undefined;
     this.listeners.clear();
@@ -347,7 +350,7 @@ export function childControl(view: TranscriptView, turn: string, role: string, i
         const occurrence = seen.get(tool.toolUseId) ?? 0;
         seen.set(tool.toolUseId, occurrence + 1);
         const callKey = JSON.stringify([key, tool.sourceGroupId ?? entry.groupId, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]);
-        const capture = window.ave?.env?.transcriptWindow && typeof tool.result === "string" && isToolResultStubContent(tool.result)
+        const capture = typeof tool.result === "string" && isToolResultStubContent(tool.result)
           ? { view, prompt, key: JSON.stringify([callKey, "capture", textRevision(tool.result)]) }
           : undefined;
         return { view, prompt, input: tool.input, key: callKey, capture };
@@ -372,6 +375,16 @@ export function useControlValue<T>(control: TranscriptControl | undefined, read:
   const subscribe = useCallback((notify: () => void) => view && key !== undefined ? view.subscribe(key, notify) : () => {}, [view, key]);
   const snapshot = () => view && key !== undefined ? read(view, key) : undefined;
   return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** The open state of a part of a row. The view keeps it while the row is out of the page. */
+export function useFold(view: TranscriptView | undefined, key: string, initial: boolean) {
+  const [open, setOpen] = useState(() => view?.folds.get(key) ?? initial);
+  const fold = (next: boolean) => {
+    setOpen(next);
+    view?.folds.set(key, next);
+  };
+  return [open, fold] as const;
 }
 
 export function useExpansion(control: TranscriptControl, streaming = false) {

@@ -273,7 +273,6 @@ describe("preload contextBridge world shape lock", () => {
             "enableDevConsole",
             "isDev",
             "isE2E",
-            "transcriptWindow",
           ],
           "mcp": [
             "addConfig",

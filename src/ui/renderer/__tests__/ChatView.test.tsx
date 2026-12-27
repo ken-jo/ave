@@ -12,6 +12,7 @@ import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
 import { t } from "../../../i18n/runtime.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
+import { bindTranscriptSelection, TranscriptSelection } from "../state/transcript-selection.js";
 
 function installDeterministicScrollMetrics(initialScrollHeight = 2400, clientHeight = 600) {
   const descriptors = {
@@ -776,6 +777,30 @@ describe("ChatView", () => {
 
     // The handler must NOT call preventDefault when target is an editable element
     expect(defaultPrevented).toBe(false);
+  });
+
+  it("leaves Ctrl+C to a selection whose rows left the page while an answer streams, and stops the answer without one", async () => {
+    const { container, api } = await renderApp({ hasApiKey: true });
+    const abort = vi.fn(async () => ({ ok: true }));
+    Object.assign(api, { chatAbort: abort });
+    api.chatSend.mockImplementationOnce(() => deferred<{ ok: true }>().promise);
+    await submitChatMessage(container, "question");
+    const list = document.createElement("div");
+    document.body.append(list);
+    Object.defineProperty(list, "clientHeight", { value: 600 });
+    const selection = new TranscriptSelection();
+    selection.anchor = selection.focus = { turn: 0, offset: 0 };
+    selection.retained = true;
+    const release = bindTranscriptSelection(list, () => [], "s", undefined, vi.fn(), selection, vi.fn(), vi.fn(), () => ({ text: "", html: "" }));
+    try {
+      await act(async () => { fireEvent.keyDown(document.body, { key: "c", ctrlKey: true }); });
+      expect(abort).not.toHaveBeenCalled();
+    } finally {
+      release?.();
+      list.remove();
+    }
+    await act(async () => { fireEvent.keyDown(document.body, { key: "c", ctrlKey: true }); });
+    expect(abort).toHaveBeenCalledTimes(1);
   });
 
   it("Enter key on textarea calls chatSend", async () => {
@@ -3145,7 +3170,7 @@ describe("ChatView", () => {
     }
   });
 
-  it("coalesces streaming bottom-follow into one immediate pin without smooth scroll", async () => {
+  it("follows a streamed answer to the bottom at once, without a smooth scroll", async () => {
     const scrollMetrics = installDeterministicScrollMetrics();
     const scrollToSpy = vi.fn();
     Object.defineProperty(HTMLElement.prototype, "scrollTo", {
@@ -3179,12 +3204,6 @@ describe("ChatView", () => {
       });
 
       await waitFor(() => expect(container.textContent).toContain("두 번째 문단"));
-      expect(rafCallbacks).toHaveLength(1);
-
-      await act(async () => {
-        rafCallbacks.shift()?.(0);
-      });
-
       expect(scrollMetrics.assignedScrollTop).toBe(2400);
       expect(scrollToSpy).not.toHaveBeenCalled();
     } finally {

@@ -411,7 +411,7 @@ function SingleToolInline({
       )}
       {fileDiff && (
         <div className="border-t px-3 py-2">
-          <FileEditDiff data={fileDiff} source={sessionId ? { sessionId, toolUseId: tool.toolUseId } : undefined} />
+          <FileEditDiff control={control} data={fileDiff} source={sessionId ? { sessionId, toolUseId: tool.toolUseId } : undefined} />
         </div>
       )}
       {tool.status === "done" && tool.uiPayload && (
@@ -640,7 +640,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
       {fileDiffs.length > 0 && (
         <div className="space-y-2 border-t px-3 py-2">
           {fileDiffs.map((entry) => (
-            <FileEditDiff key={entry.toolUseId} data={entry.data} source={sessionId ? { sessionId, toolUseId: entry.toolUseId } : undefined} />
+            <FileEditDiff key={entry.toolUseId} control={control} data={entry.data} source={sessionId ? { sessionId, toolUseId: entry.toolUseId } : undefined} />
           ))}
         </div>
       )}

@@ -8,6 +8,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import type { TurnReviewDecision, TurnReviewHunk } from "../../../shared/turn-change-review.js";
 import { TurnDecisionButtons } from "./TurnDecisionButtons.js";
+import { type TranscriptControl, useFold } from "../state/transcript-view.js";
 import { PathLabel } from "./PathLabel.js";
 import { canShowInFolderView, showInFolderView } from "./files/show-in-folder-view.js";
 import type { FileMentionReference } from "../../../shared/file-mention-reference.js";
@@ -69,9 +70,11 @@ function useStoredDiff(wanted: boolean, source: FileEditDiffSource | undefined):
   return { stored, retry: () => setAttempt(value => value + 1) };
 }
 
-export function FileEditDiff({ data: toolData, review, source }: { data: FileEditDiffData; review?: FileEditDiffReview; source?: FileEditDiffSource }) {
+export function FileEditDiff({ data: toolData, review, source, control }: {
+  data: FileEditDiffData; review?: FileEditDiffReview; source?: FileEditDiffSource; control?: TranscriptControl;
+}) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useFold(control?.view, `diff:${control?.key}:${source?.toolUseId}`, true);
   const [showFailed, setShowFailed] = useState(false);
   const contentId = useId();
   const { stored, retry } = useStoredDiff(review === undefined && toolData.hasSidecar === true, source);
@@ -152,7 +155,7 @@ export function FileEditDiff({ data: toolData, review, source }: { data: FileEdi
       <div className="flex min-w-0 items-stretch border-b border-border bg-muted/(--opacity-muted)">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => setOpen(!open)}
         className="flex min-w-0 flex-1 items-center gap-x-2 gap-y-1 px-3 py-1.5 text-dense text-foreground/(--opacity-near) hover:bg-muted/(--opacity-half) @max-[22rem]:flex-wrap"
         aria-expanded={open}
         aria-controls={contentId}

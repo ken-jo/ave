@@ -2859,8 +2859,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!artifact && msg.meta?.compactedAt === undefined && msg.meta?.truncated === undefined) return null;
     if (msg.meta?.serializedStub === true && isToolResultStubContent(content) && !artifact) return null;
     const source = artifact?.content ?? content;
-    const verbatim = process.env.AVE_TRANSCRIPT_WINDOW === "1"
-      ? maskSensitiveData(source, { pii: isPiiRedactionEnabled() }).masked : source;
+    const verbatim = maskSensitiveData(source, { pii: isPiiRedactionEnabled() }).masked;
     let lineCount = 1;
     for (let i = 0; i < verbatim.length; i++) {
       if (verbatim.charCodeAt(i) === 10) lineCount++;

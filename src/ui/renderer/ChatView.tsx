@@ -70,6 +70,7 @@ import { CHAT_THUMBNAIL_WIDTH, chatColumnsLayout, type ChatColumnsVisibility } f
 import { ChatThumbnailColumn } from "./components/chat-thumbnail-column.js";
 import { SIDE_PANEL_MIN_RESERVE } from "../../shared/side-panel.js";
 import type { TranscriptView } from "./state/transcript-view.js";
+import { holdsSelection } from "./state/transcript-selection.js";
 import { useTranscriptInteractions } from "./hooks/use-transcript-interactions.js";
 import { useChatScroll, type ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { useCheckpointView } from "./hooks/use-checkpoint-view.js";
@@ -691,7 +692,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
 
   const turnSummaryByTurnStart = useMemo(() => indexTurnSummaries(previewEntries), [previewEntries]);
 
-  const windowed = !!window.ave?.env?.transcriptWindow && !viewMode && !!currentSessionId;
+  const windowed = !viewMode && !!currentSessionId;
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
     view: transcriptView,
     entries,
@@ -942,7 +943,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     const handler = (e: KeyboardEvent) => {
       if (matchesShortcut("chat.stopWithCopyKey", e) || matchesShortcut("chat.stopWithControlC", e)) {
         const sel = window.getSelection();
-        if (sel && sel.toString().length > 0) return; // Preserve native Ctrl+C in inputs, textareas and contenteditable elements.
+        if (holdsSelection() || (sel && sel.toString().length > 0)) return; // Preserve native Ctrl+C in inputs, textareas and contenteditable elements.
         const target = e.target as HTMLElement;
         const isEditable =
           target.tagName === "INPUT" ||
@@ -1032,7 +1033,6 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         </div>
       )}
       <ChatTranscript
-        windowed={windowed}
         scrollViewportRef={scrollViewportRef}
         readingColumnClass={readingColumnClass}
         loadedSkills={loadedSkills}

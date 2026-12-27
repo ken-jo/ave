@@ -299,18 +299,13 @@ describe("ave:chat:get-verbatim-tool-result", () => {
   });
 
   it("masks the complete expanded result before presenting display blocks", async () => {
-    vi.stubEnv("AVE_TRANSCRIPT_WINDOW", "1");
-    try {
-      const prefix = "x".repeat(32736);
-      const content = `${prefix} Authorization: Bearer ${"a".repeat(40)}\nsecond line`;
-      await setupHandlers(makeConversationLoop(SESSION_ID, [
-        makeToolResultMsg({ toolUseId: "tu-1", content, compactedAt: "2026-05-08T00:00:00Z" }),
-      ]));
-      const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
-      expect(result).toEqual({ content: `${prefix} Authorization: [REDACTED:TOKEN]\nsecond line`, lineCount: 2 });
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    const prefix = "x".repeat(32736);
+    const content = `${prefix} Authorization: Bearer ${"a".repeat(40)}\nsecond line`;
+    await setupHandlers(makeConversationLoop(SESSION_ID, [
+      makeToolResultMsg({ toolUseId: "tu-1", content, compactedAt: "2026-05-08T00:00:00Z" }),
+    ]));
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
+    expect(result).toEqual({ content: `${prefix} Authorization: [REDACTED:TOKEN]\nsecond line`, lineCount: 2 });
   });
 
   it("returns null when sessionId does not match active session", async () => {
