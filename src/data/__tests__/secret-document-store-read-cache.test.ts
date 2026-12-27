@@ -32,7 +32,7 @@ vi.mock("../../shared/windows-path-facts.js", async (importOriginal) => {
   };
 });
 
-const { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } = await import("node:fs");
+const { lstatSync, mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const { cleanupTmpDir } = await import("../../__tests__/support/tmp-dir-teardown.js");
@@ -171,6 +171,18 @@ describe.runIf(process.platform === "win32")("SecretDocumentStore verified-absen
     for (const directory of cleanup.splice(0)) await cleanupTmpDir(directory);
   });
 
+  // Multiple creations can share one Windows timestamp. Establish the changed
+  // directory stamp before testing the store, without retrying the store call.
+  async function changeParentStamp() {
+    const stamp = () => lstatSync(root, { bigint: true }).ctimeNs;
+    const before = stamp();
+    let next = 0;
+    await vi.waitFor(() => {
+      writeFileSync(join(root, `sibling-${next++}.txt`), "x", { flag: "wx" });
+      expect(stamp()).not.toBe(before);
+    });
+  }
+
   it("pins an absent document in one read, then serves repeated get/has without pinning", async () => {
     const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
     for (let index = 0; index < 51; index++) {
@@ -212,7 +224,7 @@ describe.runIf(process.platform === "win32")("SecretDocumentStore verified-absen
   it("re-pins once an entry is created beside the document", async () => {
     const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
     expect(await store.get("alpha")).toBeNull();
-    writeFileSync(join(root, "sibling.txt"), "x");
+    await changeParentStamp();
     expect(await store.get("alpha")).toBeNull();
     expect(reads.count).toBe(2);
   });
@@ -238,7 +250,7 @@ describe.runIf(process.platform === "win32")("SecretDocumentStore verified-absen
     expect(await store.get("alpha")).toBeNull();
     expect(pins.count).toBeGreaterThan(before);
 
-    writeFileSync(join(root, "sibling.txt"), "x");
+    await changeParentStamp();
     pins.fail = true;
     await expect(store.get("alpha")).rejects.toThrow();
     await expect(store.has("alpha")).rejects.toThrow();
