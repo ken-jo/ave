@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
-import * as atomic from "../../lib/atomic-file.js";
+import * as recovery from "../../memory/session-archive-recovery.js";
 import { SessionRepository } from "../../memory/session-repository.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage } from "../llm/types.js";
@@ -170,9 +170,9 @@ describe("large session resume", () => {
   it("keeps the original after cancellation between staging and replacement, then retries without reusing the snapshot", async () => {
     const { file, sessions, loop, source, rows, snapshot, pending, requests } = await fixture();
     const controller = new AbortController();
-    const write = atomic.writeUtf8FileAtomic;
-    const stage = vi.spyOn(atomic, "writeUtf8FileAtomic").mockImplementation(async (...args) => {
-      await write(...args);
+    const write = recovery.stageArchiveLink;
+    const stage = vi.spyOn(recovery, "stageArchiveLink").mockImplementation((...args) => {
+      write(...args);
       if (args[0] === pending) controller.abort();
     });
     try {

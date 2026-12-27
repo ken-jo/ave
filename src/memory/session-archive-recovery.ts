@@ -1,8 +1,7 @@
 import { closeSync, fstatSync, lstatSync } from "node:fs";
 import { join } from "node:path";
-import { writeUtf8FileAtomic } from "../lib/atomic-file.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { openNonblockingReadOnlyFileSync } from "../shared/ave-home-authority.js";
+import { openNonblockingReadOnlyFileSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { isRecord } from "../shared/is-record.js";
 import { mergeScheduleRunRecords, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { regularTranscript } from "./large-session-resume.js";
@@ -22,7 +21,7 @@ function seal(compactNum: number, archive: ArchivedHistory, start: number, row: 
   return sha256Hex([compactNum, archive.source, archive.copy, archive.end, start, sha256Hex(row)].join(":"));
 }
 
-export async function stageArchiveLink(path: string, compactNum: number, archive: ArchivedHistory,
+export function stageArchiveLink(path: string, compactNum: number, archive: ArchivedHistory,
   first: unknown, schedules: ScheduleRunRecord[]) {
   let start = 0;
   for (const row of mergeScheduleRunRecords([first], schedules, record => record)) {
@@ -30,7 +29,7 @@ export async function stageArchiveLink(path: string, compactNum: number, archive
     start += Buffer.byteLength(JSON.stringify(row)) + 1;
   }
   const bytes = Buffer.from(`${JSON.stringify(first)}\n`);
-  await writeUtf8FileAtomic(path, JSON.stringify({
+  writeAveHomeAuthorityFile(path, JSON.stringify({
     compactNum, archive, start, length: bytes.length, seal: seal(compactNum, archive, start, bytes),
   }));
 }
