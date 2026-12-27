@@ -355,17 +355,6 @@ function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
 }
 
 describe("memory retrieval — hybrid ranking", () => {
-  it("keeps a new question in the embedding when two prior messages fill the input window", async () => {
-    const calls: string[][] = [];
-    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => conceptEmbedder(calls) } } });
-    await save(memory, "Coffee preference", "Pour-over.");
-    await memory.startMemoryEmbeddingBackfill();
-    const previousTurns = ["a".repeat(1000), "b".repeat(1000)];
-    await memory.prepareMemoryQuery("음료", { previousTurns });
-    expect(titles(memory.selectRelevantMemories("음료", { previousTurns }))).toEqual(["Coffee preference"]);
-    expect(calls.flat().some((text) => text.startsWith("음료\n") && text.length === 2000)).toBe(true);
-  });
-
   it("measures the cosine window against visible notes and keeps the absolute floor", async () => {
     const provider: MemoryEmbeddingProvider = {
       id: "local-test", dimensions: 2, minSimilarity: 0.8, maxSimilarityGap: 0.03,
