@@ -324,16 +324,22 @@ function ledgerStorageBytes(turns: Turn[]): number {
 async function save(turns: Turn[], retained?: Turn): Promise<void> {
   // Prune only the target session for session limits; shared quotas prune globally without breaking surviving ranges.
   for (;;) {
-    const overfull = turns.find((turn) =>
-      turns.filter((other) => other.sessionId === turn.sessionId).length > CODE_CHECKPOINT_POLICY.maxSessionTurns,
-    );
+    // Insertion order preserves the first overfull session and the oldest eligible turn.
+    const sessions = new Map<string, { oldest: number; count: number }>();
+    for (const [index, turn] of turns.entries()) {
+      const session = sessions.get(turn.sessionId);
+      if (session) session.count++;
+      else sessions.set(turn.sessionId, { oldest: index, count: 1 });
+    }
+    const candidates = [...sessions.values()];
+    const overfull = candidates.find(({ count }) => count > CODE_CHECKPOINT_POLICY.maxSessionTurns);
     const bytes = ledgerStorageBytes(turns);
     if (!overfull && turns.length <= CODE_CHECKPOINT_POLICY.maxTurns && bytes <= CODE_CHECKPOINT_POLICY.maxStorageBytes) break;
-    const oldest = turns.findIndex((turn, index) => (!overfull || turn.sessionId === overfull.sessionId)
-      && turns.findIndex((other) => other.sessionId === turn.sessionId) === index
-      && ![...inFlight].some((active) => active.dir === namespace.dir
-        && active.sessionId === turn.sessionId && active.messageId === turn.messageId));
-    if (oldest < 0) {
+    const active = [...inFlight].filter((turn) => turn.dir === namespace.dir);
+    const victim = (overfull ? [overfull] : candidates).find(({ oldest: index }) =>
+      !active.some((turn) => turn.sessionId === turns[index].sessionId && turn.messageId === turns[index].messageId),
+    );
+    if (!victim) {
       if (bytes > CODE_CHECKPOINT_POLICY.maxStorageBytes && retained?.changes.length) {
         downgrade(retained, "storage limit");
         retained.changes = [];
@@ -341,7 +347,7 @@ async function save(turns: Turn[], retained?: Turn): Promise<void> {
       }
       break; // Pinned metadata is pruned when its turns settle.
     }
-    turns.splice(oldest, 1);
+    turns.splice(victim.oldest, 1);
   }
   await verifyNamespace();
   await namespace.writeJson(FILE_NAME, { version: 2, turns });
