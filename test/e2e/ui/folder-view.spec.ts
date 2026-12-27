@@ -137,6 +137,28 @@ test.describe("folder view", () => {
     await expect(mainWindow.getByTestId("folder-viewer")).toContainText("# Demo project");
   });
 
+  test("draws the diagrams of a Markdown file, TeX included", async ({ app, mainWindow, aveHome }, testInfo) => {
+    writeProjectFile(aveHome, "diagrams.md", [
+      "# Diagrams", "",
+      "```mermaid", "flowchart LR", '  A[Start] --> B["두 번째 상자"]', "```", "",
+      "```mermaid", "flowchart LR", '  C["$$x^2$$"] --> D[End]', "```", "",
+    ].join("\n"));
+    await setWindowSize(app, 1280, 800, mainWindow);
+    await openFolderView(mainWindow);
+    await row(mainWindow, "diagrams.md").click();
+    const rendered = mainWindow.getByTestId("folder-markdown-rendered");
+    const frames = rendered.getByTestId("chat-side-panel-mermaid-frame");
+    await expect(frames).toHaveCount(2);
+    await expect(rendered.getByTestId("chat-side-panel-mermaid-fallback")).toHaveCount(0);
+    const plain = frames.nth(0).contentFrame().locator("svg").first();
+    await expect(plain).toBeVisible();
+    await expect(plain).toContainText("두 번째 상자");
+    const math = frames.nth(1).contentFrame().locator("svg").first();
+    await expect(math).toContainText("End");
+    await expect(math).not.toContainText("$$");
+    await testInfo.attach("diagrams", { body: await mainWindow.screenshot(), contentType: "image/png" });
+  });
+
   test("shows what is on disk now: refresh, a search of the open folder, and a count for what a large folder leaves out", async ({ app, mainWindow, aveHome, t }) => {
     for (let index = 0; index < 120; index++) writeProjectFile(aveHome, `src/mod-${String(index).padStart(3, "0")}.ts`, "export {};\n");
     writeProjectFile(aveHome, "src/needle-report.ts", "export const report = 1;\n");
