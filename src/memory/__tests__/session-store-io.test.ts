@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, readSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,12 +10,13 @@ import * as atomic from "../../lib/atomic-file.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
 import * as journal from "../session-turn-journal.js";
 import { SessionRepository } from "../session-repository.js";
+import { scanMatchingJsonlLines } from "../session-jsonl.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex } from "../session-search-index.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync), readSync: vi.fn(fs.readSync) };
 });
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
@@ -59,7 +60,7 @@ it.each(["append", "rewrite"])("sees a concurrent schedule %s after owned progre
   expect(await sessions.appendSessionProgress(ID, rows)).toBe("appended");
   vi.mocked(readFileSync).mockClear();
   expect(sessions.listScheduleRunRecords(ID)).toEqual([record]);
-  expect(readFileSync).toHaveBeenCalledWith(path);
+  expect(readFileSync).not.toHaveBeenCalledWith(path);
 });
 
 it("reads sparse schedule lines once in file order, including an unterminated last record", async () => {
@@ -85,9 +86,39 @@ it("reads sparse schedule lines once in file order, including an unterminated la
   expect(sessions.listScheduleRunRecords(ID)).toEqual([]);
 });
 
-it("propagates a schedule transcript read failure other than a missing path", () => {
+it("reads schedule markers and UTF-8 titles across blocks without a whole transcript read", async () => {
+  await sessions.saveSession(ID, ROWS);
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  const run = { routineId: "digest", firedAt: "2026-01-01T12:00:00.000Z", status: "done" as const };
+  const record = { kind: "schedule-run", id: scheduleRunKey(run.routineId, run.firedAt), title: "회의", recordedAt: 42, run };
+  const line = JSON.stringify(record);
+  const block = 1024 * 1024;
+  const marker = '"schedule-run"';
+  const splits = [0, ...Array.from({ length: marker.length }, (_, i) => line.indexOf(marker) + i), line.indexOf("회의") + 1, Buffer.byteLength(line)];
+  vi.mocked(readFileSync).mockClear();
+  for (const split of splits) {
+    writeFileSync(path, `${" ".repeat(block - split - 1)}\n${line}\r\n${line}`);
+    expect(sessions.listScheduleRunRecords(ID)).toEqual([record, record]);
+  }
+  // The marker can be an ordinary string value, even in a large historical row.
+  writeFileSync(path, `{"label":${marker},"text":"${"x".repeat(32 * block)}"}\n${line}\n`);
+  expect(sessions.listScheduleRunRecords(ID)).toEqual([record]);
+  expect(await sessions.appendScheduleRunRecord(ID, "duplicate", run)).toBe(false);
+  expect(vi.mocked(readFileSync).mock.calls.map(([name]) => name)).not.toContain(path);
+});
+
+it("rejects a transcript changed while matching a schedule line", async () => {
+  await sessions.saveSession(ID, ROWS);
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  writeFileSync(path, '{"kind":"schedule-run"}\n');
+  expect(() => scanMatchingJsonlLines(path, '"schedule-run"', () => appendFileSync(path, "{}\n")))
+    .toThrow("Session source changed during scan");
+});
+
+it("propagates a schedule transcript read failure other than a missing path", async () => {
+  await sessions.saveSession(ID, ROWS);
   const error = Object.assign(new Error("Read denied"), { code: "EACCES" });
-  vi.mocked(readFileSync).mockImplementationOnce(() => { throw error; });
+  vi.mocked(readSync).mockImplementationOnce(() => { throw error; });
   expect(() => sessions.listScheduleRunRecords(ID)).toThrow(error);
 });
 

@@ -53,6 +53,8 @@ import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
+import { scanMatchingJsonlLines } from "./session-jsonl.js";
+import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import {
   appendJsonlRecords, appendObservers,
   orderToolResultRows,
@@ -71,26 +73,34 @@ import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { platformHost } from "../main/platform-host.js";
 
 const log = createLogger("memory");
-function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
-  return isRecord(row) && row.kind === "schedule-run";
-}
-
 const SCHEDULE_RUN_MARKER = '"schedule-run"';
 
-// Request assembly needs only schedule records. Search the same ASCII marker as
-// the text reader and decode each matching JSONL line once, even with several hits.
-function scheduleRunLines(bytes: Buffer): string[] {
-  const lines: string[] = [];
+function collectScheduleRun(line: string, records: ScheduleRunRecord[]): void {
+  let row: unknown;
+  try {
+    row = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (!isScheduleRunRecord(row)) return;
+  const record = storedSchedule(row);
+  if (record) records.push(record);
+  else log.warn("Rejected invalid schedule run transcript record");
+}
+
+// A replacement already has the previous bytes for the unchanged-file comparison.
+function schedulesInBuffer(bytes: Buffer): ScheduleRunRecord[] {
+  const records: ScheduleRunRecord[] = [];
   for (let cursor = 0; cursor < bytes.length;) {
     const hit = bytes.indexOf(SCHEDULE_RUN_MARKER, cursor);
     if (hit < 0) break;
     const start = bytes.lastIndexOf(0x0a, hit) + 1;
     const newline = bytes.indexOf(0x0a, hit);
     const end = newline < 0 ? bytes.length : newline;
-    lines.push(bytes.toString("utf8", start, end));
+    collectScheduleRun(bytes.toString("utf8", start, end), records);
     cursor = end + 1;
   }
-  return lines;
+  return records;
 }
 
 // Track written row ids plus file size and mtime; append completion-order results only while the prior prefix remains valid.
@@ -1096,7 +1106,7 @@ export class SessionRepository {
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
     }
-    const records = this.readScheduleRunRecords(bytes?.toString("utf8") ?? null);
+    const records = bytes ? schedulesInBuffer(bytes) : [];
     const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
     // Replacement still holds the transcript lock, so retain its one-second contention budget.
     const replace = () => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS);
@@ -1443,35 +1453,20 @@ export class SessionRepository {
     return messages.map((message) => this.normalizeStoredOutputCapture(sessionId, message));
   }
 
-  private readScheduleRunRecords(raw: string | Buffer | null): ScheduleRunRecord[] {
-    const lines = Buffer.isBuffer(raw) ? scheduleRunLines(raw) : parseJsonlLines(raw ?? "");
-    return lines.flatMap((line) => {
-      if (!line.includes(SCHEDULE_RUN_MARKER)) return [];
-      try {
-        const row: unknown = JSON.parse(line);
-        if (!isScheduleRunRecord(row)) return [];
-        if (typeof row.title !== "string" || !Number.isFinite(row.recordedAt) || !isValidStoredRun(row.run, row.run?.routineId)
-          || row.id !== scheduleRunKey(row.run.routineId, row.run.firedAt)) {
-          log.warn("Rejected invalid schedule run transcript record");
-          return [];
-        }
-        return [{ kind: row.kind, id: row.id, title: row.title, recordedAt: row.recordedAt, run: row.run }];
-      } catch {
-        return [];
-      }
-    });
+  private readScheduleRunRecords(path: string): ScheduleRunRecord[] | null {
+    const records: ScheduleRunRecord[] = [];
+    try {
+      scanMatchingJsonlLines(path, SCHEDULE_RUN_MARKER, line => collectScheduleRun(line, records));
+    } catch (error) {
+      if (isMissingPathError(error)) return null;
+      throw error;
+    }
+    return records;
   }
 
   listScheduleRunRecords(sessionId: string): ScheduleRunRecord[] {
     if (!isValidSessionId(sessionId)) return [];
-    let bytes: Buffer;
-    try {
-      bytes = readFileSync(join(this.sessionsDir, `${sessionId}.jsonl`));
-    } catch (error) {
-      if (isMissingPathError(error)) return [];
-      throw error;
-    }
-    return this.readScheduleRunRecords(bytes);
+    return this.readScheduleRunRecords(join(this.sessionsDir, `${sessionId}.jsonl`)) ?? [];
   }
 
   async appendScheduleRunRecord(sessionId: string, title: string, run: RoutineRun): Promise<boolean> {
@@ -1479,10 +1474,10 @@ export class SessionRepository {
     if (!isValidStoredRun(run, run.routineId)) throw new Error("Invalid schedule run transcript record");
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     return withFileLock(path, async () => {
-      const raw = readUtf8FileIfPresent(path);
-      if (raw === null) return false;
+      const records = this.readScheduleRunRecords(path);
+      if (!records) return false;
       const id = scheduleRunKey(run.routineId, run.firedAt);
-      if (this.readScheduleRunRecords(raw).some((row) => row.id === id)) return false;
+      if (records.some((row) => row.id === id)) return false;
       const record: ScheduleRunRecord = { kind: "schedule-run", id, title, recordedAt: Date.now(), run };
       await appendJsonlRecords(path, [record], { existingOnly: true });
       transcriptWriteStates.delete(path);
