@@ -25,6 +25,7 @@ export function localModelProvider(embedTexts: (texts: string[], signal?: AbortS
     // A high-confidence hit should not pull in the entire tail above the absolute
     // floor. A narrower 0.03 window lost a cross-language target in testing.
     maxSimilarityGap: 0.05,
+    languageMargin: 0.04,
     embed: async (texts, signal, purpose) => (await embedTexts([...texts], signal, purpose)).map(vector => Float32Array.from(vector)),
   };
 }

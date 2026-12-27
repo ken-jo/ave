@@ -20,6 +20,8 @@ export interface MemoryEmbeddingProvider {
   readonly minSimilarity: number;
   /** Optional model-calibrated distance below the best visible match for automatic injection. */
   readonly maxSimilarityGap?: number;
+  /** Opt into script-relative retrieval with a margin calibrated for this model. */
+  readonly languageMargin?: number;
   /**
    * One unit-length or raw vector per text, in order. Cosine similarity is computed by the caller. `purpose` lets a provider
    * that serializes requests serve a turn's query before queued background work.

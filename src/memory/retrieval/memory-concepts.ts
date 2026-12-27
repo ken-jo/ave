@@ -1,3 +1,5 @@
+import { TOPIC_TERMS } from "./topic-terms.js";
+
 // Topic overlap only. The original note carries the value, polarity and scope.
 // Keep inflections explicit and use phrases for ambiguous words such as
 // "review", "branch", "light" and "leave". A trailing 하다 marks a verbal noun.
@@ -134,7 +136,7 @@ const CONCEPTS: Readonly<Record<string, readonly string[]>> = {
 const aliases = new Map<string, string>();
 const verbs = new Map<string, string>();
 const phraseStarts = new Set<string>();
-for (const [id, terms] of Object.entries(CONCEPTS)) {
+for (const [id, terms] of Object.entries({ ...CONCEPTS, ...TOPIC_TERMS })) {
   for (const term of terms) {
     const stem = term.replace(/하다$/, "");
     if (stem.includes(" ")) phraseStarts.add(stem.slice(0, stem.indexOf(" ")));
