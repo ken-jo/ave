@@ -104,7 +104,8 @@ import {
   unmarkMcpServerWrapped,
   type McpWrappedOwner,
 } from "../permissions/sandbox-capability.js";
-import { scrubShortError } from "../shared/dlp.js";
+import { scrubDiagnosticSecrets, scrubSecretsForLLM, scrubShortError } from "../shared/dlp.js";
+import { redactHomePathsInText } from "../audit/dlp-filter.js";
 import { t } from "../i18n/index.js";
 import { errorMessage } from "../shared/error-message.js";
 import { renderMcpContent } from "./mcp-tool-content.js";
@@ -675,6 +676,7 @@ export class McpClient {
       startup.signal.throwIfAborted();
       if (this.config.sandboxEnabled !== undefined) admitSpawn?.();
       this.state.status = "connected";
+      if (this.transport instanceof StdioTransport) this.transport.finishStartupLog(false);
       this.state.connectedAt = new Date().toISOString();
 
       this.startHealthCheck();
@@ -1911,6 +1913,7 @@ export class McpClient {
 const quarantinedContainedMcpServers = new Set<string>();
 /** The pending termination of each server's last contained incarnation; a replacement starts only after it settles. */
 const terminatingContainedMcpServers = new Map<string, Promise<void>>();
+const MAX_STARTUP_STDERR_BYTES = 256 * 1024;
 
 function assertContainedNotQuarantined(id: string): void {
   if (quarantinedContainedMcpServers.has(id)) throw new MxcHolderQuarantinedError(`mcp:${id}`);
@@ -1931,6 +1934,10 @@ class StdioTransport implements McpTransport {
   private closedExternally = false;
   /** Error output of a gated start until the server's first answer. The gate writes there why it could not start the program. */
   private launchOutput: string | undefined;
+  // A credential can span writes. Never shorten or log a fragment of startup stderr before redaction.
+  private startupStderr: Buffer[] | undefined = [];
+  private startupStderrBytes = 0;
+  private drainingStartupLog = false;
   private wrappedOwner: McpWrappedOwner | null = null;
   /** Streams carrying MCP requests and responses. */
   private processStdin: Writable | null = null;
@@ -2302,10 +2309,7 @@ class StdioTransport implements McpTransport {
         log.error(`${id} stdout processing error: %s`, err);
       }
     });
-    holder.process.stderr.on("data", (chunk: Buffer) => {
-      const text = chunk.toString("utf-8").trim();
-      if (text) log.warn(`${id} stderr: %s`, scrubSecrets(text));
-    });
+    holder.process.stderr.on("data", (chunk: Buffer) => this.logStderr(chunk));
     void holder.process.completion.then(
       (result) => this.containedEnded(holder, `code=${result.exitCode} timedOut=${result.timedOut}`, true),
       (error: unknown) => this.containedEnded(holder, `stream fault: ${errorMessage(error)}`, false),
@@ -2315,6 +2319,7 @@ class StdioTransport implements McpTransport {
   private containedEnded(holder: MxcBundledHolder | WindowsExtensionJobHolder, detail: string, exited: boolean): void {
     if (this.native !== holder || this.nativeEnded) return;
     this.nativeEnded = true;
+    this.drainStartupLog(holder.process.stderr);
     // Read before the marker goes: only an answer sets it.
     const isolatedUnanswered = exited && holder.confinement !== "unconfined" && this.wrappedOwner === null;
     log.warn(`${this.config.id} contained process exited: ${detail}`);
@@ -2379,11 +2384,69 @@ class StdioTransport implements McpTransport {
     }
   }
 
+  private logStderr(chunk: Buffer): void {
+    if (this.startupStderr) {
+      // Discard an oversized diagnostic as a whole rather than retaining a partial secret.
+      if (this.startupStderrBytes > MAX_STARTUP_STDERR_BYTES) return;
+      this.startupStderrBytes += chunk.length;
+      if (this.startupStderrBytes > MAX_STARTUP_STDERR_BYTES) this.startupStderr.length = 0;
+      else if (chunk.length) this.startupStderr.push(chunk);
+      return;
+    }
+    if (this.drainingStartupLog) return;
+    const text = chunk.toString("utf-8").trim();
+    if (text) log.warn(`${this.config.id} stderr: %s`, scrubSecrets(text));
+  }
+
+  finishStartupLog(earlyExit: boolean): void {
+    if (!earlyExit && this.drainingStartupLog) return;
+    const chunks = this.startupStderr;
+    this.startupStderr = undefined;
+    if (!chunks || !this.startupStderrBytes) return;
+    if (!chunks.length) {
+      log.warn(`${this.config.id} stderr: %s`, "[oversized startup output omitted]");
+      return;
+    }
+    const text = Buffer.concat(chunks).toString("utf-8").trim();
+    if (!text) return;
+    const safe = redactHomePathsInText(scrubSecretsForLLM(scrubDiagnosticSecrets(text)));
+    const excerpt = safe.length <= 1_000 ? safe : `${safe.slice(0, 498)} … ${safe.slice(-499)}`;
+    log.warn(`${this.config.id} stderr: %s`, earlyExit ? excerpt : scrubSecrets(safe));
+  }
+
+  /** Exit can precede the last pipe read. Don't delay retirement or log a partial credential if the pipe stays open. */
+  private drainStartupLog(stderr: Readable | null): void {
+    if (!this.startupStderr || this.drainingStartupLog) return;
+    this.drainingStartupLog = true;
+    if (!stderr || stderr.readableEnded) {
+      this.finishStartupLog(true);
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      stderr.off("end", finish);
+      stderr.off("close", finish);
+      if (stderr.readableEnded) {
+        this.finishStartupLog(true);
+        return;
+      }
+      this.startupStderr = undefined;
+      if (!this.nativeEnded) stderr.destroy();
+      log.warn(`${this.config.id} stderr: %s`, "[incomplete startup output omitted]");
+    };
+    const timer = setTimeout(finish, TOOL_TIMEOUT_POLICY.mcpStdioStopMs);
+    timer.unref();
+    if (stderr.closed) { finish(); return; }
+    stderr.once("end", finish);
+    stderr.once("close", finish);
+  }
+
   async close(): Promise<void> {
     this.closedExternally = true;
     if (this.lostProof) throw this.lostProof;
     const contained = this.native;
     if (contained !== null) {
+      this.drainStartupLog(contained.process.stderr);
       // Revoke first; disposal, not a signal, establishes the container's termination.
       this.native = null;
       this.revokeContainedMarker();
@@ -2447,7 +2510,7 @@ class StdioTransport implements McpTransport {
     }
     this.process = null;
     proc.stdout?.destroy();
-    proc.stderr?.destroy();
+    if (!this.drainingStartupLog || !this.startupStderr) proc.stderr?.destroy();
   }
 
   isAlive(): boolean {
@@ -2472,14 +2535,11 @@ class StdioTransport implements McpTransport {
 
     this.process.stderr?.on("data", (chunk: Buffer) => {
       if (this.launchOutput !== undefined && this.launchOutput.length < 4_096) this.launchOutput += chunk.toString("utf-8");
-      const text = chunk.toString("utf-8").trim();
-      if (text) {
-        // MEDIUM: scrub secrets before logging stderr output from MCP child processes
-        log.warn(`${this.config.id} stderr: %s`, scrubSecrets(text));
-      }
+      this.logStderr(chunk);
     });
 
     this.process.on("exit", (code, signal) => {
+      this.drainStartupLog(proc.stderr);
       log.warn(`${this.config.id} process exited: code=${code}, signal=${signal}`);
       const setupStatus = sandboxTargetSetupFailed(proc);
       if (setupStatus === undefined) {

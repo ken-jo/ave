@@ -10,6 +10,7 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 
 /** Check external stdio-worker confinement wiring, sensitive-path denial, sanitized spawn environment, and capability attribution.
  * Mocks verify wrapping and fail-closed write scope, not native backend enforcement. */
+import { once } from "node:events";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,7 +45,7 @@ vi.mock("../../permissions/os-sandbox.js", async original => ({
 import { makeMcpTrustManager, mockMcpProcessGroup } from "../../__tests__/support/mcp-trust.js";
 import { t } from "../../i18n/index.js";
 import { userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
-import { McpClient } from "../mcp-client.js";
+import { McpClient, scrubSecrets } from "../mcp-client.js";
 import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -61,6 +62,7 @@ import {
   setSandboxBootOutcome,
 } from "../../permissions/sandbox-capability.js";
 import { aveHome } from "../../shared/ave-home.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import {
   governanceWithPolicy,
   stdioApproval,
@@ -137,7 +139,24 @@ afterEach(() => {
 });
 
 describe("StdioTransport ordinary route", () => {
-  it("reports an early server exit during startup to the caller", async () => {
+  it.each([
+    { oversized: false, tail: "before exit" },
+    { oversized: true, tail: "before exit" },
+    { oversized: false, tail: "after exit" },
+    { oversized: true, tail: "after exit" },
+    { oversized: false, tail: "truncated" },
+    { oversized: false, tail: "missing" },
+  ])("keeps an early exit cause only in the redacted log (oversized: $oversized, tail: $tail)", async ({ oversized, tail }) => {
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fakeToken = (letter: string) => `ghp_${letter.repeat(40)}`;
+    const output = [
+      "starting /home/testuser/app",
+      "x".repeat(455), fakeToken("Q"),
+      "y".repeat(300), fakeToken("R"),
+      "z".repeat(500), fakeToken("S"),
+      "w".repeat(458), "C:\\Users\\testuser\\app: missing module",
+    ].join(" ");
+    const split = output.indexOf("QQQQ") + 18;
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-start-")));
     vi.stubEnv("AVE_HOME", root);
     const path = join(root, "servers.json");
@@ -146,18 +165,52 @@ describe("StdioTransport ordinary route", () => {
     const manager = makeMcpTrustManager(join(root, "policy.json"), path, {
       getSecret: async () => userServerFingerprint(config), setSecret: vi.fn(), deleteSecret: vi.fn(),
     });
+    const child = new FakeChildProcess();
+    const drained = once(child.stderr, "end");
     spawnMock.mockImplementationOnce(() => {
-      const child = new FakeChildProcess();
       queueMicrotask(() => {
+        child.stderr.write(output.slice(0, split));
+        if (oversized) child.stderr.write("x".repeat(256 * 1024));
+        if (tail === "before exit") child.stderr.end(output.slice(split));
         child.exitCode = 1;
         child.emit("exit", 1, null);
-        child.emit("close", 1, null);
       });
       return child;
     });
     try {
+      if (tail === "missing") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await expect(manager.connectServer(config)).rejects.toThrow(t("be_mcpClient.processExitedUnexpectedly"));
+      if (tail !== "before exit") {
+        expect(warnings.mock.calls.some(([message]) => String(message).includes("notes stderr:"))).toBe(false);
+      }
+      if (tail === "missing") {
+        await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.mcpStdioStopMs);
+        expect(child.stderr.destroyed).toBe(true);
+      } else if (tail === "truncated") {
+        const closed = once(child.stderr, "close");
+        child.stderr.destroy();
+        await closed;
+      } else {
+        if (tail === "after exit") child.stderr.end(output.slice(split));
+        await drained;
+      }
+      child.emit("close", 1, null);
+      const lines = warnings.mock.calls.filter(([message]) => String(message).includes("notes stderr:"));
+      expect(lines).toHaveLength(1);
+      const text = String(lines[0]?.[1]);
+      if (tail === "missing" || tail === "truncated") {
+        expect(text).toBe("[incomplete startup output omitted]");
+      } else if (oversized) {
+        expect(text).toBe("[oversized startup output omitted]");
+      } else {
+        expect(text).toContain("starting");
+        expect(text).toContain("missing module");
+      }
+      expect(text).not.toMatch(/testuser|ghp_|Q{4}|R{4}|S{4}|y{100}/);
+      expect(text.length).toBeLessThanOrEqual(1_000);
+      expect(scrubSecrets(output)).toHaveLength(120);
     } finally {
+      vi.useRealTimers();
       await manager.disconnectAll();
       rmSync(root, { recursive: true, force: true });
     }
@@ -355,10 +408,17 @@ describe("StdioTransport — boot sandbox gate undecided (fail closed)", () => {
     setSandboxBootOutcome({ action: "skip", reason: "gate-off", onSignal: "off", dependencyErrors: [], causes: [] });
     const fake = new FakeChildProcess();
     fake.responses = handshakeResponses("fs");
-    spawnMock.mockReturnValueOnce(fake);
+    spawnMock.mockImplementationOnce(() => {
+      queueMicrotask(() => fake.stderr.write("a".repeat(200)));
+      return fake;
+    });
 
+    using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     const client = bootClient();
     await client.connect();
+    fake.stderr.write("b".repeat(200));
+    const lines = warnings.mock.calls.filter(([message]) => String(message).includes(" stderr:"));
+    expect(lines.map(([, text]) => text)).toEqual(["a".repeat(120), "b".repeat(120)]);
 
     expect(spawnMock).toHaveBeenCalledTimes(1);
 
