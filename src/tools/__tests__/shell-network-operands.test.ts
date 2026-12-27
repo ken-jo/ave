@@ -128,6 +128,7 @@ describe("git and docker colon operands", () => {
   const passing = [
     "git push origin main:main",
     "git push origin HEAD:refs/heads/x",
+    "git push origin @:refs/heads/main",
     "git push origin :old",
     "git push -u origin main:main",
     "git fetch origin a:b",
@@ -211,6 +212,13 @@ describe("git and docker colon operands", () => {
     expect(powershell("git -C ../outside show HEAD:a")).toBe("sandbox-boundary");
     expect(powershell("git -C ../outside show HEAD:a", { parameters: new Set(["-C"]) })).toBe("sandbox-boundary");
     expect(bash("cd ../outside && git show HEAD:a")).toBe("sandbox-boundary");
+  });
+
+  it("recognizes the Git HEAD shorthand only in a refspec source position", () => {
+    expect(isNonPathColonOperand(["git", "push", "origin", "@:refs/heads/main"], 3)).toBe(true);
+    expect(isNonPathColonOperand(["git", "push", "origin", "+@:refs/heads/main"], 3)).toBe(true);
+    expect(isNonPathColonOperand(["git", "push", "@:refs/heads/main"], 2)).toBe(false);
+    expect(isNonPathColonOperand(["git", "push", "origin", "main:@"], 3)).toBe(false);
   });
 
   it("checks executable name, dynamic options, and fetch --multiple", () => {

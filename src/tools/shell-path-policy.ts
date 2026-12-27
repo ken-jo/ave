@@ -1623,7 +1623,8 @@ const DOCKER_COLON_COMMANDS: Readonly<Record<string, { table: GitOptionTable; im
   run: { table: DOCKER_RUN_OPTIONS, imageOperands: 1, stopAtOperand: true }, create: { table: DOCKER_RUN_OPTIONS, imageOperands: 1, stopAtOperand: true },
   pull: { table: DOCKER_IMAGE_OPTIONS, imageOperands: 1 }, push: { table: DOCKER_IMAGE_OPTIONS, imageOperands: 1 }, tag: { table: { values: [], flags: [], short: {} }, imageOperands: 2 },
 };
-const GIT_REFSPEC = /^\+?(?:(?![-/.])[^:\s/@][^:\s@]*:(?![/.])[^:\s/@][^:\s@]*|:(?![/.])[^:\s/@][^:\s@]*)$/;
+// A source can be empty for deletion or just @ for HEAD. An SSH address is not a refspec.
+const GIT_REFSPEC = /^\+?(?:@|(?![-/.])[^:\s/@][^:\s@]*)?:(?![/.])[^:\s/@][^:\s@]*$/;
 const GIT_OBJECT_SPEC = /^(?:[A-Za-z0-9_][A-Za-z0-9_./~^{}@-]*|:[0-3])?:(?![/\\])[^\s:]+$/;
 const DOCKER_PORT_SPEC = /^(?:(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):)?(?:\d+(?:-\d+)?)?:\d+(?:-\d+)?(?:\/(?:tcp|udp|sctp))?$/;
 const DOCKER_IMAGE_REF = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::\d+)?\/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*(?::[\w][\w.-]{0,127})?(?:@[a-z0-9]+:[0-9a-fA-F]{32,})?$/;
