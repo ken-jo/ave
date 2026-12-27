@@ -213,6 +213,15 @@ describe("builtins on demand", () => {
     }
   });
 
+  it.runIf(process.platform === "win32")("offers a usable PowerShell schema before discovery on Windows", async () => {
+    const registry = await registeredBuiltins();
+    const first = registry.getToolSchemasForScope({ activePluginIds: [], sessionId: "chat", includeBuiltins: true, includeMcp: true, includeEgress: true, holdBuiltins: true });
+    const shell = first.find(({ name }) => name === "powershell");
+    expect(shell).toBeDefined();
+    expect(toolInputErrors(shell?.input_schema, { command: "Get-Date" }, { fillDefaults: true })).toEqual([]);
+    expect(toolInputErrors(shell?.input_schema, {}, { fillDefaults: true })).not.toEqual([]);
+  });
+
   it("keeps follow-up tools discoverable in chat and available directly in a fixed list", async () => {
     const registry = await registeredBuiltins();
     const scope = { activePluginIds: [], sessionId: "chat", includeBuiltins: true, includeMcp: true, includeEgress: true, holdBuiltins: true };
