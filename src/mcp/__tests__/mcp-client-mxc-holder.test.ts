@@ -11,7 +11,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import * as programs from "../../shared/host-program-path.js";
 import * as routes from "../stdio-route.js";
 import * as jobs from "../../permissions/windows-extension-job.js";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -999,14 +999,17 @@ describe("contained MCP stdio server", () => {
   });
 
   it.each([
-    { route: "windows-mxc", answers: false, code: true },
-    { route: "windows-mxc", answers: true, code: false },
-    { route: "unconfined", answers: false, code: false },
-  ] as const)("says that a server ended while isolated only before its first answer (%o)", async ({ route, answers, code }) => {
+    { route: "windows-mxc", answers: false, code: true, late: false },
+    { route: "windows-mxc", answers: false, code: true, late: true },
+    { route: "windows-mxc", answers: true, code: false, late: true },
+    { route: "unconfined", answers: false, code: false, late: true },
+  ] as const)("says that a server ended while isolated only before its first answer (%o)", async ({ route, answers, code, late }) => {
+    const tail = "up-value; missing storage";
     const server = containedServer({
       ...(answers ? LEGACY_HANDSHAKE : {}),
       [answers ? "initialize" : "server/discover"]: () => {
-        server.holder.process.stderr.write(`setup: ${"x".repeat(800)} token=made-up-value; missing storage`);
+        server.holder.process.stderr.write(`setup: ${"x".repeat(800)} token=made-`);
+        if (!late) server.holder.process.stderr.end(tail);
         server.exit(1);
         return undefined;
       },
@@ -1015,11 +1018,19 @@ describe("contained MCP stdio server", () => {
     const mcp = client();
     using warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
     const ended = t("be_mcpClient.processExitedUnexpectedly");
+    const drained = once(server.holder.process.stderr, "end");
     await expect(mcp.connect()).rejects.toThrow(ended);
     expect(mcp.getState().lastError?.includes("mcp-isolated-exit:")).toBe(code);
-    const stderr = warnings.mock.calls.find(([message]) => String(message).includes(" stderr:"));
-    expect(stderr?.[1]).toContain("missing storage");
-    expect(stderr?.[1]).not.toContain("made-up-value");
+    const diagnostics = () => warnings.mock.calls.filter(([message]) => String(message).includes(" stderr:"));
+    if (late) {
+      expect(diagnostics()).toHaveLength(0);
+      server.holder.process.stderr.end(tail);
+    }
+    await drained;
+    expect(diagnostics()).toHaveLength(1);
+    const text = diagnostics()[0]?.[1];
+    expect(text).toContain("missing storage");
+    expect(text).not.toMatch(/made-|up-value/);
   });
 
   it.each([
