@@ -157,6 +157,9 @@ const MAX_SCAN_FILES = 50_000;
 const MAX_SCAN_ENTRIES = 75_000;
 /** Directory entries judged under one locality decision while walking. */
 const WALK_JUDGE_CHUNK = 256;
+/** What the brace groups of one search pattern may stand for: every file is compared with all of it. */
+const MAX_GLOB_ALTERNATIVES = 128;
+const MAX_GLOB_ALTERNATIVE_CHARS = 16_384;
 /** How many skipped paths a listing names; the count covers the rest. */
 const MAX_SKIPPED_PATHS_SHOWN = 5;
 const DEFAULT_LIST_DEPTH = 1;
@@ -282,7 +285,9 @@ export const ListFilesInputSchema = FilePathSchema.extend({
 });
 
 export const GlobFilesInputSchema = z.object({
-  pattern: z.string().min(1).describe("Glob pattern relative to path/cwd, e.g. src/**/*.ts."),
+  pattern: z.string().min(1).describe(
+    "Glob pattern relative to path/cwd, e.g. src/**/*.{ts,tsx}. `**` spans folders, `*` and `?` stay within a name, `{a,b}` is either.",
+  ),
   path: z.string().min(1).optional().describe("Search root. Defaults to session cwd."),
   limit: z.number().int().min(1).max(MAX_RESULT_LIMIT).default(DEFAULT_RESULT_LIMIT),
 });
@@ -1029,6 +1034,10 @@ export class ReadDocumentTool extends FileTool<typeof ReadDocumentInputSchema> {
 
 export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
   readonly name = "open_document";
+  readonly onDemand = {
+    when: t("be_onDemand.open_document"),
+    searchWords: "open show view preview pdf excel xlsx xls csv word docx powerpoint pptx hwp spreadsheet document file slides 열어 열기 미리보기 엑셀 워드 파워포인트 한글 문서 파일 스프레드시트 발표자료 슬라이드",
+  };
   readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly requiresAttendedStage = true;
@@ -1914,6 +1923,10 @@ export class CopyPathTool extends FileTool<typeof CopyPathInputSchema> {
 
 export class ExtractArchiveTool extends FileTool<typeof ExtractArchiveInputSchema> {
   readonly name = "extract_archive";
+  readonly onDemand = {
+    when: t("be_onDemand.extract_archive"),
+    searchWords: "unpack extract decompress uncompress tar tgz gz archive compressed 압축 압축파일 풀어 풀기 해제",
+  };
   readonly unattendedEffect = "safe";
   readonly description =
     "Extract a tar or gzip-compressed tar archive to a new directory within admitted workspace roots. The destination parent must exist. Rejects existing destinations, unsafe paths, links, unsupported entries and malformed archives. ZIP and archive creation are unsupported. Uses owner-only POSIX mode bits where supported and preserves only each file member's owner executable bit; does not copy ACLs. Success means the complete archive was processed without skipped members.";
@@ -2170,6 +2183,50 @@ async function listEntries(
   }
 }
 
+/**
+ * The patterns the `{a,b}` groups of `pattern` stand for, or undefined when they are too many. Braces that do not pair up or hold no
+ * comma are text, and so is an escaped brace or comma. On Windows a backslash separates folders and escapes nothing.
+ */
+export function globAlternatives(pattern: string): string[] | undefined {
+  const tokens = pattern.match(process.platform === "win32" ? /[{},]|[^{},]+/g : /\\[{},]|[{},]|[^\\{},]+|\\/g) ?? [];
+  const syntax = new Set<number>();
+  const open: { at: number; commas: number[] }[] = [];
+  for (const [at, token] of tokens.entries()) {
+    if (token === "{") open.push({ at, commas: [] });
+    else if (token === ",") open.at(-1)?.commas.push(at);
+    else if (token === "}") {
+      const group = open.pop();
+      if (group?.commas.length) for (const mark of [group.at, ...group.commas, at]) syntax.add(mark);
+    }
+  }
+
+  // Each open group holds the alternatives it has completed; `current` is the one being read. Nothing grows past the limit first.
+  const groups: { before: string[]; done: string[] }[] = [];
+  let current = [""];
+  for (const [at, token] of tokens.entries()) {
+    if (!syntax.has(at)) {
+      const text = token.replace(/^\\(?=[{},]$)/, "");
+      current = current.map(prefix => prefix + text);
+    } else if (token === "{") {
+      groups.push({ before: current, done: [] });
+      current = [""];
+    } else {
+      const group = groups.at(-1);
+      if (group === undefined) continue;
+      group.done = [...group.done, ...current];
+      current = [""];
+      if (group.before.length * group.done.length > MAX_GLOB_ALTERNATIVES) return undefined;
+      if (token === "}") {
+        groups.pop();
+        current = group.before.flatMap(prefix => group.done.map(alternative => prefix + alternative));
+      }
+    }
+  }
+  const unique = [...new Set(current)];
+  const chars = unique.reduce((sum, each) => sum + each.length, 0);
+  return unique.length > 1 && chars > MAX_GLOB_ALTERNATIVE_CHARS ? undefined : unique;
+}
+
 export async function collectFiles(
   root: string,
   request: { pattern: string; limit: number },
@@ -2177,7 +2234,14 @@ export async function collectFiles(
   stop?: WalkStop,
 ): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; stoppedAt?: string; skippedUnreadable: SkippedUnreadable }>> {
   const { limit } = request;
-  const glob = globToRegExp(request.pattern);
+  const patterns = globAlternatives(request.pattern);
+  if (patterns === undefined) {
+    return { ok: false, error: toolError(
+      `file search pattern has too many brace alternatives (at most ${MAX_GLOB_ALTERNATIVES}, ${MAX_GLOB_ALTERNATIVE_CHARS} characters together): use * or search in several calls`,
+    ) };
+  }
+  // One expression for one walk: a file that several alternatives match is still found once, in folder order.
+  const glob = new RegExp(patterns.map(pattern => globToRegExp(pattern).source).join("|"));
   try {
     seal?.verify();
     const rootStat = await stat(root);

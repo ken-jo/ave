@@ -86,11 +86,12 @@ type ApprovalRuleVerdict = ReturnType<typeof classifyApprovalRuleVerdict>["verdi
 const HIGH_FLOOR_CODES: ReadonlySet<PermissionFloorCode> = new Set<PermissionFloorCode>(["protected-path", "critical-delete"]);
 
 /** The risk a card shows when no reviewer graded it. Display only. A forced (once-only, human-only) card is raised by a floor, so it never reads LOW
- * whatever the command looks like, and a protected-path or critical-delete floor card never reads below HIGH; it carries no rule basis, because
+ * whatever the command looks like, and a protected-path or critical-delete floor card never reads below HIGH, also when the missing-isolation floor hides that floor; it carries no rule basis, because
  * nothing on a forced card is remembered. */
-export function approvalCardRuleVerdict(verdict: ApprovalRuleVerdict, forced: boolean, floorCode: PermissionFloorCode | undefined): ApprovalRuleVerdict {
+export function approvalCardRuleVerdict(verdict: ApprovalRuleVerdict, forced: boolean, floorCode: PermissionFloorCode | undefined, hiddenFloorCode?: PermissionFloorCode): ApprovalRuleVerdict {
   if (!forced) return verdict;
-  return maxVerdict({ level: floorCode !== undefined && HIGH_FLOOR_CODES.has(floorCode) ? "high" : "medium", reason: verdict.reason }, verdict);
+  const high = [floorCode, hiddenFloorCode].some((code) => code !== undefined && HIGH_FLOOR_CODES.has(code));
+  return maxVerdict({ level: high ? "high" : "medium", reason: verdict.reason }, verdict);
 }
 
 export async function tryUserApprovalMemorySkip(

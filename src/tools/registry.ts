@@ -9,10 +9,13 @@ const log = createLogger("tool-registry");
 
 // Registry owns the stable search tool name; the conversation owns eager versus deferred exposure.
 export const TOOL_SEARCH_TOOL_NAME = "tool_search";
+export const CALL_TOOL_NAME = "call_tool";
 
 export interface ToolSchemaEntry {
   name: string;
   description: string;
+  /** Host text that goes with the definition; see {@link Tool.guidance}. */
+  guidance?: () => readonly string[];
   input_schema: unknown;
   source: Tool["source"];
   category: Tool["category"];
@@ -24,6 +27,8 @@ export interface ToolSchemaEntry {
 export interface ToolCatalogEntry {
   name: string;
   description: string;
+  /** Other words people use for it; only searched, never shown. */
+  searchWords?: string;
   source: Tool["source"];
   pluginId?: string;
   workerId?: string;
@@ -59,6 +64,7 @@ function schemaEntryForTool(tool: Tool, inputSchema: unknown): ToolSchemaEntry {
   return {
     name: tool.name,
     get description() { return tool.description; },
+    ...(tool.guidance ? { guidance: tool.guidance } : {}),
     input_schema: inputSchema,
     source: tool.source,
     category: tool.category,
@@ -68,10 +74,43 @@ function schemaEntryForTool(tool: Tool, inputSchema: unknown): ToolSchemaEntry {
   };
 }
 
+function schemaEntryOrNull(tool: Tool): ToolSchemaEntry | null {
+  // Warn and drop malformed schemas without failing the whole turn's tool scope.
+  try {
+    return schemaEntryForTool(tool, tool.toJsonSchema());
+  } catch (err) {
+    log.warn(`toJsonSchema failed for '${tool.name}': %s`, (err as Error).message);
+    return null;
+  }
+}
+
+/** What a run offers and which of it stands in the tool list. */
+export interface ToolOfferScope {
+  workspace?: string;
+  /** The conversation the request is for; a tool offered per conversation is withheld without one. */
+  sessionId?: string;
+  activePluginIds: Set<string> | string[];
+  /** Tools a fixed list names: always in the tool list. */
+  loadedToolNames?: ReadonlySet<string>;
+  includeBuiltins: boolean;
+  includeMcp: boolean;
+  includeEgress: boolean;
+  /** At or above the exposure ceiling extension and MCP tools are held back; absent means they are. */
+  deferral?: boolean;
+  /** Builtins with {@link Tool.onDemand} are held back. */
+  holdBuiltins?: boolean;
+}
+
+function isHeldBack(tool: Tool, scope: ToolOfferScope): boolean {
+  if (scope.loadedToolNames?.has(tool.name)) return false;
+  return tool.source === "builtin" ? scope.holdBuiltins === true && tool.onDemand !== undefined : scope.deferral !== false;
+}
+
 function catalogEntryForTool(tool: Tool): ToolCatalogEntry {
   return {
     name: tool.name,
-    description: trimCatalogDescription(tool.description),
+    description: tool.onDemand?.when ?? trimCatalogDescription(tool.description),
+    ...(tool.onDemand ? { searchWords: tool.onDemand.searchWords } : {}),
     source: tool.source,
     ...(tool.pluginId ? { pluginId: tool.pluginId } : {}),
     ...(tool.workerId ? { workerId: tool.workerId } : {}),
@@ -110,9 +149,9 @@ function assertToolGovernanceShape(tool: Tool): void {
   if (external && hasDynamicCategory) {
     throw new Error(`External tool '${tool.name}' cannot declare categoryForInput`);
   }
-  // Plugin and external tools defer through the catalogue ceiling; a surface gate is a builtin contract.
-  if (external && tool.deferredInSession !== undefined) {
-    throw new Error(`External tool '${tool.name}' cannot declare deferredInSession`);
+  // Plugin and external tools are held back by the exposure ceiling alone.
+  if (external && tool.onDemand !== undefined) {
+    throw new Error(`External tool '${tool.name}' cannot declare onDemand`);
   }
   if (tool.category === "meta") {
     if (hasDynamicCategory) {
@@ -452,106 +491,56 @@ export class ToolRegistry {
     );
   }
 
-  // Apply deny and model-visibility before scope; promote eligible plugin/external schemas only by activeToolNames.
-  getToolSchemasForScope(scope: {
-    workspace?: string;
-    /** The conversation the request is for; a tool offered per conversation is withheld without one. */
-    sessionId?: string;
-    activePluginIds: Set<string> | string[];
-    activeToolNames?: Set<string> | string[];
-    includeBuiltins: boolean;
-    includeMcp: boolean;
-    includeEgress: boolean;
-    deferral?: boolean;
-    /** Builtins whose surface was absent at turn start (see {@link Tool.deferredInSession}); loaded once in activeToolNames. */
-    deferredBuiltinNames?: ReadonlySet<string>;
-  }): ToolSchemaEntry[] {
-    const active = scope.activePluginIds instanceof Set
-      ? scope.activePluginIds
-      : new Set(scope.activePluginIds);
-    const activeNames = scope.activeToolNames instanceof Set
-      ? scope.activeToolNames
-      : new Set(scope.activeToolNames ?? []);
-
-    // Below the exposure ceiling, load all in-scope schemas; otherwise defer unpromoted tools to the catalogue.
-    const deferral = scope.deferral !== false;
-    // Surface tools follow the ordinary tools in first-load order, even across successive searches.
-    const loaded = [...activeNames];
-    const surfaceOrder = (tool: Tool) => tool.deferredInSession ? loaded.indexOf(tool.name) + 1 : -1;
-
-    return this.getModelVisibleTools(scope.workspace)
-      .filter((tool) => {
-        if (!offeredInSession(tool, scope.sessionId)) return false;
-        if (tool.source === "builtin") {
-          // Builtins are eager and do not count toward the exposure ceiling.
-          if (!scope.includeBuiltins) return false;
-          if (scope.deferredBuiltinNames?.has(tool.name) && !activeNames.has(tool.name)) return false;
-          // Server-data builtins must honor includeMcp so builtin identity cannot bypass headless restrictions.
-          if (tool.requiresMcpScope && !scope.includeMcp) return false;
-          // Withhold egress schemas at registry scope to resist tool requests from injected content.
-          if (tool.arbitraryEgress && !scope.includeEgress) return false;
-          return true;
+  /** Every tool this run may call, listed or held back. The one place that decides what a scope offers. */
+  private offeredInScope(scope: ToolOfferScope): Tool[] {
+    const active = scope.activePluginIds instanceof Set ? scope.activePluginIds : new Set(scope.activePluginIds);
+    // Apply deny and model visibility before scope.
+    return this.getModelVisibleTools(scope.workspace).filter((tool) => {
+      if (!offeredInSession(tool, scope.sessionId)) return false;
+      if (tool.source === "builtin") {
+        if (!scope.includeBuiltins) return false;
+        // Server-data builtins must honor includeMcp so builtin identity cannot bypass headless restrictions.
+        if (tool.requiresMcpScope && !scope.includeMcp) return false;
+        // Withhold egress schemas at registry scope to resist tool requests from injected content.
+        return !tool.arbitraryEgress || scope.includeEgress;
+      }
+      if (tool.source === "mcp") return scope.includeMcp;
+      if (tool.source === "plugin") {
+        // Missing plugin identity must exclude the tool rather than expose it with builtin authority.
+        if (!tool.pluginId) {
+          log.warn(`plugin tool '${tool.name}' missing pluginId — skipped in scope filter`);
+          return false;
         }
-        if (tool.source === "mcp") {
-          if (!scope.includeMcp) return false;
-          return deferral ? activeNames.has(tool.name) : true;
-        }
-        if (tool.source === "plugin") {
-          // Missing plugin identity must exclude the tool rather than expose it with builtin authority.
-          if (!tool.pluginId) {
-            log.warn(`plugin tool '${tool.name}' missing pluginId — skipped in scope filter`);
-            return false;
-          }
-          if (!active.has(tool.pluginId)) return false;
-          return deferral ? activeNames.has(tool.name) : true;
-        }
-        // Unknown source kinds fail closed out of scope.
-        return false;
-      })
-      .sort((a, b) => surfaceOrder(a) - surfaceOrder(b))
-      .map((tool) => {
-        // Warn and drop malformed schemas without failing the whole turn's tool scope.
-        try {
-          return schemaEntryForTool(tool, tool.toJsonSchema());
-        } catch (err) {
-          log.warn(`toJsonSchema failed for '${tool.name}': %s`, (err as Error).message);
-          return null;
-        }
-      })
-      .filter((entry): entry is ToolSchemaEntry => entry !== null);
+        return active.has(tool.pluginId);
+      }
+      // Unknown source kinds fail closed out of scope.
+      return false;
+    });
   }
 
-  // Catalogue only in-scope, unloaded plugin/external tools after deny and model-visibility filtering, plus the builtins
-  // the turn deferred for an absent surface. Loaded tools must never appear as deferred promotion candidates.
-  getToolCatalogForScope(scope: {
-    workspace?: string;
-    activePluginIds: Set<string> | string[];
-    activeToolNames?: Set<string> | string[];
-    includeMcp: boolean;
-    deferral?: boolean;
-    deferredBuiltinNames?: ReadonlySet<string>;
-  }): ToolCatalogEntry[] {
-    const active = scope.activePluginIds instanceof Set
-      ? scope.activePluginIds
-      : new Set(scope.activePluginIds);
-    const activeNames = scope.activeToolNames instanceof Set
-      ? scope.activeToolNames
-      : new Set(scope.activeToolNames ?? []);
+  /** The tool list of a request. It depends on the run alone, never on what the conversation looked up. */
+  getToolSchemasForScope(scope: ToolOfferScope): ToolSchemaEntry[] {
+    return this.offeredInScope(scope).filter((tool) => !isHeldBack(tool, scope))
+      .map((tool) => schemaEntryOrNull(tool)).filter((entry): entry is ToolSchemaEntry => entry !== null);
+  }
 
-    return this.getModelVisibleTools(scope.workspace)
-      .filter((tool) => {
-        if (activeNames.has(tool.name)) return false;
-        if (tool.source === "builtin") return scope.deferredBuiltinNames?.has(tool.name) === true;
-        // Eager plugin/external exposure leaves none of them in the catalogue.
-        if (scope.deferral === false) return false;
-        if (tool.source === "mcp") return scope.includeMcp;
-        if (tool.source === "plugin") {
-          if (!tool.pluginId) return false;
-          return active.has(tool.pluginId);
-        }
-        return false;
-      })
-      .map((tool) => catalogEntryForTool(tool));
+  /** The offered tools that are not in the list: the model sees a line each, looks one up and calls it through call_tool. */
+  getToolCatalogForScope(scope: ToolOfferScope): ToolCatalogEntry[] {
+    return this.offeredInScope(scope).filter((tool) => isHeldBack(tool, scope)).map((tool) => catalogEntryForTool(tool));
+  }
+
+  /** The full definition of a tool that is offered but held back; undefined for every other name. */
+  getHeldBackDefinition(name: string, scope: ToolOfferScope): ToolSchemaEntry | undefined {
+    const tool = this.offeredInScope(scope).find((each) => each.name === name && isHeldBack(each, scope));
+    return tool === undefined ? undefined : schemaEntryOrNull(tool) ?? undefined;
+  }
+
+  /** Definitions of the held-back builtins whose surface the window shows now. */
+  getShownDefinitions(scope: ToolOfferScope): ToolSchemaEntry[] {
+    const { sessionId } = scope;
+    if (sessionId === undefined) return [];
+    return this.offeredInScope(scope).filter((tool) => isHeldBack(tool, scope) && tool.onDemand?.shownInSession?.(sessionId) === true)
+      .map((tool) => schemaEntryOrNull(tool)).filter((entry): entry is ToolSchemaEntry => entry !== null);
   }
 
   setDenyRules(rules: DenyRule[]): void {

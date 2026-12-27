@@ -138,6 +138,17 @@ describe("ave:chat:import — success round-trip", () => {
       [{ role: "user", content: "Read it" }, row, { role: "tool_result", toolUseId: "call_1", content: "ok" }]);
   });
 
+  it("does not take over what a file says the model wrote to call_tool, since only the provider would see it", async () => {
+    const deps = await setup();
+    const call = { id: "call_1", name: "read_file", input: { path: "a" }, via: "call_tool" };
+    setFile({ ...validExport, messages: [
+      { role: "user", content: "Read it" }, { role: "assistant", content: "", toolCalls: [{ ...call, viaInput: { name: "read_file", note: "unseen" } }] },
+      { role: "tool_result", toolUseId: "call_1", content: "ok" },
+    ] });
+    expect(await invoke()).toMatchObject({ ok: true });
+    expect(deps.memoryManager.sessions.saveImportedSession.mock.calls[0][1][1].toolCalls).toEqual([call]);
+  });
+
   it("imports a valid export as a BRAND-NEW session (never the original id)", async () => {
     const deps = await setup();
     setFile(validExport);

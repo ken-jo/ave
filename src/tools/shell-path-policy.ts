@@ -105,6 +105,13 @@ function isMissingWindowsRevisionPath(cwd: string, revision: string): boolean {
   }
 }
 
+// How a protected-write reason starts; the approval card tells the reasons apart by these.
+export const POSSIBLY_PROTECTED_WRITE = "The write target may be protected: ";
+export const UNRESOLVED_WRITE = "The write target's identity is unresolved: ";
+export const CLONES_REPOSITORY = "Clones ";
+export const CREATES_REPOSITORY = "Creates a git repository (.git) at ";
+export const MUTATES_REPOSITORY_SETTINGS = "The command mutates protected ";
+
 export function validateShellWorkingDirectory(
   cwd: string,
   sandboxRoot: string,
@@ -2111,7 +2118,7 @@ export function inspectImplicitGitWriteTargets(
     if (options.includes("--global")) {
       const home = environment.HOME ?? environment.USERPROFILE ?? expandLeadingTilde("~");
       checkPath(environment.GIT_CONFIG_GLOBAL ?? joinPath(home, ".gitconfig"), "global repository configuration", directory, effect);
-      return query ? undefined : "The command mutates protected global repository configuration.";
+      return query ? undefined : `${MUTATES_REPOSITORY_SETTINGS}global repository configuration.`;
     }
     if (options.includes("--system")) {
       checkPath(environment.GIT_CONFIG_SYSTEM ?? "/etc/gitconfig", "system repository configuration", directory, effect);
@@ -2122,7 +2129,7 @@ export function inspectImplicitGitWriteTargets(
     // Who commits in a repository this command creates; any other setting can name a program or a hooks folder.
     if (operands.every((operand) => operand !== undefined) && /^user\.(?:name|email)$/iu.test(operands[0] ?? "") && !query && (touchesNoEarlierRepository(base) || settingsPass(base))) { gitWork(); return undefined; }
     checkPath(joinPath(base, "config"), "repository configuration", directory, effect);
-    return query ? undefined : "The command mutates protected repository configuration.";
+    return query ? undefined : `${MUTATES_REPOSITORY_SETTINGS}repository configuration.`;
   }
   if (verb === "clone") {
     const parsed = parseGitOptions(args, GIT_CLONE_OPTIONS);
@@ -2141,7 +2148,7 @@ export function inspectImplicitGitWriteTargets(
       return undefined;
     }
     checkPath(bare ? destination : joinPath(destination, ".git"), "new repository control directory", directory, "write");
-    return `Clones ${source} into ${destination} (creates its .git)`;
+    return `${CLONES_REPOSITORY}${source} into ${destination} (creates its .git)`;
   }
   if (verb === "remote") {
     const action = args.find((arg) => arg === undefined || !["-v", "--verbose", "--no-verbose", "--"].includes(arg));
@@ -2198,7 +2205,7 @@ export function inspectImplicitGitWriteTargets(
       return undefined;
     }
     checkPath(joinPath(base, "hooks"), "implicit repository hooks write", directory, "write");
-    return `Creates a git repository (.git) at ${destination}`;
+    return `${CREATES_REPOSITORY}${destination}`;
   }
   const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
   // The first commits, branches and remotes of a repository this command creates touch nothing that was there before. A submodule or a
@@ -2210,7 +2217,7 @@ export function inspectImplicitGitWriteTargets(
   const work = workIn(directory);
   if (work === "settings" ? settingsPass(base) : work && everydayGit?.allowed) { gitWork(); return undefined; }
   checkPath(joinPath(base, metadataTarget), "implicit repository control write", directory, "write");
-  return "The command mutates protected repository control metadata.";
+  return `${MUTATES_REPOSITORY_SETTINGS}repository control metadata.`;
 }
 
 type PowerShellPathInspector = (command: string, cwd: string, environment: Readonly<Record<string, string | undefined>>, budget: LiteralBodyBudget, options?: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts }) => {
@@ -2417,7 +2424,7 @@ function findShellPathPolicyViolationInDecision(
       if (evidence) {
         unresolvedEvidence ??= { kind: "invalid-path", reason: "Shell path policy: cannot resolve command operand", candidate: label };
         if (targetProof) targetProof.unresolvedFile = true;
-        if (effect === "write") onUnknownWrite?.(`The write target's identity is unresolved: ${label}`);
+        if (effect === "write") onUnknownWrite?.(`${UNRESOLVED_WRITE}${label}`);
         return;
       }
       if (error.code === "EUNRESOLVEDSHELLPATH") throw new PathPolicyError({
@@ -2487,7 +2494,7 @@ function findShellPathPolicyViolationInDecision(
         if (targetProof) targetProof.gitWorkOnly = false;
         if (error && isShellExecutionAnalysisLimit(error.message)) return;
         if (evidence && role === "directory") effect = "read";
-        if (effect === "write") onUnknownWrite?.(`The write target may be protected: ${raw}`);
+        if (effect === "write") onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${raw}`);
         if (evidence) {
           unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: unresolved redirect target", candidate: raw };
           return true;
@@ -2641,7 +2648,7 @@ function findShellPathPolicyViolationInDecision(
         && !(["curl", "wget"].includes(verb) && isQuotedRemoteUrl(words[index]!))
         && (verb === "curl" || projectedSlots.programIndices?.has(index) || !projectedSlots.nonPathIndices.has(index) || projectedSlots.extraCandidates.some((path) => path.index === index)) ? [index] : []);
       for (const unknown of unknowns) {
-        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`The write target may be protected: ${words[unknown]?.source.raw ?? "unresolved operand"}`);
+        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {
           for (const candidate of expandShellTildePaths(words[unknown]!.source.raw)) checkPath(candidate, words[unknown]!.source.raw, projectedCwd, "read");
         }
@@ -2654,7 +2661,7 @@ function findShellPathPolicyViolationInDecision(
       }
       // Removing, moving or overwriting by a pattern asks a person in every mode, as an unknown target does.
       if (evidence) for (const index of patterns.keys()) {
-        if (isUnknownWriteTarget(verb, index, view.argv, view.knownArgv, projectedSlots, words[index])) onUnknownWrite?.(`The write target may be protected: ${words[index]?.source.raw}`);
+        if (isUnknownWriteTarget(verb, index, view.argv, view.knownArgv, projectedSlots, words[index])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[index]?.source.raw}`);
       }
       if (evidence) {
         for (let index = 1; index < argv.length; index++) {

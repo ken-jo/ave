@@ -42,13 +42,13 @@ function bodyOf(output: string): Record<string, unknown> {
 
 afterEach(() => { __resetTerminalBlocksForTest(); });
 
-it("waits in the deferred catalogue until the chat is bound to a host terminal pane", () => {
+it("is held back, and shown while the chat is bound to a host terminal pane", () => {
   const tool = createTerminalReadTool(deps);
-  expect(tool.deferredInSession?.("main")).toBe(false);
+  expect(tool.onDemand?.shownInSession?.("main")).toBe(true);
   // Unhosted, or hosted and bound to a browser pane or to nothing.
-  expect(tool.deferredInSession?.("elsewhere")).toBe(true);
-  expect(createTerminalReadTool({ ...deps, boundSurface: () => ({ kind: "browser", tabId: "b-1" }) }).deferredInSession?.("main")).toBe(true);
-  expect(createTerminalReadTool({ ...deps, boundSurface: () => undefined }).deferredInSession?.("main")).toBe(true);
+  expect(tool.onDemand?.shownInSession?.("elsewhere")).toBe(false);
+  expect(createTerminalReadTool({ ...deps, boundSurface: () => ({ kind: "browser", tabId: "b-1" }) }).onDemand?.shownInSession?.("main")).toBe(false);
+  expect(createTerminalReadTool({ ...deps, boundSurface: () => undefined }).onDemand?.shownInSession?.("main")).toBe(false);
 });
 
 it("refuses host output and stale incarnations, including continuation-shaped requests", async () => {

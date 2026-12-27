@@ -669,7 +669,7 @@ async function runTurnInSpan(
       && !options.routineScope && !turnExtensionPolicyContext.getStore()?.unattendedStage && !self.deps.modelOverride;
     // Only a host-validated plugin-prompt turn may carry turn-scoped plugin ids.
     const resolveScope = () => self.resolveToolScope(input,
-      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId, options.approvalReasonPrefix);
+      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId);
     const delegated = self.sessionKind === "subagent" && !noApprover && !self.deps.modelOverride && !isUnattendedTurn(effectiveSessionId)
       ? options.delegatedTask : undefined;
     const taskMessage = {
@@ -873,11 +873,6 @@ async function runTurnInSpan(
     // Carry newly activated plugin scope into the next turn; prompt-only scope ends here.
     if (!options?.routineScope) {
       self.lastTurnScope = carriedPluginIds(scope);
-      // Carry only intentional plugin/MCP tool surface, not unused search promotions.
-      self.lastTurnToolNames = self.nextCarryForwardToolNames(
-        scope,
-        result.toolCalls,
-      );
     }
     const postTurnToolExposure = self.buildToolExposureMetrics(
       scope,
@@ -887,7 +882,7 @@ async function runTurnInSpan(
         messages: self.history.getMessages(),
         toolSchemas: result.finalToolSchemas,
       }),
-      result.promotedToolNames,
+      result.lookedUpToolNames,
     );
 
     // Observe terminal Stop before persistence; a lifecycle hook cannot block the internal save chain.

@@ -126,10 +126,8 @@ function applyFreshSessionState(
   self.lastContextInputTokens = 0;
   self.lastContextInputProjectionTokens = 0;
   self.sessionPluginExpansions = 0;
-  self.sessionToolSearches = 0;
   self.sessionActivatedPluginIds.clear();
   self.lastTurnScope = null;
-  self.lastTurnToolNames = null;
   self.compactNum = 0;
   self.toolResultClearArmedAbove = 0;
   self.cutOffCompaction = undefined;
@@ -435,10 +433,8 @@ async function loadHeldSession(
     self.lastContextInputTokens = latestPersistedContextTokens(normalized.messages);
     self.lastContextInputProjectionTokens = 0;
     self.sessionPluginExpansions = 0;
-    self.sessionToolSearches = 0;
     self.sessionActivatedPluginIds.clear();
     self.lastTurnScope = null;
-    self.lastTurnToolNames = null;
     self.turnAdditionalDirectories = [];
     self.toolResultClearArmedAbove = 0;
     self.cutOffCompaction = undefined;
