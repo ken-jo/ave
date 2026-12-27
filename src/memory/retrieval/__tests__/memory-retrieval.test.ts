@@ -79,6 +79,14 @@ describe("memory retrieval — lexical index", () => {
     expect(titles(memory.selectRelevantMemories("What is gravity?"))).toEqual(["Always"]);
   });
 
+  it("filters question words before stemming without discarding uppercase acronyms", async () => {
+    const memory = manager();
+    await save(memory, "Desk", "Where we keep spare cables.");
+    await save(memory, "CAN", "Controller area network.");
+    expect(titles(memory.selectRelevantMemories("Where can penguins swim?"))).toEqual([]);
+    expect(titles(memory.selectRelevantMemories("CAN"))).toEqual(["CAN"]);
+  });
+
   it("judges a short follow-up together with the previous two turns", async () => {
     const memory = manager();
     await save(memory, "Test command", "Run the suite with bun run test:vitest.");
@@ -294,6 +302,14 @@ function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
 }
 
 describe("memory retrieval — hybrid ranking", () => {
+  it("retains the original lexical terms when fusing a prepared query vector", async () => {
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => conceptEmbedder([]) } } });
+    await save(memory, "CAN", "Controller area network.");
+    const query = "can";
+    await memory.prepareMemoryQuery(query);
+    expect(titles(memory.selectRelevantMemories(query))).toEqual(["CAN"]);
+  });
+
   it("fuses BM25 with cosine when embeddings are on, finding a paraphrase that shares no word", async () => {
     const calls: string[][] = [];
     const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => conceptEmbedder(calls) } } });
