@@ -128,8 +128,9 @@ describe("RegistrationLedger", () => {
   it("opens without the install list and seeds from it at the next start", async () => {
     const ledger = new RegistrationLedger(() => dir);
     await ledger.load(async () => { throw new Error("the install list cannot be read"); });
+    expect(ledger.register(ALERT_HOST_PLUGIN_ID)).toBe("install");
+    expect(ledger.register(ALERT_HOST_PLUGIN_ID)).toBe("update");
     await ledger.flush();
-    expect(ledger.register("newfixture")).toBe("install");
 
     const reloaded = new RegistrationLedger(() => dir);
     await reloaded.load(async () => ["fixturemail"]);

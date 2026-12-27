@@ -73,6 +73,7 @@ const LEDGER_FILE = "plugins.json";
 /** Seed existing plugins as updates; forgetting an uninstall makes a later reinstall fresh. */
 export class RegistrationLedger {
   private known: Set<string> | null = null;
+  private seedPending = false;
   private writes: Promise<void> = Promise.resolve();
 
   constructor(private readonly dir: () => string) {}
@@ -86,6 +87,7 @@ export class RegistrationLedger {
           ? new Set(parsed.plugins.filter((id): id is string => typeof id === "string"))
           : null,
     );
+    this.seedPending = false;
     if (stored) {
       this.known = stored;
       return;
@@ -94,6 +96,7 @@ export class RegistrationLedger {
       this.known = new Set(await installedAtFirstUse());
     } catch (err) {
       // Nothing is stored, so the next start seeds the ledger from a list it can read.
+      this.seedPending = true;
       this.known = new Set();
       log.warn(`the alert registration ledger waits for the list of installed plugins: ${errorMessage(err)}`);
       return;
@@ -124,6 +127,8 @@ export class RegistrationLedger {
   }
 
   private persist(): void {
+    // Host kinds register even when the plugin list is unreadable. A host-only ledger would prevent seeding on restart.
+    if (this.seedPending) return;
     const file = { version: 1, plugins: [...this.loaded()].sort() };
     this.writes = this.writes.then(() => writeJsonAtomic(this.dir(), LEDGER_FILE, file)).catch((err: unknown) => {
       log.warn(`could not persist the alert registration ledger: ${errorMessage(err)}`);
