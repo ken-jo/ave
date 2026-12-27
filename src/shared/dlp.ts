@@ -825,13 +825,26 @@ export function maskSensitiveData(
   text: string,
   options?: MaskSensitiveDataOptions,
 ): DlpResult {
+  return maskDisplayText(text, options?.pii !== false);
+}
+
+/** The shell card has verified the sole @ in this command as a Git repository operand. */
+export function maskGitCommandForApproval(text: string, repository: string): DlpResult {
+  return maskDisplayText(text, true, repository);
+}
+
+function maskDisplayText(
+  text: string,
+  pii: boolean,
+  gitRepository?: string,
+): DlpResult {
   const detections: string[] = [];
   let masked = scrubSecretsForLLM(text);
   if (masked !== text) {
     detections.push(t("be_dlp.patternCredential"));
   }
 
-  if (options?.pii === false) return { masked, detections };
+  if (!pii) return { masked, detections };
 
   for (const spec of PII_PATTERNS) {
     spec.pattern.lastIndex = 0;
@@ -840,6 +853,10 @@ export function maskSensitiveData(
       if (spec.valid && !spec.valid(match)) return match;
       // Replace callbacks append numeric offsets after captures; pass only string groups to shape maskers.
       const offsetIdx = rest.findIndex((a) => typeof a === "number");
+      // Match the whole operand after credential scrubbing. Phone and card checks still see the username.
+      const offset = rest[offsetIdx];
+      if (spec.kind === "EMAIL" && gitRepository?.startsWith(`${match}:`) &&
+          typeof offset === "number" && before.startsWith(gitRepository, offset)) return match;
       const groups = (offsetIdx === -1 ? [] : rest.slice(0, offsetIdx)) as string[];
       return spec.maskShape(match, ...groups);
     });
