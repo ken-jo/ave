@@ -188,7 +188,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
-    if (this.isLargeSession(sessionId)) throw new Error("Large session resume required before journaling");
+    if (this.requiresLargeResume(sessionId)) throw new Error("Large session resume required before journaling");
     if (!isValidSessionId(sessionId)) {
       throw new Error(`beginTurnJournal: invalid sessionId "${sessionId}"`);
     }
@@ -203,6 +203,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override async writeTurnPartial(sessionId: string, startedAt: number, partial: TurnInflightPartial | undefined): Promise<void> {
+    if (this.requiresLargeResume(sessionId)) throw new Error("Large session resume required before journaling");
     if (!isValidSessionId(sessionId)) {
       throw new Error(`writeTurnPartial: invalid sessionId "${sessionId}"`);
     }
@@ -244,7 +245,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override clearTurnJournal(sessionId: string): void {
-    if (!isValidSessionId(sessionId) || this.isTurnJournalLive(sessionId) || this.isLargeSession(sessionId)) return;
+    if (!isValidSessionId(sessionId) || this.isTurnJournalLive(sessionId) || this.requiresLargeResume(sessionId)) return;
     const path = turnInflightPath(this.sessionsDir, sessionId);
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return;
     this.markSessionChanged(sessionId);
