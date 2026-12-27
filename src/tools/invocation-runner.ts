@@ -7,6 +7,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
 import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
+import { mcpIsolationCardFact } from "./pipeline/mcp-isolation-card-fact.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -2177,6 +2178,7 @@ async function runToolInvocationAttempt(
                 ),
               }
             : { executionPlan: hostShellExecutionPlanAudit }),
+          ...mcpIsolationCardFact(tool),
           evaluationContext: makeDirectoryEvaluationContext({
             pathFields: reviewerPathFields,
             targetFilePaths: [outOfAllowedTarget.filePath],

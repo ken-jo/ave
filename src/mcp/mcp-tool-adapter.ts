@@ -11,7 +11,12 @@ import { prepareMcpContentImage } from "./mcp-tool-content.js";
 import { createMcpToolApprovalScope, mcpToolApprovalCacheKey, isMcpToolApprovalScope } from "../shared/mcp-tool-approval.js";
 import { authorizedApprovalMemoryScope } from "../tools/approval-memory-context.js";
 import { errorMessage } from "../shared/error-message.js";
+import { isMcpServerWrapped } from "../permissions/sandbox-capability.js";
+import { t } from "../i18n/index.js";
 import { effectFromAnnotations } from "../permissions/tool-effect-evidence.js";
+
+/** What the operating systems and common runtimes print when a path may not be used. */
+const ACCESS_ERROR_TEXT = /\b(?:EPERM|EACCES)\b|access is denied|permission denied/iu;
 
 /** MCP Apps spec default when a server declares no `_meta.ui.visibility`: `["model","app"]`; visible to the agent AND callable by the server's own app. */
 const SPEC_DEFAULT_VISIBILITY: readonly ToolSurface[] = ["model", "app"];
@@ -91,8 +96,10 @@ export function mcpToolToTool(
           ...(image && { image }),
         };
       } catch (err) {
+        const output = errorMessage(err);
         return {
-          output: errorMessage(err),
+          output: isMcpServerWrapped(serverId) && ACCESS_ERROR_TEXT.test(output)
+            ? `${output}\n\n${t("be_mcpClient.isolatedAccessError")}` : output,
           isError: true,
         };
       }

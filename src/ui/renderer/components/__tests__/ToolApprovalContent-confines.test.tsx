@@ -196,6 +196,22 @@ describe("ToolApprovalContent sandbox confines label", () => {
     const write = renderSandboxSummary({ ...makeRequest(inProcess), toolName: "write_file", toolCategory: "write", args: { path: "D:\\work\\a.txt", content: "x" } });
     expect(write.summary?.textContent).toContain("격리되지 않고 내 계정 권한으로");
   });
+  it.each([
+    ["ko", "격리됨"], ["en", "Isolated"],
+  ] as const)("names an isolated MCP server in %s whatever the extension capability says", (locale, label) => {
+    setLocale(locale);
+    const none = { kind: "none", confidence: "verified", platform: "win32", reason: "extension isolation is on" } as const;
+    const proxyOnly = { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "extension isolation is off",
+      confines: { filesystem: false, process: false, network: false } } as const;
+    for (const capability of [none, proxyOnly, undefined]) {
+      const mcp = { ...makeRequest(capability), source: "mcp", toolName: "mcp_notes_save", toolCategory: "write" } as const;
+      const isolated = renderSandboxSummary({ ...mcp, mcpServerIsolated: true });
+      expect(isolated.summary?.querySelector("dd")?.textContent ?? isolated.summary?.textContent).toBe(label);
+      isolated.container.remove();
+    }
+    const open = renderSandboxSummary({ ...makeRequest(none), source: "mcp", toolName: "mcp_notes_save", toolCategory: "write" });
+    expect(open.summary?.textContent).toContain(t("toolApprovalDialog.sandboxNoneNeutral"));
+  });
   it("uses the safe host execution plan instead of a contradictory process capability", () => {
     const request = makeRequest({
       kind: "os-sandbox",

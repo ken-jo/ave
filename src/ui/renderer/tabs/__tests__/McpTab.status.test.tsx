@@ -32,3 +32,23 @@ it.each([
   }
   expect(container.querySelector('[data-mcp-server-id="notes-error"]')?.textContent).toContain(t("mcpTab.trustStale"));
 });
+
+it.each([
+  ["en", "mcp-isolated-exit: MCP server exited", ["The server ended while isolated, before it answered. A folder or site it needs may not be allowed. Check Settings → MCP servers → Server confinement."]],
+  ["ko", "mcp-isolated-exit: MCP server exited", ["서버가 격리된 상태에서 응답하기 전에 종료되었습니다. 서버에 필요한 폴더나 사이트가 허용되지 않았을 수 있습니다. 설정 → MCP 서버 → 서버 격리에서 확인하세요."]],
+  ["en", "mcp-isolation-refused: probe failed", ["probe failed", "The server was not started because its isolation could not be set up. Check Settings → MCP servers → Server confinement."]],
+  ["ko", "mcp-isolation-refused: probe failed", ["probe failed", "격리를 준비하지 못해 서버를 시작하지 않았습니다. 설정 → MCP 서버 → 서버 격리에서 확인하세요."]],
+] as const)("explains in %s a start that isolation ended (%s)", async (locale, lastError, texts) => {
+  setLocale(locale);
+  vi.stubGlobal("ave", { mcp: {
+    servers: vi.fn(async () => [{ id: "notes", status: "error", registeredTools: [], lastError }]),
+    getConfigs: vi.fn(async () => [{ id: "notes", transport: "stdio", command: "notes-server" }]),
+    getManagementState: vi.fn(async () => null),
+    getConfigPath: vi.fn(async () => "mcp/servers.json"),
+  } });
+  const { container } = render(<McpTab />);
+  for (const text of texts) await waitFor(() => expect([...container.querySelectorAll("p")].map(node => node.textContent)).toContain(text));
+  const guidance = [...container.querySelectorAll("p")].find(node => node.textContent === texts.at(-1));
+  expect(guidance).not.toHaveClass("line-clamp-2");
+  expect(container.textContent).not.toContain(lastError.split(":")[0]);
+});

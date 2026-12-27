@@ -8,6 +8,7 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { toolUseAnswer } from "../../__tests__/support/standing-answer.js";
 import { t } from "../../i18n/index.js";
+import { clearWrappedMcpServers, markMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot } from "../../permissions/sandbox-capability.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import type { Tool } from "../base.js";
 import { authorizeToolInvocation, type AuthorizationStageContext } from "../invocation-authorization.js";
@@ -29,6 +30,7 @@ function fixture(options: {
   headless?: boolean;
   otherPrincipal?: boolean;
   mcpReadOnlyHint?: boolean;
+  mcpServerId?: string;
   mode?: "strict" | "auto" | "allow";
   manualRerun?: boolean;
 } = {}) {
@@ -40,7 +42,7 @@ function fixture(options: {
   const tool: Tool = {
     name: "inspect_resource", description: "Inspect a resource", version: "1.0.0",
     category: options.category ?? "read", source: options.source ?? "builtin",
-    mcpReadOnlyHint: options.mcpReadOnlyHint,
+    mcpReadOnlyHint: options.mcpReadOnlyHint, mcpServerId: options.mcpServerId,
     execute: vi.fn(), toJsonSchema: () => ({}), isReadOnly: () => true,
   };
   const context: AuthorizationStageContext = {
@@ -107,6 +109,25 @@ describe("invocation permission pipeline orchestration", () => {
     const result = await authorizeToolInvocation(context);
     expect(result).toMatchObject({ outcome: "authorized", permissionResult: { decision: "allow", reasonCode: "read-only-tool" } });
     expect(requestAndWait).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { wrapped: "local-notes", extensionIsolation: false, isolated: true },
+    { wrapped: "local-notes", extensionIsolation: true, isolated: true },
+    { wrapped: "other-server", extensionIsolation: false, isolated: undefined },
+    { wrapped: "other-server", extensionIsolation: true, isolated: undefined },
+  ])("tells the card about an isolated server (%o)", async ({ wrapped, extensionIsolation, isolated }) => {
+    setPluginWorkerConfinementRequestedAtBoot(extensionIsolation);
+    try {
+      const { context, requestAndWait } = fixture({ category: "write", mode: "strict", source: "mcp", mcpServerId: "local-notes" });
+      await authorizeToolInvocation(context);
+      const unmarked = requestAndWait.mock.calls[0]?.[0] as { mcpServerIsolated?: true };
+      expect(unmarked.mcpServerIsolated).toBeUndefined();
+      markMcpServerWrapped(wrapped);
+      await authorizeToolInvocation(context);
+      const marked = requestAndWait.mock.calls[1]?.[0] as { mcpServerIsolated?: true };
+      expect(marked.mcpServerIsolated).toBe(isolated);
+    } finally { clearWrappedMcpServers(); setPluginWorkerConfinementRequestedAtBoot(false); }
   });
 
   it("uses the central allow result for an ordinary host shell", async () => {
