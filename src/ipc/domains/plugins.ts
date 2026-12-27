@@ -108,6 +108,8 @@ import {
   drainPluginInstallLockOperations,
   withPluginInstallLock,
 } from "../../plugins/install-lifecycle.js";
+import { resolvePluginPaths } from "../../plugins/plugin-paths.js";
+import { readPluginRegistryState } from "../../plugins/registry.js";
 import { shouldRestartAfterPluginConfigWrite } from "../../plugins/config-restart-policy.js";
 import {
   ensurePluginStateReadyForInstall,
@@ -391,6 +393,10 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   handleCall(CHANNELS.plugins.uiList, [], () => pluginRuntime.listUiExtensions());
 
   handleCall(CHANNELS.plugins.cards, [], () => handlePluginCards(deps));
+
+  handleCall(CHANNELS.plugins.registryState, [], async () => ({
+    state: await readPluginRegistryState((deps.pluginPaths ?? resolvePluginPaths()).registryPath),
+  }));
 
   handleCall(CHANNELS.plugins.contributionTrustList, ["pluginId"], ({ pluginId }: { pluginId?: unknown }) => {
     if (pluginId !== undefined && (typeof pluginId !== "string" || pluginId.length === 0)) {

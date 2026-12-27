@@ -8,6 +8,8 @@ export interface CiSuitePlan {
   testOnlyChanges?: GitRawDiffEntry[];
   /** The event whose affected selection was fully traced; absent means best-effort. */
   tracedEvent?: "pull_request";
+  /** Every path a pull request changes, both names of a rename included; absent when the diff is unresolved. */
+  changedPaths?: string[];
 }
 
 export const FULL_RUN_SHARDS: number;

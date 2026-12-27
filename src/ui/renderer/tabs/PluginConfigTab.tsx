@@ -41,6 +41,7 @@ import { isPluginInstallKey } from "../utils/plugin-install-aliases.js";
 import { SettingsPageHeader } from "../components/PageShell.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { isReinstallFixableFailureKind } from "../../../shared/plugin-install-failure.js";
+import type { PluginRegistryState } from "../../../contract/app-contract.js";
 import { errorMessage } from "../../../shared/error-message.js";
 
 import { useAlertKinds } from "../hooks/use-alert-kinds.js";
@@ -345,6 +346,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
   const [loading, setLoading] = useState(true);
+  const [registryState, setRegistryState] = useState<PluginRegistryState>("readable");
   const [saving, setSaving] = useState(false);
   const retryingStartRef = useRef(false);
   const [retryingStart, setRetryingStart] = useState(false);
@@ -422,10 +424,15 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     options?: { preferInstallKey?: string },
   ): Promise<PluginCardSummary[] | null> => {
     const token = ++cardsReadTokenRef.current;
+    // An empty list says that nothing is installed only when the record behind it could be read.
+    const registryRead = Promise.resolve().then(() => getApi().getPluginRegistryState())
+      .then((result) => result.state, () => "readable" as const);
     try {
       const cards = await getApi().listPluginCards();
+      const registry = await registryRead;
       if (token !== cardsReadTokenRef.current) return cards;
       setPlugins(cards);
+      setRegistryState(registry);
       setSelectedId((current) => {
         const preferredInstallKey = options?.preferInstallKey;
         if (preferredInstallKey) {
@@ -961,9 +968,25 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         </Button>
       </div>
 
+      {!loading && (registryState === "unreadable" || registryState === "pending-review") && (
+        <div
+          role="alert"
+          data-testid="plugin-config:registry-unreadable"
+          data-state={registryState}
+          className="space-y-0.5 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+        >
+          <p className="font-medium">{t("pluginConfigTab.registryUnreadableTitle")}</p>
+          <p>
+            {t(registryState === "pending-review" ? "pluginConfigTab.registryPendingReviewDetail" : "pluginConfigTab.registryUnreadableDetail", {
+              tabPermissions: t("settingsContent.tabPermissions"),
+              homeTrustTitle: t("permissionsTab.homeTrustTitle"),
+            })}
+          </p>
+        </div>
+      )}
       {loading ? (
         <p className="text-micro text-muted-foreground">{t("pluginConfigTab.loading")}</p>
-      ) : plugins.length === 0 ? (
+      ) : plugins.length === 0 && registryState !== "readable" ? null : plugins.length === 0 ? (
         <div className="rounded-md border border-dashed p-4 text-center text-micro text-muted-foreground">
           {t("pluginConfigTab.noPluginsInstalled")}
         </div>
@@ -1073,7 +1096,17 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1">
                       <h3 className="min-w-0 break-words text-body-sm font-semibold">{selectedPlugin.name}</h3>
-                      {selectedPlugin.loadStatus && (
+                      {selectedPluginStopping ? (
+                        <span
+                          data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
+                          className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
+                        >
+                          {/* Mounted only while stopping, so a screen reader announces the change. */}
+                          <span role="status" data-testid={`plugin-config:stopping:${selectedPlugin.id}`}>
+                            {t("pluginConfigTab.statusStopping")}
+                          </span>
+                        </span>
+                      ) : selectedPlugin.loadStatus && (
                         selectedPlugin.loadStatus === "loaded" ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
@@ -1081,12 +1114,12 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           >
                             {t("pluginConfigTab.statusLoaded")}
                           </span>
-                        ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.stopping || selectedPlugin.enableKept ? (
+                        ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.enableKept ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
                             className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
                           >
-                            {t(selectedPlugin.stopping || selectedPlugin.enableKept
+                            {t(selectedPlugin.enableKept
                               ? "pluginConfigTab.statusStopping"
                               : selectedPlugin.restarting ? "pluginConfigTab.statusRestarting" : "pluginConfigTab.statusPreparing")}
                           </span>
@@ -1118,15 +1151,6 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {selectedPluginStopping && (
-                      <span
-                        role="status"
-                        data-testid={`plugin-config:stopping:${selectedPlugin.id}`}
-                        className="text-micro text-muted-foreground"
-                      >
-                        {t("pluginConfigTab.statusStopping")}
-                      </span>
-                    )}
                     {selectedPlugin.enableKept && !selectedPluginStopping && (
                       <span
                         role="status"

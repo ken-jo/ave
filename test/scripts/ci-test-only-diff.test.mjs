@@ -117,7 +117,7 @@ it("pins the existing mixed PR and main push plan bytes", (t) => {
   merge(repo);
   const outputs = "shards=[1,2,3,4]\nshard_count=4\nplatform_checks=true\n";
   assert.deepEqual(writePlan(repo.root, "pull_request", repo.base), [
-    '{"mode":"full","reason":"pull request into main; package.json is a global test or build input","tests":[]}\n', outputs,
+    `{"mode":"full","reason":"pull request into main; package.json is a global test or build input","tests":[],"changedPaths":["package.json","${suite}"]}\n`, outputs,
   ]);
   assert.deepEqual(writePlan(repo.root, "push", repo.base), [
     '{"mode":"full","reason":"push runs the full suite","tests":[]}\n', outputs,

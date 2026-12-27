@@ -11,6 +11,8 @@ const TECHNICAL_LITERALS: Record<string, readonly string[]> = {
   "approvalAttribution.pluginRequest": ["{plugin}"],
   "gitMarketplace.authority.pluginAccess": ["{plugin}"],
   "workBoard.proposalSourceLabel": ["{plugin}"],
+  "pluginConfigTab.registryUnreadableDetail": ["plugins/registry.json"],
+  "pluginConfigTab.registryPendingReviewDetail": ["plugins/registry.json"],
   "pluginPromptOrigin.packageAuthored": ["<plugin-prompt>"],
   "routinePanel.templateSuggestedScope": ["{plugins}"],
   "routinePanel.createdFromPluginTemplate": ["{plugin}"],

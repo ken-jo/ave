@@ -108,7 +108,7 @@ describe("TelegramConnectionContent", () => {
   it("shows the registered owner ID and explains that changing it removes old shares", async () => {
     const { api } = makeApi(snapshotOf());
     render(<TelegramConnectionContent api={api} />);
-    expect(await screen.findByTestId("telegram-connection-owner-user-id")).toHaveValue("123456789");
+    await waitFor(() => expect(screen.getByTestId("telegram-connection-owner-user-id")).toHaveValue("123456789"));
     expect(screen.getByTestId("telegram-connection-owner-form")).toHaveTextContent("Changing it removes the current pairing and conversation shares");
     expect(screen.getByTestId("telegram-connection-save-owner")).toBeDisabled();
   });

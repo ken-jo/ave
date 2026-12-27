@@ -16,7 +16,7 @@ import { resolveDependencies } from "../dependency-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { raceWithAbort, raceWithTimeout } from "../../shared/abortable-deadline.js";
 import type { ValidateFunction } from "ajv";
-import { readPluginRegistry, repeatLockedRegistrySave, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
+import { readPluginRegistry, readPluginRegistryState, repeatLockedRegistrySave, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
 import { isTrustedRegistryManifestPath } from "../registry-manifest-trust.js";
 import { createLogger } from "../../lib/logger.js";
 import { isDevModeUnlocked } from "../../boot/dev-flags.js";
@@ -5820,7 +5820,10 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     await this.replayPendingDirectoryReadRevocations();
     // Untrusted-path refusals never enter the load plan; create a diagnostic stub without overwriting a genuine load.
     const untrustedRegistryRows: RegistryLoadRefusal[] = [];
-    const loadPlan = await this.resolveManifestLoadPlanInternal(
+    // A record that cannot be read must not keep the app from opening: nothing loads, and the file stays as it is for the user to fix.
+    const unreadable = this.registryPath !== undefined && (await readPluginRegistryState(this.registryPath)) === "unreadable";
+    if (unreadable) log.error(`no extension was loaded: the record of installed extensions cannot be read (${this.registryPath})`);
+    const loadPlan = unreadable ? [] : await this.resolveManifestLoadPlanInternal(
       (refusal) => untrustedRegistryRows.push(refusal),
     );
     for (const refusal of untrustedRegistryRows) {
