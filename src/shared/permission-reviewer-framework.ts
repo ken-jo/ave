@@ -1,4 +1,4 @@
-export const PERMISSION_REVIEWER_FRAMEWORK_VERSION = "permission-reviewer-framework/v4";
+export const PERMISSION_REVIEWER_FRAMEWORK_VERSION = "permission-reviewer-framework/v5";
 
 export const USER_OWNED_SURFACE_REVIEW_PROMPT = `You check logical consistency for an action on the user's browser tab or host terminal.
 Check only whether the action follows the user's request and current task step, addresses the tab/page/command the task concerns, and contains no unrequested extra actions.
