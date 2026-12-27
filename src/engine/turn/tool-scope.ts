@@ -1,11 +1,8 @@
 import type { ToolSchema } from "../llm/types.js";
 import type { RoutineScope } from "../../shared/routines-types.js";
 import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../../tools/registry.js";
-import {
-  EAGER_TOOL_EXPOSURE_CEILING,
-  EAGER_TOOL_EXPOSURE_TOKEN_BUDGET,
-} from "../../shared/tool-exposure-policy.js";
-import { budgetTokens } from "../../shared/token-estimate.js";
+import { EAGER_TOOL_EXPOSURE_CEILING, EXTENSION_TOOL_TOKEN_LIMIT } from "../../shared/tool-exposure-policy.js";
+import { estimateTokens } from "../../shared/token-estimate.js";
 import { createLogger } from "../../lib/logger.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import type { ConversationLoopDeps, ToolScope } from "./types.js";
@@ -58,6 +55,7 @@ export function resolveToolScope(
   state: {
     lastTurnScope: Set<string> | null;
     sessionActivatedPluginIds: Set<string>;
+    extensionToolsHeldBack?: boolean;
   },
   turnScopedPluginIds: ReadonlySet<string> = new Set(),
   workspace?: string,
@@ -106,18 +104,12 @@ export function resolveToolScope(
       turnOnlyPluginIds.add(pluginId);
     }
 
-    // Count only eligible plugin/MCP tools; expose eagerly below the ceiling and defer at or above it.
-    const deferral = shouldDeferToolSchemas(deps, activePluginIds, workspace);
+    const deferral = shouldDeferToolSchemas(deps, activePluginIds, workspace, state.extensionToolsHeldBack);
 
     // Decided by the kind of run alone, so that the tool list stays the same through a conversation. Unattended runs keep
     // every builtin in the list: a stage refuses what it was not shown.
-    const policy = turnExtensionPolicyContext.getStore();
-    const visible = new Map(deps.toolRegistry.getModelVisibleTools(workspace).map((tool) => [tool.name, tool]));
-    const holdBuiltins = sessionId !== undefined && deps.headless !== true && !policy?.headless && !policy?.unattendedStage
-      && [TOOL_SEARCH_TOOL_NAME, CALL_TOOL_NAME].every((name) => {
-        const tool = visible.get(name);
-        return tool?.source === "builtin" && tool.offeredInSession?.(sessionId) !== false;
-      });
+    const holdBuiltins = sessionId !== undefined && deps.headless !== true && !turnExtensionPolicyContext.getStore()?.headless
+      && canLookUpTools(deps, workspace, sessionId);
 
     return {
       ...(workspace ? { workspace } : {}),
@@ -149,7 +141,7 @@ function scopedToolNameSet(deps: ConversationLoopDeps, activePluginIds: Set<stri
 ): Set<string> {
     const includeMcp = includesMcp(deps);
     const names = new Set<string>();
-  // Model-hidden app tools cannot count toward the exposure limits.
+  // Model-hidden app tools cannot count toward the exposure limit.
     for (const tool of deps.toolRegistry.getModelVisibleTools(workspace)) {
       if (tool.source === "plugin") {
         if (tool.pluginId && activePluginIds.has(tool.pluginId)) names.add(tool.name);
@@ -160,18 +152,33 @@ function scopedToolNameSet(deps: ConversationLoopDeps, activePluginIds: Set<stri
     return names;
   }
 
-export function shouldDeferToolSchemas(deps: ConversationLoopDeps, activePluginIds: Set<string>, workspace?: string,
+/** Whether this run can reach a tool that is not in its list. A run with a fixed list may lack the lookup, and an unattended
+ * stage refuses what it was not shown. */
+function canLookUpTools(deps: ConversationLoopDeps, workspace?: string, sessionId?: string): boolean {
+  if (turnExtensionPolicyContext.getStore()?.unattendedStage) return false;
+  const visible = new Map(deps.toolRegistry.getModelVisibleTools(workspace).map((tool) => [tool.name, tool]));
+  return [TOOL_SEARCH_TOOL_NAME, CALL_TOOL_NAME].every((name) => {
+    const tool = visible.get(name);
+    return tool?.source === "builtin" && (sessionId === undefined || tool.offeredInSession?.(sessionId) !== false);
+  });
+}
+
+/**
+ * Whether the extension and MCP tools in scope are held back: once their number or total size reaches its limit. A
+ * conversation that holds them back goes on doing so, also when a server leaves, so its tool list changes at most once for this.
+ */
+export function shouldDeferToolSchemas(deps: ConversationLoopDeps, activePluginIds: Set<string>, workspace?: string, alreadyHeldBack = false,
 ): boolean {
+    if (!canLookUpTools(deps, workspace)) return false;
+    if (alreadyHeldBack) return true;
     const inScope = scopedToolNameSet(deps, activePluginIds, workspace);
-    // Count limits prevent pathological eager catalogs even without token estimates.
     if (inScope.size >= EAGER_TOOL_EXPOSURE_CEILING) return true;
-    if (inScope.size === 0) return false;
-    // Below the count ceiling, defer if actual in-scope schema tokens exceed budget; exclude builtins.
-    const schemas = deps.toolRegistry
-      .getToolSchemas(workspace)
-      .filter((entry) => inScope.has(entry.name));
-    const estimatedTokens = budgetTokens(JSON.stringify({ tools: schemas }));
-    return estimatedTokens >= EAGER_TOOL_EXPOSURE_TOKEN_BUDGET;
+    let tokens = 0;
+    return inScope.size > 0 && deps.toolRegistry.getToolSchemas(workspace).some((entry) => {
+      if (!inScope.has(entry.name)) return false;
+      tokens += estimateTokens(JSON.stringify({ name: entry.name, description: entry.description, input_schema: entry.input_schema }));
+      return tokens >= EXTENSION_TOOL_TOKEN_LIMIT;
+    });
   }
 
 export function filterAllowedPluginIds(deps: ConversationLoopDeps, pluginIds: string[],

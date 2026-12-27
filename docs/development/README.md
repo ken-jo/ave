@@ -54,25 +54,19 @@ Other development references in this directory: build and bundle budgets
 
 ### Decision
 
-Ave uses a **budget-based hybrid loading policy**. Plugin activation makes a
-plugin's tools eligible for model exposure; the exposure mode depends on the
-estimated token cost of exposing them eagerly:
+Everything installed and switched on has a line; its full text comes when it is
+asked for. Plugin activation makes a plugin's tools eligible. There is one
+exception, `EXTENSION_TOOL_TOKEN_LIMIT` (8,000 tokens):
 
-- Below the eager budget: expose active plugin/MCP tool schemas eagerly. This
-  avoids extra `tool_search` discovery rounds, which were measured to dominate
-  TPM cost in #1176 — for a small surface, eager is *cheaper* than paying the
-  per-round discovery tax.
-- At or above the budget: switch to tool-level deferral. The model sees a
-  compact catalog, looks a tool up with `tool_search` and calls it through
-  `call_tool`. The tool list itself never changes by a lookup.
+- While the definitions of all eligible plugin and MCP tools together are under
+  the limit, they stand in the tool list. For a small surface that is cheaper
+  than the lookup, and a tool in the list cannot be missed.
+- From the limit on, all of them are held back. The model sees a line each,
+  looks a tool up with `tool_search` and calls it through `call_tool`. A lookup
+  never changes the tool list.
 
-The budget is measured in **tokens**, not raw tool count. The MCP "Tools Tax"
-(eager schema injection, ~10k–60k tokens/turn in multi-server deployments) is a
-token cost, so a few very large schemas can exceed the budget while many tiny
-schemas do not. `EAGER_TOOL_EXPOSURE_CEILING` (200) is retained as a cheap count
-pre-filter — a hard upper bound that trips deferral without estimating — but the
-authoritative gate is the estimated eager tool-schema token total against
-`EAGER_TOOL_EXPOSURE_TOKEN_BUDGET` (see §7).
+The limit counts tokens, not tools: a few large definitions cost more than many
+small ones. It uses `estimateTokens`, the measure a request is sized with (see §7).
 
 The canonical loading model is:
 
@@ -80,9 +74,9 @@ The canonical loading model is:
    execution, permission, audit, deny rules, deprecation, auth/config/UI, and
    diagnostics use one source of truth. User-inactive plugins are not removed
    from this execution registry.
-2. **Loaded eager**: when the eligible active-plugin/MCP tool count is below the
-   ceiling, all in-scope active tool schemas are sent to the provider.
-3. **Catalogued/deferred**: when the eligible count reaches the ceiling, active
+2. **Loaded eager**: while the eligible plugin/MCP definitions are under the
+   limit, all in-scope active tool schemas are sent to the provider.
+3. **Catalogued/deferred**: from the limit on, active
    plugin/MCP tools not yet loaded are listed as compact `{name, description}`
    candidates in the turn context (written again only when the catalog changes,
    so the system prompt keeps its bytes for the conversation).
@@ -140,16 +134,11 @@ unconditional caused the indexer workflow to spend many additional rounds on
 limit. The eager path for the same active plugin surface finished in far fewer
 rounds and avoided the TPM spike.
 
-Current plugin manifest sizes explain why the common case should stay eager and
-why a high ceiling is still needed for future large surfaces:
-
-| Plugin | Tools |
-| --- | ---: |
-| `hub` | 43 |
-| `mail` | 30 |
-| `meeting` | 29 |
-| `portal` | 29 |
-| `local-indexer` | 19 |
+That was before `call_tool`: a lookup then rebuilt the tool list, and with it the
+whole prompt was written to the cache again. Now it is one more request that
+reads the cache. Measured offline on 2026-12-25 over 1, 10 and 30 turns, holding
+back was cheaper in every case from about 9,600 tokens of definitions on, and
+dearer at about 3,200 only when five different tools were used.
 
 ### Policy
 
@@ -167,17 +156,17 @@ registered_tools >= (loaded_schema_tools + catalog_tools)
 
 The provider-visible view must come from the registry. In eager mode,
 `catalog_tools` is normally empty and `loaded_schema_tools` contains the active
-tool surface below the ceiling. In deferred mode, `loaded_schema_tools` is the
+tool surface under the limit. In deferred mode, `loaded_schema_tools` is the
 selected subset and `catalog_tools` carries compact discovery hints.
 
 #### 2. Plugin Activation Means Catalog Scope
 
 `request_plugin` activates a plugin into the current scope. After activation the
-loop recomputes the eligible active-plugin/MCP tool count:
+loop counts the eligible plugin/MCP definitions again:
 
-- If the count remains below the ceiling, the activation result should say the
+- If they stay under the limit, the activation result should say the
   plugin tools are loaded and can be called directly.
-- If the count reaches the ceiling, the activation result should say the plugin
+- If they reach it, the activation result should say the plugin
   tools are found with `tool_search` and called through `call_tool`.
 
 #### 3. Loaded Schemas Are Selected Tools
@@ -186,8 +175,8 @@ Tools may enter `tools[]` only through one of these paths:
 
 - Builtin/meta tools without `onDemand`, such as `request_plugin`,
   `tool_search` and `call_tool`.
-- Eager full-schema exposure for all active plugin/MCP tools when the eager
-  token budget (and the count pre-filter) is not exceeded.
+- Eager full-schema exposure for all active plugin/MCP tools under the
+  token limit.
 - Explicit sub-agent/routine/headless allowlists.
 
 `call_tool` reaches the tools this scope offers and nothing else: `ToolRegistry`
@@ -234,20 +223,18 @@ shrink the active tool schema set.
 
 #### 7. Budget-Based Deferral Gate
 
-There is no `experimental.toolDeferral` runtime flag. Deferral trips when
-**either** bound is exceeded:
+There is no runtime flag and no setting. The tools are held back when
 
 ```text
-eligibleActivePluginAndMcpToolCount  >= EAGER_TOOL_EXPOSURE_CEILING       // cheap count pre-filter
-OR estimatedEagerToolSchemaTokens    >= EAGER_TOOL_EXPOSURE_TOKEN_BUDGET   // authoritative token gate
+sum of estimateTokens(definition) over the eligible plugin/MCP tools >= EXTENSION_TOOL_TOKEN_LIMIT
 ```
 
-The token estimate sums a per-tool schema-token estimate over the eligible eager
-set (the same schemas §6 projection records). The count pre-filter is a hard
-upper bound so a pathological catalog can never be exposed eagerly even when
-token estimation is unavailable; the token gate is what actually protects TPM,
-because a few large schemas cost more than many small ones. Both are pure
-functions of the eligible set — no runtime flag, no settings branch.
+- A conversation that holds them back goes on doing so, also when a server
+  leaves. So its tool list changes at most once for this reason: when something
+  that is installed, activated or connected takes it past the limit. A new or a
+  resumed conversation decides again.
+- A run that lacks `tool_search` or `call_tool`, or an unattended stage, keeps
+  every eligible tool in the list, because it could not reach the others.
 
 Required invariants:
 
@@ -391,19 +378,17 @@ never changes because a skill was read.
 
 ### The gap this policy closes
 
-Skill loading *timing* is already correct (progressive disclosure, turn-boundary
-clearing, approval-gated bodies). Two **budget asymmetries** vs the tool policy
-remain and are the target of this document:
+Skill loading *timing* was already correct (progressive disclosure, turn-boundary
+clearing, approval-gated bodies). Two differences from the tool policy were the
+target of this document, and are closed:
 
-- **Scope asymmetry.** Tool schemas/catalog are filtered by `activePluginIds`
-  per turn (`system-prompt-builder.ts`), but the skill catalog is **global**
+- **Scope.** Tool schemas/catalog were filtered by `activePluginIds`
+  per turn (`system-prompt-builder.ts`), but the skill catalog was **global**
   (`getAvailableSkills: () => listCatalogSync()`, `src/boot.ts`) — every user
-  skill and every active plugin generation's skills are surfaced every turn,
-  including plugins that are out of the current tool scope.
-- **Budget asymmetry.** The tool surface has a token budget and a bounded
-  scored `tool_search`; the skill catalog has only a flat 80-entry alphabetical
-  cap (`system-prompt-builder.ts`) with no token accounting and no relevance
-  ranking.
+  skill and every active plugin generation's skills were surfaced every turn,
+  including plugins that were out of the current tool scope.
+- **Silent cut.** The skill catalog ended at 80 entries or 6,000 tokens. A skill
+  after that had no line, and the only way to it was the whole of `skill_list`.
 
 ### Policy
 
@@ -429,25 +414,28 @@ that admits that plugin's tools, at the same deny point (see
 is never turn-scoped. A turn that declares no plugin scope at all (an
 unrestricted caller) is unaffected.
 
-#### 2. Catalog Is Token-Budgeted
+#### 2. Every Skill Has A Line
 
-The catalog is bounded by an **estimated token budget**
-(`SKILL_CATALOG_TOKEN_BUDGET`), not only an entry count. The projection (§tool
-policy §6) records skill-catalog tokens alongside tool-schema tokens so the
-combined system-prompt cost is visible. The existing entry cap is retained as a
-cheap pre-filter; the token budget is the authoritative bound.
+Every installed and switched-on skill in scope has a line: its name in full,
+because that is what `skill_load` takes, and at most 100 characters of its
+description. Its triggers are searched and not shown. Nothing is left out.
 
-#### 3. Over-Budget Selection Is Deterministic; Query-Relevance Stays Reactive
+These lines and those of held-back extension and MCP tools share one limit of
+8,000 estimated tokens. Over it the largest source goes to names only, then the
+next, until the rest fits. No name is ever left out. A development run may set
+another limit with `AVE_DEV_ON_DEMAND_LINE_LIMIT` (`0` gives names only).
 
-**Decision (reference-backed): the resident catalog is NOT re-ranked in place by
-the turn query.** When the in-scope catalog exceeds the budget, entries are kept
-by a deterministic priority — user skills first, then plugin skills, alphabetical
-within each band — and the overflow is reachable through `skill_list`
-(enumerate-then-load). Nothing becomes unreachable; it is deferred exactly like a
-deferred Tool. Query-relevance selection lives where the reference agents put it:
-the **reactive** path — the model narrows by calling `skill_load` (or, for Tools,
-`tool_search`, which already lexically scores against the query it is handed),
-not by the host re-ordering an always-present catalog.
+Each extension, server and the person's own skills is one item of the turn
+context, so a new server sends its own lines and not those of the others again.
+A source that goes away is named as gone.
+
+#### 3. Order Is Fixed; Search Is The Model's Step
+
+The lines are in a fixed order — user skills first, then the others, by name.
+The model searches with `tool_search`, which finds skills as well as tools and
+answers with the skill and the way to read it (`skill_load`). `skill_list` takes
+a query too; without one it returns names only. Words that contain the name of a
+tool or skill put it before everything that is only near.
 
 **Host-side query pre-ranking of the resident catalog was evaluated across the
 mainstream agent hosts and deliberately NOT implemented.** This is a decision,
@@ -471,9 +459,7 @@ below:
   reached for embeddings instead. The reactive `skill_load`/`tool_search` seam
   has no such failure mode: the model chooses.
 
-Because the catalog is already plugin-scoped (§1) and token-budgeted (§2), the
-always-present set stays below the size where catalog degradation is reported to
-bite (~100+ resident tools). If a future need arises, the only cache-safe shape
+If a future need arises, the only cache-safe shape
 is a **semantic** promotion block placed *after* the stable cached prefix, or a
 shared semantic extension of the reactive
 `tool_search`/`skill_load` scorer — never an in-place re-order of the resident
@@ -515,18 +501,16 @@ on auto-compact; compaction does not shrink the active catalog.
 ### Implementation Direction
 
 Client-side, Host-owned, cross-vendor (no embedding infrastructure): scope
-filtering in the skill-catalog accessor (`src/boot.ts` /
-`src/main/skill-store.ts`), token budgeting + ranking where the catalog is
-rendered (`src/prompts/system-prompt-builder.ts`), reusing the existing
-`tool_search` scorer for relevance. Embedding-based semantic ranking (reported
+filtering and order in `SystemPromptBuilder.listedSkills`, the lines in
+`src/prompts/skill-lines.ts`, one matcher for tools and skills in
+`src/shared/catalog-match.ts`. Embedding-based semantic ranking (reported
 ~97% hit@3 for tools) remains future work and is shared with the tool side.
 
 ### Verification
 
 - Scope: an out-of-scope plugin's skill is absent from the catalog until
   `request_plugin`, then present.
-- Budget: a synthetic over-budget catalog is ranked + trimmed to budget, with
-  overflow reachable via `skill_list`.
+- Lines: every one of 200 skills has a line, and `tool_search` finds each.
 - Symmetry: the same active-plugin scope drives tool schemas, the skill catalog,
   and `skill_load` admission in one turn — an out-of-scope plugin's skill is
   refused at the same deny point that refuses that plugin's tools.

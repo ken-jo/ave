@@ -26,6 +26,8 @@ export interface ToolSchemaEntry {
 
 export interface ToolCatalogEntry {
   name: string;
+  /** What its server calls it. */
+  plainName?: string;
   description: string;
   /** Other words people use for it; only searched, never shown. */
   searchWords?: string;
@@ -95,7 +97,7 @@ export interface ToolOfferScope {
   includeBuiltins: boolean;
   includeMcp: boolean;
   includeEgress: boolean;
-  /** At or above the exposure ceiling extension and MCP tools are held back; absent means they are. */
+  /** At either the count or token limit extension and MCP tools are held back; absent means they are. */
   deferral?: boolean;
   /** Builtins with {@link Tool.onDemand} are held back. */
   holdBuiltins?: boolean;
@@ -109,6 +111,7 @@ function isHeldBack(tool: Tool, scope: ToolOfferScope): boolean {
 function catalogEntryForTool(tool: Tool): ToolCatalogEntry {
   return {
     name: tool.name,
+    ...(tool.mcpRuleIdentity ? { plainName: tool.mcpRuleIdentity.tool } : {}),
     description: tool.onDemand?.when ?? trimCatalogDescription(tool.description),
     ...(tool.onDemand ? { searchWords: tool.onDemand.searchWords } : {}),
     source: tool.source,
@@ -149,7 +152,7 @@ function assertToolGovernanceShape(tool: Tool): void {
   if (external && hasDynamicCategory) {
     throw new Error(`External tool '${tool.name}' cannot declare categoryForInput`);
   }
-  // Plugin and external tools are held back by the exposure ceiling alone.
+  // Plugin and external tools are held back by the token limit alone.
   if (external && tool.onDemand !== undefined) {
     throw new Error(`External tool '${tool.name}' cannot declare onDemand`);
   }
@@ -520,8 +523,16 @@ export class ToolRegistry {
 
   /** The tool list of a request. It depends on the run alone, never on what the conversation looked up. */
   getToolSchemasForScope(scope: ToolOfferScope): ToolSchemaEntry[] {
-    return this.offeredInScope(scope).filter((tool) => !isHeldBack(tool, scope))
+    const entries = this.offeredInScope(scope).filter((tool) => !isHeldBack(tool, scope))
       .map((tool) => schemaEntryOrNull(tool)).filter((entry): entry is ToolSchemaEntry => entry !== null);
+    if (!scope.holdBuiltins || scope.loadedToolNames || scope.deferral !== false) return entries;
+    // Reconnecting servers can register in a different order. Keep the builtin order and give the
+    // external definitions and their system-prompt source lines the same locale-independent order.
+    return entries.sort((a, b) => {
+      if (a.source === "builtin") return b.source === "builtin" ? 0 : -1;
+      if (b.source === "builtin") return 1;
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
   }
 
   /** The offered tools that are not in the list: the model sees a line each, looks one up and calls it through call_tool. */

@@ -14,7 +14,7 @@ function gateSelf(
   } as unknown as LoopContext;
 }
 
-const NOTHING_OFFERED = { loaded: [], heldBack: [], definition: () => undefined };
+const NOTHING_OFFERED = { loaded: [], heldBack: [], skills: [], definition: () => undefined };
 
 describe("intercepted meta gate — direct user", () => {
   it("uses the ordinary meta route for direct user operations", async () => {
