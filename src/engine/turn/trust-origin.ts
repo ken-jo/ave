@@ -1,4 +1,5 @@
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
+import { boundedReviewIntent } from "../../permissions/reviewer/review-intent.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
 import { isOwnComputerJob, isRemoteConnection, isRemoteUserOrigin, isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
@@ -74,7 +75,7 @@ export function summarizePermissionUserIntent(
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned || cleaned.startsWith("/")) return undefined;
-  return cleaned.length > 500 ? `${cleaned.slice(0, 499)}…` : cleaned;
+  return boundedReviewIntent(cleaned);
 }
 
 export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?: string): boolean {

@@ -422,6 +422,43 @@ describe("permission manager pipeline integration", () => {
     expect(check(join(alias, "escape"), true)).toMatchObject({ decision: "deny" });
   });
 
+  it.each([
+    ["low", "fresh", "allow"], ["medium", "fresh", "allow"], ["high", "fresh", "ask"],
+    ["high", "unavailable", "ask"], ["low", "error", "ask"],
+  ] as const)("reviews checkpoint-backed scope with a %s %s result", (level, outcome, decision) => {
+    manager.setMode("auto");
+    const pending = manager.checkDetailed("write_file", "builtin", "write", undefined, {
+      userIntent: "Only change the draft.",
+      fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
+    });
+    expect(pending.reviewer?.route).toBe("foreground-auto");
+    expect(JSON.stringify(pending.pipelineRequest)).not.toContain("Only change the draft.");
+    const result = manager.resolveReviewedPermission(pending, {
+      verdict: { level, reason: "Scoped review" }, outcome, cacheReason: "miss-not-found",
+      judge: { judged: false, skip: "judge-off" },
+    });
+    expect(result.decision).toBe(decision);
+    if (decision === "allow") expect(result.requiresCodeCheckpoint).toBe(true);
+  });
+
+  it("preserves checkpoint routes and explicit rules outside attended auto scope review", () => {
+    const context = { userIntent: "Change the draft.", fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false } };
+    const check = (overrides: PermissionCheckContext = {}) => manager.checkDetailed("write_file", "builtin", "write", undefined, { ...context, ...overrides });
+    for (const mode of ["strict", "allow"] as const) {
+      manager.setMode(mode);
+      expect(check()).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+    }
+    manager.setMode("auto");
+    expect(check({ headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    expect(check({ userIntent: "  " })).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+    for (const action of ["deny", "ask", "allow"] as const) {
+      manager.setRules([{ pattern: "write_file", action }]);
+      const result = check();
+      expect(result.decision).toBe(action);
+      expect(result.reviewer).toBeUndefined();
+    }
+  });
+
   it("asks once for outside writes and accepts the invocation folder approval", () => {
     manager.setMode("strict");
     const context: PermissionCheckContext = { fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false } };

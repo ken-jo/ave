@@ -12,6 +12,14 @@ import {
 } from "../trust-origin.js";
 
 describe("surface-user trust origin", () => {
+  it("keeps the start and closing restriction in long approval intent without exposing partial private data", () => {
+    const text = `Summarize the notes. ${"Project context. ".repeat(60)}Report to alice@example.com. No file changes.`;
+    const summary = summarizePermissionUserIntent("user-keyboard", text);
+    expect(summary?.length).toBeLessThanOrEqual(500);
+    expect(summary).toMatch(/^Summarize the notes\..*….*No file changes\.$/u);
+    expect(summary).not.toContain("alice@example.com");
+  });
+
   it("keeps external-surface input in its own tool-review cache and rationale partition", () => {
     const origin = initialToolTrustOrigin("surface-user", "run this task");
 

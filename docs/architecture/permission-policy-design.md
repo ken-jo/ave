@@ -2632,6 +2632,14 @@ and has no safe directory-tree ownership contract for removing created
 directories without removing unrelated later files. Their transfer journal does
 not supply that rewind contract.
 
+For an attended Auto request with host-provided user intent, a checkpoint-backed
+write that reaches the ordinary file decision also goes through scope review.
+LOW and MEDIUM still run without a card and require the checkpoint. An explicit
+scope conflict follows the HIGH flow. With review disabled or unavailable,
+the ordinary human fallback applies. The host records only the presence of user
+intent in the policy request. Review uses a masked summary retaining both ends
+within 500 characters. A restriction in the omitted middle may be lost.
+
 An unavailable checkpoint does not itself force a human card: it leaves the
 ordinary default-mode approval and auto-review reviewer routing unchanged.
 Other mandatory floors can still require explicit human approval. Subagent
@@ -2885,6 +2893,12 @@ Compose resources. These receipts validate lifecycle ownership; they do not
 claim a benchmark score or task correctness.
 
 ## Automated Judge Chain
+
+With a user request, scope review also asks for the effect. A model that identifies
+a recoverable data write or an idempotent request to a trusted destination supplies
+evidence of at least MEDIUM risk in the corresponding category. The trace retains
+its raw rating separately. A missing, unknown or mismatched effect leaves the
+ordinary composition intact. A higher assessment or host rule always wins.
 
 The [decision tree](permission-decision-tree.md) owns reviewer eligibility and outcome routing. General risk review runs only in global auto mode for ordinary requests that require assessment; protected floors never reach it. User-owned surface Auto instead uses the separate logical-only review described in [surface choices](#user-owned-surface-choices), independently of global mode. LOW/MEDIUM allow. A completed HIGH judgment enters the model choice below when the request has a sealed resumable anchor. An unavailable provider, malformed output, timeout, live abort or open breaker goes directly to a normal card; without a human, that fallback denies and includes the no-retry message. A corrupt policy store is an admission denial before review.
 
