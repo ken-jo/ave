@@ -27,14 +27,14 @@ interface JsonlVisitor extends ScanHooks {
   onMalformedLine(): void;
 }
 
-function checkVersion(before: BigIntStats, after: BigIntStats) {
+export function checkVersion(before: BigIntStats, after: BigIntStats) {
   if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
     || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
     throw new Error("Session source changed during scan");
   }
 }
 
-function readExactly(fd: number, buffer: Buffer, size: number, offset: number) {
+export function readExactly(fd: number, buffer: Buffer, size: number, offset: number) {
   for (let filled = 0; filled < size;) {
     const read = readSync(fd, buffer, filled, Math.min(CHUNK_BYTES, size - filled), offset + filled);
     if (!read) throw new Error("Session source changed during scan");

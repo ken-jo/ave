@@ -20,6 +20,8 @@ export interface RestoredSubAgentRow {
 
 /** The active loop's history. A refused read gets {@link RefusedChatHistory} instead. */
 export interface LiveChatHistory {
+  /** An opaque cursor into earlier complete turns. Never used as model context. */
+  historyPage?: { before?: string };
   /** Only the in-flight replay on this surface. The messages already reflect any accepted replacement. */
   replay?: { streamId: number; state: "pending" | "accepted" };
   /** What a running answer has shown since its last finished step, for a tile that opens the conversation now. */
@@ -52,6 +54,7 @@ export function isRefusedChatHistory(reply: LiveChatHistoryReply): reply is Refu
 
 /** A saved session's history; refusals and unreadable sessions keep `ok: false` with no messages. */
 export interface SavedChatHistory {
+  historyPage?: LiveChatHistory["historyPage"];
   ok: boolean;
   error?: "unauthorized-frame";
   sessionTitle?: string;

@@ -126,6 +126,7 @@ export interface ThreadListParams extends CoreRequestParams {
 export interface ThreadReadParams extends CoreRequestParams {
   readonly loop?: CoreTurnLoop;
   readonly threadId?: string;
+  readonly before?: string;
 }
 
 export interface ThreadIdParams extends CoreRequestParams {

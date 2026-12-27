@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, readSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, readSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { scheduleRunKey } from "../../shared/routines-types.js";
 import * as journal from "../session-turn-journal.js";
 import { SessionRepository } from "../session-repository.js";
 import { scanMatchingJsonlLines } from "../session-jsonl.js";
+import { LARGE_SESSION_BYTES } from "../session-history-page.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex } from "../session-search-index.js";
 
@@ -120,6 +121,48 @@ it("propagates a schedule transcript read failure other than a missing path", as
   const error = Object.assign(new Error("Read denied"), { code: "EACCES" });
   vi.mocked(readSync).mockImplementationOnce(() => { throw error; });
   expect(() => sessions.listScheduleRunRecords(ID)).toThrow(error);
+});
+
+it("pages complete turns on the ordinary open path without reading the full transcript", async () => {
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  await sessions.saveSession(ID, ROWS);
+  truncateSync(path, LARGE_SESSION_BYTES);
+  const text = "한글🙂".repeat(30_000);
+  const rows = [
+    ...Array.from({ length: 64 }, (_, i) => ({ role: "user", content: "turn " + i })),
+    { role: "user", content: "start" },
+    { role: "assistant", content: "", toolCalls: [{ id: "a", name: "read_file", input: {} }] },
+    { kind: "schedule-run" },
+    { role: "tool_result", toolUseId: "a", content: text },
+    { role: "user", content: "notice", meta: { withinTurn: true } },
+    { role: "assistant", content: "end" },
+  ];
+  appendFileSync(path, "\n" + rows.map(row => JSON.stringify(row)).join("\r\n"));
+  const deps = {
+    memoryManager: { sessions },
+    conversationLoop: {
+      getHistory: () => { throw new Error("display must not use model history"); },
+      getSessionId: () => ID, getSessionKind: () => "main",
+      getSessionRoutineId: vi.fn(), getSessionRoutineTitle: vi.fn(), getSessionProjectRoot: vi.fn(),
+      getSessionProjectName: vi.fn(), getSessionProjectIsDefault: () => false,
+    },
+  } as unknown as Parameters<typeof handleChatGetHistory>[0];
+  const full = vi.spyOn(sessions, "loadSession");
+  const saved = handleChatSessionHistory(deps, ID);
+  expect(saved.messages.map(m => m.content)).toEqual(["start", "", text, "notice", "end"]);
+  expect(handleChatGetHistory(deps).messages).toEqual(saved.messages);
+  const before = saved.historyPage!.before!;
+  const older = handleChatSessionHistory(deps, ID, before);
+  expect(older.messages).toHaveLength(32);
+  expect(older.messages[0].content).toBe("turn 32");
+  expect(older.messages.at(-1)!.index).toBeLessThan(saved.messages[0].index);
+  expect(older.messages.at(-1)!.messageId).not.toBe(saved.messages[0].messageId);
+  expect(handleChatSessionHistory(deps, ID, "x" + before).ok).toBe(false);
+  appendFileSync(path, "\n");
+  expect(handleChatSessionHistory(deps, ID, before).ok).toBe(false);
+  truncateSync(path, 0);
+  expect(handleChatSessionHistory(deps, ID, before).ok).toBe(false);
+  expect(full).not.toHaveBeenCalled();
 });
 
 it("reads only the selected entry for live and saved history titles", async () => {

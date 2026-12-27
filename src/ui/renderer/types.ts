@@ -715,7 +715,7 @@ export type AvePreloadApi = {
   transcriptTransfer?: import("../../shared/transcript-blocks.js").Transfer;
   transcriptPages: import("../../shared/transcript-pages.js").TranscriptPages;
   chatMainActiveState: () => Promise<{ mainActiveSessionId: string | null; mainActiveMode: "resume" | "fresh"; updatedAt: string } | null>;
-  chatSessionHistory: (sessionId: string) => Promise<SavedChatHistory>;
+  chatSessionHistory: (sessionId: string, before?: string) => Promise<SavedChatHistory>;
   /**
    * Replace one user message and re-run the conversation from it. `messageId`
    * is the row's durable identity (see ChatEntry.messageId) — a position would

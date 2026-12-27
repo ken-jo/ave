@@ -1043,7 +1043,8 @@ function restoredSubAgentRows(deps: IpcDeps, originSessionId: string): RestoredS
 
 export function handleChatGetHistory(deps: IpcDeps, runtime = deps.conversationSurfaceRuntime): LiveChatHistory {
   const { conversationLoop, memoryManager } = deps;
-  const messages = conversationLoop.getHistory().getMessages() as GenericMessage[];
+  const page = memoryManager.sessions.loadHistoryPage?.(conversationLoop.getSessionId());
+  const messages = (page?.messages ?? conversationLoop.getHistory().getMessages()) as GenericMessage[];
   const currentListEntry = memoryManager.sessions.getSessionListEntry(conversationLoop.getSessionId());
   return {
     sessionId: conversationLoop.getSessionId(),
@@ -1058,20 +1059,24 @@ export function handleChatGetHistory(deps: IpcDeps, runtime = deps.conversationS
     ...(conversationLoop.getSessionProjectIsDefault() ? { projectIsDefault: true } : {}),
     // Startup history must restore sub-agent rows because the prior process's live events are gone.
     restoredSubAgents: restoredSubAgentRows(deps, conversationLoop.getSessionId()),
-    messages: messages.map(serializeHistoryMessage),
+    ...(page && { historyPage: { before: page.before } }),
+    messages: messages.map((message, index) => serializeHistoryMessage(message, (page?.start ?? 0) + index)),
   };
 }
 
 // Session-history previews may read non-active sessions without switching them; missing sessions return the stable empty shape.
-export function handleChatSessionHistory(deps: IpcDeps, sessionId: string): SavedChatHistory {
+export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, before?: string): SavedChatHistory {
   const { memoryManager } = deps;
   if (!isValidSessionId(sessionId)) {
     return { ok: false, messages: [] };
   }
   // Catch session I/O and parse failures so corrupted files do not reject renderer IPC.
   let loaded: unknown;
+  let page: ReturnType<typeof memoryManager.sessions.loadHistoryPage>;
   try {
-    loaded = memoryManager.sessions.loadSession(sessionId);
+    page = memoryManager.sessions.loadHistoryPage?.(sessionId, before);
+    if (!page && before !== undefined) return { ok: false, messages: [] };
+    loaded = page?.messages ?? memoryManager.sessions.loadSession(sessionId);
   } catch {
     return { ok: false, messages: [] };
   }
@@ -1117,7 +1122,8 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string): Save
     ...(projectName ? { projectName } : {}),
     // Rebuild child rows from disk during history load; live spawn events do not survive restart.
     restoredSubAgents: restoredSubAgentRows(deps, sessionId),
-    messages: raw.map(serializeHistoryMessage),
+    ...(page && { historyPage: { before: page.before } }),
+    messages: raw.map((message, index) => serializeHistoryMessage(message, (page?.start ?? 0) + index)),
     preambleChars,
   };
 }

@@ -1943,8 +1943,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return reply;
   });
   // The live conversation of a loop, or a saved one by its id.
-  const readThread = loopbackRequest("main", "thread/read", ({ loop, threadId }) => {
-    if (threadId !== undefined) return { reply: wireObject(handleChatSessionHistory(deps, threadId)) };
+  const readThread = loopbackRequest("main", "thread/read", ({ loop, threadId, before }) => {
+    if (threadId !== undefined) return { reply: wireObject(handleChatSessionHistory(deps, threadId, before)) };
     if (loop === undefined) throw new Error("Missing thread");
     const group = groupAt(loop);
     return { reply: wireObject(handleChatGetHistory(group.deps, group.surfaceRuntime)) };
@@ -1972,12 +1972,15 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return mainActiveState({});
   });
 
-  ipcMain.handle(CHANNELS.chat.sessionHistory, async (e, sessionId: string): Promise<SavedChatHistory> => {
+  ipcMain.handle(CHANNELS.chat.sessionHistory, async (e, sessionId: string, before?: unknown): Promise<SavedChatHistory> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.sessionHistory)) {
       // Unauthorized history replies must retain messages and ok fields expected by callers.
       return { ok: false, messages: [], error: "unauthorized-frame" as const };
     }
-    return (await readThread({ deadlineMs: TURN_DEADLINE_MS, threadId: String(sessionId) })).reply as unknown as SavedChatHistory;
+    if (before !== undefined && (typeof before !== "string" || before.length > 96)) return { ok: false, messages: [] };
+    return (await readThread({
+      deadlineMs: TURN_DEADLINE_MS, threadId: String(sessionId), ...(before === undefined ? {} : { before }),
+    })).reply as unknown as SavedChatHistory;
   });
 
   const resendEdited = (
