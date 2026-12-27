@@ -11,23 +11,26 @@ export function projectHostParts(rows: readonly GenericMessage[]): GenericMessag
   const out: GenericMessage[] = [];
   const toolParts: string[] = [];
   for (const [index, row] of rows.entries()) {
-    const parts = row.meta?.hostParts ?? [];
-    const { hostParts: _parts, hostContextState: _state, browserHandbackNoticeIds: _noticeIds, ...meta } = row.meta ?? {};
-    if (row.role === "tool_result") {
-      out.push(parts.length > 0 ? { ...row, meta } : row);
-      toolParts.push(...parts);
-      // Keep sibling results together in the provider request.
-      if (toolParts.length > 0 && rows[index + 1]?.role !== "tool_result") {
-        out.push({ role: "user", content: toolParts.join("\n\n") });
-        toolParts.length = 0;
-      }
-    } else if (parts.length === 0) {
+    const parts = row.meta?.hostParts;
+    if (!parts?.length) {
       out.push(row);
-    } else if (row.role === "user") {
-      const own: UserContentPart[] = typeof row.content === "string" ? [{ type: "text", text: row.content }] : [...row.content];
-      out.push({ ...row, content: [...own, ...parts.map((text) => ({ type: "text" as const, text }))], meta });
     } else {
-      out.push({ ...row, meta } as GenericMessage, { role: "user", content: parts.join("\n\n") });
+      const { hostParts: _parts, hostContextState: _state, browserHandbackNoticeIds: _noticeIds, ...meta } = row.meta ?? {};
+      if (row.role === "user") {
+        const content: UserContentPart[] = typeof row.content === "string" ? [{ type: "text", text: row.content }] : [...row.content];
+        for (const text of parts) content.push({ type: "text", text });
+        out.push({ ...row, content, meta });
+      } else if (row.role === "tool_result") {
+        out.push({ ...row, meta });
+        toolParts.push(...parts);
+      } else {
+        out.push({ ...row, meta }, { role: "user", content: parts.join("\n\n") });
+      }
+    }
+    // Keep siblings together even when the last tool result carries no host text itself.
+    if (toolParts.length > 0 && rows[index + 1]?.role !== "tool_result") {
+      out.push({ role: "user", content: toolParts.join("\n\n") });
+      toolParts.length = 0;
     }
   }
   return out;
