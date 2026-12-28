@@ -283,7 +283,8 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
       check();
       truncated.originalBytes = 123456789;
       check();
-      row.meta!.serializedStub = true;
+      if (!row.meta) throw new Error("Expected tool result metadata");
+      row.meta.serializedStub = true;
       check();
       row.meta = { compactedAt: "2026-01-02" };
       check();
