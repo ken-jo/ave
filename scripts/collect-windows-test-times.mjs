@@ -1,19 +1,24 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
+import AdmZip from "adm-zip";
 import { vitestLogResults } from "./lib/vitest-log-times.mjs";
 import { WINDOWS_TEST_SHARDS } from "./run-windows-test-list.mjs";
 
-const [output] = process.argv.slice(2);
-const log = readFileSync(0, "utf8");
-const shardLogs = new Map(WINDOWS_TEST_SHARDS.map(shard => [shard, []]));
-// GitHub no longer names the step of every log line, so each shard's whole job log is read.
-for (const [, shard, line] of log.matchAll(/^Windows tests \((\d+)\)\t[^\t\r\n]*\t([^\r\n]*)/gm)) {
-  shardLogs.get(Number(shard))?.push(line);
+const [output, archive] = process.argv.slice(2);
+// The archive repeats each job as individual steps. Read only the top-level
+// Windows job logs, without extracting files or formatting unrelated jobs.
+const shardLogs = new Map();
+for (const entry of new AdmZip(archive).getEntries()) {
+  const match = /^\d+_Windows tests \((\d+)\)\.txt$/.exec(entry.entryName);
+  if (!match) continue;
+  const shard = Number(match[1]);
+  if (shardLogs.has(shard)) throw new Error(`Repeated Windows log for shard ${shard}`);
+  shardLogs.set(shard, entry);
 }
 
 const files = new Map();
 const seen = new Set();
-for (const [shard, lines] of shardLogs) {
-  const shardLog = lines.join("\n");
+for (const shard of WINDOWS_TEST_SHARDS) {
+  const shardLog = shardLogs.get(shard)?.getData().toString("utf8") ?? "";
   const headers = [...shardLog.matchAll(/Windows default shard (\d+): (\d+) suite\(s\), \d+ logical CPU\(s\)$/gm)];
   if (headers.length !== 1 || Number(headers[0][1]) !== shard) {
     throw new Error(`Missing Windows timings for shard ${shard}: expected one suite count`);
