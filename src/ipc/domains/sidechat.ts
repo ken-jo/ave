@@ -617,6 +617,11 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     };
     turns.active = turnOwner;
     turns.reserved = false;
+    // A new terminal pane can subscribe before it has a session to query. Bind its queue on
+    // the first send so the authenticated block can publish even without a snapshot request.
+    if (turns.queueTarget?.surface?.kind === "terminal" && !inputQueueByLoop.has(loop)) {
+      inputQueueByLoop.set(loop, bindQueue(loop, turns.queueTarget));
+    }
     inputQueueByLoop.get(loop)?.reconcile();
     // Cancel on owning-document replacement or death; a reloaded view loses the request id needed to abort.
     const owner = sender;
