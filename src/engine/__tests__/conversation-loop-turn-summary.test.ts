@@ -137,7 +137,12 @@ function visibleToolSchemas(toolRegistry: ToolRegistry): ToolSchema[] {
   }));
 }
 
-it("keeps shell choice guidance current on the wire across tool rounds", async () => {
+it.each(["checking to ready", "ready to disabled"])("keeps shell guidance current on the wire across rounds and turns: %s", async (transition) => {
+  const starting = transition === "checking to ready";
+  const msys = { cmd: "bash.exe", windowsFlavor: "msys" as const, shellArgs: () => [] };
+  const enableContainer = () => setWindowsSandboxSubstrate(windowsSubstrateFor({
+    shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null,
+  }, "proxy-only"), mxcShellCapability());
   const model = "gpt-4.1";
   const fetchResponse = vi.fn<typeof fetch>(async (): Promise<Response> => {
     const firstRound = fetchResponse.mock.calls.length === 1;
@@ -160,20 +165,23 @@ it("keeps shell choice guidance current on the wire across tool rounds", async (
     name: "read_value", description: "Read the value.", source: "builtin", category: "read",
     jsonSchema: { type: "object", properties: {} }, isReadOnly: () => true,
     execute: async () => {
-      setShellSandboxRequestedAtBoot(false);
+      if (starting) {
+        interpreter.mockReturnValue(msys);
+        enableContainer();
+      } else setShellSandboxRequestedAtBoot(false);
       return { output: "value", isError: false };
     },
   })]);
 
   const originalPlatform = process.platform;
-  const interpreter = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
-    cmd: "bash.exe", windowsFlavor: "msys", shellArgs: () => [],
-  });
+  const interpreter = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue(starting ? undefined : msys);
   try {
     partialWindowsSandbox();
-    setWindowsSandboxSubstrate(windowsSubstrateFor({
-      shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null,
-    }, "proxy-only"), mxcShellCapability());
+    if (starting) {
+      setWindowsSandboxSubstrate(windowsSubstrateFor({
+        shellRequested: true, workerRequested: false, mxc: { state: "checking" }, windowsBuild: null,
+      }, "proxy-only"));
+    } else enableContainer();
     const loop = createLoopWithRegistry(
       new VercelUnifiedProvider("openai", "fixture-key", "https://provider.invalid/v1", fetchResponse, { getRetiredModelId: noRetirementEvidence }),
       toolRegistry,
@@ -184,9 +192,12 @@ it("keeps shell choice guidance current on the wire across tool rounds", async (
       },
     );
     expect((await loop.runTurn("Report the value.", undefined, undefined, userKeyboardTurn())).text).toBe("answer");
-    expect(fetchResponse).toHaveBeenCalledTimes(2);
+    expect((await loop.runTurn("Report again.", undefined, undefined, userKeyboardTurn())).text).toBe("answer");
+    expect(fetchResponse).toHaveBeenCalledTimes(3);
 
-    const systemPrompts = new Set<string>();
+    const toolPayloads = new Set<string>();
+
+    const systemPrompts: string[] = [];
     for (const [index, [, init]] of fetchResponse.mock.calls.entries()) {
       const body = JSON.parse(String(init?.body)) as {
         messages: { role: string; content: string }[];
@@ -194,19 +205,25 @@ it("keeps shell choice guidance current on the wire across tool rounds", async (
       };
       const prompt = body.messages.find((message) => message.role === "system")?.content ?? "";
       expect(prompt).not.toBe("");
-      systemPrompts.add(prompt);
+      systemPrompts.push(prompt);
+      toolPayloads.add(JSON.stringify(body.tools));
       for (const [name, base, guidance] of [
         ["bash", "Run a non-interactive shell command", "Git Bash runs on the host"],
         ["powershell", "Run a non-interactive PowerShell command", "Get-Location"],
       ]) {
         const description = body.tools.find((tool) => tool.function.name === name)?.function.description;
         expect(description).toContain(base);
-        expect(description?.includes(guidance)).toBe(index === 0);
+        expect(description?.includes(guidance)).toBe(starting || index === 0);
         expect.soft(prompt, `System prompt on request ${index + 1}`).not.toContain(base);
         expect.soft(prompt, `System prompt on request ${index + 1}`).not.toContain(guidance);
       }
     }
-    expect(systemPrompts.size).toBe(1);
+    expect(systemPrompts[1]).toBe(systemPrompts[0]);
+    // The next turn refreshes actual isolation facts. Only this section should change.
+    const withoutEnvironment = (prompt: string) => prompt.replace(/<shell-execution-environment>[\s\S]*?<\/shell-execution-environment>/, "");
+    expect(systemPrompts[2]).not.toBe(systemPrompts[0]);
+    expect(withoutEnvironment(systemPrompts[2])).toBe(withoutEnvironment(systemPrompts[0]));
+    expect(toolPayloads.size).toBe(starting ? 1 : 2);
   } finally {
     setProcessPlatform(originalPlatform);
     __resetActiveSandboxCapabilityForTest();

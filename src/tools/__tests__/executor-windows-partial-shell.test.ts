@@ -226,6 +226,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     partialWindowsSandbox();
     const enableContainer = () => setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
       mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
+    const disableContainer = () => setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+      mxc: { state: "unavailable", reason: "container-unavailable" }, windowsBuild: null }, "proxy-only"));
     enableContainer();
     const interpreter = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
       cmd: "bash.exe", windowsFlavor: "msys", shellArgs: () => [],
@@ -239,8 +241,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       });
       const bash = schemas.find((tool) => tool.name === "bash");
       const powershell = schemas.find((tool) => tool.name === "powershell");
-      const bashGuidance = "Prefer PowerShell for commands that do not require Bash, since Git Bash runs on the host here and normally requires approval unless the command qualifies as a project read or has an applicable approval.";
-      const powershellGuidance = "PowerShell runs isolated by default here, and eligible in-project reads such as a standalone Get-Location can run without an approval prompt.";
+      const bashGuidance = "If Git Bash runs on the host, prefer PowerShell. Host commands usually need approval.";
+      const powershellGuidance = "When isolated, PowerShell may run project reads like Get-Location without approval.";
       const expectGuidance = (shown: boolean) => {
         expect(bash?.description.includes(bashGuidance)).toBe(shown);
         expect(powershell?.description.includes(powershellGuidance)).toBe(shown);
@@ -250,11 +252,22 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expectGuidance(false);
       setShellSandboxRequestedAtBoot(true);
       expectGuidance(true);
-      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
-        mxc: { state: "unavailable", reason: "container-unavailable" }, windowsBuild: null }, "proxy-only"));
+      disableContainer();
       expectGuidance(false);
       enableContainer();
       interpreter.mockReturnValue({ cmd: "wsl.exe", windowsFlavor: "wsl", shellArgs: () => [] });
+      expectGuidance(false);
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+        mxc: { state: "checking" }, windowsBuild: null }, "proxy-only"));
+      expectGuidance(false); // A known WSL interpreter is never Git Bash.
+      interpreter.mockReturnValue(undefined);
+      expectGuidance(true);
+      setShellSandboxRequestedAtBoot(false);
+      expectGuidance(false);
+      setShellSandboxRequestedAtBoot(true);
+      disableContainer();
+      expectGuidance(false);
+      enableContainer();
       expectGuidance(false);
       interpreter.mockReturnValue({ cmd: "bash.exe", windowsFlavor: "msys", shellArgs: () => [] });
       for (const platform of ["darwin", "linux"] as const) {
