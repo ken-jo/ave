@@ -68,9 +68,18 @@ export function receiveUserKeyboardIntent(proof: CoreKeyboardProof | undefined, 
   return prove(received);
 }
 
+function consumeReceived(intent: VerifiedUserKeyboardIntent | undefined): void {
+  if (!intent || !received.delete(intent)) throw new InputAttestationError("keyboard-intent-unavailable");
+}
+
+/** Consume a correction inside a live terminal turn. This cannot mint a turn-start proof. */
+export function consumeTerminalCorrectionIntent(intent: VerifiedUserKeyboardIntent): void {
+  consumeReceived(intent);
+}
+
 /** Exchange a received proof, once, for the one that starts the turn. Only the step that redacts the text and runs it calls this. */
 export function bindUserKeyboardIntent(intent: VerifiedUserKeyboardIntent | undefined): VerifiedUserKeyboardIntent {
-  if (!intent || !received.delete(intent)) throw new InputAttestationError("keyboard-intent-unavailable");
+  consumeReceived(intent);
   return prove(bound);
 }
 
