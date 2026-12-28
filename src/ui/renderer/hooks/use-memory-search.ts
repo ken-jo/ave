@@ -101,17 +101,19 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
   const [noteCatalog, setNoteCatalog] = useState<NoteResult[]>([]);
   const [sessionCatalog, setSessionCatalog] = useState<SessionResult[]>([]);
   const [noteResults, setNoteResults] = useState<NoteResult[]>([]);
-  const [found, setFound] = useState<{ key: string; sessions: SessionResult[]; gap: SessionSearchGap | undefined; repeats: number }>();
   const [requested, setRequested] = useState(0);
   const refreshHeld = useRef(false);
-  const [notesAnswered, setNotesAnswered] = useState<string>();
   const [loading, setLoading] = useState(false);
   const aliveRef = useRef(true);
   const refreshId = useRef(0);
   const projectKey = `${currentProject?.projectRoot ?? ""}\0${currentProject?.projectName ?? ""}\0${currentProject?.isDefault === true ? "default" : ""}`;
   // Callers build the project on every render; only another project is a change.
   const project = useMemo(() => currentProject, [projectKey]);
-  const searchKey = `${projectKey}\0${query}`;
+  // Returning to the same text after an edit starts a new search. A prior
+  // answer or retry must not compete with that search for the host's reader.
+  const searchKey = useMemo(() => ({ query, project }), [query, project]);
+  const [found, setFound] = useState<{ key: typeof searchKey; sessions: SessionResult[]; gap: SessionSearchGap | undefined; repeats: number }>();
+  const [notesAnswered, setNotesAnswered] = useState<typeof searchKey>();
 
   useEffect(() => {
     aliveRef.current = true;
@@ -151,32 +153,37 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
       setCatalogRevision((revision) => revision + 1);
       setNoteCatalog([]);
       setSessionCatalog([]);
-      setNoteResults([]);
+      if (!keepNotes) setNoteResults([]);
     } finally {
       if (aliveRef.current && requestId === refreshId.current) setLoading(false);
     }
-  }, [api, project]);
+  }, [api, project, keepNotes]);
 
   useEffect(() => {
     void refresh();
     return () => { refreshId.current++; };
   }, [refresh]);
 
+  const searching = query.trim() !== "";
+  const holdNotes = keepNotes && searching;
   useEffect(() => api.onMemorySaveResult((event) => {
     if (event.result.status !== "saved") return;
-    if (keepNotes && query.trim() !== "") refreshHeld.current = true;
+    if (holdNotes) refreshHeld.current = true;
     else void refresh();
-  }), [api, refresh, keepNotes, query]);
+  }), [api, refresh, holdNotes]);
 
   useEffect(() => {
-    if (query.trim() !== "" || !refreshHeld.current) return;
+    if (searching || !refreshHeld.current) return;
     refreshHeld.current = false;
     void refresh();
-  }, [query, refresh]);
+  }, [searching, refresh]);
 
+  // The initial catalog can arrive after the query has already been answered.
+  // In unified search it must neither restart the debounce nor replace those notes.
+  const activeCatalog = holdNotes ? undefined : noteCatalog;
   useEffect(() => {
-    if (query.trim() === "") {
-      setNoteResults(noteCatalog);
+    if (!searching) {
+      setNoteResults(activeCatalog ?? []);
       setLoading(false);
       return;
     }
@@ -205,7 +212,7 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
       }
     }, SEARCH_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, api, noteCatalog, project, searchKey]);
+  }, [query, api, activeCatalog, project, searchKey, searching]);
 
   const searchSessions = useCallback((repeats: number, delay: number) => {
     let cancelled = false;
@@ -225,8 +232,8 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
   }, [api, project, query, searchKey]);
 
   useEffect(() => {
-    if (query.trim() !== "") return searchSessions(0, SEARCH_DEBOUNCE_MS);
-  }, [query, searchSessions, requested]);
+    if (searching) return searchSessions(0, SEARCH_DEBOUNCE_MS);
+  }, [searching, searchSessions, requested]);
 
   useEffect(() => {
     if (!sessionsVisible || found?.key !== searchKey || found.gap === undefined || found.gap === "off") return;
@@ -245,7 +252,6 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
     setFound(undefined);
   }, []);
 
-  const searching = query.trim() !== "";
   // Conversations wait for the notes, so that a list never grows above one that is already being read.
   const current = found?.key === searchKey && notesAnswered === searchKey ? found : undefined;
   return {

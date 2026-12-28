@@ -265,6 +265,46 @@ describe("ConversationHistory.restore — row identity", () => {
 });
 
 describe("ConversationHistory sent rows", () => {
+  it("captures held rows in request order and covers every projected message and schedule key", () => {
+    const h = new ConversationHistory();
+    const first = h.append({ role: "user", content: "first" });
+    const removed = h.append({ role: "assistant", content: "retired" });
+    const last = h.append({ role: "user", content: "last" });
+    const late = h.append({ role: "assistant", content: "added after assembly" });
+    h.removeExact(removed);
+    const prefix = h.noteRequestSent([
+      { role: "user", content: "host instructions" },
+      { role: "user", content: "scheduled", meta: { scheduleRunId: "scheduled" } },
+      { ...last, meta: { ...last.meta, scheduleRunId: "also-held" } },
+      removed, first, first,
+    ], true);
+    expect([...(prefix?.coveredKeys ?? [])]).toEqual([
+      "run:scheduled", `id:${last.meta.messageId}`, "run:also-held",
+      `id:${removed.meta.messageId}`, `id:${first.meta.messageId}`,
+    ]);
+    expect([first, removed, last, late].map(row => h.wasSent(row))).toEqual([true, false, true, false]);
+    const snapshot = prefix?.heldRows ?? [];
+    expect(snapshot).toHaveLength(3);
+    expect(h.holdsUnchanged(snapshot)).toBe(true);
+    h.removeExact(late);
+    expect(h.holdsUnchanged(snapshot)).toBe(true);
+    h.updateRowMeta(first, { displayText: "changed" });
+    expect(h.holdsUnchanged(snapshot)).toBe(false);
+  });
+
+  it("invalidates a captured prefix after removal and marks prefill rows without collecting a prefix", () => {
+    const h = new ConversationHistory();
+    const first = h.append({ role: "user", content: "first" });
+    const snapshot = h.noteRequestSent([{ ...first }], true)?.heldRows ?? [];
+    expect(snapshot).toHaveLength(1);
+    const second = h.append({ role: "assistant", content: "partial" });
+    expect(h.noteRequestSent([second], false)).toBeUndefined();
+    expect(h.wasSent(second)).toBe(true);
+    expect(h.holdsUnchanged(snapshot)).toBe(true);
+    h.removeExact(first);
+    expect(h.holdsUnchanged(snapshot)).toBe(false);
+  });
+
   it("marks only the rows a request carried, and keeps the marks across clear and restore", () => {
     const h = new ConversationHistory();
     const carried = h.append({ role: "user", content: "question" });

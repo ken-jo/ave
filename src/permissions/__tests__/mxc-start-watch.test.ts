@@ -109,21 +109,26 @@ describe("container start answer before the packet watch ends", () => {
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2));
   });
 
-  it("starts the next check only when the watch of the last one is over", async () => {
+  it("overlaps two independent watches and waits for either to finish before admitting a third", async () => {
     const { answerBeforeWatchEnds } = await import("../mxc-start-watch.js");
-    const watchEnd = deferred<void>();
+    const firstEnd = deferred<void>();
+    const secondEnd = deferred<void>();
+    const ends = [firstEnd, secondEnd, firstEnd];
     const check = vi.fn(async (early: MxcEarlyStartAnswer): Promise<MxcStartSupport> => {
+      const watchEnd = ends.shift()!;
       early.onAnswer(STARTED);
       await watchEnd.promise;
       throw new Error("the watch failed");
     });
     expect(await answerBeforeWatchEnds(check)).toBe(STARTED);
+    expect(await answerBeforeWatchEnds(check)).toBe(STARTED);
     const next = answerBeforeWatchEnds(check);
     await afterQueuedCallbacks();
-    expect(check).toHaveBeenCalledTimes(1);
-    watchEnd.resolve();
-    expect(await next).toBe(STARTED);
     expect(check).toHaveBeenCalledTimes(2);
+    secondEnd.resolve();
+    expect(await next).toBe(STARTED);
+    expect(check).toHaveBeenCalledTimes(3);
+    firstEnd.resolve();
   });
 
   it("passes on a check that fails before it has an answer", async () => {

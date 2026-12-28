@@ -78,9 +78,9 @@ describe("useMemorySearch", () => {
         { sessionId: "session-1", matchedMessage: "본문", timestamp: "2026-04-20T00:00:00Z" },
       ]),
       memorySearchNotes: vi.fn(),
-    } as unknown as AveApi;
+    };
 
-    render(<Harness api={api} />);
+    render(<Harness api={api as unknown as AveApi} />);
 
     // Initial catalog load runs immediately on mount; subsequent query-driven searches are debounced.
     await act(async () => {
@@ -145,6 +145,73 @@ describe("useMemorySearch", () => {
   const type = (value: string) => fireEvent.change(screen.getByLabelText("query"), { target: { value } });
   const shown = (id: string) => screen.getByTestId(id).textContent;
   const found = (sessionId: string) => [{ sessionId, matchedMessage: "", timestamp: "2026-04-20T00:00:00Z" }];
+
+  it("drops the previous retry when the same query is typed again before the debounce", async () => {
+    vi.useFakeTimers();
+    const next = deferred<unknown>();
+    const search = vi.fn().mockResolvedValueOnce({ unanswered: "busy" }).mockReturnValue(next.promise);
+    render(<Harness api={searchApi(search)} />);
+    type("first");
+    await pass(200);
+    expect(shown("gap")).toBe("busy");
+    type("second");
+    await pass(25);
+    type("first");
+    expect([shown("gap"), shown("sessions-loading")]).toEqual(["", "true"]);
+    await pass(1_500);
+    expect(search.mock.calls).toEqual([["first"], ["first"]]);
+    next.resolve(found("current"));
+    await pass(1);
+    expect(shown("sessions")).toBe("current");
+  });
+
+  it("does not reuse a prior answer or its notes completion after a quick edit and undo", async () => {
+    vi.useFakeTimers();
+    const notes = deferred<unknown>();
+    const search = vi.fn().mockResolvedValueOnce(found("previous")).mockResolvedValue(found("current"));
+    const api = Object.assign(searchApi(search), {
+      memorySearchEntries: vi.fn().mockResolvedValueOnce([]).mockReturnValue(notes.promise),
+    });
+    render(<Harness api={api} keepNotes />);
+    await pass(1);
+    type("first");
+    await pass(200);
+    expect(shown("sessions")).toBe("previous");
+    vi.mocked(api.onMemorySaveResult).mockClear();
+    type("other");
+    type("first");
+    expect(api.onMemorySaveResult).not.toHaveBeenCalled();
+    expect(shown("sessions")).toBe("");
+    await pass(200);
+    expect([shown("sessions"), shown("sessions-loading")]).toEqual(["", "true"]);
+    notes.resolve([]);
+    await pass(1);
+    expect(shown("sessions")).toBe("current");
+  });
+
+  it.each(["success", "failure"])("keeps a unified search intact after a late catalog %s", async outcome => {
+    vi.useFakeTimers();
+    const catalog = deferred<unknown>();
+    const search = vi.fn().mockResolvedValue(found("current"));
+    const api = Object.assign(searchApi(search), {
+      memoryListSessions: vi.fn(async () => {
+        await catalog.promise;
+        if (outcome === "failure") throw new Error("catalog unavailable");
+        return [];
+      }),
+      memorySearchEntries: vi.fn().mockResolvedValue([{ title: "answered", excerpt: "" }]),
+    });
+    render(<Harness api={api} keepNotes />);
+    type("query");
+    await pass(200);
+    expect(shown("notes")).toBe("answered");
+    catalog.resolve(undefined);
+    await pass(1);
+    await pass(300);
+    expect(api.memorySearchEntries).toHaveBeenCalledOnce();
+    expect(search).toHaveBeenCalledOnce();
+    expect([shown("notes"), shown("sessions")]).toEqual(["answered", "current"]);
+  });
 
   it.each(["busy", "unavailable"] as const)("says that conversations are %s and searches again until they can be read", async (unanswered) => {
     vi.useFakeTimers();

@@ -408,35 +408,47 @@ export class ConversationHistory {
     return true;
   }
 
-  /** What each held row among `requestRows` was when a request carried it, so a later caller can prove none of them changed
-   * (see {@link holdsUnchanged}). Rows the history does not hold (host parts, schedule runs) are not part of it. */
-  snapshotHeldRows(requestRows: readonly GenericMessage[]): HeldRowsSnapshot {
-    const held = new Set(this.messages);
-    return requestRows.flatMap((row) => {
-      const id = row.meta?.messageId;
-      const entry = typeof id === "string" ? this.committed.get(id) : undefined;
-      return entry && held.has(entry.row) ? [entry] : [];
-    });
-  }
-
   /** True when every row of the snapshot is still held and unchanged: not removed, rewritten or given new metadata since. */
   holdsUnchanged(snapshot: HeldRowsSnapshot): boolean {
-    const held = new Set(this.messages);
-    return snapshot.every((entry) => {
+    let held: Set<GenericMessage> | undefined;
+    return snapshot.every((entry, index) => {
       const { row } = entry as CommittedRow;
       const id = row.meta?.messageId;
-      return typeof id === "string" && this.committed.get(id) === entry && held.has(row);
+      if (typeof id !== "string" || this.committed.get(id) !== entry) return false;
+      if (this.messages[index] === row) return true;
+      held ??= new Set(this.messages);
+      return held.has(row);
     });
   }
 
-  /** A request carrying `requestRows` was handed to the provider: the model has seen each held row among them. A row
-   * appended after the request was assembled was not carried, so it is not marked. */
-  noteRequestSent(requestRows: readonly GenericMessage[]): void {
-    const held = new Set(this.messages.flatMap((row) => typeof row.meta?.messageId === "string" ? [row.meta.messageId] : []));
-    for (const row of requestRows) {
-      const id = row.meta?.messageId;
-      if (typeof id === "string" && held.has(id)) this.sentMessageIds.add(id);
+  /** Mark only carried rows still held here. Capture the same request's compaction evidence in that pass:
+   * schedule and host rows can contribute coverage keys even when they are not held by the history. */
+  noteRequestSent(requestRows: readonly GenericMessage[], capturePrefix = false):
+    { heldRows: HeldRowsSnapshot; coveredKeys: ReadonlySet<string> } | undefined {
+    const prefix = capturePrefix ? { heldRows: [] as CommittedRow[], coveredKeys: new Set<string>() } : undefined;
+    let heldIds: Set<string | undefined> | undefined;
+    let held: Set<GenericMessage> | undefined;
+    let next = 0;
+    for (const { meta } of requestRows) {
+      const id = meta?.messageId;
+      if (typeof id === "string") {
+        // Normally the request follows history order, including projected copies. Build membership sets
+        // only on divergence, e.g. a removed row, an extra schedule message or a reordered result.
+        const current = this.messages[next];
+        const aligned = current?.meta?.messageId === id;
+        if (aligned) next++;
+        else heldIds ??= new Set(this.messages.map(row => row.meta?.messageId));
+        if (aligned || heldIds?.has(id)) this.sentMessageIds.add(id);
+        if (prefix) {
+          prefix.coveredKeys.add(`id:${id}`);
+          const entry = this.committed.get(id);
+          if (entry && entry.row !== current) held ??= new Set(this.messages);
+          if (entry && (entry.row === current || held?.has(entry.row))) prefix.heldRows.push(entry);
+        }
+      }
+      if (meta?.scheduleRunId !== undefined) prefix?.coveredKeys.add(`run:${meta.scheduleRunId}`);
     }
+    return prefix;
   }
 
   /** Retire a host injection of a turn that did not commit: rows a sent request carried stay, marked `failedTurn`, so the

@@ -591,9 +591,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     },
     backgroundReplay,
     abandonCapture(): void { capture?.abandon?.(); },
-    handoffSnapshot(): { output: string; outputStart: number; truncated: boolean } {
-      return { output: handoff.read(), outputStart: handoff.start, truncated: handoff.start > 0 };
-    },
+    handoff,
     handoffPreview(includeOutput: boolean) {
       return shellTaskOutputPreview(handoff, handoff.start > 0, includeOutput);
     },
@@ -813,7 +811,7 @@ interface ContainedBackgroundShell {
   retryStop?: () => Promise<boolean>;
   checkBackend?: () => void;
   outputCapture?: () => ToolOutputCapture | undefined;
-  initialOutput: string;
+  initialOutput: string | ShellOutputTail;
   outputStart: number;
 }
 
@@ -909,7 +907,7 @@ export interface BackgroundShellManager {
     killProcessGroup?: boolean;
     /** An adopted foreground pipe keeps its existing filter and forwards output. */
     captureOutput?: boolean;
-    initialOutput?: string;
+    initialOutput?: string | ShellOutputTail;
     initialOutputStart?: number;
     initialOutputTruncated?: boolean;
     outputCaptureFactory?: BoundOutputCaptureFactory;
@@ -1469,6 +1467,7 @@ function createManager(): BackgroundShellManager {
           });
         }
       };
+      const output = new ShellOutputTail(initialOutput, initialOutputStart);
       const entry: BackgroundShellEntry = {
         shellId,
         sessionId,
@@ -1476,8 +1475,8 @@ function createManager(): BackgroundShellManager {
         status: "running",
         exitCode: null,
         signal: null,
-        output: new ShellOutputTail(initialOutput, initialOutputStart),
-        outputTruncated: initialOutputTruncated || initialOutputStart > 0 || initialOutput.length > MAX_OUTPUT_CHARS,
+        output,
+        outputTruncated: initialOutputTruncated || output.start > 0,
         readCursor: 0,
         startedAt,
         stopTracking,
@@ -1641,6 +1640,7 @@ function createManager(): BackgroundShellManager {
     registerContained(input, shellId = createDlpSafeUuid()) {
       for (const entry of shells.values()) if (entry.sessionId === input.sessionId) reapReadEntry(entry);
       if (shells.has(shellId)) throw new Error("Contained background shell already registered");
+      const output = new ShellOutputTail(input.initialOutput, input.outputStart);
       let settle!: () => void;
       const entry: BackgroundShellEntry = {
         shellId,
@@ -1651,8 +1651,8 @@ function createManager(): BackgroundShellManager {
         status: "running",
         exitCode: null,
         signal: null,
-        output: new ShellOutputTail(input.initialOutput, input.outputStart),
-        outputTruncated: input.outputStart > 0,
+        output,
+        outputTruncated: output.start > 0,
         readCursor: 0,
         stopTracking: undefined,
         stopRequested: false,
@@ -3520,14 +3520,13 @@ async function runPosixContainerShell(input: {
             backgroundShellManager.capacityRefusal(sessionId, true) !== undefined) {
             return { ok: false, error: "background-unavailable" };
           }
-          const initial = outputCollector.handoffSnapshot();
           shellId = backgroundShellManager.registerContained({
             sessionId, command: input.command, cwd: input.cwd, startedAt, route,
             stop: () => lifecycle.revoke(),
             retryStop: launch.retryStop,
             checkBackend: () => { if (!nativeSettled) launch.checkBackend(); },
             outputCapture: outputCollector.outputCapture,
-            initialOutput: initial.output, outputStart: initial.outputStart,
+            initialOutput: outputCollector.handoff, outputStart: outputCollector.handoff.start,
             completion: settled.then((final) => {
               if (nativeExit === undefined) throw new Error("Contained shell completed without an exit verdict");
               if (final.metadata.sandboxCleanupFailed === true) {
@@ -3862,14 +3861,12 @@ async function spawnWithTimeout(
           backgroundShellManager.capacityRefusal(sessionId, false) !== undefined) {
           return { ok: false, error: "background-unavailable" };
         }
-        const initialOutput = outputCollector.handoffSnapshot();
         let shellId: string;
         try {
           assertManagedChildProcessAdmissionOpen("tool:bash:background");
           shellId = backgroundShellManager.register({
             sessionId, command, child, startedAt, killProcessGroup: true, captureOutput: false, held,
-            initialOutput: initialOutput.output, initialOutputTruncated: initialOutput.truncated,
-            initialOutputStart: initialOutput.outputStart, adoptedOutput,
+            initialOutput: outputCollector.handoff, adoptedOutput,
           });
         } catch (err) {
           shellTaskLog.warn({ err }, "shell handoff refused by lifecycle admission");

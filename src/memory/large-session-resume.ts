@@ -24,7 +24,7 @@ export function regularTranscript(path: string) {
 // model request from it. Read the original bytes and pin identity on every pass.
 // Decode lazily within a read, so validation needs no promise per row and
 // a caller stopping at an earlier row never touches later malformed data.
-async function* transcriptBatches(path: string, version: BigIntStats, signal?: AbortSignal, proof?: { digest?: string }) {
+export async function* transcriptBatches(path: string, version: BigIntStats, signal?: AbortSignal, proof?: { digest?: string }) {
   const fd = await openReadOnlyFile(path);
   let hash: ReturnType<typeof transcriptDigest> | undefined;
   try {
@@ -35,25 +35,33 @@ async function* transcriptBatches(path: string, version: BigIntStats, signal?: A
     const front = allocate();
     const back = allocate();
     const decoder = new TextDecoder("utf-8", { fatal: true });
-    let pending: Buffer[] = [];
+    const pending: Buffer[] = [];
     let start = 0;
     let position = 0;
     function* rows(chunk: Buffer, bytesRead: number) {
       const bytes = chunk.subarray(0, bytesRead);
+      const ascii = isAscii(bytes);
       let from = 0;
       while (from < bytesRead || (!bytesRead && pending.length)) {
         const lf = bytes.indexOf(10, from);
         const end = lf < 0 ? bytesRead : lf;
         const length = position + end - start;
         if (length > MAX_ROW) throw new RangeError("Session row exceeds scan memory budget");
-        const part = bytes.subarray(from, end);
         if (lf < 0 && bytesRead) {
-          pending.push(Buffer.from(part));
+          pending.push(Buffer.from(bytes.subarray(from, end)));
           break;
         }
-        const buffer = pending.length ? Buffer.concat([...pending, part]) : part;
-        const line = isAscii(buffer) ? buffer.toString("utf8") : decoder.decode(buffer);
-        pending = [];
+        // An all-ASCII batch needs no per-row byte view or UTF-8 validation.
+        // A partial row can still start in a different, non-ASCII batch.
+        let line: string;
+        if (ascii && !pending.length) {
+          line = bytes.toString("latin1", from, end);
+        } else {
+          const part = bytes.subarray(from, end);
+          const buffer = pending.length ? Buffer.concat([...pending, part]) : part;
+          line = isAscii(buffer) ? buffer.toString("latin1") : decoder.decode(buffer);
+          pending.length = 0;
+        }
         if (line.trim()) yield { row: JSON.parse(line) as unknown, start, length };
         from = end + 1;
         start = position + from;
@@ -88,10 +96,6 @@ async function* transcriptBatches(path: string, version: BigIntStats, signal?: A
   } finally {
     await Promise.all([fd.close(), hash?.close()]);
   }
-}
-
-export async function* readLargeTranscriptRows(path: string, version: BigIntStats, signal?: AbortSignal) {
-  for await (const batch of transcriptBatches(path, version, signal)) yield* batch;
 }
 
 /** Preserve usage accounting without retaining the transcript or tool outputs. */

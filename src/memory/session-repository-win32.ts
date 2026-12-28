@@ -54,6 +54,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private readonly refreshSearchIndexPolicy: (() => Promise<() => SessionSearchIndexPolicy>) | undefined;
   private readonly searchIndexQueue: SearchIndexWork[] = [];
   private searchIndexBatch: typeof this.searchIndexQueue = [];
+  private searchBatchRevision = 0;
   private searchIndexDrain: Promise<void> | undefined;
   /** Rows the index still owes. `true` starts a check for the row; `false` waits for the next one or for a search. */
   private readonly pendingSearchWrites = new Map<string, boolean>();
@@ -89,10 +90,18 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private withSearchIndexPolicy(work: SearchIndexWork): void {
+  private withSearchIndexPolicy(work: SearchIndexWork, joinPendingRead = false): void {
     const refresh = this.refreshSearchIndexPolicy;
     if (refresh === undefined) {
       work(this.getSearchIndexPolicy, this.getSearchIndexPolicy);
+      return;
+    }
+    // A newer query may supersede one still waiting for the native answer.
+    // Join only an unfinished check over the same sources, never a settled
+    // receipt. Do not overtake a queued write or repair.
+    if (joinPendingRead && this.searchIndexBatch.length && !this.searchIndexQueue.length
+      && this.searchBatchRevision === this.searchSourceRevision && !this.searchSourceWrites) {
+      this.searchIndexBatch.push(work);
       return;
     }
     this.searchIndexQueue.push(work);
@@ -104,6 +113,7 @@ export class WindowsSessionRepository extends SessionRepository {
       while (this.searchIndexQueue.length > 0) {
         this.searchIndexBatch = this.searchIndexQueue.splice(0);
         const revision = this.searchSourceRevision;
+        this.searchBatchRevision = revision;
         const readPolicy = await refresh().catch((): (() => SessionSearchIndexPolicy) => () => "inactive");
         const admit = (): SessionSearchIndexPolicy => revision === this.searchSourceRevision && this.searchSourceWrites === 0
           ? readPolicy() : "inactive";
@@ -114,7 +124,7 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private answerFromSearchIndex<T>(work: (...answer: Parameters<SearchIndexWork>) => T | Promise<T>): Promise<T> {
+  private answerFromSearchIndex<T>(work: (...answer: Parameters<SearchIndexWork>) => T | Promise<T>, joinPendingRead = false): Promise<T> {
     return new Promise((resolve, reject) => {
       this.withSearchIndexPolicy((...answer) => {
         try {
@@ -122,7 +132,7 @@ export class WindowsSessionRepository extends SessionRepository {
         } catch (error) {
           reject(error);
         }
-      });
+      }, joinPendingRead);
     });
   }
 
@@ -149,7 +159,7 @@ export class WindowsSessionRepository extends SessionRepository {
       };
       onAdmission?.(assertLive);
       return this.searchAdmittedHistory(query, options, assertLive, signal);
-    });
+    }, true);
   }
 
   override searchSessionsIncludingHistory(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},

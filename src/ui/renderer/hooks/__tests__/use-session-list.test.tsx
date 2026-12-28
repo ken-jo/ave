@@ -6,10 +6,10 @@ import { A2ATaskState } from "../../../../shared/a2a.js";
 import type { AgentSpawnEvent } from "../../../../shared/subagent-events.js";
 import type { SessionListResult, SessionListRow } from "../../../../shared/session-lookup.js";
 import type { AveApi } from "../../types.js";
-import { sessionRow } from "../../../../../test/renderer/mock-ave-api.js";
+import { makeMockAveApi, sessionRow } from "../../../../../test/renderer/mock-ave-api.js";
 import { deferred } from "../../../../../test/renderer/helpers.js";
 import { nestSessionEntries, treeEntries } from "../../components/sidebar/project-tree-model.js";
-import { useSessionList } from "../use-sessions.js";
+import { useCurrentSession, useSessionList } from "../use-sessions.js";
 
 afterEach(cleanup);
 
@@ -37,6 +37,33 @@ function page(rows: SessionListRow[], hiddenRoots: Record<string, number> = {}) 
   return { current: parent.id, sessions: [], related: [], sidebar: { rows, hiddenRoots } } satisfies SessionListResult;
 }
 const PAGE = page([child, parent]);
+
+it.each([false, true])("restores the active conversation while the sidebar is pending (changed: %s)", async changed => {
+  const first = deferred<SessionListResult>();
+  const chatSessions = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(PAGE);
+  const { api } = makeMockAveApi({
+    history: { sessionId: "fresh", messages: [] },
+    mainActiveState: { mainActiveSessionId: parent.id, mainActiveMode: "resume", updatedAt: parent.modifiedAt },
+    historyBySession: { [parent.id]: { messages: [{ role: "assistant", content: "Restored" }] } },
+  });
+  const live = { ...api, chatSessions } as unknown as AveApi;
+  const applyInitialSession = vi.fn();
+  const { result } = renderHook(() => {
+    const list = useSessionList(live);
+    const session = useCurrentSession(live, { onSessionsChanged: list.refreshSessions, applyInitialSession });
+    return { list, session };
+  });
+  act(() => result.current.list.configureSessions({ rootLimit: 40, expandedParentIds: [] }));
+  await act(async () => {});
+  expect(result.current.session.currentSessionId).toBe(parent.id);
+  expect(applyInitialSession).toHaveBeenCalledWith([expect.objectContaining({ text: "Restored" })]);
+  expect(result.current.list.sessionsLoaded).toBe(false);
+  if (changed) void result.current.list.refreshSessions();
+  await act(async () => { first.resolve(page([parent])); await first.promise; });
+  expect(chatSessions).toHaveBeenCalledTimes(changed ? 2 : 1);
+  expect(result.current.list.sessions).toEqual(changed ? PAGE.sidebar.rows : [parent]);
+});
+
 function harness(chatSessions = vi.fn().mockResolvedValue(PAGE)) {
   let emit: (event: AgentSpawnEvent) => void = () => {};
   const unsubscribe = vi.fn();

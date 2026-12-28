@@ -98,10 +98,9 @@ describe("Windows shell output decoding", () => {
     if (replay === undefined) throw new Error("Missing native replay");
     stdout.on("data", collector.collect);
     stdout.write("\u2713");
-    const initial = collector.handoffSnapshot();
     const shellId = backgroundShellManager.register({
       sessionId, child, command: "fixture", startedAt: "", captureOutput: false,
-      initialOutput: initial.output, initialOutputStart: initial.outputStart, initialOutputTruncated: initial.truncated,
+      initialOutput: collector.handoff,
       adoptedOutput: { replay, publication: publication.promise },
     });
     collector.handOffOutput((chunk) => backgroundShellManager.appendOutput(sessionId, shellId, chunk));
@@ -319,7 +318,7 @@ describe("Windows shell output decoding", () => {
     const utf8 = Buffer.from("\u{1f680}");
     stdout.write(Buffer.from("start"));
     stdout.write(utf8.subarray(0, 2));
-    expect(collector.handoffSnapshot().output).toBe("start");
+    expect(collector.handoff.read()).toBe("start");
     collector.handOffOutput(handedOff);
     stderr.write(WHOAMI_HEADING);
     stdout.write(utf8.subarray(2));

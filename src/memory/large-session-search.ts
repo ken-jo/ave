@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import { SESSION_SEARCH_LIMIT, type SessionSearchUnanswered } from "../shared/session-search.js";
-import { readLargeTranscriptRows, regularTranscript } from "./large-session-resume.js";
+import { regularTranscript, transcriptBatches } from "./large-session-resume.js";
 import { historyRevision } from "./session-history-page.js";
 import { checkVersion } from "./session-jsonl.js";
 import type { Checkpoint, SessionMetadata, SessionSearchEntry } from "./session-repository.js";
@@ -57,14 +57,18 @@ async function snippet(path: string, sessionId: string, request: HistorySearch, 
   const version = regularTranscript(path);
   if (archive && archive.archivedHistory?.copy !== historyRevision(sessionId, version)) throw new Error("Archive changed");
   const needle = request.query.trim().toLowerCase();
+  // Lowercasing cannot produce these literal characters. Reject misses on the
+  // projected text before allocating a lowercased copy of a large tool result.
+  const literal = needle.match(/[0-9._-]+/)?.[0];
   let nextCheck = 0;
-  for await (const { row, start } of readLargeTranscriptRows(path, version, request.signal)) {
+  for await (const batch of transcriptBatches(path, version, request.signal)) for (const { row, start } of batch) {
     if (start >= nextCheck) {
       check();
       nextCheck = start + 1024 * 1024;
     }
     if (isScheduleRunRecord(row)) continue;
     const text = request.text(row);
+    if (literal && !text.includes(literal)) continue;
     const offset = text.toLowerCase().indexOf(needle);
     if (offset < 0) continue;
     checkVersion(version, regularTranscript(path));
