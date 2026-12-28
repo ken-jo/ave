@@ -44,16 +44,22 @@ it("keeps an untitled conversation's first-request title through real compaction
   vi.spyOn(loop, "generateCompactionText").mockResolvedValue(SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nsummary`).join("\n\n"));
   expect(real.sessions.getSessionListEntry(loop.sessionId)?.title).toBe("결제 버그 고치기");
 
-  await expect(loop.manualCompact({})).resolves.toMatchObject({ compacted: true });
-  // The compacted transcript is written after the command returns; it no longer holds the first request.
-  await vi.waitFor(() => expect(((real.sessions.loadSession(loop.sessionId) ?? []) as GenericMessage[]).some((message) => message.content === "결제 버그 고치기")).toBe(false));
-  expect(real.sessions.getSessionListEntry(loop.sessionId)?.title).toBe("결제 버그 고치기");
+  const save = vi.spyOn(real.sessions, "saveSession");
+  async function compactAndCheckTitle(compactNum: number) {
+    await expect(loop.manualCompact({})).resolves.toMatchObject({ compacted: true });
+    // The command returns before the transcript write settles. Wait for this
+    // particular write so a previous boundary cannot satisfy the second check.
+    expect(save).toHaveBeenCalledTimes(compactNum);
+    await save.mock.results[compactNum - 1]?.value;
+    const stored = real.sessions.loadSession(loop.sessionId) as GenericMessage[] | null;
+    expect(stored?.filter(message => message.meta?.compactBoundary)).toMatchObject([{ meta: { compactNum } }]);
+    expect(stored?.some(message => message.content === "결제 버그 고치기")).toBe(false);
+    expect(real.sessions.getSessionListEntry(loop.sessionId)?.title).toBe("결제 버그 고치기");
+  }
 
-  // A later compaction of the already compacted conversation keeps it too.
+  await compactAndCheckTitle(1);
   loop.history.restore([...loop.history.getMessages(), ...history.slice(1)]);
-  await expect(loop.manualCompact({})).resolves.toMatchObject({ compacted: true });
-  await vi.waitFor(() => expect(((real.sessions.loadSession(loop.sessionId) ?? []) as GenericMessage[]).filter((message) => (message.meta as { compactBoundary?: boolean } | undefined)?.compactBoundary === true)).toHaveLength(1));
+  await compactAndCheckTitle(2);
   expect(loop.compactNum).toBe(2);
-  expect(real.sessions.getSessionListEntry(loop.sessionId)?.title).toBe("결제 버그 고치기");
   real.sessions.closeSearchIndex();
 });
