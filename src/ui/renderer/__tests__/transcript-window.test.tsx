@@ -1,6 +1,6 @@
 import { triggerIntersection } from "../../../../test/renderer/setup.js";
 import { act, fireEvent, render, within } from "@testing-library/react";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { t } from "../../../i18n/runtime.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
@@ -824,6 +824,49 @@ describe("transcript window", () => {
         }).filter(({ rect }) => rect.bottom > 0 && rect.top < 640),
       };
     }
+
+    it.each(["updated", "replaced"])("keeps the scroll position when the anchored text node is %s", change => {
+      const entries = [user("long response")];
+      const { host, scrollTo, settle, show } = mountRows(entries, () => 3400);
+      settle();
+      const row = host.querySelector<HTMLElement>("[data-chat-entry-index]");
+      assert.exists(row);
+      const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT).nextNode();
+      assert.exists(text);
+      const line = document.createRange();
+      line.setStart(text, 1);
+      line.collapse(true);
+      // The caret is 12px into the view. Resetting its offset puts it at the start of this tall row.
+      line.getBoundingClientRect = () => new DOMRect(0, row.getBoundingClientRect().top + (line.startOffset ? 2212 : 0), 0, 20);
+      const caret = vi.fn().mockReturnValueOnce(line).mockReturnValue(null);
+      Object.defineProperty(document, "caretRangeFromPoint", { value: caret, configurable: true });
+      onTestFinished(() => { Reflect.deleteProperty(document, "caretRangeFromPoint"); });
+      scrollTo(2200);
+      expect(caret).toHaveBeenCalled();
+      expect(host.scrollTop).toBe(2200);
+      // A live Range resets to offset zero on a text write or moves into the parent on removal.
+      if (change === "updated") text.nodeValue += " more";
+      else text.parentNode?.replaceChild(document.createTextNode("replacement"), text);
+      expect(line.startContainer.nodeType === Node.TEXT_NODE && line.startOffset === 1).toBe(false);
+      show([...entries]);
+      expect(host.scrollTop).toBe(2200);
+    });
+
+    it("stops measuring later turns when a short scroll already has a visible anchor", () => {
+      const { host, around, scrollTo, settle, visible } = mountRows(rows(600), () => 120);
+      around(300);
+      const last = Array.from(host.querySelectorAll<HTMLElement>("[data-chat-entry-index]")).at(-1);
+      assert.exists(last);
+      expect(last.getBoundingClientRect().top).toBeGreaterThan(640);
+      const measure = vi.fn(last.getBoundingClientRect.bind(last));
+      Object.defineProperty(last, "getBoundingClientRect", { value: measure, configurable: true });
+      scrollTo(host.scrollTop + 20);
+      expect(measure).not.toHaveBeenCalled();
+      const anchor = visible().find(({ rect }) => rect.top >= 0);
+      assert.exists(anchor);
+      settle();
+      expect(anchor.row.getBoundingClientRect().top).toBeCloseTo(anchor.rect.top);
+    });
 
     it.each([
       ["just under the view height", [630]], ["at the view height", [640]], ["just over it", [650]], ["well over it", [1100]],

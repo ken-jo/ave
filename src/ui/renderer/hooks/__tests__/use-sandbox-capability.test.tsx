@@ -4,6 +4,8 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxCapabilityInfo } from "../../../../shared/sandbox-capability-info.js";
 import { useSandboxCapability } from "../use-sandbox-capability.js";
+import type { AveApi } from "../../types.js";
+import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.js";
 
 const CAPABILITY: SandboxCapabilityInfo = {
   workerRestartPending: false,
@@ -15,6 +17,70 @@ const CAPABILITY: SandboxCapabilityInfo = {
 describe("useSandboxCapability", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  function watch() {
+    const settings = vi.fn<AveApi["onSettingsUpdated"]>(() => vi.fn());
+    const onSandboxCapabilityChanged = vi.fn((_: () => void) => vi.fn());
+    const read = vi.fn<() => Promise<SandboxCapabilityInfo>>().mockResolvedValue(CAPABILITY);
+    const permission = { sandboxCapability: read, onSandboxCapabilityChanged };
+    const hook = renderHook(() => useSandboxCapability(permission, settings));
+    return { ...hook, read, settingsChanged: () => settings.mock.calls[0][0](fakeAppSettings()),
+      statusChanged: onSandboxCapabilityChanged.mock.calls[0][0] };
+  }
+
+  it("folds pending settings notifications into an immediate status read", async () => {
+    const { result, read, settingsChanged, statusChanged } = watch();
+    await act(async () => {});
+    read.mockResolvedValueOnce({ ...CAPABILITY, enabled: true });
+    await act(async () => {
+      settingsChanged();
+      statusChanged();
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(result.current.capability?.enabled).toBe(true);
+    await act(async () => { statusChanged(); });
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(result.current.capability).toEqual(CAPABILITY);
+  });
+
+  it("refreshes immediately after a settings event and ignores an older pending response", async () => {
+    const { result, read, settingsChanged, statusChanged } = watch();
+    await act(async () => {});
+    let resolve!: (value: SandboxCapabilityInfo) => void;
+    read.mockReturnValueOnce(new Promise<SandboxCapabilityInfo>(done => { resolve = done; }));
+    await act(async () => { statusChanged(); });
+    const fresh = { ...CAPABILITY, enabled: true };
+    read.mockResolvedValueOnce(fresh);
+    await act(async () => {
+      settingsChanged();
+      const manual = result.current.refresh();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(await manual).toEqual(fresh);
+      resolve(CAPABILITY);
+    });
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(result.current.capability).toEqual(fresh);
+  });
+
+  it("rechecks settings that changed after a status read", async () => {
+    const { read, statusChanged, settingsChanged } = watch();
+    await act(async () => {
+      statusChanged();
+      settingsChanged();
+      settingsChanged();
+    });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops a queued settings notification on unmount", async () => {
+    const { read, unmount, settingsChanged } = watch();
+    await act(async () => {
+      settingsChanged();
+      unmount();
+    });
+    expect(read).toHaveBeenCalledOnce();
+  });
 
   it("reports initial query uncertainty and clears it when a bounded retry succeeds", async () => {
     const permission = { sandboxCapability: vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(CAPABILITY) };

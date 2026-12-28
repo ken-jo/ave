@@ -61,6 +61,25 @@ function cachedIds() {
   return [...store.sessionSummaries.keys()];
 }
 
+it("shares only current summaries between single entries and list pages", async () => {
+  const first = sessions.listSessionsPage()[0];
+  const parse = vi.spyOn(jsonl, "parseJsonlLines");
+  expect(sessions.getSessionListEntry(ID)).toEqual(first);
+  expect(parse).not.toHaveBeenCalled();
+
+  appendFileSync(path(ID), line("New preview"));
+  const updated = sessions.getSessionListEntry(ID);
+  expect(updated?.preview).toBe("New preview");
+  expect(sessions.listSessionsPage()[0]).toEqual(updated);
+  expect(parse).toHaveBeenCalledTimes(1);
+  parse.mockRestore();
+
+  await sessions.writeTurnPartial(ID, 2, { messageId: "partial", content: "Pending", updatedAt: 2 });
+  expect(sessions.getSessionListEntry(ID)?.preview).toBe("Pending");
+  sessions.clearTurnJournal(ID);
+  expect(sessions.getSessionListEntry(ID)?.preview).toBe("New preview");
+});
+
 it("reads only changed transcripts across appends, title edits, replacements and deletes", async () => {
   writeFileSync(path(OTHER), line("Stable"));
   await expectParity();
@@ -170,6 +189,7 @@ it("tracks checkpoint recovery and localized empty summaries without transcript 
     await expectParity();
     for (const content of ["Recovered", "Replaced"]) {
       await sessions.saveCheckpointSnapshot(ID, 1, [{ role: "user", content }]);
+      expect(sessions.getSessionListEntry(ID)?.preview).toBe(content);
       expect((await expectParity())?.preview).toBe(content);
     }
     await sessions.saveSessionMetadata(ID, { checkpoints: [] });

@@ -698,8 +698,10 @@ export async function queryLoop(
     // changes only on a resident change, and the tool definitions only when the turn's scope does. That changes the prefix of every replayed thinking block, which the provider
     // then rejects or drops: stop sending them, as for any other rewrite of what earlier requests carried.
     let withheldForSha: string | undefined;
-    const withholdThinkingOnPrefixChange = (branch: "turn-start" | "compaction" | "round") => {
-      const sha = systemPromptSha256(systemPrompt, toolSchemas);
+    const withholdThinkingOnPrefixChange = (
+      branch: "turn-start" | "compaction" | "round",
+      sha = systemPromptSha256(systemPrompt, toolSchemas),
+    ) => {
       if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === sha || sha === withheldForSha) return;
       withheldForSha = sha;
       const first = self.history.getMessages()[0];
@@ -715,10 +717,9 @@ export async function queryLoop(
     // cost compaction's cached prefix; the hash then lands on the next unsent row, and until it does a resume can at worst
     // withhold replayed thinking once more than needed. A row read back from disk is not known as sent, so a re-run right
     // after a resume may stamp it: metadata only, never on the wire, costing at most that one cached-prefix reuse.
-    const stampSystemPrompt = () => {
+    const stampSystemPrompt = (sha = systemPromptSha256(systemPrompt, toolSchemas)) => {
       const rows = self.history.getMessages();
       const newest = rows[rows.length - 1];
-      const sha = systemPromptSha256(systemPrompt, toolSchemas);
       if (newest && !self.history.wasSent(newest) && latestSystemPromptSha256(rows) !== sha) {
         self.history.updateRowMeta(newest, { systemPromptSha256: sha });
       }
@@ -983,10 +984,11 @@ export async function queryLoop(
           self.history.updateRowMeta(lastRow, patch);
           await shownResults.delivered();
         }
-        stampSystemPrompt();
       }
-      // A tool loaded, activated or dropped during the turn changes the definitions every sent block follows.
-      withholdThinkingOnPrefixChange("round");
+      // Share only across these synchronous checks. Tools can change before the actual request or the next round.
+      const roundPrefix = systemPromptSha256(systemPrompt, toolSchemas);
+      if (continuationPrefillText === undefined) stampSystemPrompt(roundPrefix);
+      withholdThinkingOnPrefixChange("round", roundPrefix);
       // Assembly is pure over history so compaction can rebuild without consuming state.
       const assembleRoundRequest = () => assembleProviderRequest(continuationPrefillText);
       const projectRound = (

@@ -4,6 +4,7 @@ import type BetterSqlite3 from "better-sqlite3";
 import { existsSync, mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
 // Count note-file opens: the memory manager opens note files only through this primitive.
@@ -178,6 +179,14 @@ describe("memory retrieval — lexical index", () => {
     const result = memory.selectRelevantMemories("invoice", { tokenBudget: 280 });
     expect(titles(result)).toEqual(["Invoice"]);
     expect(result.usedTokens).toBeLessThanOrEqual(280);
+  });
+
+  it("keeps the exact mixed-script truncation and recounts the heading with the body", async () => {
+    const memory = manager();
+    await save(memory, "Invoice", "a가".repeat(3_100));
+    const result = memory.selectRelevantMemories("invoice");
+    expect(result.context).toBe(`### Invoice\n${"a가".repeat(485)}…`);
+    expect(result.usedTokens).toBe(247);
   });
 
   it("avoids ambiguous expansion and preserves unmatched pins", async () => {
@@ -460,6 +469,75 @@ function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
 }
 
 describe("memory retrieval — hybrid ranking", () => {
+  function heldQuery() {
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const base = conceptEmbedder([]);
+    const provider: MemoryEmbeddingProvider = {
+      ...base, languageMargin: 0.04,
+      async embed(texts, signal, purpose) {
+        if (purpose === "query") {
+          started.resolve();
+          await release.promise;
+        }
+        return base.embed(texts, signal, purpose);
+      },
+    };
+    return { provider, started, release };
+  }
+
+  it("ignores a delayed query after a provider with the same dimensions replaces it", async () => {
+    const { provider, started, release } = heldQuery();
+    const base = conceptEmbedder([]);
+    const second: MemoryEmbeddingProvider = {
+      ...base, id: "alternate", languageMargin: 0.04,
+      embed: (texts, signal, purpose) => base.embed(purpose === "query" ? ["deploy"] : texts, signal, purpose),
+    };
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => provider } } });
+    await save(memory, "Coffee", "Black.");
+    await save(memory, "Deployment", "Weekly.");
+    await memory.startMemoryEmbeddingBackfill();
+    const query = "which beverage";
+    const pending = memory.prepareMemoryQuery(query);
+    await started.promise;
+    memory.setMemoryEmbeddings({ isEnabled: () => true, load: async () => second });
+    await memory.startMemoryEmbeddingBackfill();
+    await memory.prepareMemoryQuery(query);
+    const current = memory.selectRelevantMemories(query);
+    release.resolve();
+    await pending;
+    expect(titles(current)).toEqual(["Deployment"]);
+    expect(memory.selectRelevantMemories(query)).toEqual(current);
+  });
+
+  it("does not publish a pending query across a disable and restart", async () => {
+    const { provider, started, release } = heldQuery();
+    let enabled = true;
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => enabled, load: async () => provider } } });
+    await save(memory, "Coffee", "Black.");
+    await memory.startMemoryEmbeddingBackfill();
+    const pending = memory.prepareMemoryQuery("beverage");
+    await started.promise;
+    enabled = false;
+    memory.stopMemoryEmbeddings();
+    enabled = true;
+    await memory.startMemoryEmbeddingBackfill();
+    release.resolve();
+    await pending;
+    expect(titles(memory.selectRelevantMemories("beverage"))).toEqual([]);
+  });
+
+  it("does not start inference if the embedding source was removed while loading", async () => {
+    const loading = deferred<MemoryEmbeddingProvider>();
+    const calls: string[][] = [];
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: () => loading.promise } } });
+    const pending = memory.prepareMemoryQuery("beverage");
+    memory.setMemoryEmbeddings(undefined);
+    loading.resolve(conceptEmbedder(calls));
+    await pending;
+    expect(calls).toEqual([]);
+  });
+
   function withScores(scoreFor: (text: string) => number) {
     const provider: MemoryEmbeddingProvider = {
       id: "script-pools", dimensions: 2, minSimilarity: 0.82, maxSimilarityGap: 0.05, languageMargin: 0.04,

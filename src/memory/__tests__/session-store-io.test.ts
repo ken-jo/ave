@@ -11,7 +11,7 @@ import { scheduleRunKey } from "../../shared/routines-types.js";
 import * as journal from "../session-turn-journal.js";
 import { SessionRepository } from "../session-repository.js";
 import { scanMatchingJsonlLines } from "../session-jsonl.js";
-import { LARGE_SESSION_BYTES } from "../session-history-page.js";
+import { historyCursor, historyRevision, LARGE_SESSION_BYTES, readSessionHistoryPage } from "../session-history-page.js";
 import { readLargeUsage, regularTranscript } from "../large-session-resume.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex } from "../session-search-index.js";
@@ -141,6 +141,24 @@ it("keeps usage rows across chunk boundaries without retaining the transcript", 
   });
   appendFileSync(path, "\n");
   await expect(readLargeUsage(path, file)).rejects.toThrow("changed");
+});
+
+it.each([-1, 0, 1])("retains the first turn when a line ends beside a reverse read boundary (%i)", delta => {
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  const first = { role: "user", content: "처음" };
+  const prefix = `${JSON.stringify(first)}\r\n`;
+  const last = { role: "assistant", content: "답변🙂" };
+  last.content += "x".repeat(256 * 1024 + delta - Buffer.byteLength(JSON.stringify(last)));
+  const archived = prefix + JSON.stringify(last);
+  writeFileSync(path, `${archived}\n${JSON.stringify({ role: "user", content: "later" })}`);
+  const end = Buffer.byteLength(archived);
+  const source = historyRevision(ID, regularTranscript(path));
+  const page = readSessionHistoryPage(path, ID, historyCursor(source, end),
+    (_id, offset, row) => ({ offset, row }), { source, copy: source, end });
+  expect(page).toEqual({
+    start: 0,
+    messages: [{ offset: 0, row: first }, { offset: Buffer.byteLength(prefix), row: last }],
+  });
 });
 
 it("pages complete turns on the ordinary open path without reading the full transcript", async () => {

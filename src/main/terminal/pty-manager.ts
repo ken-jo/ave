@@ -144,6 +144,7 @@ interface TerminalSession {
   shellName: string;
   /** FIFO scrollback chunks, capped to {@link RING_MAX_BYTES}. */
   ring: string[];
+  ringHead: number;
   ringBytes: number;
   /** Output has been dropped from the ring's front, so its first chunk no longer starts on a line boundary. */
   ringCut: boolean;
@@ -208,16 +209,27 @@ function clampDim(value: number | undefined, fallback: number, max: number): num
 }
 
 function pushRing(session: TerminalSession, chunk: string): void {
-  if (Buffer.byteLength(chunk, "utf-8") > RING_MAX_BYTES) {
-    chunk = Buffer.from(chunk, "utf-8").subarray(-(RING_MAX_BYTES - 3)).toString("utf-8");
+  let bytes = Buffer.byteLength(chunk, "utf-8");
+  if (bytes > RING_MAX_BYTES) {
+    // Never expand a cut UTF-8 sequence into replacement characters beyond the byte cap.
+    const encoded = Buffer.from(chunk, "utf-8");
+    let start = bytes - RING_MAX_BYTES;
+    while (((encoded[start] ?? 0) & 0xc0) === 0x80) start++;
+    chunk = encoded.toString("utf-8", start);
+    bytes -= start;
     session.ringCut = true;
   }
   session.ring.push(chunk);
-  session.ringBytes += Buffer.byteLength(chunk, "utf-8");
-  while (session.ringBytes > RING_MAX_BYTES && session.ring.length > 1) {
-    const dropped = session.ring.shift();
-    if (dropped !== undefined) session.ringBytes -= Buffer.byteLength(dropped, "utf-8");
+  session.ringBytes += bytes;
+  while (session.ringBytes > RING_MAX_BYTES) {
+    session.ringBytes -= Buffer.byteLength(session.ring[session.ringHead] ?? "", "utf-8");
+    session.ring[session.ringHead++] = "";
     session.ringCut = true;
+  }
+  // Release discarded chunks immediately, but move the remaining slots only occasionally.
+  if (session.ringHead >= 4096 && session.ringHead * 2 >= session.ring.length) {
+    session.ring = session.ring.slice(session.ringHead);
+    session.ringHead = 0;
   }
 }
 
@@ -387,7 +399,7 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
       info: { tabId, lane: "manual", terminalSessionId: randomBytes(16).toString("hex"), substrate: "host", initialCwd: cwd, currentCwd: null, cwdSource: "unavailable", shellIntegration: false, ...(integration.integrationUnavailableReason === undefined ? {} : { integrationUnavailableReason: integration.integrationUnavailableReason }) },
       pty, ownerWindowId: options.ownerWindowId ?? null,
       blocks: new TerminalBlockTracker({ nonce: integration.nonce, marksPromptEnd: integration.marksPromptEnd, pwsh }),
-      shellName: pwsh ? "pwsh" : basename(launch.command), ring: [], ringBytes: 0, ringCut: false,
+      shellName: pwsh ? "pwsh" : basename(launch.command), ring: [], ringHead: 0, ringBytes: 0, ringCut: false,
       disposeData: () => {}, disposeExit: () => {},
       cleanupIntegration: integration.cleanup,
       // PowerShell has to announce its editor before it can become available on the strip.

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { endianness } from "node:os";
 import * as v8 from "node:v8";
 import { t } from "../../i18n/index.js";
@@ -188,6 +189,76 @@ function protectedStart(turns: readonly number[], count: number): number {
   return turns.at(-keep) ?? 0;
 }
 
+// The runtime can change while reading. Only use a draft with the exact
+// projection and capacity that the verified replay would use.
+function resumeInputs(self: ConversationLoop) {
+  const budget = contextBudgetForCurrentRuntime(self);
+  const route = wireEstimateRoute(self, budget);
+  const { summaryInputTokens = budget.preflight, summaryMaxTokens } = compactionInputBudget(self, budget);
+  const compactNum = self.compactNum + 1;
+  const fence = (text: string) => renderCompactSummaryMessage(compactNum, text);
+  const capacity = Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1)
+    - estimateTokens(t("be_structuredCompact.callSummarySystemPrompt")) - estimateTokens(fence("")) - 128;
+  return { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity };
+}
+
+// The newest five completed turns and a pending user prompt can survive.
+// Delay those turns, feeding only definitely older rows into the same block
+// planner as replay. Oversized turns or a late schedule use verified replay.
+export function draftLargeResume(self: ConversationLoop, onPlanning?: () => void) {
+  const { route, capacity } = resumeInputs(self);
+  const plan = recentBlocks(Math.max(capacity, 3));
+  const measure = resumeTokenCounter();
+  const turns: Array<{ rows: GenericMessage[]; bytes: number }> = [];
+  let bytes = 0;
+  let count = 0;
+  let index = 0;
+  let prefixTokens = 0;
+  let started = false;
+  // Do not flash a second progress step for a short preview that is
+  // superseded by an existing summary. This never delays the scan.
+  const reportAfter = performance.now() + 100;
+  return {
+    preview(message: unknown, length: number) {
+      const row = message as GenericMessage;
+      if (row.meta?.compactBoundary) return false;
+      if (!turns.length || isUserTurnMessage(row)) {
+        if (turns.length === DEFAULT_PRESERVE_RECENT_TURNS + 1) {
+          const oldest = turns.shift();
+          if (!oldest) return false;
+          bytes -= oldest.bytes;
+          if (!started && performance.now() >= reportAfter) {
+            started = true;
+            onPlanning?.();
+          }
+          try {
+            for (const item of oldest.rows) {
+              prefixTokens += estimateMessageTokensForWire(item, route, measure);
+              plan.add(item);
+              index++;
+            }
+          } catch {
+            // A later stored boundary may supersede the entire prefix.
+            return false;
+          }
+        }
+        turns.push({ rows: [], bytes: 0 });
+      }
+      const current = turns[turns.length - 1];
+      bytes += length;
+      if (bytes > 8 * 1024 * 1024 || count - index >= 8192) return false;
+      current.bytes += length;
+      current.rows.push(row);
+      count++;
+      return true;
+    },
+    verified(expected: number, firstRecent: number, inputs: ReturnType<typeof resumeInputs>) {
+      if (count !== expected || index > firstRecent || inputs.capacity !== capacity || !isDeepStrictEqual(inputs.route, route)) return;
+      return { index, prefixTokens, plan, measure, turns };
+    },
+  };
+}
+
 /** Only on the first admitted send, for a large transcript without a stored summary.
  * The repository already identified recent turns while validating the source.
  * Plan and count tokens together, retaining only the original protected suffix. */
@@ -198,6 +269,7 @@ export async function compactLargeResume(
   schedules: ScheduleRunRecord[] | undefined,
   scan: { count: number; recentTurnStarts: readonly number[] },
   onProgress?: (stage: "planning" | "summarizing" | "merging", current?: number, total?: number) => void,
+  draft?: ReturnType<typeof draftLargeResume>,
 ): Promise<GenericMessage[]> {
   const { sessionId, sessionEpoch } = self;
   function check() {
@@ -207,26 +279,22 @@ export async function compactLargeResume(
   check();
   onProgress?.("planning");
   check();
-  const budget = contextBudgetForCurrentRuntime(self);
-  const route = wireEstimateRoute(self, budget);
+  const inputs = resumeInputs(self);
+  const { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity } = inputs;
   const { count, recentTurnStarts } = scan;
   const firstRecent = protectedStart(recentTurnStarts, count);
   const runs = self.deps.disableSessionPersistence ? [] : schedules ?? self.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
   const projectedRuns = projectScheduleRunHistory([], runs);
-  const { summaryInputTokens = budget.preflight, summaryMaxTokens } = compactionInputBudget(self, budget);
-  const compactNum = self.compactNum + 1;
-  const fence = (text: string) => renderCompactSummaryMessage(compactNum, text);
-  const capacity = Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1)
-    - estimateTokens(t("be_structuredCompact.callSummarySystemPrompt")) - estimateTokens(fence("")) - 128;
-  const plan = recentBlocks(Math.max(capacity, 3));
+  const prepared = runs.length ? undefined : draft?.verified(count, firstRecent, inputs);
+  const plan = prepared?.plan ?? recentBlocks(Math.max(capacity, 3));
   let run = 0;
   function addRun() {
     const row = projectedRuns[run++];
     if (!row) throw new Error("Missing schedule result during resume");
     plan.add(row);
   }
-  let index = 0;
-  let prefixTokens = 0;
+  let index = prepared?.index ?? 0;
+  let prefixTokens = prepared?.prefixTokens ?? 0;
   let tailTokens = 0;
   let bytes = 0;
   const tail: GenericMessage[] = [];
@@ -237,9 +305,9 @@ export async function compactLargeResume(
     if (bytes > LARGE_SESSION_BYTES) throw new Error("Recent turns exceed the resume budget");
     tail.push(row);
   }
-  const measure = resumeTokenCounter();
+  const measure = prepared?.measure ?? resumeTokenCounter();
   const turns: number[] = [];
-  await replay(row => {
+  const visit = (row: GenericMessage) => {
     check();
     if (row.meta?.compactBoundary) throw new Error("Resume requires the stored compaction boundary");
     if (isUserTurnMessage(row)) {
@@ -258,7 +326,12 @@ export async function compactLargeResume(
     const at = row.role === "tool_result" ? undefined : row.meta?.requestOnly ? Infinity : row.meta?.createdAt;
     while (at !== undefined && (runs[run]?.recordedAt ?? Infinity) < at) addRun();
     plan.add(row);
-  });
+  };
+  if (prepared) {
+    for (const turn of prepared.turns) for (const row of turn.rows) visit(row);
+  } else {
+    await replay(visit);
+  }
   check();
   if (index !== count || protectedStart(turns, index) !== firstRecent) throw new Error("Resume transcript changed");
   if (prefixTokens + tailTokens + estimateMessagesTokens(projectedRuns, route) <= budget.preflight) {

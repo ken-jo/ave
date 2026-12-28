@@ -448,6 +448,31 @@ describe("host shell settings and replay", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it("keeps UTF-8 byte counts and whole lines through ring compaction and oversized writes", async () => {
+    vi.stubEnv("SHELL", process.execPath);
+    try {
+      const request = { tabId, lane: "manual", purpose: "workspace", ownerWindowId: 8 } as const;
+      const first = await spawnLane({ ...request, cwd: tmpdir() });
+      if (!first.ok) throw new Error("expected host terminal");
+      const replay = async () => {
+        const reply = await spawnLane(request);
+        if (!reply.ok) throw new Error("expected a replay");
+        return reply.scrollback;
+      };
+      const row = (i: number) => `${String(i).padStart(4, "0")}😀${"x".repeat(246)}\r\n`; // 256 UTF-8 bytes
+      for (let i = 0; i < 8192; i++) lastPty?.emitData(row(i));
+      // Exactly 4096 rows remain. The first is dropped from replay as a possibly cut line.
+      const expected = Array.from({ length: 4095 }, (_, i) => row(i + 4097)).join("");
+      expect(await replay()).toBe(expected);
+      expect(await replay()).toBe(expected);
+      const full = "😀".repeat(1024 * 1024 / 4);
+      lastPty?.emitData(`😀${full}`);
+      expect(await replay()).toBe(full);
+      lastPty?.emitData(`${full}x`);
+      expect(await replay()).toBe(`${full.slice(2)}x`);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("replays a host ring that lost its front from a whole line, and nothing to a view that kept its terminal", async () => {
     vi.stubEnv("SHELL", process.execPath);
     try {

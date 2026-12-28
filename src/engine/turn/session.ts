@@ -475,17 +475,26 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
     throw new Error("Large conversation cannot resume in the current session");
   }
   signal.throwIfAborted();
-  const report = callbacks?.onResumeProgress;
-  report?.({ stage: "reading" });
-  const { messages, replay, count, commit, schedules, recentTurnStarts } = await pending.source(signal);
-  const metadata = self.deps.memoryManager.sessions.loadSessionMetadata(target);
   const check = () => {
     signal.throwIfAborted();
     if (self.sessionEpoch !== pending.epoch || self.sessionId !== target || pendingResume.get(self) !== pending) {
       throw new Error("Conversation changed before resume");
     }
   };
+  const report = callbacks?.onResumeProgress;
+  report?.({ stage: "reading" });
+  const { compactLargeResume, draftLargeResume } = await import("./resume-compaction.js");
   check();
+  let planning = false;
+  const onPlanning = () => {
+    check();
+    if (!planning) report?.({ stage: "planning" });
+    planning = true;
+  };
+  const draft = draftLargeResume(self, onPlanning);
+  const { messages, replay, count, commit, schedules, recentTurnStarts } = await pending.source(signal, draft.preview);
+  check();
+  const metadata = self.deps.memoryManager.sessions.loadSessionMetadata(target);
   let rows: GenericMessage[];
   if (messages) {
     rows = withSummaryBoundary(messages as GenericMessage[], {
@@ -493,14 +502,14 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
     });
   } else {
     if (metadata?.summaryPreamble) throw new Error("Stored summary has no verifiable transcript boundary");
-    const { compactLargeResume } = await import("./resume-compaction.js");
-    check();
     rows = await compactLargeResume(
       self, visit => replay(row => visit(row as GenericMessage)), signal, schedules, { count, recentTurnStarts },
       (stage, current, total) => {
+        if (stage === "planning") return onPlanning();
         check();
         report?.(current === undefined || total === undefined ? { stage } : { stage, current, total });
       },
+      draft,
     );
   }
   check();

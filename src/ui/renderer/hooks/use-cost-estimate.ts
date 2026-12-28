@@ -37,8 +37,8 @@ type CostEstimateParams = {
   enabled?: boolean;
 };
 
-type EnabledCostEstimate = { costEstimate: EstimateBreakdown; costBadgeClass: string };
-type DisabledCostEstimate = { costEstimate: undefined; costBadgeClass: undefined };
+type EnabledCostEstimate = { costEstimate: EstimateBreakdown; costBadgeClass: string; draftTokenEstimate: number };
+type DisabledCostEstimate = { costEstimate: undefined; costBadgeClass: undefined; draftTokenEstimate: 0 };
 
 // Transcript reducers replace edited rows. Cache only their numeric estimate, never the serialized text or tool output.
 const rowTokens = new WeakMap<ChatEntry, number>();
@@ -87,12 +87,14 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
     return contextCarrierTokens ?? entries.reduce((total, entry) => total + historyEntryTokens(entry), 0);
   }, [enabled, contextCarrierTokens, entries]);
 
+  // Price and context usage share this estimate even when history changes under the draft.
+  const draftTokenEstimate = useMemo(() => enabled
+    ? estimateOutgoingUserMessageTokens(draft.text, draft.attachments ?? [], imageRoute)
+    : 0, [enabled, draft.text, draft.attachments, imageRoute]);
   const costEstimate = useMemo<EstimateBreakdown | undefined>(() => {
     if (!enabled) return undefined;
     const resolved = resolveModelPricing(llmVendor ?? "", llmModel ?? "", pricingOverrides, pricingRoute);
-    const attachments = draft.attachments ?? [];
-    const draftTokens = estimateOutgoingUserMessageTokens(draft.text, attachments, imageRoute);
-    const estimated = { inputTokens: historyTokens + draftTokens, outputTokens: Math.max(0, maxOutputTokens) };
+    const estimated = { inputTokens: historyTokens + draftTokenEstimate, outputTokens: Math.max(0, maxOutputTokens) };
     if (resolved.source === "unknown") {
       return {
         ...estimated,
@@ -109,7 +111,7 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
       pricingKnown: true,
       pricingSource: resolved.source,
     };
-  }, [enabled, historyTokens, draft.text, draft.attachments, llmVendor, llmModel, imageRoute, pricingRoute, maxOutputTokens, pricingOverrides]);
+  }, [enabled, historyTokens, draftTokenEstimate, llmVendor, llmModel, pricingRoute, maxOutputTokens, pricingOverrides]);
   // What this conversation's turns have produced, not the most a turn may: the limit is the upper end of the range, never
   // the tier on its own.
   const completedTurnOutputs = useMemo(() => {
@@ -140,11 +142,11 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
   }, [sourcedCostEstimate]);
 
   if (!enabled) {
-    return { costEstimate: undefined, costBadgeClass: undefined };
+    return { costEstimate: undefined, costBadgeClass: undefined, draftTokenEstimate: 0 };
   }
   // The `costEstimate` memo returns undefined only through the disabled branch above; retain that correlation for the
   // overload contract.
-  return { costEstimate: sourcedCostEstimate!, costBadgeClass: costBadgeClass! };
+  return { costEstimate: sourcedCostEstimate!, costBadgeClass: costBadgeClass!, draftTokenEstimate };
 }
 
 function computeEstimatedCost(

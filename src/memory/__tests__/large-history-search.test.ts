@@ -36,7 +36,7 @@ async function fixture(Repository: typeof SessionRepository) {
   const rows = [
     { role: "user", content: `최초 발화 ${QUERY} first` },
     { role: "assistant", content: "x".repeat(1024 * 1024) },
-    { role: "user", content: [{ type: "text", text: "later search 🎵" }] },
+    { role: "user", content: [{ type: "text", text: '<app-message source="app:fixture">later search 🎵</app-message>' }] },
     { role: "user", content: "hidden marker", meta: { reasoningNudge: true } },
     { role: "assistant", content: "common marker" },
   ];
@@ -67,7 +67,8 @@ it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionReposit
     expect(scan).not.toHaveBeenCalled();
     const expected = [{ sessionId: ID, matchedMessage: expect.stringContaining(QUERY) }];
     expect(await sessions.searchSessionsIncludingHistory(QUERY.toUpperCase(), { projectRoot: scope })).toMatchObject(expected);
-    expect(await sessions.searchSessionsIncludingHistory("later search")).toMatchObject([{ sessionId: ID }]);
+    expect(await sessions.searchSessionsIncludingHistory("later search")).toMatchObject([{ sessionId: ID, matchedMessage: "later search 🎵" }]);
+    expect(await sessions.searchSessionsIncludingHistory("app-message")).toEqual([]);
     expect(await sessions.searchSessionsIncludingHistory("hidden marker")).toEqual([]);
     expect(await sessions.searchSessionsIncludingHistory("common marker")).toMatchObject([{ sessionId: OTHER }, { sessionId: ID }]);
     await publish();

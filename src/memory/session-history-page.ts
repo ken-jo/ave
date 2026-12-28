@@ -63,8 +63,10 @@ export function readSessionHistoryPage(
       const left = Math.max(0, right - PAGE_BYTES);
       const data = chunk.subarray(0, right - left);
       readExactly(fd, data, data.length, left);
-      for (let i = data.length - 1; i >= (left === 0 ? -1 : 0); i--) {
-        if (i >= 0 && data[i] !== 10) continue;
+      for (let i = data.length; i >= 0;) {
+        // Negative search offsets wrap from the end. Only the first chunk has an implicit line start.
+        i = i === 0 ? -1 : data.lastIndexOf(10, i - 1);
+        if (i < 0 && left !== 0) break;
         const offset = left + i + 1;
         const length = start - offset;
         if (end - offset > MAX_PAGE_BYTES) throw new RangeError("History turn exceeds the display limit");

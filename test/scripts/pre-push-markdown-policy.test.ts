@@ -305,8 +305,11 @@ describe("documentation impact policy", () => {
     // `build` classifies for the required build-and-test check: the Vitest
     // shards and build-and-test read its docs_only output.
     const { jobs } = parse(workflow);
+    const linuxSuite = jobs.vitest.steps.find((step: { env?: Record<string, string> }) => step.env?.AVE_CI_SHARD);
+    expect(linuxSuite.env.AVE_CI_FILTERED_SCRIPT_TESTS).toBe(`\${{ needs.build.outputs.test_only == 'true' }}`);
     const checkoutDepths = {
-      build: 0,
+      build: 2,
+      compile: 2,
       "windows-native-preparation": 0, // The differential reads the migration baseline.
       "windows-permission-tests": 2,
       "macos-permission-tests": 0, // The dir-ops differential compiles the pinned C oracle from history.
@@ -369,6 +372,10 @@ describe("documentation impact policy", () => {
         if (depth === 2) {
           expect(result.status, result.stderr).toBe(0);
           expect(result.stdout).toBe("docs_only=true\n");
+          const parents = fixtureGit(snapshot, ["rev-list", "--parents", "-n", "1", "HEAD"]).trim().split(" ").slice(1);
+          expect(parents).toHaveLength(2);
+          expect(parents[0]).toBe(base);
+          expect(fixtureGit(snapshot, ["diff", "--name-only", parents[0], "HEAD", "--"])).toBe("docs/guide.md\n");
         } else {
           expect(result.status).not.toBe(0);
           expect(result.stdout).not.toContain("docs_only=true");

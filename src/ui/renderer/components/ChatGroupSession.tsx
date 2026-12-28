@@ -55,7 +55,7 @@ import { DEFAULT_TOAST_TTL_MS } from "../constants.js";
 import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { buildChatGroupActions } from "./PaneFrame.js";
 import { composeOutgoing as composeOutgoingUtil, type ComposedOutgoing } from "../utils/compose.js";
-import { estimateOutgoingUserMessageTokens, type ImageTokenRoute } from "../../../shared/multimodal-token-estimate.js";
+import type { ImageTokenRoute } from "../../../shared/multimodal-token-estimate.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { HEADER_BUTTON_CLASS } from "./PaneFrame.js";
 import { McpPromptArgsDialog } from "../dialogs/McpPromptArgsDialog.js";
@@ -552,14 +552,17 @@ export function ChatGroupSession({
       ? composeOutgoing(trimmedQuestion)
       : { text: "", attachments: [] };
   }, [question, composeOutgoing]);
-  const draftTokenEstimate = useMemo(
-    () => estimateOutgoingUserMessageTokens(
-      composedDraft.text,
-      composedDraft.attachments,
-      chatEnv.llmImageTokenRoute,
-    ),
-    [composedDraft, chatEnv.llmImageTokenRoute],
-  );
+  const { costEstimate, costBadgeClass, draftTokenEstimate } = useCostEstimate({
+    entries,
+    draft: composedDraft,
+    llmVendor: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmVendor,
+    llmModel: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmModel,
+    imageRoute: chatEnv.llmImageTokenRoute,
+    ...(chatEnv.subscriptionRuntimeSelected || chatEnv.llmRoutePricing === undefined ? {} : { pricingRoute: chatEnv.llmRoutePricing }),
+    maxOutputTokens: chatEnv.maxOutputTokens,
+    outputLimitSource: chatEnv.maxOutputTokensSource,
+    enabled: chatEnv.apiUsageProjectionAvailable,
+  });
 
   const { usedTokens, contextBudget, effectiveBudget, contextOverflowPct, tpmLimit, tpmPct, isTpmOverflow } =
     useContextBudget({
@@ -572,17 +575,6 @@ export function ChatGroupSession({
       enabled: chatEnv.apiUsageProjectionAvailable,
     });
 
-  const { costEstimate, costBadgeClass } = useCostEstimate({
-    entries,
-    draft: composedDraft,
-    llmVendor: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmVendor,
-    llmModel: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmModel,
-    imageRoute: chatEnv.llmImageTokenRoute,
-    ...(chatEnv.subscriptionRuntimeSelected || chatEnv.llmRoutePricing === undefined ? {} : { pricingRoute: chatEnv.llmRoutePricing }),
-    maxOutputTokens: chatEnv.maxOutputTokens,
-    outputLimitSource: chatEnv.maxOutputTokensSource,
-    enabled: chatEnv.apiUsageProjectionAvailable,
-  });
   // An interrupting send is the user's own stop of the running turn: that turn's closing frames stay silent, unless the host
   // refuses the send and the turn goes on.
   const turnSignalTracker = useMemo(() => new TurnSignalTracker(chatGroupId), [chatGroupId]);

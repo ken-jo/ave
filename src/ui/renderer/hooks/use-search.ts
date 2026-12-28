@@ -1,5 +1,5 @@
 import { refusedFromAfar } from "../utils/main-window-role.js";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import {
   DEFAULT_PROCESSING_DISPLAY_LEVEL,
@@ -57,23 +57,30 @@ export function useSearch(
     const frame = window.requestAnimationFrame(() => setScan({ find, first, start: end }));
     return () => window.cancelAnimationFrame(frame);
   }, [find, first, end, turns.length, query]);
-  // The finder stores ranks by immutable turn. A changing tail can replace
-  // earlier hits too, so validate all published turn references on an edit.
-  const matches = useMemo(() => {
-    const ranks: number[] = [];
-    for (let i = 0; i < end; i++) {
-      for (const rank of find(turns[i])) ranks.push(rank);
+  // Only extend a contiguous page from the same immutable timeline. A new
+  // timeline can replace earlier hits even when the first turn survives.
+  const published = useRef<{
+    find: typeof find; turns: typeof turns; end: number; matches: number[]; matchSet: Set<number>;
+  } | undefined>(undefined);
+  const { matches, matchSet } = useMemo(() => {
+    const prior = published.current;
+    const extend = prior?.turns === turns && prior.find === find && prior.end === start;
+    const added: number[] = [];
+    for (let i = extend ? start : 0; i < end; i++) {
+      for (const rank of find(turns[i])) added.push(rank);
     }
-    return ranks;
-  }, [find, end, turns]);
+    if (extend && !added.length) return prior;
+    const matches = extend ? prior.matches.concat(added) : added;
+    return { matches, matchSet: new Set(matches) };
+  }, [find, start, end, turns]);
+  useEffect(() => {
+    published.current = query && end < turns.length ? { find, turns, end, matches, matchSet } : undefined;
+  }, [query, find, turns, end, matches, matchSet]);
   const progress = query && end < turns.length ? Math.floor(100 * end / turns.length) : undefined;
   const toggleExtended = useCallback(() => {
     setExtended(value => !value);
     setMatchIdx(0);
   }, []);
-
-  // O(1) membership check for per-entry highlight in the big render loop.
-  const matchSet = useMemo(() => new Set(matches), [matches]);
 
   useEffect(() => {
     if (matchIdx >= matches.length) setMatchIdx(0);

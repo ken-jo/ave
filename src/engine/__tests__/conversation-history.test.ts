@@ -17,6 +17,26 @@ function withoutRuntimeMeta(messages: ReadonlyArray<GenericMessage>) {
   });
 }
 
+describe("ConversationHistory.appendToolResult", () => {
+  it("keeps the declared order across early, late, unknown and repeated call ids", () => {
+    const h = new ConversationHistory();
+    h.append({
+      role: "assistant", content: "",
+      toolCalls: ["a", "b", "c", "d", "e"].map((id) => ({ id, name: "read_file", input: {} })),
+    });
+    for (const id of ["c", "a", "b", "d", "e", "unknown", "b"]) {
+      h.appendToolResult({ role: "tool_result", toolUseId: id, content: id });
+    }
+    expect(h.getMessages().slice(1).map((row) => row.content)).toEqual(["a", "b", "b", "c", "d", "e", "unknown"]);
+    h.append({
+      role: "assistant", content: "",
+      toolCalls: ["a", "b", "a"].map((id) => ({ id, name: "read_file", input: {} })),
+    });
+    for (const id of ["b", "a"]) h.appendToolResult({ role: "tool_result", toolUseId: id, content: id });
+    expect(h.getMessages().slice(-2).map((row) => row.content)).toEqual(["a", "b"]);
+  });
+});
+
 describe("ConversationHistory.getCapacityRemaining", () => {
   it("returns the full cap for an empty history", () => {
     const h = new ConversationHistory({ maxMessages: 10 });

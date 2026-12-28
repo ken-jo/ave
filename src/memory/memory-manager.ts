@@ -536,8 +536,9 @@ function memoryTextTerms(query: string): string[] {
 
 function truncateTextToTokenBudget(value: string, tokenBudget: number): string {
   if (tokenBudget <= 0 || value.trim() === "") return "";
-  if (budgetTokens(value) <= tokenBudget) return value;
-  const targetChars = Math.max(48, Math.floor(value.length * tokenBudget / budgetTokens(value)) - 1);
+  const cost = budgetTokens(value);
+  if (cost <= tokenBudget) return value;
+  const targetChars = Math.max(48, Math.floor(value.length * tokenBudget / cost) - 1);
   return `${value.slice(0, targetChars).trimEnd()}…`;
 }
 
@@ -904,7 +905,8 @@ export class MemoryManager implements PromptMemorySource {
       const body = this.memoryBodyForPrompt(entry);
       const fullSection = `${heading}${body}`;
       const sectionBudget = Math.min(MAX_MEMORY_SELECTION_ENTRY_TOKENS, remaining);
-      const section = budgetTokens(fullSection) <= sectionBudget
+      // Even the lightest script costs at least one token per four UTF-16 units.
+      const section = fullSection.length <= sectionBudget * 4 && budgetTokens(fullSection) <= sectionBudget
         ? fullSection
         : `${heading}${truncateTextToTokenBudget(body, sectionBudget - budgetTokens(heading))}`;
       if (section.trim() === "" || budgetTokens(section) > remaining) continue;

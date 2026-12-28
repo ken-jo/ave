@@ -6,6 +6,7 @@
 // image; the test asserts that every other pair holds.
 import { A2A_INPUT_REQUIRED_CONTROL_KIND, A2A_INPUT_REQUIRED_CONTROL_VERSION } from "../../tools/agent-send.js";
 import { estimateRequestInputProjection } from "../request-input-projection.js";
+import * as hostParts from "../turn/host-parts.js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -254,6 +255,22 @@ describe("request history is append-only", () => {
     delete process.env.AVE_DEV_PREFLIGHT_OVERRIDE;
     vi.mocked(compactWithBoundary).mockReset();
     await cleanupTmpDir(dir);
+  });
+
+  it("shares the synchronous prefix check but fingerprints each outgoing request independently", async () => {
+    const provider = new RecordingProvider();
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider);
+    await loop.resetAndResume(SESSION_ID);
+    const digest = vi.spyOn(hostParts, "systemPromptSha256");
+    onTestFinished(() => digest.mockRestore());
+    provider.script.push(toolCall("toolu_tick", "tick"), answer("done"));
+    await loop.runTurn("check the time", undefined, undefined, { ...userKeyboardTurn() });
+    expect(provider.requests).toHaveLength(2);
+    // Once at turn start, then one preflight and one actual dispatch per round.
+    expect(digest).toHaveBeenCalledTimes(5);
+    for (const [index, request] of provider.requests.entries()) {
+      expect(digest.mock.calls[2 * index + 2]).toEqual([request.systemPrompt, request.tools]);
+    }
   });
 
   it("after an in-turn compaction rebuilds a changed system prompt, withholds closed rounds' thinking and keeps the open round's", async () => {

@@ -47,7 +47,14 @@ export function useSandboxCapability(
   useEffect(() => {
     mounted.current = true;
     void refresh();
-    const unsubscribe = subscribeToSettings?.(() => { void refresh(); });
+    // A status hint or explicit refresh always reads immediately. It also
+    // covers any earlier settings notification from the same dispatch.
+    const unsubscribe = subscribeToSettings?.(() => {
+      const current = ++generation.current;
+      queueMicrotask(() => {
+        if (current === generation.current) void refresh();
+      });
+    });
     const unsubscribeSandbox = permission?.onSandboxCapabilityChanged?.(() => { void refresh(); });
     return () => {
       mounted.current = false;
