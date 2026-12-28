@@ -136,6 +136,7 @@ import {
   isIssuedHostShellExecutionPlan,
   detectMxcShellCapability,
   isShellSandboxRequestedAtBoot,
+  isWindowsShellRoutePending,
 } from "../permissions/sandbox-capability.js";
 import {
   getHostShellExecutionPlanAuditProjection,
@@ -2287,13 +2288,18 @@ export function isCanonicalBashTool(tool: unknown): tool is BashTool {
 }
 
 function hasWindowsGitBashHostGuidance(): boolean {
+  if (process.platform !== "win32") return false;
+  // The boot probe publishes the Bash interpreter and MXC route together. Keep
+  // conditional guidance stable across that publication without delaying the turn.
+  const bashInterpreter = getCachedBashInterpreter();
+  if (isWindowsShellRoutePending()) return !bashInterpreter || bashInterpreter.windowsFlavor === "msys";
   const activeCapability = detectMxcShellCapability();
   return activeCapability !== undefined && usesWindowsGitBashHost({
     platform: process.platform,
     requestedSandbox: isShellSandboxRequestedAtBoot(),
     activeCapability,
     shellSubstrate: "mxc",
-    bashInterpreter: getCachedBashInterpreter(),
+    bashInterpreter,
   });
 }
 
@@ -2322,7 +2328,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
 
   get description(): string {
     return this.baseDescription + (hasWindowsGitBashHostGuidance() ?
-        " Prefer PowerShell for commands that do not require Bash, since Git Bash runs on the host here and normally requires approval unless the command qualifies as a project read or has an applicable approval." : "");
+        " If Git Bash runs on the host, prefer PowerShell. Host commands usually need approval." : "");
   }
   readonly inputSchema = BashToolInputSchema;
   override readonly category: ToolCategory = "shell";
@@ -4490,7 +4496,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
 
   get description(): string {
     return `${this.baseDescription}${hasWindowsGitBashHostGuidance() ?
-      " PowerShell runs isolated by default here, and eligible in-project reads such as a standalone Get-Location can run without an approval prompt." : ""}`;
+      " When isolated, PowerShell may run project reads like Get-Location without approval." : ""}`;
   }
   readonly inputSchema = PowerShellToolInputSchema;
   override readonly category: ToolCategory = "shell";

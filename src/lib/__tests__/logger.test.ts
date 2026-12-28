@@ -127,6 +127,9 @@ describe("logger format selection", () => {
       );
       createLogger("test-module").info("test message");
       expect(spy).toHaveBeenCalledWith("[test-module] test message");
+      const fields = { mxcShellState: "available" };
+      createLogger("test-module").info(fields, "probe succeeded in %d ms", 42);
+      expect(spy).toHaveBeenLastCalledWith("[test-module] probe succeeded in %d ms", 42, fields);
     } finally {
       spy.mockRestore();
     }
