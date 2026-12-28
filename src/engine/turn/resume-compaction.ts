@@ -1,7 +1,8 @@
+import { endianness } from "node:os";
 import { t } from "../../i18n/index.js";
 import { LARGE_SESSION_BYTES } from "../../memory/session-history-page.js";
 import type { ScheduleRunRecord } from "../../shared/routines-types.js";
-import { minimumTokens } from "../../shared/token-estimate.js";
+import { minimumTokens, windowTokenHundredths } from "../../shared/token-estimate.js";
 import {
   estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens, projectWithheldImages,
 } from "../auto-compact.js";
@@ -15,6 +16,23 @@ import {
 } from "../structured-compact.js";
 import { compactionInputBudget, compactionReviewer, contextBudgetForCurrentRuntime, wireEstimateRoute } from "./compaction.js";
 import { projectScheduleRunHistory } from "./schedule-run-context.js";
+
+// Replay measures many large serialized rows. One bounded scratch area per
+// replay avoids a temporary array per row and keeps the wire projection intact.
+export function resumeTokenCounter(): (text: string) => number {
+  if (endianness() !== "LE") return estimateTokens;
+  const units = new Uint16Array(32 * 1024);
+  const bytes = Buffer.from(units.buffer);
+  return (text) => {
+    if (text.length < 2048) return estimateTokens(text);
+    let sum = 0;
+    for (let start = 0; start < text.length; start += units.length) {
+      const written = bytes.write(text.slice(start, start + units.length), "utf16le");
+      sum += windowTokenHundredths(units, written / 2);
+    }
+    return Math.ceil(sum / 100) + 1;
+  };
+}
 
 const MAX_BLOCKS = 3;
 export const MAX_RESUME_SUMMARY_CALLS = MAX_BLOCKS + 1;
@@ -189,6 +207,7 @@ export async function compactLargeResume(
     if (bytes > LARGE_SESSION_BYTES) throw new Error("Recent turns exceed the resume budget");
     tail.push(row);
   }
+  const measure = resumeTokenCounter();
   const turns: number[] = [];
   for await (const row of source()) {
     check();
@@ -197,7 +216,7 @@ export async function compactLargeResume(
       turns.push(index);
       if (turns.length > DEFAULT_PRESERVE_RECENT_TURNS + 1) turns.shift();
     }
-    const tokens = estimateMessageTokensForWire(row, route);
+    const tokens = estimateMessageTokensForWire(row, route, measure);
     if (index++ >= firstRecent) {
       tailTokens += tokens;
       if (tailTokens > budget.preflight) throw new Error("Recent turns exceed the resume budget");
