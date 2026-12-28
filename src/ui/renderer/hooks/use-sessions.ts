@@ -350,14 +350,19 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
         setCurrentSessionTitle(h.sessionTitle);
         setCurrentSessionProject(sessionProjectFromHistory(h));
         restoreSubAgents?.(h.restoredSubAgents ?? []);
-        // The running step comes with its frames; its rows can be saved by now as well.
-        const saved = new Set(h.messages.flatMap(({ messageId }) => messageId === undefined ? [] : [messageId]));
-        // The message that began it is its saved row; one that is not saved yet has no echo of this page to claim.
-        const frames = (h.live?.frames ?? []).filter(({ type, messageId }) => type !== "user_message" || !saved.has(messageId as string))
-          .map((frame) => frame.type === "user_message" ? { ...frame, hostSubmitted: true } : frame);
-        const running = new Set(frames.map(({ messageId }) => messageId));
-        const begun = h.messages.findIndex(({ messageId }) => messageId !== undefined && running.has(messageId));
-        applyInitialSession?.(historyToEntries(begun < 0 ? h.messages : h.messages.slice(0, begun)), h.replay, h.live && { ...h.live, frames });
+        let { messages, live } = h;
+        if (live?.frames.length) {
+          // The running step comes with its frames; its rows can be saved by now as well.
+          const saved = new Set(messages.flatMap(({ messageId }) => messageId === undefined ? [] : [messageId]));
+          // The message that began it is its saved row; one that is not saved yet has no echo of this page to claim.
+          const frames = live.frames.filter(({ type, messageId }) => type !== "user_message" || !saved.has(messageId as string))
+            .map((frame) => frame.type === "user_message" ? { ...frame, hostSubmitted: true } : frame);
+          const running = new Set(frames.map(({ messageId }) => messageId));
+          const begun = messages.findIndex(({ messageId }) => messageId !== undefined && running.has(messageId));
+          if (begun >= 0) messages = messages.slice(0, begun);
+          live = { ...live, frames };
+        }
+        applyInitialSession?.(historyToEntries(messages), h.replay, live);
         await onSessionsChanged?.();
         return;
       }

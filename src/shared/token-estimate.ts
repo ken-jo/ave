@@ -35,6 +35,20 @@ export function minimumTokens(length: number): number {
   return Math.ceil(length * MIN_WEIGHT / 100) + 1;
 }
 
+/** End of the longest UTF-16 prefix from start that fits estimateTokens.
+ * Ceil(sum / 100) + 1 fits exactly when sum <= (floor(capacity) - 1) * 100. */
+export function tokenPrefixEnd(text: string, start: number, capacity: number): number {
+  const limit = (Math.floor(capacity) - 1) * 100;
+  let sum = 0;
+  let end = start;
+  while (end < text.length) {
+    sum += WEIGHTS[text.charCodeAt(end)] ?? OTHER;
+    if (sum > limit) break;
+    end++;
+  }
+  return end;
+}
+
 /** Count a bounded UTF-16 window without rounding. The caller rounds once after all windows. */
 export function windowTokenHundredths(units: Uint16Array, length: number): number {
   let sum = 0;

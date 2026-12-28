@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { estimateTokens } from "../token-estimate.js";
+import { estimateTokens, tokenPrefixEnd } from "../token-estimate.js";
 
 // Reference the original character classes independently of table indexes
 // and the number of code units processed in one pass.
@@ -16,6 +16,17 @@ it("preserves every code unit weight, including unpaired surrogates", () => {
     const c = String.fromCharCode(code);
     const result = estimateTokens(c.repeat(20));
     if (result !== weight(c) / 5 + 1) throw new Error(`Unexpected token weight at ${code}`);
+  }
+});
+
+it("finds the exact last fitting code unit from each offset using per-string rounding", () => {
+  const text = "aaaa!9한あ中🙂\uD800.\uDC00";
+  for (let start = 0; start <= text.length; start++) {
+    for (let capacity = 1; capacity <= estimateTokens(text) + 1; capacity += 0.5) {
+      let end = start;
+      while (end < text.length && estimateTokens(text.slice(start, end + 1)) <= capacity) end++;
+      expect(tokenPrefixEnd(text, start, capacity)).toBe(end);
+    }
   }
 });
 

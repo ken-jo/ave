@@ -11,6 +11,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { useTranslation } from "../../i18n/react.js";
 import { ChevronDown } from "lucide-react";
 import { Button } from "../../components/ui/button.js";
+import type { ChatEntry } from "../../lib/chat-stream-state.js";
 import { isDebugStreamEnabled } from "../../lib/debug-stream.js";
 import { ViewModeBanner, type ViewModeState } from "./components/ViewModeBanner.js";
 import { TokenProgressRing } from "./components/TokenProgressRing.js";
@@ -97,6 +98,8 @@ import { MemorySaveNoticeRows, useComposerTextFlag, useMemorySaveNotices, type M
 import { MemoryFixCard } from "./components/MemoryFixCard.js";
 import { AppDraftBanner, type AppDraftBannerProps } from "./components/AppDraftBanner.js";
 import { matchesShortcut } from "./hooks/use-shortcuts.js";
+
+const noEntries: ChatEntry[] = [];
 
 /** Chat state comes from context; user-action callbacks remain explicit props. */
 export interface ChatViewProps {
@@ -412,10 +415,11 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     for (const anchor of anchors) observer.observe(anchor);
     return () => observer.disconnect();
   }, [panelLayout.mode, approvalHead]);
-  const approvalEntries = useTranscriptDerivationEntries(entries, ["user", "imported_trigger"]);
-  const approvalTrigger = useMemo(() => approvalHead?.sessionId === currentSessionId && approvalHead
-    ? approvalTriggerMessage(approvalEntries, approvalHead.createdAt) : undefined,
-    [approvalHead, currentSessionId, approvalEntries]);
+  const sessionApproval = approvalHead?.sessionId === currentSessionId ? approvalHead : null;
+  const approvalEntries = useTranscriptDerivationEntries(sessionApproval ? entries : noEntries, ["user", "imported_trigger"]);
+  const approvalTrigger = useMemo(() => sessionApproval
+    ? approvalTriggerMessage(approvalEntries, sessionApproval.createdAt) : undefined,
+    [sessionApproval, approvalEntries]);
   const approvalConversationLabel = useMemo(() => {
     if (approvalHead === null) return "";
     return approvalTrigger ?? resolveConversationTitle({
