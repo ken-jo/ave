@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { createServer, type Socket } from "node:net";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
@@ -67,7 +68,9 @@ export function typePwshAtPrompt(
       finish(rejected("The agent lost control of this prompt."));
     }
     const checkFailed = () => finish(rejected("The final host check failed."));
-    async function guarded(write: () => void): Promise<void> {
+    // A pipe receives data in the socket's context. Re-enter the owning user turn for
+    // each authorization, without saving its decision or extending the turn lifetime.
+    const guarded = AsyncLocalStorage.bind(async (write: () => void): Promise<void> => {
       const failure = await verify();
       if (failure) return finish(failure);
       assertBound();
@@ -76,7 +79,7 @@ export function typePwshAtPrompt(
       const refusal = target.fence?.();
       if (refusal !== undefined) return finish({ ok: false, reason: "effect-refused", message: refusal });
       write();
-    }
+    });
     target.signal?.addEventListener("abort", cancel, { once: true });
     server.once("error", () => finish(rejected("The private editor channel is unavailable.")));
     server.on("connection", (connection) => {
