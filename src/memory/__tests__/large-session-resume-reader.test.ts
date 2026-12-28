@@ -27,8 +27,8 @@ it("replays original rows and byte offsets across split Unicode, BOM, CRLF and u
   expect(input.count).toBe(3);
   expect(input.recentTurnStarts).toEqual([0]);
   for (let pass = 0; pass < 2; pass++) {
-    const rows = [];
-    for await (const item of input.source()) rows.push(item);
+    const rows: Array<{ row: unknown; start: number }> = [];
+    await input.source(item => rows.push(item));
     expect(rows).toEqual([
       { row: prompt, start: 0 },
       { row: { role: "assistant", content: `${fill}🌱가` }, start: Buffer.byteLength(first) },
@@ -55,8 +55,8 @@ it("preserves bytes across reused read buffers and a row spanning three chunks",
   const middle = JSON.stringify({ role: "assistant", content });
   const file = fixture(`${first}${middle}\n${first}`);
   const scan = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
-  const rows = [];
-  for await (const item of scan.source()) rows.push(item);
+  const rows: Array<{ row: unknown; start: number }> = [];
+  await scan.source(item => rows.push(item));
   expect(rows).toEqual([
     { row: prompt, start: 0 },
     { row: { role: "assistant", content }, start: Buffer.byteLength(first) },
@@ -100,18 +100,34 @@ it("does not accept malformed JSON before a valid summary", async () => {
   await expect(inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal)).rejects.toThrow();
 });
 
+it.each(["abort", "throw"])("stops inside a batch on visitor %s", async mode => {
+  const file = fixture(first + first);
+  const controller = new AbortController();
+  const scan = await inspectLargeTranscript(file, regularTranscript(file), controller.signal);
+  const reason = new Error("stop replay");
+  const visit = vi.fn(() => {
+    if (mode === "throw") throw reason;
+    controller.abort(reason);
+  });
+  await expect(scan.source(visit)).rejects.toBe(reason);
+  expect(visit).toHaveBeenCalledTimes(1);
+});
+
 it("rejects cancellation and mutation before replay and checks identity again after the last row", async () => {
   const file = fixture(first);
   const controller = new AbortController();
   const scan = await inspectLargeTranscript(file, regularTranscript(file), controller.signal);
   controller.abort(new Error("cancelled"));
-  await expect(scan.source().next()).rejects.toThrow("cancelled");
+  const visit = vi.fn();
+  await expect(scan.source(visit)).rejects.toThrow("cancelled");
+  expect(visit).not.toHaveBeenCalled();
 
   const current = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
-  const reader = current.source();
-  expect((await reader.next()).value).toEqual({ row: prompt, start: 0 });
-  // A blank append changes the file without introducing a message to replay.
-  appendFileSync(file, "\n");
-  await expect(reader.next()).rejects.toThrow("changed");
-  await expect(current.source().next()).rejects.toThrow("changed");
+  await expect(current.source(item => {
+    expect(item).toEqual({ row: prompt, start: 0 });
+    // A blank append changes the file without introducing a message to replay.
+    appendFileSync(file, "\n");
+  })).rejects.toThrow("changed");
+  await expect(current.source(visit)).rejects.toThrow("changed");
+  expect(visit).not.toHaveBeenCalled();
 });

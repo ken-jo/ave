@@ -52,8 +52,8 @@ function fixture(records: ScheduleRunRecord[] = []) {
   return { self, cached, review, recent, rows };
 }
 
-async function* stream(rows: GenericMessage[]) {
-  yield* rows;
+function replayRows(rows: GenericMessage[]) {
+  return async (visit: (row: GenericMessage) => void) => { for (const row of rows) visit(row); };
 }
 
 function scan(rows: GenericMessage[]) {
@@ -61,7 +61,7 @@ function scan(rows: GenericMessage[]) {
 }
 
 function resume(self: ConversationLoop, rows: GenericMessage[], signal?: AbortSignal) {
-  return compactLargeResume(self, () => stream(rows), signal, undefined, scan(rows));
+  return compactLargeResume(self, replayRows(rows), signal, undefined, scan(rows));
 }
 
 describe("first send after opening a large session without a summary", () => {
@@ -104,7 +104,7 @@ describe("first send after opening a large session without a summary", () => {
     const { self, cached, review, rows, recent } = fixture();
     const original = structuredClone(rows);
     const progress = vi.fn();
-    const history = await compactLargeResume(self, () => stream(rows), undefined, [], scan(rows), progress);
+    const history = await compactLargeResume(self, replayRows(rows), undefined, [], scan(rows), progress);
     expect(progress.mock.calls).toEqual([
       ["planning"], ["summarizing", 1, 3], ["summarizing", 2, 3], ["summarizing", 3, 3], ["merging"],
     ]);
@@ -161,12 +161,11 @@ describe("first send after opening a large session without a summary", () => {
     expect(input.count).toBe(all.length - 1);
     expect(input.schedules).toEqual([record]);
     const measured: unknown[] = [];
-    const replay = vi.fn(async function* () {
-      for await (const { row } of input.source()) {
+    const replay = vi.fn((visit: (row: GenericMessage) => void) =>
+      input.source(({ row }) => {
         Object.defineProperty(row, "toJSON", { value() { measured.push(row); return row; } });
-        yield row as GenericMessage;
-      }
-    });
+        visit(row as GenericMessage);
+      }));
     const history = await compactLargeResume(self, replay, signal, input.schedules, input);
     expect(replay).toHaveBeenCalledTimes(1);
     expect(history[0]?.meta?.compactedScheduleRunIds).toEqual([record.id]);
@@ -177,9 +176,9 @@ describe("first send after opening a large session without a summary", () => {
   it("rejects changed turn boundaries and cancellation during progress without starting a review", async () => {
     const { self, rows, review } = fixture();
     const stale = { count: rows.length, recentTurnStarts: [11, 13, 16, 19, 22] };
-    await expect(compactLargeResume(self, () => stream(rows), undefined, [], stale)).rejects.toThrow("changed");
+    await expect(compactLargeResume(self, replayRows(rows), undefined, [], stale)).rejects.toThrow("changed");
     const controller = new AbortController();
-    await expect(compactLargeResume(self, () => stream(rows), controller.signal, [], scan(rows), stage => {
+    await expect(compactLargeResume(self, replayRows(rows), controller.signal, [], scan(rows), stage => {
       if (stage === "summarizing") controller.abort();
     })).rejects.toThrow();
     expect(self.isCompacting).toBe(false);

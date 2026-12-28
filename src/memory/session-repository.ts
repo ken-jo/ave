@@ -1730,10 +1730,10 @@ export class SessionRepository {
       const messages = stored && orderToolResultRows(this.recoverOrphanedTurn(sessionId, stored) ?? stored);
       // Only retain offsets for the recent user turns that can survive a new summary.
       const recent = new Map<string, number>();
-      const stream = async function* () {
+      const replay = async (visit: (message: unknown) => void) => {
         validate();
         recent.clear();
-        for await (const item of source()) {
+        await source(item => {
           const message = normalize(item);
           if (isRenderableUserRecord(message) && isRecord(message.meta) && typeof message.meta.messageId === "string") {
             recent.set(message.meta.messageId, item.start);
@@ -1742,8 +1742,8 @@ export class SessionRepository {
               if (!oldest.done) recent.delete(oldest.value);
             }
           }
-          yield message;
-        }
+          visit(message);
+        });
         validate();
       };
       const commit = async (rows: unknown[], boundary: Checkpoint) => {
@@ -1780,7 +1780,7 @@ export class SessionRepository {
           }
         }, { createTarget: false });
       };
-      return { messages, stream, count, commit, schedules, recentTurnStarts };
+      return { messages, replay, count, commit, schedules, recentTurnStarts };
     };
   }
 
