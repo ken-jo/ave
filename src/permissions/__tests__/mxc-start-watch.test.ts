@@ -115,7 +115,8 @@ describe("container start answer before the packet watch ends", () => {
     const secondEnd = deferred<void>();
     const ends = [firstEnd, secondEnd, firstEnd];
     const check = vi.fn(async (early: MxcEarlyStartAnswer): Promise<MxcStartSupport> => {
-      const watchEnd = ends.shift()!;
+      const watchEnd = ends.shift();
+      if (!watchEnd) throw new Error("unexpected extra watch");
       early.onAnswer(STARTED);
       await watchEnd.promise;
       throw new Error("the watch failed");
