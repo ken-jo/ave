@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as flushEvents } from "node:timers/promises";
 
 type DataCb = (chunk: string) => void;
 type ExitCb = (e: { exitCode: number; signal?: number }) => void;
@@ -453,7 +454,6 @@ describe("host terminal control periods", () => {
     const WAITS = ["empty report", "paste echo", "confirmed report"] as const;
     type Wait = (typeof WAITS)[number];
     const through = (wait: Wait) => WAITS.indexOf(wait) + 2;
-    const flushEvents = () => new Promise<void>((resolve) => setImmediate(resolve));
 
     async function pauseAt(...waits: Wait[]) {
       const shell = await hostShell();
