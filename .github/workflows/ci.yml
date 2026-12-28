@@ -178,8 +178,8 @@ jobs:
             exit 0
           fi
           for run in $runs; do
-            if timeout 30s gh run view "$run" --repo "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/windows-timing-source.log" &&
-               node scripts/collect-windows-test-times.mjs "$RUNNER_TEMP/windows-timing-candidate.json" < "$RUNNER_TEMP/windows-timing-source.log" &&
+            if timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/logs" > "$RUNNER_TEMP/windows-timing-source.zip" &&
+               node scripts/collect-windows-test-times.mjs "$RUNNER_TEMP/windows-timing-candidate.json" "$RUNNER_TEMP/windows-timing-source.zip" &&
                mv "$RUNNER_TEMP/windows-timing-candidate.json" "$RUNNER_TEMP/windows-test-times.json"; then
               echo "Read Windows timing weights from main run $run"
               exit 0

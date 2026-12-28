@@ -2,6 +2,7 @@ import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import AdmZip from "adm-zip";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { platformChecksRequired, type CiSuitePlan } from "../../scripts/run-ci-suite.mjs";
@@ -49,8 +50,22 @@ describe("Windows timing refresh", () => {
     const directory = mkdtempSync(resolve(tmpdir(), "ave-windows-timings-"));
     const output = resolve(directory, "timings.json");
     try {
-      const result = spawnSync(process.execPath, [resolve(root, "scripts/collect-windows-test-times.mjs"), output], {
-        input: log,
+      const zip = new AdmZip();
+      const jobs = new Map<string, string[]>();
+      for (const line of log.split("\r\n")) {
+        const [job, , ...text] = line.split("\t");
+        if (!job) throw new Error("Missing recorded job name");
+        const rows = jobs.get(job) ?? [];
+        rows.push(text.join("\t"));
+        jobs.set(job, rows);
+      }
+      for (const [index, [job, rows]] of [...jobs].entries()) {
+        zip.addFile(`${index}_${job}.txt`, Buffer.from(rows.join("\r\n")));
+      }
+      zip.addFile("Windows tests (1)/1_Run Windows regressions.txt", Buffer.from("Windows default shard 1: 3 suite(s), 4 logical CPU(s)"));
+      const archive = resolve(directory, "run.zip");
+      zip.writeZip(archive);
+      const result = spawnSync(process.execPath, [resolve(root, "scripts/collect-windows-test-times.mjs"), output, archive], {
         encoding: "utf8",
       });
       verify(result, output);
@@ -127,6 +142,15 @@ describe("Windows timing refresh", () => {
     collectTimings(log, (result, output) => {
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(readFileSync(output, "utf8"))["test/scripts/timing-1.test.ts"]).toBe(25);
+    });
+  });
+
+  it("rejects two job logs for the same shard", () => {
+    const log = `${fullLog()}\r\nWindows tests (01)\tRun Windows regressions\tduplicate`;
+    collectTimings(log, (result, output) => {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Repeated Windows log for shard 1");
+      expect(existsSync(output)).toBe(false);
     });
   });
 
