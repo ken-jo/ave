@@ -1,6 +1,7 @@
 import "../../../../test/renderer/setup.js";
 import { it, expect, vi } from "vitest";
 import { act, waitFor, fireEvent, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { t } from "../../../i18n/runtime.js";
 import { renderApp } from "../../../../test/renderer/render-app.js";
 
@@ -41,38 +42,39 @@ it("places only the compact five-file summary above the composer and its status 
   expect(summary.querySelector("[data-diff-kind]")).toBeNull();
   expect(screen.queryByTestId("turn-change-review")).toBeNull();
 });
-it("summarizes running commands inside composer help and keeps management reachable", async () => {
+it("opens command management directly from the footer and announces running commands", async () => {
+  const user = userEvent.setup();
   const { api } = await summaryApp();
   await settledSummary(api);
-  const actions = screen.getByTestId("input-action-bar");
-  fireEvent.click(within(actions).getByTestId("composer-shortcuts-button"));
-  const help = screen.getByTestId("composer-shortcuts-popover");
-  expect(within(help).getByText("Ctrl+B", { selector: "kbd" })).toBeInTheDocument();
-  expect(await within(help).findByText(t("shellTasks.noneRunning"))).toBeInTheDocument();
-  expect(screen.queryByTestId("shell-tasks-trigger")).toBeNull();
+  const footer = within(screen.getByTestId("iab-sandbox-row"));
+  const commands = footer.getByRole("button", { name: t("shellTasks.title") });
+  expect(screen.queryByTestId("composer-shortcuts-button")).toBeNull();
+  commands.focus();
+  await user.keyboard("{Enter}");
+  const panel = within(await screen.findByRole("dialog", { name: t("shellTasks.title") }));
+  expect(commands).toHaveAttribute("aria-expanded", "true");
+  expect(await panel.findByText(t("shellTasks.noneRunning"))).toBeVisible();
 
   api.chatListShellTasks.mockResolvedValue([{
     shellId: "command", command: "wait-for-work", startedAt: "", status: "running",
     backgrounded: true, canBackground: false, canStop: true, output: "ready", outputTruncated: false,
   }]);
-  expect(await within(help).findByText(
-    t("shellTasks.runningCount", { count: 1 }), { exact: false }, SUMMARY_SETTLE,
-  )).toBeInTheDocument();
-  const commands = within(help).getByRole("button", { name: t("shellTasks.title") });
-  commands.focus();
-  expect(commands).toHaveFocus();
-  fireEvent.click(commands);
-  await act(async () => fireEvent.click(within(help).getByRole("button", { name: t("shellTasks.stop") })));
+  const count = t("shellTasks.runningCount", { count: 1 });
+  expect(await panel.findByText(count, {}, SUMMARY_SETTLE)).toBeVisible();
+  expect(commands).toHaveAccessibleDescription(count);
+  expect(commands).toHaveTextContent("1");
+  await user.click(panel.getByRole("button", { name: t("shellTasks.stop") }));
   expect(api.chatControlShellTask).toHaveBeenCalledWith("settled-review-session", "stop", "command");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(commands).toHaveFocus());
+  expect(commands).toHaveAttribute("aria-expanded", "false");
 });
 
-it("keeps main composer shortcuts usable before a session is available", async () => {
+it("omits shortcut help and does not list commands before a session exists", async () => {
   const { api } = await renderApp({ hasApiKey: true, history: { sessionId: "", messages: [] } });
   const actions = within(await screen.findByTestId("input-action-bar", undefined, SUMMARY_SETTLE));
-  fireEvent.click(actions.getByRole("button", { name: t("bottomActionRow.shortcuts") }));
-  const help = within(screen.getByTestId("composer-shortcuts-popover"));
-  expect(help.getByText(t("bottomActionRow.shortcutSend"))).toBeVisible();
-  expect(help.queryByRole("button", { name: t("shellTasks.title") })).not.toBeInTheDocument();
+  expect(actions.queryByTestId("composer-shortcuts-button")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("composer-shell-tasks-button")).not.toBeInTheDocument();
   expect(api.chatListShellTasks).not.toHaveBeenCalled();
 });
 

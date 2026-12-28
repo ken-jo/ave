@@ -1711,13 +1711,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "bottomActionRow.reasoningNone": "없음",
   "bottomActionRow.reasoningScope": "이 공급자의 모든 대화에 적용",
   "bottomActionRow.thinkingDepthLabel": "깊이",
-  "bottomActionRow.shortcuts": "단축키",
-  "bottomActionRow.shortcutsAndCommands": "단축키 및 실행 명령",
-  "bottomActionRow.shortcutSend": "전송",
-  "bottomActionRow.shortcutNewline": "줄바꿈",
-  "bottomActionRow.shortcutSendNow": "지금 보내기",
-  "bottomActionRow.shortcutStop": "응답 중지 또는 대기열 선택 해제",
-  "bottomActionRow.shortcutPalette": "커맨드 / 리소스",
   "bottomActionRow.modelPickerMore": "공급자 연결 및 모델 설정",
   "bottomActionRow.setUpProvider": "프로바이더를 설정하세요",
   "bottomActionRow.planSpeed": "모델 속도",
@@ -3967,6 +3960,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "htmlPreview.sanitizedPrefix": "정제됨: ",
 
   // inputActionBar
+  "inputActionBar.addActions": "추가 메뉴",
+  "inputActionBar.attachFile": "파일 첨부",
+  "inputActionBar.commandsAndRoles": "명령과 역할",
   "inputActionBar.attachEnabled": "파일/이미지 첨부 (최대 5개)",
   "inputActionBar.attachDisabledNoApiKey": "첨부 비활성 — API 키 설정 후 사용 가능",
   "inputActionBar.attachDisabledLimit": "첨부 비활성 — 5/5 한도 도달",
@@ -6407,6 +6403,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "shortcutsTab.readOnly.global": "시스템 전체 단축키입니다. 시작 › 전역 단축키에서 설정합니다.",
 
   // shellTasks
+  "shellTasks.shortTitle": "작업",
   "shellTasks.title": "실행 명령",
   "shellTasks.shortcut": "{shortcut}를 누르면 현재 실행 중인 명령을 백그라운드로 보냅니다.",
   "shellTasks.thisConversation": "이 대화",

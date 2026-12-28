@@ -76,11 +76,11 @@ function taskRow(page: Page, label: string) {
 }
 
 async function openCommands(page: Page) {
-  const menu = page.getByTestId("composer-shortcuts-button");
-  if (await menu.getAttribute("aria-expanded") !== "true") await menu.click();
-  const panel = page.getByTestId("composer-shortcuts-popover");
-  const commands = panel.getByRole("button", { name: "Commands", exact: true });
-  if (await commands.getAttribute("aria-expanded") !== "true") await commands.click();
+  const button = page.getByTestId("composer-shell-tasks-button");
+  await expect(button).toBeVisible();
+  if (await button.getAttribute("aria-expanded") !== "true") await button.click();
+  const panel = page.getByTestId("composer-shell-tasks-popover");
+  await expect(panel.getByRole("list", { name: "Commands", exact: true })).toBeVisible();
   return panel;
 }
 

@@ -1,18 +1,18 @@
 /** Main composer actions and session controls share one line. */
-import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Kbd } from "../../../components/ui/kbd.js";
-import { ArrowUp, Brain, Check, ChevronRight, HelpCircle, Lightbulb, Paperclip, Square } from "lucide-react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowUp, Brain, Check, ChevronRight, Lightbulb, Paperclip, Square, Terminal, TriangleAlert } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { useApprovalSurfaceNotice } from "../hooks/use-approval.js";
 import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import { SandboxRestartDialog } from "./SandboxRestartDialog.js";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { PluginEntry } from "../types.js";
 import { SandboxStatusBadge } from "./SandboxStatusBadge.js";
 import { SlashPicker } from "./SlashPicker.js";
+import { useContainerNarrow } from "../hooks/use-container-narrow.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { ReasoningLevelControl, useReasoningLevel } from "./ReasoningSlider.js";
 import type { ReasoningLevel } from "./ReasoningSlider.js";
 import { getApi } from "../api-client.js";
@@ -34,9 +34,8 @@ import { ModelPickerCard } from "./ModelPickerCard.js";
 import { EnvForcedNotice } from "./EnvForcedNotice.js";
 import { PlanUsageComposerControls } from "./PlanUsageComposerControls.js";
 import { errorMessage } from "../../../shared/error-message.js";
-import { useShortcutHint } from "../hooks/use-shortcuts.js";
-import type { ShortcutId } from "../../../shared/shortcuts.js";
 import { useConversationShellRoute } from "../hooks/use-conversation-shell-route.js";
+import { useHasShellTasks } from "../hooks/use-background-shell-tasks.js";
 import { ShellTaskCommands, ShellTasksScope, useShellTasks } from "./ShellTasksPanel.js";
 import { MODEL_CHOOSER_SECTION, MODEL_PROVIDERS_SECTION, requestSettingsSection } from "../utils/app-shell-requests.js";
 import type { ChatSetup } from "../utils/chat-setup.js";
@@ -44,7 +43,6 @@ import { handleModelPickerRequests, modelPickerPresenceKey } from "../utils/mode
 import { OnboardingSurfaceVisibilityContext, useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 
 export interface InputActionBarProps {
-  helpSlot?: ReactNode;
   statusSlot?: ReactNode;
   // Leading; slash/command picker (folds plugins/mcp/skills inside its own categories, so
   // there is no separate plugin grid button: the sidebar already surfaces plugins + marketplace).
@@ -77,7 +75,7 @@ export interface InputActionBarProps {
   sendLabel?: string;
   /** Why Send is unavailable mid-turn, such as the draft being over the queue limit. Disables Send and is its tooltip. */
   sendDisabledReason?: string;
-  /** Whether there is draft text or an attachment to show Send alongside Stop. */
+  /** Text or attachments keep Send visible even when a validation error disables it. */
   hasDraft: boolean;
   /** Send click (= Enter). intent capture lives in the caller. */
   onSend: () => void;
@@ -126,7 +124,6 @@ const PERMISSION_TEXT_COLOR: Record<ExecutionModeDisplay, string> = {
 };
 
 export function InputActionBar({
-  helpSlot,
   statusSlot,
   plugins,
   onSelectPlugin,
@@ -153,14 +150,32 @@ export function InputActionBar({
   onCancel,
   busyEnterMode,
 }: InputActionBarProps) {
+  const [actionBar, setActionBar] = useState<HTMLDivElement | null>(null);
+  const { isNarrow } = useContainerNarrow(actionBar, { enter: 400, exit: 420 });
+  // The remote composer only has Attach. A menu for a single action would add a click.
+  const compact = isNarrow && !isRemoteMainWindow();
+  const leadingRef = useRef<HTMLDivElement>(null);
+  const focusedLayout = useRef<"compact" | "wide" | null>(null);
+  const layout = compact ? "compact" : "wide";
+  useLayoutEffect(() => {
+    // Switching widths replaces the focused trigger or its portaled menu. Leave the user's draft focus alone.
+    if (focusedLayout.current && focusedLayout.current !== layout && document.activeElement === document.body) {
+      leadingRef.current?.querySelector("button")?.focus({ preventScroll: true });
+    }
+  }, [layout]);
   return (
     <div
+      ref={setActionBar}
       data-testid="input-action-bar"
       className="flex min-w-0 flex-nowrap items-center gap-1.5 px-3 py-2"
     >
-      {/* The command menu includes the persona selector. */}
-      {/* The same gap as between attach and the context ring, and inside the trailing cluster: one even row of controls. */}
-      <div className="flex shrink-0 flex-nowrap items-center gap-1.5" data-testid="iab-leading">
+      <div
+        ref={leadingRef}
+        onFocusCapture={() => { focusedLayout.current = layout; }}
+        onBlurCapture={() => { focusedLayout.current = null; }}
+        className="flex shrink-0 flex-nowrap items-center gap-1.5"
+        data-testid="iab-leading"
+      >
         <SlashPicker
           personas={rolePresets}
           activePersonaId={activePresetId}
@@ -173,14 +188,20 @@ export function InputActionBar({
           {...(loadCustomCommands ? { loadCustomCommands } : {})}
           open={slashPickerOpen}
           onOpenChange={onSlashPickerOpenChange}
+          compactAttachment={compact ? {
+            onAttach,
+            disabled: attachDisabled,
+            label: attachButtonLabel(attachDisabled, attachDisabledReason, attachDisabledSubscriptionProvider),
+          } : undefined}
         />
-
-        <AttachButton
-          onAttach={onAttach}
-          disabled={attachDisabled}
-          disabledReason={attachDisabledReason}
-          disabledSubscriptionProvider={attachDisabledSubscriptionProvider}
-        />
+        {!compact && (
+          <AttachButton
+            onAttach={onAttach}
+            disabled={attachDisabled}
+            disabledReason={attachDisabledReason}
+            disabledSubscriptionProvider={attachDisabledSubscriptionProvider}
+          />
+        )}
       </div>
 
       {statusSlot}
@@ -190,7 +211,6 @@ export function InputActionBar({
         className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 overflow-hidden pr-2"
         data-testid="iab-trailing"
       >
-        {helpSlot ?? <ShortcutsButton busyEnterMode={busyEnterMode} />}
         <TurnControlButton
           isBusy={isBusy}
           hasDraft={hasDraft}
@@ -223,7 +243,7 @@ interface TurnControlButtonProps {
   busyEnterMode?: "steer" | "queue";
 }
 
-/** Share the host activity state across Stop and the draft send action. */
+/** Show Stop only while the turn runs with an empty composer. */
 export function TurnControlButton({
   isBusy,
   hasDraft,
@@ -242,18 +262,13 @@ export function TurnControlButton({
     ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerAction" : "composerBusyEnter.queueAction")
     : t("bottomActionRow.sendButton"));
   return (
-    <>
-      {isBusy && hasDraft && (
-        <TurnControl showStop disabled={isStopDisabled} onClick={onCancel} label={stopLabel} />
-      )}
-      <TurnControl
-        showStop={showStop}
-        disabled={showStop ? isStopDisabled : isSendDisabled || sendDisabledReason !== undefined}
-        onClick={showStop ? onCancel : onSend}
-        label={showStop ? stopLabel : sendAction}
-        {...(!showStop && sendDisabledReason !== undefined ? { disabledReason: sendDisabledReason } : {})}
-      />
-    </>
+    <TurnControl
+      showStop={showStop}
+      disabled={showStop ? isStopDisabled : isSendDisabled || sendDisabledReason !== undefined}
+      onClick={showStop ? onCancel : onSend}
+      label={showStop ? stopLabel : sendAction}
+      {...(!showStop && sendDisabledReason !== undefined ? { disabledReason: sendDisabledReason } : {})}
+    />
   );
 }
 
@@ -344,9 +359,7 @@ export interface ComposerStatusRowProps {
   sessionId?: string;
   /** Resolved model / permission / active fields (from useInputStatusRow). */
   statusRow: InputStatusRow;
-  /** Token progress ring, composed by the caller (ring + cost detail). Leftmost. */
-  ringSlot: ReactNode;
-  /** The session's tasks chip, drawn right after the ring; absent when the plan is empty. */
+  /** The session's tasks chip is absent when the plan is empty. */
   tasksSlot?: ReactNode;
   /** The session's goal chip, drawn after the tasks chip; absent when there is no goal. */
   goalSlot?: ReactNode;
@@ -366,7 +379,6 @@ export interface ComposerStatusRowProps {
 export function ComposerStatusRow({
   sessionId,
   statusRow,
-  ringSlot,
   tasksSlot,
   goalSlot,
   onOpenModelSettings,
@@ -395,9 +407,6 @@ export function ComposerStatusRow({
       data-testid="iab-status-row"
       className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap py-0.5 text-caption text-muted-foreground [scrollbar-width:none]"
     >
-      <span className="shrink-0" data-testid="iab-status-ring">
-        {ringSlot}
-      </span>
       {tasksSlot}
       {goalSlot}
       <span className="mr-auto" aria-hidden="true" />
@@ -480,18 +489,23 @@ export function ComposerStatusRow({
   );
 }
 
-export function ComposerSandboxRow({ statusRow }: Pick<ComposerStatusRowProps, "statusRow">) {
+export function ComposerSandboxRow({ statusRow, ringSlot, children }: Pick<ComposerStatusRowProps, "statusRow"> & {
+  ringSlot: ReactNode;
+  children?: ReactNode;
+}) {
   return (
     <div
       data-testid="iab-sandbox-row"
-      className="flex min-w-0 flex-nowrap items-center whitespace-nowrap px-3 pt-1 text-caption text-muted-foreground empty:hidden"
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap px-3 pt-1 text-caption text-muted-foreground empty:hidden"
     >
+      {ringSlot && <span className="shrink-0 empty:hidden" data-testid="iab-status-ring">{ringSlot}</span>}
       <SandboxStatusBadge
         showAllStates={statusRow.sandboxCapability?.platform === "win32"}
         capability={statusRow.sandboxCapability}
         statusQueryFailed={statusRow.sandboxStatusQueryFailed}
         onRetry={statusRow.refreshSandboxStatus}
       />
+      {children}
     </div>
   );
 }
@@ -547,7 +561,7 @@ function PermissionQuickPicker({
           type="button"
           data-testid="iab-status-permission"
           data-mode={permissionMode}
-          className={`min-w-4 truncate transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
+          className={`shrink-0 transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
           title={permissionLabel}
         >
           {permissionLabel}
@@ -798,8 +812,7 @@ function SandboxCheckboxRow({ onRestartRequired }: { onRestartRequired: () => vo
   );
 }
 
-/** The model and reasoning chips open one card backed by shared persisted pins.
- * Use yellow depth steps with an accessible level name; zero stays unlit. */
+/** The model button's bulb shows reasoning depth. Zero stays unlit. */
 const REASONING_FILL: Record<Exclude<ReasoningLevel, 0>, string> = {
   1: "var(--reasoning-fill-1)",
   2: "var(--reasoning-fill-2)",
@@ -877,18 +890,11 @@ function ModelQuickPicker({
     // A card opened since then is not this pick's to close.
     else if (opening === openingRef.current) changeOpen(false);
   };
-  // The chip sits outside the card, so Radix would treat a click on it as "outside"; dismiss, then the click reopens: a flicker. The card is
-  // told the chip is not outside, and the chip toggles like the trigger does. Whichever of the two opened the card gets focus back when it closes.
-  const chipRef = useRef<HTMLButtonElement>(null);
-  const openedByChipRef = useRef(false);
   const drawn = useContext(OnboardingSurfaceVisibilityContext);
   useOnboardingBlocker(open || leaving, "settings", modelPickerPresenceKey(sessionId));
   useEffect(() => {
     if (!drawn) return;
-    return handleModelPickerRequests(sessionId, () => {
-      openedByChipRef.current = false;
-      changeOpen(true);
-    });
+    return handleModelPickerRequests(sessionId, () => changeOpen(true));
   }, [changeOpen, drawn, sessionId]);
   // Held from mount, so opening never waits for a read that checks a subscription's connection.
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -914,6 +920,7 @@ function ModelQuickPicker({
   };
 
   const reasoningLabel = t("bottomActionRow.reasoning");
+  const modelLabel = reasoningAvailable ? `${vendorModel} · ${reasoningLabel}: ${currentLabel}` : vendorModel;
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       {refusal === null || open ? null : (
@@ -923,36 +930,24 @@ function ModelQuickPicker({
         <button
           type="button"
           data-testid="iab-status-model"
-          // The visible text is the model alone, so the vendor would be lost to anyone who cannot hover for the tooltip. The accessible name
-          // carries the whole route; it still contains the visible text, so name-in-label holds and voice control can still say the model.
-          aria-label={vendorModel}
-          onClick={() => { openedByChipRef.current = false; }}
-          className="inline-flex min-w-4 shrink items-center gap-1 text-left transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
-          title={vendorModel}
+          aria-label={modelLabel}
+          title={modelLabel}
+          className={`inline-flex shrink items-center gap-1 text-left transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${reasoningAvailable ? "min-w-10" : "min-w-4"}`}
         >
           <Brain className="h-3 w-3 shrink-0 text-input-bar-placeholder" aria-hidden="true" />
           <span className="min-w-0 truncate">{displayModel}</span>
+          {reasoningAvailable && (
+            <span
+              data-testid="iab-status-reasoning"
+              data-level={level}
+              aria-hidden="true"
+              className={`inline-flex shrink-0 ${level > 0 ? "text-input-bar-action" : "text-input-bar-placeholder"}`}
+            >
+              <ReasoningGauge level={level} />
+            </span>
+          )}
         </button>
       </PopoverTrigger>
-      {reasoningAvailable ? (
-        <button
-          type="button"
-          ref={chipRef}
-          data-testid="iab-status-reasoning"
-          data-level={level}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          aria-label={`${reasoningLabel}: ${currentLabel}`}
-          title={`${reasoningLabel}: ${currentLabel}`}
-          onClick={() => {
-            openedByChipRef.current = !open;
-            changeOpen(!open);
-          }}
-          className={`flex shrink-0 cursor-pointer items-center transition-colors duration-(--motion-fast) ease-standard hover:text-input-bar-action focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${level > 0 ? "text-input-bar-action" : "text-input-bar-placeholder"}`}
-        >
-          <ReasoningGauge level={level} />
-        </button>
-      ) : null}
       <PopoverContent
         align="end"
         side="top"
@@ -960,9 +955,6 @@ function ModelQuickPicker({
         aria-label={t("modelPicker.models")}
         className="flex max-h-(--radix-popover-content-available-height) w-[min(37.5rem,var(--radix-popover-content-available-width))] flex-col overflow-y-auto p-0"
         data-testid="model-quick-picker"
-        onInteractOutside={(event) => {
-          if (chipRef.current?.contains(event.target as Node)) event.preventDefault();
-        }}
         onCloseAutoFocus={(event) => {
           const section = sectionAfterCloseRef.current;
           sectionAfterCloseRef.current = null;
@@ -970,11 +962,7 @@ function ModelQuickPicker({
             event.preventDefault();
             if (!requestSettingsSection({ tab: "llm", section })) onOpenModelSettings();
             setLeaving(false);
-            return;
           }
-          if (!openedByChipRef.current) return;
-          event.preventDefault();
-          chipRef.current?.focus();
         }}
       >
         {settings ? (
@@ -1019,129 +1007,46 @@ function stripVendorPrefix(vendorModel: string): string {
   return vendorModel.slice(idx + marker.length);
 }
 
-/** The fixed-size help trigger shares its label with the tooltip. */
-/** The guide names the concrete action of Enter and Alt+Enter. While a turn runs they follow the busy Enter mode, one
- * steering and the other queueing; while idle (`busyEnterMode` absent) the composer sends on both, so one Send row
- * lists both keys. */
-export function ShortcutsButton({ open, onOpenChange, children, busyEnterMode }: {
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  children?: ReactNode;
-  busyEnterMode?: "steer" | "queue" | undefined;
-} = {}) {
+/** Keep the task hook mounted even without a button so Ctrl+B still targets this composer. */
+export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0]) {
   const { t } = useTranslation();
-  const sendRows = busyEnterMode === undefined
-    ? <ShortcutRow id="composer.send" alsoId="composer.sendOtherMode" label={t("bottomActionRow.shortcutSend")} />
-    : <>
-        <ShortcutRow id="composer.send"
-          label={t(busyEnterMode === "steer" ? "composerBusyEnter.steerAction" : "composerBusyEnter.queueAction")} />
-        <ShortcutRow id="composer.sendOtherMode"
-          label={t(busyEnterMode === "steer" ? "composerBusyEnter.queueAction" : "composerBusyEnter.steerAction")} />
-      </>;
-  const label = t(children ? "bottomActionRow.shortcutsAndCommands" : "bottomActionRow.shortcuts");
-  return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              data-testid="composer-shortcuts-button"
-              aria-label={label}
-              className="text-input-bar-action hover:bg-input-bar-subtle hover:text-input-bar-action"
-            >
-              <HelpCircle className="h-3.5 w-3.5" />
-            </Button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="top">{label}</TooltipContent>
-      </Tooltip>
-
-      <PopoverContent align="end" className="w-56 p-2" aria-label={label} data-testid="composer-shortcuts-popover">
-        <div className="px-1 pb-1.5 text-caption font-medium text-muted-foreground">{label}</div>
-        <div className="flex flex-col gap-0.5">
-          {sendRows}
-          <ShortcutRow id="composer.newline" label={t("bottomActionRow.shortcutNewline")} />
-          <ShortcutRow id="composer.sendNow" label={t("bottomActionRow.shortcutSendNow")} />
-          <ShortcutRow id="composer.stop" label={t("bottomActionRow.shortcutStop")} />
-          <ShortcutRow id="app.commandPalette" label={t("bottomActionRow.shortcutPalette")} />
-          {children}
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-export function ComposerShellTasksHelp({ busyEnterMode, ...props }: Parameters<typeof useShellTasks>[0] & {
-  busyEnterMode?: "steer" | "queue" | undefined;
-}) {
-  const { t } = useTranslation();
+  const statusId = useId();
   const { open, handleOpenChange, list, actionError, working, handleAction, refresh, loadOutput } = useShellTasks(props);
   const tasks = list && list.status !== "failed" ? list.tasks : null;
-  const backgroundCount = tasks?.filter((task) => task.status === "running" && task.backgrounded).length ?? 0;
-  let status = t("shellTasks.listLoading");
-  if (list?.status === "failed") status = t("shellTasks.listFailed");
+  const hasDesktopTasks = useHasShellTasks(props.api.shellTasks);
+  // Preserve access to other conversations and to hosts with only on-demand lists.
+  if (!open && props.api.shellTasks && (!list || (list.status === "ready" && !list.tasks.length && hasDesktopTasks === false))) return null;
+
+  const title = t("shellTasks.title");
+  const running = tasks?.filter((task) => task.status === "running").length ?? 0;
+  let status = list?.status === "failed" ? t("shellTasks.listFailed") : t("shellTasks.listLoading");
   if (tasks) {
-    const runningCount = tasks.filter((task) => task.status === "running").length;
-    status = runningCount > 0 ? t("shellTasks.runningCount", { count: runningCount }) : t("shellTasks.noneRunning");
+    status = running ? t("shellTasks.runningCount", { count: running }) : t("shellTasks.noneRunning");
+    if (!tasks.length && hasDesktopTasks) status = `${t("shellTasks.thisConversation")} · ${status}`;
     if (list?.status === "stale") status = `${status} ${t("shellTasks.listStale")}`;
   }
   return (
-    <>
-    {props.api.shellTasks && backgroundCount > 0 && <Button variant="ghost" size="sm"
-      aria-expanded={open} onClick={() => handleOpenChange(!open)}>{t("shellTasks.runningCount", { count: backgroundCount })}</Button>}
-    <ShortcutsButton open={open} onOpenChange={handleOpenChange} busyEnterMode={busyEnterMode}>
-      <div className="mt-1 min-w-0 border-t border-border pt-1">
-        <ShortcutRow id="composer.backgroundCommand" label={t("shellTasks.moveBackground")} />
-        <ComposerCommandDisclosure status={status}>
-          {props.api.shellTasks
-            ? <ShellTasksScope api={props.api.shellTasks} sessionId={props.sessionId} open={open}
-                tasks={tasks ?? []} working={working} handleAction={handleAction} refresh={refresh} loadOutput={loadOutput} />
-            : tasks && <ShellTaskCommands tasks={tasks} working={working} handleAction={handleAction} loadOutput={loadOutput} />}
-        </ComposerCommandDisclosure>
-        {actionError && <p role="alert" className="px-1 text-caption text-destructive">{t("shellTasks.unavailable")}</p>}
-      </div>
-    </ShortcutsButton>
-    </>
-  );
-}
-
-function ComposerCommandDisclosure({ status, children }: { status: string; children: ReactNode }) {
-  const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
-  const statusId = useId();
-  const contentId = useId();
-  const title = t("shellTasks.title");
-  return (
-    <div className="space-y-2 px-1 text-caption">
-      <button type="button" className="group flex w-full items-center gap-1 rounded text-left focus-visible:ring-1 focus-visible:ring-input-bar-focus"
-        aria-expanded={expanded} aria-controls={contentId} aria-label={title} aria-describedby={statusId}
-        onClick={() => setExpanded(!expanded)}>
-        <ChevronRight className="size-3 shrink-0 group-aria-expanded:rotate-90" aria-hidden="true" />
-        <span>{title} · <span id={statusId} aria-live="polite">{status}</span></span>
-      </button>
-      <div id={contentId} hidden={!expanded}>{children}</div>
-    </div>
-  );
-}
-
-/** One composer key, read from the shortcut registry so a rebind shows here too. */
-/** One guide row: an action and its key, or two keys when both do the same thing. */
-function ShortcutRow({ id, alsoId, label }: { id: ShortcutId; alsoId?: ShortcutId; label: string }) {
-  const hint = useShortcutHint(id);
-  const alsoHint = useShortcutHint(alsoId ?? id);
-  const keys = [hint, alsoId === undefined ? null : alsoHint].filter((key): key is string => key !== null);
-  return (
-    <div className="flex items-center justify-between gap-3 rounded px-1 py-0.5 text-caption"
-      data-shortcut-ids={alsoId === undefined ? id : `${id} ${alsoId}`}>
-      <span className="text-foreground" data-testid="composer-shortcut-label">{label}</span>
-      <span className="inline-flex items-center gap-1">
-        {keys.map((k) => (
-          <Kbd key={k}>{k}</Kbd>
-        ))}
-      </span>
-    </div>
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>
+        <Button type="button" variant="ghost" size="sm" data-testid="composer-shell-tasks-button"
+          className="shrink-0 gap-1 px-1 text-caption text-muted-foreground" aria-label={title}
+          aria-describedby={open ? statusId : undefined} title={list ? status : title}>
+          <Terminal className="size-3.5" aria-hidden="true" />
+          {!!tasks?.length && <span>{t("shellTasks.shortTitle")}{running > 0 && ` ${running}`}</span>}
+          {(list?.status === "failed" || list?.status === "stale") && <TriangleAlert className="size-3.5 text-warning" aria-hidden="true" />}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" side="top" aria-label={title} aria-describedby={statusId}
+        className="max-h-(--radix-popover-content-available-height) w-80 max-w-[calc(100vw-1rem)] space-y-2 overflow-y-auto p-3 text-caption"
+        data-testid="composer-shell-tasks-popover">
+        <h3 className="font-medium">{title}</h3>
+        <p id={statusId} role="status" className="text-muted-foreground">{status}</p>
+        {props.api.shellTasks
+          ? <ShellTasksScope api={props.api.shellTasks} sessionId={props.sessionId} open={open}
+              tasks={tasks} working={working} handleAction={handleAction} refresh={refresh} loadOutput={loadOutput} />
+          : tasks && <ShellTaskCommands tasks={tasks} working={working} handleAction={handleAction} loadOutput={loadOutput} />}
+        {actionError && <p role="alert" className="text-destructive">{t("shellTasks.unavailable")}</p>}
+      </PopoverContent>
+    </Popover>
   );
 }

@@ -368,7 +368,7 @@ describe("SideChatView — New button gating during streaming", () => {
     await act(async () => { reply.resolve({ ok: true, result: {} }); });
   });
 
-  it("opens one help trigger by keyboard and stops a command in the side session", async () => {
+  it("opens commands directly by keyboard and stops a command in the side session", async () => {
     const { api, acceptTurn, spies } = makeApi();
     api.chatListShellTasks = vi.fn(async () => []);
     api.chatControlShellTask = vi.fn<AveApi["chatControlShellTask"]>(async () => ({ ok: true, shellId: "main-command" }));
@@ -382,18 +382,15 @@ describe("SideChatView — New button gating during streaming", () => {
     await acceptTurn(1);
 
     const { view } = sideComposer();
-    const trigger = view.getByTestId("composer-shortcuts-button");
-    expect.soft(view.queryByTestId("shell-tasks-trigger")).not.toBeInTheDocument();
-    expect(trigger.nextElementSibling).toBe(view.getByTestId("composer-cancel-button").parentElement);
+    const row = within(view.getByTestId("side-chat-action-row"));
+    const trigger = row.getByRole("button", { name: t("shellTasks.title") });
+    expect(row.queryByTestId("composer-shortcuts-button")).not.toBeInTheDocument();
     trigger.focus();
     await user.keyboard("{Enter}");
-    const help = within(await screen.findByTestId("composer-shortcuts-popover"));
-    const disclosure = help.getByRole("button", { name: t("shellTasks.title") });
-    expect(disclosure).toHaveFocus();
-    await user.keyboard("{Enter}");
-    expect(await help.findByText("wait-for-side-work")).toBeVisible();
-    await user.keyboard("{Tab}");
-    const stop = help.getByRole("button", { name: t("shellTasks.stop") });
+    const panel = within(await screen.findByTestId("composer-shell-tasks-popover"));
+    expect(await panel.findByText("wait-for-side-work")).toBeVisible();
+    const stop = panel.getByRole("button", { name: t("shellTasks.stop") });
+    if (document.activeElement !== stop) await user.keyboard("{Tab}");
     expect(stop).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(spies.listShellTasks).toHaveBeenCalledWith("side-1");
@@ -402,14 +399,32 @@ describe("SideChatView — New button gating during streaming", () => {
     expect(api.chatControlShellTask).not.toHaveBeenCalled();
   });
 
-  it("opens shortcuts before a side session exists without listing commands", async () => {
+  it("omits shortcut help and command controls until a side session exists", () => {
     const { api, spies } = makeApi();
     renderView(api);
-    fireEvent.click(sideComposer().view.getByRole("button", { name: t("bottomActionRow.shortcuts") }));
-    const help = within(await screen.findByTestId("composer-shortcuts-popover"));
-    expect(help.getByText(t("bottomActionRow.shortcutSend"))).toBeVisible();
-    expect(help.queryByLabelText(t("shellTasks.title"))).not.toBeInTheDocument();
+    const { view } = sideComposer();
+    expect(view.queryByTestId("composer-shortcuts-button")).not.toBeInTheDocument();
+    expect(view.queryByTestId("composer-shell-tasks-button")).not.toBeInTheDocument();
     expect(spies.listShellTasks).not.toHaveBeenCalled();
+  });
+
+  it("shows the side session's active command count in its action row before opening the list", async () => {
+    const { api, acceptTurn, spies } = makeApi();
+    vi.stubGlobal("aveApi", { shellTasks: { list: vi.fn(async () => []), stop: vi.fn() } });
+    spies.listShellTasks.mockResolvedValue([{
+      shellId: "side-command", command: "wait-for-side-work", startedAt: "", status: "running",
+      backgrounded: true, canBackground: false, canStop: true, output: "", outputTruncated: false,
+    }]);
+    renderView(api);
+    await startTurn();
+    await acceptTurn(1);
+    const row = within(sideComposer().view.getByTestId("side-chat-action-row"));
+    const trigger = await row.findByRole("button", { name: t("shellTasks.title") });
+    await waitFor(() => expect(trigger).toHaveAccessibleDescription(t("shellTasks.runningCount", { count: 1 })));
+    expect(trigger).toHaveTextContent(t("shellTasks.shortTitle"));
+    expect(trigger).toHaveTextContent("1");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(spies.listShellTasks).toHaveBeenCalledWith("side-1");
   });
 
   it("sends Ctrl+B command controls through the side conversation API", async () => {
@@ -976,7 +991,7 @@ describe("SideChatView — the main composer's input system", () => {
     expect(textarea.value).toBe("한글");
   });
 
-  it.each(["rail", "pane"] as const)("keeps Stop visible while a %s turn runs with a draft", async surface => {
+  it.each(["rail", "pane"] as const)("switches the %s turn control from Stop to Send for an attachment or text", async surface => {
     const { api, emit, acceptTurn } = makeApi();
     const boundSurface = surface === "pane"
       ? { kind: "terminal" as const, tabId: "terminal:fixture", name: "Shell", detail: null, detailTitle: null }
@@ -994,8 +1009,14 @@ describe("SideChatView — the main composer's input system", () => {
     await acceptTurn(1);
     emit({ type: "text_delta", text: "working…", streamId: 1 });
     expect(view.getByTestId("composer-cancel-button")).toBeVisible();
-    fireEvent.change(textarea, { target: { value: "next question" } });
+    pasteComposerImage(textarea);
+    await view.findByTestId("attachment-chip");
+    expect(view.queryByTestId("composer-cancel-button")).toBeNull();
+    expect(view.getByTestId("composer-send-button")).toBeVisible();
+    fireEvent.click(view.getByTestId("attachment-chip-remove"));
     expect(view.getByTestId("composer-cancel-button")).toBeVisible();
+    fireEvent.change(textarea, { target: { value: "next question" } });
+    expect(view.queryByTestId("composer-cancel-button")).toBeNull();
     expect(view.getByTestId("composer-send-button")).toBeVisible();
 
     emit({ type: "done", streamId: 1 });

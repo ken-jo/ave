@@ -1,8 +1,9 @@
 /** Native command menus cannot filter typed input; typing / still opens the separate inline filter menu. */
 import { isRemoteMainWindow, refusedFromAfar } from "../utils/main-window-role.js";
-import { useCallback, useEffect, useRef } from "react";
-import { Command as CommandIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Command as CommandIcon, Paperclip, Plus } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../../components/ui/dropdown-menu.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import type { PluginEntry } from "../types.js";
 import type { RolePreset } from "../../../data/role-presets.js";
@@ -35,6 +36,12 @@ export interface SlashPickerProps {
   /** Controlled open state — raised externally (e.g. Cmd/Ctrl+K). */
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** At narrow widths the Add button also anchors the native command menu. */
+  compactAttachment?: {
+    onAttach: () => void | Promise<void>;
+    disabled: boolean;
+    label: string;
+  };
 }
 
 export function SlashPicker({
@@ -49,20 +56,17 @@ export function SlashPicker({
   loadCustomCommands,
   open,
   onOpenChange,
+  compactAttachment,
 }: SlashPickerProps) {
   const { t } = useTranslation();
+  const [addOpen, setAddOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const showMenu = useNativeMenu();
 
   const openMenu = useCallback(async () => {
+    setAddOpen(false);
     // A menu of the system opens at the computer itself; typing "/" lists the commands here.
     if (refusedFromAfar()) return onOpenChange(false);
-    const anchor = triggerRef.current?.getBoundingClientRect();
-    // The trigger is the button being clicked, and ⌘K raises that same button,
-    // so there is no path where the rect is missing. If it ever is, the composer
-    // went away under us: opening nothing is right, drawing the menu in the
-    // window's corner is not.
-    if (!anchor) return;
     try {
       // Read at click time rather than held open in every mounted composer: the menu is built and popped in one call, so what it
       // draws is what is connected now, and a tile that never opens it pays nothing.
@@ -85,7 +89,9 @@ export function SlashPicker({
         onRunMcpPrompt,
         onRunPluginPrompt,
       });
-      // The menu drops from the button's bottom-left, the way the panel did.
+      // The composer can resize or unmount while loading. Use the visible trigger in either layout.
+      const anchor = triggerRef.current?.getBoundingClientRect();
+      if (!anchor) return;
       const shown = await showMenu({ x: anchor.left, y: anchor.bottom }, sections);
       if (!shown) console.error("[ave] composer menu was refused; nothing opened");
     } catch (err) {
@@ -107,6 +113,8 @@ export function SlashPicker({
     onInsert,
     onSelectPlugin,
     onRunMcpPrompt,
+    onRunPluginPrompt,
+    loadCustomCommands,
     showMenu,
     onOpenChange,
   ]);
@@ -128,7 +136,51 @@ export function SlashPicker({
   }, [open, openMenu]);
 
   const paletteHint = useShortcutHint("app.commandPalette") ?? "";
+  if (addOpen && !compactAttachment) setAddOpen(false);
   if (isRemoteMainWindow()) return null;
+  if (compactAttachment) {
+    const { onAttach, disabled, label } = compactAttachment;
+    return (
+      <DropdownMenu open={addOpen} onOpenChange={setAddOpen}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            ref={triggerRef}
+            variant={addOpen ? "default" : "outline"}
+            size="icon-sm"
+            className="rounded-full"
+            aria-label={t("inputActionBar.addActions")}
+            data-testid="iab-add-button"
+          >
+            <Plus className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side="top"
+          align="start"
+          sideOffset={5}
+          className="max-h-(--radix-dropdown-menu-content-available-height) max-w-[min(18rem,var(--radix-dropdown-menu-content-available-width))] overflow-y-auto"
+        >
+          <DropdownMenuItem
+            className="gap-2 data-[disabled]:text-muted-foreground"
+            disabled={disabled}
+            title={label}
+            onSelect={() => void onAttach()}
+            data-testid="iab-attach-button"
+          >
+            <Paperclip className="size-4 shrink-0" />
+            <span>
+              {t("inputActionBar.attachFile")}
+              {disabled && <span className="block text-dense">{label}</span>}
+            </span>
+          </DropdownMenuItem>
+          <DropdownMenuItem className="gap-2" onSelect={() => void openMenu()} data-testid={TEST_IDS.slashPickerTrigger}>
+            <CommandIcon className="size-4 shrink-0" />
+            {t("inputActionBar.commandsAndRoles")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
   return (
     <Tooltip>
       <TooltipTrigger asChild>

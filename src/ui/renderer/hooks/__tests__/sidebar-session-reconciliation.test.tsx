@@ -13,6 +13,8 @@ import { deferred } from "../../../../../test/renderer/helpers.js";
 import { sessionRow } from "../../../../../test/renderer/mock-ave-api.js";
 import { SidebarPreviewProvider } from "../../components/SidebarPreview.js";
 import { ProjectTree, type ConversationRowActions } from "../../components/sidebar/ProjectTree.js";
+import { ComposerShellTasksHelp } from "../../components/InputActionBar.js";
+import { useAllShellTasks } from "../use-background-shell-tasks.js";
 import { TREE_RECENT_LIMIT } from "../../components/sidebar/project-tree-model.js";
 import type { AveApi } from "../../types.js";
 import { useSessionList } from "../use-sessions.js";
@@ -146,4 +148,64 @@ it("renders an archived ancestor returned as context above its running child", (
   expect(parentRow).toHaveAttribute("aria-expanded", "true");
   expect(Number(childRow.getAttribute("aria-level"))).toBe(Number(parentRow.getAttribute("aria-level")) + 1);
   expect(childRow).toHaveAttribute("data-responding", "true");
+});
+
+it("shares the desktop poll across trees and command panels without polling from the footer", async () => {
+  vi.useFakeTimers();
+  const task = {
+    shellId: "shell", sessionId: parent.id, command: "example", startedAt: "", status: "running" as const,
+    backgrounded: true, canBackground: false, canStop: true, output: "", outputTruncated: false,
+  };
+  const list = vi.fn().mockResolvedValue([]).mockResolvedValueOnce([task])
+    .mockResolvedValueOnce([{ ...task, status: "exited" }]);
+  const shellTasks = { list, stop: vi.fn() };
+  vi.stubGlobal("aveApi", { shellTasks });
+  const api = { chatListShellTasks: vi.fn(async () => []), chatControlShellTask: vi.fn(), shellTasks };
+  const actions: ConversationRowActions = {
+    isArchived: () => false, isUnread: () => false, isResponding: () => false,
+    onRename: vi.fn(), onSetArchived: vi.fn(), onSetUnread: vi.fn(), onShare: vi.fn(), onCopy: vi.fn(), onDelete: vi.fn(),
+  };
+  function mountTree() {
+    return render(<I18nProvider locale="en" setLocale={() => {}}><TooltipProvider><SidebarPreviewProvider>
+      <ProjectTree selectedProject={PROJECT} projects={[PROJECT]}
+        projectName={(project) => project.projectName} isProjectExpanded={() => true} onSetProjectExpanded={vi.fn()}
+        addFlow={{ pendingWarning: null, addProject: vi.fn(async () => {}), confirmAddProject: vi.fn(async () => {}), cancelPendingFolder: vi.fn() }}
+        sessions={[parent]} hiddenRoots={{}} surfaces={[]} bindingsLoaded sessionsLoaded currentSessionId="elsewhere"
+        conversationSurfaceVisible conversationActions={actions} onRemoveProject={vi.fn()} suggestionsPendingCount={0} />
+    </SidebarPreviewProvider></TooltipProvider></I18nProvider>);
+  }
+  try {
+    const footer = render(<ComposerShellTasksHelp api={api} sessionId="elsewhere" composerRef={{ current: null }} />);
+    const trigger = () => footer.queryByTestId("composer-shell-tasks-button");
+    expect(list).not.toHaveBeenCalled();
+    const first = mountTree();
+    const second = mountTree();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(first.getAllByLabelText("Running in background")).toHaveLength(2);
+    expect(trigger()).toBeVisible();
+    first.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(second.queryByLabelText("Running in background")).toBeNull();
+    expect(trigger()).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(trigger()).toBeNull();
+    const a = renderHook(() => useAllShellTasks(shellTasks));
+    const b = renderHook(() => useAllShellTasks(shellTasks));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(list).toHaveBeenCalledTimes(5);
+    expect(a.result.current).toBe(b.result.current);
+    a.unmount();
+    second.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(list).toHaveBeenCalledTimes(6);
+    b.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(list).toHaveBeenCalledTimes(6);
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

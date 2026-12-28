@@ -14,7 +14,7 @@ import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZon
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
 import { registerComposerTarget } from "../preview/composer-targets.js";
 import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
-import { AttachButton, ComposerShellTasksHelp, ShortcutsButton, TurnControlButton } from "./InputActionBar.js";
+import { AttachButton, ComposerShellTasksHelp, TurnControlButton } from "./InputActionBar.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
@@ -523,8 +523,6 @@ function SideChatSession({
     chatSubmitBlocked: approvalHead !== null,
 
   });
-  // Enter follows the busy Enter mode only while a turn runs; the shortcut guide names that action.
-  const busyEnterModeNow = composerStreaming ? busyEnterMode : undefined;
 
   const handleBottomSend = useCallback(() => {
     // The click is the gesture: capture its one-shot keyboard intent now.
@@ -753,7 +751,7 @@ function SideChatSession({
             })}
           />
           {draftImagesRejectedByModel && llmModel !== undefined && <ComposerVisionUnsupportedHint llmModel={llmModel} />}
-          {/* Compact action row: the shared attach + shortcuts + turn control,
+          {/* Compact action row: the shared attach + shell tasks + turn control,
               without the main dock's slash picker, persona, and status sub-row —
               those act on the main loop (its commands, its persona, its context
               budget), which the side loop does not share. */}
@@ -779,9 +777,7 @@ function SideChatSession({
               }
             />
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              {sessionId
-                ? <ComposerShellTasksHelp api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} busyEnterMode={busyEnterModeNow} />
-                : <ShortcutsButton busyEnterMode={busyEnterModeNow} />}
+              {sessionId && <ComposerShellTasksHelp api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} />}
               <TurnControlButton
                 isBusy={composerStreaming}
                 hasDraft={hasDraft}

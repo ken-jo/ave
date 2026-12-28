@@ -175,14 +175,13 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number,
     onCancel: vi.fn(),
   };
   const rowProps: RowProps = {
-    ringSlot: <span data-testid="ring-slot" />,
     enableThinkingChat: false,
     onToggleThinking: vi.fn(),
     statusRow: defaultStatusRow,
     onOpenModelSettings: vi.fn(),
   };
   const rowKeys = new Set<string>([
-    "sessionId", "statusRow", "ringSlot", "tasksSlot", "goalSlot", "onOpenModelSettings", "onOpenPermissions", "onOpenApprovalQueue",
+    "sessionId", "statusRow", "tasksSlot", "goalSlot", "onOpenModelSettings", "onOpenPermissions", "onOpenApprovalQueue",
     "enableThinkingChat", "reasoningAvailable", "onToggleThinking",
   ]);
   for (const [key, value] of Object.entries(overrides)) {
@@ -196,7 +195,7 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number,
           <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} />
         </ConversationModelContext.Provider>
       </div>
-      <ComposerSandboxRow statusRow={rowProps.statusRow} />
+      <ComposerSandboxRow statusRow={rowProps.statusRow} ringSlot={<span data-testid="ring-slot" />} />
     </TooltipProvider>,
   );
 }
@@ -235,13 +234,11 @@ describe("InputActionBar (unified bar)", () => {
     expect(leading.querySelector("[data-testid='ring-slot']")).toBeNull();
   });
 
-  it("trailing cluster order is [?] → [send], after the status controls", () => {
+  it("trailing cluster contains only the turn control", () => {
     const { getByTestId } = renderBar();
     const trailing = getByTestId("iab-trailing");
-    const help = trailing.querySelector("[data-testid='composer-shortcuts-button']");
-    const send = trailing.querySelector("[data-testid='composer-send-button']");
-    expect(help && send).toBeTruthy();
-    expect(help!.compareDocumentPosition(send!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(trailing.querySelectorAll("button")).toHaveLength(1);
+    expect(trailing).toContainElement(getByTestId("composer-send-button"));
     expect(trailing.querySelector("[data-testid='thinking-button']")).toBeNull();
     const statusRow = getByTestId("iab-status-row");
     expect(statusRow.querySelector("[data-testid='iab-status-reasoning']")).toBeTruthy();
@@ -343,30 +340,27 @@ describe("InputActionBar (unified bar)", () => {
     expect(onCancel).not.toHaveBeenCalled();
   });
 
-  it("offers both Send and Stop when the running composer has a draft", () => {
+  it("shows only Send when the running composer has a draft", () => {
     const onCancel = vi.fn();
     const onSend = vi.fn();
-    const { getByTestId } = renderBar({
+    const { getByTestId, queryByTestId } = renderBar({
       isBusy: true,
       hasDraft: true,
       isSendDisabled: false,
       onCancel,
       onSend,
     });
-    const stop = getByTestId("composer-cancel-button");
+    expect(queryByTestId("composer-cancel-button")).toBeNull();
     fireEvent.click(getByTestId("composer-send-button"));
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
-    fireEvent.click(stop);
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(onSend).toHaveBeenCalledTimes(1);
   });
 
-  it("disables mid-turn Send with its reason as the tooltip, and leaves Stop alone", () => {
+  it("keeps the reason on disabled Send without substituting Stop", () => {
     const onCancel = vi.fn();
     const onSend = vi.fn();
     const reason = "too long: 8,001 / 8,000";
-    const { getByTestId } = renderBar({
+    const { getByTestId, queryByTestId } = renderBar({
       isBusy: true,
       hasDraft: true,
       isSendDisabled: false,
@@ -381,7 +375,8 @@ describe("InputActionBar (unified bar)", () => {
     expect(send.parentElement).toHaveAttribute("title", reason);
     fireEvent.click(send);
     expect(onSend).not.toHaveBeenCalled();
-    expect(getByTestId("composer-cancel-button")).toBeEnabled();
+    expect(queryByTestId("composer-cancel-button")).toBeNull();
+    expect(onCancel).not.toHaveBeenCalled();
   });
 
   it("keeps the same Send button when the draft crosses the limit, so the send/stop crossfade does not replay", () => {
@@ -413,16 +408,6 @@ describe("InputActionBar (unified bar)", () => {
     expect(send.querySelector("kbd")).toBeNull();
     expect(send.querySelector("svg")).not.toBeNull();
     expect(send.getAttribute("aria-label")).toBeTruthy();
-  });
-
-  it("opens the shortcuts popover listing the composer shortcuts on click", async () => {
-    const { getByTestId } = renderBar();
-    fireEvent.click(getByTestId("composer-shortcuts-button"));
-    await waitFor(() => {
-      const popover = getByTestId("composer-shortcuts-popover");
-      expect(popover.textContent).toContain("전송");
-      expect(popover.textContent).toContain("줄바꿈");
-    });
   });
 
   it("the command button opens ONE native menu whose first entry is the persona submenu", async () => {
@@ -480,12 +465,10 @@ describe("InputActionBar (unified bar)", () => {
     expect(row.querySelector("[role=status]")).toBeNull();
     expect(getByTestId("iab-status-model").textContent).toContain("gpt-5.4");
     expect(getByTestId("iab-status-model").querySelector("svg")).toBeTruthy();
-    // The TokenProgressRing widget now lives in the status row.
     const ringHost = getByTestId("iab-status-ring");
-    expect(ringHost.querySelector("[data-testid='ring-slot']")).toBeTruthy();
-    // …positioned BEFORE the permission cell (reversed row: ring is leftmost).
-    const permission = getByTestId("iab-status-permission");
-    expect(permission.compareDocumentPosition(ringHost) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(getByTestId("iab-sandbox-row")).toContainElement(ringHost);
+    expect(row).not.toContainElement(ringHost);
+    expect(ringHost.querySelector('[data-testid="ring-slot"]')).toBeTruthy();
   });
 
   it.each(["darwin", "linux", "win32"] as const)("uses platform-specific composer badge visibility for an isolated shell on %s", (platform) => {
@@ -520,11 +503,12 @@ describe("InputActionBar (unified bar)", () => {
     expect(model.textContent).toContain("gpt-5.4");
     expect(model.textContent).not.toContain("OpenAI");
     // Hover and screen reader still get the model route.
-    expect(model.getAttribute("title")).toBe("OpenAI · gpt-5.4");
-    expect(model.getAttribute("aria-label")).toBe("OpenAI · gpt-5.4");
+    const label = `OpenAI · gpt-5.4 · ${t("bottomActionRow.reasoning")}: ${t("bottomActionRow.reasoningNone")}`;
+    expect(model).toHaveAttribute("title", label);
+    expect(model).toHaveAccessibleName(label);
   });
 
-  it("keeps task, mode and model controls on one line before help at the minimum width", async () => {
+  it("keeps task, mode and model controls on one line before send at the minimum width", async () => {
     getSettings.mockResolvedValue({
       llm: {
         provider: "openai",
@@ -566,7 +550,7 @@ describe("InputActionBar (unified bar)", () => {
     const row = getByTestId("iab-status-row");
     const warning = getByTestId("sandbox-off-status");
     const actionBar = getByTestId("input-action-bar");
-    const help = getByTestId("composer-shortcuts-button");
+    expect(actionBar.querySelector('[data-testid="composer-shortcuts-button"]')).toBeNull();
     const send = getByTestId("composer-send-button");
     expect(actionBar).toContainElement(row);
     expect(actionBar.closest('[data-testid="composer-frame"]')).toHaveStyle({ width: `${MAIN_WINDOW_MIN_WIDTH}px` });
@@ -578,16 +562,13 @@ describe("InputActionBar (unified bar)", () => {
     expect(taskChip).toHaveAccessibleName(expect.stringContaining(taskTitle));
     expect(mode).toHaveAccessibleName(mode.title);
     expect(plan).toHaveAccessibleName(expect.stringContaining("ChatGPT"));
-    expect(model).toHaveAccessibleName("OpenAI · gpt-5.4");
+    expect(model).toHaveAccessibleName(`OpenAI · gpt-5.4 · ${t("bottomActionRow.reasoning")}: ${t("bottomActionRow.reasoningNone")}`);
     for (const control of [taskChip, mode, plan, model]) {
       expect(row).toContainElement(control);
-      expect(control.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(control.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       control.focus();
       expect(control).toHaveFocus();
     }
-    // Each turn control sits in its tooltip wrapper (always rendered, so the button never remounts).
-    expect(help.nextElementSibling).toBe(send.parentElement);
-    expect(help).toHaveClass("shrink-0");
     expect(send).toHaveClass("shrink-0");
     expect(taskChip.parentElement).toBe(row);
     expect(taskChip).toHaveClass("min-w-10", "shrink");
@@ -597,7 +578,7 @@ describe("InputActionBar (unified bar)", () => {
     expect(row).toContainElement(getByTestId("session-goal-panel"));
     expect(row).toContainElement(getByTestId("iab-status-pending"));
     const badgeRow = getByTestId("iab-sandbox-row");
-    expect(badgeRow).toHaveClass("flex-nowrap", "whitespace-nowrap");
+    expect(badgeRow).toHaveClass("flex-wrap", "whitespace-nowrap");
     expect(actionBar.closest('[data-testid="composer-frame"]')?.nextElementSibling).toBe(badgeRow);
     expect(warning.parentElement?.parentElement).toBe(badgeRow);
     expect(warning.parentElement).toHaveClass("shrink-0");
@@ -624,13 +605,18 @@ describe("InputActionBar (unified bar)", () => {
     }
   });
 
-  it("draws no connection dot and no separator between the model chip and the reasoning bulb", () => {
-    const { getByTestId } = renderBar();
-    // Model chip and bulb sit at the row's own gap: no "·" in between, and nothing at all after the bulb.
+  it("keeps the bulb in the model button as a long name truncates", () => {
+    const display = "long-model-name".repeat(8);
+    const { getByTestId } = renderBar({ statusRow: { ...defaultStatusRow, vendorModel: `OpenAI · ${display}` } });
     const model = getByTestId("iab-status-model");
     const bulb = getByTestId("iab-status-reasoning");
-    expect(model.nextElementSibling).toBe(bulb);
-    expect(bulb.nextElementSibling).toBeNull();
+    expect(bulb.closest("button")).toBe(model);
+    expect(bulb).toHaveClass("shrink-0");
+    expect(bulb).toHaveAttribute("aria-hidden", "true");
+    expect(bulb).not.toHaveAttribute("tabindex");
+    expect(model.querySelector(".truncate")?.textContent).toBe(display);
+    expect(model.textContent).toBe(display);
+    expect(model).toHaveAccessibleName(expect.stringContaining(display));
   });
 
   it("renders the pending-approval count as a SEPARATE button before the permission cell", () => {
@@ -768,7 +754,7 @@ describe("permission card (status-row permission cell)", () => {
     const { getByTestId, findByTestId, queryByTestId } = render(
       <ApprovalSurfaceProvider value={{ notice } as unknown as ApprovalSurfaceContextValue}>
         <TooltipProvider>
-          <ComposerStatusRow ringSlot={<span />} enableThinkingChat={false} onToggleThinking={vi.fn()}
+          <ComposerStatusRow enableThinkingChat={false} onToggleThinking={vi.fn()}
             statusRow={{ ...defaultStatusRow, permissionMode: "strict" }} onOpenModelSettings={vi.fn()} />
         </TooltipProvider>
       </ApprovalSurfaceProvider>,
@@ -961,7 +947,7 @@ describe("model card (status-row model cell)", () => {
     expect(seen.size).toBe(rungs.length);
   });
 
-  it("the reasoning chip is a second way into the same card, and goes with reasoning", async () => {
+  it("opens the model card from its bulb and omits both bulb and level for unsupported models", async () => {
     const onOpenModelSettings = vi.fn();
     const { getByTestId, findByTestId, queryByTestId, unmount } = renderBar({ onOpenModelSettings, enableThinkingChat: true });
     const chip = getByTestId("iab-status-reasoning");
@@ -969,7 +955,10 @@ describe("model card (status-row model cell)", () => {
     // The level is drawn, not spelled: the gauge fill has to track the level, and the word must not come back as visible text beside it.
     expect(getByTestId("iab-reasoning-gauge")).toBeTruthy();
     expect(chip.textContent).toBe("");
-    expect(chip.getAttribute("aria-label")).toContain(":");
+    const model = getByTestId("iab-status-model");
+    expect(model).toHaveAccessibleName(expect.stringContaining(`${t("bottomActionRow.reasoning")}: `));
+    expect(model.getAttribute("aria-label")).toBe(model.title);
+    expect(model.title).not.toContain(t("bottomActionRow.reasoningNone"));
     fireEvent.click(chip);
     expect(await findByTestId("model-quick-picker")).toBeTruthy();
     expect(queryByTestId("reasoning-popover")).toBeNull();
@@ -977,7 +966,12 @@ describe("model card (status-row model cell)", () => {
     unmount();
     const without = renderBar({ onOpenModelSettings, reasoningAvailable: false });
     expect(without.queryByTestId("iab-status-reasoning")).toBeNull();
-    expect(without.getByTestId("iab-status-model")).toBeTruthy();
+    const unsupported = without.getByTestId("iab-status-model");
+    expect(unsupported).toHaveAccessibleName(defaultStatusRow.vendorModel);
+    expect(unsupported).toHaveAttribute("title", defaultStatusRow.vendorModel);
+    fireEvent.click(unsupported);
+    await without.findByTestId("model-quick-picker");
+    expect(without.queryByTestId("model-quick-picker-reasoning")).toBeNull();
   });
 
   const openPicker = async (view: ReturnType<typeof renderBar>) => {
@@ -1436,11 +1430,11 @@ describe("model card (status-row model cell)", () => {
     }
   });
 
-  it("returns focus to the reasoning chip that opened the card", async () => {
+  it("returns focus to the shared model button when its bulb opened the card", async () => {
     const view = renderBar({ enableThinkingChat: true });
     fireEvent.click(view.getByTestId("iab-status-reasoning"));
     fireEvent.keyDown(await view.findByTestId("model-quick-picker"), { key: "Escape" });
-    await waitFor(() => expect(view.getByTestId("iab-status-reasoning")).toHaveFocus());
+    await waitFor(() => expect(view.getByTestId("iab-status-model")).toHaveFocus());
   });
 
   it("returns focus to the chip on Escape", async () => {
@@ -1822,7 +1816,7 @@ describe("conversation shell route control", () => {
     route.routes.set("first", "host");
     const row = (sessionId: string) => (
       <TooltipProvider>
-        <ComposerStatusRow sessionId={sessionId} ringSlot={<span />} enableThinkingChat={false}
+        <ComposerStatusRow sessionId={sessionId} enableThinkingChat={false}
           onToggleThinking={vi.fn()} statusRow={defaultStatusRow} onOpenModelSettings={vi.fn()} />
       </TooltipProvider>
     );

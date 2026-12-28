@@ -25,10 +25,11 @@ test('idle: composer input-bar contains textarea only (no Send/Stop/Guide button
   await expect(buttonsInsideInputBar).toHaveCount(0);
 });
 
-test('idle: unified InputActionBar 가 TokenRing + Send 를 표시', async ({ mainWindow }) => {
+test('idle: usage is below the composer and Send is the only turn control', async ({ mainWindow }) => {
   const row = mainWindow.locator(MAIN + '[data-testid="input-action-bar"]');
   await expect(row).toBeVisible();
-  await expect(row.getByTestId("iab-status-ring")).toBeVisible();
+  await expect(mainWindow.locator(MAIN).getByTestId("iab-sandbox-row").getByTestId("iab-status-ring")).toBeVisible();
+  await expect(row.getByTestId("composer-shortcuts-button")).toHaveCount(0);
 
   const sendBtn = mainWindow.locator(MAIN + '[data-testid="composer-send-button"]');
   await expect(sendBtn).toBeVisible();
@@ -88,7 +89,7 @@ test('InputActionBar: command → attach leading controls and reasoning status a
     'slash-picker-trigger',
     'iab-attach-button',
   ]);
-  await expect(mainWindow.locator('[data-testid="iab-status-reasoning"]')).toBeVisible();
+  await expect(mainWindow.getByTestId("iab-status-model").getByTestId("iab-status-reasoning")).toBeVisible();
 });
 
 test('큐 항목 수정 (더블클릭) — input 진입 + Enter commit', async ({ mainWindow }) => {
@@ -328,20 +329,16 @@ test(QUEUE_CASES[mode], async ({ app, mainWindow, t }, testInfo) => {
     await expect.poll(() => typeof finishInitialTurn).toBe("function");
     await expect(mainWindow.locator(MAIN + '[data-testid="composer-cancel-button"]')).toBeVisible();
     if (mode === "queue") {
-      // Mid-turn the composer keeps its one send control: no row of key hints or alternate send button. The shortcut
-      // guide is where Enter and Alt+Enter are named, by the concrete action each takes under the default steer mode.
+      // Enter and Alt+Enter are exercised below against the pending turn without opening a help popover.
       await expect(mainWindow.locator(`${MAIN}[data-testid^="composer-busy-enter"]`)).toHaveCount(0);
-      await mainWindow.locator(`${MAIN}[data-testid="composer-shortcuts-button"]`).click();
-      const guide = mainWindow.getByTestId("composer-shortcuts-popover");
-      const label = (id: string) => guide.locator(`[data-shortcut-ids~="${id}"] [data-testid="composer-shortcut-label"]`);
-      await expect(label("composer.send")).toHaveText(t("composerBusyEnter.steerAction"));
-      await expect(label("composer.sendOtherMode")).toHaveText(t("composerBusyEnter.queueAction"));
-      // Close with the trigger, not Escape: Escape mid-turn is also the stop key.
-      await mainWindow.locator(`${MAIN}[data-testid="composer-shortcuts-button"]`).click();
-      await expect(guide).toHaveCount(0);
-      await textarea.focus();
+      await expect(mainWindow.locator(MAIN).getByTestId("composer-shortcuts-button")).toHaveCount(0);
+      await expect(mainWindow.locator(MAIN).getByTestId("composer-send-button")).toHaveCount(0);
     }
     await textarea.fill(queuedText);
+    if (mode === "queue") {
+      await expect(mainWindow.locator(MAIN).getByTestId("composer-cancel-button")).toHaveCount(0);
+      await expect(mainWindow.locator(MAIN).getByTestId("composer-send-button")).toBeEnabled();
+    }
     await textarea.press(mode === "steer" ? "Enter" : "Alt+Enter");
     const queueRows = mainWindow.locator(MAIN + '[data-testid="message-queue-row-text"]');
     if (mode === "rapidQueue") {
