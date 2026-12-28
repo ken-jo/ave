@@ -3032,11 +3032,11 @@ describe("SettingsService appearance", () => {
 
   it("saves terminal behaviour field by field and refuses an invalid field without saving any", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    await service.patch({ appearance: { terminal: { scrollback: 20_000, cursorStyle: "bar" } } });
+    await service.patch({ appearance: { terminal: { scrollback: 20_000, cursorStyle: "bar", commandInput: "immediate" } } });
     await service.patch({ appearance: { terminal: { shell: "/opt/homebrew/bin/fish", copyOnSelect: true } } });
-    const saved = { scrollback: 20_000, cursorStyle: "bar", optionAsMeta: false, copyOnSelect: true, shell: "/opt/homebrew/bin/fish" };
+    const saved = { scrollback: 20_000, cursorStyle: "bar", optionAsMeta: false, copyOnSelect: true, commandInput: "immediate", shell: "/opt/homebrew/bin/fish" };
     expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("appearance").terminal).toEqual(saved);
-    for (const [patch, field] of [[{ scrollback: 50 }, "scrollback"], [{ cursorStyle: "beam" }, "cursorStyle"], [{ shell: "fish" }, "shell"], [{ optionAsMeta: 1 }, "optionAsMeta"]] as const) {
+    for (const [patch, field] of [[{ scrollback: 50 }, "scrollback"], [{ cursorStyle: "beam" }, "cursorStyle"], [{ shell: "fish" }, "shell"], [{ optionAsMeta: 1 }, "optionAsMeta"], [{ commandInput: true }, "commandInput"]] as const) {
       // A valid field sent with the invalid one is not saved either.
       await expect(service.patch({ appearance: { mode: "light", terminal: { copyOnSelect: false, ...patch } } } as never)).rejects.toThrow(`Invalid terminal setting: ${field}`);
     }

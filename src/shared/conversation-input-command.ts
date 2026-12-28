@@ -7,7 +7,10 @@ const InputText = z.string().max(CONVERSATION_INPUT_MAX_CHARS);
 
 export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("snapshot") }),
-  z.object({ kind: z.literal("add"), generation: InputId, mode: z.enum(["steer", "queue"]), text: InputText, appSource: z.string().max(256).optional() }),
+  z.object({
+    kind: z.literal("add"), generation: InputId, mode: z.enum(["steer", "queue"]), text: InputText, appSource: z.string().max(256).optional(),
+    terminalDelivery: z.object({ command: InputId, mode: z.enum(["queue", "immediate"]) }).optional(),
+  }),
   z.object({ kind: z.literal("edit"), generation: InputId, id: InputId, text: InputText }),
   z.object({ kind: z.literal("remove"), generation: InputId, id: InputId }),
   z.object({ kind: z.literal("move"), generation: InputId, id: InputId, direction: z.union([z.literal(-1), z.literal(1)]) }),
@@ -22,6 +25,8 @@ export type ConversationInputMutation = ConversationInputCommand extends infer C
   ? Command extends { generation: string } ? Omit<Command, "generation"> : never
   : never;
 export interface ConversationInputState {
+  /** Opaque identity of this pane's live authenticated agent command. Never a PTY capability. */
+  readonly terminalCommand?: string;
   readonly sessionId: string;
   readonly snapshot: ReturnType<ConversationInputQueue["snapshot"]>;
   readonly held: boolean;

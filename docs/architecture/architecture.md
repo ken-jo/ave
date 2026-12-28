@@ -3038,6 +3038,15 @@ to the requesting conversation only. The
 [host command control](permission-policy-design.md#host-command-control) policy
 is canonical for its target, decision, recheck and disclosure rules.
 
+For a workspace terminal pane, follow-up input during an authenticated agent
+command waits for the end of that block by default. A per-command override
+or the terminal preference can instead end the tool's foreground wait and
+deliver the correction at the next serial model request. Neither path writes
+to the terminal or stops the process. A timeout alone never releases queued
+input. Revocation or shell exit releases it to the same live pane turn with
+a notice. Ending the pane retires its queue. Edited, staged and automatically
+submitted input cannot inherit the original keyboard proof.
+
 Browser and host-terminal choices use the same three-choice card, independently
 keyed by conversation and surface. Missing/dismissed choice means ask; choices
 never persist across sessions. Auto reviews logical task/target consistency

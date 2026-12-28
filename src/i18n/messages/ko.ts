@@ -560,6 +560,10 @@ export const ko: Record<MessageCatalogKey, string> = {
   "appearanceTab.terminalCursorBlock": "블록",
   "appearanceTab.terminalCursorBar": "막대",
   "appearanceTab.terminalCursorUnderline": "밑줄",
+  "appearanceTab.terminalCommandInput": "장시간 실행 명령 중 메시지 전송",
+  "appearanceTab.terminalCommandQueue": "명령이 끝날 때까지 대기",
+  "appearanceTab.terminalCommandImmediate": "즉시 전송",
+  "sideChat.terminalCommandImmediate": "이번 명령 중에는 즉시 전송",
   "appearanceTab.terminalCopyOnSelect": "텍스트를 선택하면 복사",
   "appearanceTab.terminalOptionAsMeta": "Option을 Meta 키로 사용",
   "appearanceTab.terminalOptionAsMetaHint": "셸에서 Option+B, Option+F로 단어 단위 이동을 합니다. 터미널에서는 Option으로 특수 문자를 입력할 수 없습니다.",
@@ -895,6 +899,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_chatStreamState.answerLabel": "답변 {index}",
 
   // be_conversationInput
+  "be_conversationInput.terminalReleased": "명령 완료를 확인하기 전에 터미널 제어가 끝났습니다.",
   "be_conversationInput.queueInjectHeader": "사용자가 다음 항목을 추가 요청했습니다:\n",
 
   // be_conversationLoop
@@ -4650,6 +4655,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "messageQueuePanel.heldByApprovalHint": "대기 중인 승인에 답할 때까지 보류됩니다",
   "messageQueuePanel.modeSteer": "반영",
   "messageQueuePanel.modeQueue": "끝난 뒤",
+  "messageQueuePanel.terminalWaiting": "(명령이 끝날 때까지 대기)",
   "messageQueuePanel.modeSteerTitle": "진행 중인 응답에 반영됩니다.",
   "messageQueuePanel.modeQueueTitle": "응답이 끝난 뒤 보냅니다.",
   "messageQueuePanel.paused": "일시 중지됨",
@@ -6345,6 +6351,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "shortcuts.label.addFolder": "작업 공간에 폴더 추가",
   "shortcuts.label.sendNow": "지금 보내기 (진행 중인 응답 중지)",
   "shortcuts.label.sendOtherMode": "응답 중 Enter와 반대로 보내기 (진행 중인 응답에 반영 / 끝난 뒤 보내기)",
+  "shortcuts.label.toggleTerminalInput": "이번 터미널 명령 중 즉시 전송 켜기 또는 끄기",
   "shortcuts.label.backgroundCommand": "실행 중인 명령을 백그라운드로 보내기",
   "shortcuts.label.guide": "진행 중인 응답에 반영",
   "shortcuts.label.send": "메시지 보내기",

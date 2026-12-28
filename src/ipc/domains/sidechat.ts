@@ -14,6 +14,8 @@ import { updateApprovalSurface } from "../../permissions/approval-surface-regist
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import { parseActiveSurface } from "./browser.js";
 import { terminalTabOwnerWindow } from "../../main/terminal/pty-manager.js";
+import { activeTerminalCommand, onTerminalCommandChanged } from "../../main/terminal/terminal-command-lifetime.js";
+import { TerminalPaneInput } from "../handlers/terminal-pane-input.js";
 import { parseTabId } from "../../shared/tab-id.js";
 import { createLogger } from "../../lib/logger.js";
 import {
@@ -323,7 +325,19 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     const contents = window.webContents;
     const turns = turnsOf(loop);
     const readiness = observeQueueReadiness(loop, deps, () => binding.reconcile());
+    const activeTurn = () => !turns.reserved && turns.endAfterTurn === null ? turns.active?.promise ?? null : null;
+    const terminal: TerminalPaneInput | undefined = target.surface?.kind === "terminal" ? new TerminalPaneInput(
+      () => {
+        if (!activeTurn() || target.surface?.kind !== "terminal" || turns.queueTarget !== target) return;
+        const live = activeTerminalCommand(window.id, loop.getSessionId());
+        if (live?.tabId === target.surface.tabId) return live;
+      },
+      activeTurn,
+      () => settingsService.get("appearance").terminal.commandInput,
+      () => binding.reconcile(),
+    ) : undefined;
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
+      terminal,
       getSessionId: () => loop.getSessionId(),
       isCurrent: () => !window.isDestroyed() && !contents.isDestroyed() && mainWindowForContents(contents)?.id === window.id
         && turns.queueTarget === target && (!target.surface || panes.get(window.id, target.surface.tabId) === loop),
@@ -349,14 +363,19 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
         }, admission, keyboardIntent).then(finish, finish);
         return true;
       },
-      steer: createConversationInputSteerer(loop,
-        () => !turns.reserved && turns.endAfterTurn === null ? turns.active?.promise ?? null : null,
+      steer: createConversationInputSteerer(loop, activeTurn,
         (input, target) => target === "display" ? redactOutgoingDisplayText(settingsService, input)
           : turns.active ? sanitizeOutgoingInput(settingsService, turns.active.sink, input) : undefined,
-        () => binding.reconcile()),
+        () => binding.reconcile(), terminal),
       publish: desktopTurnQueue(turns.address, state => { sendToWebContents(contents, CHANNELS.sidechat.queueUpdated, state, log); }),
     });
     binding.observe(readiness.dispose, watchQueueTarget(loop, target));
+    if (terminal) {
+      loop.terminalInputBarrier = terminal.wait;
+      binding.observe(onTerminalCommandChanged(binding.publish), () => {
+        if (loop.terminalInputBarrier === terminal.wait) loop.terminalInputBarrier = undefined;
+      });
+    }
     const offHold = deps.approvalGate?.onConversationInputHoldChanged?.(binding.reconcile);
     const offTransition = loop.onSessionTransitionSettled?.(binding.reconcile);
     if (offHold) binding.observe(offHold);

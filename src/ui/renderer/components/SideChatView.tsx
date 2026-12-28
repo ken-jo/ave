@@ -18,6 +18,8 @@ import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
+import { useOptionalTheme } from "../theme/ThemeProvider.js";
+import { useShortcutHint } from "../hooks/use-shortcuts.js";
 import { useConversationInput } from "../hooks/use-conversation-input.js";
 import type { ConversationInputCommand } from "../../../shared/conversation-input-command.js";
 import type { ComposerSendOptions } from "../hooks/use-send-message.js";
@@ -179,6 +181,8 @@ function SideChatSession({
   const { t } = useTranslation();
   const chatContext = useOptionalChatContext();
   const runtime: SideChatRuntime | null = runtimeProp ?? chatContext;
+  const terminalDefault = useOptionalTheme()?.appearance.terminal?.commandInput ?? "queue";
+  const terminalInputHint = useShortcutHint("composer.toggleTerminalInput");
   const busyEnterMode = runtime?.busyEnterMode ?? "steer";
   // A side chat runs its own session; its approval cards belong in this panel, which holds the claim while hidden as well as
   // while shown.
@@ -484,6 +488,8 @@ function SideChatSession({
       sideChat.queueInput(command, sessionId, intent);
   }, [sideChat, sessionId]);
   const {
+    terminalMode,
+    toggleTerminalInput,
     store: messageQueueStore,
     handleComposerSend,
     sendOtherMode,
@@ -499,6 +505,7 @@ function SideChatSession({
     restoreRefusedDraft,
     resume: resumeQueue,
   } = useConversationInput({
+    terminalInput: boundKind === "terminal" ? terminalDefault : undefined,
     command: queueCommand,
     subscribe: sideChat.onQueueUpdated,
     busyEnterMode,
@@ -698,6 +705,13 @@ function SideChatSession({
           </div>
         ) : null}
         {boundSurface ? <BoundSurfaceChip surface={boundSurface} /> : targetChip}
+        {terminalMode && (
+          <label className="mb-1.5 flex items-center gap-2 text-dense text-muted-foreground">
+            <input type="checkbox" aria-label={t("sideChat.terminalCommandImmediate")} checked={terminalMode === "immediate"} onChange={toggleTerminalInput} />
+            {t("sideChat.terminalCommandImmediate")}
+            {terminalInputHint && <kbd className="ml-auto text-tiny">{terminalInputHint}</kbd>}
+          </label>
+        )}
         <ComposerContextNotice percent={contextOverflowPct} autoCompactEnabled={runtime?.autoCompactEnabled} />
         <ComposerFrame>
           <Composer

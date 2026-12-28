@@ -20,6 +20,7 @@ type Delivery =
   | { readonly state: "paused"; readonly reason: string };
 
 export interface ConversationInputRow {
+  readonly terminalWaiting?: true;
   readonly id: string;
   readonly text: string;
   readonly appSource?: string;
@@ -63,7 +64,7 @@ export class ConversationInputQueue {
     return this.rows.length >= CONVERSATION_INPUT_MAX_ROWS || this.exceedsTotal(this.rows, text);
   }
 
-  add(text: string, mode: ConversationInputMode, appSource?: string): string | undefined {
+  add(text: string, mode: ConversationInputMode, appSource?: string, terminalWaiting = false): string | undefined {
     if (this.retired) return;
     const value = text.trim();
     if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS || this.isFull(value)) return;
@@ -72,9 +73,18 @@ export class ConversationInputQueue {
     const id = createDlpSafeUuid();
     this.rows = [...this.rows, {
       id, text: value, mode, ...(appSource === undefined ? {} : { appSource }), selected: false,
+      ...(terminalWaiting ? { terminalWaiting: true as const } : {}),
       createdAt: now, ...(appSource === undefined ? {} : { expiresAt: now + APP_ROW_TTL_MS }), delivery: PENDING,
     }];
     return id;
+  }
+
+  releaseTerminalRows(ids: ReadonlySet<string>): void {
+    this.rows = this.rows.map(row => {
+      if (!row.terminalWaiting || !ids.has(row.id)) return row;
+      const { terminalWaiting: _, ...ready } = row;
+      return ready;
+    });
   }
 
   edit(id: string, text: string): "invalid-input" | "queue-full" | "stale-row" | undefined {
@@ -141,7 +151,7 @@ export class ConversationInputQueue {
     if (intent.turnId !== undefined && this.lastRefusedSteeringTurn === intent.turnId) return false;
 
     const eligible = intent.ids === undefined
-      ? this.rows.filter(row => row.delivery.state === "pending")
+      ? this.rows.filter(row => row.delivery.state === "pending" && !row.terminalWaiting)
       : this.rows.filter(row => this.isEditable(row) && intent.ids?.has(row.id));
     // A message too long for the running turn waits for its end; the steers after it still go to the turn.
     const steering = eligible.filter(row => row.mode === "steer"

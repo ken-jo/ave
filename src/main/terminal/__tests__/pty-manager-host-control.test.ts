@@ -23,6 +23,11 @@ class FakePty {
 let lastPty: FakePty | null = null;
 const spawnMock = vi.fn((_cmd: string, _args: string[], _opts: { env: Record<string, string> }) => { lastPty = new FakePty(); return lastPty; });
 vi.mock("node-pty", () => ({ spawn: (cmd: string, args: string[], opts: { env: Record<string, string> }) => spawnMock(cmd, args, opts) }));
+// This fixture models the zsh editor protocol. Always select the fixture's zsh even on a Windows test runner.
+vi.mock("../manual-shell.js", async (load) => {
+  const real = await load<typeof import("../manual-shell.js")>();
+  return process.platform === "win32" ? { resolveManualShell: () => real.resolveManualShell("linux", process.env) } : real;
+});
 let foreground: import("../shell-process.js").TerminalForegroundReading = { ok: true, foreground: { pid: 4242, command: "zsh", cwd: "/w" } };
 const readForeground = vi.fn(async (_pid: number, _options?: unknown) => foreground);
 vi.mock("../shell-process.js", () => ({
@@ -31,8 +36,9 @@ vi.mock("../shell-process.js", () => ({
 
 import {
   __resetTerminalsForTest, controlTerminal, hostTerminalDisclosure, hostTerminalSession, revokeUnboundHostTerminalLeases, setTerminalEmitter, spawnTerminal,
-  typeHostTerminalCommand, writeTerminal, type HostTerminalTypingRequest, type TerminalEmit,
+  typeHostTerminalCommand, waitForHostTerminalDisclosure, writeTerminal, type HostTerminalTypingRequest, type TerminalEmit,
 } from "../pty-manager.js";
+import { activeTerminalCommand } from "../terminal-command-lifetime.js";
 import { SHELL_INTEGRATION_NONCE_FILE, TERMINAL_EDIT_LINE_QUERY } from "../shell-integration.js";
 import { getWindowTerminalBlockTracker } from "../terminal-blocks.js";
 import type { TerminalSessionInfo } from "../../../shared/terminal-session.js";
@@ -131,7 +137,32 @@ async function hostShell(purpose: "workspace" | "side-panel" = "workspace") {
   return { pty, mark, prompt, editReport, hooks, session: session as TerminalSessionInfo, run: (command: string) => mark(`C;cmdline_url=${encodeURIComponent(command)}`) };
 }
 
-describe.runIf(process.platform !== "win32")("host terminal control periods", () => {
+describe("host terminal control periods", () => {
+  it("wakes the tool wait on a live authenticated block without writing or giving up control", async () => {
+    const shell = await hostShell();
+    const typed = await typeHostTerminalCommand(shell.session, WINDOW, typing("sleep 180"));
+    if (!typed.ok) throw new Error(typed.message);
+    const current = () => activeTerminalCommand(WINDOW, "conversation-a", TURN);
+    const wait = () => waitForHostTerminalDisclosure(shell.session, WINDOW, "conversation-a", TURN, typed.firstBlockId, 100_000);
+    const before = wait();
+    shell.pty.emitData("\u001b]133;C;cmdline_url=sleep%20180;wrong\u0007");
+    expect(current()).toBeUndefined();
+    shell.pty.emitData(shell.run("sleep 180"));
+    const command = current();
+    if (!command) throw new Error("Authenticated command was not registered");
+    const written = [...shell.pty.written];
+    command.yieldWait();
+    await expect(before).resolves.toMatchObject({ state: "running", blockId: command.blockId });
+    await expect(wait()).resolves.toMatchObject({ state: "running" });
+    expect(current()).toBe(command);
+    expect(shell.pty.written).toEqual(written);
+    expect(controlTerminal(shell.session, WINDOW, "get")).toMatchObject({ control: { mode: "agent" } });
+    shell.pty.emitData(shell.mark("D;0"));
+    await expect(command.ended).resolves.toBe("done");
+    expect(current()).toBeUndefined();
+    await expect(wait()).resolves.toMatchObject({ state: "done", exitCode: 0 });
+  });
+
   it("discloses the span as a block's plain text: \\n line ends, redrawn lines resolved, and no end-of-line padding before the prompt", async () => {
     const shell = await hostShell();
     shell.hooks.onEnter = () => queueMicrotask(() => {

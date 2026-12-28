@@ -1,4 +1,6 @@
 import type { VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
+import { t } from "../../i18n/runtime.js";
+import type { TerminalPaneInput } from "./terminal-pane-input.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
@@ -17,6 +19,7 @@ export function createConversationInputSteerer(
   activeTurn: () => Promise<unknown> | null,
   sanitize: (input: string, target: "model" | "display") => string | undefined,
   reconcile: () => void,
+  terminal?: TerminalPaneInput,
 ): (queue: ConversationInputQueue) => void {
   const turnIds = new WeakMap<Promise<unknown>, string>();
   return queue => {
@@ -42,11 +45,15 @@ export function createConversationInputSteerer(
         }
         const text = sanitize(source === undefined ? input : formatAppMessageEnvelope(input, source), "model");
         if (text === undefined) return false;
-        const display = formatQueueDisplay(claim.rows);
+        const display = terminal?.interrupted(claim.rows)
+          ? [formatQueueDisplay(claim.rows) ?? input, t("be_conversationInput.terminalReleased")].join("\n")
+          : formatQueueDisplay(claim.rows);
         const displayText = display === undefined ? undefined
           : sanitize(source === undefined ? display : formatAppMessageEnvelope(display, source), "display");
         const handoffId = claim.requestId;
-        const result = loop.queueGuidanceWithDisposition(text, {
+        const enqueue = source === undefined && terminal?.isTyped(claim.rows)
+          ? loop.queueUserGuidance.bind(loop) : loop.queueGuidanceWithDisposition.bind(loop);
+        const result = enqueue(text, {
           ...(source === undefined ? { steering: true as const } : {}),
           ...(displayText === undefined ? {} : { displayText }),
           onInjected: () => {
@@ -64,6 +71,7 @@ export function createConversationInputSteerer(
         });
         if (result === "queued") {
           queue.handOff(claim.requestId, handoffId);
+          terminal?.admitted(claim.rows);
           logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
         } else if (result === "too-long" && claim.rows.length > 1) {
           // Each row may fit alone.
@@ -87,6 +95,7 @@ export interface ConversationInputAdmission {
 }
 
 interface ConversationInputOwner {
+  terminal?: TerminalPaneInput;
   getSessionId(): string;
   isCurrent(): boolean;
   isHeld(): boolean;
@@ -159,6 +168,7 @@ export class ConversationInputBinding {
     const epoch = this.sessionEpoch();
     if (epoch !== this.epoch) {
       this.queue.retire();
+      this.owner.terminal?.prune();
       this.queue = new ConversationInputQueue();
       this.intent = undefined;
       this.stopRequested = false;
@@ -176,6 +186,7 @@ export class ConversationInputBinding {
     if (this.disposed) return;
     this.disposed = true;
     this.queue.retire();
+    this.owner.terminal?.prune();
     this.intent = undefined;
     if (this.lastState && this.owner.isCurrent()) {
       this.owner.publish({ ...this.lastState, snapshot: this.queue.snapshot(), running: false, held: false, revision: ++this.revision });
@@ -276,14 +287,16 @@ export class ConversationInputBinding {
 
   publish = (): ConversationInputState => {
     const snapshot = this.current().snapshot();
+    this.owner.terminal?.prune(this.queue);
+    const terminalCommand = this.owner.isCurrent() ? this.owner.terminal?.active()?.id : undefined;
     const sessionId = this.owner.getSessionId();
     const held = this.owner.isCurrent() && this.owner.isHeld();
     const running = this.owner.isCurrent() && this.owner.isTurnRunning();
     const previous = this.lastState;
-    if (previous && previous.sessionId === sessionId && previous.held === held && previous.running === running && previous.snapshot.rows === snapshot.rows
+    if (previous && previous.terminalCommand === terminalCommand && previous.sessionId === sessionId && previous.held === held && previous.running === running && previous.snapshot.rows === snapshot.rows
       && previous.snapshot.generation === snapshot.generation && previous.snapshot.paused === snapshot.paused
       && previous.snapshot.retired === snapshot.retired) return previous;
-    const state = { sessionId, snapshot, held, running, revision: ++this.revision };
+    const state = { sessionId, snapshot, held, running, revision: ++this.revision, ...(terminalCommand ? { terminalCommand } : {}) };
     this.lastState = state;
     if (!this.disposed && this.owner.isCurrent()) this.owner.publish(state);
     return state;
@@ -304,15 +317,17 @@ export class ConversationInputBinding {
       case "snapshot": return { ok: true as const, ...this.publish() };
       case "add": {
         if (queue.isFull(command.text)) return { ok: false as const, error: "queue-full" };
-        if ((!allowAppSource && command.appSource !== undefined)
-          || queue.add(command.text, command.mode, command.appSource) === undefined) {
-          return { ok: false as const, error: "invalid-input" };
-        }
+        if (!allowAppSource && command.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
+        const id = this.owner.terminal
+          ? this.owner.terminal.add(queue, command, keyboardIntent)
+          : queue.add(command.text, command.mode, command.appSource);
+        if (!id) return { ok: false as const, error: "invalid-input" };
         break;
       }
       case "edit": {
         const error = queue.edit(command.id, command.text);
         if (error) return { ok: false as const, error };
+        this.owner.terminal?.edited(command.id);
         break;
       }
       case "remove":

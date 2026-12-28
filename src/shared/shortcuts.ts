@@ -488,6 +488,7 @@ export const SHORTCUTS = [
 
   // Composer (while the message box has focus)
   { id: "composer.sendNow", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.sendNow", defaults: both("CommandOrControl+Enter") },
+  { id: "composer.toggleTerminalInput", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.toggleTerminalInput", defaults: both("CommandOrControl+Shift+O") },
   { id: "composer.backgroundCommand", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.backgroundCommand", defaults: both("Control+B") },
   { id: "composer.guide", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.guide", layeredOn: "app.commandPalette", readOnly: { reasonKey: "shortcutsTab.readOnly.layeredPalette" } },
   { id: "composer.send", scope: "composer", handledBy: "renderer", labelKey: "shortcuts.label.send", defaults: both("Enter"), readOnly: TYPING },

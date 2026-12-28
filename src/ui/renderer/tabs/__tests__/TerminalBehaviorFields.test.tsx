@@ -40,6 +40,16 @@ describe("terminal behaviour settings", () => {
     expect(screen.getByRole("radio", { name: t("appearanceTab.terminalCursorBar") })).toBeChecked();
   });
 
+  it("queues by default and persists both choices for a terminal command", async () => {
+    render(<TerminalBehaviorFields />);
+    const queue = screen.getByRole("radio", { name: t("appearanceTab.terminalCommandQueue") });
+    expect(queue).toBeChecked();
+    await act(async () => { fireEvent.click(screen.getByRole("radio", { name: t("appearanceTab.terminalCommandImmediate") })); });
+    expect(queue).not.toBeChecked();
+    await act(async () => { fireEvent.click(queue); });
+    expect(sent()).toEqual([{ commandInput: "immediate" }, { commandInput: "queue" }]);
+  });
+
   it("stops scrollback at its bounds", () => {
     theme.appearance = { terminal: { ...DEFAULT_TERMINAL_BEHAVIOR, scrollback: 1000 } };
     const view = render(<TerminalBehaviorFields />);

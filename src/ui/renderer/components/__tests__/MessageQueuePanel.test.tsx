@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MessageQueuePanel } from "../MessageQueuePanel.js";
 import { ConversationInputQueue, type ConversationInputClaim } from "../../../../engine/conversation-input-queue.js";
 import type { MessageQueueItem, MessageQueueView } from "../../state/message-queue-store.js";
+import { t } from "../../../../i18n/runtime.js";
 import { setLocale } from "../../../../i18n/runtime.js";
 
 function renderQueuePanel(hold = false, texts = ["first queued message", "second queued message"], running = false) {
@@ -42,6 +43,17 @@ function renderQueuePanel(hold = false, texts = ["first queued message", "second
 }
 
 describe("MessageQueuePanel keyboard navigation", () => {
+  it("labels the waiting row without changing the submitted text, then clears just the suffix", () => {
+    const { queue, update } = renderQueuePanel(false, [], true);
+    act(() => update(() => { queue.add("read the file", "steer", undefined, true); }));
+    const row = screen.getByTestId("message-queue-row-text");
+    expect(row).toHaveTextContent(t("messageQueuePanel.terminalWaiting"));
+    const [waiting] = queue.snapshot().rows;
+    expect(waiting.text).toBe("read the file");
+    act(() => update(() => queue.releaseTerminalRows(new Set([waiting.id]))));
+    expect(row.textContent).toBe("read the file");
+  });
+
   it("shares the action track with delivery status and compacts Send now in narrow rails", () => {
     const { queue, reserve, update } = renderQueuePanel();
     const claim = reserve(new Set(queue.snapshot().rows.slice(0, 1).map(row => row.id)));

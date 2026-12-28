@@ -21,6 +21,7 @@ import { getUsableContext } from "../../../../shared/context-budget.js";
 import { CONVERSATION_INPUT_MAX_CHARS } from "../../../../shared/conversation-input-limits.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { ApprovalRequest, AskUserQuestionRequest } from "../../types.js";
+import { getShortcutSettings, setShortcutSettings } from "../../hooks/use-shortcuts.js";
 import { clearComposerDrafts } from "../../state/composer-draft-store.js";
 import { onReplyShown } from "../../onboarding/guide-signals.js";
 import { deferStopHookRevision } from "../../../../__tests__/support/stop-hook-revision.js";
@@ -35,8 +36,9 @@ function makeApi() {
   const queueListeners = new Set<Parameters<SideChatApi["onQueueUpdated"]>[0]>();
   let queueSessionId = "side-1";
   let running = false;
+  let terminalCommand: string | undefined;
   let revision = 0;
-  const queueState = () => ({ sessionId: queueSessionId, snapshot: queue.snapshot(), held: false, running, revision });
+  const queueState = () => ({ sessionId: queueSessionId, snapshot: queue.snapshot(), held: false, running, revision, ...(terminalCommand && { terminalCommand }) });
   const publishRunning = (value: boolean) => {
     if (running === value) return;
     running = value;
@@ -87,6 +89,11 @@ function makeApi() {
   } as unknown as AveApi;
   return {
     api,
+    setCommand: (id?: string) => act(() => {
+      terminalCommand = id;
+      revision++;
+      for (const listener of queueListeners) listener(queueState());
+    }),
     publishRunning,
     emitFallback: (event: { from: string; to: string; streamId?: number }) => act(() => { for (const handler of fallbackHandlers) handler(event); }),
     dispatch: (e: ChatStreamEvent) => { for (const h of handlers) h(e); },
@@ -141,6 +148,55 @@ async function startTurn(text = "hello") {
   fireEvent.click(sendButton());
   await act(async () => {});
 }
+
+describe("Terminal command input", () => {
+  it("uses a shortcut or checkbox for just this command and forwards the original keyboard intent", async () => {
+    const { api, acceptTurn, setCommand, spies } = makeApi();
+    const side = api.sideChat;
+    if (!side) throw new Error("Expected the side chat API");
+    side.paneHistory = vi.fn(async () => ({ ok: true as const, sessionId: null, messages: [] }));
+    const queueInput = vi.spyOn(side, "queueInput");
+    const boundSurface = { kind: "terminal" as const, tabId: "pane", name: "Terminal", detail: null, detailTitle: null };
+    renderView(api, { hasApiKey: true, settingsLoaded: true }, { boundSurface });
+    await startTurn();
+    await acceptTurn(1);
+    const { textarea, view } = sideComposer();
+    const name = t("sideChat.terminalCommandImmediate");
+    expect(view.queryByRole("checkbox", { name })).toBeNull();
+    const command = crypto.randomUUID();
+    setCommand(command);
+    const toggle = view.getByRole("checkbox", { name });
+    expect(toggle).not.toBeChecked();
+    const intent = { inputOrigin: "user-keyboard", token: crypto.randomUUID() };
+    vi.stubGlobal("aveApi", { captureUserKeyboardIntent: () => intent });
+    const submit = async (text: string, mode: "queue" | "immediate") => {
+      fireEvent.change(textarea, { target: { value: text } });
+      await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }); });
+      expect(queueInput).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "add", text, terminalDelivery: { command, mode } }), "side-1", intent,
+      );
+    };
+    await submit("after exit", "queue");
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    await submit("right away", "immediate");
+    const settings = getShortcutSettings();
+    try {
+      act(() => setShortcutSettings({ ...settings, bindings: { "composer.toggleTerminalInput": "Control+Shift+Y" } }));
+      fireEvent.keyDown(textarea, { key: "y", code: "KeyY", ctrlKey: true, shiftKey: true });
+      expect(toggle).not.toBeChecked();
+      fireEvent.keyDown(textarea, { key: "y", code: "KeyY", ctrlKey: true, shiftKey: true });
+      expect(toggle).toBeChecked();
+    } finally {
+      act(() => setShortcutSettings(settings));
+    }
+    setCommand(crypto.randomUUID());
+    expect(toggle).not.toBeChecked();
+    setCommand();
+    expect(view.queryByRole("checkbox", { name })).toBeNull();
+    expect(spies.abort).not.toHaveBeenCalled();
+  });
+});
 
 describe("SideChatView — New button gating during streaming", () => {
   it("shows the active stream's provider warning above its composer", async () => {
