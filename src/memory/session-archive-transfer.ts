@@ -1,12 +1,11 @@
 import { createHash, hash } from "node:crypto";
 import { constants, lstatSync, type BigIntStats } from "node:fs";
 import { dirname, join } from "node:path";
-import { syncExistingFile } from "../lib/atomic-file.js";
-import { bindAveHomeFiles, openReadOnlyFile } from "../shared/ave-home-authority.js";
+import { bindAveHomeFiles, openReadOnlyFile, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
 import { regularTranscript } from "./large-session-resume.js";
 import { finishArchiveLink, readLink, stageArchiveLink } from "./session-archive-recovery.js";
-import { historyRevision } from "./session-history-page.js";
+import { type ArchivedHistory, historyRevision } from "./session-history-page.js";
 import { checkVersion } from "./session-jsonl.js";
 
 // The live name always resolves to a complete transcript. While both names
@@ -46,6 +45,8 @@ type ArchiveInput = {
   number: number | undefined; end: number | undefined; first: unknown; schedules: ScheduleRunRecord[];
   validate: (linked?: BigIntStats) => void;
   publish: () => Promise<void>;
+  onRollback?: (version: BigIntStats) => void;
+  warn?: (error: unknown) => void;
 };
 
 export async function archiveAndPublish(input: ArchiveInput) {
@@ -74,24 +75,38 @@ export async function archiveAndPublish(input: ArchiveInput) {
       }
       if (linked) {
         const pair = checkPair(path, snapshot, version);
-        await syncExistingFile(snapshot);
+        await disk.syncExistingFile(snapshot);
         checkVersion(pair, checkPair(path, snapshot, version));
         validate(pair);
         await publish();
         const saved = regularTranscript(snapshot);
         if (identity(saved) !== identity(version)) throw new Error("Archived transcript changed");
         const archive = { source, copy: historyRevision(id, saved), end };
-        await stageArchiveLink(pending, number, archive, first, schedules);
-        await disk.unlink(intent);
+        // Publication has committed. Metadata and cleanup failures cannot
+        // make the caller retry the summary against an already replaced file.
+        try {
+          await stageArchiveLink(pending, number, archive, first, schedules);
+          await disk.unlink(intent);
+        } catch (error) {
+          input.warn?.(error);
+        }
         return archive;
       }
     } catch (error) {
       // Errors after the rename include journal or directory sync failures.
       // A detached checkpoint is the only original. Never unlink it.
       if (linked) {
-        if (inspect(path)?.nlink !== 2n) throw error;
+        if (inspect(path)?.nlink !== 2n) {
+          const committed = await recoverUnderLock(home, root, id);
+          if (!committed) throw error;
+          input.warn?.(error);
+          return committed;
+        }
         checkPair(path, snapshot, version);
-        await disk.unlink(snapshot);
+        await disk.unlinkDurable(snapshot);
+        const restored = regularTranscript(path);
+        await verifyOriginal(path, restored, proof(version, digest));
+        input.onRollback?.(restored);
       }
       await disk.unlink(intent);
       throw error;
@@ -102,7 +117,7 @@ export async function archiveAndPublish(input: ArchiveInput) {
   // Cross-device, unsupported hard links or no pageable boundary.
   validate();
   await disk.copyFile(path, snapshot, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-  await syncExistingFile(snapshot);
+  await disk.syncExistingFile(snapshot);
   const copy = regularTranscript(snapshot);
   if (copy.size !== version.size) throw new Error("Incomplete large session checkpoint");
   const archive = end ? { source, copy: historyRevision(id, copy), end } : undefined;
@@ -114,7 +129,13 @@ export async function archiveAndPublish(input: ArchiveInput) {
 
 // Only interrupted transfers need a second digest. Hold the same transcript
 // lock as normal publication. Never derive destinations from journal contents.
-export async function recoverArchiveTransfer(home: string, root: string, id: string) {
+export function recoverArchiveTransfer(home: string, root: string, id: string) {
+  // A killed writer leaves the standard ten-second lease. Allow it to expire.
+  return withAveHomeAuthorityLock(join(dirname(root), `${id}.jsonl`),
+    () => recoverUnderLock(home, root, id), { createTarget: false, retries: 25 });
+}
+
+async function recoverUnderLock(home: string, root: string, id: string) {
   const { folder, disk, intent, pending } = locations(home, root, id);
   if (!lstatSync(root).isDirectory() || !lstatSync(folder).isDirectory()) throw new Error("Invalid checkpoint directory");
   const link = readLink(intent);
@@ -133,6 +154,25 @@ export async function recoverArchiveTransfer(home: string, root: string, id: str
   if (!candidate.isFile() || !live.isFile() || candidate.size <= link.archive.end
     || live.nlink !== candidate.nlink || (live.nlink !== 1n && live.nlink !== 2n)) throw new Error("Invalid archive files");
   const target = file ? snapshot : path;
+  await verifyOriginal(target, candidate, link.archive.copy);
+  checkVersion(live, lstatSync(path, { bigint: true }));
+  let committed: ArchivedHistory | undefined;
+  if (!file) {
+    regularTranscript(path);
+  } else if (live.nlink === 2n) {
+    checkPair(path, snapshot, file);
+    await disk.unlinkDurable(snapshot);
+  } else {
+    regularTranscript(path);
+    const copy = historyRevision(id, regularTranscript(snapshot));
+    await disk.syncExistingFile(path);
+    committed = await finishArchiveLink(pending, path, link, copy);
+  }
+  await disk.unlink(intent);
+  return committed;
+}
+
+async function verifyOriginal(target: string, candidate: BigIntStats, expected: string) {
   const digest = createHash("sha256");
   const handle = await openReadOnlyFile(target);
   try {
@@ -142,17 +182,5 @@ export async function recoverArchiveTransfer(home: string, root: string, id: str
     await handle.close();
   }
   checkVersion(candidate, lstatSync(target, { bigint: true }));
-  checkVersion(live, lstatSync(path, { bigint: true }));
-  if (proof(candidate, digest.digest("hex")) !== link.archive.copy) throw new Error("Archive integrity check failed");
-  if (!file) {
-    regularTranscript(path);
-  } else if (live.nlink === 2n) {
-    checkPair(path, snapshot, file);
-    await disk.unlink(snapshot);
-  } else {
-    regularTranscript(path);
-    const copy = historyRevision(id, regularTranscript(snapshot));
-    await finishArchiveLink(pending, path, link, copy);
-  }
-  await disk.unlink(intent);
+  if (proof(candidate, digest.digest("hex")) !== expected) throw new Error("Archive integrity check failed");
 }

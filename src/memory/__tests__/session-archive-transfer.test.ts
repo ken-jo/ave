@@ -62,13 +62,12 @@ it("rolls back a failed publication without losing the original", async () => {
 });
 
 it("does not discard the snapshot on a post-rename error and accepts an appended turn", async () => {
-  const { input, path, snapshot, intent, recover } = setup();
+  const { input, path, snapshot, intent } = setup();
   await expect(archiveAndPublish({ ...input, publish: async () => {
     await input.publish();
     throw new Error("unconfirmed directory sync");
-  } })).rejects.toThrow("unconfirmed");
+  } })).resolves.toMatchObject({ end: 8 });
   writeFileSync(path, compact + original);
-  await recover();
   expect(existsSync(intent)).toBe(false);
   expect(readFileSync(snapshot, "utf8")).toBe(original);
   expect(pendingArchiveLink(input.root, id, path, 0)?.compactNum).toBe(1);

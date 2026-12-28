@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import * as authority from "../../shared/ave-home-authority.js";
 import * as recovery from "../../memory/session-archive-recovery.js";
 import { SessionRepository } from "../../memory/session-repository.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
@@ -211,6 +212,29 @@ describe("large session resume", () => {
     expect(sessions.archivedHistoryBefore(id, rows[0])).toBeTruthy();
   });
 
+  it("retries without reselecting after cancellation while both names exist", async () => {
+    const { file, loop, snapshot, source, requests } = await fixture();
+    const controller = new AbortController();
+    const bind = authority.bindAveHomeFiles;
+    const spy = vi.spyOn(authority, "bindAveHomeFiles").mockImplementation((...args) => {
+      const disk = bind(...args);
+      return { ...disk, syncExistingFile: async path => {
+        await disk.syncExistingFile(path);
+        if (path === snapshot(2)) controller.abort();
+      } };
+    });
+    try {
+      await expect(prepareLargeResume(loop, id, controller.signal)).rejects.toThrow();
+    } finally { spy.mockRestore(); }
+    expect(controller.signal.aborted).toBe(true);
+    expect(existsSync(snapshot(2))).toBe(false);
+    expect(statSync(file).nlink).toBe(1);
+    await prepareLargeResume(loop, id, new AbortController().signal);
+    expect(readFileSync(snapshot(2), "utf8") === source).toBe(true);
+    await loop.runTurn("continue", undefined, undefined, userKeyboardTurn());
+    expect(requests).toHaveLength(1);
+  });
+
   it("preserves the original file object and keeps later writes independent", async () => {
     const { file, loop, snapshot, source, intent, pending } = await fixture();
     const original = statSync(file, { bigint: true });
@@ -225,14 +249,18 @@ describe("large session resume", () => {
   });
 
   it.each([false, true])("recovers only the exact original after interruption before metadata (altered %s)", async (altered) => {
-    const { dir, loop, source, snapshot, rows, pending, intent } = await fixture();
+    const { dir, loop, sessions, source, snapshot, rows, pending, intent, requests } = await fixture();
+    vi.spyOn(sessions, "saveSessionMetadata").mockRejectedValueOnce(new Error("metadata unavailable"));
     const stage = recovery.stageArchiveLink;
     const spy = vi.spyOn(recovery, "stageArchiveLink").mockImplementation(async (...args) => {
       if (args[0] === pending) throw new Error("interrupted after publication");
       await stage(...args);
     });
     try {
-      await expect(prepareLargeResume(loop, id, new AbortController().signal)).rejects.toThrow("interrupted");
+      await prepareLargeResume(loop, id, new AbortController().signal);
+      await prepareLargeResume(loop, id, new AbortController().signal);
+      expect(loop.getHistory().getMessages()).toMatchObject(rows);
+      expect(requests).toHaveLength(0);
     } finally { spy.mockRestore(); }
     expect(existsSync(intent)).toBe(true);
     expect(readFileSync(snapshot(2), "utf8") === source).toBe(true);
@@ -243,8 +271,10 @@ describe("large session resume", () => {
     await fresh.recoverArchiveTransfers();
     expect(existsSync(intent)).toBe(altered);
     const cursor = fresh.archivedHistoryBefore(id, rows[0]);
-    if (altered) expect(cursor).toBeUndefined();
-    else {
+    if (altered) {
+      expect(cursor).toBeUndefined();
+      await expect(fresh.saveSession(id, rows)).rejects.toThrow("Unverified");
+    } else {
       expect(cursor).toBeTruthy();
       expect(fresh.loadHistoryPage(id, cursor)?.messages).toMatchObject([{ content: "한".repeat(350000) }]);
     }

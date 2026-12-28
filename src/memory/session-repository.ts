@@ -960,6 +960,7 @@ export class SessionRepository {
   private readonly projectRootGenerations = new Map<string, number>();
   // Retain terminal state and binding together so late writes cannot regress or reclassify detached wire tasks.
   protected readonly detachedWireTerminalTombstones = new Map<string, DetachedWireTerminalTombstone>();
+  private readonly unavailableArchives = new Set<string>();
   private readonly deletingSessions = new Set<string>();
   private isSessionDeletionPending?: (sessionId: string) => boolean;
   private readonly sessionDirectoryIdentity: string;
@@ -1666,7 +1667,7 @@ export class SessionRepository {
   }
 
   archivedHistoryCheckpoint(sessionId: string) {
-    if (!isValidSessionId(sessionId)) return;
+    if (!isValidSessionId(sessionId) || this.unavailableArchives.has(sessionId)) return;
     const last = this.loadSessionMetadata(sessionId)?.checkpoints?.at(-1);
     const pending = pendingArchiveLink(this.checkpointsDir, sessionId, join(this.sessionsDir, `${sessionId}.jsonl`), last?.compactNum ?? 0);
     if (pending) return pending;
@@ -1702,17 +1703,23 @@ export class SessionRepository {
 
   // Resolve interrupted handoffs before serving history or reconciling deletions.
   async recoverArchiveTransfers(): Promise<void> {
-    if (!lstatSync(this.checkpointsDir, { throwIfNoEntry: false })?.isDirectory()) return;
-    for (const name of readdirIfPresent(this.checkpointsDir)) {
+    let names: string[];
+    try {
+      if (!lstatSync(this.checkpointsDir, { throwIfNoEntry: false })?.isDirectory()) return;
+      names = readdirIfPresent(this.checkpointsDir);
+    } catch (error) {
+      log.warn({ error: errorMessage(error) }, "Session archive directory unavailable");
+      return;
+    }
+    for (const name of names) {
       if (!name.endsWith(".transfer")) continue;
       const id = name.slice(0, -".transfer".length);
       if (!isValidSessionId(id)) continue;
       try {
-        // A killed writer leaves the standard ten-second lease. Give that
-        // lease time to expire only when an interrupted transfer exists.
-        await withFileLock(join(this.sessionsDir, `${id}.jsonl`), () =>
-          recoverArchiveTransfer(this.aveDir, this.checkpointsDir, id), { createTarget: false, retries: 25 });
+        await recoverArchiveTransfer(this.aveDir, this.checkpointsDir, id);
+        this.unavailableArchives.delete(id);
       } catch (error) {
+        this.unavailableArchives.add(id);
         log.warn({ sessionId: id, error: errorMessage(error) }, "Could not verify interrupted session archive");
       }
     }
@@ -1725,7 +1732,7 @@ export class SessionRepository {
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     if (transcriptWriteStates.get(path)?.writer === this.writer) transcriptWriteStates.delete(path);
     const sidecar = turnInflightPath(this.sessionsDir, sessionId);
-    const version = regularTranscript(path);
+    let version = regularTranscript(path);
     const journal = fileVersion(sidecar);
     const validate = (linked?: BigIntStats) => {
       this.assertSessionWritable(sessionId);
@@ -1773,11 +1780,17 @@ export class SessionRepository {
           const firstId = isRecord(first) && isRecord(first.meta) ? first.meta.messageId : undefined;
           const end = tail?.[0]?.start ?? (typeof firstId === "string" ? recent.get(firstId) : undefined);
           const pending = join(this.checkpointsDir, sessionId, "history-pending.json");
+          let deferred = false;
           const archive = await archiveAndPublish({
             home: this.aveDir, root: this.checkpointsDir, id: sessionId, path, version, digest,
             number: boundary.compactNum, end, first: rows[0], schedules,
             validate: linked => { validate(linked); signal.throwIfAborted(); },
             publish: () => this.saveSessionLocked(sessionId, path, rows, schedules),
+            onRollback: restored => { version = restored; },
+            warn: error => {
+              deferred = true;
+              log.warn({ sessionId, error: errorMessage(error) }, "Session archive committed with deferred cleanup");
+            },
           });
           if (archive) boundary.archivedHistory = archive;
           // Once the transcript is published it must never be replayed. Retain the
@@ -1788,6 +1801,7 @@ export class SessionRepository {
               ...this.appendCheckpoint(metadata, boundary), summaryPreamble: boundary.summary ?? undefined,
             });
             if (boundary.archivedHistory) rmSync(pending, { force: true });
+            if (deferred) rmSync(join(this.checkpointsDir, `${sessionId}.transfer`), { force: true });
           } catch (error) {
             log.warn({ sessionId, error: errorMessage(error) }, "Large session checkpoint finalization failed");
           }
@@ -2688,6 +2702,7 @@ export class SessionRepository {
   }
 
   protected assertSessionWritable(sessionId: string): void {
+    if (this.unavailableArchives.has(sessionId)) throw new Error("Unverified session archive");
     if (this.wasSessionDeleted(sessionId) || (!isSuggestionsSession(sessionId)
       && this.isSessionDeletionPending?.(sessionId) && !this.hasSessionTranscript(sessionId))) {
       throw new Error("Conversation was deleted");
