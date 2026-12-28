@@ -276,6 +276,17 @@ export class MemoryRetrievalIndex {
    * was prepared, fused by reciprocal rank. Unmatched pinned notes follow when asked for.
    */
   rank(input: MemoryRetrievalQuery, options: RankOptions): string[] {
+    // A new profile has nothing to rank or purge. Do not load SQLite or
+    // create a database on its first turn. Never cache an empty listing.
+    if (this.checkedSignature === undefined) {
+      try {
+        if (!statSync(this.options.dbPath, { throwIfNoEntry: false })
+          && !readdirSync(this.options.memoryDir).some(this.options.isNoteFilename)) return [];
+      } catch (error) {
+        if (isMissingPathError(error)) return [];
+        throw this.unavailable(error);
+      }
+    }
     return this.withDb((db) => {
       this.reconcile(db);
       const metas = this.visibleMetas(db, options.visible);
@@ -769,20 +780,24 @@ export class MemoryRetrievalIndex {
     if (hasMeta && stored.schema === wanted.schema && stored.normalizer === wanted.normalizer) return;
     if (!hasMeta) log.info({ dbPath: this.options.dbPath }, "memory index missing; building it from the note files");
     else log.info({ from: stored, to: wanted }, "memory index was built by another schema or normalizer; rebuilding it from the note files");
-    db.exec(`
-      DROP TABLE IF EXISTS notes_fts;
-      DROP TABLE IF EXISTS note_vectors;
-      DROP TABLE IF EXISTS notes;
-      DROP TABLE IF EXISTS meta;
-      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE notes (rowid INTEGER PRIMARY KEY, filename TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, mtimeMs REAL NOT NULL, indexed INTEGER NOT NULL, meta TEXT NOT NULL);
-      CREATE TABLE note_vectors (filename TEXT PRIMARY KEY, vector BLOB NOT NULL);
-      CREATE VIRTUAL TABLE notes_fts USING fts5(title UNINDEXED, body UNINDEXED, title_terms, body_terms, tokenize = 'unicode61 remove_diacritics 0');
-      INSERT INTO notes_fts (notes_fts, rank) VALUES ('secure-delete', 1);
-    `);
-    const insert = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)");
-    insert.run("schema", wanted.schema);
-    insert.run("normalizer", wanted.normalizer);
+    // Keep the virtual table, secure-delete setting and version markers in one
+    // commit. A failed rebuild must leave the previous index intact.
+    db.transaction(() => {
+      db.exec(`
+        DROP TABLE IF EXISTS notes_fts;
+        DROP TABLE IF EXISTS note_vectors;
+        DROP TABLE IF EXISTS notes;
+        DROP TABLE IF EXISTS meta;
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE notes (rowid INTEGER PRIMARY KEY, filename TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, mtimeMs REAL NOT NULL, indexed INTEGER NOT NULL, meta TEXT NOT NULL);
+        CREATE TABLE note_vectors (filename TEXT PRIMARY KEY, vector BLOB NOT NULL);
+        CREATE VIRTUAL TABLE notes_fts USING fts5(title UNINDEXED, body UNINDEXED, title_terms, body_terms, tokenize = 'unicode61 remove_diacritics 0');
+        INSERT INTO notes_fts (notes_fts, rank) VALUES ('secure-delete', 1);
+      `);
+      const insert = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)");
+      insert.run("schema", wanted.schema);
+      insert.run("normalizer", wanted.normalizer);
+    })();
   }
 
   private discard(): void {
