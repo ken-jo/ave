@@ -20,7 +20,7 @@ vi.mock("../../../shared/ave-home-authority.js", async (importOriginal) => {
 const { MemoryManager } = await import("../../memory-manager.js");
 type Manager = InstanceType<typeof MemoryManager>;
 type SaveOptions = Parameters<Manager["saveMemory"]>[2];
-import type { MemoryEmbeddingProvider } from "../embedding-provider.js";
+import { decodeVector, encodeVector, type MemoryEmbeddingProvider } from "../embedding-provider.js";
 import { QUERY_EMBEDDING_DEADLINE_MS } from "../memory-retrieval-index.js";
 
 const ALPHA = { projectRoot: "C:\\workspace\\alpha", projectName: "alpha" };
@@ -77,6 +77,27 @@ describe("memory retrieval — lexical index", () => {
     expect(titles(memory.selectRelevantMemories("Which is it?", { previousTurns: ["turquoise"] }))).toEqual(["Team color"]);
     await save(memory, "Always", "Keep replies short.", { pinned: true });
     expect(titles(memory.selectRelevantMemories("What is gravity?"))).toEqual(["Always"]);
+  });
+
+  it("does not inject incidental matches for general questions or hide pins or explicit results", async () => {
+    const memory = manager();
+    await save(memory, "Stars display", "Keep this chart blue.");
+    await save(memory, "Style", "Prefer diagrams.", { pinned: true });
+    await save(memory, "Other", "Private reminder.", { pinned: true, ...BETA });
+    expect(titles(memory.selectRelevantMemories("Why do stars twinkle?", ALPHA))).toEqual(["Style"]);
+    expect(memory.searchModelVisibleMemories("stars", ALPHA).map((entry) => entry.title)).toContain("Stars display");
+    expect(titles(memory.selectRelevantMemories("What is our stars display?", ALPHA))).toContain("Stars display");
+  });
+
+  it("still retrieves the full title of a named fact on a standalone question", async () => {
+    const memory = manager();
+    await save(memory, "Orchestra arrival time", "Eight.", ALPHA);
+    await save(memory, "Arrival time", "Two.", ALPHA);
+    await save(memory, "Orchestra arrival time", "Nine.", BETA);
+    const selection = memory.selectRelevantMemories("What is the orchestra arrival time?", ALPHA);
+    expect(titles(selection)).toEqual(["Orchestra arrival time"]);
+    expect(selection.context).toContain("Eight.");
+    expect(selection.context).not.toContain("Nine.");
   });
 
   it("filters question words before stemming without discarding uppercase acronyms", async () => {
@@ -138,6 +159,28 @@ describe("memory retrieval — lexical index", () => {
     expect(selected).toContain("Aster 표식");
     expect(selected).not.toContain("Aster amber");
     expect(memory.searchModelVisibleMemories(query).map((entry) => entry.title)).toContain("Aster amber");
+  });
+
+  it("keeps the literal subject instead of adding a note just because it repeats an alias", async () => {
+    const memory = manager();
+    await save(memory, "Spring seed inventory", "Recount the packets in March.");
+    await save(memory, "Sowing calendar", "Order seedlings in April.");
+    expect(titles(memory.selectRelevantMemories("Spring seed inventory"))).toEqual(["Spring seed inventory"]);
+  });
+
+  it("prefers corroborated coverage of both subjects over an isolated literal word", async () => {
+    const memory = manager();
+    await save(memory, "Garden tools", "Return tools by Friday.");
+    await save(memory, "Horticulture seed plan", "Buy seedlings for gardening in April.");
+    expect(titles(memory.selectRelevantMemories("Garden sowing"))).toEqual(["Horticulture seed plan"]);
+  });
+
+  it("retains translated subject evidence alongside two partial literal hits", async () => {
+    const memory = manager();
+    await save(memory, "Garden bench", "Use the porch.");
+    await save(memory, "Sowing calendar", "Post in April.");
+    await save(memory, "텃밭 씨앗", "정원에 종자를 심는다.");
+    expect(titles(memory.selectRelevantMemories("Garden sowing"))).toContain("텃밭 씨앗");
   });
 
   it("judges a short follow-up together with the previous two turns", async () => {
@@ -355,6 +398,38 @@ function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
 }
 
 describe("memory retrieval — hybrid ranking", () => {
+  it("scores aligned and unaligned vector slices without reading adjacent rows", () => {
+    const vector = Float32Array.of(0.5, -0.25);
+    const bytes = Buffer.alloc(24, 0xff);
+    for (const offset of [4, 5]) {
+      encodeVector(vector).copy(bytes, offset);
+      const decoded = decodeVector(bytes.subarray(offset, offset + 8), 2);
+      expect(decoded).toEqual(vector);
+      if (offset === 4) expect(decoded.buffer).toBe(bytes.buffer);
+    }
+    expect(() => decodeVector(bytes, 2)).toThrow(/expected 8/);
+  });
+
+  it("reuses only the same local query vector and still ranks changed notes", async () => {
+    const calls: string[][] = [];
+    const local = () => ({ ...conceptEmbedder(calls), languageMargin: 0.04 });
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => local() } } });
+    const query = "which beverage";
+    await memory.prepareMemoryQuery(query);
+    await memory.startMemoryEmbeddingBackfill();
+    await save(memory, "Coffee", "Black.");
+    await memory.prepareMemoryQuery(query);
+    await memory.startMemoryEmbeddingBackfill();
+    expect(titles(memory.selectRelevantMemories(query))).toEqual(["Coffee"]);
+    expect(calls.filter(([text]) => text === query)).toHaveLength(1);
+    await memory.prepareMemoryQuery(query, { previousTurns: ["Dinner"] });
+    expect(calls.some(([text]) => text?.includes("Dinner"))).toBe(true);
+    memory.setMemoryEmbeddings({ isEnabled: () => true, load: async () => local() });
+    await memory.prepareMemoryQuery(query);
+    await memory.startMemoryEmbeddingBackfill();
+    expect(calls.filter(([text]) => text === query)).toHaveLength(2);
+  });
+
   it("keeps a corroborated current match instead of a long history tail and abstains on weak long inputs", async () => {
     const provider: MemoryEmbeddingProvider = {
       id: "local-margin", dimensions: 2, minSimilarity: 0.82, maxSimilarityGap: 0.05, languageMargin: 0.04,

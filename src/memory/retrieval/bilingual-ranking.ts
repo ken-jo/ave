@@ -22,50 +22,68 @@ export function balanceBilingualMatches(
   for (const hit of scores) (korean(hit.filename) ? hangul : other).push(hit);
   // A handful of notes cannot establish a meaningful background distribution.
   if (hangul.length < 8 || other.length < 8) return ranked;
+  const best = scores[0];
+  if (!best) return ranked;
   const words = new Set(lexical);
+  const strong = floor + margin / 2;
+  const weak = floor - margin / 2;
   const supported = new Set<string>();
-  const high = new Set<string>();
   function leading(pool: ScoredNote[]) {
     const median = pool[Math.floor(pool.length / 2)]?.score ?? 1;
     const threshold = Math.max(median + margin, floor - 2 * margin);
-    for (const hit of pool) {
-      if (hit.score < Math.min(floor, median + margin)) break;
-      if (hit.score >= floor) high.add(hit.filename);
-      if (hit.score - median >= margin && words.has(hit.filename)) supported.add(hit.filename);
-    }
     return pool.slice(0, 2).filter(hit => hit.score >= threshold)
-      .map(hit => ({ key: hit.filename, gap: hit.score - median }));
+      .map(hit => ({ key: hit.filename, gap: hit.score - median, score: hit.score }));
   }
-  const ko = leading(hangul);
-  const rest = leading(other);
-  const [local, translated] = queryKorean ? [ko, rest] : [rest, ko];
-  // When both scripts have distinctive matches, take one of each. Only
-  // corroborated runners-up can spend the two remaining slots.
+  const [source, target] = queryKorean ? [hangul, other] : [other, hangul];
+  const local = leading(source);
+  const translated = leading(target);
+  // A weak semantic tie needs either a distinctive script leader or a literal consensus.
+  if (best.score < floor && lexical[0] !== best.filename && !local.length && !translated.length) return [];
+
+  // A translation can sit below the global cutoff despite independent literal evidence.
+  const page = ranked.slice(0, SELECTION_SIZE);
+  for (const hit of target.slice(0, 2)) {
+    if (hit.score >= weak && words.has(hit.filename) && page.includes(hit.filename)) supported.add(hit.filename);
+  }
   if (lexical.length && local[0] && translated[0]) {
+    // A strong winner in each script leaves room for two corroborated
+    // runners-up. If the semantic near-tie is already represented, use
+    // literal order to fill the remaining slot.
     const selected = new Set([local[0].key, translated[0].key]);
     const next = [...local.slice(1), ...translated.slice(1)].sort((a, b) => b.gap - a.gap);
-    for (const { key } of next) if (high.has(key) || words.has(key)) selected.add(key);
-    for (const key of lexical) {
+    for (const { key, score } of next) if (score >= floor || words.has(key)) selected.add(key);
+    if (words.has(best.filename) && best.score < floor + margin) {
+      // When the winner is already strong, only its closest runner-up
+      // can justify spending another slot on the same subject.
+      for (const { filename, score } of scores.slice(0, best.score < strong ? 4 : 2)) {
+        if (score >= floor && best.score - score <= margin / 2 && words.has(filename)) {
+          supported.add(filename);
+        }
+      }
+    }
+    for (const key of selected.size > 2 ? lexical : supported) {
       if (selected.size === 4) break;
       if (supported.has(key)) selected.add(key);
     }
     return [...selected];
   }
-  const leaders = new Set([...ko, ...rest].map(hit => hit.key));
-  // Keep the strongest literal hit, corroborated hits and top semantic
-  // matches. Fill the remaining slots with distinctive candidates.
-  const keep = new Set(leaders);
-  if (lexical[0]) keep.add(lexical[0]);
-  for (const [index, hit] of scores.entries()) {
-    if (hit.score < floor - margin / 2) break;
-    // A fourth semantic hit needs a stronger absolute score than the first three.
-    const strong = index < 4 && hit.score >= (index < 3 ? floor : floor + margin / 2);
-    if (words.has(hit.filename) || strong) keep.add(hit.filename);
+
+  const leaders = new Set([...local, ...translated].map(hit => hit.key));
+  if (!leaders.size && lexical[0]) supported.add(lexical[0]);
+  // On sparse queries, protect the literal matches that survive near the top
+  // of the fused list. Require stronger evidence deeper in the ranking.
+  const sparse = lexical.length <= 2 ? ranked.slice(0, 3).filter(key => words.has(key)) : [];
+  for (const [index, { filename, score }] of scores.entries()) {
+    if (score < weak) break;
+    const close = best.score - score <= margin;
+    if (close && sparse.includes(filename)) supported.add(filename);
+    if (index >= SELECTION_SIZE) continue;
+    if (score >= strong && (index < 4 || words.has(filename))) supported.add(filename);
+    if (close && index < 3 && (score >= floor || words.has(filename))) supported.add(filename);
+    if (index < 4 && words.has(filename) && score >= floor && best.score - score <= margin / 2) supported.add(filename);
   }
-  const matches = [...new Set([...ranked.filter((key) => keep.has(key)), ...leaders])];
-  // Don't turn a short result into a full page of speculative suggestions.
-  // Allow one literal and up to two translations even on a sparse query.
+  // Preserve fused order, then admit distinctive translations without expanding sparse results.
+  const matches = [...new Set([...ranked.filter(key => supported.has(key) || leaders.has(key)), ...leaders])];
   const sparseLimit = lexical.length ? 3 : 2;
-  return matches.slice(0, Math.min(SELECTION_SIZE, Math.max(sparseLimit, ranked.length)))
-    .filter((key, index) => index < 2 || leaders.has(key) || high.has(key));
+  return matches.slice(0, Math.min(SELECTION_SIZE, Math.max(sparseLimit, ranked.length)));
 }
