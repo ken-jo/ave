@@ -125,4 +125,14 @@ test("narrow composer keeps the add button in the bar and opens the command menu
   await expect(menu).toBeHidden();
   await mainWindow.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
   await expect.poll(async () => (await capturedCommandMenus(app)).length).toBe(2);
+
+  // The focused menu item is portaled outside the bar and disappears when the two wide controls return.
+  await add.press("Enter");
+  await expect(menu.getByTestId("iab-attach-button")).toBeFocused();
+  await setWindowSize(app, 1280, 800, mainWindow);
+  await expect(menu).toBeHidden();
+  await expect(add).toHaveCount(0);
+  await expect(mainWindow.getByTestId("slash-picker-trigger")).toBeFocused();
+  await setWindowSize(app, 400, 760, mainWindow);
+  await expect(add).toBeFocused();
 });
