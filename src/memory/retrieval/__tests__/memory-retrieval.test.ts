@@ -164,6 +164,14 @@ describe("memory retrieval — lexical index", () => {
     expect(titles(memory.selectRelevantMemories("Garden sowing"))).toEqual(["Horticulture seed plan"]);
   });
 
+  it("retains translated subject evidence alongside two partial literal hits", async () => {
+    const memory = manager();
+    await save(memory, "Garden bench", "Use the porch.");
+    await save(memory, "Sowing calendar", "Post in April.");
+    await save(memory, "텃밭 씨앗", "정원에 종자를 심는다.");
+    expect(titles(memory.selectRelevantMemories("Garden sowing"))).toContain("텃밭 씨앗");
+  });
+
   it("judges a short follow-up together with the previous two turns", async () => {
     const memory = manager();
     await save(memory, "Test command", "Run the suite with bun run test:vitest.");

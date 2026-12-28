@@ -201,12 +201,12 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
       if (!best.heading && !best.local) return ranked;
       if (ranked.some((key) => candidates.has(key))) return ranked;
     }
-    // Don't pay for a third translation on broad topics or expand
-    // ambiguous non-repeated suggestions past a literal match.
-    if (ranked.length >= 2 && !best.local && best.overlap > 1) return ranked.slice(0, 2);
-    if (ranked.length && !best.repeated && candidates.size > 1) return ranked.slice(0, 1);
+    // A translated subject can lack literal evidence in the query's script.
+    // Only suppress a group of ambiguous suggestions in the same script.
+    if (ranked.length && best.local && !best.repeated && candidates.size > 1) return ranked.slice(0, 1);
     if (best.local && best.repeated && best.overlap > 1 && candidates.size === 1) return [...candidates];
-    return [...new Set([...ranked.slice(0, 1), ...[...candidates].sort()])];
+    const literal = ranked.slice(0, !best.local && best.overlap > 1 ? 2 : 1);
+    return [...new Set([...literal, ...[...candidates].sort()])];
   }
   if (candidates.size > 2) {
     if (hasContext || ranked.some((key) => candidates.has(key))) return ranked;
