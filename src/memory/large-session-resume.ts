@@ -146,9 +146,12 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
     }
   }
   if (!count || tailBytes > MAX_ROW) throw new RangeError("Session has no bounded resume context");
-  async function* source() {
+  // Replay synchronously within each lazy batch. A visitor error stops before the next row is decoded.
+  async function source(visit: (item: { row: unknown; start: number }) => void) {
     for await (const batch of transcriptBatches(path, version, signal)) for (const { row, start } of batch) {
-      if (!isScheduleRunRecord(row)) yield { row, start };
+      if (isScheduleRunRecord(row)) continue;
+      visit({ row, start });
+      signal.throwIfAborted();
     }
   }
   return { tail, source, count, schedules, recentTurnStarts };

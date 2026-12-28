@@ -163,7 +163,7 @@ function protectedStart(turns: readonly number[], count: number): number {
  * Plan and count tokens together, retaining only the original protected suffix. */
 export async function compactLargeResume(
   self: ConversationLoop,
-  source: () => AsyncIterable<GenericMessage>,
+  replay: (visit: (row: GenericMessage) => void) => Promise<void>,
   signal: AbortSignal | undefined,
   schedules: ScheduleRunRecord[] | undefined,
   scan: { count: number; recentTurnStarts: readonly number[] },
@@ -209,7 +209,7 @@ export async function compactLargeResume(
   }
   const measure = resumeTokenCounter();
   const turns: number[] = [];
-  for await (const row of source()) {
+  await replay(row => {
     check();
     if (row.meta?.compactBoundary) throw new Error("Resume requires the stored compaction boundary");
     if (isUserTurnMessage(row)) {
@@ -221,14 +221,14 @@ export async function compactLargeResume(
       tailTokens += tokens;
       if (tailTokens > budget.preflight) throw new Error("Recent turns exceed the resume budget");
       retain(row);
-      continue;
+      return;
     }
     prefixTokens += tokens;
     // Match mergeScheduleRunRecords, including contiguous tool results.
     const at = row.role === "tool_result" ? undefined : row.meta?.requestOnly ? Infinity : row.meta?.createdAt;
     while (at !== undefined && (runs[run]?.recordedAt ?? Infinity) < at) addRun();
     plan.add(row);
-  }
+  });
   check();
   if (index !== count || protectedStart(turns, index) !== firstRecent) throw new Error("Resume transcript changed");
   if (prefixTokens + tailTokens + estimateMessagesTokens(projectedRuns, route) <= budget.preflight) {
@@ -237,10 +237,10 @@ export async function compactLargeResume(
     // exactly rather than manufacturing a summary or retaining two copies.
     tail.length = 0;
     bytes = 0;
-    for await (const row of source()) {
+    await replay(row => {
       check();
       retain(row);
-    }
+    });
     check();
     if (tail.length !== count) throw new Error("Resume transcript changed");
     return tail;

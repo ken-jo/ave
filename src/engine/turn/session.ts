@@ -477,7 +477,7 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
   signal.throwIfAborted();
   const report = callbacks?.onResumeProgress;
   report?.({ stage: "reading" });
-  const { messages, stream, count, commit, schedules, recentTurnStarts } = await pending.source(signal);
+  const { messages, replay, count, commit, schedules, recentTurnStarts } = await pending.source(signal);
   const metadata = self.deps.memoryManager.sessions.loadSessionMetadata(target);
   const check = () => {
     signal.throwIfAborted();
@@ -496,7 +496,7 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
     const { compactLargeResume } = await import("./resume-compaction.js");
     check();
     rows = await compactLargeResume(
-      self, stream as () => AsyncIterable<GenericMessage>, signal, schedules, { count, recentTurnStarts },
+      self, visit => replay(row => visit(row as GenericMessage)), signal, schedules, { count, recentTurnStarts },
       (stage, current, total) => {
         check();
         report?.(current === undefined || total === undefined ? { stage } : { stage, current, total });
