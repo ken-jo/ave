@@ -575,6 +575,7 @@ export async function bootstrap(
       await routinesStore.pruneChatDeletionMarkers((referenced) => memoryManager.sessions.pruneSessionDeletionMarkers(referenced, sessionId));
     }
   }, (sessionId) => routinesStore.isChatDeletionPending(sessionId));
+  await memoryManager.sessions.recoverArchiveTransfers();
   const failedDeletions = await routinesStore.recoverChatDeletions(
     (sessionId) => memoryManager.sessions.recoverSessionDeletion(sessionId), hasTranscript,
   ).catch((error) => {

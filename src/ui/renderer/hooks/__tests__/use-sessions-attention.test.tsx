@@ -209,6 +209,22 @@ describe("useCurrentSession — what a tile holds on mount", () => {
     expect(api.chatNew).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, { streamId: 4, frames: [] }])("skips message reconciliation without frames (%j)", async (live) => {
+    const { api } = makeMockAveApi();
+    const messages = [{ role: "user", content: "Saved", messageId: "m1" }];
+    const savedIds = vi.spyOn(messages, "flatMap");
+    const runningStep = vi.spyOn(messages, "findIndex");
+    const replay = { streamId: 4, state: "pending" };
+    api.chatGetHistory.mockResolvedValueOnce({ sessionId: "saved", messages, replay, live });
+    const applyInitialSession = vi.fn();
+    renderHook(() => useCurrentSession(api as unknown as AveApi, { applyInitialSession }));
+    await waitFor(() => expect(applyInitialSession).toHaveBeenCalledWith(
+      [expect.objectContaining({ kind: "user", text: "Saved" })], replay, live,
+    ));
+    expect(savedIds).not.toHaveBeenCalled();
+    expect(runningStep).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])("a running answer that goes on and ends while the list is read is shown whole (message saved: %s)", async (saved) => {
     const live = { streamId: 4, frames: [
       { type: "user_message", streamId: 4, text: "Go on", origin: "user-keyboard", messageId: "m1" }, { type: "text_delta", streamId: 4, text: "One" },

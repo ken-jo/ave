@@ -2,7 +2,7 @@ import { endianness } from "node:os";
 import { t } from "../../i18n/index.js";
 import { LARGE_SESSION_BYTES } from "../../memory/session-history-page.js";
 import type { ScheduleRunRecord } from "../../shared/routines-types.js";
-import { minimumTokens, windowTokenHundredths } from "../../shared/token-estimate.js";
+import { minimumTokens, tokenPrefixEnd, windowTokenHundredths } from "../../shared/token-estimate.js";
 import {
   estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens, projectWithheldImages,
 } from "../auto-compact.js";
@@ -51,17 +51,11 @@ function splitText(text: string, capacity: number): string[] {
   const pieces: string[] = [];
   let start = 0;
   while (start < text.length && pieces.length < MAX_BLOCKS) {
-    let low = start;
-    let high = text.length;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      if (estimateTokens(text.slice(start, mid)) <= capacity) low = mid;
-      else high = mid - 1;
-    }
-    if (low < text.length && /[\uD800-\uDBFF]/.test(text.charAt(low - 1))) low--;
-    if (low <= start) return [];
-    pieces.push(text.slice(start, low));
-    start = low;
+    let end = tokenPrefixEnd(text, start, capacity);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+    if (end <= start) return [];
+    pieces.push(text.slice(start, end));
+    start = end;
   }
   return start === text.length ? pieces : [];
 }

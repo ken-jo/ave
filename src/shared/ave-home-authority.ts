@@ -1,8 +1,8 @@
 import { chmodSync, constants, copyFileSync, createReadStream, fchmodSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { chmod, copyFile, link, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
 import { createRequire } from "node:module";
-import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, syncExistingFile, syncDirectorySync, withBoundAtomicWrite, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
 import { assertAveHomeAuthorityEffect, aveHome } from "./ave-home.js";
@@ -118,6 +118,19 @@ export function bindAveHomeFiles(destination: string, home?: string) {
     chmod: (path: string, mode: number) => {
       admit();
       return chmod(path, mode);
+    },
+    syncExistingFile: (path: string) => {
+      admit();
+      return syncExistingFile(path);
+    },
+    unlinkDurable: async (path: string) => {
+      admit();
+      await unlink(path);
+      syncDirectorySync(dirname(path));
+    },
+    link: (source: string, target: string) => {
+      admit();
+      return link(source, target);
     },
     copyFile: (...args: Parameters<typeof copyFile>) => {
       admit();

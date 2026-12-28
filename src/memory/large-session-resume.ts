@@ -1,8 +1,8 @@
 import { isAscii } from "node:buffer";
-import { constants, lstatSync, type BigIntStats } from "node:fs";
-import { join } from "node:path";
+import { createHash, type Hash } from "node:crypto";
+import { lstatSync, type BigIntStats } from "node:fs";
 import { type GenericMessage, isUserTurnMessage } from "../engine/llm/types.js";
-import { bindAveHomeFiles, openReadOnlyFile } from "../shared/ave-home-authority.js";
+import { openReadOnlyFile } from "../shared/ave-home-authority.js";
 import { isRecord } from "../shared/is-record.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
 import { checkVersion } from "./session-jsonl.js";
@@ -10,23 +10,6 @@ import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 
 const MIB = 1024 * 1024;
 const MAX_ROW = 32 * MIB;
-
-/** Only the bound checkpoint writer creates directories or publishes the original. */
-export async function copyLargeCheckpoint(
-  home: string, root: string, sessionId: string, number: number | undefined, source: string,
-) {
-  if (!Number.isSafeInteger(number) || number === undefined || number < 0) throw new Error("Invalid checkpoint number");
-  const folder = join(root, sessionId);
-  const disk = bindAveHomeFiles(folder, home);
-  for (const dir of [root, folder]) {
-    await disk.mkdir(dir, { recursive: true, mode: 0o700 });
-    if (!lstatSync(dir).isDirectory()) throw new Error("Invalid checkpoint directory");
-  }
-  // Never replace a previous snapshot, even after a failed metadata update.
-  const checkpoint = join(folder, `${number}.jsonl`);
-  await disk.copyFile(source, checkpoint, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-  return checkpoint;
-}
 
 export function regularTranscript(path: string) {
   const file = lstatSync(path, { bigint: true });
@@ -40,7 +23,7 @@ export function regularTranscript(path: string) {
 // model request from it. Read the original bytes and pin identity on every pass.
 // Decode lazily within a read, so validation needs no promise per row and
 // a caller stopping at an earlier row never touches later malformed data.
-async function* transcriptBatches(path: string, version: BigIntStats, signal?: AbortSignal) {
+async function* transcriptBatches(path: string, version: BigIntStats, signal?: AbortSignal, digest?: Hash) {
   const fd = await openReadOnlyFile(path);
   try {
     checkVersion(version, await fd.stat({ bigint: true }));
@@ -83,6 +66,7 @@ async function* transcriptBatches(path: string, version: BigIntStats, signal?: A
       if ("error" in chunk) throw chunk.error;
       const { buffer, bytesRead } = chunk;
       if (bytesRead) pendingRead = read(buffer === front ? back : front, position + bytesRead);
+      digest?.update(buffer.subarray(0, bytesRead));
       yield rows(buffer, bytesRead);
       if (!bytesRead) break;
       position += bytesRead;
@@ -101,7 +85,7 @@ export async function* readLargeTranscriptRows(path: string, version: BigIntStat
 /** Preserve usage accounting without retaining the transcript or tool outputs. */
 export async function readLargeUsage(path: string, file: BigIntStats, version?: string) {
   const messages: unknown[] = [];
-  for await (const { row } of readLargeTranscriptRows(path, file)) {
+  for await (const batch of transcriptBatches(path, file)) for (const { row } of batch) {
     if (!isRecord(row) || row.role !== "assistant" || !isRecord(row.meta)) continue;
     const { messageId, createdAt, turnSummary } = row.meta;
     if (isRecord(turnSummary)) messages.push({ role: "assistant", meta: { messageId, createdAt, turnSummary } });
@@ -110,6 +94,8 @@ export async function readLargeUsage(path: string, file: BigIntStats, version?: 
 }
 
 export async function inspectLargeTranscript(path: string, version: BigIntStats, signal: AbortSignal) {
+  // Recovery can authenticate the original even though adding/removing a name changes ctime.
+  const digest = createHash("sha256");
   let tail: Array<{ row: unknown; start: number }> | undefined;
   let tailBytes = 0;
   let scheduleBytes = 0;
@@ -118,7 +104,7 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
   // five completed user turns and any pending prompt, like the archive cursor.
   const recentTurnStarts: number[] = [];
   const schedules: ScheduleRunRecord[] = [];
-  for await (const batch of transcriptBatches(path, version, signal)) for (const { row, start, length } of batch) {
+  for await (const batch of transcriptBatches(path, version, signal, digest)) for (const { row, start, length } of batch) {
     if (isScheduleRunRecord(row)) {
       const valid = storedSchedule(row);
       scheduleBytes += length;
@@ -154,5 +140,5 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
       signal.throwIfAborted();
     }
   }
-  return { tail, source, count, schedules, recentTurnStarts };
+  return { tail, source, count, schedules, recentTurnStarts, digest: digest.digest("hex") };
 }

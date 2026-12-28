@@ -1,6 +1,7 @@
 import "../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import * as transcript from "../hooks/use-transcript-derivation-entries.js";
 import { renderApp } from "../../../../test/renderer/render-app.js";
 import { approvalRequest, deferred, submitChatMessage } from "../../../../test/renderer/helpers.js";
 import { MOCK_DEFAULT_SESSION_ID } from "../../../../test/renderer/mock-ave-api.js";
@@ -56,6 +57,7 @@ describe("approval card conversation line", () => {
   });
 
   it("names a resumed turn by its own message, not the restored Continue row", async () => {
+    const derivations = vi.spyOn(transcript, "useTranscriptDerivationEntries");
     const current = "RUNSB: Remove-Item -Recurse ./scratch";
     const { emitApproval } = await renderApp({
       hasApiKey: true,
@@ -66,10 +68,16 @@ describe("approval card conversation line", () => {
         { index: 2, role: "user", content: "Continue", resumesInterruptedTurn: true },
       ] },
     });
+    await screen.findByText(current);
+    // Restored history should not be scanned for an absent card.
+    const trackedApproval = () => derivations.mock.calls.some(([rows, kinds]) =>
+      kinds.join(",") === "user,imported_trigger" && rows.length > 0);
+    expect(trackedApproval()).toBe(false);
     await act(async () => {
       emitApproval(approvalRequest({ id: "resumed", sessionId: MOCK_DEFAULT_SESSION_ID }));
     });
     expect(await screen.findByTestId("approval-conversation")).toHaveTextContent(current);
+    expect(trackedApproval()).toBe(true);
   });
 
   it.each([
