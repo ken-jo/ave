@@ -54,7 +54,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private readonly refreshSearchIndexPolicy: SessionSearchIndexPolicySource["refreshSearchIndexPolicy"];
   private readonly searchIndexQueue: SearchIndexWork[] = [];
   private searchIndexBatch: typeof this.searchIndexQueue = [];
-  private searchBatchRevision = 0;
+  private searchBatchRevision: number | undefined;
   private searchIndexDrain: Promise<void> | undefined;
   /** Rows the index still owes. `true` starts a check for the row; `false` waits for the next one or for a search. */
   private readonly pendingSearchWrites = new Map<string, boolean>();
@@ -113,7 +113,9 @@ export class WindowsSessionRepository extends SessionRepository {
       while (this.searchIndexQueue.length > 0) {
         this.searchIndexBatch = this.searchIndexQueue.splice(0);
         const revision = this.searchSourceRevision;
-        this.searchBatchRevision = revision;
+        // The native answer for a boot waiter may already be in hand. Keep
+        // that batch closed to later reads while it validates publication.
+        this.searchBatchRevision = bootQuery === undefined ? revision : undefined;
         const readPolicy = await refresh(bootQuery).catch((): (() => SessionSearchIndexPolicy) => () => "inactive");
         bootQuery = undefined;
         const admit = (): SessionSearchIndexPolicy => revision === this.searchSourceRevision && this.searchSourceWrites === 0

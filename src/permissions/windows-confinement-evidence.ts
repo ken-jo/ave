@@ -47,20 +47,22 @@ export class WindowsBackendEvidenceOwner {
   /** One probe at a time: callers arriving during a probe share its result. */
   refresh(bootQuery?: symbol): Promise<WindowsBackendEvidence | undefined> {
     let route: readonly unknown[];
+    let joined: boolean;
     try {
       route = this.provider.route();
+      if (this.pending !== undefined && sameRoute(this.pending.route, route)) return this.pending.receipt;
+      joined = bootQuery !== undefined && this === containerBackend && claimBootProbe(bootQuery);
     } catch {
       this.invalidate();
       return Promise.resolve(undefined);
     }
-    if (this.pending !== undefined && sameRoute(this.pending.route, route)) return this.pending.receipt;
-    const joined = bootQuery !== undefined && this === containerBackend && claimBootProbe(bootQuery);
     const epoch = ++this.epoch;
     this.settled = undefined;
     const receipt = Promise.resolve().then(() => this.probe(epoch, route, joined)).finally(() => {
       if (this.pending?.receipt === receipt) this.pending = undefined;
     });
-    this.pending = { route, receipt };
+    // A boot answer has already arrived. A later caller must start a new probe.
+    this.pending = joined ? undefined : { route, receipt };
     this.onSuperseded?.();
     return receipt;
   }

@@ -1445,7 +1445,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" });
   });
 
-  it.each(["joined", "late", "expired", "invalidated", "relay changed"] as const)(
+  it.each(["joined", "late", "concurrent", "expired", "invalidated", "relay changed"] as const)(
     "uses the complete pending boot check only on the waiting search turn (%s)", async scenario => {
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
       h.detectMxc.mockResolvedValue(MXC_OK);
@@ -1463,7 +1463,15 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       expect(await ready).toBe(true);
       if (scenario === "expired") await afterQueuedCallbacks();
       expect(joinWindowsBootProbe()).toBeUndefined();
-      const read = await policy.refreshSearchIndexPolicy(scenario === "late" ? undefined : ticket);
+      const pending = policy.refreshSearchIndexPolicy(scenario === "late" ? undefined : ticket);
+      if (scenario === "concurrent") {
+        const other = await refreshWindowsBackgroundAdmission("container");
+        expect(other.isBackendOperational("container")).toBe(true);
+        expect(h.startProbe).toHaveBeenCalledTimes(2);
+        expect((await pending)()).toBe("inactive");
+        return;
+      }
+      const read = await pending;
       expect(read()).toBe("enabled-with-recovery");
       const checks = scenario === "joined" ? 1 : 2;
       expect(h.startProbe).toHaveBeenCalledTimes(checks);
