@@ -18,7 +18,7 @@ import type { TextNormalizer } from "./text-normalizer.js";
 import { memoryConcepts } from "./memory-concepts.js";
 import { TOPIC_TERMS } from "./topic-terms.js";
 import { balanceBilingualMatches } from "./bilingual-ranking.js";
-import { shouldSkipAutomaticMemory } from "./memory-intent.js";
+import { isTroubleshootingRequest, shouldSkipAutomaticMemory } from "./memory-intent.js";
 import { embeddingQueryText, vectorOnlyFloor } from "./long-memory-query.js";
 import {
   cosineSimilarity,
@@ -143,6 +143,29 @@ const FUNCTION_WORDS = new Set(
 function withoutQuestionFiller(text: string): string {
   return text.replace(/[\p{L}\p{N}\p{M}_]+/gu, (word) =>
     FUNCTION_WORDS.has(word.toLowerCase()) && word !== word.toUpperCase() ? " " : word);
+}
+
+// A troubleshooting request may have many incidental matches in note bodies.
+// Look for the heading, the opening subject in the body, or equivalent
+// concepts across scripts. Later words often describe generic symptoms.
+function hasTroubleshootingEvidence(
+  db: BetterSqlite3.Database,
+  query: string,
+  terms: readonly string[],
+  ranked: readonly string[],
+  metas: ReadonlyMap<string, IndexedNoteMeta>,
+): boolean {
+  const topics = memoryConcepts(query);
+  if (topics.length && ranked.some(key => {
+    const note = metas.get(key)?.topics;
+    return note && topics.every(topic => note.title.includes(topic) || note.body.includes(topic));
+  })) return true;
+  const match = ftsQuery(terms);
+  if (!match) return false;
+  const subject = ftsQuery(terms.slice(0, 2));
+  return !!db.prepare(`SELECT 1 FROM notes_fts f JOIN notes n ON n.rowid = f.rowid
+    WHERE notes_fts MATCH ? AND n.filename IN (SELECT value FROM json_each(?)) LIMIT 1`)
+    .get(`title_terms : (${match}) OR body_terms : (${subject})`, JSON.stringify(ranked));
 }
 
 function ftsQuery(terms: readonly string[]): string | undefined {
@@ -302,7 +325,10 @@ export class MemoryRetrievalIndex {
       const terms = (text: string) => this.options.normalizer.terms(
         options.pruneWeakMatches && !queryVector ? withoutQuestionFiller(text) : text,
       );
-      let currentTerms = terms(current);
+      const troubleshooting = options.pruneWeakMatches && current === context && isTroubleshootingRequest(current);
+      let currentTerms = troubleshooting
+        ? this.options.normalizer.terms(withoutQuestionFiller(current).replace(/\b(?:you|my|our|and|but|for|from|with|over|in|of|on|at|up|out|try|check|first|explain|fix|debug|troubleshoot|won|isn|doesn|can)\b/gi, " "))
+        : terms(current);
       const longStandalone = options.pruneWeakMatches && !!queryVector && this.queryProvider?.languageMargin !== undefined
         && current === context && currentTerms.length > MAX_QUERY_TERMS;
       if (longStandalone) currentTerms = this.options.normalizer.terms(withoutQuestionFiller(current));
@@ -343,6 +369,7 @@ export class MemoryRetrievalIndex {
           fused = focusOnSubject(current, fused, metas, context !== current, currentHits.length > 0);
         }
       }
+      if (troubleshooting && fused.length && !hasTroubleshootingEvidence(db, current, currentTerms, fused, metas)) fused = [];
       const matched = options.substring ? [...fused, ...this.substringMatches(db, options.substring, metas, new Set(fused))] : fused;
       if (!options.includeUnmatchedPinned) return matched;
       return [...matched, ...unmatchedPins(metas, matched)];

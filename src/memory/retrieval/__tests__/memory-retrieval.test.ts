@@ -102,6 +102,46 @@ describe("memory retrieval — lexical index", () => {
     expect(selection.context).not.toContain("Nine.");
   });
 
+  it("grounds troubleshooting in a subject, not an incidental possessive", async () => {
+    const memory = manager();
+    await save(memory, "Lighting", "Check my first connection with the switch on.", ALPHA);
+    await save(memory, "Webcam pairing", "Use the side port.", BETA);
+    const query = "My webcam won't connect. What should I check first?";
+    expect(titles(memory.selectRelevantMemories(query, ALPHA))).toEqual([]);
+    await save(memory, "Always", "Use short sentences.", { ...ALPHA, pinned: true });
+    expect(titles(memory.selectRelevantMemories(query, ALPHA))).toEqual(["Always"]);
+    await save(memory, "Webcam pairing", "Try the rear port.", ALPHA);
+    expect(titles(memory.selectRelevantMemories(query, ALPHA))).toContain("Webcam pairing");
+    expect(memory.searchModelVisibleMemories("connection", ALPHA).map(n => n.title)).toContain("Lighting");
+  });
+
+  it("keeps troubleshooting tied to earlier turns or a relevant technical heading", async () => {
+    const memory = manager();
+    await save(memory, "작업 원칙", "먼저 보고 내용을 저장해.", ALPHA);
+    const query = "로그를 보고 싶어. 무슨 명령을 쓰면 될까?";
+    expect(titles(memory.selectRelevantMemories(query, ALPHA))).toEqual([]);
+    expect(titles(memory.selectRelevantMemories(query, { ...ALPHA, previousTurns: ["작업 원칙"] }))).toContain("작업 원칙");
+    await save(memory, "로그 출력", "진단 패널을 열어.", ALPHA);
+    expect(titles(memory.selectRelevantMemories(query, ALPHA))).toContain("로그 출력");
+  });
+
+  it("recognizes an affected subject in the note body across languages", async () => {
+    const memory = manager();
+    await save(memory, "사무실", "데이터베이스 설정은 관리 도구에서 확인해.", ALPHA);
+    expect(titles(memory.selectRelevantMemories("My database won't open. What can I try?", ALPHA))).toContain("사무실");
+  });
+
+  it.each([
+    ["Setup checklist", "The webcam only works on the rear port.", "My webcam won't connect. What should I check first?"],
+    ["장비 정리", "스캐너의 연결이 끊어지면 벽 쪽 전원선을 확인한다.", "스캐너 연결이 자꾸 끊겨. 무엇을 점검하지?"],
+    ["기기 등록", "화상 회의 마이크가 끊어지면 두 번째 단자를 선택해.", "회의 마이크 오류는 어떻게 해결할까?"],
+  ])("recovers a troubleshooting subject under a generic title: %s", async (title, content, query) => {
+    const memory = manager();
+    await save(memory, title, content, ALPHA);
+    await save(memory, "Other project", content, BETA);
+    expect(titles(memory.selectRelevantMemories(query, ALPHA))).toEqual([title]);
+  });
+
   it("filters question words before stemming without discarding uppercase acronyms", async () => {
     const memory = manager();
     await save(memory, "Desk", "Where we keep spare cables.");
