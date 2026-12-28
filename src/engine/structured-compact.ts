@@ -343,6 +343,21 @@ export interface CompactWithBoundaryResult {
   summaryInput?: CompactSummaryInput;
 }
 
+/** Keep only the last line offsets. A trailing LF starts an empty line, just as in split("\n"). */
+function archivedMessagePreview(text: string, filePath: string): string {
+  const starts = [0];
+  let lines = 1;
+  for (let lf = text.indexOf("\n"); lf !== -1; lf = text.indexOf("\n", lf + 1)) {
+    starts[lines % TRUNCATION_PRESERVED_LINES] = lf + 1;
+    lines++;
+  }
+  const skipped = Math.max(0, lines - TRUNCATION_PRESERVED_LINES);
+  return [
+    `[…earlier ${skipped} lines truncated, full content saved to ${filePath}]`,
+    text.slice(starts[skipped % TRUNCATION_PRESERVED_LINES]),
+  ].join("\n");
+}
+
 async function truncateOversizeMessages(
   messages: GenericMessage[],
   sessionId: string,
@@ -373,14 +388,7 @@ async function truncateOversizeMessages(
     const fullText = extractMessageText(msg);
     await fs.writeFile(filePath, fullText, { mode: 0o600 });
 
-    const lines = fullText.split("\n");
-    const preservedLines = lines.slice(-TRUNCATION_PRESERVED_LINES);
-    const clippedText = [
-      `[…earlier ${lines.length - preservedLines.length} lines truncated, full content saved to ${filePath}]`,
-      ...preservedLines,
-    ].join("\n");
-
-    result.push(rebuildMessageWithText(msg, clippedText));
+    result.push(rebuildMessageWithText(msg, archivedMessagePreview(fullText, filePath)));
     truncatedCount++;
   }
 
@@ -1066,7 +1074,7 @@ export function collectPinned(messages: GenericMessage[]): string[] {
   const pinned = new Set<string>();
   for (const msg of messages) {
     if (msg.role === "tool_result" && msg.toolName === "skill") {
-      const head = msg.content.split("\n")[0]?.slice(0, 200) ?? "";
+      const head = msg.content.slice(0, 200).split("\n", 1)[0] ?? "";
       if (head) pinned.add(`skill:${head}`);
     }
     if (msg.meta?.lock === true) {

@@ -1,5 +1,5 @@
 import { EmptyState } from "../../../components/ui/empty-state.js";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { BookMarked, Clock3, FileText, Repeat2, Search, Pin, X } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
@@ -25,7 +25,7 @@ type ConversationMatch = {
   entryIndex: number;
   matchIndex: number;
   role: string;
-  text: string;
+  entry: Extract<ChatEntry, { kind: "user" | "assistant" | "reasoning" | "tool_group" }>;
 };
 
 export interface UnifiedSearchPanelProps {
@@ -66,8 +66,15 @@ function previewText(text: string, max = 180): string {
   return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact;
 }
 
-function conversationPreview(text: string, query: string, sensitive: boolean) {
-  const hit = contentMatch(text, query, sensitive);
+// New search pages and stream updates can leave every visible hit unchanged.
+// Reuse its excerpt until the immutable entry or the search options change.
+const ConversationPreview = memo(function ConversationPreview({ entry, query, sensitive }: {
+  entry: ConversationMatch["entry"];
+  query: string;
+  sensitive: boolean;
+}) {
+  const text = entry.kind === "tool_group" ? matchingResult(entry, query, sensitive) ?? "" : entry.text;
+  const hit = contentMatch(text, query.trim(), sensitive);
   if (!hit) return previewText(text);
   let start = Math.max(0, hit.start - 60);
   if (text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start--;
@@ -76,7 +83,7 @@ function conversationPreview(text: string, query: string, sensitive: boolean) {
   return <>{start > 0 && "…"}{text.slice(start, hit.start)}
     <mark className={SEARCH_MATCH_CLASS}>{text.slice(hit.start, Math.min(end, hit.end))}</mark>
     {text.slice(hit.end, end)}{end < text.length && "…"}</>;
-}
+});
 
 function routineTitle(routine: RoutineRecord): string {
   return (
@@ -165,7 +172,7 @@ export function UnifiedSearchPanel({
         .map((entryIndex, matchIndex) => {
           const entry = entries[entryIndex];
           if (entry?.kind === "tool_group" && extended) {
-            return { entryIndex, matchIndex, role: t("toolGroupCard.result"), text: matchingResult(entry, query, caseSensitive) ?? "" };
+            return { entryIndex, matchIndex, role: t("toolGroupCard.result"), entry };
           }
           if (
             !entry
@@ -181,11 +188,11 @@ export function UnifiedSearchPanel({
                   ? t("reasoningCard.thinkingTitle")
                   : t("reasoningCard.thoughtCompleteTitle")
                 : t("unifiedSearchPanel.roleAssistant"),
-            text: entry.text,
+            entry,
           } satisfies ConversationMatch;
         })
-        .filter((item): item is ConversationMatch => item !== null),
-    [conversationMatches, entries, extended, query, caseSensitive, t],
+        .filter(item => item !== null),
+    [conversationMatches, entries, extended, t],
   );
 
   const sessionResultsByTitle = useMemo(
@@ -323,7 +330,7 @@ export function UnifiedSearchPanel({
                   meta={t("unifiedSearchPanel.metaCurrentSession")}
                   onClick={() => onJumpToConversationMatch(result.matchIndex)}
                 >
-                  {conversationPreview(result.text, trimmedQuery, caseSensitive)}
+                  <ConversationPreview entry={result.entry} query={query} sensitive={caseSensitive} />
                 </SearchResultButton>
               ))}
             </SearchSection>

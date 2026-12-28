@@ -77,7 +77,7 @@ function admissionOver(stateOf: (owner: WindowsBackendEvidenceOwner) => WindowsB
  * owner still carries the evidence this refresh produced, so the caller decides synchronously, with no await before the
  * action. A caller that asks about the switches alone gets its refusal without a probe once any backend is on record.
  */
-export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches" | "holder" | WindowsBackend = "all"): Promise<WindowsBackgroundAdmission> {
+export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches" | "holder" | WindowsBackend = "all", bootQuery?: symbol): Promise<WindowsBackgroundAdmission> {
   if (process.platform !== "win32") return { ...INACTIVE_ADMISSION, searchIndexPolicy: () => "enabled" };
   if (isSandboxGateUndecidedAtBoot()) return INACTIVE_ADMISSION;
   if (scope === "holder") {
@@ -105,7 +105,7 @@ export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches
   if (scope === "switches" && !(substrate !== null && BACKEND_OWNERS.every((owner) => owner.provider.isAbsentAtBoot(substrate)))) {
     return INACTIVE_ADMISSION;
   }
-  const refreshed = await refreshWindowsBackendEvidence();
+  const refreshed = await refreshWindowsBackendEvidence(bootQuery);
   const currentState = (owner: WindowsBackendEvidenceOwner) => {
     const receipt = refreshed.get(owner);
     return receipt !== undefined && owner.isCurrent(receipt) ? receipt.state : undefined;
@@ -122,8 +122,8 @@ export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches
 /** The session stores take a refreshed admission for each claimed batch of database work. */
 export function sessionSearchIndexPolicySource(getPreference: () => boolean | undefined): Required<Pick<SessionSearchIndexPolicySource, "refreshSearchIndexPolicy">> {
   return {
-    refreshSearchIndexPolicy: async () => {
-      const admission = await refreshWindowsBackgroundAdmission();
+    refreshSearchIndexPolicy: async bootQuery => {
+      const admission = await refreshWindowsBackgroundAdmission("all", bootQuery);
       return () => admission.searchIndexPolicy(getPreference());
     },
   };

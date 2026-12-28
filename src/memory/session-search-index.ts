@@ -110,7 +110,7 @@ export type SessionSearchIndexPolicy = "enabled" | "enabled-with-recovery" | "in
 /** Database work uses the refreshed policy when the source supplies one. */
 export interface SessionSearchIndexPolicySource {
   readonly getSearchIndexPolicy?: () => SessionSearchIndexPolicy;
-  readonly refreshSearchIndexPolicy?: () => Promise<() => SessionSearchIndexPolicy>;
+  readonly refreshSearchIndexPolicy?: (bootQuery?: symbol) => Promise<() => SessionSearchIndexPolicy>;
 }
 
 const INSERT_SESSION_ROW = `INSERT INTO sessions_fts

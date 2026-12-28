@@ -80,6 +80,31 @@ it("shares only current summaries between single entries and list pages", async 
   expect(sessions.getSessionListEntry(ID)?.preview).toBe("New preview");
 });
 
+it("reuses checkpointed summaries with an original user row but still reads current scope and title", async () => {
+  const alpha = join(home, "alpha");
+  const beta = join(home, "beta");
+  const metadata = join(home, "sessions", `${ID}.meta.json`);
+  const move = (projectRoot: string, title: string) =>
+    writeFileSync(metadata, JSON.stringify({ checkpoints: [CHECKPOINT], projectRoot, title }));
+  await sessions.saveCheckpointSnapshot(ID, 1, [{ role: "user", content: "Recovered" }]);
+  move(alpha, "Before");
+  const first = sessions.listSessionsPage({ projectRoot: alpha })[0];
+  expect(first).toMatchObject({ title: "Before", preview: "First" });
+  const parse = vi.spyOn(jsonl, "parseJsonlLines");
+  expect(sessions.getSessionListEntry(ID)).toEqual(first);
+  move(beta, "After");
+  expect(sessions.listSessionsPage({ projectRoot: alpha })).toEqual([]);
+  expect(sessions.listSessionsPage({ projectRoot: beta })[0]).toMatchObject({ title: "After", preview: "First" });
+  expect(parse).not.toHaveBeenCalled();
+
+  // A summary marker alone cannot prevent a checkpoint from restoring the last user.
+  writeFileSync(path(ID), JSON.stringify({ role: "user", content: "Summary", meta: { compactBoundary: true } }));
+  expect(sessions.getSessionListEntry(ID)?.preview).toBe("Recovered");
+  writeFileSync(path(ID), "");
+  await sessions.saveCheckpointSnapshot(ID, 1, [{ role: "user", content: "Replaced" }]);
+  expect(sessions.listSessionsPage({ projectRoot: beta })[0]?.preview).toBe("Replaced");
+});
+
 it("reads only changed transcripts across appends, title edits, replacements and deletes", async () => {
   writeFileSync(path(OTHER), line("Stable"));
   await expectParity();

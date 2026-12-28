@@ -8,6 +8,7 @@ import {
   SUMMARY_TEMPLATE_PROMPT_V1,
   parseSummary,
   freezeBoundary,
+  collectPinned,
   compactWithBoundary,
   renderBoundaryAsPreamble,
   summaryInputKey,
@@ -22,6 +23,7 @@ import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { getPreflightThreshold, getSummaryOutputLimit } from "../../shared/context-budget.js";
 import { countHangul } from "../../shared/token-estimate.js";
 import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
+import { TRUNCATION_PRESERVED_LINES } from "../../shared/compact-status.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 let originalAveHome: string | undefined;
@@ -826,6 +828,17 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     expect(r.boundary!.structuredSummary.sections.Goal).toBe("auth refactor");
   });
 
+  it("keeps the first 200 code units of a skill header without changing newline or lock handling", () => {
+    for (const content of [
+      "", "\nempty first line", "first\r\nsecond", `${"a".repeat(199)}😀\ntail`,
+      `${"b".repeat(200)}\nnext`, `header\n${"row\n".repeat(4096)}`,
+    ]) {
+      const head = content.split("\n")[0]?.slice(0, 200);
+      expect(collectPinned([{ role: "tool_result", toolUseId: "s", toolName: "skill", content, meta: { lock: true } }]))
+        .toEqual([...(head ? [`skill:${head}`] : []), `lock-tool:skill:${content.slice(0, 80)}`]);
+    }
+  });
+
   it("collects pinnedArtifacts from skill outputs and meta.lock=true", async () => {
     const memoryReviewer = makeMockReviewer([makeFullSummaryText()]);
     const messages: GenericMessage[] = [
@@ -1162,9 +1175,10 @@ describe("compactWithBoundary — oversize pre-pass measures WIRE cost, not raw"
     expect(existsSync(join(testAveHome!, "sessions", "wire-cost-sess", "truncated"))).toBe(false);
   });
 
-  it("still archives+clips an UNMARKED oversize message (the pre-pass is not disabled)", async () => {
-    // Use many lines because the clipper preserves trailing lines; one giant line would not prove clipping.
-    const huge = Array.from({ length: 4_000 }, (_, i) => `line ${i} ${"y".repeat(45)}`).join("\n");
+  const lineCounts = [1, TRUNCATION_PRESERVED_LINES, TRUNCATION_PRESERVED_LINES + 1, 4000];
+  it.each(lineCounts)("archives the original and preserves the exact tail of an oversized %i-line message", async (count) => {
+    const huge = "x".repeat(140_000) + Array.from({ length: count - 1 }, (_, i) =>
+      i === count - 2 ? "\n" : i % 3 ? `\r\n행${i}😀` : "\n").join("");
     const messages: GenericMessage[] = [
       { role: "user", content: "go" },
       { role: "assistant", content: huge },
@@ -1190,8 +1204,12 @@ describe("compactWithBoundary — oversize pre-pass measures WIRE cost, not raw"
     expect(r.truncatedCount).toBe(1);
     const out = r.newHistory.find((m) => m.role === "assistant");
     if (out?.role !== "assistant") throw new Error("expected assistant");
-    expect(out.content.length).toBeLessThan(huge.length);
-    expect(out.content).toContain("lines truncated, full content saved to");
+    const dir = join(requiredFixture(testAveHome), "sessions", "unmarked-sess", "truncated");
+    const path = join(dir, requiredFixture(readdirSync(dir)[0]));
+    expect(readFileSync(path, "utf8")).toBe(huge);
+    const lines = huge.split("\n");
+    const kept = lines.slice(-TRUNCATION_PRESERVED_LINES);
+    expect(out.content).toBe([`[…earlier ${lines.length - kept.length} lines truncated, full content saved to ${path}]`, ...kept].join("\n"));
   });
 });
 

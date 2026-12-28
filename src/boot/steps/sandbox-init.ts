@@ -295,7 +295,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         setActiveSandboxCapability({ kind: "none", confidence: "verified", platform: "win32", reason: windowsRelayFailure.message });
         return false;
       };
-      const settleWindowsStart = ({ mxc, egress, sharedLoss }: Awaited<ReturnType<typeof settleWindowsMxcStartProbe>>): void => {
+      const settleWindowsStart = ({ mxc, egress, sharedLoss, published }: Awaited<ReturnType<typeof settleWindowsMxcStartProbe>>): void => {
         if (windowsInputs === undefined || windowsRoute === undefined) return;
         // A route another boot (or a reset) replaced owns its own check; this boot's ends without publishing.
         // Preserve root integrity refusal even when the relay stops during the same probe.
@@ -319,6 +319,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         if (settled.shells === "mxc") prepareWindowsBashAtBoot();
         publishWindows(settled);
         setActiveSandboxCapability(windowsProxyOnlyCapability(settled));
+        if (settled.shells === "mxc") published?.();
         log.info(
           "boot: Windows sandbox settled — MXC %s, shells: %s, extensions: %s, shell egress identity: %s",
           windowsMxc.state === "unavailable" ? `unavailable (${windowsMxc.reason})` : windowsMxc.state,
@@ -741,13 +742,13 @@ export async function sweepSandboxPrivateRoots(): Promise<void> {
   ] as const;
   // Reject real-home test targets before touching either root.
   for (const [root] of roots) checkSandboxSweepRoot(root);
-  for (const [root, inUse] of roots) {
-    await sweepSandboxPrivateRoot(root, inUse).then(({ removed, kept }) => {
+  // These are distinct sibling roots. Both must settle before the first confined process starts.
+  await Promise.all(roots.map(([root, inUse]) =>
+    sweepSandboxPrivateRoot(root, inUse).then(({ removed, kept }) => {
       log.info("boot: sandbox %s sweep removed %d, kept %d in use", basename(root), removed, kept);
     }, (error: unknown) => {
       log.warn("boot: could not empty the sandbox root %s: %s", root, errorMessage(error));
-    });
-  }
+    })));
 }
 
 export interface SandboxSweepCounts {
@@ -960,21 +961,22 @@ type WindowsMxcShellEgressProbe = WindowsMxcShellEgressMeasurement | { coverage:
 
 /** Probe a real shell start after boot. */
 async function settleWindowsMxcStartProbe(launcherIdentity: string | undefined): Promise<{
-  mxc: WindowsSandboxPlanInputs["mxc"]; egress?: WindowsMxcShellEgressProbe; sharedLoss: boolean;
+  mxc: WindowsSandboxPlanInputs["mxc"]; egress?: WindowsMxcShellEgressProbe; sharedLoss: boolean; published?: () => void;
 }> {
   if (launcherIdentity === undefined) return { mxc: { state: "unavailable", reason: "launcher-mismatch" }, sharedLoss: false };
   const started = Date.now();
   try {
-    const { isSharedMxcStartLoss, probeHostMxcPowerShellStart } = await import("../../permissions/mxc-windows.js");
-    const mxc = await probeHostMxcPowerShellStart(launcherIdentity);
+    const { isSharedMxcStartLoss } = await import("../../permissions/mxc-windows.js");
+    const { probeWindowsBootContainer } = await import("../../permissions/windows-confinement-evidence.js");
+    const { support: mxc, published } = await probeWindowsBootContainer(launcherIdentity);
     if (mxc.state === "available") {
       log.info({ mxcShellState: mxc.state }, "boot: MXC shell start probe succeeded in %d ms", Date.now() - started);
       const rawIpProbe = mxc.rawIpProbe;
-      if (rawIpProbe === undefined) return { mxc: { state: "available" }, sharedLoss: false };
+      if (rawIpProbe === undefined) return { mxc: { state: "available" }, sharedLoss: false, published };
       const coverage: EgressProtocolCoverage = { dns: "host-resolver", rawIp: rawIpProbe.rawIp };
       const egress: WindowsMxcShellEgressProbe = rawIpProbe.rawIp === "blocked"
         ? { coverage, evidenceKind: rawIpProbe.evidenceKind } : { coverage };
-      return { mxc: { state: "available" }, egress, sharedLoss: false };
+      return { mxc: { state: "available" }, egress, sharedLoss: false, published };
     }
     log.warn({ mxcShellState: mxc.state, mxcShellReason: mxc.reason },
       "boot: MXC shell start probe failed in %d ms (build %s): %s", Date.now() - started, mxc.windowsBuild ?? "unknown", mxc.detail);
