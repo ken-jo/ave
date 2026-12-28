@@ -90,7 +90,13 @@ vi.mock("../services.js", () => ({
       pythonRuntime: { kind: "python-runtime-stub" },
       bashAstValidator: {},
       settingsService,
-      memoryManager: { sessions: { setSessionDeletingHandler: vi.fn() } },
+      memoryManager: { sessions: {
+        setSessionDeletingHandler: vi.fn(),
+        recoverArchiveTransfers: async () => {
+          await Promise.resolve();
+          h.rec("archiveRecovered");
+        },
+      } },
       // The capture gateway reviewer is late-bound after the active loop exists.
       memoryCaptureService: { setMemoryReviewer: vi.fn() },
       memorySaveNotices: {},
@@ -362,6 +368,10 @@ vi.mock("../../main/routines-store.js", async (importOriginal) => {
       constructor() {
         super(`${h.root}/routines.json`);
         h.rec("routinesStore");
+      }
+      override recoverChatDeletions(...args: Parameters<InstanceType<typeof actual.RoutinesStore>["recoverChatDeletions"]>) {
+        h.rec("deletionRecovery");
+        return super.recoverChatDeletions(...args);
       }
     },
   };
@@ -943,6 +953,8 @@ describe("bootstrap() integration lock", () => {
     // Build approval, permission, and routine services before plugin construction consumes their HostApi dependencies.
     assertBefore("approvalGate", "initPluginRuntime");
     assertBefore("permissionManager", "initPluginRuntime");
+    assertBefore("routinesStore", "archiveRecovered");
+    assertBefore("archiveRecovered", "deletionRecovery");
     assertBefore("routinesStore", "initPluginRuntime");
     // Revocations must reach the load gate before any plugin loads.
     assertBefore("revocation", "initPluginRuntime");
