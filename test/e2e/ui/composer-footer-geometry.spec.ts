@@ -1,5 +1,4 @@
-// The composer must look the same after a turn as before the first send, and its leading controls (command, attach,
-// context ring) are one set of peers. A loopback provider answers the turn so no live credentials are needed.
+// The action bar and the usage row below it must stay put across a reply from a loopback provider.
 import { test, expect } from './fixtures.js';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -8,7 +7,7 @@ import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings } from './seeded-electron.js';
 
 const MAIN = '[data-composer-surface="main"] ';
-const CONTROLS = ['slash-picker-trigger', 'iab-attach-button', 'token-progress-ring', 'composer-shortcuts-button', 'composer-send-button'];
+const CONTROLS = ['slash-picker-trigger', 'iab-attach-button', 'token-progress-ring', 'iab-sandbox-row', 'composer-send-button'];
 
 type Box = { x: number; y: number; width: number; height: number; radius: string; border: string };
 
@@ -62,17 +61,22 @@ test('the composer footer is the same before the first send and after the reply,
     await expect(mainWindow.locator(`${MAIN}[data-testid="token-progress-ring"]`)).toBeVisible();
 
     const before = await footer(mainWindow);
-    const leading = [before['slash-picker-trigger'], before['iab-attach-button'], before['token-progress-ring']];
+    await expect(mainWindow.getByTestId('composer-shortcuts-button')).toHaveCount(0);
+    await expect(mainWindow.getByTestId('iab-add-button')).toHaveCount(0);
+    const leading = [before['slash-picker-trigger'], before['iab-attach-button']];
     for (const control of leading) {
       expect({ width: control.width, height: control.height, y: control.y, radius: control.radius })
         .toEqual({ width: leading[0].width, height: leading[0].height, y: leading[0].y, radius: leading[0].radius });
     }
-    // The trailing help and send controls are the same box as the leading ones.
-    expect(before['composer-shortcuts-button'].height).toBe(leading[0].height);
     expect(before['composer-send-button'].height).toBe(leading[0].height);
-    // Even spacing: command → attach is the same gap as attach → ring.
-    const gap = (left: Box, right: Box) => right.x - (left.x + left.width);
-    expect(Math.abs(gap(leading[0], leading[1]) - gap(leading[1], leading[2]))).toBeLessThanOrEqual(0.5);
+    expect(leading[1].x).toBeGreaterThan(leading[0].x + leading[0].width);
+    const ring = before['token-progress-ring'];
+    const bottom = before['iab-sandbox-row'];
+    expect(bottom.y).toBeGreaterThanOrEqual(before.frame.y + before.frame.height - 0.5);
+    expect(ring.y).toBeGreaterThanOrEqual(bottom.y);
+    expect(ring.y + ring.height).toBeLessThanOrEqual(bottom.y + bottom.height + 0.5);
+    expect(ring.x).toBeGreaterThanOrEqual(bottom.x);
+    expect(ring.x + ring.width).toBeLessThanOrEqual(bottom.x + bottom.width + 0.5);
 
     const textarea = mainWindow.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`);
     await textarea.fill("Footer geometry turn");

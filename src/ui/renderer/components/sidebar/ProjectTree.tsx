@@ -23,6 +23,7 @@ import { QueueCountBadge } from "../QueueCountBadge.js";
 import type { SidebarQueueCount } from "../../hooks/use-sidebar-queue-counts.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
+import { useRunningShellSessions } from "../../hooks/use-background-shell-tasks.js";
 import { useActiveSurface, surfaceUsedAt, useSurfaceUsedRevision } from "../../preview/active-surface.js";
 import { useExitedTerminals, useTerminalAttention } from "../../preview/terminal-attention.js";
 import { AgentStatusGlyph, agentStatusLabels } from "../AgentStatusGlyph.js";
@@ -624,26 +625,7 @@ export function ProjectTree({
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const treeRef = useRef<HTMLDivElement | null>(null);
   const keyActions = useRef(new Map<string, RowKeyActions>());
-  const [backgroundSessions, setBackgroundSessions] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(() => {
-    const shellTasks = window.aveApi?.shellTasks;
-    if (!shellTasks) return;
-    let closed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const tasks = await shellTasks.list();
-        if (closed) return;
-        const next = new Set(tasks.filter((task) => task.status === "running").map((task) => task.sessionId));
-        setBackgroundSessions((old) => old.size === next.size && [...next].every((id) => old.has(id)) ? old : next);
-      } catch {
-        if (closed) return;
-      }
-      timer = setTimeout(() => { void poll(); }, 3000);
-    };
-    void poll();
-    return () => { closed = true; clearTimeout(timer); };
-  }, []);
+  const backgroundSessions = useRunningShellSessions(window.aveApi?.shellTasks);
 
   const isSessionPinned = (sessionId: string) => Boolean(isSessionStarred?.(sessionId));
   const isSessionArchived = (session: SessionSummary) => Boolean(session.archivedAt);

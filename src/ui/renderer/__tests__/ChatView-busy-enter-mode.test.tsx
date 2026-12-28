@@ -15,19 +15,6 @@ import { t } from "../../../i18n/runtime.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
 import { CONVERSATION_INPUT_MAX_CHARS } from "../../../shared/conversation-input-limits.js";
 
-/** The shortcut guide's Enter and Alt+Enter rows, read from the popover it opens. */
-function guideLabels(root: HTMLElement): { enter: string | null; other: string | null } {
-  const trigger = byTestId(root, "composer-shortcuts-button");
-  fireEvent.click(trigger);
-  const popover = document.querySelector<HTMLElement>('[data-testid="composer-shortcuts-popover"]');
-  if (!popover) throw new Error("shortcut guide did not open");
-  const label = (id: string) => popover.querySelector(`[data-shortcut-ids~="${id}"] [data-testid="composer-shortcut-label"]`)?.textContent ?? null;
-  const labels = { enter: label("composer.send"), other: label("composer.sendOtherMode") };
-  // Close with the trigger: Escape mid-turn is also the stop key.
-  fireEvent.click(trigger);
-  return labels;
-}
-
 function byTestId<T extends HTMLElement>(root: ParentNode, id: string): T {
   const element = root.querySelector<T>(`[data-testid="${id}"]`);
   if (!element) throw new Error(`${id} not rendered`);
@@ -58,18 +45,21 @@ async function renderBusyChat(busyEnterMode?: "steer" | "queue") {
 }
 
 describe("main chat busy Enter mode", () => {
-  it("keeps Stop for a host-admitted turn with a draft and no pending local send", async () => {
+  it("switches one running turn control between Stop and Send as the draft changes", async () => {
     const app = await renderApp({ hasApiKey: true });
     const textarea = await waitFor(() => byTestId(app.container, TEST_IDS.composerTextarea));
 
     await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
-    expect(byTestId(app.container, "composer-cancel-button")).toBeTruthy();
-    // The composer keeps one send control; Enter and Alt+Enter are taught by the shortcut guide, not a row of hints.
+    const stop = byTestId(app.container, "composer-cancel-button");
+    expect(app.container.querySelector('[data-testid="composer-send-button"]')).toBeNull();
+    // The composer keeps a single turn control and no separate hint row.
     expect(app.container.querySelector('[data-testid^="composer-busy-enter"]')).toBeNull();
     expect(app.api.chatSend).not.toHaveBeenCalled();
     fireEvent.change(textarea, { target: { value: "Next draft" } });
-    expect(byTestId(app.container, "composer-cancel-button")).toBeVisible();
-    expect(byTestId(app.container, "composer-send-button")).toBeVisible();
+    expect(app.container.querySelector('[data-testid="composer-cancel-button"]')).toBeNull();
+    expect(byTestId(app.container, "composer-send-button")).toBe(stop);
+    fireEvent.change(textarea, { target: { value: "  " } });
+    expect(byTestId(app.container, "composer-cancel-button")).toBe(stop);
 
     await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, false); });
     expect(app.container.querySelector('[data-testid="composer-cancel-button"]')).toBeNull();
@@ -113,10 +103,9 @@ describe("main chat busy Enter mode", () => {
     expect(byTestId(main, "message-queue-row-text").textContent).toBe("held draft");
   });
 
-  it("steers on Enter by default, names both keys in the guide, and sends after the turn with Alt+Enter", async () => {
+  it("steers on Enter by default and sends after the turn with Alt+Enter", async () => {
     const app = await renderBusyChat();
     expect(app.textarea.getAttribute("placeholder")).toBe("메시지 작성");
-    expect(guideLabels(app.container)).toEqual({ enter: t("composerBusyEnter.steerAction"), other: t("composerBusyEnter.queueAction") });
 
     app.type("nudge");
     const send = byTestId<HTMLButtonElement>(app.container, "composer-send-button");
@@ -130,22 +119,26 @@ describe("main chat busy Enter mode", () => {
     await waitFor(() => expect(app.textarea.value).toBe(""));
   });
 
-  it("lists both keys on one Send row in the guide while idle, where both send", async () => {
-    const app = await renderApp({ hasApiKey: true });
-    await waitFor(() => byTestId(app.container, TEST_IDS.composerTextarea));
-    expect(guideLabels(app.container)).toEqual({ enter: t("bottomActionRow.shortcutSend"), other: t("bottomActionRow.shortcutSend") });
-    fireEvent.click(byTestId(app.container, "composer-shortcuts-button"));
-    const rows = document.querySelectorAll('[data-testid="composer-shortcuts-popover"] [data-shortcut-ids~="composer.sendOtherMode"]');
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.getAttribute("data-shortcut-ids")).toBe("composer.send composer.sendOtherMode");
-    expect(rows[0]?.querySelectorAll("kbd")).toHaveLength(2);
+  it.each(["Enter", "Alt+Enter"])("sends once with %s while idle even when busy Enter queues", async key => {
+    const settings = { ...MOCK_DEFAULT_SETTINGS, chat: { ...MOCK_DEFAULT_SETTINGS.chat, busyEnterMode: "queue" as const } };
+    const app = await renderApp({ hasApiKey: true, settings });
+    const textarea = await waitFor(() => byTestId<HTMLTextAreaElement>(app.container, TEST_IDS.composerTextarea));
+    fireEvent.change(textarea, { target: { value: "fresh message" } });
+    const send = byTestId(app.container, "composer-send-button");
+    expect(send).toHaveAccessibleName(t("bottomActionRow.sendButton"));
+    expect(send).toHaveAttribute("aria-keyshortcuts", "Enter");
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", altKey: key === "Alt+Enter" }); });
+    await waitFor(() => expect(app.api.chatSend).toHaveBeenCalledOnce());
+    expect(app.api.chatSend.mock.calls[0]?.[0]).toBe("fresh message");
+    expect(app.api.chatQueueInput.mock.calls.some(([command]) => command.kind === "add")).toBe(false);
   });
 
-  it("sends the opposite mode with Alt+Enter", async () => {
-    const app = await renderBusyChat();
-    app.type("after this");
-    await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter", altKey: true }); });
-    await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "queue", text: "after this" }));
+  it.each(["steer", "queue"] as const)("applies the busy Enter mode %s to the send button", async mode => {
+    const app = await renderBusyChat(mode);
+    app.type("button input");
+    await act(async () => { fireEvent.click(byTestId(app.container, "composer-send-button")); });
+    await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode, text: "button input" }));
+    expect(app.api.chatSend).toHaveBeenCalledOnce();
   });
 
   it("keeps Restore draft in flow even when an unrelated composer toast is visible", async () => {
@@ -235,7 +228,6 @@ describe("main chat busy Enter mode", () => {
 
   it("queues on Enter when the setting says so and steers with Alt+Enter", async () => {
     const app = await renderBusyChat("queue");
-    expect(guideLabels(app.container)).toEqual({ enter: t("composerBusyEnter.queueAction"), other: t("composerBusyEnter.steerAction") });
     app.type("queued");
     await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter" }); });
     await waitFor(() => expect(app.lastAdd()).toMatchObject({ kind: "add", mode: "queue", text: "queued" }));
@@ -365,7 +357,7 @@ describe("main chat busy Enter mode", () => {
     else expect(pane.queryByText("Draft answer")).toBeNull();
   });
 
-  it("shows only the paused notice after shortening an oversized main draft and pressing Stop", async () => {
+  it("shows only the paused notice after shortening an oversized main draft and pressing Escape", async () => {
     const app = await renderApp({ hasApiKey: true, currentSession: "oversized-draft-session" });
     const main = byTestId(app.container, "chat-main-column");
     const textarea = byTestId<HTMLTextAreaElement>(main, TEST_IDS.composerTextarea);
@@ -399,8 +391,10 @@ describe("main chat busy Enter mode", () => {
     expect(byTestId<HTMLButtonElement>(main, "composer-send-button").disabled).toBe(false);
     const noticeAfterTrim = within(main).queryByTestId("message-queue-notice");
 
-    await act(async () => { fireEvent.click(byTestId(main, "composer-cancel-button")); });
+    expect(within(main).queryByTestId("composer-cancel-button")).toBeNull();
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Escape" }); });
     expect(chatAbort).toHaveBeenCalledOnce();
+    expect(textarea.value).toBe(longDraft.slice(1));
     const notice = byTestId(main, "message-queue-notice");
     expect(notice.textContent).toBe(t("messageQueuePanel.pausedNotice") + t("messageQueuePanel.resume"));
     expect(noticeAfterTrim).toBeNull();
@@ -462,9 +456,11 @@ describe("busy Enter setting across chat surfaces", () => {
       for (const stream of streams) stream({ type: "user_message", sessionId: MOCK_SIDE_CHAT_SESSION_ID, streamId: 1, sendRequestId: request });
     });
 
-    expect(guideLabels(view)).toEqual(guideLabels(byTestId(app.container, "chat-main-column")));
-
+    app.type("main draft");
     type("Enter draft");
+    const action = t(primary === "steer" ? "composerBusyEnter.steerAction" : "composerBusyEnter.queueAction");
+    expect(byTestId(byTestId(app.container, "chat-main-column"), "composer-send-button")).toHaveAccessibleName(action);
+    expect(byTestId(view, "composer-send-button")).toHaveAccessibleName(action);
     fireEvent.keyDown(textarea, { key: "Enter" });
     if (primary === "queue") expect(textarea.value).toBe("");
     await act(async () => {});
@@ -481,6 +477,7 @@ describe("busy Enter setting across chat surfaces", () => {
         { mode: opposite, text: "shortcut draft" },
         { mode: primary, text: "button draft" },
       ]);
+    expect(app.textarea.value).toBe("main draft");
     expect(view.querySelectorAll('[data-testid="message-queue-row-mode"]')).toHaveLength(3);
     const sendNow = view.querySelector<HTMLButtonElement>('[data-testid="message-queue-row-send-now-button"]');
     if (!sendNow) throw new Error("Missing Send Now control");

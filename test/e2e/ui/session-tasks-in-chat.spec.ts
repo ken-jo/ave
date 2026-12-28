@@ -2,6 +2,8 @@ import { sendRendererEvent } from "./renderer-events.js";
 // Inject a session-owned task update and verify the panel belongs inside chat rather than an overlay.
 import { test, expect } from './fixtures.js';
 import type { Page } from '@playwright/test';
+import { CHANNELS } from '../../../src/contract/app-contract.js';
+import type { ShellTask } from '../../../src/shared/shell-tasks.js';
 
 async function currentSessionId(mainWindow: Page): Promise<string> {
   return mainWindow.evaluate(async () => {
@@ -59,22 +61,21 @@ test('session-tasks-panel appears inside ChatView after session-tasks:changed ev
 
   const geometry = await mainWindow.evaluate(() => {
     const row = document.querySelector<HTMLElement>('[data-testid="iab-status-row"]');
-    const ring = document.querySelector<HTMLElement>('[data-testid="iab-status-ring"]');
+    const usage = document.querySelector<HTMLElement>('[data-testid="iab-sandbox-row"] [data-testid="iab-status-ring"]');
     const frame = document.querySelector<HTMLElement>('[data-testid="composer-frame"]');
     const chip = document.querySelector<HTMLElement>('[data-testid="session-tasks-panel"]');
-    const help = document.querySelector<HTMLElement>('[data-testid="composer-shortcuts-button"]');
-    if (!row || !ring || !frame || !chip || !help) return null;
-    const r = ring.getBoundingClientRect();
+    const permission = row?.querySelector<HTMLElement>('[data-testid="iab-status-permission"]');
+    if (!row || !usage || !frame || !chip || !permission) return null;
     const f = frame.getBoundingClientRect();
     const c = chip.getBoundingClientRect();
     return {
       inRow: row.contains(chip),
       inFrame: frame.contains(row),
       chipRight: c.right,
-      helpLeft: help.getBoundingClientRect().left,
-      afterRing: ring.nextElementSibling === chip,
+      permissionLeft: permission.getBoundingClientRect().left,
+      usageTop: usage.getBoundingClientRect().top,
       chipLeft: c.left,
-      ringRight: r.right,
+      rowLeft: row.getBoundingClientRect().left,
       chipTop: c.top,
       frameTop: f.top,
       frameBottom: f.bottom,
@@ -83,12 +84,42 @@ test('session-tasks-panel appears inside ChatView after session-tasks:changed ev
 
   if (!geometry) throw new Error('Session tasks chip geometry must be measurable');
   expect(geometry.inRow).toBe(true);
-  expect(geometry.afterRing).toBe(true);
-  expect(geometry.chipLeft).toBeGreaterThanOrEqual(geometry.ringRight);
+  expect(geometry.usageTop).toBeGreaterThanOrEqual(geometry.frameBottom - 0.5);
+  expect(geometry.chipLeft).toBeGreaterThanOrEqual(geometry.rowLeft);
   expect(geometry.inFrame).toBe(true);
-  expect(geometry.chipRight).toBeLessThanOrEqual(geometry.helpLeft);
+  expect(geometry.chipRight).toBeLessThanOrEqual(geometry.permissionLeft);
   expect(geometry.chipTop).toBeGreaterThanOrEqual(geometry.frameTop);
   expect(geometry.chipTop).toBeLessThan(geometry.frameBottom);
+});
+
+test('the running shell count below the composer opens this session’s commands and output in one click', async ({ app, mainWindow, t }, testInfo) => {
+  const sessionId = await currentSessionId(mainWindow);
+  const task: ShellTask = {
+    shellId: 'fixture-shell', command: 'fixture command', status: 'running', startedAt: new Date().toISOString(),
+    backgrounded: true, canBackground: false, canStop: true, hasOutput: true, output: '', outputTruncated: false,
+  };
+  // Supply the process snapshot at the IPC boundary. The real composer must request output for the right session and task.
+  await app.evaluate(({ ipcMain }, { channel, sessionId, task }) => {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, (_event, _group, session, outputFor) => session === sessionId
+      ? [{ ...task, output: outputFor === task.shellId ? 'fixture output' : '' }]
+      : []);
+  }, { channel: CHANNELS.chat.listShellTasks, sessionId, task });
+  const bottom = mainWindow.getByTestId('iab-sandbox-row');
+  const button = bottom.getByTestId('composer-shell-tasks-button');
+  await expect(button).toHaveAccessibleName(t('shellTasks.title'));
+  await expect(button).toContainText('1');
+  await expect(bottom.getByTestId('token-progress-ring')).toBeVisible();
+  await button.click();
+  const panel = mainWindow.getByTestId('composer-shell-tasks-popover');
+  const row = panel.getByRole('listitem').filter({ hasText: task.command });
+  await expect(row).toBeVisible();
+  await row.getByText(t('shellTasks.output'), { exact: true }).click();
+  await expect(row.locator('pre')).toHaveText('fixture output');
+  await mainWindow.screenshot({ path: testInfo.outputPath('composer-shell-tasks.png') });
+  await panel.press('Escape');
+  await expect(panel).toBeHidden();
+  await expect(button).toBeFocused();
 });
 
 test('session-tasks-panel drops transient header badges and dismisses at completion', async ({ app, mainWindow }) => {

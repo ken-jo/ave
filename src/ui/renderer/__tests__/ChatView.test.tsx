@@ -264,7 +264,7 @@ describe("ChatView", () => {
     });
   });
 
-  it("draws the session tasks chip in the composer's action row after the context ring", async () => {
+  it("keeps tasks first in the action row and the context ring below the composer", async () => {
     const { container, emitSessionTasksChanged } = await renderApp({
       hasApiKey: true,
       history: {
@@ -302,7 +302,10 @@ describe("ChatView", () => {
       expect(queueDock?.contains(chip)).toBe(false);
       expect(frame?.contains(chip)).toBe(true);
       expect(statusRow?.contains(chip)).toBe(true);
-      expect(ring?.nextElementSibling).toBe(chip);
+      expect(statusRow?.firstElementChild).toBe(chip);
+      expect(ring).not.toBeNull();
+      expect(frame?.contains(ring)).toBe(false);
+      expect(within(container).getByTestId("iab-sandbox-row").firstElementChild).toBe(ring);
     });
   });
 

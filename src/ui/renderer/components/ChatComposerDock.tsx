@@ -559,7 +559,6 @@ export function ChatComposerDock({
               key={currentSessionId}
               sessionId={currentSessionId}
               statusRow={inputStatusRow}
-              ringSlot={ringSlot}
               tasksSlot={<SessionTasksPanel api={workflowApi} sessionId={currentSessionId} />}
               goalSlot={<SessionGoalPanel api={workflowApi} sessionId={currentSessionId} />}
               onOpenModelSettings={onOpenModelSettings}
@@ -570,9 +569,6 @@ export function ChatComposerDock({
               onToggleThinking={onToggleThinking}
             />
           }
-          helpSlot={currentSessionId
-            ? <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} busyEnterMode={busyEnterModeNow} />
-            : undefined}
           plugins={plugins}
           onSelectPlugin={onSelectPlugin}
           onInsertSlashCommand={onInsertSlashCommand}
@@ -612,7 +608,9 @@ export function ChatComposerDock({
           onCancel={onCancel}
         />
           </ComposerFrame>
-          <ComposerSandboxRow statusRow={inputStatusRow} />
+          <ComposerSandboxRow statusRow={inputStatusRow} ringSlot={ringSlot}>
+            {currentSessionId && <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />}
+          </ComposerSandboxRow>
         </div>
       </div>
       <QuestionOverlay

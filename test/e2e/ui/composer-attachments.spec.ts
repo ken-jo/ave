@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
 import { test, expect } from "./fixtures.js";
+import { setWindowSize } from "./seeded-electron.js";
 import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 
 // What these cases drive for real: main's picker handler behind a stubbed native dialog, a native file drag dispatched by the
@@ -78,6 +79,29 @@ test("the attach button attaches a picked file and removes it again from its chi
   await mainWindow.getByRole("button", { name: t("attachmentChip.removeAttachment", { label: "notes.md" }) }).click();
   await expect(chips(mainWindow)).toHaveCount(0);
   await expect(textarea(mainWindow)).toHaveValue("");
+});
+
+test("a file picked through the narrow add menu survives restoring the wide controls", async ({ app, mainWindow, tempHome }) => {
+  const add = mainWindow.getByTestId("iab-add-button");
+  const commands = mainWindow.getByTestId(TEST_IDS.slashPickerTrigger);
+  await expect(add).toHaveCount(0);
+  await expect(commands).toBeVisible();
+  await stubOpenDialog(app, writeFiles(tempHome, ["narrow.md"]));
+  await setWindowSize(app, 400, 760, mainWindow);
+  await expect(add).toBeVisible();
+  await expect(commands).toHaveCount(0);
+  await expect(attachButton(mainWindow)).toHaveCount(0);
+  await add.click();
+  await attachButton(mainWindow).click();
+  await expect(mainWindow.getByRole("menu")).toBeHidden();
+  await expect(chips(mainWindow)).toHaveCount(1);
+  await expect(textarea(mainWindow)).toHaveValue("[File #1] ");
+  await setWindowSize(app, 1280, 800, mainWindow);
+  await expect(commands).toBeVisible();
+  await expect(attachButton(mainWindow)).toBeVisible();
+  await expect(add).toHaveCount(0);
+  await expect(chips(mainWindow)).toHaveCount(1);
+  await expect(textarea(mainWindow)).toHaveValue("[File #1] ");
 });
 
 test("a refused pick tells the person which file and why", async ({ app, mainWindow, tempHome, t }) => {

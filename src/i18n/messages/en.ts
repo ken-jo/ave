@@ -1706,13 +1706,6 @@ export const en = {
   "bottomActionRow.reasoningNone": "None",
   "bottomActionRow.reasoningScope": "Applies to every chat with this provider",
   "bottomActionRow.thinkingDepthLabel": "Depth",
-  "bottomActionRow.shortcuts": "Shortcuts",
-  "bottomActionRow.shortcutsAndCommands": "Shortcuts and Commands",
-  "bottomActionRow.shortcutSend": "Send",
-  "bottomActionRow.shortcutNewline": "New line",
-  "bottomActionRow.shortcutSendNow": "Send now",
-  "bottomActionRow.shortcutStop": "Stop response or clear queue selection",
-  "bottomActionRow.shortcutPalette": "Commands / resources",
   "bottomActionRow.modelPickerMore": "Provider connections and model settings",
   "bottomActionRow.setUpProvider": "Set up a provider",
   "bottomActionRow.planSpeed": "Model speed",
@@ -3962,6 +3955,9 @@ export const en = {
   "htmlPreview.sanitizedPrefix": "Sanitized: ",
 
   // inputActionBar
+  "inputActionBar.addActions": "Add menu",
+  "inputActionBar.attachFile": "Attach file",
+  "inputActionBar.commandsAndRoles": "Commands and roles",
   "inputActionBar.attachEnabled": "Attach file/image (up to 5)",
   "inputActionBar.attachDisabledNoApiKey": "Attach disabled — available after setting API key",
   "inputActionBar.attachDisabledLimit": "Attach disabled — 5/5 limit reached",
@@ -6403,6 +6399,7 @@ export const en = {
   "shortcutsTab.readOnly.global": "A system-wide shortcut. Set it under Startup › Global shortcut.",
 
   // shellTasks
+  "shellTasks.shortTitle": "Tasks",
   "shellTasks.title": "Commands",
   "shellTasks.shortcut": "{shortcut} sends the current running command to the background.",
   "shellTasks.thisConversation": "This conversation",
