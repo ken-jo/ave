@@ -2001,9 +2001,8 @@ consumes the exact continuation returned by `terminal_run` and can disclose
 only the corresponding command span in the same authorized user turn.
 
 Host integration marks prompts, working directories and exits for zsh, bash
-and pwsh. The typing protocol requires an authenticated empty prompt and
-bracketed paste. The host can use pwsh for user interaction while agent typing
-is restricted to supported zsh and bash sessions.
+and pwsh. Agent commands require an authenticated empty prompt and either
+bracketed paste or a verified Windows PSReadLine editor.
 
 ### Host command control
 
@@ -2083,12 +2082,22 @@ one command at a time under its [user-owned surface choice](#user-owned-surface-
   the side panel ([browser-tab-registry.ts](../../src/main/browser/browser-tab-registry.ts)
   `surfacePlacement`). A renderer purpose that contradicts the layout record
   grants nothing, and a placement change in that record is a binding change. The
-  shell must be zsh or bash with authenticated integration; a shell with no
+  shell must have authenticated integration. A shell with no
   prompt marker yet (for example while `compinit` runs) refuses with that reason.
-  pwsh integration attests directory and exit status, but agent typing into pwsh
-  is refused (no bracketed paste) and its strip says so. Typing needs a fresh
-  attested empty prompt with bracketed paste, the exact incarnation, the pane
+  Typing needs a fresh attested empty prompt, the exact incarnation, the pane
   binding and the control lease below.
+- **Windows editor.** PowerShell 7 can offer the [PSReadLine editor](../../src/main/terminal/pwsh-editor.ts)
+  when Enter uses AcceptLine and F12 is free. The shell must own its console
+  alone and report a filesystem location equal to its process directory.
+  The host checks console membership independently before each effect. Only
+  the wake key goes into the PTY. A one-use named pipe connects the editor
+  to the app process. The editor checks the server PID and proves its fresh
+  prompt ticket. The host checks the exact inserted line before returning
+  a commit. The editor rechecks the line, directory and console immediately
+  before AcceptLine and withdraws an uncommitted insertion on failure.
+  PowerShell rules apply. The [literal cmdlet list](../../src/shared/terminal-command-text.ts)
+  excludes aliases, providers, compound commands, programs and scripts.
+  Other PowerShell prompts retain direct user input only.
 - **Decision.** The host terminal uses the shared [per-session surface choice](#user-owned-surface-choices), together with the browser choice. The command
   and physical cwd remain host-computed policy subjects. Existing deny rules,
   admission, true other-principal/taint floors and ordinary exfiltration guardrails still apply.

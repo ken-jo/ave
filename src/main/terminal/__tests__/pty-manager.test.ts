@@ -411,13 +411,14 @@ describe("pty-manager anti-DoS caps", () => {
 describe("host shell settings and replay", () => {
   const tabId = "terminal:abcdabcd-1";
   it("preserves the configured host interpreter with its real profile", async () => {
+    vi.stubEnv("HOME", tmpdir());
     vi.stubEnv("SHELL", process.execPath);
     vi.stubEnv("ZDOTDIR", "/synthetic/shell-profile");
     try {
       const result = await spawnLane({ tabId, lane: "manual", purpose: "workspace", ownerWindowId: 8, cwd: tmpdir() });
       expect(result).toMatchObject({ ok: true, session: { lane: "manual", substrate: "host", shellIntegration: false, integrationUnavailableReason: expect.any(String) } });
       expect(ptySpawnMock.mock.calls[0]?.[0]).toBe(process.execPath);
-      expect(ptySpawnMock.mock.calls[0]?.[2]).toMatchObject({ env: { HOME: process.env.HOME ?? "", ZDOTDIR: "/synthetic/shell-profile" } });
+      expect(ptySpawnMock.mock.calls[0]?.[2]).toMatchObject({ env: { HOME: tmpdir(), ZDOTDIR: "/synthetic/shell-profile" } });
       if (!result.ok) throw new Error("expected host terminal");
       expect(writeLane(result.session, "echo user\r")).toEqual({ ok: true });
     } finally { vi.unstubAllEnvs(); }

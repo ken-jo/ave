@@ -57,6 +57,7 @@ const LAUNCH_FILES = [
   "main/process-group-reaper.ts",
   "main/python-runtime.ts",
   "main/tailnet-cli.ts",
+  "main/terminal/pwsh-command.ts", // Host image with the resolved node-pty console-list helper and a PID.
   "main/terminal/shell-process.ts",
   "main/windows-folder-capture.ts", // The same verified absolute classifier path as other folder queries.
   "main/windows-job-launcher.ts",
@@ -152,6 +153,7 @@ describe("host program launch source guard", () => {
   it.each([
     "ipc/domains/git-marketplace.ts", "marketplace/app/mcp-installer.ts",
     "main/browser/browser-code-sandbox-process.ts", "permissions/mxc-holder-host.ts",
+    "main/terminal/pwsh-command.ts",
   ])("%s uses the boot image for both launch and matching policy", site => {
     const file = files.find(({ path }) => path === site);
     expect(file?.text.includes("process.execPath"), site).toBe(false);

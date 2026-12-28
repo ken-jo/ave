@@ -182,6 +182,7 @@ async function run(command: string, options: {
   onToolResult?: (result: ToolResult) => void;
   logicalReview?: () => Promise<{ consistent: boolean; reason: string }>;
   useHostPty?: boolean;
+  pwsh?: boolean;
   afterAgentOutput?: (session: TerminalSessionInfo, emit: (data: string) => void) => void;
   beforeWriteFence?: (bytes: readonly string[]) => void;
 } = {}) {
@@ -197,8 +198,9 @@ async function run(command: string, options: {
     session = spawned.session;
     editor.prompt();
   } else {
-    const tracker = new TerminalBlockTracker({ nonce: TERMINAL_TEST_NONCE, marksPromptEnd: true });
-    tracker.recordOutput(`${mark("D;0")}${mark(`P;Cwd=${dir};Keys=emacs;Paste=1`)}${mark("A")}% ${mark("B")}`);
+    const tracker = new TerminalBlockTracker({ nonce: TERMINAL_TEST_NONCE, marksPromptEnd: true, pwsh: options.pwsh });
+    const editorState = options.pwsh ? `Paste=0;Edit=0;Pid=4321;PS=${"e".repeat(32)}` : "Paste=1";
+    tracker.recordOutput(`${mark("D;0")}${mark(`P;Cwd=${dir};Keys=emacs;${editorState}`)}${mark("A")}% ${mark("B")}`);
     session = terminalSessionFixture(HOST, "manual");
     registerTerminalBlockTracker(session, tracker, WINDOW);
   }
@@ -219,7 +221,7 @@ async function run(command: string, options: {
   const boundSurface = (_windowId: number, candidate: string) => (candidate === sessionId ? { kind: "terminal", tabId: HOST } as const : undefined);
   const native = {
     placement: () => "workspace" as const,
-    shellName: () => "zsh",
+    shellName: () => options.pwsh ? "pwsh" : "zsh",
     control: editor ? hostTerminalControlState : () => ({ mode: "available", generation: 1, agentInput: "supported" }) as const,
   };
   registry.register(createTerminalRunTool({
@@ -329,6 +331,22 @@ const hostRule = (command: string): string => formatRuleSpecifier({ kind: "bash"
 withSourceHostResources();
 
 describe("terminal_run host permission", () => {
+  it.runIf(ORIGINAL_PLATFORM === "win32")("matches PowerShell deny rules even after allowing this terminal", async () => {
+    const denied = await run("Write-Output ready", { pwsh: true, surfaceChoice: "allow", mode: "allow",
+      rules: [{ pattern: "PowerShell(Write-Output ready)", action: "deny" }] });
+    expect(denied.context?.ruleSubject).toMatchObject({ dialect: "powershell", hostTerminal: { shell: "pwsh" } });
+    expect(denied.decision).toMatchObject({ decision: "deny" });
+    expect(denied.typed).toEqual([]);
+  });
+
+  it.runIf(ORIGINAL_PLATFORM === "win32")("retains the PowerShell terminal choice and the sealed target", async () => {
+    const result = await run("Start-Sleep -Seconds 180", { pwsh: true, choice: "allow-once", mode: "allow",
+      rules: [{ pattern: "PowerShell(Start-Sleep -Seconds 180)", action: "allow" }] });
+    expect(result.request).toMatchObject({ userOwnedSurface: "host-terminal", durableApprovalRecordAllowed: false,
+      hostTerminal: { tabId: HOST, shell: "pwsh", command: "Start-Sleep -Seconds 180" } });
+    expect(result.typed).toEqual(["Start-Sleep -Seconds 180"]);
+  });
+
   it("never treats the parent process environment as the user's terminal environment", async () => {
     vi.stubEnv("TMPDIR", dir);
     const denied = await run('echo x > "$TMPDIR/out.txt"', { mode: "allow" });

@@ -331,6 +331,7 @@ export class TerminalBlockTracker {
   private promptEndToken: string | null = null;
   // The shell's own pid (`$$`, in its own pid namespace) from its last P marker, or null when it reported none.
   private shellPid: number | null = null;
+  private pwshEditor: { prompt: string; ticket: string } | null = null;
   private editLineQuerySupported = false;
   private editLinePromptReady = false;
   private editLineReports = 0;
@@ -347,11 +348,13 @@ export class TerminalBlockTracker {
   // Whether this terminal's shell integration marks the end of its prompt (B): zsh and bash do, fish does not.
   private readonly marksPromptEnd: boolean;
 
-  constructor(options: { nonce: string; marksPromptEnd: boolean; now?: () => number }) {
+  private readonly pwsh: boolean;
+  constructor(options: { nonce: string; marksPromptEnd: boolean; now?: () => number; pwsh?: boolean }) {
     // An empty nonce would make every bare marker "authenticated".
     if (!options.nonce) throw new Error("TerminalBlockTracker requires a nonce");
     this.nonce = options.nonce;
     this.marksPromptEnd = options.marksPromptEnd;
+    this.pwsh = options.pwsh === true;
     this.now = options.now ?? Date.now;
     this.replies = new EmulatorReplyLedger(this.now);
   }
@@ -375,10 +378,13 @@ export class TerminalBlockTracker {
     if (this.phase === "input") {
       // A line editor the shell reported as taking no paste stays that way for the whole prompt, so say so before anything the user may still be doing: zsh
       // reports Paste=0 while a right-hand prompt (RPROMPT) is set, whose text follows B and would otherwise read as typing forever.
-      if (this.editor !== null && !this.editor.bracketedPaste) return "no-bracketed-paste";
-      if (this.echo.text().trim() !== "" || this.inputSincePromptEnd) return "pending-input";
+      if (this.editor !== null && !this.editor.bracketedPaste && !this.pwshEditor) return "no-bracketed-paste";
+      // A Windows pane resize can replay the prompt as text after B without any keystroke.
+      // Only the dedicated PSReadLine handler proves an empty buffer before receiving the
+      // approved line. Keep actual user input, the quiet window and all POSIX echo checks.
+      if (this.inputSincePromptEnd || (!this.pwshEditor && this.echo.text().trim() !== "")) return "pending-input";
       if (this.lastInputAt !== null && this.now() - this.lastInputAt < USER_INPUT_QUIET_MS) return "pending-input";
-      if (this.editor?.bracketedPaste !== true) return "no-bracketed-paste";
+      if (!this.editor || !this.editor.bracketedPaste && !this.pwshEditor) return "no-bracketed-paste";
       if (this.editor.keys !== "emacs") return "vi-editing-mode";
       if (this.editor.notFoundHandler) return "not-found-handler";
       return "ready";
@@ -444,6 +450,11 @@ export class TerminalBlockTracker {
   // The pid the shell reported for itself (`$$`) at its last prompt, or null.
   reportedShellPid(): number | null {
     return this.shellPid;
+  }
+
+  /** A single private editor for this exact authenticated Windows prompt. Never sent to the view. */
+  currentPwshEditor(): { readonly prompt: string; readonly ticket: string } | null {
+    return this.phase === "input" && this.editLinePromptReady && !this.exited ? this.pwshEditor : null;
   }
 
   // The working directory the shell last reported, or null before it reported one.
@@ -715,6 +726,7 @@ export class TerminalBlockTracker {
     }
     flush();
     if (["P", "A", "C", "D"].includes(marker)) {
+      if (marker !== "A" || this.phase === "input") this.pwshEditor = null;
       this.currentEditLineReport = null;
       this.editLinePromptReady = false;
     }
@@ -742,6 +754,12 @@ export class TerminalBlockTracker {
         this.promptEndToken = token !== undefined && /^[0-9a-f]{16,}$/u.test(token) ? token : null;
         const pid = params.find((p) => p.startsWith("Pid="))?.slice("Pid=".length);
         this.shellPid = pid !== undefined && /^[1-9][0-9]{0,9}$/u.test(pid) ? Number(pid) : null;
+        const tickets = params.filter((p) => p.startsWith("PS="));
+        const ticket = tickets[0]?.slice(3);
+        if (this.pwsh && tickets.length === 1 && ticket && /^[0-9a-f]{32}$/u.test(ticket) && this.promptEndToken && this.shellPid &&
+          keys === "emacs" && paste === "0" && notFound === "0" && !this.editLineQuerySupported && cwd && cwd.length > 4) {
+          this.pwshEditor = { prompt: this.promptEndToken, ticket };
+        }
         break;
       }
       case "A":

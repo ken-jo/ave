@@ -6,6 +6,13 @@ export const MAX_TERMINAL_COMMAND_CHARS = 4096;
 /** Longest run of whitespace a command may hold, so nothing hides past the card's edge. */
 export const MAX_TERMINAL_COMMAND_WHITESPACE_RUN = 16;
 
+// In a user-owned PSReadLine editor, accept only literal cmdlets. The editor also resolves
+// them in the actual runspace, before inserting any text. Never call an alias or a script.
+export function isPwshEditorCommand(command: string): boolean {
+  // Reject every provider-qualified operand, including the runspace's own variables and functions.
+  return /^(?:Get-Date|Get-Location|Get-ChildItem|Get-Content|Write-Output|Start-Sleep)(?: +(?:[-\w./\\]+|'[^':\r\n‘’‚‛]*'))*$/iu.test(command);
+}
+
 export type TerminalCommandTextProblem =
   | "empty"
   | "too-long"

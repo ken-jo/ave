@@ -1567,6 +1567,7 @@ export const en = {
   // be_terminalRun
   "be_terminalRun.notFoundHandler": "The shell has a command-not-found handler. Ask the user to run `unset -f command_not_found_handle` (bash) or `unfunction command_not_found_handler` (zsh) in this terminal, then retry. This removes the handler for this terminal only; Ave preserves it until the user chooses to remove it.",
   "be_terminalRun.toolDescription": "Runs one command in the host terminal bound to this workspace pane chat. The user chooses for this session between allowing all actions, automatic logical review, or asking every time (the default). The user can take over at any time, and only that command's own output returns. Shell permission rules, protected-path floors and ordinary upload/exfiltration guardrails apply. Requires an authenticated empty prompt in zsh or bash and one complete line without control characters, history expansion or persistent shell-state changes. If the command is still running, pass its continuation to terminal_read in this turn. Use bash or powershell to run commands in a conversation without a terminal pane.",
+  "be_terminalRun.pwshPane": "This pane also supports terminal_run in PowerShell 7. Use one literal cmdlet with relative paths. Choose Get-Location, Get-Date, Get-ChildItem, Get-Content, Write-Output or Start-Sleep. Normal approval rules apply.",
   "be_terminalRun.commandDescription": "The single-line shell command to type and run, exactly as it should appear in the terminal.",
   "be_terminalRun.tabIdDescription": "Optional confirmation of the terminal bound to this pane chat.",
   "be_terminalRun.waitSecondsDescription": "Seconds to wait for the command to finish before returning (default {defaultWait}, max {maxWait}; 0 returns as soon as it is typed). The command keeps running in the terminal either way.",
@@ -5812,7 +5813,7 @@ export const en = {
   "ptyTerminal.handBackNoIntegration": "This terminal has no shell integration, so it cannot be handed back to the agent.",
   "ptyTerminal.handBackExited": "The shell has exited.",
   "ptyTerminal.hostBadgeNoAgentInput": "My terminal (host) · No agent input",
-  "ptyTerminal.agentInputPowerShell": "PowerShell does not support agent input, so the agent cannot type here. Your shell works as usual.",
+  "ptyTerminal.agentInputPowerShell": "This PowerShell prompt cannot accept agent commands. You can still type here. Agent commands require PowerShell 7 on Windows, PSReadLine and an available F12 key.",
   "ptyTerminal.agentInputUnsupported": "This shell does not support agent input, so the agent cannot type here. Your shell works as usual.",
   "ptyTerminal.typingTakesOver": "Typing takes over.",
   "ptyTerminal.controlFailed": "The terminal control could not be changed.",

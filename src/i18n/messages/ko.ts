@@ -1569,6 +1569,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // be_terminalRun
   "be_terminalRun.notFoundHandler": "셸에 command-not-found handler가 정의되어 있습니다. 사용자에게 이 터미널에서 `unset -f command_not_found_handle` (bash) 또는 `unfunction command_not_found_handler` (zsh)를 실행한 뒤 다시 시도하도록 안내하세요. 해당 터미널에서만 handler가 제거되며, Ave는 사용자가 제거하기 전까지 이를 보존합니다.",
   "be_terminalRun.toolDescription": "이 작업공간 패널 채팅에 연결된 호스트 터미널에서 명령 하나를 실행합니다. 사용자는 이 세션에서 이 세션 모두 허용, 논리적 일관성을 확인하는 자동 리뷰, 모두 질문(기본값) 중 하나를 선택합니다. 사용자는 언제든 제어권을 가져올 수 있으며, 해당 명령의 출력만 반환합니다. 셸 권한 규칙, 보호 경로 확인, 일반 업로드·유출 방지 가드레일이 적용됩니다. zsh 또는 bash 에서 확인된 빈 프롬프트가 필요하며, 제어 문자나 기록 확장, 지속적인 셸 상태 변경이 없는 완전한 한 줄 명령만 받습니다. 명령이 계속 실행 중이면 같은 턴에서 terminal_read 에 continuation 을 전달하세요. 터미널 패널이 없는 대화에서는 bash 또는 powershell 을 사용하세요.",
+  "be_terminalRun.pwshPane": "이 패널의 PowerShell 7에서도 terminal_run을 사용할 수 있습니다. 상대 경로와 고정된 인수를 사용해 Get-Location, Get-Date, Get-ChildItem, Get-Content, Write-Output, Start-Sleep 중 하나만 실행하세요. 기존 승인 규칙이 적용됩니다.",
   "be_terminalRun.commandDescription": "입력해 실행할 한 줄짜리 셸 명령. 터미널에 보일 모습 그대로 적습니다.",
   "be_terminalRun.tabIdDescription": "이 패널 채팅에 연결된 터미널을 확인할 때 선택적으로 지정합니다.",
   "be_terminalRun.waitSecondsDescription": "명령이 끝나기를 기다릴 초 (기본 {defaultWait}, 최대 {maxWait}, 0 이면 입력하자마자 반환). 어느 경우든 명령은 터미널에서 계속 실행됩니다.",
@@ -5814,7 +5815,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "ptyTerminal.handBackNoIntegration": "이 터미널에는 셸 통합이 없어 에이전트에 제어를 돌려줄 수 없습니다.",
   "ptyTerminal.handBackExited": "셸이 종료되었습니다.",
   "ptyTerminal.hostBadgeNoAgentInput": "내 터미널 (호스트) · 에이전트 입력 없음",
-  "ptyTerminal.agentInputPowerShell": "PowerShell은 에이전트 입력을 지원하지 않습니다. 에이전트는 여기에 입력할 수 없으며, 셸은 평소처럼 사용할 수 있습니다.",
+  "ptyTerminal.agentInputPowerShell": "현재 PowerShell 프롬프트에서는 직접 입력만 가능합니다. 에이전트가 명령을 입력하려면 Windows용 PowerShell 7과 PSReadLine이 필요하며 F12에 다른 기능이 지정되어 있지 않아야 합니다.",
   "ptyTerminal.agentInputUnsupported": "이 셸은 에이전트 입력을 지원하지 않습니다. 에이전트는 여기에 입력할 수 없으며, 셸은 평소처럼 사용할 수 있습니다.",
   "ptyTerminal.typingTakesOver": "입력하면 제어를 가져옵니다.",
   "ptyTerminal.controlFailed": "터미널 제어를 바꾸지 못했습니다.",

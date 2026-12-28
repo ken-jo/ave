@@ -2240,7 +2240,7 @@ export class ApprovalGate implements ApprovalPort {
         : undefined;
       // The floor's session allow covers this conversation's later shells and hooks on this floor, saved by the host from the pending card: no rule text, no project or global rule.
       const terminalFloorContext = hostTerminal !== undefined && floorSessionGrant !== undefined ? {
-        dialect: "bash" as const,
+        dialect: hostTerminal.shell === "pwsh" ? "powershell" as const : "bash" as const,
         denyRule: null,
         denyAllowed: false,
         projectCwd: hostTerminal.physicalCwd,

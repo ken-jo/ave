@@ -320,7 +320,7 @@ export interface PermissionCheckContext {
   // Tool-author `decisionOverride` for `meta`-category builtin tools, carried from the executor so the post-computation guard owns re-elevation (V1 SOT). A foreground `"ask"` meta invocation uses the same reviewer route as write/shell/network in automatic execution mode; otherwise it remains a per-invocation `forceModal` ask. `"always-allow-with-audit"` is short-circuited before checkDetailed runs. Non-meta callers pass `undefined`.
   decisionOverride?: "ask" | "always-allow-with-audit";
   // Host-built rule subject. Native file subjects retain the sealed path snapshot; mediated fetches and MCP use actual destination/tool identity. Shell dialects share floors; Bash rules match only the bash dialect.
-  // `hostTerminal`: a bash command typed into the user's own host terminal; the shared user-owned-surface session choice authorizes agent actions.
+  // `hostTerminal`: a command typed into the user's own host terminal, with the dialect sealed by its actual shell.
   ruleSubject?: { kind: "shell"; dialect: ShellRuleDialect; command: string; cwd?: string; hostTerminal?: HostTerminalRuleTarget } | ScopedRuleSubject;
   // project whose per-project rule file applies. The caller must have awaited PermissionManager.ensureProjectRulesLoaded for it.
   projectRulesCwd?: string;
@@ -2241,7 +2241,7 @@ export class PermissionManager {
     const suppliedRuleSubject = context.ruleSubject?.kind === "shell" ? context.ruleSubject : undefined;
     const requestedRuleSubject = suppliedRuleSubject && context.hostTerminalTurn ? {
       ...suppliedRuleSubject,
-      dialect: "bash" as const,
+      dialect: context.hostTerminalTurn.shell === "pwsh" ? "powershell" as const : "bash" as const,
       cwd: context.hostTerminalTurn.physicalCwd,
       hostTerminal: { shell: context.hostTerminalTurn.shell, cwd: context.hostTerminalTurn.physicalCwd },
     } : suppliedRuleSubject;
@@ -2571,7 +2571,7 @@ export class PermissionManager {
           ...(ruleSubject?.hostTerminal === undefined ? {} : { hostTerminal: ruleSubject.hostTerminal }) }, ...scopes)
         : !shellAnalysisLimited && parsedPowerShell
           ? evaluatePowerShellSubject({ command: parsedPowerShell, cwd: ruleSubject?.cwd, hostShellExecutionPlan: hostPlan,
-            exactAllowOnly: shellSignals?.exactLiteralEvaluation === true }, ...scopes)
+            exactAllowOnly: shellSignals?.exactLiteralEvaluation === true, hostTerminal: ruleSubject?.hostTerminal }, ...scopes)
           : undefined;
       const shellRules = evaluateCommandRules(shellRuleScopes);
       // The exact saved rule can answer the sole no-confinement floor with verified boot home privacy.

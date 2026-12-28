@@ -1497,7 +1497,7 @@ async function runToolInvocationAttempt(
     let hostTerminalRoute: ExecutionStageContext["hostTerminalRoute"];
     const hostTerminalCommand = isCanonicalTerminalRunTool(tool) && approvalMemory.kind === "key"
       && approvalMemory.scope.kind === "terminal-command" && typeof finalInput.command === "string"
-      ? { command: finalInput.command, cwd: approvalMemory.scope.physicalCwd } : undefined;
+      ? { command: finalInput.command, cwd: approvalMemory.scope.physicalCwd, shell: approvalMemory.scope.shell } : undefined;
     // The agent's command is a host shell under the boot privacy floor: the permission check gets the host plan only when it carries that floor.
     if (hostTerminalCommand !== undefined) await holdForPendingShellRoute();
     const hostTerminalPlan = hostTerminalCommand === undefined ? undefined : getHostShellExecutionPlan("host");
@@ -1522,7 +1522,7 @@ async function runToolInvocationAttempt(
           : null;
         const route = router.buildHostShellExecutionRoute({
           legacyPlan: legacyPlan ?? getHostShellExecutionPlan("host"),
-          toolName: "bash",
+          toolName: hostTerminalCommand.shell === "pwsh" ? "powershell" : "bash",
           command: hostTerminalCommand.command,
           cwd: hostTerminalCommand.cwd,
           // The command runs in the user's own shell with no host deadline; the route records how long the tool waits on it.

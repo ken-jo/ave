@@ -294,7 +294,7 @@ describe("pwsh host startup (inline command)", () => {
       if (process.platform === "win32") expect(dirname(dirname(noncePath))).toBe(aveHome());
       expect(JSON.stringify([integration.args, integration.env])).not.toContain(integration.nonce);
       const hookText = startup.slice(hooks);
-      // No documented bracketed paste in PSReadLine: every prompt says so, and agent typing refuses it.
+      // The Windows private editor is separate from POSIX bracketed paste and line queries.
       expect(hookText).toContain(";Paste=0;");
       expect(hookText).toContain(";Edit=0;");
     }

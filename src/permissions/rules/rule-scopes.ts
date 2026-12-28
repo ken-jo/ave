@@ -203,7 +203,7 @@ function collectShellRuleSet(gitBashHost: boolean, ...scopes: ReadonlyArray<read
 
 /** The host terminal bound to the current action. */
 export interface HostTerminalRuleTarget {
-  readonly shell: "zsh" | "bash";
+  readonly shell: "zsh" | "bash" | "pwsh";
   /** Canonical physical directory of the shell (realpath, case as stored). */
   readonly cwd: string;
 }
@@ -263,10 +263,11 @@ function restrictionTokens<T extends string | null>(tokens: readonly T[]): T[] {
 
 // PowerShell rules use the same restriction precedence and whole-command allow requirement as Bash rules.
 export function evaluatePowerShellSubject(
-  subject: { command: PowerShellCommandInput; cwd?: string; exactAllowOnly: boolean; hostShellExecutionPlan?: HostShellExecutionPlan },
+  subject: { command: PowerShellCommandInput; cwd?: string; exactAllowOnly: boolean; hostShellExecutionPlan?: HostShellExecutionPlan; hostTerminal?: HostTerminalRuleTarget },
   ...scopes: ReadonlyArray<readonly PermissionRule[]>
 ): ShellRuleEvaluation {
   const rules = collectPowerShellRules(...scopes);
+  if (subject.hostTerminal) rules.allow = [];
   if (subject.exactAllowOnly) rules.allow = rules.allow.filter((rule) => !rule.spec.wildcard);
   const hasRestrictions = rules.deny.length > 0 || rules.ask.length > 0;
   if (!hasRestrictions && rules.allow.length === 0) return { decision: null, analysisComplete: true, reason: "no powershell rules" };

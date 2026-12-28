@@ -136,7 +136,7 @@ describe("system prompt frozen per conversation", () => {
   const scope = { activePluginIds: new Set<string>(), includeBuiltins: true, includeMcp: true, includeEgress: true };
 
   function fixture() {
-    const state = { pane: "", memoryIndex: "- a.md: first note", app: "slot: passing", role: false };
+    const state = { pane: "", terminal: "", memoryIndex: "- a.md: first note", app: "slot: passing", role: false };
     const toolRegistry = new ToolRegistry();
     toolRegistry.register(createDynamicTool({
       name: "browser_execute", description: "Run a browser script.", source: "builtin", category: "read",
@@ -150,6 +150,7 @@ describe("system prompt frozen per conversation", () => {
         getPromptLongTermMemoryOverview: () => (state.memoryIndex.includes("b.md") ? "two notes" : "one note"),
       }),
       getBrowserPaneGuidance: () => state.pane,
+      getTerminalPaneGuidance: () => state.terminal,
       getAppModelContext: () => `<mcp-app-context trust="untrusted-app-data">\n${state.app}\n</mcp-app-context>`,
       getAvailableSkills: () => [{ name: "release-notes", description: "Draft release notes.", triggers: [] }],
     });
@@ -166,8 +167,28 @@ describe("system prompt frozen per conversation", () => {
         builder.setActiveSessionId(null);
       }
     };
-    return { state, builder, view, system };
+    return { state, builder, view, system, toolRegistry };
   }
+
+  it("sends a PowerShell capability only on a scoped user turn and only when it changes", () => {
+    const { state, builder, view, system, toolRegistry } = fixture();
+    state.terminal = "PowerShell 7 supports Start-Sleep.";
+    const items = () => builder.turnContextItems(view(), undefined, null);
+    expect(items().some((item) => item.key === "terminalPane")).toBe(false);
+    toolRegistry.register(createDynamicTool({
+      name: "terminal_run", description: "Run a terminal command.", source: "builtin", category: "shell",
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "ok", isError: false }),
+    }));
+    const before = system();
+    const schema = JSON.stringify(toolRegistry.getToolSchemasForScope(scope));
+    const first = renderTurnContext(items());
+    expect(first.emitted.terminalPane).toBe(state.terminal);
+    expect(renderTurnContext(items(), first.emitted).text).toBeUndefined();
+    state.terminal = "";
+    expect(renderTurnContext(items(), first.emitted).emitted).toEqual({ terminalPane: "" });
+    expect(system()).toBe(before);
+    expect(JSON.stringify(toolRegistry.getToolSchemasForScope(scope))).toBe(schema);
+  });
 
   it("builds byte-identical system prompts across a pane flip, a memory save, an app update and a role change", () => {
     const { state, builder, view, system } = fixture();

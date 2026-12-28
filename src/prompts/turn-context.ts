@@ -22,6 +22,7 @@ const CLEARED_TEXT: Readonly<Record<string, string>> = {
   mcpServerGuidance: "The earlier MCP server guidance no longer applies; those servers are not connected now.",
   appContext: "The earlier MCP app context no longer applies.",
   browserPane: "The earlier browser pane note no longer applies.",
+  terminalPane: "The earlier PowerShell editor note no longer applies.",
   toolCatalog: "The earlier list of tools that are not loaded no longer applies.",
   pluginCatalog: "The earlier list of requestable plugins no longer applies.",
   preferences: "The earlier user preferences no longer apply.",

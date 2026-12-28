@@ -44,7 +44,7 @@ const AGENT_INPUTS: ReadonlySet<string> = new Set(["supported", "powershell", "u
 export interface HostTerminalControlState {
   readonly mode: HostTerminalControlMode;
   readonly generation: number;
-  /** Whether this shell can take agent typing at all: `supported` (integrated zsh or bash), `powershell` (pwsh has no bracketed paste), or
+  /** Whether this shell can take agent typing: `supported` (integrated shell or private editor), `powershell` (no confirmed editor), or
    * `unsupported` (any other shell, or no shell integration). */
   readonly agentInput: HostTerminalAgentInput;
   /** The approved command holding the lease (agent mode only). */
