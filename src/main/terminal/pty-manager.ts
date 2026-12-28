@@ -619,6 +619,8 @@ export function waitForHostTerminalDisclosure(
   const control = session?.control;
   const now = read();
   if (!control || now === undefined || now.state !== "running" || waitMs <= 0 || signal?.aborted) return Promise.resolve(now);
+  const wake = control.foregroundWake(requestingSessionId, turnId, blockId);
+  if (wake?.aborted) return Promise.resolve(now);
   return new Promise((resolve) => {
     let done = false;
     const finish = (): void => {
@@ -627,11 +629,13 @@ export function waitForHostTerminalDisclosure(
       clearTimeout(timer);
       unsubscribe();
       signal?.removeEventListener("abort", finish);
+      wake?.removeEventListener("abort", finish);
       resolve(read());
     };
     const timer = setTimeout(finish, waitMs);
     const unsubscribe = control.onChange(() => { if (read()?.state !== "running") finish(); });
     signal?.addEventListener("abort", finish, { once: true });
+    wake?.addEventListener("abort", finish, { once: true });
   });
 }
 
@@ -768,6 +772,9 @@ function attachLeaseOutput(
       return false;
     }
     checked = true;
+    if (block.status === "running" && session.ownerWindowId !== null) {
+      control.authenticatedBlock(lease, session.ownerWindowId, session.info);
+    }
     return true;
   };
   const subscription = session.blocks.subscribeBlockOutput(blockId, (text) => {
@@ -1459,6 +1466,7 @@ export function __resetTerminalsForTest(): void {
   manualShellPreference = () => "";
   setTerminalScrollbackStore(null);
   for (const session of sessions.values()) {
+    session.control?.revoke("closed");
     session.cleanupIntegration?.();
 
     if (session.forceKillTimer !== null) clearTimeout(session.forceKillTimer);

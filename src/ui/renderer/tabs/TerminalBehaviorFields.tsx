@@ -87,6 +87,16 @@ export function TerminalBehaviorFields() {
           </div>
         </fieldset>
       </div>
+      <fieldset data-setting-id="appearance.terminal.commandInput" className="space-y-2">
+        <legend className="text-dense text-muted-foreground">{t("appearanceTab.terminalCommandInput")}</legend>
+        {(["queue", "immediate"] as const).map(mode => (
+          <label key={mode} className="flex items-center gap-2 text-body-sm">
+            <input type="radio" name="terminal-command-input" value={mode} checked={shown.commandInput === mode}
+              onChange={() => update({ commandInput: mode })} />
+            {t(mode === "queue" ? "appearanceTab.terminalCommandQueue" : "appearanceTab.terminalCommandImmediate")}
+          </label>
+        ))}
+      </fieldset>
       <div className="space-y-2">
         <label data-setting-id="appearance.terminal.copyOnSelect" className="flex items-start gap-2 text-body-sm">
           <input type="checkbox" className="mt-0.5" checked={shown.copyOnSelect} data-testid="terminal-copy-on-select" onChange={(event) => update({ copyOnSelect: event.target.checked })} />

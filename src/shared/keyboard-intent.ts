@@ -33,8 +33,8 @@ export function keyboardTextOf(request: CoreTurnRequest): string {
 
 /** The words a queue command carries, if any. */
 export function keyboardTextOfCommand(command: unknown): string {
-  const { text, draft } = (command ?? {}) as { text?: unknown; draft?: { text?: unknown } };
-  const words = draft?.text ?? text;
+  const { kind, text, draft } = (command ?? {}) as { kind?: unknown; text?: unknown; draft?: { text?: unknown } };
+  const words = kind === "interrupt" ? draft?.text : text;
   return typeof words === "string" ? words : "";
 }
 

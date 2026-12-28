@@ -340,12 +340,13 @@ function MessageQueueRow({
       ) : (
         <>
           <span
-            className={`min-w-0 truncate ${locked ? "text-muted-foreground" : "cursor-text text-foreground"}`}
+            className={`min-w-0 ${locked ? "text-muted-foreground" : "cursor-text text-foreground"}`}
             onDoubleClick={locked ? undefined : enterEdit}
             title={locked ? deliveryTitle : t("messageQueuePanel.doubleClickToEditTitle")}
             data-testid="message-queue-row-text"
           >
-            {label}
+            <span className="block truncate">{label}</span>
+            {item.terminalWaiting && <span className="block break-words text-muted-foreground">{t("messageQueuePanel.terminalWaiting")}</span>}
           </span>
           {item.mode && (
             <Badge

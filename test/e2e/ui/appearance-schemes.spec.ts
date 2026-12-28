@@ -100,6 +100,22 @@ test('the dark glass wash follows the live tint and accessibility settings', asy
   await expect.poll(readPaint).toEqual(clear);
 });
 
+test('terminal command input starts queued, saves immediate delivery and resets to queue', async ({ app, mainWindow, t }) => {
+  const page = await openInlineSettings(app, mainWindow, 'appearance');
+  const section = page.locator('[data-settings-section="appearance-terminal"]');
+  const queued = section.getByRole('radio', { name: t('appearanceTab.terminalCommandQueue'), exact: true });
+  await expect(queued).toBeChecked();
+  await section.getByRole('radio', { name: t('appearanceTab.terminalCommandImmediate'), exact: true }).click();
+  const saved = () => page.evaluate(async () => (await window.aveApi.getSettings()).appearance.terminal.commandInput);
+  await expect.poll(saved).toBe('immediate');
+  await page.getByRole('button', { name: t('settingsEditor.modifiedOnly'), exact: true }).click();
+  const row = page.locator('[data-settings-actions="appearance-terminal"] [data-setting-id="appearance.terminal.commandInput"]');
+  await expect(row).toBeVisible();
+  await row.getByRole('button', { name: t('settingsEditor.resetLabel', { label: t('appearanceTab.terminalCommandInput') }), exact: true }).click();
+  await expect.poll(saved).toBe('queue');
+  await expect(row).toHaveCount(0);
+});
+
 test('terminal font preview changes immediately and settings search jumps to its section', async ({ app, mainWindow, t }) => {
   const page = await openInlineSettings(app, mainWindow, 'appearance');
   const section = page.locator('[data-settings-section="appearance-terminal"]');

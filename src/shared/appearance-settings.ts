@@ -19,6 +19,8 @@ export interface TerminalBehaviorSettings {
   optionAsMeta: boolean;
   /** Selecting text copies it. */
   copyOnSelect: boolean;
+  /** How a pane chat delivers input while its agent command is running. */
+  commandInput: "queue" | "immediate";
   /** Absolute path of the shell a new terminal starts; empty for the login shell. */
   shell: string;
 }
@@ -26,7 +28,7 @@ const TERMINAL_SCROLLBACK_MIN = 1000;
 const TERMINAL_SCROLLBACK_MAX = 100_000;
 export const TERMINAL_SCROLLBACK_STEP = 1000;
 export const DEFAULT_TERMINAL_BEHAVIOR: Readonly<TerminalBehaviorSettings> = Object.freeze({
-  scrollback: 5000, cursorStyle: "block", optionAsMeta: false, copyOnSelect: false, shell: "",
+  scrollback: 5000, cursorStyle: "block", optionAsMeta: false, copyOnSelect: false, commandInput: "queue", shell: "",
 });
 export function isTerminalScrollback(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= TERMINAL_SCROLLBACK_MIN && value <= TERMINAL_SCROLLBACK_MAX;
@@ -102,6 +104,7 @@ const TERMINAL_BEHAVIOR_FIELDS = {
   cursorStyle: isTerminalCursorStyle,
   optionAsMeta: (value: unknown): value is boolean => typeof value === "boolean",
   copyOnSelect: (value: unknown): value is boolean => typeof value === "boolean",
+  commandInput: (value: unknown): value is TerminalBehaviorSettings["commandInput"] => value === "queue" || value === "immediate",
   shell: isTerminalShellPath,
 } satisfies { [Field in keyof TerminalBehaviorSettings]: (value: unknown) => value is TerminalBehaviorSettings[Field] };
 

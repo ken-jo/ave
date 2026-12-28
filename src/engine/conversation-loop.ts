@@ -307,6 +307,8 @@ export class ConversationLoop {
   rateLimitRecoveryAttempted: boolean = false;
   // Drain bounded guidance at round boundaries without aborting the active model or tool call.
   guidanceQueue: GuidanceQueueEntry[] = [];
+  /** Set only for a terminal pane. The provider must not finish a turn with a pending command-bound correction. */
+  terminalInputBarrier?: (turnId: string, signal?: AbortSignal) => Promise<void> | undefined;
 
   // Turn settlement is the mailbox wake seam after unreachable guidance has been dropped.
   private readonly turnSettledListeners = new Set<(sessionId: string) => void>();
@@ -445,8 +447,8 @@ export class ConversationLoop {
   }
 
   /** Queue guidance the user typed in the composer while the turn runs; the only producer whose rows count as the user's own words. */
-  queueUserGuidance(text: string): "queued" | "no-active-turn" | "queue-full" | "too-long" | "empty" | "session-transition" {
-    return this.enqueueGuidance(text, {}, "user-keyboard");
+  queueUserGuidance(text: string, disposition: GuidanceDisposition = {}): "queued" | "no-active-turn" | "queue-full" | "too-long" | "empty" | "session-transition" {
+    return this.enqueueGuidance(text, disposition, "user-keyboard");
   }
 
   /** Acknowledge durable guidance only after injection, never after enqueue alone. */

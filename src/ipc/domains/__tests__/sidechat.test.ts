@@ -96,6 +96,7 @@ function makeSideLoop() {
   let transitioning = false;
   const loop = {
     getSessionEpoch: () => 1,
+    hasActiveTurn: () => false,
     hasProvider: vi.fn(() => true),
     runTurn: vi.fn(async (_input: string, callbacks: Record<string, (...a: unknown[]) => void>) => {
       callbacks.onTextDelta?.("hi");
@@ -1507,6 +1508,14 @@ describe("host input queue through the side-chat adapter", () => {
     try {
       const pending = send(event, { input: "Start", surface });
       await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
+      if (kind === "pane") {
+        // A newly created pane has no session id when its composer first subscribes.
+        // Publish the running state even if the renderer never requested a snapshot.
+        expect(sent).toContainEqual(expect.objectContaining({
+          channel: CHANNELS.sidechat.queueUpdated,
+          payload: expect.objectContaining({ sessionId: pane.getSessionId(), running: true }),
+        }));
+      }
       const snapshot = await command({ kind: "snapshot" });
       if (!snapshot.ok) throw new Error(snapshot.error);
       expect(await command({ kind: "add", generation: snapshot.snapshot.generation, mode: "queue", text: "Next" }))

@@ -68,6 +68,7 @@ import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
 import { isStagedTurnSource, parseStagedEnvelope } from "../../shared/staged-origins.js";
+import { currentHostTerminalTurn } from "../../tools/host-terminal-turn.js";
 import { clearTurnDenials, clearUnansweredInTurn, UNANSWERED_REPEAT_LIMIT } from "../../tools/pipeline/turn-denials.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
@@ -507,6 +508,11 @@ export async function queryLoop(
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
     const effectiveSessionId = bounds.sessionIdOverride ?? self.sessionId;
+    const terminalInputBarrier = () => {
+      if (!self.terminalInputBarrier || self.guidanceQueue.length || abortSignal?.aborted) return;
+      const turn = currentHostTerminalTurn(effectiveSessionId);
+      if (turn) return self.terminalInputBarrier(turn.turnId, abortSignal);
+    };
     // Turn context is rendered for the scope, role preset and session the system prompt is built for.
     const turnContextView = { scope, rolePrompt: bounds.rolePrompt, sessionId: effectiveSessionId };
     // An interactive main chat asks the Claude route for one-hour cache entries on every breakpoint but the newest: the
@@ -770,6 +776,10 @@ export async function queryLoop(
           usage: turnUsage,
           stopReason: "round-cap",
         });
+      }
+      if (round > 0 && continuationPrefillText === undefined) {
+        const waiting = terminalInputBarrier();
+        if (waiting) await waiting;
       }
       // Drain guidance only after round zero and outside continuation chains.
       // Guidance after assistant prefill would violate its final-assistant-message contract.
@@ -1632,6 +1642,10 @@ export async function queryLoop(
       if (thoughtContent.length > 0) {
         self.tracer.step("REASONING_ACCUMULATE", { round: roundIndex, thoughtLen: thoughtContent.length });
       }
+      if (pendingToolCalls.length === 0 || stopReason === "end_turn") {
+        const waiting = terminalInputBarrier();
+        if (waiting) await waiting;
+      }
       const continuesForGuidance = (pendingToolCalls.length === 0 || stopReason === "end_turn")
         && self.guidanceQueue.length > 0 && assistantRoundsRun + 1 < effectiveMaxRounds;
       const deliveredGuidance = publishCommittedGuidance();
@@ -1666,7 +1680,8 @@ export async function queryLoop(
       attemptedToolCalls += pendingToolCalls.length;
       if (pendingToolCalls.length === 0 || stopReason === "end_turn") {
         // Queued guidance takes effect before ending the turn; the cap still reports undelivered entries.
-        if (continuesForGuidance) {
+        // Acknowledging one pane steer can admit the next row while this same command is live.
+        if (continuesForGuidance || (self.terminalInputBarrier && self.guidanceQueue.length > 0 && assistantRoundsRun < effectiveMaxRounds)) {
           self.tracer.step("GUIDANCE_INJECTED", {
             round: roundIndex,
             note: "extending turn — guide queued at end-turn boundary",

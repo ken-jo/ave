@@ -1408,7 +1408,7 @@ describe("the size a terminal and its shell are given", () => {
 
 describe("terminal behaviour settings", () => {
   it("starts a terminal with the saved scrollback, cursor and Option key, and applies a change to the open terminal", async () => {
-    const terminalSettings = { scrollback: 20_000, cursorStyle: "bar" as const, optionAsMeta: true, copyOnSelect: false, shell: "" };
+    const terminalSettings = { scrollback: 20_000, cursorStyle: "bar" as const, optionAsMeta: true, copyOnSelect: false, commandInput: "queue" as const, shell: "" };
     const { api } = makeMockAveApi({ settings: { appearance: { ...DEFAULT_APPEARANCE, terminal: terminalSettings } } });
     const ave = { ...api, terminal: terminalApi() };
     renderUnwrapped(<ThemeProvider api={api as never} initialAppearance={{ ...DEFAULT_APPEARANCE, terminal: terminalSettings }}>
