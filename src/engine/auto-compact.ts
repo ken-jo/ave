@@ -159,11 +159,12 @@ export function estimateMessageTokensForWire(
   return total;
 }
 
-// Retain counts only for route-independent text. History exposes live rows, so compare
-// the actual inputs (including the numbers rendered in a preview), never metadata identity.
+// History exposes live rows. Compare the text actually replayed on this route
+// and the numbers rendered in a preview, never metadata identity.
 interface TextWireEstimate {
   role: GenericMessage["role"];
   content: string;
+  reasoning?: string;
   toolUseId?: string;
   toolName?: string;
   isError?: boolean;
@@ -186,9 +187,10 @@ function estimateRowTokens(message: GenericMessage, route: WireEstimateRoute): n
     return estimateMessageTokensForWire(message, route);
   }
   const tool = message.role === "tool_result" ? message : undefined;
+  const reasoning = message.role === "assistant" ? replayedReasoningContent(message, route.vendor) : undefined;
   const cached = wireEstimates.get(message);
   const stub = tool && estimateStub(tool.meta);
-  if (cached && cached.role === message.role && cached.content === message.content &&
+  if (cached && cached.role === message.role && cached.content === message.content && cached.reasoning === reasoning &&
       (!tool || (cached.toolUseId === tool.toolUseId && cached.toolName === tool.toolName && cached.isError === tool.isError))) {
     const prior = cached.stub;
     if (prior === stub || (typeof prior === "object" && typeof stub === "object" &&
@@ -197,7 +199,7 @@ function estimateRowTokens(message: GenericMessage, route: WireEstimateRoute): n
   }
   const tokens = estimateMessageTokensForWire(message, route);
   wireEstimates.set(message, {
-    role: message.role, content: message.content, toolUseId: tool?.toolUseId, toolName: tool?.toolName, isError: tool?.isError,
+    role: message.role, content: message.content, reasoning, toolUseId: tool?.toolUseId, toolName: tool?.toolName, isError: tool?.isError,
     stub: typeof stub === "object" ? { ...stub } : stub, tokens,
   });
   return tokens;

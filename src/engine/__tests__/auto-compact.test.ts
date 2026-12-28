@@ -231,6 +231,36 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
     }
   });
 
+  it("keys assistant estimates by the reasoning replayed on the current route", () => {
+    const row: GenericMessage = {
+      role: "assistant", content: "answer", thought: "reasoning ".repeat(500), thoughtVendor: "deepseek",
+    };
+    const estimate = vi.spyOn(tokenEstimate, "estimateTokens");
+    try {
+      const check = (vendor: "claude" | "deepseek" | "moonshot" | undefined, recount: boolean) => {
+        const route = { vendor, imageRoute: { kind: "conservative" } } as const;
+        const fresh = estimateMessageTokensForWire(row, route);
+        estimate.mockClear();
+        expect(estimateMessagesTokens([row], route)).toBe(fresh);
+        expect(estimateMessagesTokens([row], route)).toBe(fresh);
+        expect(estimate).toHaveBeenCalledTimes(recount ? 1 : 0);
+      };
+      check("claude", true);
+      check(undefined, false);
+      check("deepseek", true);
+      row.thought = "edited ".repeat(120);
+      check("deepseek", true);
+      row.thoughtVendor = "moonshot";
+      check("deepseek", true);
+      check("moonshot", true);
+      check("claude", true);
+      delete row.thought;
+      check("moonshot", false);
+    } finally {
+      estimate.mockRestore();
+    }
+  });
+
   it("reuses tool previews across routes but recounts edits to live truncation fields and stub mode", () => {
     const truncated = { originalLines: 4, originalBytes: 5000, originalTokens: 1250, trimmedAt: "2026-01-01" };
     const row: GenericMessage = {

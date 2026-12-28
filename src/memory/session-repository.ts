@@ -972,7 +972,7 @@ export class SessionRepository {
     removeArtifacts: () => Promise<void>,
     confirmedScheduleIds?: ReadonlySet<string>,
   ) => Promise<void>) | undefined;
-  private paneSessions: Map<string, Set<string>> | null = null;
+  private paneSessions: { byTab: Map<string, Set<string>>; bySession: Map<string, string> } | null = null;
   protected get checkpointsDir(): string {
     return join(this.sessionsDir, ".checkpoints");
   }
@@ -2418,28 +2418,34 @@ export class SessionRepository {
   }
 
   private paneSessionIndex(): Map<string, Set<string>> {
-    if (this.paneSessions) return this.paneSessions;
-    const index = new Map<string, Set<string>>();
-    this.paneSessions = index;
+    if (this.paneSessions) return this.paneSessions.byTab;
+    const byTab = new Map<string, Set<string>>();
+    this.paneSessions = { byTab, bySession: new Map() };
     for (const file of readdirIfPresent(this.sessionsDir)) {
       if (!file.endsWith(".meta.json")) continue;
       const id = file.slice(0, -".meta.json".length);
       if (isValidSessionId(id)) this.notePaneSession(id, this.loadSessionMetadata(id));
     }
-    return index;
+    return byTab;
   }
 
   protected notePaneSession(sessionId: string, metadata: SessionMetadata | null): void {
     const index = this.paneSessions;
     if (!index) return;
-    for (const [tabId, ids] of index) {
-      if (ids.delete(sessionId) && ids.size === 0) index.delete(tabId);
+    // A session belongs to at most one pane. Reinsert even on a same-pane write
+    // to preserve the existing tie order for transcripts with equal mtimes.
+    const previous = index.bySession.get(sessionId);
+    if (previous !== undefined) {
+      const ids = index.byTab.get(previous);
+      if (ids?.delete(sessionId) && ids.size === 0) index.byTab.delete(previous);
+      index.bySession.delete(sessionId);
     }
     const tabId = metadata?.paneTabId;
     if (!tabId || metadata.archivedAt !== undefined) return;
-    const ids = index.get(tabId) ?? new Set<string>();
+    const ids = index.byTab.get(tabId) ?? new Set<string>();
     ids.add(sessionId);
-    index.set(tabId, ids);
+    index.byTab.set(tabId, ids);
+    index.bySession.set(sessionId, tabId);
   }
 
   listSubAgentSessionsForOrigin(originSessionId: string): RestoredSubAgentSession[] {
