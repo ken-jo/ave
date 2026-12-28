@@ -26,7 +26,7 @@ export interface InputStatusRow {
   /** Host-issued shell execution status, independent of the desired setting. */
   sandboxCapability?: SandboxCapabilityInfo | null;
   sandboxStatusQueryFailed?: boolean;
-  refreshSandboxStatus?: () => void;
+  refreshSandboxStatus?: ReturnType<typeof useSandboxCapability>["refresh"];
 }
 
 function planModelLabel(provider: SubscriptionRuntimeId, model: string | null): string {
