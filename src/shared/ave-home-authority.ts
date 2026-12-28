@@ -2,8 +2,8 @@ import { chmodSync, constants, copyFileSync, createReadStream, fchmodSync, mkdir
 import { chmod, copyFile, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { createRequire } from "node:module";
-import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
-import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
 import { assertAveHomeAuthorityEffect, aveHome } from "./ave-home.js";
 
@@ -36,6 +36,12 @@ export function publishAveHomeAuthority<T>(admit: AveHomeAuthorityEffect, publis
 
 export function writeAveHomeAuthorityFile(path: string, content: string, mode?: number): void {
   withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => writeUtf8FileAtomicSync(path, content, mode));
+}
+
+/** Same bound writer and retry budget, yielding between attempts while the caller holds its lock. */
+export function writeAveHomeAuthorityFileAsync(path: string, content: string, mode?: number): Promise<void> {
+  return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () =>
+    writeUtf8FileAtomic(path, content, mode, SYNC_UI_BLOCKING_ATTEMPTS));
 }
 
 export function replaceAveHomeAuthorityFileIf(...args: Parameters<typeof replaceUtf8FileAtomicSyncIf>): boolean {
