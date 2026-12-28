@@ -1,6 +1,8 @@
 import React from "react";
 import type { RenderHtmlPayload } from "../types.js";
 
+export const SEARCH_MATCH_CLASS = "ave-search-match bg-emphasis/(--opacity-strong) text-foreground";
+
 export function parseRenderHtmlResult(raw: string | undefined): RenderHtmlPayload | null {
   if (!raw) return null;
   try {
@@ -40,7 +42,7 @@ export function highlightText(
     parts.push(
       React.createElement(
         "mark",
-        { key: found, className: "bg-emphasis/(--opacity-strong) text-foreground" },
+        { key: found, className: SEARCH_MATCH_CLASS },
         text.slice(found, found + query.length),
       ),
     );

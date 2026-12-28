@@ -14,7 +14,7 @@ import { ConversationSearchStatus } from "./ConversationSearchStatus.js";
 import { useMemorySearch } from "../hooks/use-memory-search.js";
 import type { AveApi } from "../types.js";
 import type { ProjectIdentity } from "../../../shared/project-identity.js";
-import { highlightText } from "../utils/html-preview.js";
+import { highlightText, SEARCH_MATCH_CLASS } from "../utils/html-preview.js";
 import { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { formatMediumDateTime } from "../../../shared/format-time.js";
@@ -74,7 +74,7 @@ function conversationPreview(text: string, query: string, sensitive: boolean) {
   let end = Math.min(text.length, start + 180);
   if (text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end++;
   return <>{start > 0 && "…"}{text.slice(start, hit.start)}
-    <mark className="bg-emphasis/(--opacity-strong) text-foreground">{text.slice(hit.start, Math.min(end, hit.end))}</mark>
+    <mark className={SEARCH_MATCH_CLASS}>{text.slice(hit.start, Math.min(end, hit.end))}</mark>
     {text.slice(hit.end, end)}{end < text.length && "…"}</>;
 }
 

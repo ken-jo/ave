@@ -1,3 +1,4 @@
+import { TriangleAlert } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -88,9 +89,12 @@ export function SandboxStatusBadge({
               role="status"
               tabIndex={0}
               data-testid={testId}
-              className={warning ? "border-warning text-warning" : "text-muted-foreground"}
+              className={warning ? "ave-warning-outline border-warning text-warning" : "text-muted-foreground"}
               aria-description={details}
             >
+              {warning && labelKey !== "sandboxStatus.checking" && (
+                <TriangleAlert aria-hidden="true" className="ave-shell-warning-icon hidden size-3.5 shrink-0" />
+              )}
               <span className="truncate">{t(labelKey)}</span>
             </Badge>
           </TooltipTrigger>

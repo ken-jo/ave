@@ -35,7 +35,7 @@ function toneClass(entry: PermissionReviewEntry): string {
   ) {
     return "border-destructive/(--opacity-medium) bg-destructive/(--opacity-faint) text-destructive";
   }
-  return "border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) text-warning";
+  return "ave-warning-outline border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) text-warning";
 }
 
 function StatusIcon({ entry }: { entry: PermissionReviewEntry }) {
