@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
+import { userEvent } from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalFileReviewSnapshot, TerminalReviewFile } from "../../../../shared/terminal-file-review.js";
@@ -9,7 +10,7 @@ import { loadLocaleMessages, setLocale, t } from "../../../../i18n/index.js";
 import { TerminalChangeAnnotations } from "../TerminalChangeAnnotations.js";
 import { TerminalChangesView } from "../TerminalChangesView.js";
 import { TerminalFileReviewBadge } from "../TerminalFileReviewBadge.js";
-import { forgetTerminalFileReview, useTerminalFileReviewState } from "../../preview/terminal-file-review.js";
+import { forgetTerminalFileReview, publishTerminalFileReview, publishTerminalFileReviewFailure, useTerminalFileReviewState } from "../../preview/terminal-file-review.js";
 import type { TerminalBlockAnchors } from "../terminal-block-anchors.js";
 import { makeMockAveApi, makeMockAveNamespace } from "../../../../../test/renderer/mock-ave-api.js";
 import type { AveApi } from "../../types.js";
@@ -230,7 +231,28 @@ describe("TerminalChangeAnnotations", () => {
     terminalApi.listFileReviews.mockRejectedValue(new Error("unavailable"));
     rerenderAt(1);
     await waitFor(() => expect(screen.getByTestId("terminal-tab-file-review-badge")).toHaveAttribute("title", "변경 파일 정보를 새로 고치지 못했습니다."));
-    expect(screen.getByTestId("terminal-tab-file-review-badge")).toHaveTextContent("에이전트 변경 2");
+    const badge = screen.getByRole("button", { name: "변경 파일, 마지막 확인 2개, 갱신 실패" });
+    expect(badge).toHaveTextContent("마지막 확인 2개 · 갱신 실패");
+    expect(badge).toHaveClass("text-foreground");
+    expect(badge.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    terminalApi.listFileReviews.mockResolvedValue({ ok: true, snapshot: evidence() });
+    rerenderAt(2);
+    await waitFor(() => expect(badge).toHaveAccessibleName("에이전트 변경 2"));
+    expect(badge).not.toHaveAttribute("title");
+  });
+
+  it("keeps unknown counts distinct from zero and opens the review once on Enter", async () => {
+    setLocale("en");
+    const onOpen = vi.fn();
+    render(<TerminalFileReviewBadge tabId={session.tabId} onOpen={onOpen} />);
+    act(() => publishTerminalFileReview(session.tabId, { ...evidence(), files: [], warnings: [] }));
+    expect(screen.queryByRole("button")).toBeNull();
+    act(() => publishTerminalFileReviewFailure(session.tabId));
+    const badge = screen.getByRole("button", { name: "Changed files, refresh failed, count unknown" });
+    expect(badge.textContent).toBe("Refresh failed");
+    badge.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
   it("updates an inactive tab badge and releases its observer when the shell closes", async () => {

@@ -119,6 +119,8 @@ describe("ApprovalsBell", () => {
     fireEvent.click(screen.getByTestId("notification-bell"));
     const empty = await screen.findByTestId("work-approvals-empty");
     expect(empty).toHaveTextContent("확인할 항목 없음");
+    expect(empty).toHaveClass("px-3", "py-4");
+    expect(screen.getByTestId("notification-history").querySelector("header + p")).toHaveClass("px-3", "py-4");
     const section = screen.getByTestId("notification-approvals");
     expect(section.querySelector("h2")).toHaveTextContent("확인 필요");
     expect(section.querySelectorAll("p")).toHaveLength(1);

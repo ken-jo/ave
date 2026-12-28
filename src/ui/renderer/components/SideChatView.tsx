@@ -710,7 +710,7 @@ function SideChatSession({
           <label className="mb-1.5 flex items-center gap-2 text-dense text-muted-foreground">
             <input type="checkbox" aria-label={t("sideChat.terminalCommandImmediate")} checked={terminalMode === "immediate"} onChange={toggleTerminalInput} />
             {t("sideChat.terminalCommandImmediate")}
-            {terminalInputHint && <Kbd size="text" className="ml-auto">{terminalInputHint}</Kbd>}
+            {terminalInputHint && <Kbd size="sm" className="ml-auto">{terminalInputHint}</Kbd>}
           </label>
         )}
         <ComposerContextNotice percent={contextOverflowPct} autoCompactEnabled={runtime?.autoCompactEnabled} />

@@ -316,6 +316,9 @@ describe("Sidebar project sessions", () => {
       expect(defaultGroup.textContent).toContain("전체 동기화로 상태 파악");
       expect(defaultGroup.textContent).toContain("사이드 패널 개선");
       expect(getByTestId("sidebar-session-sess-1").getAttribute("aria-current")).toBe("page");
+      const tree = getByTestId("sidebar-tree");
+      expect(tree.querySelector("[data-selection-plate]")).toHaveClass("bg-selection-plate", "rounded-md", "shadow-none");
+      expect(getByTestId("sidebar-row-session-sess-1")).toHaveClass("rounded-md", "font-medium");
       expect(getByTestId("sidebar-project-C-Users-example-workspace-ave-project-other-app").textContent).toContain("other-app");
       expect(getByTestId(OTHER_GROUP).contains(getByText("다른 프로젝트 대화"))).toBe(true);
       expect(defaultGroup.textContent).not.toContain("다른 프로젝트 대화");

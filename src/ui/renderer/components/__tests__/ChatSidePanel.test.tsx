@@ -969,7 +969,9 @@ describe("ChatSidePanel", () => {
     fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("file-browser")));
     expect(screen.getByTestId("chat-side-panel-project-roots")).toBeTruthy();
     // The tab strip is the drag/scroll container (role=tablist with the ref).
-    expect(screen.getByTestId("chat-side-panel-tab-scroll")).toBeTruthy();
+    const strip = screen.getByTestId("chat-side-panel-tab-scroll");
+    expect(strip).toHaveClass("overflow-x-auto");
+    expect(within(strip).getByRole("tab", { selected: true }).parentElement).toHaveClass("bg-selection-plate", "shadow-(--depth-raise)", "text-foreground");
   });
 
   it("adding a project folder calls workspace.pickRoot (diagnosis ③)", async () => {

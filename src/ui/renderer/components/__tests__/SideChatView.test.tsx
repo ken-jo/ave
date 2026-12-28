@@ -166,6 +166,7 @@ describe("Terminal command input", () => {
     const command = crypto.randomUUID();
     setCommand(command);
     const toggle = view.getByRole("checkbox", { name });
+    expect(toggle.closest("label")?.querySelector("kbd")).toHaveClass("ml-auto", "h-4", "bg-kbd", "text-muted-foreground");
     expect(toggle).not.toBeChecked();
     const intent = { inputOrigin: "user-keyboard", token: crypto.randomUUID() };
     vi.stubGlobal("aveApi", { captureUserKeyboardIntent: () => intent });

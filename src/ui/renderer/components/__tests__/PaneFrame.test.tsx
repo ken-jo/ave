@@ -263,6 +263,7 @@ describe("PaneFrame", () => {
     // Never the colour alone: a worded signal cue in the header.
     const cue = screen.getByTestId("pane-attention");
     expect(cue.getAttribute("data-signal")).toBe("terminal");
+    expect(cue.querySelector("[aria-hidden=true]")?.classList.contains("shadow-(--signal-dot-ring)")).toBe(true);
     expect(cue.textContent).toBe("확인 요청");
     expect(cue.getAttribute("title")).toBe("build done");
     const meta = screen.getByTestId("pane-header-meta");

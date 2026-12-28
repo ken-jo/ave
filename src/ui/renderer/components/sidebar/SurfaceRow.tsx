@@ -7,7 +7,7 @@ import { BUILTIN_LABEL_KEYS } from "../../utils/view-location.js";
 import { tabIcon, tabLabelKey } from "../ChatSidePanelPreview.js";
 import { SidebarPreviewTarget, sidebarPreviewRowProps, useSidebarPreview } from "../SidebarPreview.js";
 import { TreeIndentGuides, treeIndentStyle, type TreeGuide } from "./tree-indent-guides.js";
-import { SELECTED_ROW_RAISE, plateRow } from "./SelectionPlate.js";
+import { SELECTED_ROW_FILL, plateRow } from "./SelectionPlate.js";
 import { flipItem } from "../../../../components/ui/motion/reorder.js";
 
 /** What a tree row needs to take part in the tree's keyboard model (case 20). */
@@ -25,14 +25,14 @@ export interface TreeRowProps {
   /** The row's indent columns, one per level above it: the ancestors' lines and its own ├ or └ (see `treeGuides`). */
   guides: readonly TreeGuide[];
   onFocusRow: (treeKey: string) => void;
-  /** The tree's selection plate stands under this row; a selected row it does not stand under raises itself. */
+  /** Whether the moving selection plate already supplies this row's background. */
   plated: boolean;
 }
 
-/** A tree row's look: flat with a hover tint, or selected, convex (docs/DESIGN.md, Depth), on the plate or by itself. */
+/** Recent items use a flat selection even when two rows are selected. */
 export function treeRowTone(selected: boolean, plated: boolean): string {
   if (!selected) return "text-muted-foreground hover:bg-muted hover:text-foreground";
-  return plated ? "text-foreground" : `${SELECTED_ROW_RAISE} text-foreground`;
+  return plated ? "font-medium text-foreground" : `${SELECTED_ROW_FILL} font-medium text-foreground`;
 }
 
 /** The row-level classes every tree row shares: the focus ring sits inside the row (case 20). */
@@ -112,7 +112,7 @@ export function SurfaceRow({
       onBlur={rowPreview.onBlur}
       onContextMenu={openMenuAt}
       className={[
-        "group relative flex w-full min-w-0 items-center rounded-nested transition-colors",
+        "group relative flex w-full min-w-0 items-center rounded-md transition-colors",
         TREE_ROW_FOCUS_CLASS,
         treeRowTone(current, plated),
       ].join(" ")}
@@ -127,7 +127,7 @@ export function SurfaceRow({
           aria-current={current ? "page" : undefined}
           title={label}
           data-testid={`sidebar-surface-${surface.tabId}`}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-nested px-2 py-1.5 text-left text-body-sm focus-visible:outline-none"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm focus-visible:outline-none"
         >
           <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
             {surface.kind === "browser" && faviconUrl && faviconUrl !== failedFavicon

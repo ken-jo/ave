@@ -205,7 +205,7 @@ export function SidebarPreviewCard({ id, preview }: { id: string; preview: Sideb
           {preview.waiting && (
             // The signal pill: the wash, foreground words and the dot, never the colour alone (docs/DESIGN.md, Signal).
             <span className="inline-flex items-center gap-1 rounded-full bg-signal-wash px-1.5 text-dense text-foreground" data-testid="sidebar-preview-waiting" data-signal="answer">
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill" aria-hidden="true" />
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill shadow-(--signal-dot-ring)" aria-hidden="true" />
               {t("pendingAnswerDot.label")}
             </span>
           )}

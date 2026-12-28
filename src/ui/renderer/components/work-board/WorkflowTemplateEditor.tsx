@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { Input } from "../../../../components/ui/input.js";
+import { NativeSelect } from "../../../../components/ui/native-select.js";
 import { Label } from "../../../../components/ui/label.js";
 import { Textarea } from "../../../../components/ui/textarea.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -8,8 +9,6 @@ import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import type { TemplateStage, WorkflowTemplateDraftInput } from "../../../../shared/workflow-template-types.js";
 import { projectLabel, workflowProject } from "./workflow-projects.js";
 import { stageAncestors, stageDisplayName, WorkflowStageGraph } from "./workflow-template-graph.js";
-
-const SELECT_CLASS = "w-full rounded-md border border-input bg-background px-3 py-2 text-body-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 function newStage(): TemplateStage {
   return { id: crypto.randomUUID().replaceAll("-", ""), name: "", goal: "", inputs: [], toolScope: "read", allowSubAgents: false, gate: { type: "auto", pass: { kind: "stage_ok" } } };
@@ -100,7 +99,7 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
             <Input autoFocus value={draft.name} maxLength={60} onChange={event => onChange({ ...draft, name: event.target.value })} />
           </Label>
           <Label className="grid gap-1">{t("workflowTemplates.scope")}
-            <select className={SELECT_CLASS} value={currentRoot} onChange={event => onChange({
+            <NativeSelect size="form" value={currentRoot} onChange={event => onChange({
               ...draft, scope: event.target.value ? { kind: "project", projectRoot: event.target.value } : { kind: "all" },
             })}>
               <option value="">{t("workflowTemplates.allProjects")}</option>
@@ -108,7 +107,7 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
               {projects.map(entry => <option key={entry.projectRoot} value={entry.projectRoot}>
                 {t("workflowTemplates.projectScope", { project: projectLabel(entry, t) })}
               </option>)}
-            </select>
+            </NativeSelect>
           </Label>
           <p role="status" className="text-body-sm text-muted-foreground sm:col-span-2">
             {t(missing ? "workflowTemplates.projectUnavailable" : "workflowTemplates.scopeHint")}
@@ -136,18 +135,18 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
             <datalist id={profileOptions}>{profiles.map(profile => <option key={profile} value={profile} />)}</datalist>
             {profilesUnavailable && <p role="status" className="text-micro text-muted-foreground">{t("workflowTemplates.profilesUnavailable")}</p>}
             <Label className="grid gap-1">{t("workflowTemplates.toolScope")}
-              <select className={SELECT_CLASS} value={stage.toolScope}
+              <NativeSelect size="form" value={stage.toolScope}
                 onChange={event => patchStage({ toolScope: event.target.value === "all" ? "all" : "read" })}>
                 <option value="read">{t("workflowTemplates.readTools")}</option>
                 <option value="all">{t("workflowTemplates.allTools")}</option>
-              </select>
+              </NativeSelect>
             </Label>
             <Label className="flex items-center gap-2">
               <input type="checkbox" checked={stage.allowSubAgents} onChange={event => patchStage({ allowSubAgents: event.target.checked })} />
               {t("workflowTemplates.subAgents")}
             </Label>
             <Label className="grid gap-1">{t("workflowTemplates.gate")}
-              <select className={SELECT_CLASS} value={stage.gate.type === "human" ? "human" : stage.gate.pass.kind} onChange={event => {
+              <NativeSelect size="form" value={stage.gate.type === "human" ? "human" : stage.gate.pass.kind} onChange={event => {
                 const value = event.target.value;
                 if (value === "human") patchStage({ gate: { type: "human" } });
                 if (value === "stage_ok" || value === "model_verdict") patchStage({ gate: { type: "auto", pass: { kind: value } } });
@@ -155,7 +154,7 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
                 <option value="human">{t("workflowTemplates.humanGate")}</option>
                 <option value="stage_ok">{t("workflowTemplates.successGate")}</option>
                 <option value="model_verdict">{t("workflowTemplates.modelGate")}</option>
-              </select>
+              </NativeSelect>
             </Label>
             {canDependOn.length > 0 && <fieldset className="space-y-2">
               <legend className="text-body-sm font-medium">{t("workflowTemplates.requires")}</legend>

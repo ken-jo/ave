@@ -1,14 +1,13 @@
 import { isReportableTurnFailure } from "../../../shared/error-report.js";
 import { ReportProblemButton } from "./ReportProblem.js";
 import { Loader } from "../../../components/ui/loader.js";
-import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
+import { Pin, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { clampDanglingMarkdownLink } from "../utils/streaming-markdown.js";
 import { MARKDOWN_REMARK_PLUGINS } from "../utils/markdown-plugins.js";
@@ -76,15 +75,11 @@ function useAnswerFrame(text: string, streaming: boolean): string {
 
 function AssistantCardImpl({
   entry,
-  actions,
   isStarred,
-  isFinal = true,
   enterId,
 }: {
   entry: AssistantEntry;
-  actions?: { onRetry?: () => void; onFork?: () => void; onToggleStar?: () => void };
   isStarred?: boolean;
-  isFinal?: boolean;
   /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
   enterId?: string;
 }) {
@@ -121,7 +116,7 @@ function AssistantCardImpl({
   const frame = useAnswerFrame(markdownText, !!entry.streaming && !isSystemNotice && !wasInterrupted && entry.phase !== "status");
   const hasRenderableText = markdownText.trim().length > 0;
   const hasHeaderTitle = title.trim().length > 0;
-  const showHeader = actions !== undefined || isSystemNotice || wasInterrupted || (entry.streaming && hasHeaderTitle);
+  const showHeader = isSystemNotice || wasInterrupted || (entry.streaming && hasHeaderTitle);
 
   if (entry.streaming && !isSystemNotice && !hasRenderableText) {
     return null;
@@ -174,48 +169,6 @@ function AssistantCardImpl({
           ) : null}
           {entry.streaming ? <Loader size={12} /> : null}
           {isStarred ? <Pin className={`h-3 w-3 fill-emphasis text-emphasis ${starConfirm ? CONFIRM_CLASS : ""}`} /> : null}
-          {actions && !entry.streaming ? (
-            <div className={`ml-auto gap-1 ${isFinal !== false ? "flex" : "hidden group-hover:flex"}`}>
-              {actions.onRetry && (
-                <Tooltip><TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-5 w-5 text-muted-foreground hover:text-foreground"
-                    onClick={actions.onRetry}
-                    title={t("assistantCard.retryButton")}
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                  </Button>
-                </TooltipTrigger><TooltipContent>{t("assistantCard.retryButton")}</TooltipContent></Tooltip>
-              )}
-              {actions.onFork && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-5 w-5 text-muted-foreground hover:text-foreground"
-                  onClick={actions.onFork}
-                  title={t("assistantCard.forkButton")}
-                >
-                  <GitBranch className="h-3 w-3" />
-                </Button>
-              )}
-              {actions.onToggleStar && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-5 w-5 text-muted-foreground hover:text-foreground"
-                  onClick={actions.onToggleStar}
-                  title={t("assistantCard.starButton")}
-                >
-                  <Pin className={`h-3 w-3 ${isStarred ? "fill-emphasis text-emphasis" : ""} ${starConfirm ? CONFIRM_CLASS : ""}`} />
-                </Button>
-              )}
-            </div>
-          ) : null}
         </div>
       )}
 

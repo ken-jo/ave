@@ -25,13 +25,8 @@ const kbdVariants = cva(
   },
 );
 
-type KbdProps = React.HTMLAttributes<HTMLElement> & (
-  | VariantProps<typeof kbdVariants>
-  | { size: "text"; tone?: never }
-);
+type KbdProps = React.HTMLAttributes<HTMLElement> & VariantProps<typeof kbdVariants>;
 
 export function Kbd({ className, size, tone, ...props }: KbdProps) {
-  // Text-sized chords use the global themed kbd surface and follow the line height.
-  const style = size === "text" ? "text-tiny" : kbdVariants({ size, tone });
-  return <kbd className={cn(style, className)} {...props} />;
+  return <kbd className={cn(kbdVariants({ size, tone }), className)} {...props} />;
 }

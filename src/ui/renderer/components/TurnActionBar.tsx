@@ -9,6 +9,9 @@ import { formatHhMm } from "../../../shared/format-time.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { useCopyFlash } from "../hooks/use-copy-flash.js";
 
+const ACTION_SIZE = "size-[max(24px,1.75rem)] shrink-0";
+const ACTION_CLASS = `${ACTION_SIZE} text-muted-foreground hover:text-foreground`;
+
 export type TurnSummaryForBadge = Pick<
   TokenCostBadgeProps,
   "tokensIn" | "freshInputTokens" | "tokensOut" | "cacheReadTokens" | "cacheWriteTokens" | "usageByModel" | "subscriptionUsage"
@@ -63,7 +66,7 @@ export function TurnActionBar({
               type="button"
               variant="ghost"
               size="icon"
-              className={`h-5 w-5 ${copied ? "text-success" : "text-muted-foreground hover:text-foreground"}`}
+              className={copied ? `${ACTION_SIZE} text-success` : ACTION_CLASS}
               title={t("turnActionBar.copyButton")}
               aria-label={t("turnActionBar.copyButton")}
               onClick={handleCopy}
@@ -85,7 +88,7 @@ export function TurnActionBar({
               type="button"
               variant="ghost"
               size="icon"
-              className="h-5 w-5 text-muted-foreground hover:text-foreground"
+              className={ACTION_CLASS}
               title={t("turnActionBar.retryButton")}
               onClick={actions.onRetry}
             >
@@ -102,7 +105,8 @@ export function TurnActionBar({
               type="button"
               variant="ghost"
               size="icon"
-              className="h-5 w-5 text-muted-foreground hover:text-foreground"
+              className={ACTION_CLASS}
+              aria-label={t("turnActionBar.forkButton")}
               onClick={actions.onFork}
             >
               <GitBranch className="h-3 w-3" />
@@ -119,13 +123,15 @@ export function TurnActionBar({
               variant="ghost"
               size="icon"
               data-testid="turn-pin-button"
-              className="h-5 w-5 text-muted-foreground hover:text-foreground"
+              className={ACTION_CLASS}
+              aria-label={t("turnActionBar.starButton")}
+              aria-pressed={isStarred === true}
               onClick={actions.onToggleStar}
             >
               <Pin className={`h-3 w-3 ${isStarred ? "fill-emphasis text-emphasis" : ""} ${starConfirm ? CONFIRM_CLASS : ""}`} />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{t("turnActionBar.starButton")}</TooltipContent>
+          <TooltipContent>{t(isStarred ? "turnActionBar.unstarButton" : "turnActionBar.starButton")}</TooltipContent>
         </Tooltip>
       )}
     </div>

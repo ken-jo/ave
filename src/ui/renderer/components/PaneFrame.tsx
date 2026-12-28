@@ -420,7 +420,7 @@ export function PaneFrame({
       >
         {icon ? <span className="flex shrink-0 items-center text-muted-foreground">{icon}</span> : null}
         {/* The title and its accessory share the free width, so the accessory sits right after the title. */}
-        <div className="flex min-w-0 flex-1 items-center gap-(--chrome-gap-tight)">
+        <div className={`flex min-w-0 flex-1 items-center gap-(--chrome-gap-tight)${titleAccessory ? " @container/terminal-title" : ""}`}>
           <h2
             className="min-w-0 truncate text-caption font-medium text-foreground"
             title={attention ?? description}
@@ -441,7 +441,7 @@ export function PaneFrame({
               data-testid="pane-attention"
               data-signal="terminal"
             >
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill" aria-hidden="true" />
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-fill shadow-(--signal-dot-ring)" aria-hidden="true" />
               {t("pane.attention")}
             </span>
           ) : null}

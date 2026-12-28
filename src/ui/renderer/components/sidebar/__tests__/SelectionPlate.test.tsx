@@ -72,9 +72,9 @@ describe("selection plate", () => {
     expect(plateOf(view.container)?.style.visibility).toBe("visible");
   });
 
-  it("keeps tree rows flat until selected, and lets a second selection raise itself", () => {
+  it("keeps both selected recent items flat and paints only the row without a moving plate", () => {
     expect(treeRowTone(false, false)).toBe("text-muted-foreground hover:bg-muted hover:text-foreground");
-    expect(treeRowTone(true, true)).toBe("text-foreground");
-    expect(treeRowTone(true, false).split(/\s+/)).toEqual(expect.arrayContaining([...RAISE, "text-foreground"]));
+    expect(treeRowTone(true, true)).toBe("font-medium text-foreground");
+    expect(treeRowTone(true, false)).toBe("bg-selection-plate font-medium text-foreground");
   });
 });

@@ -165,7 +165,7 @@
     | Popover, menu, select, tooltip (`.ave-float`) | fades and grows from 0.96 at the Radix origin, 4px from its side | `base` / `fast` (tooltip `fast`) | `enter` / `exit` |
     | Dialog (`.ave-dialog-*`) | overlay fades; content grows from 0.96, leaves to 0.98 | `base` / `fast` | `enter` / `exit` |
     | List reorder (`<Reorder>`: the sidebar's conversations and surfaces) | each moved item travels from its old rect; leavers exit as inert ghosts; a selection plate on a moving row rides the same move; a project switch or the pane bindings arriving is a new, still population | `base` ≤ 120px, else `slow` | `spring` |
-    | Selection plate (`useSelectionPlate`, `SelectionPlate`) | one convex plate per list (the rail, the sidebar's home row, tree, footer and nav flyout) slides to the new row; text colour changes at once; a resized list moves it with its row, without a slide | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
+    | Selection plate (`useSelectionPlate`, `SelectionPlate`) | One plate per list (the rail, the sidebar's home row, tree, footer and nav flyout) slides to the new row. Text colour changes at once. A resized list moves the plate with its row without a slide. | `base` (`slow` past 240px) | `spring` with a crossfade when it cannot slide |
     | Number (`useAnimatedNumber`, `<CountSwap>`) | tweens from the shown value; a small count swaps up or down | `slow` / `fast` | `standard` |
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
     | Toggle confirm (star, pin, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
@@ -245,8 +245,9 @@ one of four planes. Depth is the **material** axis; the `shadow-e1`…`shadow-e4
 
 Rules that follow from it:
 
-1. **A selection is always convex, never concave.** The rail, the sidebar and a segmented
-   control agree. "Pressed" means only the momentary `:active` state, never a latched one.
+1. **Selection normally uses a convex plate.** The rail, sidebar navigation and segmented
+   controls share this treatment. The sidebar's recent items tree uses a flat `rounded-md`
+   selection with medium-weight text. "Pressed" means the momentary `:active` state.
 2. **No recess without a reason to put something in it.** A group of buttons is not a track; a
    record of past tool calls is not a slot.
 3. **No convex without a press.** A status pill that looks like a button is an affordance lie.
@@ -330,7 +331,7 @@ loosened to make room for depth.
 
 The selection plate does not take that gradient. In a light scheme the convex top is the plane
 itself, so a plate drawn with it disappears into the card, and on the glass rail it reads as a white blob. The
-plate is filled with `selection-plate` under the raise shadow. That fill is `accent` (the hover ground) when it
+plate uses the `selection-plate` fill. Recent items omit the raise shadow. That fill is `accent` (the hover ground) when it
 is at least 1.06:1 from both the plane and `surface`, the glass rail's opaque fallback. Otherwise it is the nearest
 step from `accent` that is, toward the foreground first. Like the depth grounds, it backs off for colours already
 solved. It is checked against the foreground, muted, status and control-line roles, and is not added to the surface
@@ -401,7 +402,8 @@ Adding a file to the gate needs its role row here in the same change.
 | `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
 | `pressed` | concave | `sink` | the momentary `:active` press of a button |
 | `pressable` | convex | `raise`, `primary` | buttons, toggle thumbs and slider thumbs; `primary` for the one command |
-| `selected` | convex | `raise` | the selection plate under the selected rail item, sidebar row or tree row (`SelectionPlate`, filled with `selection-plate` under the raise shadow), and a segmented thumb: value tracks such as the work item's priority picker, and the same track in tab semantics for a narrow board's stage tabs; the schedule's open view tab stands on `SelectionPlate` |
+| `selected` | convex | `raise` | The selected rail item, sidebar navigation row and schedule view use `SelectionPlate`. Segmented thumbs include the priority picker and a narrow board's stage tabs. |
+| Recent items selection | flat | `selection-plate` fill | The project tree keeps its sliding plate. A second selected row uses the same fill directly. |
 | `hover-lift` | convex | `raise` | a board card under the pointer: the raise recipe stacked on its plane (and its halo), one step more lift; a done card stays flat |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane: one shared string, `DECISION_PLATE` in `chat-surface.ts` |
 | `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you. A routine the user can settle needs you, both as the project home's routine pill and as the 확인 필요 stack's kind chip: a fire stopped on an approval or an allow rule (`routine-tool-calls-blocked`, `routine-approval-needed`: a denied routine shows a needs-attention state), missing plugins, or an invalid plugin id. The same classification (`routineRunDisplay`) draws a settled fire stopped on an approval or an allow rule as needing you on the run track, the board's schedule cards, the schedule's calendar chips and run icons, and the chat's schedule chip, counted apart from the runs that broke; the record keeps it as failed. The project home's 자리 비운 사이 card counts those fires (and work runs waiting on a plan decision) as its needs-you pill, and its 앞으로 24시간 card draws an item that cannot go ahead without the user as the signal diamond and pill. Only a run that broke is destructive |

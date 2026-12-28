@@ -1,5 +1,6 @@
 /** Terminal views hand over a single mount; web pages remain in the window layer when their panes are hidden. */
 import { EmptyState } from "../../../components/ui/empty-state.js";
+import { SELECTED_ROW_RAISE } from "./sidebar/SelectionPlate.js";
 import { TerminalFileReviewBadge } from "./TerminalFileReviewBadge.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -148,7 +149,7 @@ function SurfaceWorkPanel({
   const shownTab = (wantedTab === "changes" && changesTab === null) || (wantedTab === "page" && !page) ? "chat" : wantedTab;
   const tabButton = (id: SurfacePanelTab, label: ReactNode, icon: ReactNode) => (
     <button type="button" role="tab" aria-selected={shownTab === id} data-testid={`pane-work-panel-tab-${id}`}
-      className={`${PANEL_TAB_CLASS} ${shownTab === id ? "bg-primary/(--opacity-subtle) text-primary" : "text-muted-foreground hover:bg-muted/(--opacity-muted) hover:text-foreground"}`}
+      className={`${PANEL_TAB_CLASS} ${shownTab === id ? `${SELECTED_ROW_RAISE} text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-muted) hover:text-foreground"}`}
       onClick={() => onTab(id)}>
       {icon}{label}
     </button>
@@ -161,7 +162,7 @@ function SurfaceWorkPanel({
         resizeElementRef={columnRef} splitterTestId="pane-work-panel-width-splitter">
         <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden" data-testid="pane-chat" data-tab-id={surface.tabId}>
           <div className="flex min-w-0 shrink-0 items-center gap-2 border-b px-2 py-1" data-testid="pane-work-panel-tab-strip">
-            <div role="tablist" aria-label={t("chatPreviewRail.tabsLabel")} className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
+            <div role="tablist" aria-label={t("chatPreviewRail.tabsLabel")} className="-m-1 flex min-w-0 flex-1 gap-1 overflow-x-auto p-1">
               {hasChat ? tabButton("chat", t("chatTab.title"), <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />) : null}
               {changesTab !== null ? tabButton("changes", <>{t("terminalFileReview.tab")}<span className="tabular-nums">{changesTab}</span></>,
                 <FileDiff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />) : null}

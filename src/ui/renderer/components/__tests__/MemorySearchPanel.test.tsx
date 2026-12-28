@@ -74,6 +74,19 @@ function panelWithMemories() {
 }
 
 describe("MemorySearchPanel", () => {
+  it("keeps one sort order selected while navigating the group with the keyboard", async () => {
+    render(<MemorySearchPanel api={panelWithMemories() as unknown as AveApi} project={PROJECT} onAskAveToFix={noFix} />);
+    const group = await screen.findByRole("radiogroup", { name: "메모리 정렬" });
+    const options = within(group).getAllByRole("radio");
+    expect(options.map(option => option.textContent)).toEqual(["최근 사용순", "종류별", "배운 대화별"]);
+    expect(options.map(option => option.tabIndex)).toEqual([0, -1, -1]);
+    for (const [key, index] of [["ArrowRight", 1], ["End", 2], ["Home", 0]] as const) {
+      fireEvent.keyDown(within(group).getByRole("radio", { checked: true }), { key });
+      expect(within(group).getByRole("radio", { checked: true })).toBe(options[index]);
+      expect(document.activeElement).toBe(options[index]);
+    }
+  });
+
   it("intersects kind and source with counts, keeps legacy notes reachable and clears an empty filter", async () => {
     const api = memorySearchPanelApi();
     const notes = [
@@ -182,6 +195,9 @@ describe("MemorySearchPanel", () => {
     const onStartConversation = vi.fn(async () => true);
     render(<MemorySearchPanel api={api} project={PROJECT} defaultProject={{ projectRoot: "C:\\workspace\\default", projectName: "default", isDefault: true }} onStartConversation={onStartConversation} onAskAveToFix={noFix} />);
     const globalList = await screen.findByRole("complementary", { name: "전역 기억" });
+    const hint = screen.getByRole("button", { name: "새 대화에서 알려 주기" }).closest("[data-empty-state]")?.querySelector("[data-empty-state-title]");
+    expect(hint?.classList.contains("text-body-sm")).toBe(true);
+    expect(hint?.classList.contains("max-w-[38rem]")).toBe(true);
     expect(within(globalList).getByRole("button", { name: /모든 프로젝트의 선호/ })).toBeTruthy();
     expect(screen.getByRole("region", { name: "기억 범위" }).textContent).toContain("여기엔 적용 안 됨");
     fireEvent.click(screen.getByRole("button", { name: "새 대화에서 알려 주기" }));

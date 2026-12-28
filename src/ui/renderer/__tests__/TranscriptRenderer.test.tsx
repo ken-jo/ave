@@ -913,6 +913,29 @@ function StarredTranscript({ id, api, entries }: { id: string; api: AveApi; entr
 }
 
 describe("TranscriptRenderer — saved message ranks", () => {
+  it("names reply actions and keeps the pin name stable while its pressed state and hint change", async () => {
+    const entries = [userEntry("question"), assistant("answer")];
+    const onFork = vi.fn();
+    const onToggleStar = vi.fn();
+    const show = (pinned: boolean) => (
+      <TooltipProvider delayDuration={0}>
+        <TranscriptRenderer entries={entries} streaming={false} currentSessionId="s"
+          actions={{ onFork, onToggleStar, starredMessages: pinned ? new Map([[1, "pin"]]) : undefined }} />
+      </TooltipProvider>
+    );
+    const view = render(show(false));
+    const fork = view.getByRole("button", { name: translate("turnActionBar.forkButton") });
+    const name = translate("turnActionBar.starButton");
+    const pin = view.getByRole("button", { name, pressed: false });
+    fireEvent.click(fork);
+    expect(onFork).toHaveBeenCalledWith(1);
+    fireEvent.click(pin);
+    expect(onToggleStar).toHaveBeenCalledWith(1);
+    view.rerender(show(true));
+    fireEvent.focus(view.getByRole("button", { name, pressed: true }));
+    expect((await view.findByRole("tooltip")).textContent).toBe(translate("turnActionBar.unstarButton"));
+  });
+
   it("tracks live stars by session and rank through edits, reordering, prepends and pruning", () => {
     const first = [userEntry("one"), toolGroup(), assistant("first")];
     const second = [userEntry("two"), assistant("second")];
