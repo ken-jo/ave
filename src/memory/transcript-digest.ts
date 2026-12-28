@@ -4,7 +4,7 @@ import { getRuntimePaths } from "../main/runtime-paths.js";
 
 // One ordered hash, with at most one outstanding view. The caller can parse
 // that view immediately but must await the acknowledgement before refilling it.
-export function transcriptDigest(size: number) {
+export function transcriptDigest(size: number, signal?: AbortSignal) {
   const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
   const worker = new Worker(join(getRuntimePaths().mainDir, `transcript-digest-worker${ext}`), {
     workerData: size,
@@ -16,7 +16,10 @@ export function transcriptDigest(size: number) {
     failure = error;
     pending?.(error);
   }
+  const abort = () => fail(new Error("Transcript digest cancelled"));
+  signal?.addEventListener("abort", abort, { once: true });
   worker.on("error", fail);
+  worker.on("messageerror", fail);
   worker.on("exit", () => fail(new Error("Transcript digest worker exited")));
   worker.on("message", (result: number | string) => {
     pending?.(result);
@@ -30,6 +33,9 @@ export function transcriptDigest(size: number) {
       worker.postMessage({ offset, bytes });
       return ack;
     },
-    close: () => worker.terminate(),
+    close() {
+      signal?.removeEventListener("abort", abort);
+      return worker.terminate();
+    },
   };
 }

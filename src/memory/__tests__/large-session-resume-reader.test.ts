@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as files from "../../shared/ave-home-authority.js";
@@ -36,6 +37,26 @@ it("replays original rows and byte offsets across split Unicode, BOM, CRLF and u
       { row: { role: "assistant", content: `${fill}🌱가` }, start: Buffer.byteLength(first) },
       { row: end, start: Buffer.byteLength(first + middle) },
     ]);
+  }
+});
+
+it("cancels a stalled digest without waiting for the worker to acknowledge", async () => {
+  const file = fixture(first);
+  const fd = await files.openReadOnlyFile(file);
+  const open = vi.spyOn(files, "openReadOnlyFile").mockResolvedValueOnce(fd);
+  const controller = new AbortController();
+  const reason = new Error("stop verification");
+  const post = vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(function (this: Worker) {
+    // Hold the first batch indefinitely, then cancel while the reader is awaiting its receipt.
+    setImmediate(() => controller.abort(reason));
+  });
+  try {
+    await expect(inspectLargeTranscript(file, regularTranscript(file), controller.signal)).rejects.toBe(reason);
+    expect(post.mock.instances[0]).toMatchObject({ threadId: -1 });
+    expect(fd.fd).toBe(-1);
+  } finally {
+    post.mockRestore();
+    open.mockRestore();
   }
 });
 

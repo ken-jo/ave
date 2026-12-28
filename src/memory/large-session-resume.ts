@@ -30,7 +30,7 @@ async function* transcriptBatches(path: string, version: BigIntStats, signal?: A
   try {
     checkVersion(version, await fd.stat({ bigint: true }));
     signal?.throwIfAborted();
-    if (proof) hash = transcriptDigest(Number(version.size));
+    if (proof) hash = transcriptDigest(Number(version.size), signal);
     const allocate = () => hash ? Buffer.from(new SharedArrayBuffer(MIB)) : Buffer.allocUnsafe(MIB);
     const front = allocate();
     const back = allocate();
@@ -75,10 +75,10 @@ async function* transcriptBatches(path: string, version: BigIntStats, signal?: A
       yield rows(buffer, bytesRead);
       if (proof && ack) {
         const result = await ack;
+        signal?.throwIfAborted();
         if (result instanceof Error) throw result;
         if (!bytesRead && typeof result === "string" && SHA256_HEX.test(result)) proof.digest = result;
         else if (!bytesRead || result !== position + bytesRead) throw new Error("Invalid transcript digest response");
-        signal?.throwIfAborted();
       }
       if (!bytesRead) break;
       position += bytesRead;
