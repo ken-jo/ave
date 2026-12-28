@@ -21,6 +21,7 @@ import type {
   DynamicNativeMenuPayload,
   NativeMenuItem,
 } from "../../../../shared/native-context-menu.js";
+import { useSandboxCapability } from "../../hooks/use-sandbox-capability.js";
 import type { InputStatusRow } from "../../hooks/use-input-status-row.js";
 import { TEST_IDS, testIdSelector } from "../../../../shared/test-ids.js";
 import { getLlmThinkingBudgetRungs } from "../../../../shared/llm-vendor-defaults.js";
@@ -1479,18 +1480,32 @@ describe("model card (status-row model cell)", () => {
   });
 });
 
+function ComposerWithCard() {
+  const { capability, statusQueryFailed, refresh } = useSandboxCapability(window.ave.permission, onSettingsUpdated);
+  const statusRow = { ...defaultStatusRow, sandboxCapability: capability, sandboxStatusQueryFailed: statusQueryFailed, refreshSandboxStatus: refresh };
+  return (
+    <TooltipProvider>
+      <ConversationModelContext.Provider value={CONVERSATION}>
+        <ComposerStatusRow statusRow={statusRow} onOpenPermissions={vi.fn()} enableThinkingChat={false} onToggleThinking={vi.fn()} onOpenModelSettings={vi.fn()} />
+        <ComposerSandboxRow statusRow={statusRow} ringSlot={null} />
+      </ConversationModelContext.Provider>
+    </TooltipProvider>
+  );
+}
+
 describe("permission card sandbox checkbox", () => {
   beforeEach(() => {
     relaunchApp.mockReset();
     relaunchApp.mockResolvedValue({ ok: true });
     sandboxCapability.mockReset();
+    sandboxCapability.mockResolvedValueOnce(shellStatus()); // Initial composer read, before the card opens.
     updateSettings.mockReset();
     updateSecuritySettings.mockReset();
     sandboxCapability.mockResolvedValue(shellStatus());
   });
 
   async function openCard() {
-    const view = renderBar({});
+    const view = render(<ComposerWithCard />);
     fireEvent.click(view.getByTestId("iab-status-permission"));
     await view.findByTestId("permission-quick-picker");
     await waitFor(() =>
@@ -1626,7 +1641,7 @@ describe("permission card sandbox checkbox", () => {
 
     expect((await findByTestId("permission-quick-picker-sandbox-error")).textContent).toBe("샌드박스 설정을 저장하지 못했습니다.");
     expect(getByRole("checkbox", { name: "샌드박스" }).getAttribute("aria-checked")).toBe("false");
-    expect(sandboxCapability).toHaveBeenCalledTimes(1);
+    expect(sandboxCapability).toHaveBeenCalledTimes(2);
   });
 
   it("does not offer a toggle the environment override would ignore", async () => {
@@ -1636,6 +1651,17 @@ describe("permission card sandbox checkbox", () => {
     expect(checkbox.getAttribute("aria-checked")).toBe("true");
     expect(checkbox.hasAttribute("disabled")).toBe(true);
     expect(getByTestId("permission-quick-picker-sandbox-forced").textContent).toContain("AVE_SANDBOX_ENABLED");
+  });
+
+  it("shares one host read per settings or settle event while the card is open", async () => {
+    const view = await openCard();
+    expect(sandboxCapability).toHaveBeenCalledTimes(2);
+    sandboxCapability.mockResolvedValue(shellStatus({ state: "on", setting: true }));
+    await act(async () => { onSettingsUpdated.mock.lastCall?.[0](fakeAppSettings()); });
+    expect(sandboxCapability).toHaveBeenCalledTimes(3);
+    expect(view.getByTestId("permission-quick-picker-sandbox")).toHaveAttribute("data-state", "on");
+    await act(async () => { sandboxChangedHandler!(); });
+    expect(sandboxCapability).toHaveBeenCalledTimes(4);
   });
 
   it("re-queries on the settle hint, keeps the newest answer over a late superseded one, and unsubscribes on unmount", async () => {
@@ -1655,7 +1681,7 @@ describe("permission card sandbox checkbox", () => {
     sandboxCapability.mockReturnValueOnce(slow.promise).mockReturnValueOnce(fast.promise);
     act(() => { sandboxChangedHandler!(); });
     act(() => { sandboxChangedHandler!(); });
-    expect(sandboxCapability).toHaveBeenCalledTimes(3);
+    expect(sandboxCapability).toHaveBeenCalledTimes(4);
 
     await act(async () => { fast.resolve(shellStatus({ state: "on", setting: true })); await fast.promise; });
     expect(row.getAttribute("data-state")).toBe("on");
@@ -1708,8 +1734,7 @@ describe("permission card sandbox checkbox", () => {
 
   it("offers no legacy setup link when Windows shell isolation is unavailable", async () => {
     sandboxCapability.mockResolvedValue(shellStatus({ state: "unavailable", setting: true, causes: ["windows-deny-unenforceable"] }));
-    const view = renderBar({ onOpenPermissions: vi.fn() });
-    fireEvent.click(view.getByTestId("iab-status-permission"));
+    const view = await openCard();
     await waitFor(() =>
       expect(view.getByTestId("permission-quick-picker-sandbox").getAttribute("data-state")).toBe("unavailable"),
     );

@@ -456,6 +456,7 @@ export function ComposerStatusRow({
         </span>
       )}
       <PermissionQuickPicker
+        statusRow={statusRow}
         permissionMode={permissionMode}
         onOpenPermissions={onOpenPermissions}
         conversationRouteSlot={<ConversationShellRouteRow shellRoute={shellRoute} />}
@@ -513,6 +514,7 @@ export function ComposerSandboxRow({ statusRow, ringSlot, children }: Pick<Compo
 /** The permission card: what the status row's permission cell opens. The same four modes Settings → Permissions offers, in the same order, the current one marked; a pick persists through the same `setMode` the tab uses and then sends the tab's two
  * reviewer dispatches, so a mode chosen here leaves the reviewer exactly as the tab would. The row's own label follows the host's mode broadcast, so nothing here is optimistic. Settings is one more click away, not the first thing a permission click does. */
 function PermissionQuickPicker({
+  statusRow,
   permissionMode,
   onOpenPermissions,
   conversationRouteSlot,
@@ -520,6 +522,7 @@ function PermissionQuickPicker({
   permissionMode: ExecutionModeDisplay;
   onOpenPermissions?: () => void;
   conversationRouteSlot: ReactNode;
+  statusRow: InputStatusRow;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -603,6 +606,7 @@ function PermissionQuickPicker({
           </button>
         ) : null}
         <SandboxCheckboxRow
+          statusRow={statusRow}
           onRestartRequired={() => setSandboxRestartOpen(true)}
         />
         {conversationRouteSlot}
@@ -694,50 +698,24 @@ const SANDBOX_STATUS_TONE: Record<ShellSandboxStatusInfo["state"], string> = {
 
 /** The shell sandbox checkbox at the foot of the permission card (design I3: a silent off or a sandbox that did not start is visible here and one click away). The host decides the state; `sandboxCapability().shell`; and this row renders
  * it; a click writes `features.osToolSandbox` and nothing else, the same write Settings → Permissions makes for the shell toggle. The sandbox starts once at boot, so a change shows as pending until a restart instead of claiming it applied. */
-function SandboxCheckboxRow({ onRestartRequired }: { onRestartRequired: () => void }) {
+function SandboxCheckboxRow({ statusRow, onRestartRequired }: { statusRow: InputStatusRow; onRestartRequired: () => void }) {
   const { t } = useTranslation();
   const checkboxId = useId();
   const statusId = useId();
-  const [status, setStatus] = useState<ShellSandboxStatusInfo | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const { refreshSandboxStatus: refresh, sandboxCapability, sandboxStatusQueryFailed } = statusRow;
+  const [opening, setOpening] = useState(true);
   const [busy, setBusy] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
 
-  // A settings change and a settle hint can both re-query; only the newest query may write state, so a slow
-  // earlier answer cannot overwrite the settled one. Unmount bumps the generation so no answer lands after close.
-  const mounted = useRef(false);
-  const generation = useRef(0);
-  const refresh = useCallback(async () => {
-    const current = ++generation.current;
-    try {
-      const info = await window.ave.permission.sandboxCapability();
-      if (mounted.current && current === generation.current) {
-        setStatus(info.shell);
-        setLoadFailed(false);
-      }
-      return info.shell;
-    } catch (error) {
-      console.warn("[ave] sandbox status read failed: %s", errorMessage(error));
-      if (mounted.current && current === generation.current) setLoadFailed(true);
-    }
-  }, []);
-
-  // Mounted only while the card is open, so this reads on open and follows a change made in Settings while the card stays up.
+  // The composer owns the subscriptions and retries. Recheck on open before allowing a change.
   useEffect(() => {
-    mounted.current = true;
-    void refresh();
-    const offSettings = getApi().onSettingsUpdated(() => { void refresh(); });
-    const offSandbox = window.ave.permission.onSandboxCapabilityChanged?.(() => { void refresh(); });
-    return () => {
-      mounted.current = false;
-      generation.current += 1;
-      offSettings();
-      offSandbox?.();
-    };
+    if (refresh) void refresh().finally(() => setOpening(false));
   }, [refresh]);
+  const loadFailed = !refresh || (!opening && sandboxStatusQueryFailed);
+  const status = opening || loadFailed ? null : sandboxCapability?.shell ?? null;
 
   const toggle = async () => {
-    if (busy || status === null) return;
+    if (busy || status === null || !refresh) return;
     setBusy(true);
     setSaveFailed(false);
     try {
@@ -747,7 +725,7 @@ function SandboxCheckboxRow({ onRestartRequired }: { onRestartRequired: () => vo
         setSaveFailed(true);
         return;
       }
-      const next = await refresh();
+      const next = (await refresh())?.shell;
       if (next?.state === "pending-on" || next?.state === "pending-off") onRestartRequired();
     } catch (error) {
       console.warn("[ave] sandbox toggle failed: %s", errorMessage(error));
