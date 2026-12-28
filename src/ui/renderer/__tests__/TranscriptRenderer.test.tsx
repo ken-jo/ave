@@ -14,6 +14,8 @@ import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import { serializeHistoryMessage } from "../../../shared/chat-history.js";
+import { useStarred, type StarredItem } from "../hooks/use-starred.js";
+import type { AveApi } from "../types.js";
 import { historyToEntries } from "../utils/history.js";
 
 // Radix Tooltip (used by WorkGroup / TurnActionBar primitives) requires a provider in the tree — the real app mounts it in
@@ -904,6 +906,61 @@ describe("TranscriptRenderer — permission review attaches to its tool row", ()
 
 });
 
+function StarredTranscript({ id, api, entries }: { id: string; api: AveApi; entries: ChatEntry[] }) {
+  const { starredMessages } = useStarred(api);
+  return <TranscriptRenderer entries={entries} streaming={false} currentSessionId={id}
+    actions={{ starredMessages: starredMessages.get(id), onToggleStar: vi.fn() }} />;
+}
+
+describe("TranscriptRenderer — saved message ranks", () => {
+  it("tracks live stars by session and rank through edits, reordering, prepends and pruning", () => {
+    const first = [userEntry("one"), toolGroup(), assistant("first")];
+    const second = [userEntry("two"), assistant("second")];
+    const rows = [...first, ...second];
+    const toggle = vi.fn();
+    const stars = new Map([[1, "a"]]);
+    const show = (entries: ChatEntry[], starredMessages?: ReadonlyMap<number, string>, streaming = false) =>
+      <TooltipProvider><TranscriptRenderer entries={entries} streaming={streaming} currentSessionId="s"
+        actions={{ onToggleStar: toggle, starredMessages }} /></TooltipProvider>;
+    const view = render(show(rows));
+    const pinned = () => view.queryAllByTestId("turn-pin-button")
+      .filter(button => button.querySelector(".fill-emphasis"))
+      .map(button => button.closest("[data-chat-entry-index]")?.getAttribute("data-chat-entry-index"));
+    expect(pinned()).toEqual([]);
+    view.rerender(show(rows, stars));
+    expect(pinned()).toEqual(["2"]);
+    view.rerender(show([...first, second[0], assistant("live", { streaming: true })], stars, true));
+    expect(pinned()).toEqual(["2"]);
+    view.rerender(show([...second, ...first], stars));
+    expect(pinned()).toEqual(["1"]);
+    fireEvent.click(view.getAllByTestId("turn-pin-button")[0]);
+    expect(toggle).toHaveBeenCalledWith(1);
+    view.rerender(show([userEntry("earlier"), ...rows], stars));
+    expect(pinned()).toEqual([]);
+    view.rerender(show([first[0], assistant("replaced"), ...second], new Map([[3, "b"]])));
+    expect(pinned()).toEqual(["3"]);
+    view.rerender(show(first, new Map([[3, "b"]])));
+    expect(pinned()).toEqual([]);
+    view.rerender(show(rows, new Map([[1, "a"], [3, "b"]])));
+    expect(pinned()).toEqual(["2", "4"]);
+    view.rerender(show(rows));
+    expect(pinned()).toEqual([]);
+  });
+
+  it("keeps another session's stars and a session pin out of the active rank lookup", async () => {
+    const items: StarredItem[] = [
+      { id: "p", sessionId: "s", messageIndex: -1, role: "session", text: "pinned", starredAt: "" },
+      { id: "a", sessionId: "other", messageIndex: 1, role: "assistant", text: "reply", starredAt: "" },
+    ];
+    const api = { starredList: async () => items } as unknown as AveApi;
+    const entries = [userEntry("hello"), assistant("reply")];
+    const view = renderCore(<StarredTranscript id="other" api={api} entries={entries} />);
+    await waitFor(() => expect(view.getByTestId("turn-pin-button").querySelector(".fill-emphasis")).toBeTruthy());
+    view.rerender(<TooltipProvider><StarredTranscript id="s" api={api} entries={entries} /></TooltipProvider>);
+    expect(view.getByTestId("turn-pin-button").querySelector(".fill-emphasis")).toBeNull();
+  });
+});
+
 describe("TranscriptRenderer — action suppression keys off callback presence", () => {
   it("renders the retry footer button once the actions cluster IS supplied", () => {
     const onRetryEffort = vi.fn();
@@ -925,7 +982,7 @@ describe("TranscriptRenderer — action suppression keys off callback presence",
         streaming={false}
         currentSessionId="s1"
         actions={{
-          isEntryStarred: (idx) => (idx === 0 ? "star-1" : null),
+          starredMessages: new Map([[0, "star-1"]]),
           onToggleStar: vi.fn(),
           onReturnHere: vi.fn(),
         }}

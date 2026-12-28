@@ -1346,7 +1346,7 @@ export function App() {
   const {
     starred,
     refreshStarred,
-    isEntryStarred: starredIsEntry,
+    starredMessages,
     handleToggleStar: starredToggle,
     isSessionStarred,
     handleToggleSessionStar,
@@ -2466,7 +2466,7 @@ export function App() {
     sideChatOpenRequest,
     isSessionStarred: (sessionId: string) => Boolean(isSessionStarred(sessionId)),
     handleToggleSessionStar,
-    starredIsEntry, starredToggle,
+    starredMessages, starredToggle,
     search: {
       searchOpen, searchQuery, searchCase, searchMatches, searchMatchSet,
       searchIdx, searchHighlight, searchChangeQuery, searchToggleCase,
@@ -2493,7 +2493,7 @@ export function App() {
     rolePresets, activePreset, activePresetId, setActivePresetId,
     enableThinkingChat, toggleThinking, processingDisplayLevel, busyEnterMode, refreshSessions, focusChatGroup, sessions, chatGroups.setPaneContent,
     sideChatOpenRequest,
-    isSessionStarred, handleToggleSessionStar, starredIsEntry, starredToggle,
+    isSessionStarred, handleToggleSessionStar, starredMessages, starredToggle,
     searchOpen, searchQuery, searchCase, searchMatches, searchMatchSet, searchIdx,
     searchHighlight, searchChangeQuery, searchToggleCase, searchNext, searchPrev,
     searchCloseOverlay, searchToggleOverlay,

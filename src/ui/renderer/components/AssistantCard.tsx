@@ -3,7 +3,7 @@ import { ReportProblemButton } from "./ReportProblem.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -39,10 +39,12 @@ function splitLegacyInterruptTail(text: string): { text: string; hadMarker: bool
 const ASSISTANT_MARKDOWN_COMPONENTS = { ...MARKDOWN_SAFE_COMPONENTS, pre: MarkdownCodeBlock };
 const Markdown = memo(ReactMarkdown);
 
-// A later definition can change a link at the very start of the answer. Keep whole-document GFM parsing, but
+// A later definition can change a link at the very start of the answer. Preserve references across frames and
 // combine consecutive appends to long answers. Replacements, notices, copies and the final answer never wait.
 const LONG_ANSWER_CHARS = 4_096;
 const STREAM_FRAME_MS = 64;
+// Bound the number of separate Markdown processors for heading-heavy answers.
+const MIN_SECTION_CHARS = 1_024;
 
 function useAnswerFrame(text: string, streaming: boolean): string {
   const batch = streaming && text.length >= LONG_ANSWER_CHARS;
@@ -244,10 +246,40 @@ function answerMarkdown(text: string, route: AssistantEntry["route"]): string {
   return route === "command" ? preserveCommandLineBreaks(shown) : shown;
 }
 
+// A flush-left heading or pipe row after a blank line starts a new block,
+// unless the parser is inside a fence or HTML. Never split after a possible
+// opener, reference or footnote: a later definition can affect earlier text.
+function answerSectionStarts(text: string): number[] {
+  const starts = [0];
+  const limit = text.search(/\[|<|```|~~~/u);
+  let start = 0;
+  for (const match of text.matchAll(/\n\n(?:#{1,6}[ \t]|\|)/gu)) {
+    const next = match.index + 2;
+    if (limit >= 0 && next > limit) break;
+    if (next - start < MIN_SECTION_CHARS || !text.slice(start, next).trim()) continue;
+    starts.push(next);
+    start = next;
+  }
+  return starts;
+}
+
 function AnswerMarkdown({ text, streaming, components }: { text: string; streaming?: boolean; components: Components }) {
-  return <Markdown remarkPlugins={MARKDOWN_REMARK_PLUGINS} urlTransform={markdownUrlTransform} components={components}>
-    {streaming ? clampDanglingMarkdownLink(text) : text}
-  </Markdown>;
+  const shown = streaming ? clampDanglingMarkdownLink(text) : text;
+  const render = (section: string) => (
+    <Markdown remarkPlugins={MARKDOWN_REMARK_PLUGINS} urlTransform={markdownUrlTransform} components={components}>
+      {section}
+    </Markdown>
+  );
+  if (shown.length < LONG_ANSWER_CHARS) return render(shown);
+  const starts = answerSectionStarts(shown);
+  if (starts.length === 1) return render(shown);
+  // Preserve the newline react-markdown emits between root block elements.
+  return starts.map((start, index) => (
+    <Fragment key={start}>
+      {start > 0 ? "\n" : null}
+      {render(shown.slice(start, starts[index + 1]))}
+    </Fragment>
+  ));
 }
 
 /** An answer as formatted text for a copy, without the controls of its card. */
