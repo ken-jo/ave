@@ -30,8 +30,8 @@ export function pwshOwnsConsole(pid: number): Promise<boolean> {
   }).catch(() => false);
 }
 
-const rejected = (): TypeTerminalCommandResult => ({
-  ok: false, reason: "edit-line-mismatch", message: "PowerShell could not confirm the approved editor, line and directory. No command was accepted.",
+const rejected = (detail: string): TypeTerminalCommandResult => ({
+  ok: false, reason: "edit-line-mismatch", message: `PowerShell did not accept a command. ${detail}`,
 });
 
 // One editor, one transaction. Never write the command text, Enter or Ctrl-C to the console.
@@ -46,14 +46,14 @@ export function typePwshAtPrompt(
 ): Promise<TypeTerminalCommandResult> {
   const editor = blocks.currentPwshEditor();
   const pid = blocks.reportedShellPid();
-  if (!editor || !pid || !isPwshEditorCommand(line)) return Promise.resolve(rejected());
+  if (!editor || !pid || !isPwshEditorCommand(line)) return Promise.resolve(rejected("The prompt or cmdlet is unavailable."));
   const encoded = Buffer.from(line, "utf8").toString("base64");
   return new Promise((resolve) => {
     let socket: Socket | undefined;
     let done = false;
     const server = createServer();
     server.maxConnections = 1;
-    const timer = setTimeout(cancel, 8000);
+    const timer = setTimeout(() => finish(rejected("The private editor timed out.")), 8000);
     function finish(result: TypeTerminalCommandResult): void {
       if (done) return;
       done = true;
@@ -64,31 +64,33 @@ export function typePwshAtPrompt(
       resolve(result);
     }
     function cancel(): void {
-      finish(rejected());
+      finish(rejected("The agent lost control of this prompt."));
     }
+    const checkFailed = () => finish(rejected("The final host check failed."));
     async function guarded(write: () => void): Promise<void> {
       const failure = await verify();
       if (failure) return finish(failure);
       assertBound();
-      if (done || !target.isLive() || target.signal?.aborted || blocks.currentPwshEditor() !== editor) return cancel();
+      if (done || !target.isLive() || target.signal?.aborted) return cancel();
+      if (blocks.currentPwshEditor() !== editor) return finish(rejected("The terminal redrew its prompt."));
       const refusal = target.fence?.();
       if (refusal !== undefined) return finish({ ok: false, reason: "effect-refused", message: refusal });
       write();
     }
     target.signal?.addEventListener("abort", cancel, { once: true });
-    server.once("error", cancel);
+    server.once("error", () => finish(rejected("The private editor channel is unavailable.")));
     server.on("connection", (connection) => {
       if (socket || done) { connection.destroy(); return; }
       socket = connection;
-      connection.once("error", cancel);
-      connection.once("close", cancel);
+      connection.once("error", () => finish(rejected("The private editor connection failed.")));
+      connection.once("close", () => finish(rejected("The editor withdrew the line or could not confirm its process and directory.")));
       let waiting: "empty" | "line" | "verifying" = "empty";
       let pending = "";
       connection.on("data", (chunk: Buffer) => {
-        if (done || waiting === "verifying") return cancel();
+        if (done || waiting === "verifying") return finish(rejected("Unexpected editor response."));
         pending += chunk.toString("utf8");
-        const expected = (waiting === "empty" ? editor.ticket : encoded) + "\n";
-        if (!expected.startsWith(pending)) return cancel();
+        const expected = `${waiting === "empty" ? editor.ticket : encoded}\n`;
+        if (!expected.startsWith(pending)) return finish(rejected("The editor did not confirm the exact prompt and line."));
         if (pending !== expected) return;
         pending = "";
         const empty = waiting === "empty";
@@ -96,7 +98,7 @@ export function typePwshAtPrompt(
         void guarded(() => {
           if (empty) {
             waiting = "line";
-            connection.write(encoded + "\n");
+            connection.write(`${encoded}\n`);
           } else {
             const firstBlockId = blocks.nextBlockId();
             target.onBeforeEnter?.(firstBlockId);
@@ -106,13 +108,15 @@ export function typePwshAtPrompt(
             connection.end("accept\n");
             finish({ ok: true, firstBlockId });
           }
-        }).catch(cancel);
+        }).catch(checkFailed);
       });
     });
-    server.listen("\\\\.\\pipe\\ave-editor-" + pid + "-" + editor.prompt, () => {
+    server.listen(`\\\\.\\pipe\\ave-editor-${pid}-${editor.prompt}`, () => {
       void guarded(() => {
-        if (blocks.promptState() !== "ready" || !target.write("\u001b[24~")) cancel();
-      }).catch(cancel);
+        const state = blocks.promptState();
+        if (state !== "ready") return finish(rejected(`The terminal changed while checking the prompt (${state}).`));
+        if (!target.write("\u001b[24~")) cancel();
+      }).catch(checkFailed);
     });
   });
 }

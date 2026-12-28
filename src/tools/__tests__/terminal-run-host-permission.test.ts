@@ -199,7 +199,7 @@ async function run(command: string, options: {
     editor.prompt();
   } else {
     const tracker = new TerminalBlockTracker({ nonce: TERMINAL_TEST_NONCE, marksPromptEnd: true, pwsh: options.pwsh });
-    const editorState = options.pwsh ? "Paste=0;Edit=0;Pid=4321;PS=" + "e".repeat(32) : "Paste=1";
+    const editorState = options.pwsh ? `Paste=0;Edit=0;Pid=4321;PS=${"e".repeat(32)}` : "Paste=1";
     tracker.recordOutput(`${mark("D;0")}${mark(`P;Cwd=${dir};Keys=emacs;${editorState}`)}${mark("A")}% ${mark("B")}`);
     session = terminalSessionFixture(HOST, "manual");
     registerTerminalBlockTracker(session, tracker, WINDOW);

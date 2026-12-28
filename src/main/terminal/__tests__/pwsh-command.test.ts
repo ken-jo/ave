@@ -11,9 +11,9 @@ import { pwshOwnsConsole } from "../pwsh-command.js";
 const nonce = "test-agent-shell-marker";
 const ticket = "f".repeat(32);
 const prompt = "e".repeat(32);
-const marker = (value: string) => "\x1b]133;" + value + ";" + nonce + "\x07";
-const editor = marker("P;Cwd=D:\\project;Keys=emacs;Paste=0;NotFound=0;Edit=0;B=" + prompt + ";Pid=234;PS=" + ticket)
-  + marker("A") + "\x1b]133;B;" + prompt + "\x07";
+const marker = (value: string) => `\x1b]133;${value};${nonce}\x07`;
+const editor = marker(`P;Cwd=D:\\project;Keys=emacs;Paste=0;NotFound=0;Edit=0;B=${prompt};Pid=234;PS=${ticket}`)
+  + `${marker("A")}\x1b]133;B;${prompt}\x07`;
 
 describe("Windows PowerShell private editor", () => {
   it("keeps the ticket out of the view and bounds it to the authenticated prompt", () => {
@@ -25,7 +25,7 @@ describe("Windows PowerShell private editor", () => {
     blocks.recordOutput(marker("C;cmdline_url=Get-Date"));
     expect(blocks.currentPwshEditor()).toBeNull();
   });
-  it.each([editor.replace(ticket, ""), editor.replace(ticket, ticket + ";PS=" + ticket), editor.replace("Keys=emacs", "Keys=vi"),
+  it.each([editor.replace(ticket, ""), editor.replace(ticket, `${ticket};PS=${ticket}`), editor.replace("Keys=emacs", "Keys=vi"),
     editor.replace("Pid=234", "Pid=0"), editor.replace(nonce, "other")])("refuses unproved editor %#", (data) => {
     const blocks = new TerminalBlockTracker({ nonce, marksPromptEnd: true, pwsh: true });
     blocks.recordOutput(data);
@@ -49,13 +49,15 @@ describe("Windows PowerShell private editor", () => {
 
 it.runIf(process.platform === "win32" && !!process.env.AVE_TEST_PWSH)("inserts and accepts through PSReadLine with only one wake key", async () => {
   const { spawn } = await import("node-pty");
+  const { AVE_TEST_PWSH, SystemRoot, Path } = process.env;
+  if (!AVE_TEST_PWSH || !SystemRoot || !Path) throw new Error("PowerShell test environment is incomplete.");
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-ps-editor-")));
   const blocks = new TerminalBlockTracker({ nonce, marksPromptEnd: true, pwsh: true });
-  const setup = "Set-PSReadLineOption -HistorySaveStyle SaveNothing; $global:__ave_nonce='" + nonce + "'; " + generatePwshHostHooks();
-  const pty = spawn(process.env.AVE_TEST_PWSH!, ["-NoLogo", "-NoProfile", "-NoExit", "-Command", setup], {
+  const setup = `Set-PSReadLineOption -HistorySaveStyle SaveNothing; $global:__ave_nonce='${nonce}'; ${generatePwshHostHooks()}`;
+  const pty = spawn(AVE_TEST_PWSH, ["-NoLogo", "-NoProfile", "-NoExit", "-Command", setup], {
     cwd, cols: 135, rows: 45,
     env: { USERPROFILE: cwd, HOME: cwd, APPDATA: cwd, LOCALAPPDATA: cwd, TEMP: cwd, TMP: cwd, POWERSHELL_TELEMETRY_OPTOUT: "1",
-      SystemRoot: process.env.SystemRoot!, Path: process.env.Path! },
+      SystemRoot, Path },
   });
   let live = true;
   const exit = new Promise<void>(resolve => pty.onExit(() => { live = false; resolve(); }));

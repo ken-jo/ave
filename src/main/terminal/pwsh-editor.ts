@@ -3,7 +3,7 @@
 // Windows verifies the server process before any proof goes to the pipe. The host only
 // accepts the fresh ticket from its own authenticated prompt, never the terminal nonce.
 export function pwshEditorHooks(hostPid: number): string {
-  return String.raw`
+  return `
 $global:__ave_editor = $false
 if ($IsWindows -and $PSVersionTable.PSVersion.Major -ge 7 -and $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
   try {
