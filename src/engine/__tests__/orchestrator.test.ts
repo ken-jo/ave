@@ -68,6 +68,8 @@ const says = (probabilities: Record<string, number>) => {
 };
 const server = createServer((request, response) => {
   let text = "";
+  // A multibyte character can span two HTTP chunks.
+  request.setEncoding("utf8");
   request.on("data", (chunk) => { text += chunk; });
   request.on("end", () => {
     const { state, ...rest } = JSON.parse(text);
