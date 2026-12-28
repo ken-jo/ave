@@ -41,7 +41,7 @@ export function shouldSkipAutomaticMemory(query: string): boolean {
   const example = korean
     ? /(?:나열해|제시해|(?:뭐가|어떻게|차이|원리|이유).+설명해|코드를 짜)\s*(?:줘|주세요|줄래)$/u.test(text)
     : /^(?:(?:please |(?:can|could|would) you )?(?:explain (?:why|what|how)|sketch (?:a|an))|how (?:do|can) i \w+ (?:a|an))\b/i.test(text);
-  if (example && !/\b(?:configured|settings?|conventions?|rules?|commands?|deploy\w*)\b|설정|규칙|명령어|배포/iu.test(text)) return true;
+  if (example) return !/\b(?:configured|settings?|conventions?|rules?|commands?|deploy\w*)\b|설정|규칙|명령어|배포/iu.test(text);
   const general = korean ? generalKoreanQuestion(text) : generalEnglishQuestion(text);
   if (!general) return false;
   // Broad topics can occur in general questions. Keep established work and preference concepts.
