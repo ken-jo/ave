@@ -14,12 +14,12 @@ function fixture(data: string | Buffer) {
 }
 
 const prompt = { role: "user", content: "continue" };
-const first = JSON.stringify(prompt) + "\n";
+const first = `${JSON.stringify(prompt)}\n`;
 
 it("replays original rows and byte offsets across split Unicode, BOM, CRLF and unterminated input", async () => {
   const prefix = '\uFEFF{"role":"assistant","content":"';
   const fill = "x".repeat(1024 * 1024 - Buffer.byteLength(first + prefix) - 2);
-  const middle = prefix + fill + '🌱가"}\r\n \t\n';
+  const middle = `${prefix + fill}🌱가"}\r\n \t\n`;
   const end = { role: "user", content: [{ type: "text", text: "next" }], meta: { withinTurn: true } };
   const file = fixture(first + middle + JSON.stringify(end));
   const input = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
@@ -30,7 +30,7 @@ it("replays original rows and byte offsets across split Unicode, BOM, CRLF and u
     for await (const item of input.source()) rows.push(item);
     expect(rows).toEqual([
       { row: prompt, start: 0 },
-      { row: { role: "assistant", content: fill + "🌱가" }, start: Buffer.byteLength(first) },
+      { row: { role: "assistant", content: `${fill}🌱가` }, start: Buffer.byteLength(first) },
       { row: end, start: Buffer.byteLength(first + middle) },
     ]);
   }
@@ -38,7 +38,7 @@ it("replays original rows and byte offsets across split Unicode, BOM, CRLF and u
 
 it("retains exactly the last stored boundary and its original suffix", async () => {
   const boundary = { role: "user", content: "summary", meta: { compactBoundary: true } };
-  const summary = JSON.stringify(boundary) + "\n";
+  const summary = `${JSON.stringify(boundary)}\n`;
   const before = first + summary + first;
   const file = fixture(before + summary + first);
   const input = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
@@ -63,7 +63,7 @@ it("permits a search to stop before damage but rejects malformed later bytes on 
 
 it("does not accept malformed JSON before a valid summary", async () => {
   const boundary = JSON.stringify({ ...prompt, meta: { compactBoundary: true } });
-  const file = fixture(first + '{"role":"assistant","content":"bad",}\n' + boundary);
+  const file = fixture(`${first}{"role":"assistant","content":"bad",}\n${boundary}`);
   await expect(inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal)).rejects.toThrow();
 });
 

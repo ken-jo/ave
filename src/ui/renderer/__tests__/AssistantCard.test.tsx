@@ -249,8 +249,8 @@ describe("streaming Markdown", () => {
     vi.useFakeTimers();
     const row = "| name | value |\n| --- | ---: |\n| 한국어 | **bold** |";
     const prefix = `## Report\n\n${"one ".repeat(525)}\n\n${row}\n\n${"two ".repeat(525)}\n\n`;
-    const initial = prefix + "### Tail\n\n- first\n- second";
-    const complete = initial + "\n\n~~old~~ and **new**";
+    const initial = `${prefix}### Tail\n\n- first\n- second`;
+    const complete = `${initial}\n\n~~old~~ and **new**`;
     const parsed: string[] = [];
     const observe = () => (_tree: unknown, file: { value: unknown }) => { parsed.push(String(file.value)); };
     MARKDOWN_REMARK_PLUGINS?.push(observe);
