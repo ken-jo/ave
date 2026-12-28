@@ -10,6 +10,14 @@ export function hasMemoryContext(text: string): boolean {
   return ENGLISH_CONTEXT.test(text) || KOREAN_CONTEXT.test(text) || /기로\s*했|정한/u.test(text);
 }
 
+/** A personal pronoun in a troubleshooting question can refer to the
+ * affected object, without asking to recall a preference or decision. */
+export function isTroubleshootingRequest(text: string): boolean {
+  if (text.length > 512 || /[\r\n]|기억|정했|기로\s*했|이전|\b(?:remember|recall|agreed|previous|earlier)\b/iu.test(text)) return false;
+  return /\b(?:explain why|what (?:can|should) I (?:try|check)|how (?:can|do) I (?:troubleshoot|fix|debug)|why (?:can't|won't|isn't|doesn't))\b/i.test(text)
+    || /(?:어떤|무슨)\s*명령(?:어)?[을를]?\s*(?:쓰|사용)|어떻게\s*(?:고치|해결|수정)|무엇을\s*(?:점검|확인)/u.test(text);
+}
+
 function generalEnglishQuestion(text: string): boolean {
   const request = text.replace(/^(?:please |(?:can|could|would) you |help me )/i, "");
   // Creation, explanation, open-ended advice and general facts.
