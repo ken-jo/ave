@@ -207,7 +207,8 @@ export function createLogger(module: string, bestEffort = false): pino.Logger {
               : console.log;
         if (typeof objOrMsg === "object" && objOrMsg !== null && !(objOrMsg instanceof Error)) {
           const msg = typeof args[0] === "string" ? args[0] : "";
-          fn(`${prefix} ${msg}`, objOrMsg, ...args.slice(1));
+          // Console consumes substitutions in order. Keep fields out of the format arguments.
+          fn(`${prefix} ${msg}`, ...args.slice(1), objOrMsg);
         } else if (typeof objOrMsg === "string") {
           fn(`${prefix} ${objOrMsg}`, ...args);
         } else {
