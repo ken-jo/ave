@@ -25,6 +25,12 @@ export interface MxcDevHolderFiles {
   holdDirectory(path: string, shareWrite?: boolean): { release(): void };
 }
 
+// Retained for the process lifetime. Keep the release closure independent of the staging buffer.
+function heldHandle(handle: number | bigint, close: (handle: number | bigint) => void) {
+  let open = true;
+  return { handle, release: () => { if (open) { open = false; close(handle); } } };
+}
+
 export function createMxcDevHolderFiles(): MxcDevHolderFiles {
   const ffi = createRequire(import.meta.url)("koffi") as typeof Ffi;
   const kernel = ffi.load("kernel32.dll");
@@ -42,16 +48,16 @@ export function createMxcDevHolderFiles(): MxcDevHolderFiles {
       close(handle);
       throw new MxcDevHolderRefusedError(`${path} is a link or not the expected kind`);
     }
-    let open_ = true;
-    return { handle, release: () => { if (open_) { open_ = false; close(handle); } } };
+    return heldHandle(handle, close);
   };
+  // ReadFile and hash.update are synchronous. Only the bytes read belong to this file.
+  const bytes = Buffer.alloc(1024 * 1024), count = Buffer.alloc(4);
   return {
     holdFile(path) {
       if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
       const held = retain(path, false);
       try {
         const hash = createHash("sha256");
-        const bytes = Buffer.alloc(1024 * 1024), count = Buffer.alloc(4);
         for (;;) {
           if (!read(held.handle, bytes, bytes.length, count, null)) throw new MxcDevHolderRefusedError(`${path} could not be read`);
           const length = count.readUInt32LE();

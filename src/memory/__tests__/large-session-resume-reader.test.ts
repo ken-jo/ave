@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as files from "../../shared/ave-home-authority.js";
-import { inspectLargeTranscript, regularTranscript, transcriptBatches } from "../large-session-resume.js";
+import { inspectLargeTranscript, regularTranscript, scanTranscriptRows } from "../large-session-resume.js";
 
 function fixture(data: string | Buffer) {
   const dir = mkdtempSync(join(tmpdir(), "resume-reader-"));
@@ -112,9 +112,7 @@ it("decodes a non-ASCII row ending in an ASCII batch, including an unterminated 
   const row = { role: "user", content: `한글🙂${"a".repeat(1024 * 1024)}` };
   const file = fixture(JSON.stringify(row));
   const rows: unknown[] = [];
-  for await (const batch of transcriptBatches(file, regularTranscript(file))) {
-    for (const item of batch) rows.push(item.row);
-  }
+  await scanTranscriptRows(file, regularTranscript(file), row => { rows.push(row); return true; });
   expect(rows).toEqual([row]);
 });
 
@@ -124,15 +122,18 @@ it.each([false, true])("only propagates a read-ahead failure when consumed (stop
   const open = vi.spyOn(files, "openReadOnlyFile").mockResolvedValueOnce(fd);
   const read = fd.read.bind(fd);
   const reads = vi.spyOn(fd, "read").mockImplementationOnce(read).mockRejectedValueOnce(new Error("read failed"));
-  const reader = transcriptBatches(file, regularTranscript(file));
   try {
-    const batch = await reader.next();
-    expect(!batch.done && batch.value.next().value).toMatchObject({ row: prompt });
+    const rows: unknown[] = [];
+    const scan = scanTranscriptRows(file, regularTranscript(file), row => {
+      rows.push(row);
+      return !stop;
+    });
+    if (stop) await scan;
+    else await expect(scan).rejects.toThrow("read failed");
+    expect(rows).toEqual([prompt]);
     expect(reads).toHaveBeenCalledTimes(2);
-    if (!stop) await expect(reader.next()).rejects.toThrow("read failed");
   } finally {
     open.mockRestore();
-    await reader.return(undefined);
   }
   expect(fd.fd).toBe(-1);
 });
@@ -140,14 +141,26 @@ it.each([false, true])("only propagates a read-ahead failure when consumed (stop
 it("permits a search to stop before damage but rejects malformed later bytes on a full scan", async () => {
   const file = fixture(Buffer.concat([Buffer.from(first), Buffer.from('{"role":"assistant","content":"'), Buffer.from([0xff]), Buffer.from('"}')]));
   const version = regularTranscript(file);
-  const reader = transcriptBatches(file, version);
-  try {
-    const batch = await reader.next();
-    expect(!batch.done && batch.value.next().value).toEqual({ row: prompt, start: 0, length: Buffer.byteLength(first) - 1 });
-  } finally {
-    await reader.return(undefined);
-  }
+  const records: unknown[] = [];
+  await scanTranscriptRows(file, version, (row, start, length) => {
+    records.push({ row, start, length });
+    return false;
+  });
+  expect(records).toEqual([{ row: prompt, start: 0, length: Buffer.byteLength(first) - 1 }]);
   await expect(inspectLargeTranscript(file, version, new AbortController().signal)).rejects.toThrow();
+});
+
+it("keeps byte offsets across a split row and stops synchronously at a visitor error", async () => {
+  const long = JSON.stringify({ role: "assistant", content: "한".repeat(360_000) });
+  const file = fixture(`${long}\r\n\n${first}{invalid}`);
+  const stop = new Error("visitor stopped");
+  const seen: [number, number][] = [];
+  await expect(scanTranscriptRows(file, regularTranscript(file), (_row, start, length) => {
+    seen.push([start, length]);
+    if (seen.length === 2) throw stop;
+    return true;
+  })).rejects.toBe(stop);
+  expect(seen).toEqual([[0, Buffer.byteLength(long) + 1], [Buffer.byteLength(long) + 3, Buffer.byteLength(first) - 1]]);
 });
 
 it("does not accept malformed JSON before a valid summary", async () => {

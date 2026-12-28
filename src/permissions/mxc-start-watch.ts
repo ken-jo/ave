@@ -20,7 +20,7 @@ export function endMxcStartWatches(): void {
 /**
  * Runs the whole check, but hands over its answer when the container has exited. The packet watch goes on and still
  * reports what it sees. A subsequent check can start beside one outstanding watch.
- * Boot and loss checks still await their own full result directly.
+ * Loss checks still await their own full result directly.
  */
 export async function answerBeforeWatchEnds(
   check: (early: MxcEarlyStartAnswer) => Promise<MxcStartSupport>,
@@ -33,4 +33,15 @@ export async function answerBeforeWatchEnds(
       .finally(() => { watching.delete(whole); });
     watching.add(whole);
   });
+}
+
+/** The boot check owns both the exit answer and the eventual network measurement. */
+export async function checkBootStart(check: (early: MxcEarlyStartAnswer) => Promise<MxcStartSupport>) {
+  let started!: (support: MxcStartSupport) => void;
+  const exit = new Promise<MxcStartSupport>(resolve => { started = resolve; });
+  const measurement = check({ signal: quit.signal, onAnswer: support => {
+    if (support.state === "available" && !quit.signal.aborted) started(support);
+  } });
+  const support = await Promise.race([measurement, exit]);
+  return { support, measurement };
 }

@@ -5082,9 +5082,12 @@ in its directory.
   deadline. The script uses up to three
   seconds per target and twelve seconds overall, with one second reserved for
   exit. The host can wait up to three seconds for a sent datagram within that
-  measurement deadline. The background feature admission reads only the exit
-  result, so it gets its answer when the container exits while that wait goes
-  on; the next admission check starts after the wait, and quit ends it. A check
+  measurement deadline. Boot and background admission can use the successful
+  exit after the private directory is removed and the runtime root and launcher
+  are checked again. The shell route reports unknown raw IP coverage until
+  the full observation completes. Only the same live route can receive
+  a late blocked verdict. That update preserves the route identity for
+  in-flight searches and outstanding failure reports. Quit ends the watch. A check
   that needs the full result can run beside it, with a listener and nonce of its
   own. The plain exit
   check uses the remaining startup

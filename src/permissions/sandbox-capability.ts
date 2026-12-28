@@ -331,7 +331,9 @@ export function setWindowsSandboxSubstrate(
     && previous.windowsBuild === info.windowsBuild
     && _mxcShellCapability !== undefined && mxcShellCapability !== undefined
     && sameShellCapability(_mxcShellCapability, mxcShellCapability);
-  _windowsSubstrate = Object.freeze({ ...substrate, mxc: Object.freeze({ ...info.mxc }),
+  // The frozen MXC record identifies a route for pending reads and failure
+  // observers. Late coverage must not invalidate either of them.
+  _windowsSubstrate = Object.freeze({ ...substrate, mxc: coverageOnly ? previous.mxc : Object.freeze({ ...info.mxc }),
     ...(coverage === undefined ? {} : { shellEgressProtocolCoverage: coverage }),
     ...(extensionPlan ? { extensionPlan } : {}),
   });

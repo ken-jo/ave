@@ -46,6 +46,20 @@ export class PlainTextBuffer {
    * text, loses the padding and one default mark, and ends there. A custom PROMPT_EOL_MARK stays in the text.
    */
   append(text: string): void {
+    // Copy ordinary lines in spans. Keep the same per-line commits and leave
+    // cursor rewrites, split CRLFs and lines near the cap to the character loop.
+    if (!this.crPending && !this.heldSpace && this.line.length + text.length <= MAX_OPEN_LINE_CHARS &&
+        !/(?![\t\n]|\r\n)\p{Cc}/u.test(text)) {
+      let start = 0;
+      for (let lf = text.indexOf("\n"); lf !== -1; lf = text.indexOf("\n", start)) {
+        const end = text[lf - 1] === "\r" ? lf - 1 : lf;
+        this.commit(`${this.line}${text.slice(start, end)}\n`);
+        this.line = "";
+        start = lf + 1;
+      }
+      this.line += text.slice(start);
+      return;
+    }
     for (const ch of text) {
       if (this.heldSpace) {
         this.heldSpace = false;
@@ -517,7 +531,10 @@ export class TerminalBlockTracker {
   // Parse escapes incrementally with bounded OSC storage to avoid quadratic work on split sequences.
   // Hold incomplete markers and strip authenticated nonce fields before renderer output or replay.
   recordOutput(chunk: string): string {
-    let text = "";
+    // Without ESC or C1, ordinary text cannot enter the escape parser. Keep parsing
+    // every character of a sequence carried over from the previous chunk.
+    const plain = this.esc.state === "text" && !chunk.includes("\u001b") && !/[\u0080-\u009f]/u.test(chunk);
+    let text = plain ? chunk : "";
     let editLineOutput = false;
     const flush = (): void => {
       editLineOutput ||= this.editLineOutputListeners.size > 0 && text.length > 0 && this.phase === "input";
@@ -526,8 +543,8 @@ export class TerminalBlockTracker {
     };
     // What the terminal view receives: the chunk as it came, except that an OSC is held until it is complete and an authenticated marker is passed on
     // without its fields — so the nonce never leaves the main process.
-    this.display = "";
-    for (let i = 0; i < chunk.length; i++) {
+    this.display = text;
+    for (let i = text.length; i < chunk.length; i++) {
       const ch = chunk[i] ?? "";
       const esc = this.esc;
       // C1 controls and a fresh ESC interrupt other escape sequences, but remain payload inside control strings.

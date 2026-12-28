@@ -26,7 +26,7 @@ import {
   type WindowsSandboxPlanInputs,
 } from "./windows-sandbox-plan.js";
 import type { MxcSupport } from "../../permissions/mxc-windows.js";
-import type { EgressProtocolCoverage, SandboxContainerShellSupport, SandboxStartFailureCause, SandboxWindowsSubstrateInfo } from "../../shared/sandbox-capability-info.js";
+import type { EgressProtocolCoverage, MxcRawIpProbeVerdict, SandboxContainerShellSupport, SandboxStartFailureCause, SandboxWindowsSubstrateInfo } from "../../shared/sandbox-capability-info.js";
 import type { WindowsMxcShellEgressMeasurement } from "../../permissions/sandbox-capability.js";
 import { denyUnenforceableKind, setWindowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -157,6 +157,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       detectSandboxCapability,
       setWindowsSandboxSubstrate,
       getWindowsSandboxSubstrate,
+      getSandboxGeneration,
       posixContainerOnlyCapability,
       getLinuxHolderSupport,
       getExtensionHolderReadiness,
@@ -295,7 +296,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         setActiveSandboxCapability({ kind: "none", confidence: "verified", platform: "win32", reason: windowsRelayFailure.message });
         return false;
       };
-      const settleWindowsStart = ({ mxc, egress, sharedLoss, published }: Awaited<ReturnType<typeof settleWindowsMxcStartProbe>>): void => {
+      const settleWindowsStart = ({ mxc, egress, sharedLoss, published, measurement }: Awaited<ReturnType<typeof settleWindowsMxcStartProbe>>): void => {
         if (windowsInputs === undefined || windowsRoute === undefined) return;
         // A route another boot (or a reset) replaced owns its own check; this boot's ends without publishing.
         // Preserve root integrity refusal even when the relay stops during the same probe.
@@ -320,6 +321,20 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         publishWindows(settled);
         setActiveSandboxCapability(windowsProxyOnlyCapability(settled));
         if (settled.shells === "mxc") published?.();
+        // Only the exit decides availability. Keep coverage unknown until
+        // the original listener has observed the entire packet window.
+        if (settled.shells === "mxc" && measurement && !egress) {
+          const route = lastPublished;
+          const generation = getSandboxGeneration();
+          void measurement.then(result => {
+            if (result?.rawIp !== "blocked"
+              || startupSignal?.aborted || getWindowsSandboxSubstrate() !== route
+              || getSandboxGeneration() !== generation || !windowsInputs.isLauncherCurrent()
+              || !isWindowsRelayCurrent?.()) return;
+            windowsShellEgress = shellEgress(result);
+            publishWindows({ ...settled, shellEgressProtocolCoverage: windowsShellEgress.coverage });
+          }).catch(() => log.warn("boot: Windows shell egress measurement unavailable"));
+        }
         log.info(
           "boot: Windows sandbox settled — MXC %s, shells: %s, extensions: %s, shell egress identity: %s",
           windowsMxc.state === "unavailable" ? `unavailable (${windowsMxc.reason})` : windowsMxc.state,
@@ -959,24 +974,26 @@ async function detectWindowsBootInputs(
 
 type WindowsMxcShellEgressProbe = WindowsMxcShellEgressMeasurement | { coverage: EgressProtocolCoverage };
 
+function shellEgress(probe: MxcRawIpProbeVerdict): WindowsMxcShellEgressProbe {
+  const coverage: EgressProtocolCoverage = { dns: "host-resolver", rawIp: probe.rawIp };
+  return probe.rawIp === "blocked" ? { coverage, evidenceKind: probe.evidenceKind } : { coverage };
+}
+
 /** Probe a real shell start after boot. */
 async function settleWindowsMxcStartProbe(launcherIdentity: string | undefined): Promise<{
   mxc: WindowsSandboxPlanInputs["mxc"]; egress?: WindowsMxcShellEgressProbe; sharedLoss: boolean; published?: () => void;
+  measurement?: Promise<MxcRawIpProbeVerdict | undefined>;
 }> {
   if (launcherIdentity === undefined) return { mxc: { state: "unavailable", reason: "launcher-mismatch" }, sharedLoss: false };
   const started = Date.now();
   try {
     const { isSharedMxcStartLoss } = await import("../../permissions/mxc-windows.js");
     const { probeWindowsBootContainer } = await import("../../permissions/windows-confinement-evidence.js");
-    const { support: mxc, published } = await probeWindowsBootContainer(launcherIdentity);
+    const { support: mxc, published, measurement } = await probeWindowsBootContainer(launcherIdentity);
     if (mxc.state === "available") {
       log.info({ mxcShellState: mxc.state }, "boot: MXC shell start probe succeeded in %d ms", Date.now() - started);
-      const rawIpProbe = mxc.rawIpProbe;
-      if (rawIpProbe === undefined) return { mxc: { state: "available" }, sharedLoss: false, published };
-      const coverage: EgressProtocolCoverage = { dns: "host-resolver", rawIp: rawIpProbe.rawIp };
-      const egress: WindowsMxcShellEgressProbe = rawIpProbe.rawIp === "blocked"
-        ? { coverage, evidenceKind: rawIpProbe.evidenceKind } : { coverage };
-      return { mxc: { state: "available" }, egress, sharedLoss: false, published };
+      return { mxc: { state: "available" }, sharedLoss: false, published, measurement,
+        egress: mxc.rawIpProbe && shellEgress(mxc.rawIpProbe) };
     }
     log.warn({ mxcShellState: mxc.state, mxcShellReason: mxc.reason },
       "boot: MXC shell start probe failed in %d ms (build %s): %s", Date.now() - started, mxc.windowsBuild ?? "unknown", mxc.detail);

@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -156,7 +156,7 @@ function fixture(): { pins: MxcDevHolderPins; deps: MxcDevHolderDependencies } {
   };
   const writes: MxcDevHolderWrites = {
     mkdir: path => mkdirSync(path),
-    copy: (source, target) => { mkdirSync(dirname(target), { recursive: true }); copyFileSync(source, target); },
+    copy: (source, target) => copyFileSync(source, target, constants.COPYFILE_EXCL),
     write: (path, content) => writeFileSync(path, content, { flag: "wx" }),
     unlink: path => unlinkSync(path),
     remove: path => rmSync(path, { recursive: true, force: true }),
@@ -179,6 +179,25 @@ afterEach(() => {
 });
 
 describe.runIf(process.platform === "win32")("development holder staging", () => {
+  it("holds each parent once before copying siblings and keeps it held through the last copy", () => {
+    const { pins, deps } = fixture();
+    const held = new Set<string>();
+    const staged = stageMxcDevHolder(pins, {
+      ...deps,
+      files: { ...deps.files, holdDirectory: path => {
+        expect(held.has(path)).toBe(false);
+        held.add(path);
+        return { release: () => { held.delete(path); } };
+      } },
+      writes: { ...deps.writes, copy: (source, target) => {
+        expect(held.has(dirname(target))).toBe(true);
+        deps.writes.copy(source, target);
+      } },
+    });
+    for (const hold of staged.holds) hold.release();
+    expect(held.size).toBe(0);
+  });
+
   it("stages the pinned payload in the installed layout and reuses it only while it verifies", () => {
     const { pins, deps } = fixture();
     const first = stageMxcDevHolder(pins, deps);
@@ -333,6 +352,51 @@ describe("the packaged gate", () => {
 });
 
 describe.runIf(process.platform === "win32")("held staged files", () => {
+  it("rejects a change before the last batch is held and releases earlier batches on failure", () => {
+    const { pins, deps } = fixture();
+    const modules = { ...pins.modules };
+    for (let i = 0; i < 32; i++) {
+      const name = `pino/file-${i}.js`;
+      writeFileSync(join(checkout, "node_modules", name), name);
+      modules[name] = sha(name);
+    }
+    let executable = "";
+    let pending = "";
+    const writes: MxcDevHolderWrites = {
+      ...deps.writes,
+      copy: (source, target) => {
+        deps.writes.copy(source, target);
+        if (target.endsWith("electron.exe")) executable = target;
+        if (target.endsWith("file-31.js")) pending = target;
+        if (target.endsWith("ave-job.exe")) {
+          expect(() => writeFileSync(executable, "blocked")).toThrow(/EBUSY|EPERM/u);
+          writeFileSync(pending, "changed");
+        }
+      },
+    };
+    expect(() => stageMxcDevHolder({ ...pins, modules }, { ...deps, writes, files: createMxcDevHolderFiles() }))
+      .toThrow(/file-31\.js does not match its pin/u);
+    writeFileSync(executable, "released");
+    writeFileSync(pending, "released");
+  });
+
+  it("hashes exactly the bytes read from each held file across block boundaries, short reads and EOF", () => {
+    const files = createMxcDevHolderFiles();
+    const holds: { release(): void }[] = [];
+    try {
+      for (const size of [1024 * 1024 + 17, 7, 0, 1024 * 1024]) {
+        const path = join(root, `file-${size}`);
+        const bytes = Buffer.alloc(size, size % 251);
+        writeFileSync(path, bytes);
+        const held = files.holdFile(path);
+        if (held) holds.push(held);
+        expect(held?.digest).toBe(sha(bytes));
+      }
+    } finally {
+      for (const hold of holds) hold.release();
+    }
+  });
+
   it("denies writes, renames and deletes while held and reads the digest through the held handle", () => {
     const file = join(root, "image.exe");
     writeFileSync(file, "pinned bytes");

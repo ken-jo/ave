@@ -1,7 +1,7 @@
 import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../shared/sandbox-capability-info.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
-import { answerBeforeWatchEnds, type MxcEarlyStartAnswer } from "./mxc-start-watch.js";
+import { answerBeforeWatchEnds, checkBootStart, type MxcEarlyStartAnswer } from "./mxc-start-watch.js";
 import { onWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
@@ -159,7 +159,7 @@ const containerBackend = new WindowsBackendEvidenceOwner({
     const capability = detectMxcShellCapability();
     const plan = windowsExtensionPlan(getExtensionBackendPlan());
     const substrate = getWindowsSandboxSubstrate();
-    return [getWindowsConfinementIntentEpoch(), ...getWindowsConfinementRoute(), substrate, capability, plan,
+    return [getWindowsConfinementIntentEpoch(), ...getWindowsConfinementRoute(), substrate?.mxc, capability, plan,
       capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
         ? getHostWxcExecIdentity() : undefined];
   },
@@ -200,7 +200,7 @@ export function joinWindowsBootProbe(): symbol | undefined {
   return query;
 }
 
-/** Boot publishes the measured route synchronously after the full check and packet watch. */
+/** Boot publishes the verified exit before the independent packet watch finishes. */
 export async function probeWindowsBootContainer(launcher: string) {
   const substrate = getWindowsSandboxSubstrate();
   const before = containerBackend.observe();
@@ -211,11 +211,15 @@ export async function probeWindowsBootContainer(launcher: string) {
   const flight = substrate?.mxc.state === "checking" ? { substrate, queries } : undefined;
   joining = flight;
   try {
-    const support = await probeHostMxcPowerShellStart(launcher);
+    const { support, measurement: whole } = await checkBootStart(early => probeHostMxcPowerShellStart(launcher, early));
+    const measurement = whole.then(result =>
+      result.state === "available" && loss === containerBackendLossEpoch && sameRoute(original, route())
+        ? result.rawIpProbe : undefined,
+    ).catch(() => undefined);
     if (support.state !== "available" || !queries.size || joining !== flight || !containerBackend.isObserved(before)) {
-      return { support };
+      return { support, measurement };
     }
-    return { support, published: () => {
+    return { support, measurement, published: () => {
       const current = containerBackend.observe();
       if (current.epoch !== before.epoch || !sameRoute(original, route()) || getWindowsSandboxSubstrate()?.shells !== "mxc") return;
       // Publication already woke the original waiters. Drop any unclaimed
@@ -251,7 +255,7 @@ interface ObservedWindowsBackend {
 
 const observations = new WeakMap<WindowsBackendObservation, ObservedWindowsBackend>();
 const extensionRoute = () => [
-  getWindowsConfinementIntentEpoch(), ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate(),
+  getWindowsConfinementIntentEpoch(), ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate()?.mxc,
   windowsExtensionPlan(getExtensionBackendPlan()),
 ];
 

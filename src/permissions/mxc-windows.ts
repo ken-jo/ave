@@ -2182,7 +2182,7 @@ export async function resolveHostWxcExecPath(expectedIdentity?: string): Promise
 
 // Run one detection step against this host's shipped binary, in a fresh probe directory.
 async function withHostMxcDeps<T extends MxcSupport>(
-  step: (deps: DetectMxcSupportDeps, assertLaunch: () => void) => Promise<T>,
+  step: (deps: DetectMxcSupportDeps, assertLaunch: () => void, release: () => Promise<void>) => Promise<T>,
   expectedLauncherIdentity: string | undefined,
   assertRoot?: () => void,
   probeHelper?: MxcStartProbeHelper,
@@ -2197,6 +2197,11 @@ async function withHostMxcDeps<T extends MxcSupport>(
   ]);
   // The probe containers write only into a fresh directory of their own.
   const probeDirectory = process.platform === "win32" ? await createMxcProbeDirectory() : os.tmpdir();
+  // At container exit the directory is no longer in use. The packet listener
+  // has its own lifetime and can finish while the directory is being removed.
+  let removal: Promise<void> | undefined;
+  const release = () => removal ??= probeDirectory === os.tmpdir()
+    ? Promise.resolve() : rm(probeDirectory, { recursive: true, force: true });
   const assertLaunch = () => {
     assertRoot?.();
     if (expectedLauncherIdentity === undefined || getHostWxcExecIdentity() !== expectedLauncherIdentity) {
@@ -2227,9 +2232,9 @@ async function withHostMxcDeps<T extends MxcSupport>(
             resolve({ code, stdout: String(stdout), stderr: String(stderr) });
           });
         }),
-    }, assertLaunch);
+    }, assertLaunch, release);
   } finally {
-    if (probeDirectory !== os.tmpdir()) await rm(probeDirectory, { recursive: true, force: true });
+    await release();
   }
   if (expectedLauncherIdentity !== undefined) assertLaunch();
   return result;
@@ -2264,12 +2269,15 @@ export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: str
     const openListener = process.platform === "win32"
       ? (await import("./egress-invocation-listener.js")).openInvocationProxyListener : undefined;
     const probeHelper = process.platform === "win32" ? await resolveHostMxcStartProbeHelper() : undefined;
-    return await withHostMxcDeps((deps, assertLaunch) => probeMxcPowerShellStart(deps, openListener, early && {
+    return await withHostMxcDeps((deps, assertLaunch, release) => probeMxcPowerShellStart(deps, openListener, early && {
       signal: early.signal,
       onAnswer: (support) => {
-        // The same last check the full answer passes. A refusal here is left to that one to report.
-        try { assertLaunch(); } catch { return; }
-        early.onAnswer(support);
+        // An early success must pass the same cleanup and launch checks as
+        // the full result. Any failure is reported by the full path.
+        void release().then(() => {
+          assertLaunch();
+          early.onAnswer(support);
+        }).catch(() => {});
       },
     }), launcherIdentity, () => {
       if (requireMxcContainerStartRoot() !== root) throw new MxcRuntimeRootError("Container runtime root changed before the start probe");

@@ -71,7 +71,7 @@ it("matches decoded literals and still rejects malformed rows before a miss", as
 it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionRepository]] as const)(
   "finds old text in %s storage before resume, after resume, and after restart", async (_kind, Repository) => {
     const { sessions, create, scope, archive, publish } = await fixture(Repository);
-    const scan = vi.spyOn(transcript, "transcriptBatches");
+    const scan = vi.spyOn(transcript, "scanTranscriptRows");
     expect(await sessions.searchSessionsIncludingHistory(QUERY, { projectRoot: join(scope, "other") })).toEqual([]);
     expect(scan).not.toHaveBeenCalled();
     const expected = [{ sessionId: ID, matchedMessage: expect.stringContaining(QUERY) }];
@@ -95,15 +95,15 @@ it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionReposit
 
 it("never scans under refused policy and stops if admission changes during a scan", async () => {
   const { sessions, policy } = await fixture(WindowsSessionRepository);
-  const original = transcript.transcriptBatches;
-  const scan = vi.spyOn(transcript, "transcriptBatches");
+  const original = transcript.scanTranscriptRows;
+  const scan = vi.spyOn(transcript, "scanTranscriptRows");
   policy("inactive");
   expect(await sessions.searchSessionsIncludingHistory(QUERY)).toEqual({ unanswered: "unavailable" });
   expect(scan).not.toHaveBeenCalled();
   policy("enabled");
-  scan.mockImplementationOnce(async function* (...args) {
+  scan.mockImplementationOnce((...args) => {
     policy("inactive");
-    yield* original(...args);
+    return original(...args);
   });
   expect(await sessions.searchSessionsIncludingHistory(QUERY)).toEqual({ unanswered: "busy" });
   policy("enabled");

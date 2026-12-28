@@ -204,6 +204,7 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
   // The runtime folder is shared with other runtimes that install by renaming into it, so it is held without denying that;
   // it still cannot be moved or deleted. Everything from the development holder folder down is Ave's own and held fully.
   const holdDirectory = (directory: string) => {
+    if (heldDirectories.has(directory.toLowerCase())) return;
     for (let current = directory, chain: string[] = []; ; current = winPath.dirname(current)) {
       chain.unshift(current);
       if (current.toLowerCase() === runtime.toLowerCase()) {
@@ -217,6 +218,20 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
       }
     }
   };
+  // Reopening each file immediately stalls on Windows. Hold the parent chain throughout
+  // and verify every new file through its final handle before pruning or publishing.
+  const pending: StagedFile[] = [];
+  const verifyCopies = () => {
+    for (const file of pending) {
+      const held = files.holdFile(file.target);
+      if (held === undefined || held.digest !== file.sha256) {
+        held?.release();
+        throw new MxcDevHolderRefusedError(`staged ${winPath.relative(root, file.target)} does not match its pin; rebuild and restart`);
+      }
+      holds.push(held);
+    }
+    pending.length = 0;
+  };
   let reused = 0, copied = 0;
   try {
     deps.assertRuntimeBoundary(home);
@@ -227,24 +242,23 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
     pruneStagedCopies(parent, hostDigest, writes);
     for (const file of staged) {
       holdDirectory(winPath.dirname(file.target));
-      let held = files.holdFile(file.target);
-      if (held !== undefined && held.digest !== file.sha256) {
+      const held = files.holdFile(file.target);
+      if (held?.digest === file.sha256) {
+        holds.push(held);
+        reused++;
+        continue;
+      }
+      if (held !== undefined) {
         held.release();
-        held = undefined;
         writes.unlink(file.target);
       }
-      if (held === undefined) {
-        if (file.source !== undefined) writes.copy(file.source, file.target);
-        else writes.write(file.target, file.content ?? "");
-        held = files.holdFile(file.target);
-        if (held === undefined || held.digest !== file.sha256) {
-          held?.release();
-          throw new MxcDevHolderRefusedError(`staged ${winPath.relative(root, file.target)} does not match its pin; rebuild and restart`);
-        }
-        copied++;
-      } else reused++;
-      holds.push(held);
+      if (file.source !== undefined) writes.copy(file.source, file.target);
+      else writes.write(file.target, file.content ?? "");
+      copied++;
+      pending.push(file);
+      if (pending.length === 32) verifyCopies();
     }
+    verifyCopies();
     removeUnpinned(root, new Set(staged.map(file => file.target.toLowerCase())), heldDirectories, unpacked, writes);
   } catch (error) {
     for (const hold of holds.splice(0).reverse()) hold.release();
@@ -279,7 +293,8 @@ function aveHomeWrites(root: string): MxcDevHolderWrites {
   const authority = bindAveHomeFilesSync(root);
   return {
     mkdir: path => authority.mkdir(path, { mode: 0o700 }),
-    copy: (source, target) => { authority.mkdir(winPath.dirname(target), { recursive: true, mode: 0o700 }); authority.copy(source, target); },
+    // stageMxcDevHolder already created and held the entire parent chain. Copy still admits each write.
+    copy: authority.copy,
     write: (path, content) => authority.write(path, content, { flag: "wx", mode: 0o600 }),
     unlink: path => authority.unlink(path),
     remove: path => authority.remove(path, { recursive: true, force: true }),

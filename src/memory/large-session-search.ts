@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import { SESSION_SEARCH_LIMIT, type SessionSearchUnanswered } from "../shared/session-search.js";
-import { regularTranscript, transcriptBatches } from "./large-session-resume.js";
+import { regularTranscript, scanTranscriptRows } from "./large-session-resume.js";
 import { historyRevision } from "./session-history-page.js";
 import { checkVersion } from "./session-jsonl.js";
 import type { Checkpoint, SessionMetadata, SessionSearchEntry } from "./session-repository.js";
@@ -61,21 +61,24 @@ async function snippet(path: string, sessionId: string, request: HistorySearch, 
   // projected text before allocating a lowercased copy of a large tool result.
   const literal = needle.match(/[0-9._-]+/)?.[0];
   let nextCheck = 0;
-  for await (const batch of transcriptBatches(path, version, request.signal)) for (const { row, start } of batch) {
+  let match: string | undefined;
+  await scanTranscriptRows(path, version, (row, start) => {
     if (start >= nextCheck) {
       check();
       nextCheck = start + 1024 * 1024;
     }
-    if (isScheduleRunRecord(row)) continue;
+    if (isScheduleRunRecord(row)) return true;
     const text = request.text(row);
-    if (literal && !text.includes(literal)) continue;
+    if (literal && !text.includes(literal)) return true;
     const offset = text.toLowerCase().indexOf(needle);
-    if (offset < 0) continue;
+    if (offset < 0) return true;
     checkVersion(version, regularTranscript(path));
     const left = Math.max(0, offset - 80);
     const right = Math.min(text.length, offset + Math.min(needle.length, 320) + 80);
-    return `${left ? "…" : ""}${text.slice(left, right)}${right < text.length ? "…" : ""}`;
-  }
+    match = `${left ? "…" : ""}${text.slice(left, right)}${right < text.length ? "…" : ""}`;
+    return false;
+  }, request.signal);
+  return match;
 }
 
 export async function searchLargeHistory(request: HistorySearch): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
