@@ -8,6 +8,7 @@
  * every selected note after reading it.
  */
 import { errorMessage } from "../../shared/error-message.js";
+import { budgetTokens, estimateTokens } from "../../shared/token-estimate.js";
 import { createRequire } from "node:module";
 import { chmodSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -166,6 +167,58 @@ function hasTroubleshootingEvidence(
   return !!db.prepare(`SELECT 1 FROM notes_fts f JOIN notes n ON n.rowid = f.rowid
     WHERE notes_fts MATCH ? AND n.filename IN (SELECT value FROM json_each(?)) LIMIT 1`)
     .get(`title_terms : (${match}) OR body_terms : (${subject})`, JSON.stringify(ranked));
+}
+
+/** Reconsider only a weak, ambiguous page. A translated subject can
+ * replace a speculative tail, never the first result or a pinned note. */
+function refinePage(
+  db: BetterSqlite3.Database, metas: ReadonlyMap<string, IndexedNoteMeta>, normalizer: TextNormalizer,
+  query: string, selection: string[], translations: string[], weakAgreement: boolean, literalCount: number,
+): string[] {
+  const first = selection[0];
+  if (!first || query.length > 512 || (!weakAgreement && (selection.length < 3 || !translations.length))) return selection;
+  if (selection.some(key => metas.get(key)?.pinned)) return selection;
+  const requested = memoryConcepts(query);
+  const covers = (key: string, topic: string) => {
+    const topics = metas.get(key)?.topics;
+    return topics?.title.includes(topic) || topics?.body.includes(topic);
+  };
+  // A weak hit for a destination or event doesn't identify the object
+  // requested by "which <noun>". Only use unambiguous, known subjects.
+  if (weakAgreement && requested.length > 1) {
+    const noun = /^which\s+([a-z]+)\b/i.exec(query)?.[1];
+    const subject = noun && memoryConcepts(noun)[0];
+    if (subject && requested.includes(subject) && !selection.some(key => covers(key, subject))) return [];
+  }
+  if (requested.some(topic => selection.some(key => covers(key, topic)))) return selection;
+  // The lexical and vector rankings can agree on a lone body word
+  // (e.g. a day of the week) without matching the requested subject.
+  if (weakAgreement) {
+    // A rare literal can be the entire subject, even under a generic heading.
+    if (!requested.length && literalCount <= SEMANTIC_TOP_K) return selection;
+    const words = new Set(normalizer.terms(withoutQuestionFiller(query).replace(/\b(?:you|my|our|and|but|for|from|with|over|in|of|on|at|up|out|we|to|by)\b/gi, " ")));
+    if (words.size < 2) return selection;
+    const rows = db.prepare(`SELECT title_terms, body_terms FROM notes_fts WHERE rowid IN
+      (SELECT rowid FROM notes WHERE filename IN (SELECT value FROM json_each(?)))
+      AND length(CAST(body_terms AS BLOB)) <= 4096`).all(JSON.stringify(selection)) as Array<{ title_terms: string; body_terms: string }>;
+    if (rows.length === selection.length && !rows.some(row => row.title_terms.split(" ").some(w => words.has(w))
+      || new Set(row.body_terms.split(" ").filter(w => words.has(w))).size > 1)) return [];
+    return selection;
+  }
+  const candidate = requested.length && translations.find(key => requested.every(topic => covers(key, topic)));
+  if (!candidate || metas.get(candidate)?.pinned) return selection;
+  // Only compare short, complete sections. Bound reads from the derived
+  // index and require savings under both token measures before swapping.
+  const rows = db.prepare(`SELECT n.filename, f.title, f.body FROM notes n JOIN notes_fts f ON f.rowid = n.rowid
+    WHERE n.filename IN (SELECT value FROM json_each(?)) AND length(CAST(f.title || f.body AS BLOB)) <= 512`)
+    .all(JSON.stringify([...selection, candidate])) as Array<{ filename: string; title: string; body: string }>;
+  if (rows.length !== selection.length + 1) return selection;
+  const sections = new Map(rows.map(row => [row.filename, `### ${row.title}\n${row.body}`]));
+  const context = (keys: string[]) => keys.map(key => sections.get(key)).join("\n\n---\n\n");
+  const replacement = [first, candidate];
+  const before = context(selection);
+  const after = context(replacement);
+  return budgetTokens(after) < budgetTokens(before) && estimateTokens(after) < estimateTokens(before) ? replacement : selection;
 }
 
 function ftsQuery(terms: readonly string[]): string | undefined {
@@ -360,7 +413,10 @@ export class MemoryRetrievalIndex {
             // rankings agree on the new question, keep that match and pins.
             fused = [best.filename];
           } else if (current === context && context === vectorText) {
-            fused = balanceBilingualMatches(fused, currentHits, scores, (key) => metas.get(key)?.topics?.korean === true, minSimilarity, languageMargin, current);
+            const weakAgreement = currentHits[0] === scores[0]?.filename && (!best || best.score < minSimilarity + languageMargin / 2);
+            fused = balanceBilingualMatches(fused, currentHits, scores, (key) => metas.get(key)?.topics?.korean === true,
+              minSimilarity, languageMargin, current, troubleshooting ? undefined : (keys, translations) =>
+                refinePage(db, metas, this.options.normalizer, current, keys, translations, weakAgreement, currentHits.length));
           }
         }
       } else {
