@@ -44,13 +44,14 @@ function defaultProps(overrides: Partial<UnifiedSearchPanelProps> = {}): Unified
     open: true,
     query: "검색",
     caseSensitive: false,
+    onToggleExtended: vi.fn(),
     entries: [
       { kind: "user", text: "검색 질문" },
       { kind: "assistant", text: "검색 답변" },
     ],
     conversationMatches: [0, 1],
     currentConversationMatch: 0,
-    sessions: [{ id: "sess-1", title: "검색 세션", modifiedAt: "2026-05-11T00:00:00.000Z" }],
+    sessions: [{ id: "sess-1", title: "검색 세션", sessionKind: "main", family: "main", modifiedAt: "2026-05-11T00:00:00.000Z" }],
     starred: [{ id: "star-1", sessionId: "sess-1", messageIndex: 2, role: "assistant", text: "중요 즐겨찾기 검색", starredAt: "2026-05-11T00:00:00.000Z" }],
     onChangeQuery: vi.fn(),
     onToggleCase: vi.fn(),
@@ -124,6 +125,48 @@ describe("UnifiedSearchPanel", () => {
     expect(props.onJumpToConversationMatch).toHaveBeenCalledWith(0);
     fireEvent.click(screen.getByRole("checkbox"));
     expect(props.onToggleExtended).toHaveBeenCalledOnce();
+  });
+
+  it("keeps unchanged excerpts through progress updates and rereads a replaced message", () => {
+    const read = vi.fn(() => "a Needle in the first row");
+    const props = defaultProps({
+      query: "needle", progress: 20, conversationMatches: [0],
+      entries: [{ kind: "assistant", get text() { return read(); } }],
+    });
+    const { rerender } = render(<UnifiedSearchPanel {...props} />);
+    expect(screen.getByText("Needle", { selector: "mark" })).toBeTruthy();
+    read.mockClear();
+    const jump = vi.fn();
+    rerender(<UnifiedSearchPanel {...props} progress={80} onJumpToConversationMatch={jump}
+      entries={[...props.entries, { kind: "user", text: "next needle" }]} conversationMatches={[0, 1]} />);
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Needle", { selector: "mark" }));
+    expect(jump).toHaveBeenCalledWith(0);
+    expect(props.onJumpToConversationMatch).not.toHaveBeenCalled();
+    rerender(<UnifiedSearchPanel {...props} entries={[{ kind: "assistant", text: "updated NEEDLE" }]} />);
+    expect(screen.getByText("NEEDLE", { selector: "mark" })).toBeTruthy();
+  });
+
+  it("matches the full tool query again on case and whitespace changes, not on progress alone", () => {
+    const read = vi.fn(() => "Needle first");
+    const props = defaultProps({
+      query: "needle", extended: true, progress: 20, conversationMatches: [0],
+      entries: [{ kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done", tools: [
+        { name: "read", toolUseId: "a", displayOrder: 0, status: "done", get result() { return read(); } },
+        { name: "read", toolUseId: "b", displayOrder: 1, status: "done", result: "needle second" },
+        { name: "read", toolUseId: "c", displayOrder: 2, status: "done", result: "a needle third" },
+      ] }],
+    });
+    const { rerender } = render(<UnifiedSearchPanel {...props} />);
+    expect(screen.getByText(/first/)).toBeTruthy();
+    read.mockClear();
+    rerender(<UnifiedSearchPanel {...props} progress={40} conversationMatches={[0]} />);
+    expect(read).not.toHaveBeenCalled();
+    rerender(<UnifiedSearchPanel {...props} caseSensitive />);
+    expect(screen.getByText(/second/)).toBeTruthy();
+    rerender(<UnifiedSearchPanel {...props} caseSensitive query=" needle " />);
+    expect(screen.getByText(/third/)).toBeTruthy();
+    expect(screen.getByText("needle", { selector: "mark" })).toBeTruthy();
   });
 
   it("shows a reasoning match and preserves its navigation position", () => {

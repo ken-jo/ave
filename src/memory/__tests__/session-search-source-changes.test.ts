@@ -104,6 +104,18 @@ describe("conversation search while conversations change", () => {
     return { repository, aveDir, marker: join(aveDir, "sessions", ".search-repair.json") };
   }
 
+  it("checks a later search separately while a boot waiter validates its answer", async () => {
+    const held = deferred<Policy>();
+    const refresh = vi.fn(async (): Promise<Policy> => () => "inactive").mockReturnValueOnce(held.promise);
+    const { repository } = await indexed(refresh);
+    const first = repository.searchSessionsWithCurrentPolicy("needle", {}, undefined, undefined, Symbol());
+    const later = repository.searchSessionsWithCurrentPolicy("needle");
+    held.resolve(live);
+    expect(await first).toHaveLength(1);
+    expect(await later).toEqual({ unanswered: "unavailable" });
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
   it.each(CHANGES)("does not answer from before the change when $name during the check", async ({ prepare, apply, after }) => {
     const held = deferred<Policy>();
     const refresh = vi.fn(async () => live).mockReturnValueOnce(held.promise);

@@ -949,7 +949,7 @@ export class SessionRepository {
   private spawnVersions = new Map<string, { origin: string | undefined; version: string }>();
   protected readonly sessionsDir: string;
   private readonly artifactReferences = new Map<string, ArtifactReferences & { version: string }>();
-  private readonly sessionSummaries = new Map<string, SessionSummary & { version: string }>();
+  private readonly sessionSummaries = new Map<string, SessionSummary & { version: string; hasUser: boolean }>();
   private readonly toolOutputArtifacts: ToolOutputArtifactStore;
   protected readonly unpublishedOutputCaptures: Map<string, Set<string>>;
   // Keep one search index per manager namespace, never a global singleton.
@@ -2595,10 +2595,7 @@ export class SessionRepository {
             : t("be_memoryManager.sessionTitleShort", { id: session.id.slice(0, 8) }),
           preview: t("be_memoryManager.sessionPreviewTooLarge"),
         }
-      // Checkpoint recovery can change the summary independently of the transcript.
-      : metadata?.checkpoints
-        ? this.deriveSessionSummary(session.id, this.loadSessionWithSource(session.id, readMetadata)?.messages ?? null)
-        : this.readSessionSummary(session.id, readMetadata);
+      : this.readSessionSummary(session.id, !!metadata?.checkpoints, readMetadata);
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,
@@ -3150,18 +3147,20 @@ export class SessionRepository {
     if (version) return `${locale}:${version}`;
   }
 
-  private readSessionSummary(sessionId: string, readMetadata?: MetadataReader): SessionSummary {
+  private readSessionSummary(sessionId: string, hasCheckpoints: boolean, readMetadata?: MetadataReader): SessionSummary {
     const version = this.summaryVersion(sessionId);
     const cached = this.sessionSummaries.get(sessionId);
-    // A live journal can precede its file. An orphan can change without a transcript write.
-    if (cached && cached.version === version && !this.isTurnJournalLive(sessionId)
+    // Only a user row in the transcript rules out checkpoint recovery. A live
+    // journal can precede its file, and an orphan can change independently.
+    if (cached && cached.version === version && (!hasCheckpoints || cached.hasUser) && !this.isTurnJournalLive(sessionId)
       && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))) return cached;
     this.sessionSummaries.delete(sessionId);
     const loaded = this.loadSessionWithSource(sessionId, readMetadata);
     const summary = this.deriveSessionSummary(sessionId, loaded?.messages ?? null);
     // Recovery inputs can appear and disappear entirely within a single load.
     if (loaded?.transcriptOnly && version && version === this.summaryVersion(sessionId)) {
-      this.sessionSummaries.set(sessionId, { version, ...summary });
+      const hasUser = loaded.messages.some(isRenderableUserRecord);
+      if (hasUser || !hasCheckpoints) this.sessionSummaries.set(sessionId, { version, ...summary, hasUser });
     }
     return summary;
   }

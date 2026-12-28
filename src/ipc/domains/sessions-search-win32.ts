@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
 import { WindowsSessionRepository } from "../../memory/session-repository-win32.js";
+import { joinWindowsBootProbe } from "../../permissions/windows-confinement-evidence.js";
 import { getWindowsSandboxSubstrate, isWindowsShellRoutePending, waitForShellRouteSettled } from "../../permissions/sandbox-capability.js";
 import { commitUnderAdmission } from "../../shared/admission-commit.js";
 import type { SessionSearchUnanswered } from "../../shared/session-search.js";
@@ -29,15 +30,17 @@ export function createWindowsSessionsSearchHandler(sessions: SessionRepository, 
     try {
       // A cold search can arrive while Windows is still deciding its only route.
       // Wake on settlement instead of missing it between renderer retries. This
-      // signal never authorizes a read: the repository still obtains fresh proof.
+      // signal never authorizes a read. Only the live native probe can supply proof.
+      let bootQuery: symbol | undefined;
       if (isWindowsShellRoutePending() && getWindowsSandboxSubstrate()?.extensionPlan?.selectedBackend !== "mxc"
         && [...query.trim()].length >= 2) {
+        bootQuery = joinWindowsBootProbe();
         const settled = await waitForShellRouteSettled(controller.signal);
         const refused = checkRequest();
         if (refused) return refused;
         if (!settled) return { unanswered: "unavailable" } as const;
       }
-      const matches = await sessions.searchSessionsWithCurrentPolicy(query, project.options, assertLive => { assertReply = assertLive; }, controller.signal);
+      const matches = await sessions.searchSessionsWithCurrentPolicy(query, project.options, assertLive => { assertReply = assertLive; }, controller.signal, bootQuery);
       const refused = checkRequest();
       if (refused) return refused;
       if (!assertReply) return "unanswered" in matches ? matches : [];

@@ -159,7 +159,7 @@ import { WindowsSessionRepository } from "../../memory/session-repository-win32.
 import { SessionSearchIndex } from "../../memory/session-search-index.js";
 import { detectMxcPrerequisites, pinnedWxcExecSha256 } from "../../permissions/mxc-windows.js";
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from "../../permissions/windows-background-features.js";
-import { invalidateWindowsBackendEvidence } from "../../permissions/windows-confinement-evidence.js";
+import { invalidateWindowsBackendEvidence, joinWindowsBootProbe } from "../../permissions/windows-confinement-evidence.js";
 import { decidePermission } from "../../permissions/decision-pipeline.js";
 import { requiresUnsandboxedShellAsk } from "../../permissions/host-shell-execution-plan.js";
 import { ObligationRefusedError, setWindowsDenyUnenforceableAtBoot, windowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
@@ -1444,6 +1444,42 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade" });
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" });
   });
+
+  it.each(["joined", "late", "concurrent", "expired", "invalidated", "relay changed"] as const)(
+    "uses the complete pending boot check only on the waiting search turn (%s)", async scenario => {
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      const launch = deferred<typeof MXC_OK>();
+      h.startProbe.mockReturnValueOnce(launch.promise);
+      await initSandboxGate(harness.context(true, false));
+      await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
+      const policy = sessionSearchIndexPolicySource(() => false);
+      const ticket = joinWindowsBootProbe();
+      expect(ticket).toBeDefined();
+      const ready = waitForShellRouteSettled();
+      if (scenario === "invalidated") invalidateWindowsBackendEvidence();
+      if (scenario === "relay changed") h.offlineConfinement.mockReturnValue(true);
+      launch.resolve(MXC_OK);
+      expect(await ready).toBe(true);
+      if (scenario === "expired") await afterQueuedCallbacks();
+      expect(joinWindowsBootProbe()).toBeUndefined();
+      const pending = policy.refreshSearchIndexPolicy(scenario === "late" ? undefined : ticket);
+      if (scenario === "concurrent") {
+        const other = await refreshWindowsBackgroundAdmission("container");
+        expect(other.isBackendOperational("container")).toBe(true);
+        expect(h.startProbe).toHaveBeenCalledTimes(2);
+        expect((await pending)()).toBe("inactive");
+        return;
+      }
+      const read = await pending;
+      expect(read()).toBe("enabled-with-recovery");
+      const checks = scenario === "joined" ? 1 : 2;
+      expect(h.startProbe).toHaveBeenCalledTimes(checks);
+      await policy.refreshSearchIndexPolicy(ticket);
+      expect(h.startProbe).toHaveBeenCalledTimes(checks + 1);
+      expect(read()).toBe("inactive");
+    },
+  );
 
   it("holds shells while the PowerShell start probe is checking instead of taking the approved route", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);

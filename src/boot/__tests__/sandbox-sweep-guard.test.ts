@@ -23,6 +23,7 @@ vi.mock("node:os", async (importOriginal) => {
 
 import { tmpdir } from "node:os";
 import { sweepSandboxPrivateRoot, sweepSandboxPrivateRoots } from "../steps/sandbox-init.js";
+import * as entries from "../../plugins/installed-entry-fs.js";
 import { makeTestTreeWritable } from "../../plugins/__tests__/test-helpers.js";
 
 let ave: string;
@@ -92,6 +93,32 @@ describe("the sandbox sweep in a test process", () => {
   it("fails the paired boot sweep instead of logging, with neither root touched", async () => {
     vi.stubEnv("AVE_HOME", ave);
     await expect(sweepSandboxPrivateRoots()).rejects.toThrow(/refusing to sweep/);
+    expectNothingRemoved();
+  });
+
+  it("starts both sibling sweeps and waits for the other root when one fails", async () => {
+    const home = join(ave, "test-tmp", "paired");
+    vi.stubEnv("AVE_HOME", home);
+    const tmpEntry = plant(join(home, "sandbox", "tmp", "busy"));
+    const homeEntry = plant(join(home, "sandbox", "home", "stale"));
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const remove = vi.spyOn(entries, "removeOwnedPluginTree").mockImplementation(async path => {
+      if (path === homeEntry) throw new Error("locked");
+      await pending;
+    });
+    let settled = false;
+    const sweep = sweepSandboxPrivateRoots().then(() => { settled = true; });
+    try {
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+      expect(remove).toHaveBeenCalledWith(tmpEntry, "ordinary");
+      expect(remove).toHaveBeenCalledWith(homeEntry, "ordinary");
+      expect(settled).toBe(false);
+    } finally {
+      release();
+      await sweep;
+      remove.mockRestore();
+    }
     expectNothingRemoved();
   });
 

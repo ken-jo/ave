@@ -45,26 +45,29 @@ export class WindowsBackendEvidenceOwner {
   constructor(readonly provider: WindowsBackendEvidenceProvider, private readonly onSuperseded?: () => void) {}
 
   /** One probe at a time: callers arriving during a probe share its result. */
-  refresh(): Promise<WindowsBackendEvidence | undefined> {
+  refresh(bootQuery?: symbol): Promise<WindowsBackendEvidence | undefined> {
     let route: readonly unknown[];
+    let joined: boolean;
     try {
       route = this.provider.route();
+      if (this.pending !== undefined && sameRoute(this.pending.route, route)) return this.pending.receipt;
+      joined = bootQuery !== undefined && this === containerBackend && claimBootProbe(bootQuery);
     } catch {
       this.invalidate();
       return Promise.resolve(undefined);
     }
-    if (this.pending !== undefined && sameRoute(this.pending.route, route)) return this.pending.receipt;
     const epoch = ++this.epoch;
     this.settled = undefined;
-    const receipt = Promise.resolve().then(() => this.probe(epoch, route)).finally(() => {
+    const receipt = Promise.resolve().then(() => this.probe(epoch, route, joined)).finally(() => {
       if (this.pending?.receipt === receipt) this.pending = undefined;
     });
-    this.pending = { route, receipt };
+    // A boot answer has already arrived. A later caller must start a new probe.
+    this.pending = joined ? undefined : { route, receipt };
     this.onSuperseded?.();
     return receipt;
   }
 
-  private async probe(epoch: number, route: readonly unknown[]): Promise<WindowsBackendEvidence | undefined> {
+  private async probe(epoch: number, route: readonly unknown[], joined: boolean): Promise<WindowsBackendEvidence | undefined> {
     if (epoch !== this.epoch) return undefined;
     let state: WindowsBackendState = "unavailable";
     let platformIncompatibility: WindowsPlatformIncompatibilityCode | undefined;
@@ -73,7 +76,7 @@ export class WindowsBackendEvidenceOwner {
       // Only the role the boot record gives a backend is worth a native query.
       const substrate = getWindowsSandboxSubstrate();
       if (substrate !== null && this.provider.isRoutePublished(substrate)) {
-        if (await this.provider.probeRoute()) state = "operational";
+        if (joined || await this.provider.probeRoute()) state = "operational";
       } else if (substrate !== null && this.provider.isAbsentAtBoot(substrate)) {
         const absence = await this.provider.probeAbsence();
         if (absence !== false) state = "absent";
@@ -185,6 +188,47 @@ let containerBackendLossEpoch = 0;
 
 export function getWindowsContainerBackendLossEpoch(): number { return containerBackendLossEpoch; }
 
+// Only searches waiting before the native answer may claim it on their wake-up
+// turn. A status event or a previously verified shell alone is never evidence.
+let joining: { substrate: SandboxWindowsSubstrateInfo; queries: Set<symbol> } | undefined;
+let claimBootProbe: (query: symbol) => boolean = () => false;
+
+export function joinWindowsBootProbe(): symbol | undefined {
+  if (!joining || joining.substrate !== getWindowsSandboxSubstrate()) return;
+  const query = Symbol();
+  joining.queries.add(query);
+  return query;
+}
+
+/** Boot publishes the measured route synchronously after the full check and packet watch. */
+export async function probeWindowsBootContainer(launcher: string) {
+  const substrate = getWindowsSandboxSubstrate();
+  const before = containerBackend.observe();
+  const loss = containerBackendLossEpoch;
+  const route = () => [getWindowsConfinementIntentEpoch(), ...getWindowsConfinementRoute()];
+  const original = route();
+  const queries = new Set<symbol>();
+  const flight = substrate?.mxc.state === "checking" ? { substrate, queries } : undefined;
+  joining = flight;
+  try {
+    const support = await probeHostMxcPowerShellStart(launcher);
+    if (support.state !== "available" || !queries.size || joining !== flight || !containerBackend.isObserved(before)) {
+      return { support };
+    }
+    return { support, published: () => {
+      const current = containerBackend.observe();
+      if (current.epoch !== before.epoch || !sameRoute(original, route()) || getWindowsSandboxSubstrate()?.shells !== "mxc") return;
+      // Publication already woke the original waiters. Drop any unclaimed
+      // answers before the next turn, even when this route stays unchanged.
+      claimBootProbe = query => queries.delete(query) && loss === containerBackendLossEpoch
+        && containerBackend.isObserved(current) && getHostWxcExecIdentity() === launcher;
+      queueMicrotask(() => { claimBootProbe = () => false; });
+    } };
+  } finally {
+    if (joining === flight) joining = undefined;
+  }
+}
+
 /** Voids the named evidence now. Asynchronous failure observers report through `reportWindowsBackendLoss` instead. */
 export function invalidateWindowsBackendEvidence(_backend?: WindowsBackend): void {
   containerBackendLossEpoch += 1;
@@ -279,7 +323,7 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
 }
 
 /** Probes every backend for the calling operation and returns what each probe established. */
-export async function refreshWindowsBackendEvidence(): Promise<ReadonlyMap<WindowsBackendEvidenceOwner, WindowsBackendEvidence | undefined>> {
-  const receipts = await Promise.all(Object.values(WINDOWS_BACKEND_EVIDENCE).map(async (owner) => [owner, await owner.refresh()] as const));
+export async function refreshWindowsBackendEvidence(bootQuery?: symbol): Promise<ReadonlyMap<WindowsBackendEvidenceOwner, WindowsBackendEvidence | undefined>> {
+  const receipts = await Promise.all(Object.values(WINDOWS_BACKEND_EVIDENCE).map(async (owner) => [owner, await owner.refresh(bootQuery)] as const));
   return new Map(receipts);
 }
