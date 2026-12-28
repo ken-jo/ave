@@ -146,7 +146,8 @@ function withoutQuestionFiller(text: string): string {
 }
 
 // A troubleshooting request may have many incidental matches in note bodies.
-// Require an actual subject in a visible title or a shared set of concepts.
+// Look for the heading, the opening subject in the body, or equivalent
+// concepts across scripts. Later words often describe generic symptoms.
 function hasTroubleshootingEvidence(
   db: BetterSqlite3.Database,
   query: string,
@@ -161,8 +162,10 @@ function hasTroubleshootingEvidence(
   })) return true;
   const match = ftsQuery(terms);
   if (!match) return false;
+  const subject = ftsQuery(terms.slice(0, 2));
   return !!db.prepare(`SELECT 1 FROM notes_fts f JOIN notes n ON n.rowid = f.rowid
-    WHERE title_terms MATCH ? AND n.filename IN (SELECT value FROM json_each(?)) LIMIT 1`).get(match, JSON.stringify(ranked));
+    WHERE notes_fts MATCH ? AND n.filename IN (SELECT value FROM json_each(?)) LIMIT 1`)
+    .get(`title_terms : (${match}) OR body_terms : (${subject})`, JSON.stringify(ranked));
 }
 
 function ftsQuery(terms: readonly string[]): string | undefined {
@@ -313,7 +316,7 @@ export class MemoryRetrievalIndex {
       );
       const troubleshooting = options.pruneWeakMatches && current === context && isTroubleshootingRequest(current);
       let currentTerms = troubleshooting
-        ? this.options.normalizer.terms(withoutQuestionFiller(current).replace(/\b(?:you|my|our|and|but|for|from|with|over|in|of|on|at|up|out|try|check|first|explain|fix|debug|troubleshoot)\b/gi, " "))
+        ? this.options.normalizer.terms(withoutQuestionFiller(current).replace(/\b(?:you|my|our|and|but|for|from|with|over|in|of|on|at|up|out|try|check|first|explain|fix|debug|troubleshoot|won|isn|doesn|can)\b/gi, " "))
         : terms(current);
       const longStandalone = options.pruneWeakMatches && !!queryVector && this.queryProvider?.languageMargin !== undefined
         && current === context && currentTerms.length > MAX_QUERY_TERMS;

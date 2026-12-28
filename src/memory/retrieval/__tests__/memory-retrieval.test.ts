@@ -129,6 +129,17 @@ describe("memory retrieval — lexical index", () => {
     expect(titles(memory.selectRelevantMemories("My database won't open. What can I try?", ALPHA))).toContain("사무실");
   });
 
+  it.each([
+    ["Setup checklist", "The webcam only works on the rear port.", "My webcam won't connect. What should I check first?"],
+    ["장비 정리", "스캐너의 연결이 끊어지면 벽 쪽 전원선을 확인한다.", "스캐너 연결이 자꾸 끊겨. 무엇을 점검하지?"],
+    ["기기 등록", "화상 회의 마이크가 끊어지면 두 번째 단자를 선택해.", "회의 마이크 오류는 어떻게 해결할까?"],
+  ])("recovers a troubleshooting subject under a generic title: %s", async (title, content, query) => {
+    const memory = manager();
+    await save(memory, title, content, ALPHA);
+    await save(memory, "Other project", content, BETA);
+    expect(titles(memory.selectRelevantMemories(query, ALPHA))).toEqual([title]);
+  });
+
   it("filters question words before stemming without discarding uppercase acronyms", async () => {
     const memory = manager();
     await save(memory, "Desk", "Where we keep spare cables.");
