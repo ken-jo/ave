@@ -29,21 +29,26 @@ interface Anchor {
 // How far a step may go and still mount every row on its way.
 const HOLD_VIEWS = 6;
 
-// Read each sibling once. A scroll correction changes the viewport-relative
-// coordinates uniformly, so capturing its next anchor can reuse the batch.
-function measureRows(root: HTMLElement, shift = 0, skip?: (turn: number) => boolean) {
-  return Array.from(root.querySelectorAll<HTMLElement>("[data-window-turn]"), marker => {
+type MeasuredRow = { index: number; siblings: DOMRect[] };
+
+// Scroll capture can stop after the first fully visible sibling. Layout
+// consumes the whole batch and reuses it after adjusting the scroll offset.
+function* measureRows(root: HTMLElement, shift = 0, skip?: (turn: number) => boolean): Iterable<MeasuredRow> {
+  for (const marker of root.querySelectorAll<HTMLElement>("[data-window-turn]")) {
     const siblings: DOMRect[] = [];
     const index = Number(marker.dataset.windowTurn);
-    if (skip?.(index)) return { index, siblings };
+    if (skip?.(index)) {
+      yield { index, siblings };
+      continue;
+    }
     for (let row = marker.nextElementSibling; row && !row.hasAttribute("data-window-turn") && !row.hasAttribute("data-window-end");
       row = row.nextElementSibling) {
       const bounds = row.getBoundingClientRect();
       bounds.y -= shift;
       if (bounds.height > 0) siblings.push(bounds);
     }
-    return { index, siblings };
-  });
+    yield { index, siblings };
+  }
 }
 
 // How far the mounted rows are from their place in the list while they stick to the view.
@@ -324,7 +329,7 @@ export function useTranscriptWindow(
       state.pinned ? undefined : state.anchor?.index);
     const end = root.querySelector("[data-window-end]")?.getBoundingClientRect().top;
     const measure = (skip?: (turn: number) => boolean) => {
-      const rows = measureRows(root, 0, skip);
+      const rows = Array.from(measureRows(root, 0, skip));
       let next = end;
       for (let i = rows.length - 1; i >= 0; i--) {
         const y = rows[i].siblings[0]?.top;

@@ -13,7 +13,7 @@ import type { ConversationLoop } from "../../conversation-loop.js";
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type StreamTurnParams } from "../../llm/types.js";
 import { FallbackProvider } from "../../llm/vercel/fallback-chain.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1, withSummaryBoundary, type CompactRecapReviewer } from "../../structured-compact.js";
-import { compactLargeResume, resumeTokenCounter } from "../resume-compaction.js";
+import { compactLargeResume, draftLargeResume, resumeTokenCounter } from "../resume-compaction.js";
 import { projectScheduleRunHistory } from "../schedule-run-context.js";
 
 vi.mock("../compaction.js", () => ({
@@ -154,6 +154,33 @@ describe("first send after opening a large session without a summary", () => {
     expect(Object.isFrozen(recent[0])).toBe(false);
   });
 
+  it.each([false, true])("matches verified replay without a second scan (pending prompt: %s)", async pending => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { self, rows, review, cached } = fixture();
+    if (pending) rows.push({ role: "user", content: "one more" });
+    const reference = fixture();
+    const expected = await resume(reference.self, structuredClone(rows));
+    const draft = draftLargeResume(self);
+    for (const row of rows) expect(draft.preview(row, Buffer.byteLength(JSON.stringify(row)))).toBe(true);
+    expect(review).not.toHaveBeenCalled();
+    const replay = vi.fn(replayRows(rows));
+    const actual = await compactLargeResume(self, replay, undefined, [], scan(rows), undefined, draft);
+    expect(replay).not.toHaveBeenCalled();
+    expect(review.mock.calls).toEqual(reference.review.mock.calls);
+    expect(actual).toEqual(expected);
+    expect(self.lastCachedChatRequest).toBe(cached);
+  });
+
+  it("discards an incomplete draft and replays the entire source after hitting the memory bound", async () => {
+    const { self, rows } = fixture();
+    const draft = draftLargeResume(self);
+    expect(draft.preview(rows[0], 9 * 1024 * 1024)).toBe(false);
+    const replay = vi.fn(replayRows(rows));
+    await compactLargeResume(self, replay, undefined, [], scan(rows), undefined, draft);
+    expect(replay).toHaveBeenCalledTimes(1);
+  });
+
   it("replays a validated file once, measuring only the protected turns and pending input", async () => {
     const { self, rows, recent } = fixture();
     const dir = mkdtempSync(join(tmpdir(), "resume-scan-"));
@@ -170,7 +197,9 @@ describe("first send after opening a large session without a summary", () => {
     const all = [...prefix, record, ...rows, injected, pending];
     writeFileSync(file, all.map(row => JSON.stringify(row)).join("\r\n"));
     const signal = new AbortController().signal;
-    const input = await inspectLargeTranscript(file, regularTranscript(file), signal);
+    const draft = draftLargeResume(self);
+    const input = await inspectLargeTranscript(file, regularTranscript(file), signal,
+      (row, _offset, length) => draft.preview(row, length));
     expect(input.count).toBe(all.length - 1);
     expect(input.schedules).toEqual([record]);
     const measured: unknown[] = [];
@@ -179,7 +208,7 @@ describe("first send after opening a large session without a summary", () => {
         Object.defineProperty(row, "toJSON", { value() { measured.push(row); return row; } });
         visit(row as GenericMessage);
       }));
-    const history = await compactLargeResume(self, replay, signal, input.schedules, input);
+    const history = await compactLargeResume(self, replay, signal, input.schedules, input, undefined, draft);
     expect(replay).toHaveBeenCalledTimes(1);
     expect(history[0]?.meta?.compactedScheduleRunIds).toEqual([record.id]);
     expect(measured).toEqual([...recent, injected, pending]);

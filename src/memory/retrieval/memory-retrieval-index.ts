@@ -373,6 +373,13 @@ export class MemoryRetrievalIndex {
       }
       const vectorText = this.queryProvider?.languageMargin === undefined ? context : embeddingQueryText(current, context, MAX_EMBEDDING_TEXT_CHARS);
       const queryVector = this.embeddings?.isEnabled() ? this.queryVectors.get(vectorText) : undefined;
+      // A cached local query shares this fresh directory and admission check with
+      // backfill. Check the whole index, including notes outside the current scope.
+      if (queryVector && this.queryProvider?.languageMargin !== undefined && !this.backfill) {
+        this.syncEmbedder(db, this.queryProvider);
+        if (db.prepare(`SELECT 1 FROM notes n LEFT JOIN note_vectors v ON v.filename = n.filename
+          WHERE n.indexed = 1 AND v.filename IS NULL LIMIT 1`).get()) void this.startBackfill();
+      }
       // Leave explicit search untouched. For very long standalone inputs,
       // function words can otherwise occupy the entire lexical window.
       const terms = (text: string) => this.options.normalizer.terms(
@@ -456,11 +463,8 @@ export class MemoryRetrievalIndex {
   /** Attach, replace or remove the embeddings source; a different source drops the loaded provider. */
   setEmbeddings(embeddings: MemoryEmbeddingsOption | undefined): void {
     if (embeddings === this.embeddings) return;
-    this.stopBackfill();
+    this.resetProvider();
     this.embeddings = embeddings;
-    this.provider = undefined;
-    this.queryProvider = undefined;
-    this.queryVectors.clear();
   }
 
   /**
@@ -485,21 +489,28 @@ export class MemoryRetrievalIndex {
       else log.warn({ err: error }, "memory note embedding stopped; notes without a vector rank lexically until the next attempt");
       this.backfillFailure = reason;
     }).finally(() => {
-      this.backfill = undefined;
-      if (this.backfillController === controller) this.backfillController = undefined;
+      if (this.backfillController === controller) {
+        this.backfill = undefined;
+        this.backfillController = undefined;
+      }
     });
     return this.backfill;
   }
 
   /** Abort the backfill and let the embeddings source release what it holds; the next use starts again. */
   stopEmbeddings(): void {
-    this.stopBackfill();
+    this.resetProvider();
     this.embeddings?.release?.();
   }
 
-  /** Abort the running backfill, if any (the setting was switched off, or the app is quitting); the next start resumes it. */
-  stopBackfill(): void {
+  /** Detach pending work before another source or a re-enabled provider starts. */
+  private resetProvider(): void {
     this.backfillController?.abort(new Error("memory note embedding stopped"));
+    this.backfillController = undefined;
+    this.backfill = undefined;
+    this.provider = undefined;
+    this.queryProvider = undefined;
+    this.queryVectors.clear();
   }
 
   /**
@@ -508,13 +519,15 @@ export class MemoryRetrievalIndex {
    */
   async prepareQuery(input: MemoryRetrievalQuery, signal?: AbortSignal): Promise<void> {
     if (!this.embeddings?.isEnabled()) return;
-    const provider = await this.loadProvider();
-    void this.startBackfill();
+    const loading = this.loadProvider();
+    const provider = await loading;
+    if (this.provider !== loading || !this.embeddings?.isEnabled()) return;
     const { current, context } = retrievalText(input);
     const key = provider.languageMargin === undefined ? context : embeddingQueryText(current, context, MAX_EMBEDDING_TEXT_CHARS);
     // Only the deterministic local provider opts into script-relative ranking.
     // Reuse its vector, never its results. Each rank still checks scope, files and provenance.
     if (!signal?.aborted && provider.languageMargin !== undefined && this.queryProvider === provider && this.queryVectors.has(key)) return;
+    void this.startBackfill();
     const deadline = new AbortController();
     const abort = () => deadline.abort(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
@@ -535,6 +548,8 @@ export class MemoryRetrievalIndex {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
     }
+    // A late response from a replaced provider cannot be mixed with the new note vectors.
+    if (this.provider !== loading || !this.embeddings?.isEnabled()) return;
     if (!queryVector) throw new Error("memory embedder returned no query vector");
     if (this.queryProvider !== provider) this.queryVectors.clear();
     this.queryProvider = provider;

@@ -1319,6 +1319,46 @@ describe("background shells", () => {
       expect(backgroundShellManager.read("s1", id)).toMatchObject({ output: "more", truncated: true });
     });
 
+    it("keeps the handoff cursor through partial Unicode eviction, task previews and repeated reads", () => {
+      const f = fakeChild();
+      const id = backgroundShellManager.register({
+        sessionId: "s1", command: "x", child: f.child, startedAt: "t",
+        initialOutput: `😀${"a".repeat(MAX_OUTPUT_CHARS - 2)}`, initialOutputStart: 77, initialOutputTruncated: true,
+      });
+      backgroundShellManager.appendOutput("s1", id, "b");
+      expect(backgroundShellManager.list("s1", "other")[0]).toMatchObject({ output: "", hasOutput: true, outputTruncated: true });
+      expect(backgroundShellManager.list("s1", id)[0]?.output.endsWith("b")).toBe(true);
+      expect(backgroundShellManager.read("s1", id)).toMatchObject({
+        output: `${"a".repeat(MAX_OUTPUT_CHARS - 2)}b`, skipped: 79, truncated: true,
+      });
+      for (let i = 0; i < 24; i++) {
+        const stdout = "가".repeat(4095) + i;
+        const stderr = "🦉\r\n";
+        backgroundShellManager.appendOutput("s1", id, stdout);
+        backgroundShellManager.appendOutput("s1", id, stderr);
+        expect(backgroundShellManager.read("s1", id)?.output).toBe(stdout + stderr);
+        expect(backgroundShellManager.read("s1", id)?.output).toBe("");
+      }
+      backgroundShellManager.appendOutput("s1", id, "z".repeat(MAX_OUTPUT_CHARS + 1));
+      expect(backgroundShellManager.read("s1", id)).toMatchObject({ output: "z".repeat(MAX_OUTPUT_CHARS), skipped: 1 });
+    });
+
+    it("cuts a surrogate split between writes and wakes a reader at the absolute end of the retained tail", async () => {
+      const f = fakeChild();
+      const id = backgroundShellManager.register({
+        sessionId: "s1", command: "x", child: f.child, startedAt: "t",
+        initialOutput: `${"a".repeat(4095)}\uD83D`,
+      });
+      backgroundShellManager.appendOutput("s1", id, `\uDE00${"b".repeat(MAX_OUTPUT_CHARS - 1)}`);
+      expect(backgroundShellManager.read("s1", id)).toMatchObject({
+        output: "b".repeat(MAX_OUTPUT_CHARS - 1), skipped: 4097, truncated: true,
+      });
+      const pending = backgroundShellManager.waitForOutput("s1", id, 1000);
+      backgroundShellManager.appendOutput("s1", id, "끝");
+      await pending;
+      expect(backgroundShellManager.read("s1", id)?.output).toBe("끝");
+    });
+
     it("disposeSession kills running shells of that session only", () => {
       const a = fakeChild();
       const b = fakeChild();

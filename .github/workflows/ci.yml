@@ -89,7 +89,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ave
-          fetch-depth: 0
+          # Planning and compilation use the merge tree and its parents.
+          # Leave historical references to the jobs that run differentials.
+          fetch-depth: 2
           # No later step pushes or fetches with the job token, so it is not
           # left in .git/config for the test suite's processes to read.
           persist-credentials: false
@@ -556,6 +558,8 @@ jobs:
           AVE_VITEST_MAX_WORKERS: "4"
           AVE_CI_PLAN_FILE: ${{ runner.temp }}/ci-plan/ci-plan.json
           AVE_CI_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          # Script tests on shard one are filtered on test-only pull requests.
+          AVE_CI_FILTERED_SCRIPT_TESTS: ${{ needs.build.outputs.test_only == 'true' }}
           # The vitest-tiers and windows-tier-tests jobs run the native tier;
           # events that gate coverage keep it here too.
           AVE_VITEST_TIERS: ${{ needs.build.outputs.default_vitest_tiers }}

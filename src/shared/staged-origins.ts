@@ -223,6 +223,7 @@ const ENVELOPE_TAG = new RegExp(
 
 /** Drop complete staged envelope tags anywhere in a text excerpt, keeping the enclosed body; a tag cut by the excerpt boundary stays. */
 export function stripStagedEnvelopeTags(text: string): string {
+  if (!text.includes("<")) return text;
   const stripped = text.replace(ENVELOPE_TAG, "");
   return stripped === text ? text : stripped.trim();
 }

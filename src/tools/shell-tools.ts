@@ -1,4 +1,5 @@
 import { onDemandBuiltins } from "./on-demand-builtins.js";
+import { MAX_OUTPUT_CHARS, ShellOutputTail } from "./shell-output-tail.js";
 import { hostExecutable } from "../main/host-resources.js";
 import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/rules/windows-shell-executable.js";
 import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
@@ -206,11 +207,13 @@ const TERMINAL_TAB_HINT = "The user can open this command in a terminal tab.";
 const TRUNCATION_MARKER = "\n...[truncated]...";
 const shellTaskLog = createLogger("shell-tasks");
 
-function shellTaskOutputPreview(output: string, truncated: boolean, includeOutput: boolean): Pick<ShellTask, "output" | "outputTruncated" | "hasOutput"> {
-  const hasOutput = output.length > 0;
-  const masked = hasOutput && includeOutput ? redactTerminalOutput(output) : "";
+function shellTaskOutputPreview(output: string | ShellOutputTail, truncated: boolean, includeOutput: boolean, completion?: string): Pick<ShellTask, "output" | "outputTruncated" | "hasOutput"> {
+  const suffix = completion === undefined ? "" : `\n${completion}`;
+  const length = output.length + suffix.length;
+  const hasOutput = length > 0;
+  const masked = hasOutput && includeOutput ? redactTerminalOutput((typeof output === "string" ? output : output.read()) + suffix) : "";
   return { output: masked.slice(-SHELL_TASK_OUTPUT_PREVIEW_CHARS),
-    outputTruncated: truncated || output.length > SHELL_TASK_OUTPUT_PREVIEW_CHARS,
+    outputTruncated: truncated || length > SHELL_TASK_OUTPUT_PREVIEW_CHARS,
     ...(hasOutput && !includeOutput ? { hasOutput: true } : {}) };
 }
 
@@ -420,8 +423,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   let finalized = false;
   let paused = false;
   let backgroundOutput: ((chunk: string) => void) | undefined;
-  let handoffOutput = "";
-  let handoffStart = 0;
+  const handoff = new ShellOutputTail();
   const handoffStdoutDecoder = new StringDecoder("utf8");
   const handoffStderrDecoder = new StringDecoder("utf8");
   const observationDecoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
@@ -439,10 +441,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   };
   const retainHandoffOutput = (decoded: string): void => {
     if (!options.retainForHandoff) return;
-    const combined = handoffOutput + decoded;
-    const start = tailStart(combined);
-    handoffOutput = combined.slice(start);
-    handoffStart += start;
+    handoff.append(decoded);
   };
   // The probe reports on stderr; its bytes never reach the display buffer,
   // the output artifact, or live progress.
@@ -593,7 +592,10 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     backgroundReplay,
     abandonCapture(): void { capture?.abandon?.(); },
     handoffSnapshot(): { output: string; outputStart: number; truncated: boolean } {
-      return { output: handoffOutput, outputStart: handoffStart, truncated: handoffStart > 0 };
+      return { output: handoff.read(), outputStart: handoff.start, truncated: handoff.start > 0 };
+    },
+    handoffPreview(includeOutput: boolean) {
+      return shellTaskOutputPreview(handoff, handoff.start > 0, includeOutput);
     },
     /** The shell's final directory as it reported it, when the probe completed. */
     reportedCwd(): string | undefined {
@@ -726,12 +728,7 @@ const shellTimeoutSchema = shellTimeoutValueSchema.default(SHELL_DEFAULT_TIMEOUT
  * `truncated` latches true — so the read cursor is never invalidated and
  * incremental reads stay correct.
  */
-export const MAX_OUTPUT_CHARS = 200_000;
-
-function tailStart(output: string): number {
-  const start = Math.max(0, output.length - MAX_OUTPUT_CHARS);
-  return start > 0 && /[\uDC00-\uDFFF]/u.test(output[start] ?? "") ? start + 1 : start;
-}
+export { MAX_OUTPUT_CHARS };
 const BROKER_BACKGROUND_KILL_TIMEOUT_MS =
   TOOL_TIMEOUT_POLICY.workloadBrokerBackgroundCleanupEffectMs;
 /**
@@ -770,8 +767,7 @@ interface BackgroundShellEntry {
   status: BackgroundShellStatus;
   exitCode: number | null;
   signal: NodeJS.Signals | null;
-  output: string;
-  outputStart: number;
+  output: ShellOutputTail;
   spill?: BackgroundShellSpill;
   outputSettled?: boolean;
   awaitingOutputReplay?: boolean;
@@ -1358,18 +1354,15 @@ function createManager(): BackgroundShellManager {
 
   const append = (entry: BackgroundShellEntry, chunk: string): void => {
     entry.observation?.write(chunk);
-    const joined = entry.output + chunk;
-    const overflow = tailStart(joined);
     entry.writeSpill?.(chunk);
-    entry.output = joined.slice(overflow);
-    entry.outputStart += overflow;
-    entry.outputTruncated ||= overflow > 0;
-    if (entry.outputStart + entry.output.length > entry.readCursor) notify(entry);
+    entry.output.append(chunk);
+    entry.outputTruncated ||= entry.output.start > 0;
+    if (entry.output.end > entry.readCursor) notify(entry);
   };
 
   const reapReadEntry = (entry: BackgroundShellEntry): void => {
     if (shells.get(entry.shellId) !== entry || !entry.delivered || !entry.outputSettled || entry.terminal?.cleanupUnverified ||
-      entry.readCursor !== entry.outputStart + entry.output.length) return;
+      entry.readCursor !== entry.output.end) return;
     if (entry.spill) {
       if (entry.spill.unread.length > 0) return;
       entry.spill.capture.abandon?.();
@@ -1378,9 +1371,9 @@ function createManager(): BackgroundShellManager {
   };
 
   const snapshot = (entry: BackgroundShellEntry): BackgroundShellReadResult => {
-    const skipped = Math.max(0, entry.outputStart - entry.readCursor);
-    const output = entry.output.slice(Math.max(0, entry.readCursor - entry.outputStart));
-    entry.readCursor = entry.outputStart + entry.output.length;
+    const skipped = Math.max(0, entry.output.start - entry.readCursor);
+    const output = entry.output.read(entry.readCursor);
+    entry.readCursor = entry.output.end;
     const pin = entry.status === "running" ? undefined : cwdPinCompletion(entry.pin, entry.stopRequested);
     entry.delivered ||= entry.status !== "running";
     const result: BackgroundShellReadResult = {
@@ -1483,9 +1476,8 @@ function createManager(): BackgroundShellManager {
         status: "running",
         exitCode: null,
         signal: null,
-        output: initialOutput.slice(tailStart(initialOutput)),
-        outputStart: initialOutputStart + tailStart(initialOutput),
-        outputTruncated: initialOutputTruncated,
+        output: new ShellOutputTail(initialOutput, initialOutputStart),
+        outputTruncated: initialOutputTruncated || initialOutputStart > 0 || initialOutput.length > MAX_OUTPUT_CHARS,
         readCursor: 0,
         startedAt,
         stopTracking,
@@ -1513,7 +1505,7 @@ function createManager(): BackgroundShellManager {
             if (!capture && entry.output.length + chunk.length > MAX_OUTPUT_CHARS) {
               capture = outputCaptureFactory();
               capture.retainForShellTask?.();
-              capture.append(Buffer.from(entry.output));
+              capture.append(Buffer.from(entry.output.read()));
             }
             if (!capture || capture.append(Buffer.from(chunk)) || pipesPaused) return;
             pipesPaused = true;
@@ -1576,9 +1568,8 @@ function createManager(): BackgroundShellManager {
         };
         const completeOutputReplay = (replay: BackgroundOutputReplay | undefined): void => {
           if (replay !== undefined && entry.readCursor === 0) {
-            entry.outputStart = replay.outputStart;
             entry.outputTruncated = replay.truncated;
-            entry.output = replay.output;
+            entry.output = new ShellOutputTail(replay.output, replay.outputStart);
           }
           if (entry.awaitingOutputReplay) {
             entry.awaitingOutputReplay = false;
@@ -1660,8 +1651,7 @@ function createManager(): BackgroundShellManager {
         status: "running",
         exitCode: null,
         signal: null,
-        output: input.initialOutput,
-        outputStart: input.outputStart,
+        output: new ShellOutputTail(input.initialOutput, input.outputStart),
         outputTruncated: input.outputStart > 0,
         readCursor: 0,
         stopTracking: undefined,
@@ -1915,7 +1905,7 @@ function createManager(): BackgroundShellManager {
           cwd: entry.contained && redactTerminalText(entry.contained.cwd, TERMINAL_OBSERVATION_LIMITS.maxCwdChars), route: entry.contained?.route,
           endedBy: entry.status === "running" ? undefined : entry.endedBy,
           status: entry.status, backgrounded: true, canBackground: false, canStop: holdsCapacity(entry),
-          ...shellTaskOutputPreview(completion === undefined ? entry.output : `${entry.output}\n${completion}`, entry.outputTruncated, outputFor === undefined || outputFor === entry.shellId),
+          ...shellTaskOutputPreview(entry.output, entry.outputTruncated, outputFor === undefined || outputFor === entry.shellId, completion),
         };
       });
       // Broker lifecycle actions require a fresh tool authority; the UI does not mint one.
@@ -1938,7 +1928,7 @@ function createManager(): BackgroundShellManager {
       if (!entry || delay === 0) return;
       const completionPending = () => entry.status === "running" || entry.awaitingOutputReplay;
       if (condition === "completion" ? !completionPending()
-        : entry.status !== "running" || entry.outputStart + entry.output.length > entry.readCursor) return;
+        : entry.status !== "running" || entry.output.end > entry.readCursor) return;
       await new Promise<void>((resolve, reject) => {
         const cleanup = (): void => {
           clearTimeout(timer);
@@ -3568,7 +3558,7 @@ async function runPosixContainerShell(input: {
             shellId: taskId, command: maskShellTaskCommand(input.command), startedAt, status: "running", backgrounded: false,
             cwd: redactTerminalText(input.cwd, TERMINAL_OBSERVATION_LIMITS.maxCwdChars), route,
             canBackground: ready && !nativeSettled && !lifecycle.signal.aborted, canStop: false,
-            ...shellTaskOutputPreview(outputCollector.handoffSnapshot().output, outputCollector.handoffSnapshot().truncated, includeOutput),
+            ...outputCollector.handoffPreview(includeOutput),
           }),
           background: () => moveToBackground(false),
         });
@@ -3865,8 +3855,7 @@ async function spawnWithTimeout(
       snapshot: (includeOutput) => ({
         shellId: taskId, command: maskShellTaskCommand(command), startedAt, status: "running", backgrounded: false,
         canBackground: backgroundable && control?.rejected !== true, canStop: false,
-        ...shellTaskOutputPreview(backgroundable ? outputCollector.handoffSnapshot().output : outputCollector.format(),
-          outputCollector.handoffSnapshot().truncated, includeOutput),
+        ...(backgroundable ? outputCollector.handoffPreview(includeOutput) : shellTaskOutputPreview(outputCollector.format(), false, includeOutput)),
       }),
       background: () => {
         if (!backgroundable || control?.rejected === true || settled || lifetime.aborted || lifetime.timedOut || child.exitCode !== null || child.signalCode !== null ||

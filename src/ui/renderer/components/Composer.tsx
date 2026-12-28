@@ -322,6 +322,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   // Live-derive attachments from textarea body (single source of truth). Drop any whose N is no longer present in the body.
   const liveAttachments = useMemo(() => {
+    if (!attachments.length) return attachments;
     const present = new Set(parseMarkers(text));
     return attachments.filter((a) => present.has(a.n));
   }, [text, attachments]);

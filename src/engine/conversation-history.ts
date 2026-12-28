@@ -282,7 +282,8 @@ export class ConversationHistory {
     const calls = assistant?.role === "assistant" ? assistant.toolCalls ?? [] : [];
     const order = calls.findIndex((call) => call.id === message.toolUseId);
     let index = this.messages.length;
-    if (order >= 0) {
+    // Nothing can rank after the last declared call. Keep the first match for duplicate ids.
+    if (order >= 0 && order < calls.length - 1) {
       for (let i = assistantIndex + 1; i < this.messages.length; i++) {
         const sibling = this.messages[i];
         if (sibling.role === "tool_result" && calls.findIndex((call) => call.id === sibling.toolUseId) > order) {

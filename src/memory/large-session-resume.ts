@@ -105,7 +105,10 @@ export async function readLargeUsage(path: string, file: BigIntStats, version?: 
   return { messages, version };
 }
 
-export async function inspectLargeTranscript(path: string, version: BigIntStats, signal: AbortSignal) {
+export async function inspectLargeTranscript(
+  path: string, version: BigIntStats, signal: AbortSignal,
+  preview?: (row: unknown, start: number, length: number) => boolean,
+) {
   // Recovery can authenticate the original even though adding/removing a name changes ctime.
   const proof: { digest?: string } = {};
   let tail: Array<{ row: unknown; start: number }> | undefined;
@@ -138,6 +141,8 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
       tail = [];
       tailBytes = 0;
     }
+    // A draft is disposable. Never use it to authorize a send or shorten validation.
+    if (preview && (tail || schedules.length || !preview(row, start, length))) preview = undefined;
     if (tail) {
       tailBytes += length;
       if (tailBytes <= MAX_ROW) tail.push({ row, start });

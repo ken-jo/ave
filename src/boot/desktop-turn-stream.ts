@@ -14,12 +14,16 @@ export function desktopTurnStream(
   loop: CoreTurnLoop,
   timeline: PlatformConversationTimeline,
   projection: Parameters<typeof createLegacyStreamProjector>[0],
-  deliver: (channel: string, payload: Record<string, unknown>) => void,
+  deliver: (channel: string, payload: Record<string, unknown>, moreQueued: boolean) => void,
 ): () => void {
   const project = createLegacyStreamProjector(projection);
+  // An isolated event needs no renderer batch or extra microtask. This count is
+  // only a scheduling hint; the protocol still delivers each cursor separately.
+  let queued = 0;
   const publish = desktopNotice("core", "turn/event", ({ threadId, turnId, event }) => {
+    queued--;
     const frame = project({ conversationId: threadId, turnId, event: event as unknown as PlatformConversationEvent });
-    if (frame) deliver(frame.channel, frame.payload);
+    if (frame) deliver(frame.channel, frame.payload, queued > 0);
   });
   return timeline.subscribe(({ conversationId, turnId, cursor, event }) => {
     // Only for an event that cannot be put on the wire: the delivery itself runs later.
@@ -29,6 +33,7 @@ export function desktopTurnStream(
         ...(turnId === undefined ? {} : { turnId }),
         event: wireObject(event) as unknown as Parameters<typeof publish>[0]["event"],
       });
+      queued++;
     } catch (error) {
       log.warn({ err: error, kind: event.kind }, "A conversation event could not be sent to the desktop");
     }

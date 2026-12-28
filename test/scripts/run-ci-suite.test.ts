@@ -344,6 +344,7 @@ describe("CI test selection fallbacks", () => {
 
     const context = await createVitest({ root, run: true, watch: false });
     try {
+      vi.stubEnv("AVE_CI_FILTERED_SCRIPT_TESTS", "false");
       const filters = ciSuiteArguments(plan, false, parseCiShard("1/1")).slice(3);
       const files = await context.getRelevantTestSpecifications(filters);
       expect(files.length).toBeGreaterThan(count);
@@ -389,7 +390,30 @@ describe("CI test selection fallbacks", () => {
       }
       expect(keys(affectedShards)).toEqual(keys(affectedSpecs));
       expect(new Set(keys(affectedShards)).size).toBe(affectedSpecs.length);
+
+      // The smallest two-, three- and four-shard plans still pay the fixed
+      // script cost. Use light suites to exercise the risk of an empty shard.
+      const lightest = [...files].sort((a, b) => weight([a]) - weight([b]));
+      for (const size of [251, 501, 751]) {
+        const subset = lightest.slice(0, size);
+        const count = ciShardCount({ ...affected, tests: subset.map(spec => spec.moduleId) }, false);
+        for (const filtered of [false, true]) {
+          vi.stubEnv("AVE_CI_FILTERED_SCRIPT_TESTS", String(filtered));
+          const selected: typeof files = [];
+          const loads: number[] = [];
+          for (let index = 1; index <= count; index++) {
+            context.config.shard = { index, count };
+            const shard = await sequencer.shard(subset);
+            expect(shard.length).toBeGreaterThan(0);
+            selected.push(...shard);
+            loads.push(weight(shard) + (index === 1 && !filtered ? scriptTestWeightMs : 0));
+          }
+          expect(keys(selected)).toEqual(keys(subset));
+          expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(weight([subset[0]]));
+        }
+      }
     } finally {
+      vi.unstubAllEnvs();
       await context.close();
     }
   }, 60_000);

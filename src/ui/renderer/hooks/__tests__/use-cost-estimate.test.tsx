@@ -1,9 +1,10 @@
 import "../../../../../test/renderer/setup.js";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { syncPricingOverrides } from "../use-pricing-overrides.js";
 import { estimateOutgoingUserMessageTokens } from "../../../../shared/multimodal-token-estimate.js";
+import * as tokens from "../../../../shared/multimodal-token-estimate.js";
 import { useCostEstimate } from "../use-cost-estimate.js";
 import { costTier, estimateTokens } from "../../../../lib/cost-estimator.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
@@ -20,6 +21,27 @@ function renderDraftCost(overrides: Partial<Omit<Parameters<typeof useCostEstima
 }
 
 describe("useCostEstimate", () => {
+  it("shares a single draft estimate across history updates and skips disabled projections", () => {
+    const count = vi.spyOn(tokens, "estimateOutgoingUserMessageTokens");
+    const imageRoute = { kind: "openai" } as const;
+    try {
+      const { result, rerender } = renderHook(({ enabled, text, tokensIn }) => useCostEstimate({
+        enabled, imageRoute, draft: { text }, maxOutputTokens: 500,
+        entries: [{ kind: "context_usage", tokensIn, source: "compact-estimate" }],
+      }), { initialProps: { enabled: false, text: "first", tokensIn: 10 } });
+      expect(result.current.draftTokenEstimate).toBe(0);
+      expect(count).not.toHaveBeenCalled();
+      rerender({ enabled: true, text: "first", tokensIn: 10 });
+      rerender({ enabled: true, text: "first", tokensIn: 20 });
+      expect(count).toHaveBeenCalledOnce();
+      expect(result.current.costEstimate?.inputTokens).toBe(20 + result.current.draftTokenEstimate);
+      rerender({ enabled: true, text: "second", tokensIn: 20 });
+      expect(count).toHaveBeenCalledTimes(2);
+    } finally {
+      count.mockRestore();
+    }
+  });
+
   it("counts repeated rows, edited tool results and replaced usage carriers with a stable tail", () => {
     const group = (result: string): ChatEntry => ({
       kind: "tool_group", groupId: "group", groupIds: ["group"], status: "done",
@@ -93,6 +115,7 @@ describe("useCostEstimate", () => {
 
     const { result } = renderDraftCost({ entries, draft: { text: draft, attachments } });
 
+    expect(result.current.draftTokenEstimate).toBe(estimateOutgoingUserMessageTokens(draft, attachments, { kind: "openai" }));
     expect(result.current.costEstimate.inputTokens).toBe(
       7_000 + estimateOutgoingUserMessageTokens(draft, attachments, { kind: "openai" }),
     );

@@ -1,7 +1,72 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import { useSearch } from "../use-search.js";
+import * as search from "../../state/transcript-find.js";
+
+describe("progressive conversation search", () => {
+  const history = () => Array.from({ length: 390 }, (_, i): ChatEntry => ({
+    kind: "user", text: i === 1 || i === 270 ? "Needle" : "other", messageId: String(i),
+  }));
+
+  function open(rows: ChatEntry[]) {
+    const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    onTestFinished(() => frames.mockRestore());
+    const hook = renderHook((entries: ChatEntry[]) => useSearch(entries), { initialProps: rows });
+    act(() => hook.result.current.changeQuery("needle"));
+    const next = () => {
+      const frame = frames.mock.calls.at(-1);
+      assert.exists(frame);
+      act(() => frame[0](0));
+    };
+    return { ...hook, next };
+  }
+
+  it("searches each turn once and keeps published results immutable across frames", () => {
+    const makeFinder = search.transcriptFinder;
+    const visited = vi.fn();
+    const spy = vi.spyOn(search, "transcriptFinder").mockImplementation((...args) => {
+      const find = makeFinder(...args);
+      return turn => { visited(); return find(turn); };
+    });
+    onTestFinished(() => spy.mockRestore());
+    const { result, next } = open(history());
+    const { matches, matchSet } = result.current;
+    expect(matches).toEqual([1]);
+    expect(result.current.progress).toBe(32);
+    next();
+    expect(result.current.matches).toBe(matches);
+    expect(result.current.matchSet).toBe(matchSet);
+    next();
+    expect(result.current.matches).toEqual([1, 270]);
+    expect(matches).toEqual([1]);
+    expect(matchSet).toEqual(new Set([1]));
+    next();
+    expect(result.current.progress).toBeUndefined();
+    expect(visited).toHaveBeenCalledTimes(390);
+  });
+
+  it("rechecks earlier hits on edits, prepend, rewind, case changes and session switches", () => {
+    const rows = history();
+    const { result, rerender, next } = open(rows);
+    next();
+    const edited = rows.slice();
+    edited[1] = { kind: "user", text: "gone" };
+    edited[3] = { kind: "user", text: "needle" };
+    rerender(edited);
+    expect(result.current.matches).toEqual([3]);
+    next();
+    expect(result.current.matches).toEqual([3, 270]);
+    act(() => result.current.toggleCase());
+    expect(result.current.matches).toEqual([3]);
+    rerender([{ kind: "user", text: "needle" }, ...edited]);
+    expect(result.current.matches).toEqual([0, 4]);
+    rerender(edited.slice(0, 2));
+    expect(result.current.matches).toEqual([]);
+    rerender([{ kind: "user", text: "new session needle" }]);
+    expect(result.current.matchSet).toEqual(new Set([0]));
+  });
+});
 
 describe("useSearch processing visibility", () => {
   const entries: ChatEntry[] = [

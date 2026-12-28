@@ -1,6 +1,6 @@
 import { triggerIntersection } from "../../../../test/renderer/setup.js";
 import { act, fireEvent, render, within } from "@testing-library/react";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { t } from "../../../i18n/runtime.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
@@ -824,6 +824,22 @@ describe("transcript window", () => {
         }).filter(({ rect }) => rect.bottom > 0 && rect.top < 640),
       };
     }
+
+    it("stops measuring later turns when a short scroll already has a visible anchor", () => {
+      const { host, around, scrollTo, settle, visible } = mountRows(rows(600), () => 120);
+      around(300);
+      const last = Array.from(host.querySelectorAll<HTMLElement>("[data-chat-entry-index]")).at(-1);
+      assert.exists(last);
+      expect(last.getBoundingClientRect().top).toBeGreaterThan(640);
+      const measure = vi.fn(last.getBoundingClientRect.bind(last));
+      Object.defineProperty(last, "getBoundingClientRect", { value: measure, configurable: true });
+      scrollTo(host.scrollTop + 20);
+      expect(measure).not.toHaveBeenCalled();
+      const anchor = visible().find(({ rect }) => rect.top >= 0);
+      assert.exists(anchor);
+      settle();
+      expect(anchor.row.getBoundingClientRect().top).toBeCloseTo(anchor.rect.top);
+    });
 
     it.each([
       ["just under the view height", [630]], ["at the view height", [640]], ["just over it", [650]], ["well over it", [1100]],

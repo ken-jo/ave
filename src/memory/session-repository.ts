@@ -1745,34 +1745,41 @@ export class SessionRepository {
         throw new Error("Large session changed. Reopen it before sending.");
       }
     };
-    return async (signal: AbortSignal) => {
+    return async (signal: AbortSignal, preview?: (message: unknown, length: number) => boolean) => {
       validate();
       if (journal && (regularTranscript(sidecar).size > 32n * 1024n * 1024n || !parseTurnInflightRecord(readFileSync(sidecar, "utf8")))) {
         throw new Error("Invalid large session journal");
       }
-      const { tail, source, schedules, count, recentTurnStarts, digest } = await inspectLargeTranscript(path, version, signal);
-      validate();
-      if (journal && !tail) throw new Error("Recover interrupted history before summarizing this conversation");
       const normalize = ({ row, start }: { row: unknown; start: number }) =>
         this.normalizeStoredOutputCapture(sessionId, stampLargeRowId(sessionId, start, row));
-      const stored = tail?.map(normalize);
-      const messages = stored && orderToolResultRows(this.recoverOrphanedTurn(sessionId, stored) ?? stored);
       // Only retain offsets for the recent user turns that can survive a new summary.
       const recent = new Map<string, number>();
+      const remember = (item: { row: unknown; start: number }) => {
+        const message = normalize(item);
+        if (isRenderableUserRecord(message) && isRecord(message.meta) && typeof message.meta.messageId === "string") {
+          recent.set(message.meta.messageId, item.start);
+          if (recent.size > 8) {
+            const oldest = recent.keys().next();
+            if (!oldest.done) recent.delete(oldest.value);
+          }
+        }
+        return message;
+      };
+      const { tail, source, schedules, count, recentTurnStarts, digest } = await inspectLargeTranscript(
+        path, version, signal, !preview || journal ? undefined : (row, start, length) => {
+          // Artifact references depend on mutable files. Resolve those on verified replay.
+          if (isRecord(row) && isRecord(row.meta) && row.meta.outputArtifact !== undefined) return false;
+          return preview(remember({ row, start }), length);
+        },
+      );
+      validate();
+      if (journal && !tail) throw new Error("Recover interrupted history before summarizing this conversation");
+      const stored = tail?.map(normalize);
+      const messages = stored && orderToolResultRows(this.recoverOrphanedTurn(sessionId, stored) ?? stored);
       const replay = async (visit: (message: unknown) => void) => {
         validate();
         recent.clear();
-        await source(item => {
-          const message = normalize(item);
-          if (isRenderableUserRecord(message) && isRecord(message.meta) && typeof message.meta.messageId === "string") {
-            recent.set(message.meta.messageId, item.start);
-            if (recent.size > 8) {
-              const oldest = recent.keys().next();
-              if (!oldest.done) recent.delete(oldest.value);
-            }
-          }
-          visit(message);
-        });
+        await source(item => visit(remember(item)));
         validate();
       };
       const commit = async (rows: unknown[], boundary: Checkpoint) => {
@@ -2554,8 +2561,7 @@ export class SessionRepository {
       }
       const metadata = readMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
-      // Checkpoint recovery can change the summary independently of the transcript.
-      page.push(this.toSessionListEntry({ ...session, metadata, cacheSummary: !metadata?.checkpoints }, readMetadata));
+      page.push(this.toSessionListEntry({ ...session, metadata }, readMetadata));
       if (page.length === limit) break;
     }
     return page;
@@ -2574,7 +2580,7 @@ export class SessionRepository {
   }
 
   private toSessionListEntry(
-    session: SessionFile & { metadata: SessionMetadata | null; cacheSummary?: boolean },
+    session: SessionFile & { metadata: SessionMetadata | null },
     readMetadata?: MetadataReader,
   ): SessionListEntry {
     const metadata = session.metadata;
@@ -2589,9 +2595,10 @@ export class SessionRepository {
             : t("be_memoryManager.sessionTitleShort", { id: session.id.slice(0, 8) }),
           preview: t("be_memoryManager.sessionPreviewTooLarge"),
         }
-      : session.cacheSummary
-        ? this.readSessionSummary(session.id, readMetadata)
-        : this.deriveSessionSummary(session.id, this.loadSessionWithSource(session.id, readMetadata)?.messages ?? null);
+      // Checkpoint recovery can change the summary independently of the transcript.
+      : metadata?.checkpoints
+        ? this.deriveSessionSummary(session.id, this.loadSessionWithSource(session.id, readMetadata)?.messages ?? null)
+        : this.readSessionSummary(session.id, readMetadata);
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,

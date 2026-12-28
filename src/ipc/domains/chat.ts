@@ -55,6 +55,7 @@ import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admi
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
 import { createLiveTurnFrames } from "../live-turn-frames.js";
+import { createChatDeltaSender } from "../chat-delta-sender.js";
 import type { ChatGroupMoved, ChatNewOptions, ChatNewReply, LiveChatHistory, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { undoIdleWork } from "../../memory/idle-work-log.js";
@@ -834,6 +835,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return getMainWindows().length === 0 ? getMainWindow()?.webContents : undefined;
   };
   const contentsOf = ({ place }: ChatGroupContext) => place && groupTargetContents(place.sender ?? null);
+  const chatFrames = createChatDeltaSender<ChatGroupContext>((group, channel, payload) => {
+    sendToWebContents(contentsOf(group), channel, { ...payload, chatGroupId: group.place?.tileId }, log);
+  });
   /** The paired computer whose tile this is: nothing in it runs as the person at this one. */
   const environmentOf = ({ place }: ChatGroupContext) => place?.sender && remoteEnvironmentOf(place.sender);
   const registerGroupApprovalOwner = (group: ChatGroupContext): void => {
@@ -911,6 +915,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (record) {
       const activity = surfaceRuntime.activity;
       record.seal = (reason) => {
+        chatFrames.flush();
         activity.sealForRetirement();
         pages.invalidate(record.document, record.tileId);
         for (const dispose of detach.splice(0)) dispose();
@@ -958,14 +963,15 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const liveTurn = createLiveTurnFrames();
     if (record) groupCount += 1;
     const address: CoreTurnLoop = record ? `group:${groupCount}` : "main";
-    detach.push(desktopTurnStream(address, surfaceRuntime.timeline, { includeAnswerSucceeded: true }, (channel, payload) => {
+    detach.push(desktopTurnStream(address, surfaceRuntime.timeline, { includeAnswerSucceeded: true }, (channel, payload, moreQueued) => {
       if (record && !lifecycle?.isActive(record)) return;
       liveTurn.note(payload);
       // The lists of the other windows learn of a conversation begun from afar, and of its title.
       if (environmentOf(context) && (payload.type === "user_message" || payload.type === "done")) {
+        chatFrames.flush();
         broadcastToAppWindows(deps, CHANNELS.chat.sessionsChanged);
       }
-      sendToWebContents(contentsOf(context), channel, { ...payload, chatGroupId: context.place?.tileId }, log);
+      chatFrames.send(context, channel, payload, moreQueued);
     }));
     const buildGroupSink = (streamId?: number): ConversationStreamEventSink =>
       createPlatformConversationEventSink(surfaceRuntime.timeline, {
@@ -1036,6 +1042,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const document = new AbortController();
     rendererDocuments.set(contents, document);
     const invalidate = (reason: string) => {
+      chatFrames.flush();
       const previous = rendererDocuments.get(contents);
       if (!previous) return;
       const next = new AbortController();
@@ -1272,6 +1279,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         (input, target) => target === "display" ? redactOutgoingDisplayText(settingsService, input)
           : sanitizeOutgoingInput(settingsService, group.buildSink(), input), () => binding.reconcile()),
       publish: desktopTurnQueue(group.address, state => {
+        chatFrames.flush();
         sendToWebContents(contentsOf(group), CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.place?.tileId }, log);
       }),
     });
@@ -1284,6 +1292,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const offHold = deps.approvalGate?.onConversationInputHoldChanged?.(binding.reconcile);
     const offActivation = loop.onTurnActivated?.(binding.reconcile);
     const offModel = loop.onModelPickChanged?.(() => {
+      chatFrames.flush();
       sendToWebContents(contentsOf(group), CHANNELS.chat.conversationModelChanged, { chatGroupId: group.place?.tileId }, log);
     });
     if (offModel) binding.observe(offModel);
@@ -1321,6 +1330,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       || deps.getSubAgentRunner?.()?.resolveOriginSessionId(candidate) === sessionId) ?? false;
     if (!always && waiting === (group.waitsHere ?? false)) return;
     group.waitsHere = waiting;
+    chatFrames.flush();
     sendToWebContents(contentsOf(group), CHANNELS.chat.waitsAtComputer, { chatGroupId: group.place?.tileId, waiting }, log);
   };
   deps.approvalGate?.onConversationInputHoldChanged?.(() => {
@@ -1385,6 +1395,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     }
   });
   const placeMainGroup = (place: TilePlace | undefined, document = place?.document): void => {
+    chatFrames.flush();
     mainGroup.place = place;
     if (lifecycle) lifecycle.main.place = place === HOME_PLACE ? "home" : place ? asGroupPlace(place) : null;
     // What waits in its queue goes where it goes.
@@ -1457,6 +1468,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       void lifecycle?.evict(asking.record, "another conversation opened").catch(logRetirementError);
       asking.place = undefined;
     }
+    chatFrames.flush();
     const from = holder.place;
     if (!from) throw new Error("A shown conversation has no tile");
     if (holder.record) {
@@ -1958,6 +1970,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       if (!isCurrent()) return { ok: false, error: "chat-group-closed" };
       // Taken last: a frame sent after this follows the answer.
       tellWaiting(group, true);
+      chatFrames.flush();
       const live = history.replay ? undefined : group.liveTurn.current();
       return { ...history, ...(live && { live }) };
     } catch (error) {
