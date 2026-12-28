@@ -20,9 +20,19 @@ test('the boot gate outcome reaches settings, and the notice matches it', async 
     expect((await mainWindow.evaluate(() => window.aveApi.getRuntimeCounts())).plugins).toBe(1);
     const settingsPage = await openInlineSettings(app, mainWindow, 'permissions');
 
-    const capability = (await settingsPage.evaluate(
+    const readCapability = (): Promise<SandboxCapabilityInfo> => settingsPage.evaluate(
       () => window.ave.permission.sandboxCapability(),
-    )) as SandboxCapabilityInfo;
+    );
+    let capability = await readCapability();
+    if (capability.windowsSubstrate) {
+      // The interim host route is a readiness check. Wait for the renderer's
+      // actual update before comparing the settled shell plan with its badge.
+      const substrate = settingsPage.getByTestId('os-sandbox-windows-substrate');
+      await expect(substrate).toHaveAttribute('data-mxc', /^(available|unavailable)$/, { timeout: 30_000 });
+      if (capability.windowsSubstrate.mxc.state === 'checking') capability = await readCapability();
+      if (!capability.windowsSubstrate || capability.windowsSubstrate.mxc.state === 'checking') throw new Error('Missing settled shell capability');
+      await expect(substrate).toHaveAttribute('data-shells', capability.windowsSubstrate.shells);
+    }
 
     // The gate always runs at boot, so absence here means a broken link in the chain; not "the sandbox is
     // off". `null` is reserved for hosts that never ran sandbox init, which the real main process always does.

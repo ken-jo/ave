@@ -825,6 +825,33 @@ describe("transcript window", () => {
       };
     }
 
+    it.each(["updated", "replaced"])("keeps the scroll position when the anchored text node is %s", change => {
+      const entries = [user("long response")];
+      const { host, scrollTo, settle, show } = mountRows(entries, () => 3400);
+      settle();
+      const row = host.querySelector<HTMLElement>("[data-chat-entry-index]");
+      assert.exists(row);
+      const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT).nextNode();
+      assert.exists(text);
+      const line = document.createRange();
+      line.setStart(text, 1);
+      line.collapse(true);
+      // The caret is 12px into the view. Resetting its offset puts it at the start of this tall row.
+      line.getBoundingClientRect = () => new DOMRect(0, row.getBoundingClientRect().top + (line.startOffset ? 2212 : 0), 0, 20);
+      const caret = vi.fn().mockReturnValueOnce(line).mockReturnValue(null);
+      Object.defineProperty(document, "caretRangeFromPoint", { value: caret, configurable: true });
+      onTestFinished(() => { Reflect.deleteProperty(document, "caretRangeFromPoint"); });
+      scrollTo(2200);
+      expect(caret).toHaveBeenCalled();
+      expect(host.scrollTop).toBe(2200);
+      // A live Range resets to offset zero on a text write or moves into the parent on removal.
+      if (change === "updated") text.nodeValue += " more";
+      else text.parentNode?.replaceChild(document.createTextNode("replacement"), text);
+      expect(line.startContainer.nodeType === Node.TEXT_NODE && line.startOffset === 1).toBe(false);
+      show([...entries]);
+      expect(host.scrollTop).toBe(2200);
+    });
+
     it("stops measuring later turns when a short scroll already has a visible anchor", () => {
       const { host, around, scrollTo, settle, visible } = mountRows(rows(600), () => 120);
       around(300);

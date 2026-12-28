@@ -232,11 +232,15 @@ test.describe("chat stream bottom-follow jitter", () => {
       expect(after.bottomGap).toBeGreaterThan(120);
       await expect(ctx.page.getByTestId("jump-to-bottom")).toBeVisible();
 
-      const probeBeforeJump = await readProbe(ctx.page);
-      await ctx.page.getByTestId("jump-to-bottom").click();
-      await expect
-        .poll(async () => (await readProbe(ctx.page)).smoothCalls, { timeout: 5000 })
-        .toBeGreaterThan(probeBeforeJump.smoothCalls);
+      // A windowed transcript navigates by logical row instead of calling
+      // scrollTo. Verify the jump itself and that following the stream resumes.
+      const jump = ctx.page.getByTestId("jump-to-bottom");
+      await jump.click();
+      await expect.poll(async () => (await readViewport(ctx.page)).bottomGap).toBeLessThanOrEqual(2);
+      await expect(jump).toBeHidden();
+      expect(await emitAndSample(ctx.page, [{ type: "text_delta", text: "after the jump\n".repeat(30) }])).toBe(true);
+      await expect.poll(async () => (await readViewport(ctx.page)).bottomGap).toBeLessThanOrEqual(2);
+      await expect(jump).toBeHidden();
     } finally {
       await teardownSeededElectron(ctx);
     }

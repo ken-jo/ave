@@ -22,7 +22,7 @@ interface Anchor {
   index: number;
   y: number;
   top: number;
-  text?: Range;
+  line?: { range: Range; offset: number; fromRow: number };
   row: number;
 }
 
@@ -92,8 +92,9 @@ function capture(root: HTMLElement, turns: TranscriptTurn[], shift = stuck(root)
   if (line && fallback && fallback.y <= 0 && !shift) {
     const text = root.ownerDocument.caretRangeFromPoint?.(rect.left + rect.width / 2, rect.top + 12);
     if (text && root.contains(text.startContainer) && text.startContainer.nodeType === Node.TEXT_NODE) {
-      fallback.text = text;
-      fallback.y = text.getBoundingClientRect().top - rect.top;
+      const y = text.getBoundingClientRect().top - rect.top;
+      fallback.line = { range: text, offset: text.startOffset, fromRow: y - fallback.y };
+      fallback.y = y;
     }
   }
   return fallback;
@@ -360,11 +361,20 @@ export function useTranscriptWindow(
       root.scrollTop = root.scrollHeight;
     } else if (anchor && (state.restoring || Math.abs(top - anchor.top) < 1)) {
       const marker = rows[anchor.index - range.first];
-      const y = anchor.text?.startContainer.isConnected && anchor.text.startContainer.nodeType === Node.TEXT_NODE
-        ? anchor.text.getBoundingClientRect().top : marker?.siblings[anchor.row]?.top;
+      // Replacing a streaming text node moves its live Range to the parent,
+      // and writing nodeValue can reset the offset to zero. If that happens
+      // restore the row relative to its own previous position, not the caret.
+      const line = anchor.line;
+      const rowTop = marker?.siblings[anchor.row]?.top;
+      const valid = line && line.range.startContainer.nodeType === Node.TEXT_NODE
+        && line.range.startOffset === line.offset && root.contains(line.range.startContainer);
+      const y = valid ? line.range.getBoundingClientRect().top : rowTop;
       if (y !== undefined) {
-        root.scrollTop += y - root.getBoundingClientRect().top - anchor.y;
-        held = anchor;
+        const prior = valid ? anchor.y : anchor.y - (line?.fromRow ?? 0);
+        root.scrollTop += y - root.getBoundingClientRect().top - prior;
+        held = valid && rowTop !== undefined
+          ? { ...anchor, line: { ...line, fromRow: y - rowTop } }
+          : { index: anchor.index, row: anchor.row, entry: anchor.entry, top, y: prior };
       } else root.scrollTop = state.top - range.base;
     } else if (state.restoring || state.origin !== range.base) root.scrollTop = state.top - range.base;
     state.restoring = false;
@@ -375,7 +385,7 @@ export function useTranscriptWindow(
     state.top = state.heights.top(range.first) + root.scrollTop - range.before;
     // The end needs no line of text to hold on to, and a line held in place stays the one. Looking one up lays out again.
     // A long step leaves its line far outside the view. The next range would drop that row and a redraw would mount it again.
-    state.anchor = held?.text?.startContainer.isConnected && Math.abs(held.y) < state.height ? { ...held, top: root.scrollTop }
+    state.anchor = held?.line && Math.abs(held.y) < state.height ? { ...held, top: root.scrollTop }
       : capture(root, turns, 0, rows, root.scrollTop - top, !state.pinned) ?? (held && { ...held, top: root.scrollTop });
     if (range.first > 0 || range.end < turns.length) stick(root);
     // Rows that a scroll mounts are not news. Rows that arrive while the end is in view are.
