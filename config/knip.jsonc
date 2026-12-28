@@ -34,6 +34,7 @@
         // The app's main entry (package.json main names its built file) and the bundled `ave` command it hands off to.
         "src/app-entry.ts",
         "src/main/windows-boot-path-facts-worker-main.ts",
+        "src/main/transcript-digest-worker.ts",
         "src/main/transcript-index-worker.ts",
         "scripts/perf/transcript-index-scenarios.ts",
         "scripts/perf/transcript-scale/page-worker.ts",

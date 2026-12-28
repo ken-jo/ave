@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { derivedRowId as resumeRowId } from "../session-repository.js";
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
@@ -22,7 +23,7 @@ function writeRawSession(rows: readonly unknown[]): void {
 }
 
 // Derive collision candidates independently so the test pins the formula instead of importing its result.
-function derivedRowId(index: number, step: number): string {
+function derivedRowId(index: number | string, step: number): string {
   const digest = createHash("sha256")
     .update(`${SESSION}:${index}:${step}`)
     .digest("hex")
@@ -44,6 +45,12 @@ afterEach(async () => {
 });
 
 describe("loadSession — legacy row identity", () => {
+  it("keeps the exact byte-offset identity across a sensitive first candidate", () => {
+    expect(resumeRowId(SESSION, "large-row:0")).toBe(derivedRowId("large-row:0", 0));
+    // The first draw at this offset contains a phone-like digit sequence.
+    expect(resumeRowId(SESSION, "large-row:30369")).toBe(derivedRowId("large-row:30369", 1));
+  });
+
   it("gives an id-less row an id, and the same one on a second read", () => {
     writeRawSession([
       { role: "user", content: "no id here" },

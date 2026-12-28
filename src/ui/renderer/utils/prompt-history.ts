@@ -13,15 +13,18 @@ export const PROMPT_HISTORY_LIMIT = 100;
  */
 export function collectPromptHistory(entries: readonly ChatEntry[]): string[] {
   const out: string[] = [];
-  for (const entry of entries) {
+  // Adjacent repeats collapse to the same text in either direction.
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
     if (entry.kind !== "user") continue;
     if (entry.origin !== undefined || entry.injectHint === "sub-agent") continue;
     const text = stripMarkers(entry.text);
     if (!text) continue;
     if (out[out.length - 1] === text) continue;
     out.push(text);
+    if (out.length === PROMPT_HISTORY_LIMIT) break;
   }
-  return out.length > PROMPT_HISTORY_LIMIT ? out.slice(out.length - PROMPT_HISTORY_LIMIT) : out;
+  return out.reverse();
 }
 
 export interface PromptHistoryCursor {

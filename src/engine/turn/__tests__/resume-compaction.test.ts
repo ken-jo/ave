@@ -78,6 +78,19 @@ describe("first send after opening a large session without a summary", () => {
     }
   });
 
+  it("keeps every Latin-1 pair exact across scratch tails and switches back to wide rows", () => {
+    const count = resumeTokenCounter();
+    const pairs = Array.from({ length: 65536 }, (_, i) => String.fromCharCode(i & 255, i >>> 8)).join("");
+    for (const extra of ["", "A", "1!", "é7!", "aĀ", "한", "🌆", "\ud800"]) {
+      const text = pairs + extra;
+      expect(count(text)).toBe(estimateTokens(text));
+      for (let n = 65528; n <= 65543; n++) {
+        const slice = pairs.slice(0, n) + extra;
+        expect(count(slice)).toBe(estimateTokens(slice));
+      }
+    }
+  });
+
   it("only prunes by a lower bound across all UTF-16 units", () => {
     let smallest = Infinity;
     for (let code = 0; code <= 0xffff; code++) {

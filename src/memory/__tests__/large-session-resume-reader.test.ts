@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +25,7 @@ it("replays original rows and byte offsets across split Unicode, BOM, CRLF and u
   const end = { role: "user", content: [{ type: "text", text: "next" }], meta: { withinTurn: true } };
   const file = fixture(first + middle + JSON.stringify(end));
   const input = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
+  expect(input.digest).toBe(createHash("sha256").update(first + middle + JSON.stringify(end)).digest("hex"));
   expect(input.count).toBe(3);
   expect(input.recentTurnStarts).toEqual([0]);
   for (let pass = 0; pass < 2; pass++) {
@@ -35,6 +37,26 @@ it("replays original rows and byte offsets across split Unicode, BOM, CRLF and u
       { row: end, start: Buffer.byteLength(first + middle) },
     ]);
   }
+});
+
+it("rejects a premature EOF even if the bytes read form a complete transcript", async () => {
+  const file = fixture(first);
+  const fd = await files.openReadOnlyFile(file);
+  const open = vi.spyOn(files, "openReadOnlyFile").mockResolvedValueOnce(fd);
+  // Omit only the final newline. The last row still parses, and the file version stays unchanged.
+  const buffer = Buffer.from(new SharedArrayBuffer(first.length));
+  buffer.write(first);
+  const reads = vi.spyOn(fd, "read")
+    .mockResolvedValueOnce({ bytesRead: first.length - 1, buffer })
+    .mockResolvedValueOnce({ bytesRead: 0, buffer });
+  try {
+    await expect(inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal))
+      .rejects.toThrow("Incomplete transcript digest");
+  } finally {
+    reads.mockRestore();
+    open.mockRestore();
+  }
+  expect(fd.fd).toBe(-1);
 });
 
 it("retains exactly the last stored boundary and its original suffix", async () => {
@@ -55,6 +77,7 @@ it("preserves bytes across reused read buffers and a row spanning three chunks",
   const middle = JSON.stringify({ role: "assistant", content });
   const file = fixture(`${first}${middle}\n${first}`);
   const scan = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
+  expect(scan.digest).toBe(createHash("sha256").update(`${first}${middle}\n${first}`).digest("hex"));
   const rows: Array<{ row: unknown; start: number }> = [];
   await scan.source(item => rows.push(item));
   expect(rows).toEqual([

@@ -103,6 +103,13 @@ describe("createDlpSafeUuid", () => {
 });
 
 describe("dlpSafeCandidate", () => {
+  it("still rejects email and numeric matches between plain identifiers", () => {
+    const plain = `row-${"ab".repeat(16)}`;
+    expect(maskSensitiveData(plain).detections).toEqual([]);
+    const draws = [`${plain}@example.test`, UNSAFE_UUID, plain];
+    expect(dlpSafeCandidate(i => draws[i] ?? null, 3)).toBe(plain);
+  });
+
   it("returns the first draw the scanner accepts", () => {
     const draws = vi.fn()
       .mockReturnValueOnce(UNSAFE_UUID)

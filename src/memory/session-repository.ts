@@ -1,5 +1,6 @@
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
+import { hash } from "node:crypto";
 import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -526,15 +527,17 @@ function isValidA2AWireMetadataId(id: unknown): id is string {
 const LEGACY_ROW_ID_MAX_DLP_ATTEMPTS = 8;
 const LEGACY_ROW_ID_MAX_COLLISION_ATTEMPTS = 64;
 
+function rowIdCandidate(sessionId: string, seed: string | number, step: number): string {
+  return `row-${hash("sha256", `${sessionId}:${seed}:${step}`, "hex").slice(0, 32)}`;
+}
+
 // Derive ids for unlabelled disk rows deterministically; live in-memory rows use the separate random minter.
 export function legacyRowId(sessionId: string, index: number, taken: Pick<ReadonlySet<string>, "has">): string {
   for (let collision = 0; collision < LEGACY_ROW_ID_MAX_COLLISION_ATTEMPTS; collision += 1) {
     const candidate = dlpSafeCandidate((dlpAttempt) => {
       // Keep the candidate counter flat so existing deterministic ids remain stable.
       const step = collision * LEGACY_ROW_ID_MAX_DLP_ATTEMPTS + dlpAttempt;
-      const digest = sha256Hex(`${sessionId}:${index}:${step}`)
-        .slice(0, 32);
-      return `row-${digest}`;
+      return rowIdCandidate(sessionId, index, step);
     }, LEGACY_ROW_ID_MAX_DLP_ATTEMPTS);
     // Null means every generated candidate failed DLP; another collision round cannot help.
     if (candidate === null) break;
@@ -546,7 +549,7 @@ export function legacyRowId(sessionId: string, index: number, taken: Pick<Readon
 // Recovered rows need deterministic ids so independent readers agree before persistence.
 export function derivedRowId(sessionId: string, seed: string): string {
   const candidate = dlpSafeCandidate(
-    (attempt) => `row-${sha256Hex(`${sessionId}:${seed}:${attempt}`).slice(0, 32)}`,
+    (attempt) => rowIdCandidate(sessionId, seed, attempt),
     LEGACY_ROW_ID_MAX_DLP_ATTEMPTS,
   );
   if (candidate === null) throw new Error("[derived-row-id] could not derive a redaction-safe row identity");

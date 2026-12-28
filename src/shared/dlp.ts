@@ -848,6 +848,8 @@ function maskDisplayText(
 
   for (const spec of PII_PATTERNS) {
     spec.pattern.lastIndex = 0;
+    // Avoid retrying the local part at every character of an identifier without an email separator.
+    if (spec.kind === "EMAIL" && !masked.includes("@")) continue;
     const before = masked;
     masked = masked.replace(spec.pattern, (match: string, ...rest: unknown[]): string => {
       if (spec.valid && !spec.valid(match)) return match;
