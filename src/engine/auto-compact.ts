@@ -134,12 +134,14 @@ const UNKNOWN_WIRE_ROUTE: WireEstimateRoute = { imageRoute: { kind: "conservativ
 
 /** Estimate provider-wire content, retaining unknown-route signed reasoning conservatively.
  * Display-only thought does not count; live tool images count on every API-key route. */
-export function estimateMessageTokensForWire(message: GenericMessage, route: WireEstimateRoute = UNKNOWN_WIRE_ROUTE): number {
+export function estimateMessageTokensForWire(
+  message: GenericMessage, route: WireEstimateRoute = UNKNOWN_WIRE_ROUTE, measure = estimateTokens,
+): number {
   const { vendor, imageRoute } = route;
   if (message.role === "user") return estimateUserMessageTokens(message.content, imageRoute);
 
   // Count marked results as wire stubs while preserving their raw inspection content in memory.
-  let total = estimateTokens(serializeMessageForWireEstimate(message, vendor));
+  let total = measure(serializeMessageForWireEstimate(message, vendor));
 
   // Count sibling images only while live, using the serializer stub predicate.
   if (

@@ -35,6 +35,18 @@ export function minimumTokens(length: number): number {
   return Math.ceil(length * MIN_WEIGHT / 100) + 1;
 }
 
+/** Count a bounded UTF-16 window without rounding. The caller rounds once after all windows. */
+export function windowTokenHundredths(units: Uint16Array, length: number): number {
+  let sum = 0;
+  let i = 0;
+  for (; i + 3 < length; i += 4) {
+    sum += (WEIGHTS[units[i] ?? 0] ?? OTHER) + (WEIGHTS[units[i + 1] ?? 0] ?? OTHER)
+      + (WEIGHTS[units[i + 2] ?? 0] ?? OTHER) + (WEIGHTS[units[i + 3] ?? 0] ?? OTHER);
+  }
+  for (; i < length; i++) sum += WEIGHTS[units[i] ?? 0] ?? OTHER;
+  return sum;
+}
+
 /** What a text costs a model, about: whether a request fits, and what it will be billed. A provider's own count goes before it. */
 export function estimateTokens(text: string): number {
   let hundredths = 0;

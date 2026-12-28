@@ -13,7 +13,7 @@ import type { ConversationLoop } from "../../conversation-loop.js";
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type StreamTurnParams } from "../../llm/types.js";
 import { FallbackProvider } from "../../llm/vercel/fallback-chain.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1, withSummaryBoundary, type CompactRecapReviewer } from "../../structured-compact.js";
-import { compactLargeResume } from "../resume-compaction.js";
+import { compactLargeResume, resumeTokenCounter } from "../resume-compaction.js";
 import { projectScheduleRunHistory } from "../schedule-run-context.js";
 
 vi.mock("../compaction.js", () => ({
@@ -65,6 +65,19 @@ function resume(self: ConversationLoop, rows: GenericMessage[], signal?: AbortSi
 }
 
 describe("first send after opening a large session without a summary", () => {
+  it("measures serialized windows exactly at every UTF-16 boundary and rounds once per row", () => {
+    const count = resumeTokenCounter();
+    const allUnits = Array.from({ length: 65536 }, (_, code) => String.fromCharCode(code)).join("");
+    for (const text of [
+      allUnits, `${"한".repeat(32767)}🌆${"あ!9".repeat(11000)}`,
+      "a".repeat(32769), "남".repeat(2047), "?!".repeat(1024), "a".repeat(2049), "",
+    ]) expect(count(text)).toBe(estimateTokens(text));
+    for (let extra = 0; extra < 4; extra++) {
+      const input = JSON.stringify({ content: `${allUnits}${"안녕하세요\n🌆".repeat(20000)}${"!".repeat(extra)}` });
+      expect(count(input)).toBe(estimateTokens(input));
+    }
+  });
+
   it("only prunes by a lower bound across all UTF-16 units", () => {
     let smallest = Infinity;
     for (let code = 0; code <= 0xffff; code++) {
