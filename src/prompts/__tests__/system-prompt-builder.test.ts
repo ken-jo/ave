@@ -160,6 +160,23 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
     expect(prompt).toContain("outside");
   });
 
+  it("skips query inference on a general question but still selects pinned notes", async () => {
+    const prepareMemoryQuery = vi.fn(async () => {});
+    const builder = new SystemPromptBuilder({
+      memoryManager: makePromptMemorySource({
+        prepareMemoryQuery,
+        selectRelevantMemories: () => ({ entries: [], context: "Pinned reminder", usedTokens: 4 }),
+      }),
+      toolRegistry: new ToolRegistry(),
+    });
+    const text = "Why do stars twinkle?";
+    await builder.prepareMemoryQuery({ text, previousTurns: [] });
+    expect(prepareMemoryQuery).not.toHaveBeenCalled();
+    expect(turnContextText(builder, text, null)).toContain("Pinned reminder");
+    await builder.prepareMemoryQuery({ text: "Explain our deployment process", previousTurns: [] });
+    expect(prepareMemoryQuery).toHaveBeenCalledOnce();
+  });
+
   it("ranks memory notes against the turn's query in the turn context, not the system prompt", () => {
     const selectRelevantMemories = vi.fn((query: string) => ({
       entries: [],

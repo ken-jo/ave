@@ -1,6 +1,7 @@
 import { hostname, platform, userInfo } from "node:os";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
 import type { MemoryTurnQuery, NoteEntry, PromptMemorySource } from "../memory/memory-manager.js";
+import { shouldSkipAutomaticMemory } from "../memory/retrieval/memory-intent.js";
 import { memoryUseStoreForSessionId, type MemoryUsageRecorder } from "../memory/memory-usage-log.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
 import type { ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
@@ -161,6 +162,8 @@ export class SystemPromptBuilder {
    */
   /** Async work this turn's memory selection can use, done once before the turn's first request. */
   prepareMemoryQuery(memoryQuery: MemoryTurnQuery, signal?: AbortSignal): Promise<void> {
+    // Selection still runs to include visible pins. It needs no query vector for those.
+    if (shouldSkipAutomaticMemory(memoryQuery.text)) return Promise.resolve();
     return this.deps.memoryManager.prepareMemoryQuery(memoryQuery.text, { previousTurns: memoryQuery.previousTurns }, signal);
   }
 

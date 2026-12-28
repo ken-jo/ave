@@ -18,6 +18,7 @@ import type { TextNormalizer } from "./text-normalizer.js";
 import { memoryConcepts } from "./memory-concepts.js";
 import { TOPIC_TERMS } from "./topic-terms.js";
 import { balanceBilingualMatches } from "./bilingual-ranking.js";
+import { shouldSkipAutomaticMemory } from "./memory-intent.js";
 import { embeddingQueryText, vectorOnlyFloor } from "./long-memory-query.js";
 import {
   cosineSimilarity,
@@ -126,8 +127,6 @@ interface NoteRow {
   filename: string;
   size: number;
   mtimeMs: number;
-  indexed: number;
-  meta: string;
 }
 
 function isCorruption(error: unknown): boolean {
@@ -191,14 +190,23 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
   if (!best) return ranked;
   if (general) {
     if (candidates.size > 3) return ranked;
-    // A leading literal result on this subject needs no further expansion.
-    if (ranked[0] && candidates.has(ranked[0])) return ranked;
+    // Do not add speculative neighbors when the leading literal already
+    // covers the subject, even if another note repeats it in the body.
+    const leader = ranked[0];
+    if (leader && candidates.has(leader)) return ranked;
+    const first = leader && metas.get(leader)?.topics;
+    if (first && [...topics].every((t) => first.title.includes(t) || first.body.includes(t))
+      && !ranked.some((key) => candidates.has(key))) return ranked.slice(0, 1);
     if (ranked.length && best.overlap === 1 && !best.repeated) {
       if (!best.heading && !best.local) return ranked;
       if (ranked.some((key) => candidates.has(key))) return ranked;
     }
-    const literal = ranked.slice(0, !best.local && best.overlap > 1 ? 2 : 1);
-    return [...new Set([...literal, ...[...candidates].sort()])];
+    // Don't pay for a third translation on broad topics or expand
+    // ambiguous non-repeated suggestions past a literal match.
+    if (ranked.length >= 2 && !best.local && best.overlap > 1) return ranked.slice(0, 2);
+    if (ranked.length && !best.repeated && candidates.size > 1) return ranked.slice(0, 1);
+    if (best.local && best.repeated && best.overlap > 1 && candidates.size === 1) return [...candidates];
+    return [...new Set([...ranked.slice(0, 1), ...[...candidates].sort()])];
   }
   if (candidates.size > 2) {
     if (hasContext || ranked.some((key) => candidates.has(key))) return ranked;
@@ -215,6 +223,14 @@ function focusOnSubject(query: string, ranked: string[], metas: ReadonlyMap<stri
   const subjects = [...candidates].sort((a, b) => preferred(b) - preferred(a) || a.localeCompare(b));
   if (hasContext && !hasCurrentHit && !focused.length) return subjects;
   return [...new Set([...focused, ...ranked.slice(0, 1), ...subjects])];
+}
+
+function unmatchedPins(metas: ReadonlyMap<string, IndexedNoteMeta>, matched: readonly string[]) {
+  const seen = new Set(matched);
+  return [...metas.values()]
+    .filter((meta) => meta.pinned && !seen.has(meta.filename))
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.filename.localeCompare(right.filename))
+    .map((meta) => meta.filename);
 }
 
 export class MemoryRetrievalIndex {
@@ -250,6 +266,9 @@ export class MemoryRetrievalIndex {
       this.reconcile(db);
       const metas = this.visibleMetas(db, options.visible);
       const { current, context } = retrievalText(input);
+      if (options.pruneWeakMatches && shouldSkipAutomaticMemory(current)) {
+        return options.includeUnmatchedPinned ? unmatchedPins(metas, []) : [];
+      }
       const vectorText = this.queryProvider?.languageMargin === undefined ? context : embeddingQueryText(current, context, MAX_EMBEDDING_TEXT_CHARS);
       const queryVector = this.embeddings?.isEnabled() ? this.queryVectors.get(vectorText) : undefined;
       // Leave explicit search untouched. For very long standalone inputs,
@@ -300,12 +319,7 @@ export class MemoryRetrievalIndex {
       }
       const matched = options.substring ? [...fused, ...this.substringMatches(db, options.substring, metas, new Set(fused))] : fused;
       if (!options.includeUnmatchedPinned) return matched;
-      const seen = new Set(matched);
-      const pinned = [...metas.values()]
-        .filter((meta) => meta.pinned && !seen.has(meta.filename))
-        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.filename.localeCompare(right.filename))
-        .map((meta) => meta.filename);
-      return [...matched, ...pinned];
+      return [...matched, ...unmatchedPins(metas, matched)];
     });
   }
 
@@ -315,7 +329,7 @@ export class MemoryRetrievalIndex {
    */
   noteChanged(filename: string): void {
     this.withDb((db) => {
-      const row = db.prepare("SELECT rowid, filename, size, mtimeMs, indexed, meta FROM notes WHERE filename = ?").get(filename) as NoteRow | undefined;
+      const row = db.prepare("SELECT rowid FROM notes WHERE filename = ?").get(filename) as Pick<NoteRow, "rowid"> | undefined;
       const stat = this.statNote(filename);
       if (!stat) {
         if (row) this.removeRow(db, row.rowid, filename);
@@ -389,6 +403,9 @@ export class MemoryRetrievalIndex {
     void this.startBackfill();
     const { current, context } = retrievalText(input);
     const key = provider.languageMargin === undefined ? context : embeddingQueryText(current, context, MAX_EMBEDDING_TEXT_CHARS);
+    // Only the deterministic local provider opts into script-relative ranking.
+    // Reuse its vector, never its results. Each rank still checks scope, files and provenance.
+    if (!signal?.aborted && provider.languageMargin !== undefined && this.queryProvider === provider && this.queryVectors.has(key)) return;
     const deadline = new AbortController();
     const abort = () => deadline.abort(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
@@ -570,7 +587,7 @@ export class MemoryRetrievalIndex {
 
   /** Bring the index in line with the directory: index new and changed files, drop rows of deleted ones. */
   private reconcile(db: BetterSqlite3.Database): void {
-    const rows = new Map((db.prepare("SELECT rowid, filename, size, mtimeMs, indexed, meta FROM notes").all() as NoteRow[])
+    const rows = new Map((db.prepare("SELECT rowid, filename, size, mtimeMs FROM notes").all() as NoteRow[])
       .map((row) => [row.filename, row]));
     let names: string[];
     try {

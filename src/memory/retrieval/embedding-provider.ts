@@ -41,10 +41,11 @@ export function encodeVector(vector: Float32Array): Buffer {
   return Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
 }
 
+/** Borrow the row's bytes for immediate scoring only. An unaligned slice needs one aligned copy. */
 export function decodeVector(blob: Buffer, dimensions: number): Float32Array {
   if (blob.byteLength !== dimensions * 4) throw new Error(`memory vector has ${blob.byteLength} bytes, expected ${dimensions * 4}`);
-  // Copy so the vector does not alias the driver's buffer, and so its offset is float32-aligned.
-  return new Float32Array(new Uint8Array(blob).buffer.slice(0));
+  if (blob.byteOffset % Float32Array.BYTES_PER_ELEMENT !== 0) return new Float32Array(new Uint8Array(blob).buffer);
+  return new Float32Array(blob.buffer, blob.byteOffset, dimensions);
 }
 
 export function cosineSimilarity(left: Float32Array, right: Float32Array): number {
