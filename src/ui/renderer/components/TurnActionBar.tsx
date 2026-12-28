@@ -24,6 +24,7 @@ export function TurnActionBar({
   vendor,
   isStarred,
   copyText,
+  index = 0,
   actions,
 }: {
   /**
@@ -43,62 +44,41 @@ export function TurnActionBar({
   /** Plain text of this turn's assistant message (the same cleaned text the user sees rendered). When provided, a leading
    * Copy button writes it to the clipboard. Omitted in view-mode / when there is nothing to copy. */
   copyText?: string;
-  actions?: { onRetry?: () => void; onFork?: () => void; onToggleStar?: () => void };
+  index?: number;
+  actions?: { onRetry?: () => void; onFork?: (index: number) => void; onToggleStar?: (index: number) => void };
 }) {
   const { t, locale } = useTranslation();
   const { copied, copy } = useCopyFlash();
   const copyConfirm = useToggleConfirm(copied);
   const starConfirm = useToggleConfirm(isStarred === true);
-  const handleCopy = () => copy(copyText ?? "");
+  const { onRetry, onFork, onToggleStar } = actions ?? {};
 
-  // The shared formatter, so this label reads the same clock as every other time in the transcript.
-  const timestampLabel = useMemo(() => formatHhMm(timestamp, locale), [timestamp, locale]);
-
-  return (
-    <div className="flex items-center gap-1 text-micro text-muted-foreground mt-0.5 px-3">
-      {timestampLabel ? <span className="shrink-0">{timestampLabel}</span> : null}
-      {turnSummary ? <TokenCostBadge {...turnSummary} pricing={pricing} vendor={vendor} /> : null}
-      <div className="flex-1" />
-      {copyText ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className={copied ? `${ACTION_SIZE} text-success` : ACTION_CLASS}
-              title={t("turnActionBar.copyButton")}
-              aria-label={t("turnActionBar.copyButton")}
-              onClick={handleCopy}
-            >
-              {copied ? (
-                <Check className={`h-3 w-3 ${copyConfirm ? CONFIRM_CLASS : ""}`} />
-              ) : (
-                <Copy key="off" className="h-3 w-3" />
-              )}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t("turnActionBar.copyButton")}</TooltipContent>
-        </Tooltip>
-      ) : null}
-      {actions?.onRetry && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className={ACTION_CLASS}
-              title={t("turnActionBar.retryButton")}
-              onClick={actions.onRetry}
-            >
-              <RefreshCw className="h-3 w-3" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t("turnActionBar.retryButton")}</TooltipContent>
-        </Tooltip>
-      )}
-      {actions?.onFork && (
+  // Streaming toggles retry on every answer. Keep the other tooltips stable.
+  const copyButton = useMemo(() => copyText ? (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={copied ? `${ACTION_SIZE} text-success` : ACTION_CLASS}
+          title={t("turnActionBar.copyButton")}
+          aria-label={t("turnActionBar.copyButton")}
+          onClick={() => copy(copyText)}
+        >
+          {copied ? (
+            <Check className={`h-3 w-3 ${copyConfirm ? CONFIRM_CLASS : ""}`} />
+          ) : (
+            <Copy key="off" className="h-3 w-3" />
+          )}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{t("turnActionBar.copyButton")}</TooltipContent>
+    </Tooltip>
+  ) : null, [copyText, copy, copied, copyConfirm, t]);
+  const messageActions = useMemo(() => (
+    <>
+      {onFork && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -107,7 +87,7 @@ export function TurnActionBar({
               size="icon"
               className={ACTION_CLASS}
               aria-label={t("turnActionBar.forkButton")}
-              onClick={actions.onFork}
+              onClick={() => onFork(index)}
             >
               <GitBranch className="h-3 w-3" />
             </Button>
@@ -115,7 +95,7 @@ export function TurnActionBar({
           <TooltipContent>{t("turnActionBar.forkButton")}</TooltipContent>
         </Tooltip>
       )}
-      {actions?.onToggleStar && (
+      {onToggleStar && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -126,7 +106,7 @@ export function TurnActionBar({
               className={ACTION_CLASS}
               aria-label={t("turnActionBar.starButton")}
               aria-pressed={isStarred === true}
-              onClick={actions.onToggleStar}
+              onClick={() => onToggleStar(index)}
             >
               <Pin className={`h-3 w-3 ${isStarred ? "fill-emphasis text-emphasis" : ""} ${starConfirm ? CONFIRM_CLASS : ""}`} />
             </Button>
@@ -134,6 +114,36 @@ export function TurnActionBar({
           <TooltipContent>{t(isStarred ? "turnActionBar.unstarButton" : "turnActionBar.starButton")}</TooltipContent>
         </Tooltip>
       )}
+    </>
+  ), [index, isStarred, onFork, onToggleStar, starConfirm, t]);
+
+  // The shared formatter, so this label reads the same clock as every other time in the transcript.
+  const timestampLabel = useMemo(() => formatHhMm(timestamp, locale), [timestamp, locale]);
+
+  return (
+    <div className="flex items-center gap-1 text-micro text-muted-foreground mt-0.5 px-3">
+      {timestampLabel ? <span className="shrink-0">{timestampLabel}</span> : null}
+      {turnSummary ? <TokenCostBadge {...turnSummary} pricing={pricing} vendor={vendor} /> : null}
+      <div className="flex-1" />
+      {copyButton}
+      {onRetry && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={ACTION_CLASS}
+              title={t("turnActionBar.retryButton")}
+              onClick={() => onRetry()}
+            >
+              <RefreshCw className="h-3 w-3" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t("turnActionBar.retryButton")}</TooltipContent>
+        </Tooltip>
+      )}
+      {messageActions}
     </div>
   );
 }

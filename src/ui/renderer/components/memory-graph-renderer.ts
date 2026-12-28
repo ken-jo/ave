@@ -1,4 +1,4 @@
-import { Graph } from '@cosmos.gl/graph';
+import type { Graph } from '@cosmos.gl/graph';
 import type { GraphSnapshot, MemoryMapSource } from '../../../shared/memory-map.js';
 
 export const MEMORY_SOURCE_TOKENS: Record<MemoryMapSource, string> = Object.freeze({ user: 'chart-1', assistant: 'chart-2', import: 'chart-3', capture: 'chart-4', unknown: 'chart-5' });
@@ -85,7 +85,10 @@ export function createMemoryGraph(container: HTMLDivElement, callbacks: MemoryGr
       publishLabels();
     } catch { handleFailure(); }
   };
-  try {
+  // Only a mounted map needs WebGL. Updates received while loading are captured by paint().
+  async function initialize() {
+    const { Graph } = await import(/* webpackChunkName: "memory-map-graph" */ '@cosmos.gl/graph');
+    if (disposed || failed) return;
     graph = new Graph(container, {
       enableSimulation: false, enableSimulationDuringZoom: false, enableDrag: false,
       rescalePositions: false, transitionDuration: 0, fitViewOnInit: false,
@@ -101,8 +104,10 @@ export function createMemoryGraph(container: HTMLDivElement, callbacks: MemoryGr
       onPointMouseOut: () => { if (!disposed && !failed) { hovered = null; callbacks.onHover(null); paint(); } },
       onZoom: () => { if (!disposed && !failed) { callbacks.onHover(null); publishLabels(); } },
     });
-    void graph.ready.then(() => { if (!disposed && !failed) { ready = true; paint(); } }).catch(handleFailure);
-  } catch { handleFailure(); }
+    await graph.ready;
+    if (!disposed && !failed) { ready = true; paint(); }
+  }
+  void initialize().catch(handleFailure);
   const themeObserver = new MutationObserver(paint);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
   const resizeObserver = new ResizeObserver(publishLabels);

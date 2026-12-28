@@ -11,7 +11,9 @@ export function formatTokens(n: number): string {
 /** Use locale grouping with the same invalid-count clamp as compact formatting. */
 export function formatTokensExact(n: number | null | undefined): string {
   if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return "0";
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(n);
+  // Counts are positive. Round first so the runtime can reuse its default
+  // locale formatter without constructing a new one on every stream update.
+  return Math.round(n).toLocaleString();
 }
 
 /** Widen precision below a cent and group USD thousands in en-US. */
