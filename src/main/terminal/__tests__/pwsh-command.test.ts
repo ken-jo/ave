@@ -16,6 +16,19 @@ const editor = marker(`P;Cwd=D:\\project;Keys=emacs;Paste=0;NotFound=0;Edit=0;B=
   + `${marker("A")}\x1b]133;B;${prompt}\x07`;
 
 describe("Windows PowerShell private editor", () => {
+  it("distinguishes a console repaint after prompt end from an actual keystroke", () => {
+    const blocks = new TerminalBlockTracker({ nonce, marksPromptEnd: true, pwsh: true });
+    blocks.recordOutput(editor);
+    blocks.recordOutput("\r\x1b[2KPS D:\\project> ");
+    expect(blocks.userInputGeneration()).toBe(0);
+    expect(blocks.promptState()).toBe("ready");
+    blocks.recordInput("x");
+    expect(blocks.promptState()).toBe("pending-input");
+    const posix = new TerminalBlockTracker({ nonce, marksPromptEnd: true });
+    posix.recordOutput(editor.replace("Paste=0", "Paste=1") + "user text");
+    expect(posix.promptState()).toBe("pending-input");
+  });
+
   it("keeps the ticket out of the view and bounds it to the authenticated prompt", () => {
     const blocks = new TerminalBlockTracker({ nonce, marksPromptEnd: true, pwsh: true });
     expect(blocks.recordOutput(editor)).not.toContain(ticket);
@@ -101,6 +114,13 @@ it.runIf(process.platform === "win32" && !!process.env.AVE_TEST_PWSH)("inserts a
     expect(blocks.reportedShellPid()).toBe(pty.pid);
     await vi.waitFor(() => expect(blocks.get(2)?.exitCode).toBe(0), { timeout: 4000 });
     expect(writes).toEqual(["\x1b[24~", "\x1b[24~"]);
+    // Simulate text already in the line editor but not seen on the normal app input path.
+    // A display echo alone cannot establish that the editor is empty.
+    await vi.waitFor(() => expect(blocks.promptState()).toBe("ready"));
+    pty.write("pending");
+    await vi.waitFor(() => expect(blocks.editLineText()).toContain("pending"));
+    expect((await run("Write-Output never")).ok).toBe(false);
+    expect(blocks.list()).toHaveLength(2);
   } finally {
     pty.kill();
     await exit;

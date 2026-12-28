@@ -379,7 +379,10 @@ export class TerminalBlockTracker {
       // A line editor the shell reported as taking no paste stays that way for the whole prompt, so say so before anything the user may still be doing: zsh
       // reports Paste=0 while a right-hand prompt (RPROMPT) is set, whose text follows B and would otherwise read as typing forever.
       if (this.editor !== null && !this.editor.bracketedPaste && !this.pwshEditor) return "no-bracketed-paste";
-      if (this.echo.text().trim() !== "" || this.inputSincePromptEnd) return "pending-input";
+      // A Windows pane resize can replay the prompt as text after B without any keystroke.
+      // Only the dedicated PSReadLine handler proves an empty buffer before receiving the
+      // approved line. Keep actual user input, the quiet window and all POSIX echo checks.
+      if (this.inputSincePromptEnd || (!this.pwshEditor && this.echo.text().trim() !== "")) return "pending-input";
       if (this.lastInputAt !== null && this.now() - this.lastInputAt < USER_INPUT_QUIET_MS) return "pending-input";
       if (!this.editor || !this.editor.bracketedPaste && !this.pwshEditor) return "no-bracketed-paste";
       if (this.editor.keys !== "emacs") return "vi-editing-mode";
