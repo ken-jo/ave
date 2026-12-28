@@ -7,6 +7,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { ChevronDown, Plus } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
+import { Kbd } from "../../../components/ui/kbd.js";
 import { useTranscriptView } from "../state/transcript-view.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./Composer.js";
@@ -709,7 +710,7 @@ function SideChatSession({
           <label className="mb-1.5 flex items-center gap-2 text-dense text-muted-foreground">
             <input type="checkbox" aria-label={t("sideChat.terminalCommandImmediate")} checked={terminalMode === "immediate"} onChange={toggleTerminalInput} />
             {t("sideChat.terminalCommandImmediate")}
-            {terminalInputHint && <kbd className="ml-auto text-tiny">{terminalInputHint}</kbd>}
+            {terminalInputHint && <Kbd size="text" className="ml-auto">{terminalInputHint}</Kbd>}
           </label>
         )}
         <ComposerContextNotice percent={contextOverflowPct} autoCompactEnabled={runtime?.autoCompactEnabled} />

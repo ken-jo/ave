@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { createServer, type Socket } from "node:net";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
+import { hostExecutable } from "../host-resources.js";
 import { forceKillManagedChildProcess, spawnManaged } from "../managed-child-processes.js";
 import type { PromptTypingTarget, TypeTerminalCommandResult } from "./pty-manager.js";
 import { isPwshEditorCommand } from "../../shared/terminal-command-text.js";
@@ -13,7 +14,7 @@ export function pwshOwnsConsole(pid: number): Promise<boolean> {
   if (process.platform !== "win32") return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
     const entry = createRequire(import.meta.url).resolve("node-pty/lib/conpty_console_list_agent.js");
-    const child = spawnManaged(process.execPath, [entry, String(pid)], {
+    const child = spawnManaged(hostExecutable(), [entry, String(pid)], {
       env: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" }), stdio: ["ignore", "ignore", "ignore", "ipc"],
     }, { label: "terminal-console-check" });
     let alone = false;
