@@ -13,7 +13,7 @@ const HOST_DISCLOSURE_MAX_CHARS = 96 * 1024;
 const MAX_RETAINED_DISCLOSURES = 8;
 
 /** Why an agent lease ended early. `turn-ended`: the user's turn that asked for the command is over, so nothing may still be disclosed to it. */
-export type HostLeaseRevocation = "user-input" | "take-over" | "stop" | "purpose" | "binding" | "turn-ended" | "closed";
+export type HostLeaseRevocation = "user-input" | "take-over" | "stop" | "purpose" | "binding" | "turn-ended" | "closed" | "editor-unconfirmed";
 
 /** The output one approved command disclosed to the conversation that requested it. */
 export interface HostTerminalDisclosure {
@@ -79,8 +79,15 @@ export class HostTerminalControl {
   private readonly disclosures: MutableDisclosure[] = [];
   private readonly listeners = new Set<(state: HostTerminalControlState) => void>();
 
-  /** `agentInput`: whether this shell can take agent typing at all (integrated zsh or bash); the strip says so when it cannot. */
-  constructor(private readonly agentInput: HostTerminalAgentInput) {}
+  /** `agentInput`: whether the current shell can take agent input. */
+  constructor(private agentInput: HostTerminalAgentInput) {}
+
+  setPwshEditorReady(ready: boolean): void {
+    const input = ready ? "supported" : "powershell";
+    if (input === this.agentInput) return;
+    this.agentInput = input;
+    this.changed();
+  }
 
   state(): HostTerminalControlState {
     return {

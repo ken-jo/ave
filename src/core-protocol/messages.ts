@@ -584,7 +584,7 @@ export interface TerminalRuleVersion {
 
 /** The shell, directory and control an approved command was sealed to. */
 export interface TerminalTypeTarget extends TerminalTarget {
-  readonly shell: "zsh" | "bash";
+  readonly shell: "zsh" | "bash" | "pwsh";
   readonly cwd: string;
   readonly physicalCwd: string;
   readonly cwdDevice: string;

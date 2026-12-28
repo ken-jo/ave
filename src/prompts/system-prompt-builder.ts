@@ -73,6 +73,7 @@ export interface SystemPromptBuilderDeps {
   /** Pull active-session card context at next prompt build; slot writes must never start turns. */
   getAppModelContext?: (sessionId: string) => string;
   getBrowserPaneGuidance?: (sessionId: string) => string;
+  getTerminalPaneGuidance?: (sessionId: string) => string;
   /** Render approved-server instructions as untrusted metadata through callbacks, without importing network layers. */
   mcpServerGuidanceProvider?: () => Array<{ serverId: string; instructions: string }>;
   /** The project instructions come from the project folder alone, not from a repository around it. */
@@ -211,7 +212,7 @@ export class SystemPromptBuilder {
     for (const [key, text] of onDemand.skills) keyed(key, text);
     keyed("mcpServerGuidance", this.renderMcpServerGuidance());
     keyed("appContext", this.renderAppContext());
-    keyed("browserPane", this.renderBrowserPane());
+    this.addPaneGuidance(keyed);
     for (const [key, text] of this.shownToolItems()) keyed(key, text);
     for (const [key, text] of onDemand.toolCatalog) keyed(key, text);
     keyed("pluginCatalog", this.renderPluginCatalog());
@@ -331,14 +332,18 @@ export class SystemPromptBuilder {
     return this.deps.getAppModelContext(sid);
   }
 
-  /** The browser pane's state, while the browser tool is in scope. */
-  private renderBrowserPane(): string {
+  /** Freeze changes on the user row. The shared tool schema and earlier request bytes stay unchanged. */
+  private addPaneGuidance(keyed: (key: string, text: string) => void): void {
     const sid = this.activeSessionId;
-    const { getBrowserPaneGuidance } = this.deps;
-    if (!sid || !getBrowserPaneGuidance) return "";
-    if (!this.scopedToolSchemas().some((schema) => schema.name === BROWSER_TOOL.execute)
-      && !(this.toolScope && this.deps.toolRegistry.getHeldBackDefinition(BROWSER_TOOL.execute, this.toolScope))) return "";
-    return getBrowserPaneGuidance(sid);
+    if (!sid || (!this.deps.getBrowserPaneGuidance && !this.deps.getTerminalPaneGuidance)) return;
+    const tools = this.scopedToolSchemas();
+    if (this.deps.getBrowserPaneGuidance && (tools.some((schema) => schema.name === BROWSER_TOOL.execute)
+      || (this.toolScope && this.deps.toolRegistry.getHeldBackDefinition(BROWSER_TOOL.execute, this.toolScope)))) {
+      keyed("browserPane", this.deps.getBrowserPaneGuidance(sid));
+    }
+    if (this.deps.getTerminalPaneGuidance && tools.some((tool) => tool.source === "builtin" && tool.name === "terminal_run")) {
+      keyed("terminalPane", this.deps.getTerminalPaneGuidance(sid));
+    }
   }
 
   /** The builtins that are not in the tool list. The run alone decides them, so this text stays the same in a conversation. */

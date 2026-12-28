@@ -334,12 +334,7 @@ export async function authorizeToolInvocation(
     const shellDialect = isCanonicalBashTool(tool)
       ? "bash" as const
       : isCanonicalPowerShellTool(tool) ? "powershell" as const : undefined;
-    // A command typed into the user's terminal is judged as a bash command
-    // in the directory that terminal's shell reported — the one sealed into
-    // its approval scope before this decision (terminal-run.ts). Only zsh and
-    // bash terminals are typed into, and the command text refuses everything
-    // they read differently from bash (terminal-command-text.ts), so the words
-    // the rules match are the words the shell runs.
+    // Select the dialect from the terminal's sealed shell, never the model's arguments.
     const shellRuleSubject = shellDialect !== undefined && typeof finalInput.command === "string"
       ? {
           kind: "shell" as const,
@@ -351,7 +346,7 @@ export async function authorizeToolInvocation(
           ),
         }
       : hostTerminalScope !== undefined && typeof finalInput.command === "string"
-        ? { kind: "shell" as const, dialect: "bash" as const, command: finalInput.command, cwd: hostTerminalScope.physicalCwd,
+        ? { kind: "shell" as const, dialect: hostTerminalScope.shell === "pwsh" ? "powershell" as const : "bash" as const, command: finalInput.command, cwd: hostTerminalScope.physicalCwd,
             hostTerminal: { shell: hostTerminalScope.shell, cwd: hostTerminalScope.physicalCwd } }
         : undefined;
     const shellExecution = shellDialect !== undefined && hostShellExecutionPlan !== undefined

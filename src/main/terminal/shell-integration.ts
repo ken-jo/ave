@@ -12,6 +12,7 @@
 // Unknown shells use Enter-split heuristics; line arrays keep shell expansions out of JavaScript interpolation.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { pwshEditorHooks } from "./pwsh-editor.js";
 
 export type IntegratedShell = "zsh" | "bash" | "fish";
 
@@ -345,8 +346,7 @@ export const PWSH_PROFILE_STARTUP = [
 ].join("\n");
 
 /** pwsh prompt hooks: authenticated D, P (cwd, edit mode, Paste=0, Pid, prompt token), A and B around the user's own prompt, and C from the Enter
- * key while Enter is still PSReadLine's AcceptLine. PSReadLine documents no bracketed paste, so the prompt always reports Paste=0 and agent typing
- * refuses it (`no-bracketed-paste`); markers still attest prompts, directories and exits for the user's own command blocks. */
+ * key while Enter is still PSReadLine's AcceptLine. A separate private Windows editor can attest an empty line without bracketed paste. */
 export function generatePwshHostHooks(): string {
   return [
     "if (-not $global:__ave_nonce) { return }",
@@ -358,6 +358,7 @@ export function generatePwshHostHooks(): string {
     "  }",
     "  $out.ToString()",
     "}",
+    pwshEditorHooks(process.pid),
     "$global:__ave_user_prompt = $function:prompt",
     "function global:prompt {",
     "  $ok = $?",
@@ -370,7 +371,18 @@ export function generatePwshHostHooks(): string {
     "  $keys = 'emacs'",
     "  try { if ((Get-PSReadLineOption).EditMode -eq 'Vi') { $keys = 'vi' } } catch { }",
     "  $cwd = __ave_encode $executionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath",
-    "  $head = \"$e]133;D;$status;$n$bel$e]133;P;Cwd=$cwd;Keys=$keys;Paste=0;NotFound=0;Edit=0;B=$token;Pid=$PID;$n$bel$e]133;A;$n$bel\"",
+    "  $global:__ave_ticket = $null",
+    "  $global:__ave_prompt = $token",
+    "  $global:__ave_dir = $executionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath",
+    "  if ($global:__ave_editor -and $keys -eq 'emacs' -and $nestedPromptLevel -eq 0 -and [Environment]::CurrentDirectory -ceq $global:__ave_dir -and $executionContext.SessionState.Path.CurrentLocation.Provider.Name -eq 'FileSystem') {",
+    "    try {",
+    "      if ((Get-PSReadLineKeyHandler -Chord F12 -ErrorAction Stop).Function -eq 'AveCommand') {",
+    "        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)",
+    "        $global:__ave_ticket = -join ($bytes | ForEach-Object { $_.ToString('x2') })",
+    "      }",
+    "    } catch { }",
+    "  }",
+    "  $head = \"$e]133;D;$status;$n$bel$e]133;P;Cwd=$cwd;Keys=$keys;Paste=0;NotFound=0;Edit=0;B=$token;Pid=$PID;PS=$global:__ave_ticket;$n$bel$e]133;A;$n$bel\"",
     "  $user = if ($global:__ave_user_prompt) { & $global:__ave_user_prompt } else { \"PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) \" }",
     "  $global:LASTEXITCODE = $code",
     "  \"$head$user$e]133;B;$token$bel\"",

@@ -91,7 +91,7 @@ export interface HostTerminalApprovalBinding {
   readonly tabId: string;
   readonly terminalSessionId: string;
   readonly sessionId: string;
-  readonly shell: "zsh" | "bash";
+  readonly shell: "zsh" | "bash" | "pwsh";
   /** Canonical physical directory of the shell. */
   readonly physicalCwd: string;
   readonly cwdDevice: string;

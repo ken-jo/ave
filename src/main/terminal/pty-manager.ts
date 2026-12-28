@@ -13,6 +13,7 @@ import { buildUserTerminalEnv } from "../../tools/safe-env.js";
 import { canonicalizePathForMatch } from "../../permissions/sensitive-paths.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { TERMINAL_EDIT_LINE_QUERY } from "./shell-integration.js";
+import { pwshOwnsConsole, typePwshAtPrompt } from "./pwsh-command.js";
 import {
   readTerminalForeground,
   type TerminalForegroundOptions,
@@ -381,14 +382,15 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
     });
     let markGone!: () => void;
     const gone = new Promise<void>((resolve) => { markGone = resolve; });
+    const pwsh = process.platform === "win32" && basename(launch.command).toLowerCase() === "pwsh.exe" && !integration.integrationUnavailableReason;
     const session: TerminalSession = {
       info: { tabId, lane: "manual", terminalSessionId: randomBytes(16).toString("hex"), substrate: "host", initialCwd: cwd, currentCwd: null, cwdSource: "unavailable", shellIntegration: false, ...(integration.integrationUnavailableReason === undefined ? {} : { integrationUnavailableReason: integration.integrationUnavailableReason }) },
       pty, ownerWindowId: options.ownerWindowId ?? null,
-      blocks: new TerminalBlockTracker({ nonce: integration.nonce, marksPromptEnd: integration.marksPromptEnd }),
-      shellName: basename(launch.command), ring: [], ringBytes: 0, ringCut: false,
+      blocks: new TerminalBlockTracker({ nonce: integration.nonce, marksPromptEnd: integration.marksPromptEnd, pwsh }),
+      shellName: pwsh ? "pwsh" : basename(launch.command), ring: [], ringBytes: 0, ringCut: false,
       disposeData: () => {}, disposeExit: () => {},
       cleanupIntegration: integration.cleanup,
-      // Agent typing needs an integrated zsh or bash (bracketed paste); any other host shell says so on its strip.
+      // PowerShell has to announce its editor before it can become available on the strip.
       control: new HostTerminalControl(hostAgentInput(launch.command, integration.integrationUnavailableReason)),
       forceKillTimer: null, closing: false, exited: false, gone, markGone,
     };
@@ -396,7 +398,9 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
       if (sessions.get(key) === session) _emit("control", { tabId: session.info.tabId, lane: session.info.lane, terminalSessionId: session.info.terminalSessionId, control }, session.ownerWindowId);
     });
     const dataSub = pty.onData((chunk) => {
+      const previousPrompt = session.blocks.promptEndCount();
       const display = session.blocks.recordOutput(chunk);
+      if (pwsh && previousPrompt !== session.blocks.promptEndCount()) session.control?.setPwshEditorReady(session.blocks.currentPwshEditor() !== null);
       if (!display) return;
       pushRing(session, display);
       if (sessions.get(key) === session) _emit("data", { ...session.info, chunk: display }, session.ownerWindowId);
@@ -503,6 +507,17 @@ export function hostTerminalControlState(ref: TerminalSessionRef, ownerWindowId:
 export async function verifyHostTerminalShell(ref: TerminalSessionRef, ownerWindowId: number, reportedCwd: string): Promise<VerifyTerminalShellResult> {
   const session = hostSession(ref, ownerWindowId);
   if (!session) return { ok: false, reason: "no-terminal", message: `no running host terminal with tabId ${JSON.stringify(ref.tabId)} in this window` };
+  if (session.shellName === "pwsh" && process.platform === "win32") {
+    const editor = session.blocks.currentPwshEditor();
+    if (editor && session.blocks.reportedShellPid() === session.pty.pid && await pwshOwnsConsole(session.pty.pid)
+      && hostSession(ref, ownerWindowId) === session && session.blocks.currentPwshEditor() === editor
+      && session.blocks.currentCwd() === reportedCwd) {
+      // Only issued when the active filesystem location agrees with the process directory.
+      // The native editor checks both paths again immediately before accepting the line.
+      return { ok: true, cwd: canonicalizePathForMatch(reportedCwd) };
+    }
+    return { ok: false, reason: "cwd-unverified", message: "PowerShell could not prove an exclusive console in the approved directory" };
+  }
   return foregroundVerdict(await readTerminalForeground(session.pty.pid), session.pty.pid, session.shellName, reportedCwd);
 }
 
@@ -673,6 +688,14 @@ export async function typeHostTerminalCommand(
       onBeforeEnter: (blockId) => {
         if (!live()) throw new Error("Host terminal agent lease ended before Enter.");
         control.beginDisclosure(lease, blockId, (append) => attachLeaseOutput(session, control, lease, blockId, append));
+        if (session.shellName === "pwsh") {
+          // A lost editor or a failed final in-shell check must not leave a running lease with no authenticated block.
+          const timer = setTimeout(() => {
+            if (control.holds(lease) && !session.blocks.get(blockId)) control.revoke("editor-unconfirmed");
+          }, FRESH_PROMPT_TIMEOUT_MS);
+          timer.unref?.();
+          lease.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+        }
       },
       missing,
     },
@@ -924,6 +947,11 @@ export async function typeLineAtPrompt(
   };
   const before = check();
   if (before || !blocks) return before ?? notTyped("no-terminal", target.missing);
+  if (blocks.currentPwshEditor()) {
+    const result = await typePwshAtPrompt(target, blocks, line, safeToWrite, assertRemoteControllerBound);
+    if (result.ok) onTyped();
+    return result;
+  }
   if (!blocks.supportsEditLineQuery()) {
     return notTyped("edit-line-mismatch", "the terminal cannot confirm its editable command buffer");
   }

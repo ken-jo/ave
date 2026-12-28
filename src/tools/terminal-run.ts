@@ -15,10 +15,12 @@ import type { ApprovalMemory, ApprovalMemoryScope } from "../shared/permissions-
 import {
   MAX_TERMINAL_COMMAND_CHARS,
   MAX_TERMINAL_COMMAND_WHITESPACE_RUN,
+  isPwshEditorCommand,
   terminalCommandTextProblem,
   type TerminalCommandTextProblem,
 } from "../shared/terminal-command-text.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { literalStandalonePowerShellArgv, parsePowerShellCommand } from "../permissions/rules/powershell-exfiltration.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { t } from "../i18n/index.js";
@@ -157,7 +159,7 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
     session: TerminalSessionInfo;
     sessionId: string;
     turnId: string;
-    shell: "zsh" | "bash";
+    shell: HostTerminalCommandScope["shell"];
     cwd: string;
     physicalCwd: string;
     cwdDevice: string;
@@ -182,10 +184,15 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
       throw new Error("This pane chat's terminal is not available for agent commands (closed, restarting, or shown in the side panel). Nothing was typed.");
     }
     const shellName = deps.host.shellName(session, windowId);
-    if (shellName !== "zsh" && shellName !== "bash") {
+    if (shellName === "pwsh" && process.platform === "win32") {
+      if (!isPwshEditorCommand(input.command) || !literalStandalonePowerShellArgv(parsePowerShellCommand(input.command))) {
+        throw new Error("Use a single literal command with relative file paths in this PowerShell terminal. Choose Get-Location, Get-Date, Get-ChildItem, Get-Content, Write-Output or Start-Sleep. Nothing was typed.");
+      }
+    } else if (shellName !== "zsh" && shellName !== "bash") {
       throw new Error(`terminal ${tabId} runs ${JSON.stringify(shellName ?? "an unknown shell")}; agent commands need zsh or bash with shell integration. Nothing was typed.`);
     }
     const tracker = getWindowTerminalBlockTracker(session, windowId);
+    if (shellName === "pwsh" && !tracker?.currentPwshEditor()) throw new Error("PowerShell has not confirmed a private PSReadLine editor at this prompt. Nothing was typed.");
     if (!tracker) throw new Error(`terminal ${tabId} is no longer open; nothing was typed`);
     const state = tracker.promptState();
     if (state === "no-shell-integration" || state === "shell-starting") {

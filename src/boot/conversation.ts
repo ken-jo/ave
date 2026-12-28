@@ -20,6 +20,7 @@ import type { BashAstValidator } from "../main/bash-ast-validator.js";
 import type { PluginRuntime } from "../plugins/runtime.js";
 import { SystemPromptBuilder } from "../prompts/system-prompt-builder.js";
 import { browserTabRegistry } from "../main/browser/browser-tab-registry.js";
+import { hostTerminalControlState, hostTerminalSession, hostTerminalShellName } from "../main/terminal/pty-manager.js";
 import { t } from "../i18n/index.js";
 import { browserCodeHolderUnavailableReason } from "../main/browser/browser-code-holder-admission.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
@@ -63,6 +64,7 @@ export function createSystemPromptBuilder(opts: {
   /** Main-chat card context only; omitted by routine and side-chat builders. */
   getAppModelContext?: (sessionId: string) => string;
   getBrowserPaneGuidance?: (sessionId: string) => string;
+  getTerminalPaneGuidance?: (sessionId: string) => string;
   /** Discovery instructions are inert, untrusted context; only main chat wires them. */
   mcpServerGuidanceProvider?: () => Array<{ serverId: string; instructions: string }>;
   /** Only builders on the user's memory store (main, routine) record injected memories; side chat has its own store. */
@@ -82,6 +84,7 @@ export function createSystemPromptBuilder(opts: {
     getAvailableSkills,
     getAppModelContext,
     getBrowserPaneGuidance,
+    getTerminalPaneGuidance: opts.getTerminalPaneGuidance,
     mcpServerGuidanceProvider,
   });
 }
@@ -340,6 +343,7 @@ export function createSideChatConversationLoop(
     pluginRuntime: deps.pluginRuntime,
     ...(paneWindowId === undefined ? {} : {
       getBrowserPaneGuidance: (sessionId) => browserPaneGuidance(paneWindowId, sessionId),
+      getTerminalPaneGuidance: (sessionId) => terminalPaneGuidance(paneWindowId, sessionId),
     }),
   });
   // Persist side-chat turns separately; side chat does not drive idle refresh.
@@ -367,6 +371,15 @@ export function createSideChatConversationLoop(
     // Rail and pane chats share storage but cannot load sessions held by another view.
     ...(deps.sessionHeldElsewhere ? { sessionHeldElsewhere: deps.sessionHeldElsewhere } : {}),
   });
+}
+
+function terminalPaneGuidance(windowId: number, sessionId: string): string {
+  if (process.platform !== "win32") return "";
+  const surface = browserTabRegistry.conversationSurface(windowId, sessionId);
+  if (surface?.kind !== "terminal" || browserTabRegistry.surfacePlacement(windowId, surface.tabId) !== "workspace") return "";
+  const session = hostTerminalSession(surface.tabId, windowId);
+  if (!session || hostTerminalShellName(session, windowId) !== "pwsh" || hostTerminalControlState(session, windowId)?.agentInput !== "supported") return "";
+  return t("be_terminalRun.pwshPane");
 }
 
 function browserPaneGuidance(windowId: number, sessionId: string): string {

@@ -213,7 +213,7 @@ export type ApprovalMemoryScope =
       readonly sessionId: string;
       /** The user-typed turn of that conversation that asked; the approval, the typing and the output belong to it alone. */
       readonly turnId: string;
-      readonly shell: "zsh" | "bash";
+      readonly shell: "zsh" | "bash" | "pwsh";
       /** The directory the shell's markers reported, and the same directory as the operating system resolves it. */
       readonly cwd: string;
       readonly physicalCwd: string;
