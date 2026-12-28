@@ -17,8 +17,18 @@ const KANA = 70;
 const DIGIT_OR_SIGN = 70;
 const OTHER = 25;
 const MIN_WEIGHT = Math.min(HANGUL, IDEOGRAPH, KANA, DIGIT_OR_SIGN, OTHER);
-/** By character code, so that Latin text costs one lookup a character. */
-const ASCII = Uint8Array.from({ length: 128 }, (_, c) => /[!-@[-`{-~]/.test(String.fromCharCode(c)) ? DIGIT_OR_SIGN : OTHER);
+// A single 64 KiB lookup covers every UTF-16 code unit, including each
+// surrogate separately. The estimator rounds once for the whole string.
+const WEIGHTS = new Uint8Array(0x10000).fill(OTHER);
+WEIGHTS.set(Uint8Array.from({ length: 128 }, (_, c) => /[!-@[-`{-~]/.test(String.fromCharCode(c)) ? DIGIT_OR_SIGN : OTHER));
+WEIGHTS.fill(HANGUL, 0x1100, 0x1200);
+WEIGHTS.fill(HANGUL, 0x3130, 0x3190);
+WEIGHTS.fill(HANGUL, 0xac00, 0xd7a4);
+WEIGHTS.fill(KANA, 0x3040, 0x3100);
+WEIGHTS.fill(IDEOGRAPH, 0x3000, 0x3040);
+WEIGHTS.fill(IDEOGRAPH, 0x3400, 0xa000);
+WEIGHTS.fill(IDEOGRAPH, 0xf900, 0xfb00);
+WEIGHTS.fill(IDEOGRAPH, 0xff00, 0xfff0);
 
 /** Lower bound for pruning candidates only. Match estimateTokens' UTF-16 units and per-string rounding. */
 export function minimumTokens(length: number): number {
@@ -28,16 +38,13 @@ export function minimumTokens(length: number): number {
 /** What a text costs a model, about: whether a request fits, and what it will be billed. A provider's own count goes before it. */
 export function estimateTokens(text: string): number {
   let hundredths = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c < 128) hundredths += ASCII[c] ?? OTHER;
-    else if (c < 0x1100) hundredths += OTHER;
-    else if ((c >= 0xac00 && c <= 0xd7a3) || c <= 0x11ff || (c >= 0x3130 && c <= 0x318f)) hundredths += HANGUL;
-    else if (c >= 0x3040 && c <= 0x30ff) hundredths += KANA;
-    // Ideographs, and the full-width punctuation written between them.
-    else if ((c >= 0x3000 && c <= 0x303f) || (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef)) hundredths += IDEOGRAPH;
-    else hundredths += OTHER;
+  let i = 0;
+  // Long history replay spends most of its time here on large tool outputs.
+  for (; i + 3 < text.length; i += 4) {
+    hundredths += (WEIGHTS[text.charCodeAt(i)] ?? OTHER) + (WEIGHTS[text.charCodeAt(i + 1)] ?? OTHER)
+      + (WEIGHTS[text.charCodeAt(i + 2)] ?? OTHER) + (WEIGHTS[text.charCodeAt(i + 3)] ?? OTHER);
   }
+  for (; i < text.length; i++) hundredths += WEIGHTS[text.charCodeAt(i)] ?? OTHER;
   return Math.ceil(hundredths / 100) + 1;
 }
 
