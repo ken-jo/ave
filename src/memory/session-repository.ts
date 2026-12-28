@@ -1762,7 +1762,7 @@ export class SessionRepository {
             boundary.archivedHistory = {
               source: historyRevision(sessionId, version), copy: historyRevision(sessionId, snapshot), end,
             };
-            stageArchiveLink(pending, boundary.compactNum, boundary.archivedHistory, rows[0], schedules);
+            await stageArchiveLink(pending, boundary.compactNum, boundary.archivedHistory, rows[0], schedules);
           }
           validate();
           signal.throwIfAborted();

@@ -167,12 +167,28 @@ describe("large session resume", () => {
     expect(fresh.archivedHistoryBefore(id, first)).toBeUndefined();
   });
 
+  it("rechecks source identity after waiting for the archive link", async () => {
+    const { file, loop, source, requests, pending } = await fixture();
+    const write = recovery.stageArchiveLink;
+    const stage = vi.spyOn(recovery, "stageArchiveLink").mockImplementationOnce(async (...args) => {
+      await write(...args);
+      appendFileSync(file, "\n");
+    });
+    try {
+      await expect(prepareLargeResume(loop, id, new AbortController().signal)).rejects.toThrow("changed");
+    } finally { stage.mockRestore(); }
+    expect(existsSync(pending)).toBe(true);
+    expect(readFileSync(file, "utf8") === `${source}\n`).toBe(true);
+    expect(loop.getHistory().getMessages()).toEqual([]);
+    expect(requests).toHaveLength(0);
+  });
+
   it("keeps the original after cancellation between staging and replacement, then retries without reusing the snapshot", async () => {
     const { file, sessions, loop, source, rows, snapshot, pending, requests } = await fixture();
     const controller = new AbortController();
     const write = recovery.stageArchiveLink;
-    const stage = vi.spyOn(recovery, "stageArchiveLink").mockImplementation((...args) => {
-      write(...args);
+    const stage = vi.spyOn(recovery, "stageArchiveLink").mockImplementation(async (...args) => {
+      await write(...args);
       if (args[0] === pending) controller.abort();
     });
     try {

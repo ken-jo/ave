@@ -44,12 +44,13 @@ async function* transcriptBatches(path: string, version: BigIntStats, signal?: A
   const fd = await openReadOnlyFile(path);
   try {
     checkVersion(version, await fd.stat({ bigint: true }));
-    const chunk = Buffer.allocUnsafe(MIB);
+    const front = Buffer.allocUnsafe(MIB);
+    const back = Buffer.allocUnsafe(MIB);
     const decoder = new TextDecoder("utf-8", { fatal: true });
     let pending: Buffer[] = [];
     let start = 0;
     let position = 0;
-    function* rows(bytesRead: number) {
+    function* rows(chunk: Buffer, bytesRead: number) {
       const bytes = chunk.subarray(0, bytesRead);
       let from = 0;
       while (from < bytesRead || (!bytesRead && pending.length)) {
@@ -70,10 +71,19 @@ async function* transcriptBatches(path: string, version: BigIntStats, signal?: A
         start = position + from;
       }
     }
+    // Overlap one read with decoding the preceding batch. A search can stop
+    // early, so observe failures immediately and throw only on consumption.
+    const read = (chunk: Buffer, offset: number) =>
+      fd.read(chunk, 0, MIB, offset).catch((error: unknown) => ({ error }));
+    signal?.throwIfAborted();
+    let pendingRead = read(front, 0);
     while (true) {
+      const chunk = await pendingRead;
       signal?.throwIfAborted();
-      const { bytesRead } = await fd.read(chunk, 0, chunk.length, position);
-      yield rows(bytesRead);
+      if ("error" in chunk) throw chunk.error;
+      const { buffer, bytesRead } = chunk;
+      if (bytesRead) pendingRead = read(buffer === front ? back : front, position + bytesRead);
+      yield rows(buffer, bytesRead);
       if (!bytesRead) break;
       position += bytesRead;
     }

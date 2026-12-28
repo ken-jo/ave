@@ -1,8 +1,9 @@
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import * as files from "../../shared/ave-home-authority.js";
 import { inspectLargeTranscript, readLargeTranscriptRows, regularTranscript } from "../large-session-resume.js";
 
 function fixture(data: string | Buffer) {
@@ -47,6 +48,38 @@ it("retains exactly the last stored boundary and its original suffix", async () 
     { row: boundary, start: Buffer.byteLength(before) },
     { row: prompt, start: Buffer.byteLength(before + summary) },
   ]);
+});
+
+it("preserves bytes across reused read buffers and a row spanning three chunks", async () => {
+  const content = "가".repeat(800_000);
+  const middle = JSON.stringify({ role: "assistant", content });
+  const file = fixture(`${first}${middle}\n${first}`);
+  const scan = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
+  const rows = [];
+  for await (const item of scan.source()) rows.push(item);
+  expect(rows).toEqual([
+    { row: prompt, start: 0 },
+    { row: { role: "assistant", content }, start: Buffer.byteLength(first) },
+    { row: prompt, start: Buffer.byteLength(first + middle) + 1 },
+  ]);
+});
+
+it.each([false, true])("only propagates a read-ahead failure when consumed (stop early: %s)", async (stop) => {
+  const file = fixture(first);
+  const fd = await files.openReadOnlyFile(file);
+  const open = vi.spyOn(files, "openReadOnlyFile").mockResolvedValueOnce(fd);
+  const read = fd.read.bind(fd);
+  const reads = vi.spyOn(fd, "read").mockImplementationOnce(read).mockRejectedValueOnce(new Error("read failed"));
+  const reader = readLargeTranscriptRows(file, regularTranscript(file));
+  try {
+    expect((await reader.next()).value).toMatchObject({ row: prompt });
+    expect(reads).toHaveBeenCalledTimes(2);
+    if (!stop) await expect(reader.next()).rejects.toThrow("read failed");
+  } finally {
+    open.mockRestore();
+    await reader.return(undefined);
+  }
+  expect(fd.fd).toBe(-1);
 });
 
 it("permits a search to stop before damage but rejects malformed later bytes on a full scan", async () => {
