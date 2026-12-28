@@ -77,7 +77,7 @@ describe("StarredView", () => {
     );
 
     expect(container).not.toHaveTextContent("$0");
-    expect(await findByText(/로딩 중/)).toBeVisible();
+    expect(await findByText(/불러오는 중…/)).toBeVisible();
     expect(getUsageDailySummary).not.toHaveBeenCalled();
     await act(async () => failDaily(new Error("offline")));
     expect(await findByText(/비용 미정/)).toBeVisible();

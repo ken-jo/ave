@@ -1,6 +1,7 @@
 /** Diagnostics exports and log tails are redacted; map host error codes to localized messages. */
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { useCallback, useEffect, useState, useRef } from "react";
+import { CircleAlert, RotateCw } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
 import { SettingsSection } from "../components/PageShell.js";
@@ -200,6 +201,20 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
     void refreshCrashes();
   }, [refreshCrashes]);
 
+  // Keep focus on the same action as it moves between the header and the error.
+  const restoreRefreshFocus = useRef(false);
+  const refreshRef = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    if (restoreRefreshFocus.current) button.focus({ preventScroll: true });
+    return () => { restoreRefreshFocus.current = document.activeElement === button; };
+  }, []);
+  const refreshButton = (
+    <Button ref={refreshRef} data-settings-transient="true" size="sm" className="h-8 gap-1" variant="outline" onClick={() => void refreshLogs()}>
+      {logErr && <RotateCw className="size-3" aria-hidden="true" />}
+      {t("diagnosticsTab.logRefresh")}
+    </Button>
+  );
+
   return (
     <>
       {/* ── Bundle export ── */}
@@ -262,18 +277,19 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            <Button data-settings-transient="true" size="sm" className="h-8" variant="outline" onClick={() => void refreshLogs()}>
-              {t("diagnosticsTab.logRefresh")}
-            </Button>
+            {!logErr && refreshButton}
           </div>
         }
       >
-        {logErr && (
-          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive">
-            {logErr}
+        {logErr ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2">
+            <div role="alert" className="flex min-w-0 grow items-center gap-2 text-dense text-foreground">
+              <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
+              <span className="[overflow-wrap:anywhere]">{logErr}</span>
+            </div>
+            {refreshButton}
           </div>
-        )}
-        {logLines.length === 0 && !logErr ? (
+        ) : logLines.length === 0 ? (
           <EmptyState align="center" className="px-0 py-3" title={t("diagnosticsTab.logEmpty")} />
         ) : (
           <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/(--opacity-medium) p-2 text-tiny font-mono">

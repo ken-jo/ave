@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "../../../components/ui/button.js";
+import { LoadingStatus, useLoadingReveal } from "../../../components/ui/loader.js";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../../components/ui/tabs.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { MemoryDetailResult } from "../../../shared/memory-detail.js";
@@ -23,7 +24,8 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
       if (await onOpenSession?.(sessionId, messageId) === false) setOpenFailed(true);
     } catch { setOpenFailed(true); }
   };
-  if (!detail) return <p role="status" className="text-micro text-muted-foreground">{t("memorySearchPanel.loading")}</p>;
+  const phase = useLoadingReveal(!detail);
+  if (!detail || phase !== "settled") return <LoadingStatus phase={phase} label={t("memorySearchPanel.loading")} />;
   if (!detail.ok) return <p role="alert" className="text-micro text-destructive">{t("memorySearchPanel.detailFailed")}</p>;
   const origin = detail.origin;
   const usage = [...detail.usage.entries].sort((a, b) => b.at.localeCompare(a.at));

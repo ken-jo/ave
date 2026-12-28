@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, useCallback, useRef } from "react";
 import { Button } from "../../../components/ui/button.js";
+import { LoadingStatus, useLoadingReveal } from "../../../components/ui/loader.js";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card.js";
 import { Input } from "../../../components/ui/input.js";
 import { formatCost, formatTokens } from "../../../lib/cost-format.js";
@@ -86,6 +87,7 @@ export function UsageDashboard({
   const { t } = useTranslation();
   const [summary, setSummary] = useState<UsageSummaryShape | null>(null);
   const [loading, setLoading] = useState(true);
+  const loadingPhase = useLoadingReveal(loading);
   const [preset, setPreset] = useState<Preset>("30d");
   const [customFrom, setCustomFrom] = useState<string>(daysAgoKey(29));
   const [customTo, setCustomTo] = useState<string>(todayKey());
@@ -170,13 +172,13 @@ export function UsageDashboard({
     </>
   );
 
-  if (loading) {
+  if (loadingPhase !== "settled") {
     return (
       <div className="space-y-5">
         {header}
         {workspaceStats}
         {periodPicker}
-        <div className="py-6 text-center text-body-sm text-muted-foreground">{t("usageDashboard.loading")}</div>
+        <LoadingStatus phase={loadingPhase} label={t("usageDashboard.loading")} className="justify-center py-6" />
       </div>
     );
   }

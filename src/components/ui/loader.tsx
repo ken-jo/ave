@@ -47,6 +47,20 @@ export const LOADING_MIN_VISIBLE_MS = 300;
  */
 export type LoadingPhase = "waiting" | "shown" | "settled";
 
+/** Keep a busy region during the reveal delay without flashing or announcing a fast load. */
+export function LoadingStatus({ phase, label, className, ...props }: {
+  phase: LoadingPhase;
+  label: string;
+  className?: string;
+  "data-testid"?: string;
+}) {
+  return (
+    <div {...props} aria-busy="true" className={cn("flex min-h-4 items-center text-dense text-muted-foreground", className)}>
+      {phase === "shown" && <span role="status" className="flex items-center gap-2"><Loader />{label}</span>}
+    </div>
+  );
+}
+
 /**
  * When a usually-fast load shows its loading state: after the reveal delay, and then for at least the minimum time.
  *

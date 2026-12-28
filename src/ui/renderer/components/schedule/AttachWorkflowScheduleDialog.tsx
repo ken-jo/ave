@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
 import { Input } from "../../../../components/ui/input.js";
+import { NativeSelect } from "../../../../components/ui/native-select.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { RoutineRecord } from "../../../../shared/routines-types.js";
 import type { WorkflowTemplate, WorkflowTemplateRecord } from "../../../../shared/workflow-template-types.js";
@@ -23,6 +24,8 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const firstFireId = useId();
+  const templateId = useId();
+  const repeatId = useId();
 
   useEffect(() => {
     let cancelled = false;
@@ -83,16 +86,16 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
           <DialogTitle>{t("workflowSchedule.attach")}</DialogTitle>
           <DialogDescription>{t("workflowSchedule.approvalDescription")}</DialogDescription>
         </DialogHeader>
-        <label className="grid gap-1 text-body-sm">
+        <label htmlFor={templateId} className="grid gap-1 text-body-sm">
           {t("workflowSchedule.template")}
-          <select className="h-9 rounded-md border bg-background px-2" value={id} disabled={saving} onChange={event => {
+          <NativeSelect id={templateId} size="form" value={id} disabled={saving} onChange={event => {
             setRecord(null);
             setError("");
             setId(event.target.value);
           }}>
             <option value="">{t("workflowSchedule.chooseTemplate")}</option>
             {templates.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+          </NativeSelect>
         </label>
         {pin && template && (
           <div className="grid gap-1 text-body-sm">
@@ -106,14 +109,14 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
               <label htmlFor={firstFireId}>{t("workflowSchedule.firstFire")}</label>
               <Input id={firstFireId} type="datetime-local" value={at} onChange={event => setAt(event.target.value)} />
             </div>
-            <label className="grid gap-1 text-body-sm">
+            <label htmlFor={repeatId} className="grid gap-1 text-body-sm">
               {t("routinePanel.repeatLabel")}
-              <select className="h-9 rounded-md border bg-background px-2" value={repeat} onChange={event => setRepeat(event.target.value as typeof repeat)}>
+              <NativeSelect id={repeatId} size="form" value={repeat} onChange={event => setRepeat(event.target.value as typeof repeat)}>
                 <option value="none">{t("routinePanel.repeatNone")}</option>
                 <option value="daily">{t("routinePanel.repeatDaily")}</option>
                 <option value="weekly">{t("routinePanel.repeatWeekly")}</option>
                 <option value="monthly">{t("routinePanel.repeatMonthly")}</option>
-              </select>
+              </NativeSelect>
             </label>
           </>
         )}

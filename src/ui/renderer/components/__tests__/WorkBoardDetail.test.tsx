@@ -37,6 +37,17 @@ async function openDetails(api: AveApi) {
   await screen.findByTestId("work-board-detail-title");
 }
 
+it("shows a busy status while waiting for work item details", async () => {
+  const api = apiFor();
+  vi.mocked(api.getWorkBoardItem).mockImplementation(() => new Promise(() => {}));
+  render(withApprovalSurface(<WorkBoardPanel api={api} />));
+  fireEvent.click(await screen.findByTestId("work-board-card"));
+  const region = await screen.findByTestId("work-board-detail-loading");
+  expect(region.getAttribute("aria-busy")).toBe("true");
+  await waitFor(() => expect(region.querySelector('[role="status"]')?.textContent).toBe(t("workBoard.loadingLabel")));
+  expect(region.querySelector("[data-loader]")).toBeTruthy();
+});
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();

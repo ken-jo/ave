@@ -125,6 +125,9 @@ it("confirms an edited graph at its saved revision and starts the marked current
   fireEvent.change(history, { target: { value: "2" } });
   fireEvent.click(library.getByRole("button", { name: t("workflowTemplates.editVersion") }));
   expect(library.getByLabelText(t("workflowTemplates.templateName"))).toHaveFocus();
+  for (const key of ["workflowTemplates.scope", "workflowTemplates.toolScope", "workflowTemplates.gate"]) {
+    expect(library.getByRole("combobox", { name: t(key) })).toHaveAttribute("data-size", "form");
+  }
   fireEvent.click(library.getByRole("button", { name: /Summarize/ }));
   fireEvent.change(library.getByLabelText(t("workflowTemplates.gate")), { target: { value: "human" } });
   fireEvent.click(library.getByRole("button", { name: t("workflowTemplates.reviewVersion") }));

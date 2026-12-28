@@ -21,6 +21,7 @@ export interface EmptyStateAction {
  */
 export function EmptyState({
   title,
+  titleClassName,
   description,
   icon,
   action,
@@ -30,6 +31,7 @@ export function EmptyState({
   ...rest
 }: Omit<ComponentProps<"div">, "title" | "children"> & {
   title: string;
+  titleClassName?: string;
   description?: string | undefined;
   icon?: ReactNode;
   action?: EmptyStateAction | undefined;
@@ -51,11 +53,11 @@ export function EmptyState({
       {icon ? <div className="mb-2 flex text-muted-foreground" aria-hidden="true">{icon}</div> : null}
       {twoLine ? (
         <div className="flex min-w-0 flex-col gap-0.5">
-          <div className="text-body-sm font-medium text-foreground" data-empty-state-title="">{title}</div>
+          <div className={cn("text-body-sm font-medium text-foreground", titleClassName)} data-empty-state-title="">{title}</div>
           <div className="text-dense text-muted-foreground" data-empty-state-description="">{description}</div>
         </div>
       ) : (
-        <div className="text-dense text-muted-foreground" data-empty-state-title="">{title}</div>
+        <div className={cn("text-dense text-muted-foreground", titleClassName)} data-empty-state-title="">{title}</div>
       )}
       {hasActions ? (
         <div className={cn("mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5", align === "center" && "justify-center")}>

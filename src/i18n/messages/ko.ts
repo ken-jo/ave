@@ -663,9 +663,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "assistantCard.interruptedBadge": "사용자가 중지함",
   "assistantCard.interruptedByHostExitBadge": "중단됨 — Ave 종료",
   "assistantCard.restoredNoticeBadge": "지난 세션의 오류",
-  "assistantCard.retryButton": "다시 시도 (깊이: high)",
-  "assistantCard.forkButton": "분기",
-  "assistantCard.starButton": "핀 고정",
   "assistantCard.streamingPlaceholder": "응답을 작성하는 중...",
   "assistantCard.codeCopy": "복사",
   "assistantCard.codeCopied": "복사됨",
@@ -4556,7 +4553,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "memorySearchPanel.daysAgo": "{days}일 전",
   "memorySearchPanel.openChatAriaLabel": "채팅 열기: {title}",
   "memorySearchPanel.sessionFallbackTitle": "세션 {id}",
-  "memorySearchPanel.loading": "불러오는 중...",
+  "memorySearchPanel.loading": "불러오는 중…",
+  "memorySearchPanel.sortLabel": "메모리 정렬",
   "memorySearchPanel.loadFailed": "로드 실패",
   "memorySearchPanel.clickToOpen": "클릭하여 열기",
   "memorySearchPanel.clickToExpand": "클릭하여 펼치기",
@@ -7311,6 +7309,10 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // terminalFileReview
   "terminalFileReview.changed": "에이전트 변경 {count}",
+  "terminalFileReview.lastConfirmed": "마지막 확인 {count}개",
+  "terminalFileReview.refreshFailedShort": "갱신 실패",
+  "terminalFileReview.staleCount": "변경 파일, 마지막 확인 {count}개, 갱신 실패",
+  "terminalFileReview.unknownCount": "변경 파일, 갱신 실패, 건수 미상",
   "terminalFileReview.annotation": "에이전트가 수정한 파일 사용: {files}",
   "terminalFileReview.viewChanges": "변경 보기",
   "terminalFileReview.advisory": "감지는 최선 노력 방식입니다. 스크립트 경로, Makefile 레시피, package 스크립트, 로컬 bin 만 따라가며 동적 간접 참조나 추적되지 않은 하위 프로세스 쓰기는 잡지 못합니다. 명령은 차단되지 않습니다.",
@@ -7835,8 +7837,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   // turnActionBar
   "turnActionBar.copyButton": "복사",
   "turnActionBar.retryButton": "다시 시도 (깊이: high)",
-  "turnActionBar.forkButton": "분기",
+  "turnActionBar.forkButton": "대화 분기",
   "turnActionBar.starButton": "핀 고정",
+  "turnActionBar.unstarButton": "핀 고정 해제",
 
   // unifiedSearchPanel
   "unifiedSearchPanel.executionLlmSession": "LLM 세션",
@@ -7944,7 +7947,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // usageDashboard
   "usageDashboard.title": "사용량",
   "usageDashboard.description": "기간별 토큰 사용량, 비용, 모델별 누적량을 확인합니다",
-  "usageDashboard.loading": "로딩 중...",
+  "usageDashboard.loading": "불러오는 중…",
   "usageDashboard.loadError": "사용량 데이터를 불러올 수 없습니다.",
   "usageDashboard.periodSelect": "기간 선택",
   "usageDashboard.presetAll": "전체",

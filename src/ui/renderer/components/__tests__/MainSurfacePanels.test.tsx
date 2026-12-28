@@ -440,10 +440,14 @@ describe("SurfacePane", () => {
       expect(panel).toHaveClass("group-data-[panel-mode=docked]/dock:shadow-none", "group-data-[panel-mode=docked]/dock:border-s");
       expect(screen.getByTestId("surface-pane")).not.toContainElement(panel);
       expect(screen.getByTestId("pane-panel-slot")).toContainElement(panel);
+      expect(within(panel).getByTestId("pane-work-panel-tab-changes")).toHaveClass("bg-selection-plate", "shadow-(--depth-raise)", "text-foreground");
+      expect(within(panel).getByTestId("pane-work-panel-tab-chat")).not.toHaveClass("bg-selection-plate");
       expect(within(panel).getByTestId("pane-work-panel-tab-changes")).toHaveAttribute("aria-selected", "true");
       expect(within(panel).getByTestId("pane-work-panel-tab-changes")).toHaveTextContent(`${t("terminalFileReview.tab")}1`);
       expect(await within(panel).findByTestId("turn-change-detail")).toHaveTextContent("bash scripts/test.sh");
       fireEvent.click(within(panel).getByTestId("pane-work-panel-tab-chat"));
+      expect(within(panel).getByTestId("pane-work-panel-tab-chat")).toHaveClass("bg-selection-plate");
+      expect(within(panel).getByTestId("pane-work-panel-tab-changes")).not.toHaveClass("bg-selection-plate");
       expect(within(panel).queryByTestId("terminal-changes-view")).toBeNull();
       expect(within(panel).getByTestId("pane-chat")).toHaveAttribute("data-tab-id", "terminal:908");
     } finally {

@@ -2,6 +2,7 @@ import { EmptyState } from "../../../components/ui/empty-state.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
+import { Segmented } from "../../../components/ui/segmented.js";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../../../components/ui/tabs.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { ConversationSearchStatus } from "./ConversationSearchStatus.js";
@@ -517,9 +518,14 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             {noteResults.length > 0 && !loading && (
               <div className="flex items-center rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
                 <span className="flex-1 text-micro font-semibold text-muted-foreground">{t("memorySearchPanel.notesTab")}</span>
-                <div className="flex flex-wrap gap-1">
-                  {(["recent", "kind", "origin"] as const).map((value) => <button key={value} type="button" aria-pressed={sort === value} onClick={() => setSort(value)} className={`rounded border px-2 py-1 text-micro ${sort === value ? "bg-background text-foreground" : "text-muted-foreground"}`}>{t(`memorySearchPanel.sort.${value}`)}</button>)}
-                </div>
+                <Segmented
+                  aria-label={t("memorySearchPanel.sortLabel")}
+                  value={sort}
+                  onValueChange={setSort}
+                  size="sm"
+                  wrap
+                  options={(["recent", "kind", "origin"] as const).map((value) => ({ value, label: t(`memorySearchPanel.sort.${value}`) }))}
+                />
               </div>
             )}
             <div className="flex flex-1 min-h-0 min-w-0">
@@ -532,6 +538,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
                     action={{ label: t("memorySearchPanel.clearFilters"), onClick: () => { setKindFilter(null); setSourceFilter(null); setOriginFilter(null); } }} />
                 ) : (projectEmpty || visibleNotes.filter((note) => !note.isIndex).length === 0) && !query.trim() ? (
                   <EmptyState align="center" className="min-h-64 px-4 py-8" title={t("memorySearchPanel.noNotesEmpty")}
+                    titleClassName="max-w-[38rem] text-body-sm leading-normal break-keep text-balance"
                     action={{ label: t("memorySearchPanel.startConversation"), disabled: busy || !onStartConversation, onClick: () => void startConversation() }} />
                 ) : visibleNotes.length === 0 ? <p className="py-4 text-micro text-muted-foreground">{t("memorySearchPanel.noResults")}</p> : (
                   visibleNotes.map((note, index) => {

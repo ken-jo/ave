@@ -457,6 +457,17 @@ describe("UsageDashboard", () => {
 });
 
 describe("UsageDashboard request state", () => {
+  it("announces a pending usage request without hiding the period picker", async () => {
+    const api = usageDashboardApi();
+    api.getUsageRange.mockImplementation(() => new Promise(() => {}));
+    await renderDashboard(api);
+    const status = await screen.findByText(t("usageDashboard.loading"));
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.closest('[aria-busy="true"]')).toBeTruthy();
+    expect(status.querySelector("[data-loader]")).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("usageDashboard.presetDays", { count: 7 }) })).toBeVisible();
+  });
+
   it("keeps the period picker after a failed reload, clears old data and can retry", async () => {
     const api = usageDashboardApi();
     await renderDashboard(api);

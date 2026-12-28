@@ -2,6 +2,7 @@ import { useTranscriptInteractions } from "../hooks/use-transcript-interactions.
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { BrowserAddressRow, SIDE_PANEL_ADDRESS_ROW_TEST_IDS } from "./BrowserAddressRow.js";
+import { SELECTED_ROW_RAISE } from "./sidebar/SelectionPlate.js";
 import { TerminalFileReviewBadge } from "./TerminalFileReviewBadge.js";
 import { forgetTerminalFileReview } from "../preview/terminal-file-review.js";
 import { disposeLiveTerminal } from "../preview/live-terminal-registry.js";
@@ -1174,7 +1175,7 @@ export function ChatSidePanel({
             role="tablist"
             aria-label={t("chatPreviewRail.tabsLabel")}
             data-testid="chat-side-panel-tab-scroll"
-            className="min-w-0 flex-1 cursor-grab overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[dragging=true]:cursor-grabbing"
+            className="@container/terminal-title -m-1 min-w-0 flex-1 cursor-grab overflow-x-auto overscroll-x-contain p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[dragging=true]:cursor-grabbing"
             onPointerDown={onTabPointerDown}
             onPointerMove={onTabPointerMove}
             onPointerUp={onTabPointerEnd}
@@ -1207,7 +1208,7 @@ export function ChatSidePanel({
                   data-tab-id={tab.id}
                   data-tab-mode={tab.mode}
                   className={`group flex h-8 min-w-0 items-center gap-1 rounded-md px-2 text-micro transition-colors ${
-                    active ? "bg-primary/(--opacity-subtle) text-primary" : "text-muted-foreground hover:bg-muted/(--opacity-muted) hover:text-foreground"
+                    active ? `${SELECTED_ROW_RAISE} text-foreground` : "text-muted-foreground hover:bg-muted/(--opacity-muted) hover:text-foreground"
                   }`}
                 >
                   <button

@@ -677,7 +677,9 @@ it.each(["{Enter}", "[Space]"])("guides a refused pointer attachment to keyboard
   fireEvent.click(view.getByRole("button", { name: "다시 연결" }));
   const dialog = await view.findByRole("dialog");
   await within(dialog).findByRole("option", { name: "Report" });
-  fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: template.id } });
+  const picker = within(dialog).getByRole("combobox", { name: t("workflowSchedule.template") });
+  expect(picker).toHaveAttribute("data-size", "form");
+  fireEvent.change(picker, { target: { value: template.id } });
   await within(dialog).findByText("버전 2");
   expect(within(dialog).getByText(project.projectRoot)).toBeTruthy();
   expect(api.attachWorkflowTemplateSchedule).not.toHaveBeenCalled();

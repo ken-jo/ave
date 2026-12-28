@@ -799,7 +799,6 @@ export function TranscriptRenderer({
                     key={i}
                     entry={e}
                     isStarred={starred}
-                    isFinal={false}
                     enterId={`entry:${i}`}
                   />
                 ),
@@ -933,7 +932,6 @@ export function TranscriptRenderer({
               <AssistantCard
                 entry={entry}
                 isStarred={!!isEntryStarred(idx)}
-                isFinal={true}
                 enterId={`entry:${idx}`}
               />
             </div>
@@ -966,7 +964,6 @@ export function TranscriptRenderer({
           <AssistantCard
             entry={entry}
             isStarred={!!isEntryStarred(idx)}
-            isFinal={true}
             enterId={`entry:${idx}`}
           />
           {/* Suppress mutating TurnActionBar actions in view-mode / when the

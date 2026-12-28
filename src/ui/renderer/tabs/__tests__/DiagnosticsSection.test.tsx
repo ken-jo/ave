@@ -1,6 +1,6 @@
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { MOCK_DEFAULT_SETTINGS, installMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { DiagnosticsSection } from "../DiagnosticsSection.js";
 import { t } from "../../../../i18n/runtime.js";
@@ -25,6 +25,31 @@ function renderDiagnostics(from = "2026-01-01", to = "2026-01-31", saved = vi.fn
 }
 
 describe("DiagnosticsSection filters", () => {
+  it("moves refresh beside the failure and preserves keyboard focus and the log level on retry", async () => {
+    const { tail } = installDiagnosticsApi();
+    const view = renderDiagnostics();
+    await view.findByText("latest log");
+    const level = view.getByRole("combobox", { name: t("diagnosticsTab.logLevel") });
+    fireEvent.change(level, { target: { value: "error" } });
+    await view.findByText("latest log");
+    const section = level.closest("section");
+    if (!section) throw new Error("Missing log section");
+    const refresh = () => within(section).getByRole("button", { name: t("diagnosticsTab.logRefresh") });
+    tail.mockRejectedValueOnce(new Error("unavailable"));
+    refresh().focus();
+    fireEvent.click(refresh());
+    const error = await view.findByRole("alert");
+    expect(error).toHaveTextContent(t("diagnosticsTab.errLogsTailFailed"));
+    expect(error.parentElement).toContainElement(refresh());
+    expect(section.querySelector("pre")).toBeNull();
+    expect(refresh()).toHaveFocus();
+    fireEvent.click(refresh());
+    await view.findByText("latest log");
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(refresh()).toHaveFocus();
+    expect(tail).toHaveBeenLastCalledWith({ lines: 200, level: "error" });
+  });
+
   it("loads changed log levels immediately and ignores older responses", async () => {
     const { tail } = installDiagnosticsApi();
     let finishOld: (result: { ok: boolean; lines: string[] }) => void = () => { throw new Error("not requested"); };

@@ -873,7 +873,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                     key={i}
                     entry={e}
                     isStarred={starred}
-                    isFinal={false}
                     enterId={`entry:${i}`}
                   />
                 ),
@@ -991,7 +990,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               <AssistantCard
                 entry={entry}
                 isStarred={!!stars?.has(idx)}
-                isFinal={true}
                 enterId={`entry:${idx}`}
               />
             </div>
@@ -1023,7 +1021,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           <AssistantCard
             entry={entry}
             isStarred={!!stars?.has(idx)}
-            isFinal={true}
             enterId={`entry:${idx}`}
           />
           {/* Suppress mutating TurnActionBar actions in view-mode / when the

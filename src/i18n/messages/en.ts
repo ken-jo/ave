@@ -661,9 +661,6 @@ export const en = {
   "assistantCard.interruptedBadge": "Stopped by user",
   "assistantCard.interruptedByHostExitBadge": "Interrupted — Ave closed",
   "assistantCard.restoredNoticeBadge": "Error from a previous session",
-  "assistantCard.retryButton": "Retry (depth: high)",
-  "assistantCard.forkButton": "Fork",
-  "assistantCard.starButton": "Pin",
   "assistantCard.streamingPlaceholder": "Composing response…",
   "assistantCard.codeCopy": "Copy",
   "assistantCard.codeCopied": "Copied",
@@ -4554,7 +4551,8 @@ export const en = {
   "memorySearchPanel.daysAgo": "{days} days ago",
   "memorySearchPanel.openChatAriaLabel": "Open chat: {title}",
   "memorySearchPanel.sessionFallbackTitle": "Session {id}",
-  "memorySearchPanel.loading": "Loading...",
+  "memorySearchPanel.loading": "Loading…",
+  "memorySearchPanel.sortLabel": "Sort memories",
   "memorySearchPanel.loadFailed": "Load failed",
   "memorySearchPanel.clickToOpen": "Click to open",
   "memorySearchPanel.clickToExpand": "Click to expand",
@@ -7309,6 +7307,10 @@ export const en = {
 
   // terminalFileReview
   "terminalFileReview.changed": "Agent changed {count}",
+  "terminalFileReview.lastConfirmed": "Last count {count}",
+  "terminalFileReview.refreshFailedShort": "Refresh failed",
+  "terminalFileReview.staleCount": "Changed files, last count {count}, refresh failed",
+  "terminalFileReview.unknownCount": "Changed files, refresh failed, count unknown",
   "terminalFileReview.annotation": "Uses files the agent changed: {files}",
   "terminalFileReview.viewChanges": "View changes",
   "terminalFileReview.advisory": "Detection is best-effort: it follows script paths, Makefile recipes, package scripts and local bins, not dynamic indirection or untracked subprocess writes. Commands are never blocked.",
@@ -7833,8 +7835,9 @@ export const en = {
   // turnActionBar
   "turnActionBar.copyButton": "Copy",
   "turnActionBar.retryButton": "Retry (depth: high)",
-  "turnActionBar.forkButton": "Fork",
+  "turnActionBar.forkButton": "Fork conversation",
   "turnActionBar.starButton": "Pin",
+  "turnActionBar.unstarButton": "Unpin",
 
   // unifiedSearchPanel
   "unifiedSearchPanel.executionLlmSession": "LLM Session",
@@ -7942,7 +7945,7 @@ export const en = {
   // usageDashboard
   "usageDashboard.title": "Usage",
   "usageDashboard.description": "View token usage, costs, and per-model totals by period",
-  "usageDashboard.loading": "Loading...",
+  "usageDashboard.loading": "Loading…",
   "usageDashboard.loadError": "Unable to load usage data.",
   "usageDashboard.periodSelect": "Period",
   "usageDashboard.presetAll": "All",

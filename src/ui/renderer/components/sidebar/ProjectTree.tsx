@@ -247,7 +247,7 @@ function SessionRow({
       onContextMenu={onOpenMenu}
       data-session-family={family}
       className={[
-        "group relative flex w-full min-w-0 items-center rounded-nested transition-colors",
+        "group relative flex w-full min-w-0 items-center rounded-md transition-colors",
         TREE_ROW_FOCUS_CLASS,
         treeRowTone(active, tree.plated),
       ].join(" ")}
@@ -339,7 +339,7 @@ function SessionRow({
           type="button"
           tabIndex={-1}
           aria-current={active ? "page" : undefined}
-          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-nested px-2 py-1.5 text-left text-body-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-body-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid={`sidebar-session-${session.id}`}
           data-session-family={family}
           title={family === "main" ? session.title : familyLabel}
@@ -798,7 +798,7 @@ export function ProjectTree({
     ? sessionEntryKey(currentSessionId)
     : activeSurface && isSurfaceVisible?.(activeSurface.tabId) ? `surface:${activeSurface.tabId}` : undefined;
   // The one selection the plate follows: an open sub-agent, else the conversation or surface the window shows. A second row
-  // that is also selected (the conversation behind an open sub-agent) raises itself.
+  // that is also selected (the conversation behind an open sub-agent) paints the same background itself.
   const plateKey = activeSubAgentSessionId ? sessionEntryKey(activeSubAgentSessionId) : currentKey ?? null;
   const plateRef = useListPlate(treeRef, plateKey);
   // The tab stop is the row keyboard focus last stood on, else the selected row (an open sub-agent before the conversation
@@ -1482,7 +1482,7 @@ export function ProjectTree({
         onKeyDown={onTreeKeyDown}
         className="relative min-w-0 space-y-0.5"
       >
-        <SelectionPlate ref={plateRef} className="rounded-nested" />
+        <SelectionPlate ref={plateRef} className="shadow-none" />
         {/* Conversations and surfaces move to their new place when the list reorders (a chat that just answered rises to
             the top), arrivals rise in and leavers fade out (Motion row 7). The list the window opens on, a project switch
             the pane bindings arriving and the first session list arriving are each a new population, and so is an update

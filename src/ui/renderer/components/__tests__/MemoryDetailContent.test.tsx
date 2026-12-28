@@ -1,6 +1,6 @@
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryDetailContent } from "../MemoryDetailContent.js";
 import type { MemoryDetailResult } from "../../../../shared/memory-detail.js";
 
@@ -19,6 +19,26 @@ const DETAIL: Extract<MemoryDetailResult, { ok: true }> = {
 };
 
 describe("memory detail", () => {
+  it("reveals a busy status after 100ms and holds it for at least 300ms", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = render(<MemoryDetailContent detail={undefined} />);
+      expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
+      act(() => vi.advanceTimersByTime(99));
+      expect(screen.queryByRole("status")).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByRole("status").textContent).toBe("불러오는 중…");
+      expect(screen.getByRole("status").querySelector("[data-loader]")).toBeTruthy();
+      rerender(<MemoryDetailContent detail={DETAIL} />);
+      act(() => vi.advanceTimersByTime(299));
+      expect(screen.getByRole("status")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(1));
+      expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a live origin quote and opens the precise source message", async () => {
     const onOpenSession = vi.fn(async () => true);
     const onSameOrigin = vi.fn();

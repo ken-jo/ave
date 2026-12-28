@@ -9,7 +9,7 @@ import { WorkflowRunDialog } from "./work-board/WorkflowRunDialog.js";
 import { WorkflowTemplateLibrary } from "./work-board/WorkflowTemplateLibrary.js";
 import { workBoardStage } from "../../../shared/work-board-lifecycle.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
-import { Loader } from "../../../components/ui/loader.js";
+import { Loader, LoadingStatus, useLoadingReveal } from "../../../components/ui/loader.js";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { OnboardingSurfaceVisibilityContext } from "../../../components/ui/modal-presence.js";
 import { AlertTriangle, GripVertical, CheckCircle2, CircleStop, ListTree, PanelRight, Play, Plus, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
@@ -801,6 +801,7 @@ function BoardColumn({
   schedule,
 }: BoardColumnProps) {
   const { disabled, refusal } = useBoardDropTarget(stage);
+  const loadingPhase = useLoadingReveal(loading);
   const { setNodeRef, isOver } = useDroppable({ id: stage, data: { stage }, disabled });
   const hasSchedule = schedule !== undefined && schedule.cards.length > 0;
   // The list takes whatever height the section is given and scrolls. Its floor belongs to the grid that sizes the
@@ -830,8 +831,8 @@ function BoardColumn({
           gutter is the side gutter, so the first row's halo and overdue edge stand clear of the clip as they do at the sides. */}
       <ScrollArea className="min-h-0 flex-1" data-testid={`${testId}-list`}>
         <div className={narrow ? "px-2 pt-2 pb-2" : "px-2 pt-5 pb-2"}>
-        {loading ? (
-          <div className="py-8 text-center text-body-sm text-muted-foreground">{t("workBoard.loadingLabel")}</div>
+        {loadingPhase !== "settled" ? (
+          <LoadingStatus phase={loadingPhase} label={t("workBoard.loadingLabel")} className="justify-center py-8" />
         ) : items.length === 0 && !hasSchedule ? (
           <EmptyState align="center" className="px-0 py-8" title={emptyLabel} />
         ) : (
@@ -1245,6 +1246,7 @@ function refusalText(reason: unknown): string | undefined {
 function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChanged, onRun }: DetailDialogProps) {
   const [item, setItem] = useState<WorkItemResolved | null>(null);
   const [loadError, setLoadError] = useState("");
+  const loadingPhase = useLoadingReveal(!item && !loadError);
   const [reloadKey, setReloadKey] = useState(0);
 
   const [title, setTitle] = useState("");
@@ -1398,10 +1400,8 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             <p role="alert" className="text-body-sm text-destructive" data-testid="work-board-detail-load-error">{loadError}</p>
             <Button size="sm" variant="outline" onClick={() => setReloadKey((k) => k + 1)}>{t("workBoard.reloadItem")}</Button>
           </div>
-        ) : !item ? (
-          <div className="py-8 text-center text-body-sm text-muted-foreground" data-testid="work-board-detail-loading">
-            {t("workBoard.loadingLabel")}
-          </div>
+        ) : !item || loadingPhase !== "settled" ? (
+          <LoadingStatus phase={loadingPhase} label={t("workBoard.loadingLabel")} className="justify-center py-8" data-testid="work-board-detail-loading" />
         ) : (
           <div className="space-y-3">
             {!!item.delegatedSessions?.length && <section className="space-y-1 text-body-sm">
