@@ -1,0 +1,84 @@
+import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished } from "vitest";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { inspectLargeTranscript, readLargeTranscriptRows, regularTranscript } from "../large-session-resume.js";
+
+function fixture(data: string | Buffer) {
+  const dir = mkdtempSync(join(tmpdir(), "resume-reader-"));
+  onTestFinished(() => cleanupTmpDir(dir));
+  const file = join(dir, "session.jsonl");
+  writeFileSync(file, data);
+  return file;
+}
+
+const prompt = { role: "user", content: "continue" };
+const first = JSON.stringify(prompt) + "\n";
+
+it("replays original rows and byte offsets across split Unicode, BOM, CRLF and unterminated input", async () => {
+  const prefix = '\uFEFF{"role":"assistant","content":"';
+  const fill = "x".repeat(1024 * 1024 - Buffer.byteLength(first + prefix) - 2);
+  const middle = prefix + fill + '🌱가"}\r\n \t\n';
+  const end = { role: "user", content: [{ type: "text", text: "next" }], meta: { withinTurn: true } };
+  const file = fixture(first + middle + JSON.stringify(end));
+  const input = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
+  expect(input.count).toBe(3);
+  expect(input.recentTurnStarts).toEqual([0]);
+  for (let pass = 0; pass < 2; pass++) {
+    const rows = [];
+    for await (const item of input.source()) rows.push(item);
+    expect(rows).toEqual([
+      { row: prompt, start: 0 },
+      { row: { role: "assistant", content: fill + "🌱가" }, start: Buffer.byteLength(first) },
+      { row: end, start: Buffer.byteLength(first + middle) },
+    ]);
+  }
+});
+
+it("retains exactly the last stored boundary and its original suffix", async () => {
+  const boundary = { role: "user", content: "summary", meta: { compactBoundary: true } };
+  const summary = JSON.stringify(boundary) + "\n";
+  const before = first + summary + first;
+  const file = fixture(before + summary + first);
+  const input = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
+  expect(input.count).toBe(5);
+  expect(input.tail).toEqual([
+    { row: boundary, start: Buffer.byteLength(before) },
+    { row: prompt, start: Buffer.byteLength(before + summary) },
+  ]);
+});
+
+it("permits a search to stop before damage but rejects malformed later bytes on a full scan", async () => {
+  const file = fixture(Buffer.concat([Buffer.from(first), Buffer.from('{"role":"assistant","content":"'), Buffer.from([0xff]), Buffer.from('"}')]));
+  const version = regularTranscript(file);
+  const reader = readLargeTranscriptRows(file, version);
+  try {
+    expect((await reader.next()).value).toEqual({ row: prompt, start: 0, length: Buffer.byteLength(first) - 1 });
+  } finally {
+    await reader.return(undefined);
+  }
+  await expect(inspectLargeTranscript(file, version, new AbortController().signal)).rejects.toThrow();
+});
+
+it("does not accept malformed JSON before a valid summary", async () => {
+  const boundary = JSON.stringify({ ...prompt, meta: { compactBoundary: true } });
+  const file = fixture(first + '{"role":"assistant","content":"bad",}\n' + boundary);
+  await expect(inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal)).rejects.toThrow();
+});
+
+it("rejects cancellation and mutation before replay and checks identity again after the last row", async () => {
+  const file = fixture(first);
+  const controller = new AbortController();
+  const scan = await inspectLargeTranscript(file, regularTranscript(file), controller.signal);
+  controller.abort(new Error("cancelled"));
+  await expect(scan.source().next()).rejects.toThrow("cancelled");
+
+  const current = await inspectLargeTranscript(file, regularTranscript(file), new AbortController().signal);
+  const reader = current.source();
+  expect((await reader.next()).value).toEqual({ row: prompt, start: 0 });
+  // A blank append changes the file without introducing a message to replay.
+  appendFileSync(file, "\n");
+  await expect(reader.next()).rejects.toThrow("changed");
+  await expect(current.source().next()).rejects.toThrow("changed");
+});

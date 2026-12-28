@@ -455,17 +455,35 @@ export class MemoryRetrievalIndex {
 
   private async runBackfill(signal: AbortSignal): Promise<void> {
     const provider = await this.loadProvider();
+    let after = "";
+    let listed: Set<string> | undefined;
     for (;;) {
       signal.throwIfAborted();
       if (!this.embeddings?.isEnabled()) return;
       const pending = this.withDb((db) => {
-        this.reconcile(db);
         this.syncEmbedder(db, provider);
-        return db.prepare(`SELECT n.filename, f.title, f.body FROM notes n JOIN notes_fts f ON f.rowid = n.rowid
-          LEFT JOIN note_vectors v ON v.filename = n.filename WHERE n.indexed = 1 AND v.filename IS NULL ORDER BY n.filename LIMIT ?`)
-          .all(BACKFILL_BATCH) as Array<{ filename: string; title: string; body: string }>;
+        const select = db.prepare(`SELECT n.filename, n.size, n.mtimeMs, f.title, f.body FROM notes n JOIN notes_fts f ON f.rowid = n.rowid
+          LEFT JOIN note_vectors v ON v.filename = n.filename WHERE n.filename > ? AND n.indexed = 1 AND v.filename IS NULL
+          ORDER BY n.filename LIMIT ?`);
+        const batch = (cursor: string) => select.all(cursor, BACKFILL_BATCH) as Array<{
+          filename: string; size: number; mtimeMs: number; title: string; body: string;
+        }>;
+        // Between batches only the next inputs need fresh stats. A changed
+        // manifest or file forces full reconciliation. Always finish with
+        // a complete pass to pick up edits or additions behind the cursor.
+        const known = listed;
+        if (known && this.checkedSignature === this.options.admissionSignature()) {
+          const next = batch(after);
+          if (next.length && next.every((row) => {
+            const stat = known.has(row.filename) && this.statNote(row.filename);
+            return stat && stat.size === row.size && stat.mtimeMs === row.mtimeMs;
+          })) return next;
+        }
+        listed = new Set(this.reconcile(db));
+        return batch("");
       });
       if (pending.length === 0) return;
+      after = pending.at(-1)?.filename ?? "";
       const vectors = await this.embedChecked(provider, pending.map((note) => `${note.title}\n${note.body}`.slice(0, MAX_EMBEDDING_TEXT_CHARS)), signal, "backfill");
       signal.throwIfAborted();
       this.withDb((db) => {
@@ -601,7 +619,7 @@ export class MemoryRetrievalIndex {
   }
 
   /** Bring the index in line with the directory: index new and changed files, drop rows of deleted ones. */
-  private reconcile(db: BetterSqlite3.Database): void {
+  private reconcile(db: BetterSqlite3.Database): string[] {
     const rows = new Map((db.prepare("SELECT rowid, filename, size, mtimeMs FROM notes").all() as NoteRow[])
       .map((row) => [row.filename, row]));
     let names: string[];
@@ -628,6 +646,7 @@ export class MemoryRetrievalIndex {
       for (const row of rows.values()) this.removeRow(db, row.rowid, row.filename);
     })();
     this.checkedSignature = signature;
+    return names;
   }
 
   private statNote(filename: string): { size: number; mtimeMs: number } | null {

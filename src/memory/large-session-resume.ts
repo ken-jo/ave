@@ -1,3 +1,4 @@
+import { isAscii } from "node:buffer";
 import { constants, lstatSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
 import { type GenericMessage, isUserTurnMessage } from "../engine/llm/types.js";
@@ -37,18 +38,18 @@ export function regularTranscript(path: string) {
 
 // A renderer page can omit fields and start in a tool batch. Never build a
 // model request from it. Read the original bytes and pin identity on every pass.
-export async function* readLargeTranscriptRows(path: string, version: BigIntStats, signal?: AbortSignal) {
+// Decode lazily within a read, so validation needs no promise per row and
+// a caller stopping at an earlier row never touches later malformed data.
+async function* transcriptBatches(path: string, version: BigIntStats, signal?: AbortSignal) {
   const fd = await openReadOnlyFile(path);
   try {
     checkVersion(version, await fd.stat({ bigint: true }));
     const chunk = Buffer.allocUnsafe(MIB);
-    const decode = new TextDecoder("utf-8", { fatal: true });
+    const decoder = new TextDecoder("utf-8", { fatal: true });
     let pending: Buffer[] = [];
     let start = 0;
     let position = 0;
-    while (true) {
-      signal?.throwIfAborted();
-      const { bytesRead } = await fd.read(chunk, 0, chunk.length, position);
+    function* rows(bytesRead: number) {
       const bytes = chunk.subarray(0, bytesRead);
       let from = 0;
       while (from < bytesRead || (!bytesRead && pending.length)) {
@@ -61,12 +62,18 @@ export async function* readLargeTranscriptRows(path: string, version: BigIntStat
           pending.push(Buffer.from(part));
           break;
         }
-        const line = decode.decode(pending.length ? Buffer.concat([...pending, part]) : part);
+        const buffer = pending.length ? Buffer.concat([...pending, part]) : part;
+        const line = isAscii(buffer) ? buffer.toString("utf8") : decoder.decode(buffer);
         pending = [];
         if (line.trim()) yield { row: JSON.parse(line) as unknown, start, length };
         from = end + 1;
         start = position + from;
       }
+    }
+    while (true) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await fd.read(chunk, 0, chunk.length, position);
+      yield rows(bytesRead);
       if (!bytesRead) break;
       position += bytesRead;
     }
@@ -75,6 +82,10 @@ export async function* readLargeTranscriptRows(path: string, version: BigIntStat
   } finally {
     await fd.close();
   }
+}
+
+export async function* readLargeTranscriptRows(path: string, version: BigIntStats, signal?: AbortSignal) {
+  for await (const batch of transcriptBatches(path, version, signal)) yield* batch;
 }
 
 /** Preserve usage accounting without retaining the transcript or tool outputs. */
@@ -97,7 +108,7 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
   // five completed user turns and any pending prompt, like the archive cursor.
   const recentTurnStarts: number[] = [];
   const schedules: ScheduleRunRecord[] = [];
-  for await (const { row, start, length } of readLargeTranscriptRows(path, version, signal)) {
+  for await (const batch of transcriptBatches(path, version, signal)) for (const { row, start, length } of batch) {
     if (isScheduleRunRecord(row)) {
       const valid = storedSchedule(row);
       scheduleBytes += length;
@@ -126,7 +137,7 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
   }
   if (!count || tailBytes > MAX_ROW) throw new RangeError("Session has no bounded resume context");
   async function* source() {
-    for await (const { row, start } of readLargeTranscriptRows(path, version, signal)) {
+    for await (const batch of transcriptBatches(path, version, signal)) for (const { row, start } of batch) {
       if (!isScheduleRunRecord(row)) yield { row, start };
     }
   }
