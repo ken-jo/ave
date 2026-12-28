@@ -646,6 +646,15 @@ export class MemoryRetrievalIndex {
     const topics = note && { title: memoryConcepts(title), body: memoryConcepts(body), korean: /[가-힣]/u.test(title) };
     const metaJson = note ? JSON.stringify({ ...meta, topics }) : "{}";
     if (rowid !== undefined) {
+      // A manifest change or restart requires a fresh admission decision for
+      // every file. Only reuse work after readNote admitted the exact text
+      // again. Scope, pins and expiry still come from the fresh metadata.
+      if (note && db.prepare(`SELECT 1 FROM notes n JOIN notes_fts f ON f.rowid = n.rowid
+        WHERE n.rowid = ? AND n.indexed = 1 AND f.title = ? AND f.body = ?`).get(rowid, title, body)) {
+        db.prepare("UPDATE notes SET size = ?, mtimeMs = ?, meta = ? WHERE rowid = ?")
+          .run(stat.size, stat.mtimeMs, metaJson, rowid);
+        return;
+      }
       db.prepare("DELETE FROM notes_fts WHERE rowid = ?").run(rowid);
       db.prepare("DELETE FROM note_vectors WHERE filename = ?").run(filename);
       db.prepare("UPDATE notes SET size = ?, mtimeMs = ?, indexed = ?, meta = ? WHERE rowid = ?")

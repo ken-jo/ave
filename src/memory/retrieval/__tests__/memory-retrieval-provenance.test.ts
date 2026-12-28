@@ -62,6 +62,25 @@ function forgetProvenance(dir: string, filename: string): void {
 const titles = (entries: ReadonlyArray<{ title: string }>) => entries.map((entry) => entry.title);
 
 describe("memory retrieval — note provenance", () => {
+  it("preserves admitted vectors across a restart and an unrelated trust change", async () => {
+    const { dir, manager } = trustedStore(true);
+    await manager.saveMemory("Harbor", "Meet at the north entrance.", {}, "assistant");
+    await manager.saveMemory("Transit", "Use the evening train.", {}, "assistant");
+    await manager.startMemoryEmbeddingBackfill();
+    const harbor = noteFile(dir, "Harbor");
+    const transit = noteFile(dir, "Transit");
+    expect(indexed(dir, "").vectors.sort()).toEqual([harbor, transit].sort());
+
+    const restarted = new MemoryManager({ aveDir: dir });
+    expect(titles(restarted.searchModelVisibleMemories("Harbor"))).toContain("Harbor");
+    expect(indexed(dir, "").vectors.sort()).toEqual([harbor, transit].sort());
+
+    forgetProvenance(dir, transit);
+    expect(boot(dir).pending).toBe(false);
+    expect(titles(restarted.searchModelVisibleMemories("Transit"))).toEqual([]);
+    expect(indexed(dir, "Transit")).toEqual({ texts: [], vectors: [harbor] });
+  });
+
   it("never indexes, embeds, injects or returns a held-out note", async () => {
     const { dir, manager } = trustedStore(true);
     await manager.saveMemory("pnpm deploy", "alpha deploys with pnpm", {}, "assistant");
