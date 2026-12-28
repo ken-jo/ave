@@ -52,19 +52,38 @@ function readRange(path: string, start: number, length: number) {
   }
 }
 
+export function readLink(path: string, latest = 0) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > 1024) return;
+  const link: unknown = JSON.parse(readRange(path, 0, stat.size).toString("utf8"));
+  if (!isRecord(link)) return;
+  const { compactNum, start, length } = link;
+  const archive = parseArchivedHistory(link.archive);
+  if (!archive || typeof link.seal !== "string" || !/^[a-f0-9]{64}$/.test(link.seal) || typeof compactNum !== "number" || !Number.isSafeInteger(compactNum) || compactNum <= latest
+    || typeof start !== "number" || !Number.isSafeInteger(start) || start < 0
+    || typeof length !== "number" || !Number.isSafeInteger(length) || length <= 0 || length > 32 * 1024 * 1024 + 1) return;
+  return { compactNum, archive, start, length, seal: link.seal };
+}
+
+// Only a verified handoff can become a normal history link. Bind it to the
+// exact first row, including when a later turn has already appended messages.
+export async function finishArchiveLink(path: string, transcript: string, link: NonNullable<ReturnType<typeof readLink>>, copy: string) {
+  const { compactNum, start, length } = link;
+  const row = readRange(transcript, start, length);
+  if (link.seal !== seal(compactNum, link.archive, start, row)) throw new Error("Archive boundary changed");
+  const archive = { ...link.archive, copy };
+  await writeAveHomeAuthorityFileAsync(path, JSON.stringify({ compactNum, archive, start, length, seal: seal(compactNum, archive, start, row) }));
+  return archive;
+}
+
 export function pendingArchiveLink(root: string, sessionId: string, transcript: string, latest: number) {
   const dir = join(root, sessionId);
   const path = join(dir, "history-pending.json");
   try {
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.size > 1024 || !lstatSync(root).isDirectory() || !lstatSync(dir).isDirectory()) return;
-    const link: unknown = JSON.parse(readRange(path, 0, stat.size).toString("utf8"));
-    if (!isRecord(link)) return;
-    const { compactNum, start, length } = link;
-    const archive = parseArchivedHistory(link.archive);
-    if (!archive || typeof compactNum !== "number" || !Number.isSafeInteger(compactNum) || compactNum <= latest
-      || typeof start !== "number" || !Number.isSafeInteger(start) || start < 0
-      || typeof length !== "number" || !Number.isSafeInteger(length) || length <= 0 || length > 32 * 1024 * 1024 + 1) return;
+    if (!lstatSync(root).isDirectory() || !lstatSync(dir).isDirectory()) return;
+    const link = readLink(path, latest);
+    if (!link) return;
+    const { compactNum, archive, start, length } = link;
     const copy = regularTranscript(join(dir, `${compactNum}.jsonl`));
     if (archive.end >= copy.size || historyRevision(sessionId, copy) !== archive.copy
       || historyRevision(sessionId, regularTranscript(transcript)) === archive.source) return;

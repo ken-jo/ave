@@ -57,9 +57,10 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import { scanMatchingJsonlLines, scanMatchingLinesForDisplay } from "./session-jsonl.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
-import { type ArchivedHistory, historyCursor, historyRevision, isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
-import { copyLargeCheckpoint, inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
-import { parseArchivedHistory, pendingArchiveLink, stageArchiveLink } from "./session-archive-recovery.js";
+import { type ArchivedHistory, historyCursor, isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
+import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
+import { archiveAndPublish, recoverArchiveTransfer } from "./session-archive-transfer.js";
+import { parseArchivedHistory, pendingArchiveLink } from "./session-archive-recovery.js";
 import {
   appendJsonlRecords, appendObservers,
   orderToolResultRows,
@@ -1699,6 +1700,24 @@ export class SessionRepository {
     return { ...page, messages: orderToolResultRows(page.messages).map(message => this.normalizeStoredOutputCapture(sessionId, message)) };
   }
 
+  // Resolve interrupted handoffs before serving history or reconciling deletions.
+  async recoverArchiveTransfers(): Promise<void> {
+    if (!lstatSync(this.checkpointsDir, { throwIfNoEntry: false })?.isDirectory()) return;
+    for (const name of readdirIfPresent(this.checkpointsDir)) {
+      if (!name.endsWith(".transfer")) continue;
+      const id = name.slice(0, -".transfer".length);
+      if (!isValidSessionId(id)) continue;
+      try {
+        // A killed writer leaves the standard ten-second lease. Give that
+        // lease time to expire only when an interrupted transfer exists.
+        await withFileLock(join(this.sessionsDir, `${id}.jsonl`), () =>
+          recoverArchiveTransfer(this.aveDir, this.checkpointsDir, id), { createTarget: false, retries: 25 });
+      } catch (error) {
+        log.warn({ sessionId: id, error: errorMessage(error) }, "Could not verify interrupted session archive");
+      }
+    }
+  }
+
   // Capture a version, never a renderer page. Selecting a conversation must not
   // summarize it, create a journal or expose a partial history to a provider.
   largeResumeSource(sessionId: string) {
@@ -1708,11 +1727,11 @@ export class SessionRepository {
     const sidecar = turnInflightPath(this.sessionsDir, sessionId);
     const version = regularTranscript(path);
     const journal = fileVersion(sidecar);
-    const validate = () => {
+    const validate = (linked?: BigIntStats) => {
       this.assertSessionWritable(sessionId);
       if (realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity || this.isSessionDeletionPending?.(sessionId)
         || this.isTurnJournalLive(sessionId) || fileVersion(sidecar) !== journal
-        || versionOf(regularTranscript(path)) !== versionOf(version)) {
+        || versionOf(linked ? lstatSync(path, { bigint: true }) : regularTranscript(path)) !== versionOf(linked ?? version)) {
         throw new Error("Large session changed. Reopen it before sending.");
       }
     };
@@ -1721,7 +1740,7 @@ export class SessionRepository {
       if (journal && (regularTranscript(sidecar).size > 32n * 1024n * 1024n || !parseTurnInflightRecord(readFileSync(sidecar, "utf8")))) {
         throw new Error("Invalid large session journal");
       }
-      const { tail, source, schedules, count, recentTurnStarts } = await inspectLargeTranscript(path, version, signal);
+      const { tail, source, schedules, count, recentTurnStarts, digest } = await inspectLargeTranscript(path, version, signal);
       validate();
       if (journal && !tail) throw new Error("Recover interrupted history before summarizing this conversation");
       const normalize = ({ row, start }: { row: unknown; start: number }) =>
@@ -1750,23 +1769,17 @@ export class SessionRepository {
         await withFileLock(path, async () => {
           signal.throwIfAborted();
           validate();
-          const checkpoint = await copyLargeCheckpoint(this.aveDir, this.checkpointsDir, sessionId, boundary.compactNum, path);
-          await syncExistingFile(checkpoint);
-          const snapshot = regularTranscript(checkpoint);
-          if (snapshot.size !== version.size) throw new Error("Incomplete large session checkpoint");
           const first = rows[1];
           const firstId = isRecord(first) && isRecord(first.meta) ? first.meta.messageId : undefined;
           const end = tail?.[0]?.start ?? (typeof firstId === "string" ? recent.get(firstId) : undefined);
           const pending = join(this.checkpointsDir, sessionId, "history-pending.json");
-          if (end && boundary.compactNum !== undefined) {
-            boundary.archivedHistory = {
-              source: historyRevision(sessionId, version), copy: historyRevision(sessionId, snapshot), end,
-            };
-            await stageArchiveLink(pending, boundary.compactNum, boundary.archivedHistory, rows[0], schedules);
-          }
-          validate();
-          signal.throwIfAborted();
-          await this.saveSessionLocked(sessionId, path, rows, schedules);
+          const archive = await archiveAndPublish({
+            home: this.aveDir, root: this.checkpointsDir, id: sessionId, path, version, digest,
+            number: boundary.compactNum, end, first: rows[0], schedules,
+            validate: linked => { validate(linked); signal.throwIfAborted(); },
+            publish: () => this.saveSessionLocked(sessionId, path, rows, schedules),
+          });
+          if (archive) boundary.archivedHistory = archive;
           // Once the transcript is published it must never be replayed. Retain the
           // verified link across crashes or metadata errors until metadata is durable.
           try {
@@ -2761,6 +2774,7 @@ export class SessionRepository {
         await platformHost.retryTransientLock(remove, 3);
       }
       this.deleteSessionSearchSource(sessionId, () => {
+        unlinkIfPresent(join(this.checkpointsDir, `${sessionId}.transfer`));
         unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
         // Recovery uses the transcript as the commit point for artifact removal.
         const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);

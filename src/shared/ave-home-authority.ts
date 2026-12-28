@@ -1,5 +1,5 @@
 import { chmodSync, constants, copyFileSync, createReadStream, fchmodSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
@@ -118,6 +118,10 @@ export function bindAveHomeFiles(destination: string, home?: string) {
     chmod: (path: string, mode: number) => {
       admit();
       return chmod(path, mode);
+    },
+    link: (source: string, target: string) => {
+      admit();
+      return link(source, target);
     },
     copyFile: (...args: Parameters<typeof copyFile>) => {
       admit();
