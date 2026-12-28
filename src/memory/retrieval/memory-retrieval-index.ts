@@ -364,7 +364,7 @@ export class MemoryRetrievalIndex {
       }
     }
     return this.withDb((db) => {
-      this.reconcile(db);
+      const names = this.reconcile(db);
       const metas = this.visibleMetas(db, options.visible);
       const { current, context } = retrievalText(input);
       if (options.pruneWeakMatches && shouldSkipAutomaticMemory(current)) {
@@ -395,7 +395,7 @@ export class MemoryRetrievalIndex {
       let fused: string[];
       if (queryVector && this.queryProvider && rankings.length > 0) {
         const { minSimilarity, maxSimilarityGap, languageMargin } = this.queryProvider;
-        const scores = this.semantic(db, queryVector, metas);
+        const scores = this.semantic(db, queryVector, metas, names.length);
         const vectors = scores.slice(0, SEMANTIC_TOP_K).filter((hit) => hit.score >= minSimilarity);
         fused = reciprocalRankFusion([...rankings, { keys: vectors.map((hit) => hit.filename) }]);
         if (options.pruneWeakMatches && maxSimilarityGap !== undefined && vectors[0]) {
@@ -694,9 +694,16 @@ export class MemoryRetrievalIndex {
       .map((hit) => hit.filename);
   }
 
-  private semantic(db: BetterSqlite3.Database, queryVector: Float32Array, metas: ReadonlyMap<string, IndexedNoteMeta>) {
+  private semantic(db: BetterSqlite3.Database, queryVector: Float32Array, metas: ReadonlyMap<string, IndexedNoteMeta>, noteCount: number) {
     const dimensions = queryVector.length;
-    const rows = db.prepare("SELECT filename, vector FROM note_vectors").all() as Array<{ filename: string; vector: Buffer }>;
+    // For a narrow scope, avoid copying other projects' vectors into JS.
+    // Collect row IDs first so SQLite never sorts vector blobs. Keep the
+    // scan order for equal scores whose filenames also collate equally.
+    const rows = (metas.size * 2 < noteCount
+      ? db.prepare(`SELECT filename, vector FROM note_vectors WHERE rowid IN (
+          SELECT v.rowid FROM json_each(?) AS visible JOIN note_vectors v ON v.filename = visible.value
+        ) ORDER BY rowid`).all(JSON.stringify([...metas.keys()]))
+      : db.prepare("SELECT filename, vector FROM note_vectors").all()) as Array<{ filename: string; vector: Buffer }>;
     return rows
       .filter((row) => metas.has(row.filename) && row.vector.byteLength === dimensions * 4)
       .map((row) => ({ filename: row.filename, score: cosineSimilarity(queryVector, decodeVector(row.vector, dimensions)) }))

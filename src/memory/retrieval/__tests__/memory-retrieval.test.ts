@@ -562,6 +562,32 @@ describe("memory retrieval — hybrid ranking", () => {
     expect(titles(memory.selectRelevantMemories(unrelated))).toEqual([]);
   });
 
+  it("reads only visible vectors in a narrow scope and preserves ties", async () => {
+    const memory = withScores(() => 0.95);
+    await save(memory, "Falcon", "The coastal route.", ALPHA);
+    await save(memory, "Wren", "The hill route.");
+    await memory.prepareMemoryQuery("raptor");
+    await memory.startMemoryEmbeddingBackfill();
+    const before = memory.selectRelevantMemories("raptor", ALPHA);
+    expect(titles(before).sort()).toEqual(["Falcon", "Wren"]);
+    for (const name of ["Hawk", "Eagle", "Crow"]) await save(memory, name, "Private route.", BETA);
+    await memory.startMemoryEmbeddingBackfill();
+
+    const Database = createRequire(import.meta.url)("better-sqlite3") as typeof BetterSqlite3;
+    const db = new Database(dbPath());
+    try {
+      // Fail at the SQLite boundary if a hidden vector is materialized, even if JS would discard it.
+      db.exec("ALTER TABLE note_vectors RENAME TO stored_vectors;" +
+        "CREATE VIEW note_vectors AS SELECT rowid, filename, CASE WHEN filename IN " +
+        "(SELECT filename FROM notes WHERE json_extract(meta, '$.projectName') = 'beta') " +
+        "THEN json('hidden') ELSE vector END AS vector FROM stored_vectors");
+      expect(() => db.prepare("SELECT vector FROM note_vectors").all()).toThrow();
+      expect(memory.selectRelevantMemories("raptor", ALPHA)).toEqual(before);
+    } finally {
+      db.close();
+    }
+  });
+
   it("measures the cosine window against visible notes and keeps the absolute floor", async () => {
     const provider: MemoryEmbeddingProvider = {
       id: "local-test", dimensions: 2, minSimilarity: 0.8, maxSimilarityGap: 0.03,
