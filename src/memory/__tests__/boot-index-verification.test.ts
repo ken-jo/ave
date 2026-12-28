@@ -91,6 +91,40 @@ describe("queued session index repair", () => {
   const mutations = ["save", "metadata", "delete"] as const;
   const makeDir = useTempDirs("ave-index-restart-");
 
+  it("shares only the in-flight admission when typing replaces a search", async () => {
+    const aveDir = makeDir();
+    const seed = new WindowsSessionRepository({ aveDir });
+    await seed.saveSession(sessionId, [{ role: "user", content: "early archived conversation" }]);
+    seed.closeSearchIndex();
+    const held = deferred<() => SessionSearchIndexPolicy>();
+    const refresh = vi.fn().mockReturnValueOnce(held.promise).mockResolvedValue(() => "inactive");
+    const store = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: refresh });
+    try {
+      const stop = new AbortController();
+      const first = store.searchSessionsIncludingHistory("unrelated", {}, stop.signal);
+      stop.abort();
+      const latest = store.searchSessionsIncludingHistory("early archived");
+      held.resolve(current);
+      expect(await first).toEqual({ unanswered: "busy" });
+      expect(await latest).toHaveLength(1);
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(await store.searchSessionsIncludingHistory("early archived")).toEqual({ unanswered: "unavailable" });
+      expect(refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      store.closeSearchIndex();
+    }
+  });
+
+  it("discards every waiting query when closed during a shared check", async () => {
+    const held = deferred<() => SessionSearchIndexPolicy>();
+    const store = new WindowsSessionRepository({ aveDir: makeDir(), refreshSearchIndexPolicy: () => held.promise });
+    const reads = ["first", "second"].map(query => store.searchSessionsIncludingHistory(query));
+    store.closeSearchIndex();
+    held.resolve(current);
+    await store.searchIndexIdle();
+    expect(await Promise.all(reads)).toEqual([{ unanswered: "unavailable" }, { unanswered: "unavailable" }]);
+  });
+
   async function seed(aveDir: string): Promise<void> {
     const repository = new WindowsSessionRepository({ aveDir });
     await repository.saveSession(sessionId, [{ role: "user", content: "original searchable transcript" }]);

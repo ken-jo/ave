@@ -1248,12 +1248,12 @@ export async function queryLoop(
           onRequestStarted: (request) => {
             self.lastCompactionTurn = undefined;
             requestStarted = true;
-            self.history.noteRequestSent(requestRows);
+            // A prefill ends in a partial answer, so repeating it would not be a prefix of the conversation.
+            const prefix = self.history.noteRequestSent(requestRows, request.continuationPrefill !== true && !!self.provider);
             self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt, request.tools);
             roundFellBack = false;
             self.lastRequestReasoning = { identity: runtimeContextBudget.identity, kind: requestModelSettings?.reasoning?.kind };
-            // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.
-            if (request.continuationPrefill !== true && self.provider) {
+            if (prefix && self.provider) {
               const { abortSignal: _signal, onRequestControls: _controls, ...params } = request;
               sentRequest = {
                 chatProvider: self.provider,
@@ -1263,13 +1263,10 @@ export async function queryLoop(
                 params,
                 identity: runtimeContextBudget.identity,
                 sentAt: Date.now(),
-                heldRows: self.history.snapshotHeldRows(requestRows),
+                heldRows: prefix.heldRows,
                 appendKeepsThinking: claudeThinkingIsAdaptive(requestModelSettings?.reasoning?.kind) === true
                   || !openTurnSendsThinking(requestRows, turnProvider.vendor),
-                coveredKeys: new Set(requestRows.flatMap(({ meta }) => [
-                  ...(typeof meta?.messageId === "string" ? [`id:${meta.messageId}`] : []),
-                  ...(meta?.scheduleRunId !== undefined ? [`run:${meta.scheduleRunId}`] : []),
-                ])),
+                coveredKeys: prefix.coveredKeys,
               };
             }
             turnModelSettings = requestModelSettings !== undefined && primaryRequestPricing !== undefined

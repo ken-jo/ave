@@ -56,13 +56,22 @@ async function fixture(Repository: typeof SessionRepository) {
     }] });
     if (sessions instanceof WindowsSessionRepository) await sessions.searchIndexIdle();
   };
-  return { sessions, create, scope, archive, publish, policy: (value: SessionSearchIndexPolicy) => { policy = value; } };
+  return { sessions, create, scope, file, archive, publish, policy: (value: SessionSearchIndexPolicy) => { policy = value; } };
 }
+
+it("matches decoded literals and still rejects malformed rows before a miss", async () => {
+  const { sessions, file } = await fixture(SessionRepository);
+  appendFileSync(file, '{"role":"user","content":"한글 MiXeD\\u002d\\u0037.5"}\n{bad JSON}\n');
+  expect(await sessions.searchSessionsIncludingHistory("mixed-7.5")).toMatchObject([
+    { sessionId: ID, matchedMessage: "한글 MiXeD-7.5" },
+  ]);
+  expect(await sessions.searchSessionsIncludingHistory("missing-8.5")).toEqual({ unanswered: "unavailable" });
+});
 
 it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionRepository]] as const)(
   "finds old text in %s storage before resume, after resume, and after restart", async (_kind, Repository) => {
     const { sessions, create, scope, archive, publish } = await fixture(Repository);
-    const scan = vi.spyOn(transcript, "readLargeTranscriptRows");
+    const scan = vi.spyOn(transcript, "transcriptBatches");
     expect(await sessions.searchSessionsIncludingHistory(QUERY, { projectRoot: join(scope, "other") })).toEqual([]);
     expect(scan).not.toHaveBeenCalled();
     const expected = [{ sessionId: ID, matchedMessage: expect.stringContaining(QUERY) }];
@@ -86,8 +95,8 @@ it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionReposit
 
 it("never scans under refused policy and stops if admission changes during a scan", async () => {
   const { sessions, policy } = await fixture(WindowsSessionRepository);
-  const original = transcript.readLargeTranscriptRows;
-  const scan = vi.spyOn(transcript, "readLargeTranscriptRows");
+  const original = transcript.transcriptBatches;
+  const scan = vi.spyOn(transcript, "transcriptBatches");
   policy("inactive");
   expect(await sessions.searchSessionsIncludingHistory(QUERY)).toEqual({ unanswered: "unavailable" });
   expect(scan).not.toHaveBeenCalled();

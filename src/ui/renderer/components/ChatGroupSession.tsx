@@ -134,7 +134,7 @@ export interface ChatGroupEnvironment {
   busyEnterMode?: "steer" | "queue";
 
   // the window's conversation list and stars
-  refreshSessions: () => void | Promise<void>;
+  refreshSessions: (reason?: "mount") => void | Promise<void>;
   /** A stored side chat a sidebar row asked for, or text a folder view asked a side chat to attach, naming the tile that must
    * show it. Every tile is handed the same request and only the one it names acts — the panel that draws a side chat is one
    * conversation's own column. */

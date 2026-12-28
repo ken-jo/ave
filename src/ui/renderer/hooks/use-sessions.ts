@@ -70,9 +70,14 @@ export function useSessionList(api: AveApi) {
   const subscribedApi = useRef(api);
   const refreshQueue = useRef<{ running: Promise<void> | null; pending: boolean }>({ running: null, pending: false });
 
-  const refreshSessions = useCallback((): Promise<void> => {
+  const refreshSessions = useCallback((reason?: "mount"): Promise<void> => {
     const queue = refreshQueue.current;
-    if (queue.running) { queue.pending = true; return queue.running; }
+    if (queue.running) {
+      // A mounting tile can share the sidebar's read. A mutation or changed
+      // list options still need a fresh read after the one already in flight.
+      if (reason !== "mount") queue.pending = true;
+      return queue.running;
+    }
     const epoch = lifetime.current;
     const request = (async () => {
       try {
@@ -163,7 +168,7 @@ export interface CurrentSessionDeps {
   restoreSubAgents?: (rows: readonly RestoredSubAgentRow[]) => void;
   /** Tell the window its list is stale. A fork creates a session, and the sidebar has to learn about it — but the LIST is not
    * this hook's to hold. */
-  onSessionsChanged?: () => void | Promise<void>;
+  onSessionsChanged?: (reason?: "mount") => void | Promise<void>;
   /**
    * Whether this tile is the one the window's "main active" state addresses.
    * Only the primary tile resumes that conversation on mount; any other tile
@@ -334,7 +339,12 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       if (token !== sessionReadTokenRef.current) return;
       // The conversation goes on during the list read. Show what it holds before yielding to that read, or what arrives meanwhile
       // meets an empty tile.
-      if (isRefusedChatHistory(h) || !(h.messages?.length > 0 || h.replay || h.live)) await onSessionsChanged?.();
+      if (isRefusedChatHistory(h) || !(h.messages?.length > 0 || h.replay || h.live)) {
+        const list = onSessionsChanged?.("mount");
+        // The active pointer and history come from main independently of the sidebar.
+        if (!resumeWindowActiveSession || isRefusedChatHistory(h)) await list;
+        else void list?.catch(() => console.warn("[ave] Initial conversation list refresh failed"));
+      }
       if (token !== sessionReadTokenRef.current) return;
       if (isRefusedChatHistory(h)) { refuse(h.error); return; }
       if (!h.sessionId || !Array.isArray(h.messages)) { refuse("session-mismatch"); return; }
@@ -363,7 +373,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
           live = { ...live, frames };
         }
         applyInitialSession?.(historyToEntries(messages), h.replay, live);
-        await onSessionsChanged?.();
+        await onSessionsChanged?.("mount");
         return;
       }
       if (!resumeWindowActiveSession) {

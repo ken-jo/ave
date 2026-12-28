@@ -2346,7 +2346,7 @@ export function App() {
     },
     isUnread: conversationActions.isUnread,
     setUnread: conversationActions.onSetUnread,
-    onTurnsEnded: refreshSessions,
+    onTurnsEnded: () => refreshSessions(),
   });
 
   const projectActions = useMemo<ProjectRowActions>(() => ({

@@ -7,9 +7,17 @@ export class ShellOutputTail {
   private size = 0;
   private offset: number;
 
-  constructor(initial = "", start = 0) {
-    this.offset = start;
-    this.append(initial);
+  constructor(initial: string | ShellOutputTail = "", start = 0) {
+    if (typeof initial === "string") {
+      this.offset = start;
+      this.append(initial);
+    } else {
+      // A background owner takes a snapshot at registration. Share only the immutable
+      // strings, so neither a failed handoff nor later writes can mutate the other tail.
+      this.offset = initial.start;
+      this.size = initial.length;
+      this.pages.push(...initial.pages);
+    }
   }
 
   get length(): number { return this.size; }
@@ -50,7 +58,7 @@ export class ShellOutputTail {
     }
   }
 
-  /** Polling readers usually need only the last page. Join the whole tail only for a full read or handoff. */
+  /** Polling readers usually need only the last page. Join the whole tail only for a full read. */
   read(cursor = this.start): string {
     if (cursor >= this.end) return "";
     if (cursor <= this.start) {

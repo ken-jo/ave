@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
 import { WindowsSessionRepository } from "../../memory/session-repository-win32.js";
+import { getWindowsSandboxSubstrate, isWindowsShellRoutePending, waitForShellRouteSettled } from "../../permissions/sandbox-capability.js";
 import { commitUnderAdmission } from "../../shared/admission-commit.js";
 import type { SessionSearchUnanswered } from "../../shared/session-search.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
@@ -18,14 +19,31 @@ export function createWindowsSessionsSearchHandler(sessions: SessionRepository, 
     searches.get(e.sender)?.abort();
     const controller = new AbortController();
     searches.set(e.sender, controller);
-    const matches = await sessions.searchSessionsWithCurrentPolicy(query, project.options, assertLive => { assertReply = assertLive; }, controller.signal)
-      .finally(() => { if (searches.get(e.sender) === controller) searches.delete(e.sender); });
-    if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
-    const latest = parseMemoryProjectOptions(opts);
     const changed: SessionSearchUnanswered = { unanswered: "busy" };
-    if (!latest.ok) return [];
-    if (controller.signal.aborted || !isDeepStrictEqual(latest.options, project.options)) return changed;
-    if (!assertReply) return "unanswered" in matches ? matches : [];
-    try { return commitUnderAdmission(assertReply, () => matches); } catch { return changed; }
+    const checkRequest = () => {
+      if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
+      const latest = parseMemoryProjectOptions(opts);
+      if (!latest.ok) return [];
+      if (controller.signal.aborted || !isDeepStrictEqual(latest.options, project.options)) return changed;
+    };
+    try {
+      // A cold search can arrive while Windows is still deciding its only route.
+      // Wake on settlement instead of missing it between renderer retries. This
+      // signal never authorizes a read: the repository still obtains fresh proof.
+      if (isWindowsShellRoutePending() && getWindowsSandboxSubstrate()?.extensionPlan?.selectedBackend !== "mxc"
+        && [...query.trim()].length >= 2) {
+        const settled = await waitForShellRouteSettled(controller.signal);
+        const refused = checkRequest();
+        if (refused) return refused;
+        if (!settled) return { unanswered: "unavailable" } as const;
+      }
+      const matches = await sessions.searchSessionsWithCurrentPolicy(query, project.options, assertLive => { assertReply = assertLive; }, controller.signal);
+      const refused = checkRequest();
+      if (refused) return refused;
+      if (!assertReply) return "unanswered" in matches ? matches : [];
+      try { return commitUnderAdmission(assertReply, () => matches); } catch { return changed; }
+    } finally {
+      if (searches.get(e.sender) === controller) searches.delete(e.sender);
+    }
   };
 }

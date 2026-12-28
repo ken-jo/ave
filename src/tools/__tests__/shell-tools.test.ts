@@ -46,6 +46,7 @@ import {
   findPowerShellAstPathViolation,
   _spawnPowerShellForTest,
 } from "../shell-tools.js";
+import { ShellOutputTail } from "../shell-output-tail.js";
 
 withSourceHostResources();
 
@@ -1317,6 +1318,24 @@ describe("background shells", () => {
       expect(r?.output.length).toBe(MAX_OUTPUT_CHARS);
       f.stdout.emit("data", Buffer.from("more"));
       expect(backgroundShellManager.read("s1", id)).toMatchObject({ output: "more", truncated: true });
+    });
+
+    it("copies the foreground tail at registration without sharing future writes or losing its cursor", () => {
+      const foreground = new ShellOutputTail("a".repeat(MAX_OUTPUT_CHARS));
+      foreground.append("😀");
+      foreground.append("끝");
+      const id = backgroundShellManager.register({
+        sessionId: "s1", command: "x", child: fakeChild().child, startedAt: "t", initialOutput: foreground,
+      });
+      foreground.append("foreground");
+      backgroundShellManager.appendOutput("s1", id, "back");
+      expect(backgroundShellManager.read("s1", id)).toMatchObject({
+        output: `${"a".repeat(MAX_OUTPUT_CHARS - 7)}😀끝back`, skipped: 7, truncated: true,
+      });
+      expect(foreground.start).toBe(13);
+      expect(foreground.read()).toBe(`${"a".repeat(MAX_OUTPUT_CHARS - 13)}😀끝foreground`);
+      backgroundShellManager.appendOutput("s1", id, "!");
+      expect(backgroundShellManager.read("s1", id)?.output).toBe("!");
     });
 
     it("keeps the handoff cursor through partial Unicode eviction, task previews and repeated reads", () => {

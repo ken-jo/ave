@@ -7,6 +7,7 @@ import { setProcessPlatform } from '../../__tests__/support/process-platform.js'
 import { CHANNELS } from '../../contract/app-contract.js';
 import { MemoryMapHostError } from '../../main/memory-map/errors.js';
 import { WindowsSessionRepository } from '../../memory/session-repository-win32.js';
+import * as capability from '../../permissions/sandbox-capability.js';
 import { registerChatHandlers } from '../domains/chat.js';
 import { registerMemoryMapHandlers } from '../domains/memory-map.js';
 import { registerTranscriptHandlers } from '../domains/transcript.js';
@@ -222,6 +223,49 @@ it.each(['linux', 'win32'] as const)('stops the superseded search and releases o
   await started.promise;
   expect(await invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'new query')).toEqual(rows);
   await expect(previous).resolves.toEqual({ unanswered: 'busy' });
+});
+
+it.each(['ready', 'timeout', 'navigated', 'replaced'])('waits for a cold Windows search and rechecks its caller when %s', async outcome => {
+  setProcessPlatform('win32');
+  const settled = deferred<boolean>();
+  const pending = vi.spyOn(capability, 'isWindowsShellRoutePending').mockReturnValue(true);
+  const wait = vi.spyOn(capability, 'waitForShellRouteSettled').mockImplementation(async signal => {
+    signal?.addEventListener('abort', () => settled.resolve(false), { once: true });
+    return settled.promise;
+  });
+  onTestFinished(() => { pending.mockRestore(); wait.mockRestore(); });
+  const rows = [{ sessionId: 'current' }];
+  const read = vi.fn(async (_query: string, _options: unknown, admit: (check: () => void) => void) => {
+    admit(() => {});
+    return rows;
+  });
+  const sessions: WindowsSessionRepository = Object.assign(Object.create(WindowsSessionRepository.prototype), {
+    searchSessionsWithCurrentPolicy: read,
+  });
+  registerChatHandlers({ ...deps, memoryManager: Object.assign({}, deps.memoryManager, { sessions }) });
+  const search = invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'first query');
+  await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
+  expect(read).not.toHaveBeenCalled();
+  pending.mockReturnValue(false);
+  if (outcome === 'navigated') {
+    const frame = nativeChatFrameEvent().senderFrame as unknown as { url: string };
+    frame.url = 'https://example.test';
+  }
+  if (outcome === 'replaced') {
+    expect(await invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'replacement')).toEqual(rows);
+    expect(await search).toEqual({ unanswered: 'busy' });
+    expect(read).toHaveBeenCalledOnce();
+    expect(read.mock.calls[0]?.[0]).toBe('replacement');
+    return;
+  }
+  settled.resolve(outcome !== 'timeout');
+  if (outcome === 'ready') {
+    expect(await search).toEqual(rows);
+    expect(read).toHaveBeenCalledOnce();
+  } else {
+    expect(await search).toEqual(outcome === 'navigated' ? UNAUTHORIZED_FRAME : { unanswered: 'unavailable' });
+    expect(read).not.toHaveBeenCalled();
+  }
 });
 
 it('refuses the Windows session search reply when its sender navigates during the search', async () => {
