@@ -16,47 +16,38 @@ interface SearchVisibility {
   streaming?: boolean;
 }
 
-/** Unified search hook. Owns: Ctrl/Cmd+F open state, query + case toggle, current-conversation match index list, and
- * navigation callbacks. Global keydown listener registers on mount / cleans up on unmount. */
-export function useSearch(
+// Keep the timeline and page cursor out of the long-lived navigation callbacks.
+// A new conversation can have the same number of matches as the old one.
+function useSearchPages(
   entries: ChatEntry[],
+  query: string,
+  caseSensitive: boolean,
+  extended: boolean,
   {
     processingDisplayLevel = DEFAULT_PROCESSING_DISPLAY_LEVEL,
     streaming = false,
-  }: SearchVisibility = {},
+  }: SearchVisibility,
 ) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [caseSensitive, setCaseSensitive] = useState(false);
-  const [matchIdx, setMatchIdx] = useState(0);
-
-  // The search key (⌘F / Ctrl+F by default) opens the unified search surface.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (matchesShortcut("app.search", e)) {
-        e.preventDefault();
-        if (!refusedFromAfar()) setOpen(true);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
   const turns = useTranscriptTurns(query ? entries : EMPTY_ENTRIES, streaming);
-  const [extended, setExtended] = useState(false);
   const find = useMemo(() => transcriptFinder(query, caseSensitive, processingDisplayLevel, extended),
     [query, caseSensitive, processingDisplayLevel, extended]);
   const [scan, setScan] = useState<{ find: typeof find; start: number; first: typeof turns[number] }>();
   const first = turns[0];
   const start = scan?.find === find && scan.first === first ? Math.min(turns.length, scan.start) : 0;
+  const stale = !!scan && !start;
   const end = useMemo(() => {
     return query ? searchBlockEnd(turns, start, extended) : 0;
   }, [query, turns, start, extended]);
   useEffect(() => {
-    if (!query || end >= turns.length) return;
+    if (!query || end >= turns.length) {
+      // Shorter searches never schedule a replacement frame. Release an
+      // obsolete cursor so it cannot keep the old conversation's first turn.
+      if (stale) setScan(undefined);
+      return;
+    }
     const frame = window.requestAnimationFrame(() => setScan({ find, first, start: end }));
     return () => window.cancelAnimationFrame(frame);
-  }, [find, first, end, turns.length, query]);
+  }, [find, first, end, turns.length, query, stale]);
   // Only extend a contiguous page from the same immutable timeline. A new
   // timeline can replace earlier hits even when the first turn survives.
   const published = useRef<{
@@ -77,14 +68,40 @@ export function useSearch(
     published.current = query && end < turns.length ? { find, turns, end, matches, matchSet } : undefined;
   }, [query, find, turns, end, matches, matchSet]);
   const progress = query && end < turns.length ? Math.floor(100 * end / turns.length) : undefined;
+  return { matches, matchSet, progress };
+}
+
+/** Unified search hook. Owns: Ctrl/Cmd+F open state, query + case toggle, current-conversation match index list, and
+ * navigation callbacks. Global keydown listener registers on mount / cleans up on unmount. */
+export function useSearch(entries: ChatEntry[], visibility: SearchVisibility = {}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [matchIdx, setMatchIdx] = useState(0);
+
+  // The search key (⌘F / Ctrl+F by default) opens the unified search surface.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (matchesShortcut("app.search", e)) {
+        e.preventDefault();
+        if (!refusedFromAfar()) setOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const [extended, setExtended] = useState(false);
+  const { matches, matchSet, progress } = useSearchPages(entries, query, caseSensitive, extended, visibility);
+  const matchCount = matches.length;
   const toggleExtended = useCallback(() => {
     setExtended(value => !value);
     setMatchIdx(0);
   }, []);
 
   useEffect(() => {
-    if (matchIdx >= matches.length) setMatchIdx(0);
-  }, [matches, matchIdx]);
+    if (matchIdx >= matchCount) setMatchIdx(0);
+  }, [matchCount, matchIdx]);
 
   const highlight = open ? query : "";
 
@@ -103,22 +120,22 @@ export function useSearch(
   }, []);
 
   const nextMatch = useCallback(() => {
-    setMatchIdx((i) => (matches.length === 0 ? 0 : (i + 1) % matches.length));
-  }, [matches.length]);
+    setMatchIdx((i) => (matchCount === 0 ? 0 : (i + 1) % matchCount));
+  }, [matchCount]);
 
   const prevMatch = useCallback(() => {
-    setMatchIdx((i) => (matches.length === 0 ? 0 : (i - 1 + matches.length) % matches.length));
-  }, [matches.length]);
+    setMatchIdx((i) => (matchCount === 0 ? 0 : (i - 1 + matchCount) % matchCount));
+  }, [matchCount]);
 
   const jumpToMatch = useCallback((index: number) => {
-    if (matches.length === 0) {
+    if (matchCount === 0) {
       setMatchIdx(0);
       return;
     }
-    const next = Math.max(0, Math.min(index, matches.length - 1));
+    const next = Math.max(0, Math.min(index, matchCount - 1));
     setMatchIdx(next);
     setOpen(true);
-  }, [matches.length]);
+  }, [matchCount]);
 
   return {
     open,

@@ -22,9 +22,13 @@ export function regularTranscript(path: string) {
 
 // A renderer page can omit fields and start in a tool batch. Never build a
 // model request from it. Read the original bytes and pin identity on every pass.
-// Decode lazily within a read, so validation needs no promise per row and
-// a caller stopping at an earlier row never touches later malformed data.
-export async function* transcriptBatches(path: string, version: BigIntStats, signal?: AbortSignal, proof?: { digest?: string }) {
+// Visit synchronously inside a batch to avoid allocating iterator results for
+// every row. Returning false stops before any later (possibly malformed) bytes.
+export async function scanTranscriptRows(
+  path: string, version: BigIntStats,
+  visit: (row: unknown, start: number, length: number) => boolean,
+  signal?: AbortSignal, proof?: { digest?: string },
+) {
   const fd = await openReadOnlyFile(path);
   let hash: ReturnType<typeof transcriptDigest> | undefined;
   try {
@@ -38,7 +42,7 @@ export async function* transcriptBatches(path: string, version: BigIntStats, sig
     const pending: Buffer[] = [];
     let start = 0;
     let position = 0;
-    function* rows(chunk: Buffer, bytesRead: number) {
+    function rows(chunk: Buffer, bytesRead: number) {
       const bytes = chunk.subarray(0, bytesRead);
       const ascii = isAscii(bytes);
       let from = 0;
@@ -62,10 +66,11 @@ export async function* transcriptBatches(path: string, version: BigIntStats, sig
           line = isAscii(buffer) ? buffer.toString("latin1") : decoder.decode(buffer);
           pending.length = 0;
         }
-        if (line.trim()) yield { row: JSON.parse(line) as unknown, start, length };
+        if (line.trim() && !visit(JSON.parse(line), start, length)) return false;
         from = end + 1;
         start = position + from;
       }
+      return true;
     }
     // Overlap one read with decoding the preceding batch. A search can stop
     // early, so observe failures immediately and throw only on consumption.
@@ -80,7 +85,7 @@ export async function* transcriptBatches(path: string, version: BigIntStats, sig
       const { buffer, bytesRead } = chunk;
       if (bytesRead) pendingRead = read(buffer === front ? back : front, position + bytesRead);
       const ack = hash?.update(position, buffer.subarray(0, bytesRead));
-      yield rows(buffer, bytesRead);
+      if (!rows(buffer, bytesRead)) return;
       if (proof && ack) {
         const result = await ack;
         signal?.throwIfAborted();
@@ -101,11 +106,12 @@ export async function* transcriptBatches(path: string, version: BigIntStats, sig
 /** Preserve usage accounting without retaining the transcript or tool outputs. */
 export async function readLargeUsage(path: string, file: BigIntStats, version?: string) {
   const messages: unknown[] = [];
-  for await (const batch of transcriptBatches(path, file)) for (const { row } of batch) {
-    if (!isRecord(row) || row.role !== "assistant" || !isRecord(row.meta)) continue;
+  await scanTranscriptRows(path, file, row => {
+    if (!isRecord(row) || row.role !== "assistant" || !isRecord(row.meta)) return true;
     const { messageId, createdAt, turnSummary } = row.meta;
     if (isRecord(turnSummary)) messages.push({ role: "assistant", meta: { messageId, createdAt, turnSummary } });
-  }
+    return true;
+  });
   return { messages, version };
 }
 
@@ -123,13 +129,13 @@ export async function inspectLargeTranscript(
   // five completed user turns and any pending prompt, like the archive cursor.
   const recentTurnStarts: number[] = [];
   const schedules: ScheduleRunRecord[] = [];
-  for await (const batch of transcriptBatches(path, version, signal, proof)) for (const { row, start, length } of batch) {
+  await scanTranscriptRows(path, version, (row, start, length) => {
     if (isScheduleRunRecord(row)) {
       const valid = storedSchedule(row);
       scheduleBytes += length;
       if (!valid || scheduleBytes > 8 * MIB) throw new Error("Invalid or oversized session schedule history");
       schedules.push(valid);
-      continue;
+      return true;
     }
     if (!isRecord(row) || !["assistant", "user", "tool_result"].includes(String(row.role))
       || !(typeof row.content === "string" || (row.role === "user" && Array.isArray(row.content)))) {
@@ -151,16 +157,18 @@ export async function inspectLargeTranscript(
       tailBytes += length;
       if (tailBytes <= MAX_ROW) tail.push({ row, start });
     }
-  }
+    return true;
+  }, signal, proof);
   if (!proof.digest) throw new Error("Incomplete transcript digest");
   if (!count || tailBytes > MAX_ROW) throw new RangeError("Session has no bounded resume context");
   // Replay synchronously within each lazy batch. A visitor error stops before the next row is decoded.
   async function source(visit: (item: { row: unknown; start: number }) => void) {
-    for await (const batch of transcriptBatches(path, version, signal)) for (const { row, start } of batch) {
-      if (isScheduleRunRecord(row)) continue;
+    await scanTranscriptRows(path, version, (row, start) => {
+      if (isScheduleRunRecord(row)) return true;
       visit({ row, start });
       signal.throwIfAborted();
-    }
+      return true;
+    }, signal);
   }
   return { tail, source, count, schedules, recentTurnStarts, digest: proof.digest };
 }

@@ -61,6 +61,23 @@ describe("PlainTextBuffer — end-of-line padding", () => {
   };
   const padding = `%${" ".repeat(79)}\r \r`;
 
+  it("keeps the same line edits and head/tail boundaries for whole spans and split writes", () => {
+    const spans = new PlainTextBuffer(8, 30);
+    const split = new PlainTextBuffer(8, 30);
+    for (const chunk of [
+      "첫 줄\t😀\r\n\r\nnext\n", "split\r", "\n", "abc\b", "try\r", "done\n",
+      "partial   \r ", "\r", "out\r\n".repeat(204), "x".repeat(8191), "😀", "\rrewritten\n", "  ",
+    ]) {
+      spans.append(chunk);
+      for (const ch of chunk) split.append(ch);
+      expect(spans.text()).toBe(split.text());
+      expect(spans.lastNonEmptyLine()).toBe(split.lastNonEmptyLine());
+      expect(spans.chars()).toBe(split.chars());
+      expect(spans.truncated()).toBe(split.truncated());
+      expect(spans.carriageReturnPending()).toBe(split.carriageReturnPending());
+    }
+  });
+
   it("keeps an unterminated last line and drops the mark and the padding", () => {
     expect(text(`done${padding}`)).toBe("done\n");
     expect(text("a\r\n", "50%", padding)).toBe("a\n50%\n");
@@ -882,6 +899,26 @@ describe("prompt state (whether a command may be typed now)", () => {
 });
 
 describe("TerminalBlockTracker selected command output", () => {
+  it("keeps plain spans between split control sequences on their proper display and output paths", () => {
+    const tracker = new TerminalBlockTracker({ nonce: NONCE, marksPromptEnd: true, pwsh: true });
+    const seen: string[] = [];
+    const subscription = tracker.subscribeBlockOutput(1, (text) => seen.push(text));
+    tracker.recordOutput(cycle("print", "", 0).replace(mark("D;0"), ""));
+    const text = "상태\t완료😀\r\n다음\n";
+    expect(tracker.recordOutput(text)).toBe(text);
+    expect(tracker.recordOutput("\u009d0;")).toBe("");
+    expect(tracker.recordOutput("window title")).toBe("");
+    expect(tracker.recordOutput("\u009c")).toBe("\u009d0;window title\u009c");
+    tracker.recordOutput(ESC);
+    tracker.recordOutput("[32m");
+    tracker.recordOutput("green\r");
+    tracker.recordOutput("\n");
+    tracker.recordOutput(mark("D;0"));
+    expect(seen.join("")).toBe(`${text}green\r\n`);
+    expect(tracker.get(1)?.output).toBe("상태\t완료😀\n다음\ngreen\n");
+    subscription.dispose();
+  });
+
   it("streams only the selected future authenticated block and excludes prompts and later commands", () => {
     const tracker = new TerminalBlockTracker({ nonce: NONCE, marksPromptEnd: true });
     const seen: string[] = [];

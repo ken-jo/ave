@@ -66,6 +66,46 @@ describe("progressive conversation search", () => {
     rerender([{ kind: "user", text: "new session needle" }]);
     expect(result.current.matchSet).toEqual(new Set([0]));
   });
+
+  it.each(["close", "clear", "switch"])("drops the old page before navigating a short search after %s", action => {
+    const { result, rerender, next } = open(history());
+    next();
+    next();
+    expect(result.current.matches).toEqual([1, 270]);
+    expect(result.current.progress).toBeDefined();
+    act(() => result.current.jumpToMatch(1));
+    if (action === "close") act(() => result.current.closeOverlay());
+    if (action === "clear") act(() => result.current.changeQuery(""));
+    rerender([{ kind: "user", text: "needle" }, { kind: "assistant", text: "another needle" }]);
+    if (action !== "switch") {
+      expect(result.current.matches).toEqual([]);
+      act(() => result.current.changeQuery("needle"));
+    }
+    expect(result.current.progress).toBeUndefined();
+    expect(result.current.matches).toEqual([0, 1]);
+    expect(result.current.matchIdx).toBe(action === "switch" ? 1 : 0);
+    act(() => result.current.nextMatch());
+    expect(result.current.matchIdx).toBe(action === "switch" ? 0 : 1);
+    act(() => result.current.prevMatch());
+    expect(result.current.matchIdx).toBe(action === "switch" ? 1 : 0);
+    rerender(history());
+    expect(result.current.matches).toEqual([1]);
+    expect(result.current.progress).toBe(32);
+  });
+
+  it("releases the old page when a replacement search has no hits across a session switch", () => {
+    const { result, rerender, next } = open(history());
+    next();
+    act(() => result.current.changeQuery("elsewhere"));
+    expect(result.current.matches).toEqual([]);
+    rerender([{ kind: "user", text: "new conversation" }]);
+    expect(result.current.progress).toBeUndefined();
+    expect(result.current.matchSet.size).toBe(0);
+    act(() => result.current.nextMatch());
+    expect(result.current.matchIdx).toBe(0);
+    rerender([{ kind: "user", text: "elsewhere" }]);
+    expect(result.current.matches).toEqual([0]);
+  });
 });
 
 describe("useSearch processing visibility", () => {

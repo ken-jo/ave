@@ -179,6 +179,7 @@ import {
   isWindowsShellRoutePending,
   waitForShellRouteSettled,
   getSandboxBootOutcome,
+  getSandboxGeneration,
   getWindowsMxcShellEgressMeasurement,
   getWindowsSandboxSubstrate,
   markSandboxGatePendingAtBoot,
@@ -1444,6 +1445,48 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade" });
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" });
   });
+
+  it.each(["blocked", "arrived", "reset", "relay lost", "disabled", "invalidated", "failed"] as const)(
+    "settles a verified start while its packet watch is pending (%s)", async scenario => {
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      const watch = deferred<unknown>();
+      let exit: (() => void) | undefined;
+      h.startProbe.mockImplementationOnce((_launcher, early) => {
+        exit = () => early.onAnswer(MXC_OK);
+        return watch.promise;
+      });
+      await initSandboxGate(harness.context(true, false));
+      await vi.waitFor(() => expect(exit).toBeDefined());
+      const ticket = joinWindowsBootProbe();
+      expect(ticket).toBeDefined();
+      const ready = waitForShellRouteSettled();
+      if (!exit) throw new Error("No pending container start");
+      exit();
+      expect(await ready).toBe(true);
+      const read = await sessionSearchIndexPolicySource(() => false).refreshSearchIndexPolicy(ticket);
+      expect(read()).toBe("enabled-with-recovery");
+      expect(h.startProbe).toHaveBeenCalledOnce();
+      expect(getWindowsMxcShellEgressMeasurement()).toBeUndefined();
+      expect(getHostShellExecutionPlan().egressProtocolCoverage.rawIp).toBe("unknown");
+      const generation = getSandboxGeneration();
+      if (scenario === "reset") __resetWindowsSandboxSubstrateForTest();
+      if (scenario === "relay lost") h.runtimeActive.mockReturnValue(false);
+      if (scenario === "invalidated") invalidateWindowsBackendEvidence();
+      if (scenario === "disabled") setShellSandboxRequestedAtBoot(false);
+      const rawIpProbe = scenario === "arrived"
+        ? { rawIp: "unknown", reason: "raw-ip-reachable", reachableTargets: ["udp"], udpArrival: "arrived" }
+        : { rawIp: "blocked", reason: "blocked", evidenceKind: "measured", reachableTargets: [], udpArrival: "absent" };
+      if (scenario === "failed") watch.resolve(Promise.reject(new Error("measurement failed")));
+      else watch.resolve({ ...MXC_OK, rawIpProbe });
+      await afterQueuedCallbacks();
+      expect(getWindowsMxcShellEgressMeasurement()?.coverage.rawIp).toBe(scenario === "blocked" ? "blocked" : undefined);
+      if (scenario === "blocked" || scenario === "arrived") {
+        expect(getSandboxGeneration()).toBe(generation);
+        expect(read()).toBe("enabled-with-recovery");
+      }
+    },
+  );
 
   it.each(["joined", "late", "concurrent", "expired", "invalidated", "relay changed"] as const)(
     "uses the complete pending boot check only on the waiting search turn (%s)", async scenario => {
