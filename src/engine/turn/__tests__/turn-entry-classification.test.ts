@@ -18,7 +18,7 @@ const SRC = fileURLToPath(new URL("../../../", import.meta.url));
 /** The names that start or steer a turn, or mint the keyboard intent. */
 const ENTRY_NAMES = [
   "runTurn", "runStreamedTurn", "queueUserGuidance", "queueGuidance", "queueGuidanceWithDisposition", "sendWithKeyboardProof",
-  "receiveUserKeyboardIntent", "bindUserKeyboardIntent",
+  "receiveUserKeyboardIntent", "bindUserKeyboardIntent", "consumeTerminalCorrectionIntent",
 ] as const;
 type EntryName = typeof ENTRY_NAMES[number];
 /**
@@ -253,8 +253,12 @@ const CLASSIFIED: Record<string, Classified> = {
     classification: "chat.send (desktop composer, the bottom button, slash commands typed there) and the conversation command port: user only when the payload says user-keyboard with userActivation true (preload consumed the gesture token); command-port actors (tailnet, platform bridge, surface) get their own non-user origin; queue-auto drains stay queue-auto; the literal names the persona of a keyboard send",
   },
   "ipc/handlers/conversation-input.ts": {
-    sites: { queueGuidanceWithDisposition: 1 },
-    classification: "main and side chat queue steering is host-fenced guidance without keyboard authority, committed only by the matching handoff receipt",
+    sites: { queueGuidanceWithDisposition: 1, queueUserGuidance: 1 },
+    classification: "only intact keyboard corrections for a live terminal turn retain the user principal. Other queue steering stays host-fenced. Both require the matching handoff receipt",
+  },
+  "ipc/handlers/terminal-pane-input.ts": {
+    sites: { consumeTerminalCorrectionIntent: 2, userKeyboardLiteral: 1 },
+    classification: "spends a received gesture for a single command-bound row without minting a turn start. The literal checks pasted and fenced content. Edits and handoff discard provenance",
   },
   "main/a2a-remote-runtime.ts": {
     sites: { userKeyboardLiteral: 1 },
@@ -345,7 +349,7 @@ const CLASSIFIED: Record<string, Classified> = {
     classification: "USER_GESTURE: what main passes on after it consumed or checked a gesture itself; no turn entry",
   },
   "shared/keyboard-intent.ts": {
-    sites: { sendWithKeyboardProof: 1, receiveUserKeyboardIntent: 1, bindUserKeyboardIntent: 1, userKeyboardLiteral: 1 },
+    sites: { sendWithKeyboardProof: 1, receiveUserKeyboardIntent: 1, bindUserKeyboardIntent: 1, consumeTerminalCorrectionIntent: 1, userKeyboardLiteral: 1 },
     classification: "the single issue in main, the core receiver and the bind after redaction",
   },
   "shared/development-env-policy.ts": {
@@ -414,6 +418,7 @@ describe("turn entry points", () => {
     expect(callers("sendWithKeyboardProof")).toEqual(["ipc/core-command.ts", "ipc/domains/chat.ts", "ipc/domains/sidechat.ts"]);
     expect(callers("receiveUserKeyboardIntent")).toEqual(["ipc/core-command.ts", "ipc/domains/chat.ts", "ipc/domains/sidechat.ts"]);
     expect(callers("bindUserKeyboardIntent")).toEqual(["ipc/handlers/chat-stream.ts"]);
+    expect(callers("consumeTerminalCorrectionIntent")).toEqual(["ipc/handlers/terminal-pane-input.ts"]);
   });
 });
 

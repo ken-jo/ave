@@ -2,7 +2,7 @@ import type { ConversationInputQueue, ConversationInputRow } from "../../engine/
 import { initialToolTrustOrigin } from "../../engine/turn/trust-origin.js";
 import type { TerminalCommandLifetime } from "../../main/terminal/terminal-command-lifetime.js";
 import type { ConversationInputCommand } from "../../shared/conversation-input-command.js";
-import { bindUserKeyboardIntent, spendUserKeyboardIntent, type VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
+import { consumeTerminalCorrectionIntent, type VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { parseStagedEnvelope } from "../../shared/staged-origins.js";
 
 interface PendingInput {
@@ -34,10 +34,10 @@ export class TerminalPaneInput {
     // An override for a just-finished block cannot wake the next one.
     const immediate = override ? override.command === command.id && override.mode === "immediate" : this.preference() === "immediate";
     // Spend once here. Only this exact host row can carry the result; edits and handoff discard it.
-    const typed = spendUserKeyboardIntent(bindUserKeyboardIntent(intent));
+    consumeTerminalCorrectionIntent(intent);
     const id = queue.add(input.text, "steer", undefined, !immediate);
     if (!id) return;
-    const row: PendingInput = { command, queue, turn, immediate, typed };
+    const row: PendingInput = { command, queue, turn, immediate, typed: true };
     this.rows.set(id, row);
     if (!immediate) void command.ended.then(reason => {
       if (this.rows.get(id) !== row) return;
