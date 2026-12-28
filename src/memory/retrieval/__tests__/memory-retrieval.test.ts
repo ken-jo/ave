@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRequire } from "node:module";
+import type BetterSqlite3 from "better-sqlite3";
 import { existsSync, mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -287,15 +289,18 @@ describe("memory retrieval — index lifecycle", () => {
 
   it("picks up notes written, edited and removed behind Ave's back on the next selection", async () => {
     const memory = manager();
-    memory.selectRelevantMemories("build the empty index");
+    expect(titles(memory.selectRelevantMemories("new profile"))).toEqual([]);
+    expect(existsSync(dbPath())).toBe(false);
     writeFileSync(notePath("handwritten.md"), "# Handwritten\n\nThe staging password rotates monthly.\n");
     expect(titles(memory.selectRelevantMemories("staging rotates"))).toEqual(["Handwritten"]);
+    expect(existsSync(dbPath())).toBe(true);
 
     writeFileSync(notePath("handwritten.md"), "# Handwritten\n\nNothing about that any more, just lunch plans.\n");
     expect(titles(memory.selectRelevantMemories("staging rotates"))).toEqual([]);
 
     unlinkSync(notePath("handwritten.md"));
     expect(titles(memory.selectRelevantMemories("lunch plans"))).toEqual([]);
+    expect(readFileSync(dbPath()).includes(Buffer.from("lunch plans"))).toBe(false);
   });
 
   it("rebuilds a missing index from the note files", async () => {
@@ -306,6 +311,23 @@ describe("memory retrieval — index lifecycle", () => {
 
     expect(titles(memory.selectRelevantMemories("peanuts"))).toEqual(["Allergy"]);
     expect(existsSync(dbPath())).toBe(true);
+  });
+
+  it("rolls back an interrupted schema rebuild without publishing a partial index", async () => {
+    const memory = manager();
+    await save(memory, "Editor", "The user works in Neovim.");
+    const Database = createRequire(import.meta.url)("better-sqlite3") as typeof BetterSqlite3;
+    const db = new Database(dbPath());
+    try {
+      // A conflicting view prevents DROP TABLE notes after the FTS table has been dropped.
+      db.exec("UPDATE meta SET value='old' WHERE key='schema'; DROP TABLE notes; CREATE VIEW notes AS SELECT 1");
+      expect(memory.selectRelevantMemories("neovim").entries).toEqual([]);
+      expect(db.prepare("SELECT title FROM notes_fts").pluck().all()).toEqual(["Editor"]);
+      db.exec("DROP VIEW notes");
+      expect(titles(memory.selectRelevantMemories("neovim"))).toEqual(["Editor"]);
+    } finally {
+      db.close();
+    }
   });
 
   it("discards a corrupt index and rebuilds it, with the notes on disk as the source of truth", async () => {
