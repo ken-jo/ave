@@ -433,7 +433,7 @@ export class MemoryRetrievalIndex {
         }
       }
       if (troubleshooting && fused.length && !hasTroubleshootingEvidence(db, current, currentTerms, fused, metas)) fused = [];
-      const matched = options.substring ? [...fused, ...this.substringMatches(db, options.substring, metas, new Set(fused))] : fused;
+      const matched = options.substring ? [...fused, ...this.substringMatches(db, options.substring, metas, new Set(fused), names.length)] : fused;
       if (!options.includeUnmatchedPinned) return matched;
       return [...matched, ...unmatchedPins(metas, matched)];
     });
@@ -685,11 +685,24 @@ export class MemoryRetrievalIndex {
   }
 
   /** Notes not already ranked whose stored text contains a term or the phrase; title hits weigh more, as in plain search. */
-  private substringMatches(db: BetterSqlite3.Database, substring: NonNullable<RankOptions["substring"]>, metas: ReadonlyMap<string, IndexedNoteMeta>, ranked: ReadonlySet<string>): string[] {
+  private substringMatches(
+    db: BetterSqlite3.Database,
+    substring: NonNullable<RankOptions["substring"]>,
+    metas: ReadonlyMap<string, IndexedNoteMeta>,
+    ranked: ReadonlySet<string>,
+    noteCount: number,
+  ): string[] {
+    if (ranked.size === metas.size) return [];
     const fold = (text: string) => text.normalize("NFKC").toLocaleLowerCase();
     const phrase = substring.phrase.length >= 2 ? substring.phrase : undefined;
-    const rows = db.prepare("SELECT n.filename AS filename, f.title AS title, f.body AS body FROM notes n JOIN notes_fts f ON f.rowid = n.rowid WHERE n.indexed = 1")
-      .all() as Array<{ filename: string; title: string; body: string }>;
+    // Restrict narrow searches before reading note bodies. Order the IDs, not
+    // the text, to preserve scan order for filenames that collate equally.
+    const select = "SELECT n.filename AS filename, f.title AS title, f.body AS body FROM notes n JOIN notes_fts f ON f.rowid = n.rowid WHERE n.indexed = 1";
+    const rows = ((metas.size - ranked.size) * 2 < noteCount
+      ? db.prepare(`${select} AND n.rowid IN (
+          SELECT v.rowid FROM json_each(?) AS candidates JOIN notes v ON v.filename = candidates.value
+        ) ORDER BY n.rowid`).all(JSON.stringify([...metas.keys()].filter((key) => !ranked.has(key))))
+      : db.prepare(select).all()) as Array<{ filename: string; title: string; body: string }>;
     return rows
       .flatMap((row) => {
         const meta = metas.get(row.filename);

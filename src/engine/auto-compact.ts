@@ -8,7 +8,7 @@ import {
   getPreflightThreshold,
   resolveModelContextWindow,
 } from "../shared/context-budget.js";
-import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub } from "../shared/tool-result-stub.js";
+import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub, type ToolResultTruncatedInfo } from "../shared/tool-result-stub.js";
 import {
   estimateMultimodalTokenOverhead,
   estimateUserMessageTokens,
@@ -159,35 +159,48 @@ export function estimateMessageTokensForWire(
   return total;
 }
 
-// Only plain rows have a route-independent estimate and a fixed set of scalar wire inputs.
-// History exposes live rows, so compare those values on every hit. Recount nested inputs.
-interface PlainWireEstimate {
+// History exposes live rows. Compare the text actually replayed on this route
+// and the numbers rendered in a preview, never metadata identity.
+interface TextWireEstimate {
   role: GenericMessage["role"];
   content: string;
+  reasoning?: string;
   toolUseId?: string;
   toolName?: string;
   isError?: boolean;
+  stub?: "stripped" | ToolResultTruncatedInfo;
   tokens: number;
 }
 
-const wireEstimates = new WeakMap<GenericMessage, PlainWireEstimate>();
+const wireEstimates = new WeakMap<GenericMessage, TextWireEstimate>();
+
+function estimateStub(meta: GenericMessage["meta"]): TextWireEstimate["stub"] {
+  if (!meta || meta.serializedStub === true) return;
+  if (meta.truncated !== undefined) return meta.truncated;
+  if (meta.compactedAt !== undefined) return "stripped";
+}
 
 function estimateRowTokens(message: GenericMessage, route: WireEstimateRoute): number {
   if (typeof message.content !== "string" ||
       (message.role === "assistant" && (message.thinkingBlocks?.length || message.toolCalls?.length)) ||
-      (message.role === "tool_result" && (message.image !== undefined || message.meta?.truncated !== undefined ||
-        message.meta?.compactedAt !== undefined))) {
+      (message.role === "tool_result" && message.image !== undefined)) {
     return estimateMessageTokensForWire(message, route);
   }
   const tool = message.role === "tool_result" ? message : undefined;
+  const reasoning = message.role === "assistant" ? replayedReasoningContent(message, route.vendor) : undefined;
   const cached = wireEstimates.get(message);
-  if (cached && cached.role === message.role && cached.content === message.content &&
-      cached.toolUseId === tool?.toolUseId && cached.toolName === tool?.toolName && cached.isError === tool?.isError) {
-    return cached.tokens;
+  const stub = tool && estimateStub(tool.meta);
+  if (cached && cached.role === message.role && cached.content === message.content && cached.reasoning === reasoning &&
+      (!tool || (cached.toolUseId === tool.toolUseId && cached.toolName === tool.toolName && cached.isError === tool.isError))) {
+    const prior = cached.stub;
+    if (prior === stub || (typeof prior === "object" && typeof stub === "object" &&
+        prior.originalLines === stub.originalLines && prior.originalTokens === stub.originalTokens &&
+        prior.originalBytes === stub.originalBytes)) return cached.tokens;
   }
   const tokens = estimateMessageTokensForWire(message, route);
   wireEstimates.set(message, {
-    role: message.role, content: message.content, toolUseId: tool?.toolUseId, toolName: tool?.toolName, isError: tool?.isError, tokens,
+    role: message.role, content: message.content, reasoning, toolUseId: tool?.toolUseId, toolName: tool?.toolName, isError: tool?.isError,
+    stub: typeof stub === "object" ? { ...stub } : stub, tokens,
   });
   return tokens;
 }

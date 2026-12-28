@@ -21,9 +21,27 @@ function setup() {
   return { container, callbacks, renderer, snapshot };
 }
 describe('memory graph adapter', () => {
+  it('does not create a canvas after the view closes while loading the graph module', async () => {
+    const { renderer, callbacks, container } = setup();
+    expect(container.childElementCount).toBe(0);
+    renderer.destroy();
+    await vi.dynamicImportSettled();
+    expect(container.childElementCount).toBe(0);
+    expect(callbacks.onError).not.toHaveBeenCalled();
+  });
+  it('does not initialize after a failure while loading the graph module', async () => {
+    const { renderer, callbacks, container } = setup();
+    container.dispatchEvent(new Event('webglcontextlost'));
+    await vi.dynamicImportSettled();
+    expect(container.childElementCount).toBe(0);
+    expect(callbacks.onError).toHaveBeenCalledOnce();
+    renderer.destroy();
+  });
   it('uses fixed host coordinates, dims excluded points and refuses their selection and hover', async () => {
     const { renderer, snapshot, callbacks } = setup();
-    renderer.update(snapshot, new Set(['a']), 'a'); await Promise.resolve();
+    renderer.update(snapshot, new Set(['a', 'b']), null);
+    renderer.update(snapshot, new Set(['a']), 'a');
+    await vi.dynamicImportSettled();
     expect(mock.config).toMatchObject({ enableSimulation: false, enableSimulationDuringZoom: false, enableDrag: false, transitionDuration: 0, rescalePositions: false });
     expect(mock.graph.setPointPositions).toHaveBeenLastCalledWith(new Float32Array([12, 34, 56, 78]), true);
     expect(mock.graph.setLinks).toHaveBeenLastCalledWith(new Float32Array());
@@ -36,7 +54,7 @@ describe('memory graph adapter', () => {
   });
   it('publishes a visible failure on context loss and destroys only once', async () => {
     const { renderer, snapshot, callbacks, container } = setup();
-    renderer.update(snapshot, new Set(['a', 'b']), null); await Promise.resolve();
+    renderer.update(snapshot, new Set(['a', 'b']), null); await vi.dynamicImportSettled();
     const before = mock.graph.destroy.mock.calls.length;
     const event = new Event('webglcontextlost', { cancelable: true });
     const canvas = container.querySelector('canvas');
@@ -50,7 +68,7 @@ describe('memory graph adapter', () => {
   });
   it('shows only real project labels at closer zoom, emphasizes edges and refreshes theme tokens', async () => {
     const { renderer, snapshot, callbacks } = setup();
-    renderer.update(snapshot, new Set(['a', 'b']), 'a', new Set(['b'])); await Promise.resolve();
+    renderer.update(snapshot, new Set(['a', 'b']), 'a', new Set(['b'])); await vi.dynamicImportSettled();
     expect(mock.graph.setLinkWidths).toHaveBeenLastCalledWith(new Float32Array([1.5]));
     expect(mock.graph.setPointSizes).toHaveBeenLastCalledWith(new Float32Array([9, 9]));
     mock.graph.getZoomLevel.mockReturnValue(3); mock.config.onZoom();
@@ -69,6 +87,7 @@ describe('memory graph adapter', () => {
     let reject!: (error: Error) => void;
     mock.graph.ready = new Promise<void>((_resolve, fail) => { reject = fail; });
     const { renderer, callbacks, container } = setup();
+    await vi.dynamicImportSettled();
     reject(new Error('Context unavailable')); await Promise.resolve(); await Promise.resolve();
     expect(callbacks.onError).toHaveBeenCalledOnce();
     renderer.destroy(); container.dispatchEvent(new Event('webglcontextlost'));

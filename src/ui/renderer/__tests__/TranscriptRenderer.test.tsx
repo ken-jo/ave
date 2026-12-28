@@ -913,6 +913,33 @@ function StarredTranscript({ id, api, entries }: { id: string; api: AveApi; entr
 }
 
 describe("TranscriptRenderer — saved message ranks", () => {
+  it("keeps historical actions on the latest handler and position while retry toggles", () => {
+    const entries = [userEntry("question"), assistant("answer")];
+    const initial = vi.fn();
+    const updated = vi.fn();
+    const retry = vi.fn();
+    const show = (streaming: boolean, onFork: (index: number) => void, rows = entries) => (
+      <TooltipProvider>
+        <TranscriptRenderer entries={rows} streaming={streaming} currentSessionId="s"
+          actions={{ onFork, onRetryEffort: retry }} />
+      </TooltipProvider>
+    );
+    const view = render(show(false, initial));
+    const fork = () => view.getByRole("button", { name: translate("turnActionBar.forkButton") });
+    const title = translate("turnActionBar.retryButton");
+    fireEvent.click(view.getByTitle(title));
+    expect(retry).toHaveBeenCalledExactlyOnceWith();
+    view.rerender(show(true, updated, [...entries, userEntry("next")]));
+    expect(view.queryByTitle(title)).toBeNull();
+    fireEvent.click(fork());
+    expect(initial).not.toHaveBeenCalled();
+    expect(updated).toHaveBeenCalledWith(1);
+    view.rerender(show(false, updated, [userEntry("prior"), assistant("first"), ...entries]));
+    fireEvent.click(view.getAllByRole("button", { name: translate("turnActionBar.forkButton") })[1]);
+    expect(updated).toHaveBeenLastCalledWith(3);
+    expect(view.getAllByTitle(title)).toHaveLength(2);
+  });
+
   it("names reply actions and keeps the pin name stable while its pressed state and hint change", async () => {
     const entries = [userEntry("question"), assistant("answer")];
     const onFork = vi.fn();

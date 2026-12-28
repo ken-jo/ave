@@ -1008,14 +1008,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       const canMutate = !viewMode && !(streaming && turnStartIdx === lastTurnStartIdx);
       const canRetry = !streaming && (!hasSteering || (i === lastAssistantIdx && turnStartIdx === lastTurnStartIdx
         && !(latestPromptIsSteering && entry.interrupted) && !entry.terminalError && !entry.systemNotice && !!entry.text.trim()));
-      const barActions =
-        canMutate
-          ? {
-              ...(onRetryEffort && canRetry ? { onRetry: () => void onRetryEffort() } : {}),
-              ...(onFork ? { onFork: () => void onFork(idx) } : {}),
-              ...(onToggleStar ? { onToggleStar: () => void onToggleStar(idx) } : {}),
-            }
-          : {};
       rendered.push(
           <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
           <AssistantCard
@@ -1031,7 +1023,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             vendor={hasSubscriptionUsage ? undefined : summaryVendor ?? activeVendor}
             isStarred={!!stars?.has(idx)}
             copyText={assistantCopyText(entry)}
-            actions={barActions}
+            index={idx}
+            actions={canMutate ? { onRetry: canRetry ? onRetryEffort : undefined, onFork, onToggleStar } : undefined}
           />
         </div>
       );

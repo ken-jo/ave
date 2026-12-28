@@ -26,6 +26,21 @@ afterEach(() => {
 });
 
 describe("formatHhMm", () => {
+  it("reuses a displayed minute while keeping locale, minute and invalid input distinct", () => {
+    const date = new Date(2025, 9, 2, 13, 15);
+    const format = vi.spyOn(Date.prototype, "toLocaleTimeString");
+    try {
+      const label = formatHhMm(date.getTime(), "en-US");
+      expect(formatHhMm(date.getTime() + 59000, "en-US")).toBe(label);
+      expect(format).toHaveBeenCalledTimes(1);
+      expect(formatHhMm(date.getTime() + 60000, "en-US")).not.toBe(label);
+      expect(formatHhMm(date.getTime(), "ko-KR")).toContain("오후");
+      expect(formatHhMm("invalid", "ko-KR")).toBe(new Date(NaN).toLocaleTimeString("ko-KR"));
+    } finally {
+      format.mockRestore();
+    }
+  });
+
   it("returns null when no time was recorded", () => {
     expect(formatHhMm(undefined, "en")).toBeNull();
   });

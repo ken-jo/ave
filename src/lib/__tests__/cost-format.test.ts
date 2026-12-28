@@ -1,7 +1,15 @@
 /** Assert exact token strings to catch invalid counts and precision drift. */
 import { describe, expect, it } from "vitest";
 import { t } from "../../i18n/runtime.js";
-import { formatCost, formatTokens } from "../cost-format.js";
+import { formatCost, formatTokens, formatTokensExact } from "../cost-format.js";
+
+it("groups exact token counts in the host locale with whole-token rounding", () => {
+  const expected = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+  for (const n of [0.1, 0.5, 999.49, 999.5, 1234567.89, Number.MAX_SAFE_INTEGER]) {
+    expect(formatTokensExact(n)).toBe(expected.format(n));
+  }
+  for (const n of [undefined, null, NaN, -1, Infinity]) expect(formatTokensExact(n)).toBe("0");
+});
 
 describe("formatTokens", () => {
   it("collapses non-finite and non-positive counts to 0 instead of leaking a raw number", () => {

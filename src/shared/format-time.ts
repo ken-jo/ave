@@ -2,16 +2,28 @@
 
 import type { TranslateFn } from "../i18n/translate.js";
 
+// A clock has at most 1,440 labels per locale. Resolve the local minute
+// on every call so host time-zone changes still update an open transcript.
+let clockLocale: string | undefined;
+const clockLabels = new Map<number, string>();
+
 /**
  * Accept epoch milliseconds from live events and ISO strings from stored records. The words around the digits (AM/PM,
  * 오전/오후) follow the app's UI locale, not the OS locale, so an English UI never shows a Korean clock.
  */
 export function formatHhMm(value: number | string | undefined, locale: string): string | null {
   if (value === undefined) return null;
-  return new Date(value).toLocaleTimeString(locale, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const date = new Date(value);
+  const minute = date.getHours() * 60 + date.getMinutes();
+  if (clockLocale !== locale) {
+    clockLabels.clear();
+    clockLocale = locale;
+  }
+  const cached = clockLabels.get(minute);
+  if (cached !== undefined) return cached;
+  const label = date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  if (Number.isFinite(minute)) clockLabels.set(minute, label);
+  return label;
 }
 
 /** A 24-hour "HH:MM" in the host's zone; empty for an unreadable time. */

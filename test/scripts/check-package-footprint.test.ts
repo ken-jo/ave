@@ -30,6 +30,7 @@ function fixture(outputDirectory: string, mac: boolean) {
     "dist/src/main/app-entry.js", "dist/src/main/ave-cli.js",
     "dist/src/main/main.js", "dist/src/renderer.js", "dist/src/preload.cjs",
     "dist/src/renderer/chunks/mermaid.12345678.js",
+    "dist/src/renderer/chunks/memory-map-graph.12345678.js",
     "dist/src/renderer/chunks/highlight.12345678.js",
     "dist/src/renderer/chunks/hljs-typescript.12345678.js",
     "dist/src/renderer/chunks/i18n-ko.12345678.js",

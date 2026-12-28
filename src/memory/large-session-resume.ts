@@ -27,8 +27,11 @@ export function regularTranscript(path: string) {
 export async function scanTranscriptRows(
   path: string, version: BigIntStats,
   visit: (row: unknown, start: number, length: number) => boolean,
-  signal?: AbortSignal, proof?: { digest?: string },
+  signal?: AbortSignal, proof?: { digest?: string }, fromOffset = 0,
 ) {
+  if (!Number.isSafeInteger(fromOffset) || fromOffset < 0 || fromOffset > Number(version.size) || (proof && fromOffset !== 0)) {
+    throw new RangeError("Invalid transcript scan offset");
+  }
   const fd = await openReadOnlyFile(path);
   let hash: ReturnType<typeof transcriptDigest> | undefined;
   try {
@@ -40,8 +43,8 @@ export async function scanTranscriptRows(
     const back = allocate();
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const pending: Buffer[] = [];
-    let start = 0;
-    let position = 0;
+    let start = fromOffset;
+    let position = fromOffset;
     function rows(chunk: Buffer, bytesRead: number) {
       const bytes = chunk.subarray(0, bytesRead);
       const ascii = isAscii(bytes);
@@ -77,7 +80,7 @@ export async function scanTranscriptRows(
     const read = (chunk: Buffer, offset: number) =>
       fd.read(chunk, 0, MIB, offset).catch((error: unknown) => ({ error }));
     signal?.throwIfAborted();
-    let pendingRead = read(front, 0);
+    let pendingRead = read(front, position);
     while (true) {
       const chunk = await pendingRead;
       signal?.throwIfAborted();
