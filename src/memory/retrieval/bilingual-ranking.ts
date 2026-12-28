@@ -1,3 +1,5 @@
+import { hasMemoryContext } from "./memory-intent.js";
+
 type ScoredNote = { filename: string; score: number };
 
 // Match the default number of entries selected by MemoryManager.
@@ -15,7 +17,7 @@ export function balanceBilingualMatches(
   korean: (filename: string) => boolean,
   floor: number,
   margin: number,
-  queryKorean: boolean,
+  query: string,
 ): string[] {
   const hangul: ScoredNote[] = [];
   const other: ScoredNote[] = [];
@@ -34,9 +36,24 @@ export function balanceBilingualMatches(
     return pool.slice(0, 2).filter(hit => hit.score >= threshold)
       .map(hit => ({ key: hit.filename, gap: hit.score - median, score: hit.score }));
   }
+  const queryKorean = /[가-힣]/u.test(query);
   const [source, target] = queryKorean ? [hangul, other] : [other, hangul];
   const local = leading(source);
   const translated = leading(target);
+  // A uniform local neighborhood alone can be misleadingly high. Without
+  // a literal match or personal context, require a clear translation instead.
+  if (!lexical.length && !local.length && source[0] === best
+    && (!translated[0] || translated[0].score < strong) && !hasMemoryContext(query)) return [];
+  // When literal and semantic ranking agree on a clear winner, discard
+  // weaker alternatives in its script. A translation can still be the
+  // answer even when a same-language distractor leads both rankings.
+  const winner = best.filename === lexical[0] && best.score >= strong
+    && best.score - scores[1].score >= margin / 2 ? best.filename : undefined;
+  function trimAlternatives(keys: string[]): string[] {
+    if (!winner || !keys.includes(winner)) return keys;
+    const script = korean(winner);
+    return keys.filter(key => key === winner || korean(key) !== script);
+  }
   // A weak semantic tie needs either a distinctive script leader or a literal consensus.
   if (best.score < floor && lexical[0] !== best.filename && !local.length && !translated.length) return [];
 
@@ -65,7 +82,7 @@ export function balanceBilingualMatches(
       if (selected.size === 4) break;
       if (supported.has(key)) selected.add(key);
     }
-    return [...selected];
+    return trimAlternatives([...selected]);
   }
 
   const leaders = new Set([...local, ...translated].map(hit => hit.key));
@@ -85,5 +102,5 @@ export function balanceBilingualMatches(
   // Preserve fused order, then admit distinctive translations without expanding sparse results.
   const matches = [...new Set([...ranked.filter(key => supported.has(key) || leaders.has(key)), ...leaders])];
   const sparseLimit = lexical.length ? 3 : 2;
-  return matches.slice(0, Math.min(SELECTION_SIZE, Math.max(sparseLimit, ranked.length)));
+  return trimAlternatives(matches.slice(0, Math.min(SELECTION_SIZE, Math.max(sparseLimit, ranked.length))));
 }

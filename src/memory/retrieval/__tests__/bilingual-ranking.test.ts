@@ -14,8 +14,8 @@ function pools(
   const scores = [...literal, ...translated].sort((a, b) => b.score - a.score);
   const ranked = literal.slice(0, 7).map((hit) => hit.filename);
   const leaders = translated.slice(0, 2).map((hit) => hit.filename);
-  const balance = (keys = ranked, words = ranked, hits = scores) => balanceBilingualMatches(
-    keys, words, hits, (key) => key.startsWith("ko"), 0.82, 0.04, queryKorean,
+  const balance = (keys = ranked, words = ranked, hits = scores, query = queryKorean ? "질문" : "question") => balanceBilingualMatches(
+    keys, words, hits, (key) => key.startsWith("ko"), 0.82, 0.04, query,
   );
   return { ranked, leaders, scores, balance };
 }
@@ -31,6 +31,24 @@ it("does not duplicate leaders or include an unsupported runner-up", () => {
   const { ranked, leaders, balance } = pools(false);
   const input = [...ranked.slice(0, 1), ...leaders.slice(1), ...ranked.slice(1, 4), ...leaders.slice(0, 1), ...ranked.slice(4)];
   expect(balance(input)).toEqual([ranked[0], leaders[0]]);
+});
+
+it.each([true, false])("trims only alternatives in the winning script on clear agreement (Korean = %s)", (korean) => {
+  const { ranked, leaders, balance } = pools(korean, [0.86, 0.83], [0.93, 0.89, 0.87, 0.86, 0.81, 0.8, 0.79, 0.78]);
+  expect(balance()).toEqual([ranked[0], ...leaders]);
+  expect(balance(ranked, ranked.slice(1))).toContain(ranked[1]);
+});
+
+it("abstains on a flat high-scoring neighborhood without literal or personal context", () => {
+  const { ranked, scores, balance } = pools(true, [0.8, 0.77], [0.85, 0.848, 0.846, 0.844, 0.84, 0.83, 0.82, 0.81]);
+  expect(balance(ranked, [])).toEqual([]);
+  expect(balance(ranked, [], scores, "우리가 정했던 기준은?")).toContain(ranked[0]);
+  expect(balance(ranked, ranked.slice(0, 1))).toContain(ranked[0]);
+});
+
+it("retains strong translations when only the query script has a flat neighborhood", () => {
+  const { ranked, balance, leaders } = pools(false, [0.86, 0.77], [0.87, 0.868, 0.866, 0.864, 0.86, 0.85, 0.84, 0.83]);
+  expect(balance(ranked, [])).toContain(leaders[0]);
 });
 
 it("reserves one slot if only one translation clears the score threshold", () => {

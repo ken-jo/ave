@@ -323,7 +323,7 @@ export class MemoryRetrievalIndex {
             // rankings agree on the new question, keep that match and pins.
             fused = [best.filename];
           } else if (current === context && context === vectorText) {
-            fused = balanceBilingualMatches(fused, currentHits, scores, (key) => metas.get(key)?.topics?.korean === true, minSimilarity, languageMargin, /[가-힣]/u.test(current));
+            fused = balanceBilingualMatches(fused, currentHits, scores, (key) => metas.get(key)?.topics?.korean === true, minSimilarity, languageMargin, current);
           }
         }
       } else {
