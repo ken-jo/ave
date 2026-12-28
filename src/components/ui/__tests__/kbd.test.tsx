@@ -19,6 +19,12 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe("Kbd", () => {
+  it("keeps the text-sized chord on the themed line height", () => {
+    const key = render(<Kbd size="text" className="ml-auto">Ctrl+Shift+O</Kbd>).getByText("Ctrl+Shift+O");
+    expect(key.tagName).toBe("KBD");
+    expect(key.className.split(" ").sort()).toEqual(["ml-auto", "text-tiny"]);
+  });
+
   it("draws the keycap surface at the inline size by default", () => {
     const { container } = render(<Kbd>⌘K</Kbd>);
     const key = container.querySelector("kbd");
