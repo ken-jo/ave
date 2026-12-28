@@ -2,6 +2,7 @@ import { dirname, posix } from "node:path";
 
 /** Separately executed child entries that belong to the server artifact. */
 export const HEADLESS_CHILD_ENTRY_POINTS = Object.freeze({
+  "transcript-digest-worker": "src/main/transcript-digest-worker.ts",
   "image-preparation-child": "src/tools/image-preparation-child.ts",
 });
 

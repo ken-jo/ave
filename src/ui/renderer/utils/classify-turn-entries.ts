@@ -6,6 +6,15 @@ export function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
   return entry?.kind === "user" || entry?.kind === "imported_trigger";
 }
 
+/** Workspace changes follow the latest visible user message, even before it gets a saved id. */
+export function latestUserTurnKey(entries: readonly ChatEntry[]): string {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.kind === "user") return entry.messageId ?? String(i);
+  }
+  return "";
+}
+
 /** The user message whose turn raised an approval created at `requestCreatedAt`, for the card's conversation line. Walks back to
  * that turn's start (`isTurnStartEntry`); an imported prompt, a sub-agent report or an empty row starting it names no message.
  * A turn start is not bounded by its stamp: a host-submitted or remote row is stamped by the renderer on arrival and can trail

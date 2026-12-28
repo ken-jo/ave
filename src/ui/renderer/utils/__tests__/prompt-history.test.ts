@@ -40,6 +40,23 @@ describe("collectPromptHistory", () => {
     expect(history).toHaveLength(PROMPT_HISTORY_LIMIT);
     expect(history[history.length - 1]).toBe(`p${PROMPT_HISTORY_LIMIT + 4}`);
   });
+
+  it("stops at the newest 100 prompts after filtering and collapsing adjacent repeats", () => {
+    const tail = Array.from({ length: PROMPT_HISTORY_LIMIT - 3 }, (_, i) => `p${i}`);
+    const entries = [
+      user("too old"),
+      user("again now"),
+      user("middle"),
+      user("again [Image #1] now"),
+      user("ignored", { origin: "chat-bridge" }),
+      user("ignored", { injectHint: "sub-agent" }),
+      user("[Image #2]"),
+      user("again now"),
+      ...tail.map(text => user(text)),
+    ];
+    Object.defineProperty(entries, 0, { get() { throw new Error("read past the recall limit"); } });
+    expect(collectPromptHistory(entries)).toEqual(["again now", "middle", "again now", ...tail]);
+  });
 });
 
 describe("stepPromptHistory", () => {

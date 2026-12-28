@@ -1,12 +1,13 @@
 import { isAscii } from "node:buffer";
-import { createHash, type Hash } from "node:crypto";
 import { lstatSync, type BigIntStats } from "node:fs";
 import { type GenericMessage, isUserTurnMessage } from "../engine/llm/types.js";
+import { SHA256_HEX } from "../lib/hex-digest-equal.js";
 import { openReadOnlyFile } from "../shared/ave-home-authority.js";
 import { isRecord } from "../shared/is-record.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
 import { checkVersion } from "./session-jsonl.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
+import { transcriptDigest } from "./transcript-digest.js";
 
 const MIB = 1024 * 1024;
 const MAX_ROW = 32 * MIB;
@@ -23,12 +24,16 @@ export function regularTranscript(path: string) {
 // model request from it. Read the original bytes and pin identity on every pass.
 // Decode lazily within a read, so validation needs no promise per row and
 // a caller stopping at an earlier row never touches later malformed data.
-async function* transcriptBatches(path: string, version: BigIntStats, signal?: AbortSignal, digest?: Hash) {
+async function* transcriptBatches(path: string, version: BigIntStats, signal?: AbortSignal, proof?: { digest?: string }) {
   const fd = await openReadOnlyFile(path);
+  let hash: ReturnType<typeof transcriptDigest> | undefined;
   try {
     checkVersion(version, await fd.stat({ bigint: true }));
-    const front = Buffer.allocUnsafe(MIB);
-    const back = Buffer.allocUnsafe(MIB);
+    signal?.throwIfAborted();
+    if (proof) hash = transcriptDigest(Number(version.size), signal);
+    const allocate = () => hash ? Buffer.from(new SharedArrayBuffer(MIB)) : Buffer.allocUnsafe(MIB);
+    const front = allocate();
+    const back = allocate();
     const decoder = new TextDecoder("utf-8", { fatal: true });
     let pending: Buffer[] = [];
     let start = 0;
@@ -66,15 +71,22 @@ async function* transcriptBatches(path: string, version: BigIntStats, signal?: A
       if ("error" in chunk) throw chunk.error;
       const { buffer, bytesRead } = chunk;
       if (bytesRead) pendingRead = read(buffer === front ? back : front, position + bytesRead);
-      digest?.update(buffer.subarray(0, bytesRead));
+      const ack = hash?.update(position, buffer.subarray(0, bytesRead));
       yield rows(buffer, bytesRead);
+      if (proof && ack) {
+        const result = await ack;
+        signal?.throwIfAborted();
+        if (result instanceof Error) throw result;
+        if (!bytesRead && typeof result === "string" && SHA256_HEX.test(result)) proof.digest = result;
+        else if (!bytesRead || result !== position + bytesRead) throw new Error("Invalid transcript digest response");
+      }
       if (!bytesRead) break;
       position += bytesRead;
     }
     checkVersion(version, await fd.stat({ bigint: true }));
     checkVersion(version, regularTranscript(path));
   } finally {
-    await fd.close();
+    await Promise.all([fd.close(), hash?.close()]);
   }
 }
 
@@ -95,7 +107,7 @@ export async function readLargeUsage(path: string, file: BigIntStats, version?: 
 
 export async function inspectLargeTranscript(path: string, version: BigIntStats, signal: AbortSignal) {
   // Recovery can authenticate the original even though adding/removing a name changes ctime.
-  const digest = createHash("sha256");
+  const proof: { digest?: string } = {};
   let tail: Array<{ row: unknown; start: number }> | undefined;
   let tailBytes = 0;
   let scheduleBytes = 0;
@@ -104,7 +116,7 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
   // five completed user turns and any pending prompt, like the archive cursor.
   const recentTurnStarts: number[] = [];
   const schedules: ScheduleRunRecord[] = [];
-  for await (const batch of transcriptBatches(path, version, signal, digest)) for (const { row, start, length } of batch) {
+  for await (const batch of transcriptBatches(path, version, signal, proof)) for (const { row, start, length } of batch) {
     if (isScheduleRunRecord(row)) {
       const valid = storedSchedule(row);
       scheduleBytes += length;
@@ -131,6 +143,7 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
       if (tailBytes <= MAX_ROW) tail.push({ row, start });
     }
   }
+  if (!proof.digest) throw new Error("Incomplete transcript digest");
   if (!count || tailBytes > MAX_ROW) throw new RangeError("Session has no bounded resume context");
   // Replay synchronously within each lazy batch. A visitor error stops before the next row is decoded.
   async function source(visit: (item: { row: unknown; start: number }) => void) {
@@ -140,5 +153,5 @@ export async function inspectLargeTranscript(path: string, version: BigIntStats,
       signal.throwIfAborted();
     }
   }
-  return { tail, source, count, schedules, recentTurnStarts, digest: digest.digest("hex") };
+  return { tail, source, count, schedules, recentTurnStarts, digest: proof.digest };
 }

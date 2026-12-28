@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
-import { approvalTriggerMessage, classifyTurnEntries, isTurnStartEntry } from "../utils/classify-turn-entries.js";
+import { approvalTriggerMessage, classifyTurnEntries, isTurnStartEntry, latestUserTurnKey } from "../utils/classify-turn-entries.js";
 import { userEntry } from "../../../__tests__/test-helpers.js";
 
 const assistant = (text: string, extra: Partial<Extract<ChatEntry, { kind: "assistant" }>> = {}): ChatEntry => ({
@@ -32,6 +32,26 @@ describe("isTurnStartEntry", () => {
     ).toBe(true);
     expect(isTurnStartEntry({ kind: "assistant", text: "" })).toBe(false);
     expect(isTurnStartEntry(undefined)).toBe(false);
+  });
+});
+
+describe("latestUserTurnKey", () => {
+  it("stops at the latest visible user and ignores subsequent imported turns", () => {
+    const entries: ChatEntry[] = [
+      userEntry("older"),
+      { kind: "user", text: "latest", messageId: "saved" },
+      assistant("reply"),
+      { kind: "imported_trigger", sessionId: "s", source: "o", prompt: "p",
+        summary: "sum", toolCallCount: 0, importedAt: "2026-01-01" },
+    ];
+    Object.defineProperty(entries, 0, { get() { throw new Error("read beyond the latest user"); } });
+    expect(latestUserTurnKey(entries)).toBe("saved");
+    expect(latestUserTurnKey(entries.slice(2))).toBe("");
+  });
+
+  it("uses the absolute position until a message id arrives", () => {
+    expect(latestUserTurnKey([assistant("reply"), { kind: "user", text: "pending" }, toolGroup()])).toBe("1");
+    expect(latestUserTurnKey([])).toBe("");
   });
 });
 

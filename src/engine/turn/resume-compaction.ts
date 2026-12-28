@@ -1,4 +1,5 @@
 import { endianness } from "node:os";
+import * as v8 from "node:v8";
 import { t } from "../../i18n/index.js";
 import { LARGE_SESSION_BYTES } from "../../memory/session-history-page.js";
 import type { ScheduleRunRecord } from "../../shared/routines-types.js";
@@ -17,8 +18,23 @@ import {
 import { compactionInputBudget, compactionReviewer, contextBudgetForCurrentRuntime, wireEstimateRoute } from "./compaction.js";
 import { projectScheduleRunHistory } from "./schedule-run-context.js";
 
-// Replay measures many large serialized rows. One bounded scratch area per
-// replay avoids a temporary array per row and keeps the wire projection intact.
+// The estimate is additive before rounding. Pack two Latin-1 code units
+// into each 16-bit lookup, using the same weights as the UTF-16 path.
+function latinPairWeights() {
+  const pair = new Uint16Array(2);
+  const weights = new Uint16Array(65536);
+  for (let i = 0; i < weights.length; i++) {
+    pair[0] = i & 255;
+    pair[1] = i >>> 8;
+    weights[i] = windowTokenHundredths(pair, 2);
+  }
+  return weights;
+}
+
+let latinPairs: Uint16Array | undefined;
+
+// Replay measures many large serialized rows. Reuse one bounded scratch
+// area per replay and round once for the entire row.
 export function resumeTokenCounter(): (text: string) => number {
   if (endianness() !== "LE") return estimateTokens;
   const units = new Uint16Array(32 * 1024);
@@ -26,9 +42,28 @@ export function resumeTokenCounter(): (text: string) => number {
   return (text) => {
     if (text.length < 2048) return estimateTokens(text);
     let sum = 0;
-    for (let start = 0; start < text.length; start += units.length) {
-      const written = bytes.write(text.slice(start, start + units.length), "utf16le");
-      sum += windowTokenHundredths(units, written / 2);
+    // Older Node releases and two-byte strings stay on the full UTF-16 path.
+    if (!v8.isStringOneByteRepresentation?.(text)) {
+      for (let start = 0; start < text.length; start += units.length) {
+        const written = bytes.write(text.slice(start, start + units.length), "utf16le");
+        sum += windowTokenHundredths(units, written / 2);
+      }
+    } else {
+      latinPairs ??= latinPairWeights();
+      const weights = latinPairs;
+      for (let start = 0; start < text.length; start += bytes.length) {
+        const written = bytes.write(text.slice(start, start + bytes.length), "latin1");
+        const pairs = written >>> 1;
+        let i = 0;
+        for (; i + 3 < pairs; i += 4) {
+          sum += weights[units[i]] + weights[units[i + 1]] + weights[units[i + 2]] + weights[units[i + 3]];
+        }
+        for (; i < pairs; i++) sum += weights[units[i]];
+        if (written % 2) {
+          units[0] = bytes[written - 1];
+          sum += windowTokenHundredths(units, 1);
+        }
+      }
     }
     return Math.ceil(sum / 100) + 1;
   };
@@ -94,7 +129,8 @@ function recentBlocks(capacity: number) {
       current ??= { lines: [], minimum: 0, pinned: [], ledger: [], atomic: hasCalls || row.meta?.scheduleRunId !== undefined };
       if (row.role === "tool_result") current.atomic = true;
       if (current.minimum > capacity * MAX_BLOCKS) return;
-      const line = `${renderConversation(projectWithheldImages([row]), false)}\n`;
+      const visible = row.meta?.withheldImages ? projectWithheldImages([row]) : [row];
+      const line = `${renderConversation(visible, false)}\n`;
       // Keep every possible candidate without scanning the entire old history
       // a second time for summary tokens. The provider estimate is independent.
       current.minimum += minimumTokens(line.length);
