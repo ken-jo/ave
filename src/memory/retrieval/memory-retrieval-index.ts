@@ -233,6 +233,20 @@ function unmatchedPins(metas: ReadonlyMap<string, IndexedNoteMeta>, matched: rea
     .map((meta) => meta.filename);
 }
 
+// A standalone question can name a saved fact verbatim. Require the entire
+// subject to match a multi-word title. An incidental keyword is insufficient.
+function namedFacts(db: BetterSqlite3.Database, current: string, metas: ReadonlyMap<string, IndexedNoteMeta>, normalizer: MemoryRetrievalIndexOptions["normalizer"]) {
+  const words = withoutQuestionFiller(current).toLowerCase().match(/[\p{L}\p{M}\p{N}_]+/gu);
+  if (!words || words.length < 2) return [];
+  const subject = words.join(" ");
+  const match = ftsQuery(normalizer.terms(subject));
+  if (!match) return [];
+  const rows = db.prepare(`SELECT n.filename, f.title FROM notes_fts f JOIN notes n ON n.rowid = f.rowid
+    WHERE title_terms MATCH ? ORDER BY n.filename`).all(match) as { filename: string; title: string }[];
+  return rows.filter(({ filename, title }) => metas.has(filename) && title.trim().toLowerCase() === subject)
+    .map(({ filename }) => filename);
+}
+
 export class MemoryRetrievalIndex {
   private readonly options: MemoryRetrievalIndexOptions;
   private provider: Promise<MemoryEmbeddingProvider> | undefined;
@@ -267,7 +281,8 @@ export class MemoryRetrievalIndex {
       const metas = this.visibleMetas(db, options.visible);
       const { current, context } = retrievalText(input);
       if (options.pruneWeakMatches && shouldSkipAutomaticMemory(current)) {
-        return options.includeUnmatchedPinned ? unmatchedPins(metas, []) : [];
+        const exact = namedFacts(db, current, metas, this.options.normalizer);
+        return options.includeUnmatchedPinned ? [...exact, ...unmatchedPins(metas, exact)] : exact;
       }
       const vectorText = this.queryProvider?.languageMargin === undefined ? context : embeddingQueryText(current, context, MAX_EMBEDDING_TEXT_CHARS);
       const queryVector = this.embeddings?.isEnabled() ? this.queryVectors.get(vectorText) : undefined;

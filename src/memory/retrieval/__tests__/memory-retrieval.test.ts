@@ -89,6 +89,17 @@ describe("memory retrieval — lexical index", () => {
     expect(titles(memory.selectRelevantMemories("What is our stars display?", ALPHA))).toContain("Stars display");
   });
 
+  it("still retrieves the full title of a named fact on a standalone question", async () => {
+    const memory = manager();
+    await save(memory, "Orchestra arrival time", "Eight.", ALPHA);
+    await save(memory, "Arrival time", "Two.", ALPHA);
+    await save(memory, "Orchestra arrival time", "Nine.", BETA);
+    const selection = memory.selectRelevantMemories("What is the orchestra arrival time?", ALPHA);
+    expect(titles(selection)).toEqual(["Orchestra arrival time"]);
+    expect(selection.context).toContain("Eight.");
+    expect(selection.context).not.toContain("Nine.");
+  });
+
   it("filters question words before stemming without discarding uppercase acronyms", async () => {
     const memory = manager();
     await save(memory, "Desk", "Where we keep spare cables.");
