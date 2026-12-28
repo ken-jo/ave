@@ -132,7 +132,7 @@ export interface ChatViewProps {
   onRetryEffort: () => void | Promise<void>;
   /** userBubble is present only when Continue appends a new user row instead of rerunning the existing one. */
   onContinueFromLastUser?: (sessionId: string, opts?: { userBubble?: string; authority?: import("../../shared/chat-origin.js").ContinueAuthority }) => Promise<boolean>;
-  isEntryStarred: (idx: number) => string | null;
+  starredMessages?: ReadonlyMap<number, string>;
   onAbort: () => void | Promise<void>;
   onQueueInterrupt?: (state: "requested" | "refused") => void;
   /** Mid-stream "guide" utterance — non-interrupting direction adjustment. Returns IPC result so caller can preserve typed text on rejection. */
@@ -202,7 +202,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, sendSuggestionRef, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, subAgentSpawns, loadedSkills, waitsAtComputer, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, projectName, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, sendSuggestionRef, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, starredMessages, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, subAgentSpawns, loadedSkills, waitsAtComputer, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, projectName, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -980,7 +980,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       edit={{ editBusy, onEditSave }}
       search={{ searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight }}
       actions={{
-        isEntryStarred,
+        starredMessages,
         onFork,
         onReturnHere: handleReturnHere,
         onToggleStar,

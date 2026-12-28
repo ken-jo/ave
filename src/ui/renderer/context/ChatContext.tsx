@@ -19,7 +19,7 @@ import type { EarlierMessages } from "../hooks/use-earlier-messages.js";
  * and its subtree can consume via `useChatContext()` instead of ~41 props.
  *
  * Action callbacks (onAsk / onEditSave / onFork / onToggleStar / onRetryEffort /
- * isEntryStarred) remain direct props on ChatView for explicit data flow.
+ * starredMessages) remain direct props on ChatView for explicit data flow.
  */
 export interface ChatContextValue {
   // Chat state

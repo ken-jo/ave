@@ -148,11 +148,7 @@ export interface ChatGroupEnvironment {
   sessions: readonly { id: string; title: string }[];
   isSessionStarred: (sessionId: string) => boolean;
   handleToggleSessionStar: (sessionId: string, title?: string) => Promise<void>;
-  starredIsEntry: (
-    entryIdx: number,
-    entries: ChatEntry[],
-    sessionId: string,
-  ) => string | null;
+  starredMessages: ReadonlyMap<string, ReadonlyMap<number, string>>;
   starredToggle: (
     entryIdx: number,
     entries: ChatEntry[],
@@ -693,12 +689,6 @@ export function ChatGroupSession({
     if (loaded !== false) await env.refreshSessions();
     return loaded;
   }, [handleLoadSession, env]);
-
-  const isEntryStarred = useCallback(
-    (entryIdx: number): string | null =>
-      env.starredIsEntry(entryIdx, entries, currentSessionId),
-    [env, entries, currentSessionId],
-  );
 
   const handleFork = useCallback(async (entryIdx: number) => {
     const target = entries[entryIdx];
@@ -1381,7 +1371,7 @@ export function ChatGroupSession({
         onToggleStar={handleToggleStar}
         onRetryEffort={handleRetryEffort}
         onContinueFromLastUser={handleContinueFromLastUser}
-        isEntryStarred={isEntryStarred}
+        starredMessages={env.starredMessages.get(currentSessionId)}
         onAbort={handleAbort}
         onQueueInterrupt={handleQueueInterrupt}
         onGuide={handleGuide}

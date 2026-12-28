@@ -23,30 +23,24 @@ export function useStarred(api: AveApi) {
 
   useEffect(() => { void refreshStarred(); }, [refreshStarred]);
 
-  // O(1) lookup index keyed by `${sessionId}:${messageIndex}` → starred id. Avoids O(n×m) linear scan when rendering many
-  // entries.
-  const starredIndex = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of starred) map.set(`${s.sessionId}:${s.messageIndex}`, s.id);
-    return map;
-  }, [starred]);
-
-  const sessionStarredIndex = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of starred) {
-      if (s.messageIndex === -1) map.set(s.sessionId, s.id);
+  // Persisted message ranks count users and assistants together, separately in each session.
+  const { starredMessages, sessionStarredIndex } = useMemo(() => {
+    const messages = new Map<string, Map<number, string>>();
+    const sessions = new Map<string, string>();
+    for (const { sessionId, messageIndex, id } of starred) {
+      if (messageIndex === -1) {
+        sessions.set(sessionId, id);
+        continue;
+      }
+      let ranks = messages.get(sessionId);
+      if (!ranks) {
+        ranks = new Map();
+        messages.set(sessionId, ranks);
+      }
+      ranks.set(messageIndex, id);
     }
-    return map;
+    return { starredMessages: messages, sessionStarredIndex: sessions };
   }, [starred]);
-
-  const isEntryStarred = useCallback(
-    (entryIdx: number, entries: ChatEntry[], currentSessionId: string): string | null => {
-      const histIdx = starredMessageIndexOfEntry(entries, entryIdx);
-      if (histIdx === undefined) return null;
-      return starredIndex.get(`${currentSessionId}:${histIdx}`) ?? null;
-    },
-    [starredIndex],
-  );
 
   const handleToggleStar = useCallback(
     async (
@@ -58,7 +52,7 @@ export function useStarred(api: AveApi) {
       if (!entry || (entry.kind !== "user" && entry.kind !== "assistant")) return;
       const histIdx = starredMessageIndexOfEntry(entries, entryIdx);
       if (histIdx === undefined) return;
-      const existingId = isEntryStarred(entryIdx, entries, currentSessionId);
+      const existingId = starredMessages.get(currentSessionId)?.get(histIdx);
       try {
         if (existingId) {
           await api.starredRemove({ id: existingId });
@@ -76,7 +70,7 @@ export function useStarred(api: AveApi) {
         console.warn("[useStarred] toggle failed", err);
       }
     },
-    [api, isEntryStarred, refreshStarred],
+    [api, starredMessages, refreshStarred],
   );
 
   const isSessionStarred = useCallback(
@@ -109,7 +103,7 @@ export function useStarred(api: AveApi) {
   return {
     starred,
     refreshStarred,
-    isEntryStarred,
+    starredMessages,
     handleToggleStar,
     isSessionStarred,
     handleToggleSessionStar,

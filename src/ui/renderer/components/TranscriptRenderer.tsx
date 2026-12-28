@@ -95,11 +95,10 @@ interface TranscriptSearchProps {
  * Action-cluster props: mutating per-entry / per-turn actions (fork, rewind,
  * star, retry, feedback) + checkpoint navigation. Each action renders only when
  * its callback is present (side-chat omits the cluster to opt out of all
- * actions). `isEntryStarred` defaults to `() => null` so the star indicator is
- * inert when the caller does not track starred state.
+ * actions).
  */
 interface TranscriptActionProps {
-  isEntryStarred?: (idx: number) => string | null;
+  starredMessages?: ReadonlyMap<number, string>;
   onFork?: (idx: number) => void | Promise<void>;
   /** Rewind to just before this user message: the conversation from it onward is discarded and its text goes back into the
    * composer, unsent. Distinct from edit (which resends) and fork (which branches into a new session). */
@@ -311,15 +310,23 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const searchHighlight = search?.searchHighlight ?? "";
 
   const onPreviewTarget = useTranscriptHandler(previewTarget);
-  const isEntryStarred = actions?.isEntryStarred;
+  const starredMessages = actions?.starredMessages;
   const stars = useMemo(() => {
-    if (!isEntryStarred) return undefined;
+    if (!starredMessages?.size) return undefined;
+    // Message ranks ignore tools and other rows. Stop once all saved positions are accounted for.
     const starred = new Set<number>();
-    entries.forEach((entry, i) => {
-      if (entry.kind === "assistant" && isEntryStarred(i)) starred.add(i);
-    });
+    let remaining = starredMessages.size;
+    let rank = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const { kind } = entries[i];
+      if (kind !== "user" && kind !== "assistant") continue;
+      const id = starredMessages.get(rank++);
+      if (id === undefined) continue;
+      if (id && kind === "assistant") starred.add(i);
+      if (--remaining === 0) break;
+    }
     return starred;
-  }, [entries, isEntryStarred]);
+  }, [entries, starredMessages]);
   const onFork = useTranscriptHandler(actions?.onFork);
   const onReturnHere = useTranscriptHandler(actions?.onReturnHere);
   const onToggleStar = useTranscriptHandler(actions?.onToggleStar);

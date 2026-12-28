@@ -1,6 +1,8 @@
 import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import ReactMarkdown from "react-markdown";
+import { MARKDOWN_REMARK_PLUGINS } from "../utils/markdown-plugins.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { AnswerForCopy, AssistantCard } from "../components/AssistantCard.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
@@ -242,6 +244,56 @@ describe("streaming Markdown", () => {
     return element;
   };
   afterEach(() => { vi.useRealTimers(); });
+
+  it("reuses completed sections as text grows and matches a single GFM document through completion", () => {
+    vi.useFakeTimers();
+    const row = "| name | value |\n| --- | ---: |\n| 한국어 | **bold** |";
+    const prefix = `## Report\n\n${"one ".repeat(525)}\n\n${row}\n\n${"two ".repeat(525)}\n\n`;
+    const initial = `${prefix}### Tail\n\n- first\n- second`;
+    const complete = `${initial}\n\n~~old~~ and **new**`;
+    const parsed: string[] = [];
+    const observe = () => (_tree: unknown, file: { value: unknown }) => { parsed.push(String(file.value)); };
+    MARKDOWN_REMARK_PLUGINS?.push(observe);
+    try {
+      const view = render(show(initial));
+      expect(parsed.join("")).toBe(initial);
+      parsed.length = 0;
+      view.rerender(show(complete));
+      act(() => { vi.advanceTimersByTime(70); });
+      expect(parsed).toEqual(["### Tail\n\n- first\n- second\n\n~~old~~ and **new**"]);
+      const streamed = body(view.container).innerHTML;
+      parsed.length = 0;
+      view.rerender(show(complete, false));
+      expect(parsed).toEqual([]);
+      const whole = render(<ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{complete}</ReactMarkdown>);
+      expect(streamed).toBe(whole.container.innerHTML);
+      expect(body(view.container).innerHTML).toBe(streamed);
+    } finally {
+      MARKDOWN_REMARK_PLUGINS?.pop();
+    }
+  });
+
+  it.each([
+    ["reference", "[before][id]", "[id]: https://example.invalid/"],
+    ["footnote", "A note[^one]", "[^one]: details"],
+    ["HTML block", "<!-- begin", "end -->"],
+    ["tilde fence", "~~~", "~~~"],
+    ["backtick fence", "```", "```"],
+  ])("keeps a %s intact across heading and table boundaries", (_, before, after) => {
+    vi.useFakeTimers();
+    const table = "| left | right |\n| --- | --- |\n| A | B |";
+    const text = `${before}\n\n${"body ".repeat(850)}\n\n## Heading\n\n${table}\n\n${after}`;
+    const view = render(show(text));
+    const whole = render(<ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{text}</ReactMarkdown>);
+    const actual = body(view.container);
+    const code = whole.container.querySelector("pre code");
+    if (code) {
+      expect(actual.querySelector("pre code")?.textContent).toBe(code.textContent);
+      expect(actual.querySelector("table")).toBeNull();
+    } else {
+      expect(actual.innerHTML).toBe(whole.container.innerHTML);
+    }
+  });
 
   it("uses the latest whole document at a fixed deadline, including references defined after tables and fences", () => {
     vi.useFakeTimers();
