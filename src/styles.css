@@ -1546,6 +1546,33 @@ html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
   }
 }
 
+/* GitHub Light's ANSI yellow is brown on white. Use ink and shape for
+   these controls without changing terminal colors or the risk palette. */
+:root[data-scheme="github-light"] {
+  .ave-warning-outline {
+    color: hsl(var(--foreground));
+    border-color: hsl(var(--ui-line));
+    background-color: transparent;
+  }
+
+  .ave-shell-warning-icon {
+    display: inline;
+    margin-inline-end: 0.3125rem;
+  }
+
+  .fill-emphasis.text-emphasis {
+    color: hsl(var(--foreground));
+    fill: currentColor;
+  }
+
+  .ave-search-match {
+    background: transparent;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
 /* Forced colours drop every box shadow, and with them the shell cards' edge (`--shell-card-edge`). Each card draws the
  * same widths as an outline outside its box instead, in system colours: the edge in the text colour, the focused pane's
  * in the highlight. Outside the rules' layers, so a card's own `outline-none` cannot erase it. */

@@ -55,6 +55,7 @@ describe("SandboxStatusBadge", () => {
       </I18nProvider>,
     );
     const badge = screen.getByTestId("sandbox-off-status");
+    expect(badge.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
     expect(badge).toHaveTextContent(locale === "en" ? /^Sandbox off$/ : /^샌드박스 꺼짐$/);
     expect(badge).toHaveAttribute("aria-description", expect.stringContaining(locale === "en" ? "isolation could not start" : "격리를 시작하지 못함"));
     expect(container.querySelector("button")).toBeNull();
@@ -333,6 +334,7 @@ describe("SandboxStatusBadge — Windows MXC check settling after boot", () => {
     render(<SandboxStatusBadge capability={checking} />);
     expect(screen.queryByTestId("sandbox-off-status")).toBeNull();
     const badge = screen.getByTestId("sandbox-checking-status");
+    expect(badge.querySelector("svg")).toBeNull();
     expect(badge.textContent).toBe("샌드박스 준비 중");
     expect(badge).toHaveAccessibleDescription(expect.stringContaining("권한과 승인 절차"));
   });
