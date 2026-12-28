@@ -231,6 +231,39 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
     }
   });
 
+  it("reuses tool previews across routes but recounts edits to live truncation fields and stub mode", () => {
+    const truncated = { originalLines: 4, originalBytes: 5000, originalTokens: 1250, trimmedAt: "2026-01-01" };
+    const row: GenericMessage = {
+      role: "tool_result", toolUseId: "id", content: "가나다 🌿".repeat(2000),
+      meta: { truncated, compactedAt: "2026-01-02" },
+    };
+    const estimate = vi.spyOn(tokenEstimate, "estimateTokens");
+    try {
+      const check = () => {
+        const fresh = estimateMessageTokensForWire(row);
+        expect(estimateMessagesTokens([row])).toBe(fresh);
+        estimate.mockClear();
+        expect(estimateMessagesTokens([row], { vendor: "claude", imageRoute: { kind: "conservative" } })).toBe(fresh);
+        expect(estimate).not.toHaveBeenCalled();
+      };
+      check();
+      truncated.originalLines = -1;
+      check();
+      truncated.originalTokens = 123456789;
+      check();
+      truncated.originalBytes = 123456789;
+      check();
+      row.meta!.serializedStub = true;
+      check();
+      row.meta = { compactedAt: "2026-01-02" };
+      check();
+      row.meta = {};
+      check();
+    } finally {
+      estimate.mockRestore();
+    }
+  });
+
   it("matches fresh wire totals across edits, route changes, image eviction, stubbing and compaction", () => {
     const history = new ConversationHistory();
     function check() {

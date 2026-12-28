@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { opendir } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,10 +13,33 @@ import { isScheduleRunRecord } from "./session-scan.js";
 
 type Archive = Pick<Checkpoint, "archivedHistory" | "compactNum">;
 
+// Hash exact JS code units (including unpaired surrogates). Keep no query or transcript text.
+function queryKey(text: string) {
+  return hash("sha256", Buffer.from(text, "utf16le"));
+}
+
 /** Enumerate checkpoint folders once on demand, including archives from an earlier installation. */
 export class ArchivedSearchSources {
   private known = new Set<string>();
   private discovered = false;
+  private readonly cursors = new Map<string, { key: string; length: number; start: number }>();
+
+  // Prefix comparison is on the actual normalized needles. Any row matching the
+  // longer needle must contain the old one. Re-read the first possible row itself.
+  resumeAt(copy: string, needle: string): number {
+    const prior = this.cursors.get(copy);
+    return prior && needle.length >= prior.length && queryKey(needle.slice(0, prior.length)) === prior.key ? prior.start : 0;
+  }
+
+  remember(copy: string, needle: string, start: number) {
+    if (!start || needle.length > 320) return;
+    this.cursors.delete(copy);
+    this.cursors.set(copy, { key: queryKey(needle), length: needle.length, start });
+    if (this.cursors.size > 128) {
+      const oldest = this.cursors.keys().next();
+      if (!oldest.done) this.cursors.delete(oldest.value);
+    }
+  }
 
   add(sessionId: string) {
     this.known.add(sessionId);
@@ -55,13 +79,17 @@ interface HistorySearch {
 /** Search the authoritative rows only. Bound retained text and release the descriptor at the first match. */
 async function snippet(path: string, sessionId: string, request: HistorySearch, check: () => void, archive?: Archive) {
   const version = regularTranscript(path);
-  if (archive && archive.archivedHistory?.copy !== historyRevision(sessionId, version)) throw new Error("Archive changed");
+  const copy = archive?.archivedHistory?.copy;
+  if (archive && copy !== historyRevision(sessionId, version)) throw new Error("Archive changed");
   const needle = request.query.trim().toLowerCase();
   // Lowercasing cannot produce these literal characters. Reject misses on the
   // projected text before allocating a lowercased copy of a large tool result.
   const literal = needle.match(/[0-9._-]+/)?.[0];
   let nextCheck = 0;
   let match: string | undefined;
+  // Only sealed archive revisions qualify. A completed miss excludes the whole file.
+  const from = copy ? request.archives.resumeAt(copy, needle) : 0;
+  let firstPossible = Number(version.size);
   await scanTranscriptRows(path, version, (row, start) => {
     if (start >= nextCheck) {
       check();
@@ -73,11 +101,16 @@ async function snippet(path: string, sessionId: string, request: HistorySearch, 
     const offset = text.toLowerCase().indexOf(needle);
     if (offset < 0) return true;
     checkVersion(version, regularTranscript(path));
+    firstPossible = start;
     const left = Math.max(0, offset - 80);
     const right = Math.min(text.length, offset + Math.min(needle.length, 320) + 80);
     match = `${left ? "…" : ""}${text.slice(left, right)}${right < text.length ? "…" : ""}`;
     return false;
-  }, request.signal);
+  }, request.signal, undefined, from);
+  if (copy) {
+    check();
+    request.archives.remember(copy, needle, firstPossible);
+  }
   return match;
 }
 

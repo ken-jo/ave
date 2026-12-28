@@ -56,13 +56,21 @@ export function matchingResult(entry: Extract<ChatEntry, { kind: "tool_group" }>
 export function transcriptFinder(query: string, sensitive: boolean, level: ProcessingDisplayLevel, extended: boolean) {
   const needle = sensitive ? query : query.toLowerCase();
   const ranks = new WeakMap<TranscriptTurn, number[]>();
+  // Stream deltas rebuild the active turn but leave earlier tool groups intact.
+  // Cache only the hit, never the formatted payload or the group's position.
+  const toolHits = extended ? new WeakMap<ChatEntry, boolean>() : undefined;
   return (turn: TranscriptTurn) => {
     const cached = ranks.get(turn);
     if (cached) return cached;
     const hits: number[] = [];
     turn.entries.forEach((entry, i) => {
-      if (extended && entry.kind === "tool_group") {
-        if (matchingResult(entry, query, sensitive) !== undefined) hits.push(turn.start + i);
+      if (toolHits && entry.kind === "tool_group") {
+        let hit = toolHits.get(entry);
+        if (hit === undefined) {
+          hit = matchingResult(entry, query, sensitive) !== undefined;
+          if (turn.active) toolHits.set(entry, hit);
+        }
+        if (hit) hits.push(turn.start + i);
         return;
       }
       if (entry.kind !== "assistant" && entry.kind !== "user" && entry.kind !== "reasoning") return;

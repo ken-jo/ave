@@ -710,7 +710,7 @@ export class TerminalBlockTracker {
   // Newest first, completed and running.
   list(): TerminalBlockSummary[] {
     const all: TerminalBlockSummary[] = this.done.map(summarize);
-    if (this.open) all.push(summarize(this.snapshotOpen(this.open)));
+    if (this.open) all.push(this.summarizeOpen(this.open));
     return all.reverse();
   }
 
@@ -886,7 +886,8 @@ export class TerminalBlockTracker {
     return text.includes(this.nonce) ? text.split(this.nonce).join("[terminal-nonce]") : text;
   }
 
-  private snapshotOpen(open: OpenBlock): TerminalBlock {
+  // Listing commands needs the live counts, but needn't join and scan the retained output.
+  private summarizeOpen(open: OpenBlock): TerminalBlockSummary {
     return {
       id: open.id,
       command: this.redactNonce(open.command),
@@ -898,6 +899,12 @@ export class TerminalBlockTracker {
       source: open.source,
       outputChars: open.output.chars(),
       truncated: open.output.truncated(),
+    };
+  }
+
+  private snapshotOpen(open: OpenBlock): TerminalBlock {
+    return {
+      ...this.summarizeOpen(open),
       output: this.redactNonce(open.output.text()),
     };
   }

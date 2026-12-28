@@ -3,6 +3,7 @@ import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import { useSearch } from "../use-search.js";
 import * as search from "../../state/transcript-find.js";
+import * as payload from "../../utils/tool-payload-format.js";
 
 describe("progressive conversation search", () => {
   const history = () => Array.from({ length: 390 }, (_, i): ChatEntry => ({
@@ -109,6 +110,43 @@ describe("progressive conversation search", () => {
 });
 
 describe("useSearch processing visibility", () => {
+  it("reuses tool hits and misses during streaming while rechecking replacements and search options", () => {
+    const format = vi.spyOn(payload, "formatToolPayloadValue");
+    onTestFinished(() => format.mockRestore());
+    const group = (id: string, result: string, status: "running" | "done" = "done"): ChatEntry => ({
+      kind: "tool_group", groupId: id, groupIds: [id], status,
+      tools: [{ toolUseId: id, name: "inspect", displayOrder: 0, status, result }],
+    });
+    const user: ChatEntry = { kind: "user", text: "inspect" };
+    const answer = (text: string): ChatEntry => ({ kind: "assistant", phase: "final", text, streaming: true });
+    const hit = group("a", '{"key":"Needle"}');
+    const miss = group("b", "other");
+    const running = group("c", "needle", "running");
+    const { result, rerender } = renderHook(
+      (rows: ChatEntry[]) => useSearch(rows, { streaming: true }),
+      { initialProps: [user, hit, miss, running, answer("first")] },
+    );
+    act(() => result.current.changeQuery("needle"));
+    expect(format).not.toHaveBeenCalled();
+    act(() => result.current.toggleExtended());
+    expect(result.current.matches).toEqual([1]);
+    expect(format).toHaveBeenCalledTimes(2);
+
+    rerender([user, miss, hit, running, answer("needle")]);
+    expect(result.current.matches).toEqual([2, 4]);
+    expect(format).toHaveBeenCalledTimes(2);
+
+    rerender([user, miss, hit, group("c", "needle"), answer("updated")]);
+    expect(result.current.matches).toEqual([2, 3]);
+    expect(format).toHaveBeenCalledTimes(3);
+    act(() => result.current.toggleCase());
+    expect(result.current.matches).toEqual([3]);
+    act(() => result.current.changeQuery("other"));
+    expect(result.current.matches).toEqual([1]);
+    act(() => result.current.toggleExtended());
+    expect(result.current.matches).toEqual([]);
+  });
+
   const entries: ChatEntry[] = [
     { kind: "user", text: "visibility needle user" },
     { kind: "assistant", text: "visibility needle intermediate" },

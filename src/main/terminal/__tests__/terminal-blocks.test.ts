@@ -134,6 +134,28 @@ describe("TerminalBlockTracker — OSC 133", () => {
     expect(tracker.list()[0]).not.toHaveProperty("output");
   });
 
+  it("lists live counts without materializing output and still redacts full snapshots", () => {
+    const tracker = new TerminalBlockTracker({ nonce: NONCE, marksPromptEnd: true });
+    tracker.recordOutput(mark(`C;cmdline_url=echo%20${NONCE}`));
+    const output = `${NONCE}\n${"log line\n".repeat(8_000)}partial`;
+    tracker.recordOutput(output);
+    const read = vi.spyOn(PlainTextBuffer.prototype, "text");
+    try {
+      expect(tracker.list()).toMatchObject([{
+        command: "echo [terminal-nonce]", status: "running", outputChars: output.length, truncated: true,
+      }]);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+    tracker.recordOutput(" end");
+    const [summary] = tracker.list();
+    expect(summary).not.toHaveProperty("output");
+    const block = tracker.get(1);
+    expect(block).toEqual({ ...summary, output: expect.stringContaining("[terminal-nonce]") });
+    expect(block?.output).toContain("partial end");
+  });
+
   it("parses markers split across arbitrary chunk boundaries, with BEL or ST terminators", () => {
     const stream = [
       mark("P;Cwd=/w%20dir", "st"),

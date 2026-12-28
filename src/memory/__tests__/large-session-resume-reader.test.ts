@@ -163,6 +163,19 @@ it("keeps byte offsets across a split row and stops synchronously at a visitor e
   expect(seen).toEqual([[0, Buffer.byteLength(long) + 1], [Buffer.byteLength(long) + 3, Buffer.byteLength(first) - 1]]);
 });
 
+it("refuses partial digest proofs and out-of-bounds search cursors", async () => {
+  const file = fixture(first + first);
+  const version = regularTranscript(file);
+  const visit = vi.fn(() => true);
+  const proof: { digest?: string } = {};
+  await expect(scanTranscriptRows(file, version, visit, undefined, proof, Buffer.byteLength(first))).rejects.toThrow(RangeError);
+  expect(proof.digest).toBeUndefined();
+  for (const offset of [-1, 0.25, Number(version.size) + 1]) {
+    await expect(scanTranscriptRows(file, version, visit, undefined, undefined, offset)).rejects.toThrow(RangeError);
+  }
+  expect(visit).not.toHaveBeenCalled();
+});
+
 it("does not accept malformed JSON before a valid summary", async () => {
   const boundary = JSON.stringify({ ...prompt, meta: { compactBoundary: true } });
   const file = fixture(`${first}{"role":"assistant","content":"bad",}\n${boundary}`);

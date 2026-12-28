@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as transcript from "../large-session-resume.js";
+import { ArchivedSearchSources } from "../large-session-search.js";
 import { historyRevision } from "../session-history-page.js";
 import { SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
@@ -66,6 +67,70 @@ it("matches decoded literals and still rejects malformed rows before a miss", as
     { sessionId: ID, matchedMessage: "한글 MiXeD-7.5" },
   ]);
   expect(await sessions.searchSessionsIncludingHistory("missing-8.5")).toEqual({ unanswered: "unavailable" });
+});
+
+it("rechecks the first possible archived row for a longer needle, and starts over for a different normalized prefix", async () => {
+  const { sessions, file, archive, publish } = await fixture(SessionRepository);
+  const first = "ΟΣΑ early 마커-7 and 마커-789 again";
+  const second = "ΟΣ later 마커-789 and 마커-790";
+  const offset = statSync(file).size;
+  const line = (content: string) => `${JSON.stringify({ role: "user", content })}\r\n`;
+  appendFileSync(file, line(first) + line(second));
+  const scan = vi.spyOn(transcript, "scanTranscriptRows");
+  const find = (query: string) => sessions.searchSessionsIncludingHistory(query);
+  const start = () => scan.mock.calls.filter(([path]) => path === archive).at(-1)?.[5];
+  await publish();
+  expect(await find("마커-7")).toMatchObject([{ matchedMessage: first }]);
+  expect(start()).toBe(0);
+  expect(await find(" 마커-789 ")).toMatchObject([{ matchedMessage: first }]);
+  expect(start()).toBe(offset);
+  expect(await find("마커-79")).toMatchObject([{ matchedMessage: second }]);
+  expect(start()).toBe(0);
+  expect(await find("마커-790")).toMatchObject([{ matchedMessage: second }]);
+  expect(start()).toBe(offset + Buffer.byteLength(line(first)));
+  // The final sigma in the shorter lowercase needle changes on extension.
+  expect(await find("ΟΣ")).toMatchObject([{ matchedMessage: second }]);
+  expect(await find("ΟΣΑ")).toMatchObject([{ matchedMessage: first }]);
+  expect(start()).toBe(0);
+});
+
+it("reuses only a completed miss on the same sealed revision and never trusts an active-file miss", async () => {
+  const { sessions, file, archive, publish } = await fixture(SessionRepository);
+  const scan = vi.spyOn(transcript, "scanTranscriptRows");
+  const find = (query: string) => sessions.searchSessionsIncludingHistory(query);
+  expect(await find("newtarget")).toEqual([]);
+  expect(await find("newtarget-extension")).toEqual([]);
+  expect(scan.mock.calls.filter(([path]) => path === file).at(-1)?.[5]).toBe(0);
+  await publish();
+  expect(await find("newtarget")).toEqual([]);
+  expect(await find("NEWTARGET-extension")).toEqual([]);
+  expect(scan.mock.calls.filter(([path]) => path === archive).at(-1)?.[5]).toBe(statSync(archive).size);
+  appendFileSync(archive, "damaged");
+  expect(await find("newtarget-extension-more")).toEqual({ unanswered: "unavailable" });
+});
+
+it("bounds archive cursors and distinguishes unpaired UTF-16 units", () => {
+  const archives = new ArchivedSearchSources();
+  archives.remember("one", "q\ud800", 79);
+  expect(archives.resumeAt("one", "q\ud801")).toBe(0);
+  expect(archives.resumeAt("one", "q\ud800x")).toBe(79);
+  for (let i = 0; i < 128; i++) archives.remember(String(i), "needle", 100);
+  expect(archives.resumeAt("one", "q\ud800x")).toBe(0);
+  expect(archives.resumeAt("127", "needle")).toBe(100);
+});
+
+it("keeps policy and parse failures visible after an archived hit", async () => {
+  const { sessions, file, publish, policy } = await fixture(WindowsSessionRepository);
+  appendFileSync(file, '{"role":"user","content":"after-gap"}\n{broken}\n');
+  await publish();
+  const find = (query: string) => sessions.searchSessionsIncludingHistory(query);
+  expect(await find("after-ga")).toMatchObject([{ matchedMessage: "after-gap" }]);
+  policy("inactive");
+  expect(await find("after-gap")).toEqual({ unanswered: "unavailable" });
+  policy("enabled");
+  expect(await find("after-gap")).toMatchObject([{ matchedMessage: "after-gap" }]);
+  expect(await find("after-gap?")).toEqual({ unanswered: "unavailable" });
+  expect(await find("after-gap??")).toEqual({ unanswered: "unavailable" });
 });
 
 it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionRepository]] as const)(

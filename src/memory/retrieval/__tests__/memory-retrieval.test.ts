@@ -273,6 +273,27 @@ describe("memory retrieval — lexical index", () => {
     expect(titles(memory.selectRelevantMemories("ploy"))).toEqual([]);
   });
 
+  it("reads only unranked visible bodies for a narrow substring search", async () => {
+    const memory = manager();
+    await save(memory, "Script runner", "Execute jobs.", ALPHA);
+    await save(memory, "Build tools", "ＴｙｐｅＳＣＲＩＰＴ and 배포자동화.", ALPHA);
+    for (const title of ["Private", "Other", "Hidden"]) await save(memory, title, "Private manuscript.", BETA);
+
+    const Database = createRequire(import.meta.url)("better-sqlite3") as typeof BetterSqlite3;
+    const db = new Database(":memory:");
+    const statement = Object.getPrototypeOf(db.prepare("SELECT 1")) as BetterSqlite3.Statement;
+    const reads = vi.spyOn(statement, "all");
+    try {
+      expect(memory.searchModelVisibleMemories("script", ALPHA).map((entry) => entry.title)).toEqual(["Script runner", "Build tools"]);
+      const rows = reads.mock.results.flatMap((result) => result.type === "return" ? result.value as Array<{ body?: string }> : []);
+      expect(rows.filter((row) => row.body !== undefined).map((row) => row.body)).toEqual(["ＴｙｐｅＳＣＲＩＰＴ and 배포자동화."]);
+      expect(memory.searchModelVisibleMemories("자동", ALPHA).map((entry) => entry.title)).toEqual(["Build tools"]);
+    } finally {
+      reads.mockRestore();
+      db.close();
+    }
+  });
+
   it("opens only the selected notes, not every note file", async () => {
     const memory = manager();
     for (let index = 0; index < 40; index += 1) await save(memory, `Filler note ${index}`, `Unrelated content number ${index}.`);
