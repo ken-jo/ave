@@ -460,6 +460,55 @@ function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
 }
 
 describe("memory retrieval — hybrid ranking", () => {
+  function withScores(scoreFor: (text: string) => number) {
+    const provider: MemoryEmbeddingProvider = {
+      id: "script-pools", dimensions: 2, minSimilarity: 0.82, maxSimilarityGap: 0.05, languageMargin: 0.04,
+      embed: async (texts, _signal, purpose) => texts.map(text => {
+        if (purpose === "query") return Float32Array.of(1, 0);
+        const score = scoreFor(text);
+        return Float32Array.of(score, Math.sqrt(1 - score ** 2));
+      }),
+    };
+    return manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => provider } } });
+  }
+
+  it.each([false, true])("swaps a speculative tail for an affordable translated subject (long = %s)", async long => {
+    const memory = withScores(text => {
+      if (text.includes("낚싯대")) return 0.81;
+      if (text.includes("표지")) return 0.78;
+      return text.includes("Locker") ? 0.85 : 0.845;
+    });
+    await save(memory, "Locker", "Store a spare towel here.");
+    await save(memory, "비품", long ? "낚싯대 보관 위치는 창문 쪽입니다. ".repeat(14) : "낚싯대는 안쪽 칸.");
+    for (let i = 1; i < 8; i++) {
+      await save(memory, `Report ${i}`, `Quarterly inventory ${i} is due on Friday. Bring all pending items to reception.`);
+      await save(memory, `표지 ${i}`, `문서 ${i}의 표지입니다.`);
+    }
+    const query = "Which locker holds my fishing gear?";
+    await memory.prepareMemoryQuery(query);
+    await memory.startMemoryEmbeddingBackfill();
+    const selected = titles(memory.selectRelevantMemories(query));
+    expect(selected[0]).toBe("Locker");
+    if (long) expect(selected).not.toContain("비품");
+    else expect(selected).toEqual(["Locker", "비품"]);
+  });
+
+  it("keeps the requested subject distinct from a destination on marginal matches", async () => {
+    const memory = withScores(text => text.includes("Swimming") ? 0.81 : 0.74);
+    await save(memory, "Swimming", "Swimming pool towels are provided.");
+    for (let i = 0; i < 8; i++) {
+      await save(memory, `Label ${i}`, `Box ${i}.`);
+      await save(memory, `표지 ${i}`, `문서 ${i}의 표지입니다.`);
+    }
+    const query = "Which train takes me to our swimming pool?";
+    await memory.prepareMemoryQuery(query);
+    await memory.startMemoryEmbeddingBackfill();
+    expect(titles(memory.selectRelevantMemories(query))).toEqual([]);
+    await save(memory, "Swimming train", "The train to the swimming pool is the North Express.");
+    await memory.startMemoryEmbeddingBackfill();
+    expect(titles(memory.selectRelevantMemories(query))).toContain("Swimming train");
+  });
+
   it("scores aligned and unaligned vector slices without reading adjacent rows", () => {
     const vector = Float32Array.of(0.5, -0.25);
     const bytes = Buffer.alloc(24, 0xff);

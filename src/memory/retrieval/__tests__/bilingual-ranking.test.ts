@@ -51,6 +51,19 @@ it("retains strong translations when only the query script has a flat neighborho
   expect(balance(ranked, [])).toContain(leaders[0]);
 });
 
+it("does not spend the page on a flat crowd of marginal guesses for a personal question", () => {
+  const { ranked, scores, balance } = pools(false,
+    [0.79, 0.789, 0.782, 0.78, 0.77, 0.76, 0.75, 0.74],
+    [0.832, 0.831, 0.829, 0.826, 0.81, 0.8, 0.798, 0.781]);
+  const query = "Do you remember our delivery instructions?";
+  expect(balance(ranked, [], scores, query)).toEqual([]);
+  expect(balance(ranked, [ranked[0]], scores, query)).toContain(ranked[0]);
+  const pair = pools(false,
+    [0.79, 0.789, 0.782, 0.78, 0.77, 0.76, 0.75, 0.74],
+    [0.832, 0.831, 0.818, 0.815, 0.81, 0.8, 0.798, 0.781]);
+  expect(pair.balance(pair.ranked.slice(0, 2), [], pair.scores, query)).toEqual(pair.ranked.slice(0, 2));
+});
+
 it("reserves one slot if only one translation clears the score threshold", () => {
   const { ranked, leaders, balance } = pools(true, [0.81, 0.74]);
   expect(balance()).toEqual([ranked[0], leaders[0]]);
