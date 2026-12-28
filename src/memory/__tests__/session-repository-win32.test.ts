@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
+import { stageArchiveLink } from "../session-archive-recovery.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { assertBoundAtomicWrite, syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 withSourceHostResources();
@@ -74,6 +75,32 @@ describe("SessionRepository", () => {
     expect(rename).toHaveBeenCalledTimes(7);
     expect(vi.mocked(sleep).mock.calls.map(([delay]) => delay)).toEqual([50, 100, 150, 200, 250, 250]);
     expect(repository.loadSession(id)).toMatchObject(failures === 7 ? previous : next);
+  });
+
+  it.runIf(process.platform === "win32").each([6, 7])("yields during bounded archive link publication with %i transient failures", async (failures) => {
+    const pending = join(dir, "history-pending.json");
+    writeFileSync(pending, "previous");
+    vi.mocked(sleep).mockClear().mockResolvedValue(undefined);
+    const locked = Object.assign(new Error("busy"), { code: "EBUSY" });
+    const replace = fsPromises.rename;
+    let attempts = 0;
+    const rename = vi.spyOn(fsPromises, "rename").mockImplementation(async (from, to) => {
+      assertBoundAtomicWrite(pending);
+      if (++attempts <= failures) throw locked;
+      return replace(from, to);
+    });
+    const archive = { source: "a".repeat(64), copy: "b".repeat(64), end: 12 };
+    const publication = stageArchiveLink(pending, 2, archive, { role: "user", content: "summary" }, []);
+    expect(readFileSync(pending, "utf8")).toBe("previous");
+    if (failures === 7) {
+      await expect(publication).rejects.toBe(locked);
+      expect(readFileSync(pending, "utf8")).toBe("previous");
+    } else {
+      await publication;
+      expect(JSON.parse(readFileSync(pending, "utf8"))).toMatchObject({ compactNum: 2, archive });
+    }
+    expect(rename).toHaveBeenCalledTimes(7);
+    expect(vi.mocked(sleep).mock.calls.map(([delay]) => delay)).toEqual([50, 100, 150, 200, 250, 250]);
   });
 
   it("pauses session indexing, keeps transcripts, and rebuilds the projection on re-enable", async () => {

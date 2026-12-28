@@ -1,7 +1,9 @@
 import { closeSync, fstatSync, lstatSync } from "node:fs";
 import { join } from "node:path";
+import { withBoundAtomicWrite, writeUtf8FileAtomic } from "../lib/atomic-file.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { openNonblockingReadOnlyFileSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
+import { bindAveHomeAuthority, openNonblockingReadOnlyFileSync } from "../shared/ave-home-authority.js";
 import { isRecord } from "../shared/is-record.js";
 import { mergeScheduleRunRecords, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { regularTranscript } from "./large-session-resume.js";
@@ -29,9 +31,13 @@ export function stageArchiveLink(path: string, compactNum: number, archive: Arch
     start += Buffer.byteLength(JSON.stringify(row)) + 1;
   }
   const bytes = Buffer.from(`${JSON.stringify(first)}\n`);
-  writeAveHomeAuthorityFile(path, JSON.stringify({
+  const link = JSON.stringify({
     compactNum, archive, start, length: bytes.length, seal: seal(compactNum, archive, start, bytes),
-  }));
+  });
+  // The transcript lock spans publication. Keep its retry budget but yield
+  // the main thread while a Windows reader briefly holds the prior link.
+  return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () =>
+    writeUtf8FileAtomic(path, link, undefined, SYNC_UI_BLOCKING_ATTEMPTS));
 }
 
 function readRange(path: string, start: number, length: number) {
