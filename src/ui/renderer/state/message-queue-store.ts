@@ -1,6 +1,7 @@
 export interface MessageQueueItem {
   id: string;
   text: string;
+  terminalWaiting?: true;
   /** Remains bound to this item through editing, reservation and delivery. */
   appSource?: string;
   selected: boolean;

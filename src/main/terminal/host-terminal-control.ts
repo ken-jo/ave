@@ -4,8 +4,9 @@
  * lease check at the final write. Output is attributed when the PTY delivers it: only bytes received while the lease held
  * control enter that command's disclosure span, and a revoked span drops its undelivered parser tail. Bytes already written
  * to the operating system cannot be retracted; nothing here claims otherwise. */
-import type { HostTerminalAgentInput, HostTerminalControlMode, HostTerminalControlState } from "../../shared/terminal-session.js";
+import type { HostTerminalAgentInput, HostTerminalControlMode, HostTerminalControlState, TerminalSessionRef } from "../../shared/terminal-session.js";
 import { PlainTextBuffer } from "./terminal-blocks.js";
+import { trackTerminalCommand, type TerminalCommandEnd } from "./terminal-command-lifetime.js";
 
 /** Characters a disclosure span keeps; the newest are kept when a command prints more. */
 const HOST_DISCLOSURE_MAX_CHARS = 96 * 1024;
@@ -63,6 +64,8 @@ export interface HostAgentLease {
 
 interface LeaseRecord extends HostAgentLease {
   readonly abort: AbortController;
+  readonly wake: AbortController;
+  endCommand?: (reason: TerminalCommandEnd) => void;
   disclosure?: MutableDisclosure;
   /** Detach from the PTY output stream; `flush` is true only for an authenticated completion under the lease. */
   detach?: (flush: boolean) => void;
@@ -104,7 +107,7 @@ export class HostTerminalControl {
     }
     const abort = new AbortController();
     this.generation += 1;
-    const lease: LeaseRecord = { generation: this.generation, requestingSessionId, turnId, command, cwd, abort, signal: abort.signal };
+    const lease: LeaseRecord = { generation: this.generation, requestingSessionId, turnId, command, cwd, abort, signal: abort.signal, wake: new AbortController() };
     this.lease = lease;
     this.mode = "agent";
     this.changed();
@@ -190,6 +193,23 @@ export class HostTerminalControl {
     return this.lease?.disclosure?.blockId;
   }
 
+  /** The shell identified this block as the approved command in the approved directory. */
+  authenticatedBlock(lease: HostAgentLease, windowId: number, ref: TerminalSessionRef): void {
+    const record = this.liveRecord(lease);
+    if (!record?.disclosure || record.endCommand) return;
+    const { wake, turnId, requestingSessionId: sessionId } = record;
+    record.endCommand = trackTerminalCommand({
+      windowId, sessionId, turnId, tabId: ref.tabId, terminalSessionId: ref.terminalSessionId, blockId: record.disclosure.blockId,
+    }, () => wake.abort());
+  }
+
+  /** The tool can begin waiting before or after the first authenticated marker. Latch a wake for this exact lease only. */
+  foregroundWake(sessionId: string, turnId: string, blockId: number): AbortSignal | undefined {
+    const lease = this.lease;
+    return lease?.requestingSessionId === sessionId && lease.turnId === turnId && lease.disclosure?.blockId === blockId
+      ? lease.wake.signal : undefined;
+  }
+
   /** End `lease` because its user turn is over; a lease already gone is left alone. */
   endTurn(lease: HostAgentLease): void {
     if (this.holds(lease)) this.revoke("turn-ended");
@@ -234,6 +254,7 @@ export class HostTerminalControl {
     this.mode = mode;
     this.generation += 1;
     const generation = this.generation;
+    record.endCommand?.(record.disclosure?.interruption ?? "done");
     record.abort.abort(new Error("host terminal agent lease ended"));
     this.changed();
     return generation;

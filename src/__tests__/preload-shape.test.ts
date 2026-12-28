@@ -233,6 +233,7 @@ describe("preload contextBridge world shape lock", () => {
           "mode": "string",
           "schemaVersion": "number",
           "terminal": [
+            "commandInput",
             "copyOnSelect",
             "cursorStyle",
             "optionAsMeta",

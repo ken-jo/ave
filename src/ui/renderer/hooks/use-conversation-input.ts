@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import type React from "react";
+import type { TerminalBehaviorSettings } from "../../../shared/appearance-settings.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import type {
   ConversationInputCommand,
@@ -58,6 +59,8 @@ interface ConversationInputParams {
   attachments: Attachment[];
   attachmentNCounter?: { current: number };
   busyEnterMode?: "steer" | "queue";
+  /** Present only on the chat bound to a terminal pane. */
+  terminalInput?: TerminalBehaviorSettings["commandInput"] | undefined;
   registerQueueTestSeam?: boolean;
   setQuestion: React.Dispatch<React.SetStateAction<string>>;
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
@@ -89,13 +92,25 @@ function fitsInText(attachments: readonly Attachment[]): boolean {
 
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
-  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer",
+  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer", terminalInput,
   setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, draftInterceptedOnSubmit = false, chatSubmitBlocked,
   isSubmitLocked, isDepartureLocked, registerQueueTestSeam,
 }: ConversationInputParams) {
   const { t, locale } = useTranslation();
   const [snapshot, setState] = useState<ConversationInputState>();
   const state = snapshot?.sessionId === currentSessionId ? snapshot : undefined;
+  const terminalCommand = terminalInput && state?.running ? state.terminalCommand : undefined;
+  const [override, setOverride] = useState<{ command: string; mode: TerminalBehaviorSettings["commandInput"] }>();
+  const terminalMode = terminalCommand && terminalInput
+    ? (override?.command === terminalCommand ? override.mode : terminalInput)
+    : undefined;
+  const toggleTerminalInput = useCallback(() => {
+    if (!terminalCommand || !terminalInput) return;
+    setOverride(current => {
+      const mode = current?.command === terminalCommand ? current.mode : terminalInput;
+      return { command: terminalCommand, mode: mode === "queue" ? "immediate" : "queue" };
+    });
+  }, [terminalCommand, terminalInput]);
   const stateRef = useRef<ConversationInputState>(undefined);
   const acceptedQueueRevision = useRef(0);
   const renderedQueueRevision = useRef(0);
@@ -270,7 +285,7 @@ export function useConversationInput({
     })();
   }, [onAsk]);
 
-  const enqueue = useCallback((mode: "steer" | "queue") => {
+  const enqueue = useCallback((mode: "steer" | "queue", intent?: UserKeyboardIntentSnapshot) => {
     const draft = draftRef.current;
     if (isSubmitBlocked() || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
     if (commandRefusedFromAfar(draft.question)) return;
@@ -292,8 +307,11 @@ export function useConversationInput({
       return;
     }
     submittedDrafts.current.add(draft);
+    const terminalDelivery = terminalCommand && terminalMode ? { command: terminalCommand, mode: terminalMode } : undefined;
+    const keyboard = terminalDelivery && draft.appSource === undefined ? intent ?? captureComposerKeyboardIntent() : undefined;
     const mutation = {
       kind: "add",
+      ...(terminalDelivery && { terminalDelivery }),
       mode,
       text,
       ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }),
@@ -304,17 +322,17 @@ export function useConversationInput({
         releaseAttachments: retainDraftAttachments(draft.attachments),
       });
       let refusal: string | undefined;
-      const admission = mutate(mutation, undefined, error => { refusal = error; return true; });
+      const admission = mutate(mutation, keyboard, error => { refusal = error; return true; });
       // Commit the clear before the next native input can read the old textarea value or draft identity.
       flushSync(() => clearSubmittedDraft(draft, true));
       void admission.then(accepted => settle(accepted, refusal));
       return;
     }
-    void mutate(mutation).then(accepted => {
+    void mutate(mutation, keyboard).then(accepted => {
       if (accepted) clearSubmittedDraft(draft, true);
       else submittedDrafts.current.delete(draft);
     });
-  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, queueIsFull]);
+  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, queueIsFull, terminalCommand, terminalMode]);
 
   const submitOtherMode = useCallback(() => {
     if (isSubmitLocked?.()) return;
@@ -337,7 +355,7 @@ export function useConversationInput({
     }
     if (isSubmitBlocked()) return;
     if (stateRef.current?.running) {
-      enqueue(busyEnterMode);
+      enqueue(busyEnterMode, intent);
     } else if (draft.appSource === undefined) {
       sendDraft(draft, intent);
     } else {
@@ -415,6 +433,11 @@ export function useConversationInput({
 
   const handleQueueShortcut = useCallback((event: KeyboardEvent): boolean => {
     if (event.isComposing || blockingSurfaceCovers(event.target)) return false;
+    if (terminalCommand && matchesShortcut("composer.toggleTerminalInput", event)) {
+      event.preventDefault();
+      if (!event.repeat) toggleTerminalInput();
+      return true;
+    }
     if (matchesShortcut("composer.sendNow", event)) {
       event.preventDefault();
       interrupt(selectedRowIds(), true);
@@ -426,7 +449,7 @@ export function useConversationInput({
     event.preventDefault();
     for (const id of selected) void mutate({ kind: "select", id, selected: false });
     return true;
-  }, [interrupt, isSubmitLocked, mutate, selectedRowIds]);
+  }, [interrupt, isSubmitLocked, mutate, selectedRowIds, terminalCommand, toggleTerminalInput]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -499,6 +522,8 @@ export function useConversationInput({
     paused: state?.snapshot.paused === true,
     handleComposerSend,
     sendSuggestion,
+    terminalMode,
+    toggleTerminalInput,
     sendOtherMode: submitOtherMode,
     sendNow: (row: MessageQueueItem) => interrupt([row.id]),
     handleQueueShortcut,

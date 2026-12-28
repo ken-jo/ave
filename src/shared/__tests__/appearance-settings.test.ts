@@ -112,8 +112,8 @@ describe("terminal behaviour settings", () => {
   });
 
  it("defaults every field and keeps valid stored ones", () => {
-  expect(normalizeAppearance(undefined).terminal).toEqual({ scrollback: 5000, cursorStyle: "block", optionAsMeta: false, copyOnSelect: false, shell: "" });
-  const stored = { scrollback: 20_000, cursorStyle: "bar", optionAsMeta: true, copyOnSelect: true, shell: "/opt/homebrew/bin/fish" };
+  expect(normalizeAppearance(undefined).terminal).toEqual({ scrollback: 5000, cursorStyle: "block", optionAsMeta: false, copyOnSelect: false, commandInput: "queue", shell: "" });
+  const stored = { scrollback: 20_000, cursorStyle: "bar", optionAsMeta: true, copyOnSelect: true, commandInput: "immediate", shell: "/opt/homebrew/bin/fish" };
   expect(normalizeAppearance({ ...DEFAULT_APPEARANCE, terminal: stored }).terminal).toEqual(stored);
   // The result owns its object: a later change to it is not a change to the defaults.
   expect(normalizeAppearance(undefined).terminal).not.toBe(DEFAULT_APPEARANCE.terminal);
@@ -121,9 +121,9 @@ describe("terminal behaviour settings", () => {
 
  it("replaces each invalid stored field with its default and names it", () => {
   const warnings: string[] = [];
-  const terminal = normalizeAppearance({ ...DEFAULT_APPEARANCE, terminal: { scrollback: 12.5, cursorStyle: "beam", optionAsMeta: "yes", copyOnSelect: true, shell: "zsh" } }, (field) => warnings.push(field)).terminal;
-  expect(terminal).toEqual({ scrollback: 5000, cursorStyle: "block", optionAsMeta: false, copyOnSelect: true, shell: "" });
-  expect(warnings).toEqual(["terminal.scrollback", "terminal.cursorStyle", "terminal.optionAsMeta", "terminal.shell"]);
+  const terminal = normalizeAppearance({ ...DEFAULT_APPEARANCE, terminal: { scrollback: 12.5, cursorStyle: "beam", optionAsMeta: "yes", copyOnSelect: true, commandInput: "always", shell: "zsh" } }, (field) => warnings.push(field)).terminal;
+  expect(terminal).toEqual({ scrollback: 5000, cursorStyle: "block", optionAsMeta: false, copyOnSelect: true, commandInput: "queue", shell: "" });
+  expect(warnings).toEqual(["terminal.scrollback", "terminal.cursorStyle", "terminal.optionAsMeta", "terminal.commandInput", "terminal.shell"]);
  });
 
  it("bounds scrollback and takes only an absolute shell path", () => {

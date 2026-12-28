@@ -558,6 +558,10 @@ export const en = {
   "appearanceTab.terminalCursorBlock": "Block",
   "appearanceTab.terminalCursorBar": "Bar",
   "appearanceTab.terminalCursorUnderline": "Underline",
+  "appearanceTab.terminalCommandInput": "Long-running command input",
+  "appearanceTab.terminalCommandQueue": "Queue until the command finishes",
+  "appearanceTab.terminalCommandImmediate": "Send immediately",
+  "sideChat.terminalCommandImmediate": "Send immediately for this command",
   "appearanceTab.terminalCopyOnSelect": "Copy text when it is selected",
   "appearanceTab.terminalOptionAsMeta": "Use Option as the Meta key",
   "appearanceTab.terminalOptionAsMetaHint": "Option+B and Option+F move by word in the shell; Option no longer types special characters in terminals.",
@@ -893,6 +897,7 @@ export const en = {
   "be_chatStreamState.answerLabel": "Answer {index}",
 
   // be_conversationInput
+  "be_conversationInput.terminalReleased": "Terminal control ended before command completion was confirmed.",
   "be_conversationInput.queueInjectHeader": "The user requested the following additional items:\n",
 
   // be_conversationLoop
@@ -4648,6 +4653,7 @@ export const en = {
   "messageQueuePanel.heldByApprovalHint": "held until the pending approval is answered",
   "messageQueuePanel.modeSteer": "Steer",
   "messageQueuePanel.modeQueue": "After response",
+  "messageQueuePanel.terminalWaiting": "(queued until the command finishes)",
   "messageQueuePanel.modeSteerTitle": "Steers the running response.",
   "messageQueuePanel.modeQueueTitle": "Sent when the response ends.",
   "messageQueuePanel.paused": "Paused",
@@ -6343,6 +6349,7 @@ export const en = {
   "shortcuts.label.addFolder": "Add a folder to the workspace",
   "shortcuts.label.sendNow": "Send now (stops the running response)",
   "shortcuts.label.sendOtherMode": "While responding, send the opposite way to Enter (steer / send after it finishes)",
+  "shortcuts.label.toggleTerminalInput": "Toggle immediate delivery for this terminal command",
   "shortcuts.label.backgroundCommand": "Move the running command to the background",
   "shortcuts.label.guide": "Steer the running response",
   "shortcuts.label.send": "Send the message",
