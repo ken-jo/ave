@@ -25,7 +25,7 @@ describe("Windows PowerShell private editor", () => {
     blocks.recordInput("x");
     expect(blocks.promptState()).toBe("pending-input");
     const posix = new TerminalBlockTracker({ nonce, marksPromptEnd: true });
-    posix.recordOutput(editor.replace("Paste=0", "Paste=1") + "user text");
+    posix.recordOutput(`${editor.replace("Paste=0", "Paste=1")}user text`);
     expect(posix.promptState()).toBe("pending-input");
   });
 
