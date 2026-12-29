@@ -324,9 +324,10 @@ export function useTranscriptWindow(
     }
     const mounted = root.querySelector<HTMLElement>("[data-window-rows]");
     if (mounted) mounted.style.top = mounted.style.bottom = "auto"; // Measure the rows in their place.
-    // Rows held for a selection can be the whole conversation. Away from the view one measurement of each will do
+    // A selection or short conversation can hold the whole history. Away from the view one measurement of each will do
     // while the first and the last of them are as far apart as measured. The last turn can be growing.
-    const near = state.span && state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, 0, 0,
+    const reuseHeights = state.span || (range.held && state.pinned && state.target === undefined);
+    const near = reuseHeights && state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, 0, 0,
       state.pinned ? undefined : state.anchor?.index);
     const end = root.querySelector("[data-window-end]")?.getBoundingClientRect().top;
     const measure = (skip?: (turn: number) => boolean) => {
@@ -339,8 +340,8 @@ export function useTranscriptWindow(
       }
       return rows;
     };
-    let rows = measure(near && (turn => (turn < near.first || turn >= near.end) && turn > range.first && turn < turns.length - 1
-      && state.heights.has(turn)));
+    let rows = measure(near ? (turn => (turn < near.first || turn >= near.end) && turn > range.first && turn < turns.length - 1
+      && state.heights.has(turn)) : undefined);
     const start = rows[0]?.siblings[0]?.top;
     if (near && start !== undefined && end !== undefined
       && Math.abs(end - start - state.heights.top(range.end) + state.heights.top(range.first)) >= 1) rows = measure();

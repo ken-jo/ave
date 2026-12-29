@@ -1103,6 +1103,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn, held]);
   const budget = useMemo(() => windowed && !held ? new RenderBudget(cache) : undefined, [cache, windowed, held]);
   useLayoutEffect(() => budget?.attach(view.document), [budget, view]);
+  useLayoutEffect(() => budget?.releaseReplaced(turns), [budget, turns]);
   const selected = range?.reveal ?? (searchOpen ? searchMatches?.[searchIdx] : undefined);
   let firstRecord = range?.firstRecord ?? 0;
   const retained: TranscriptControl[][] | undefined = view.retainedCount ? [] : undefined;
@@ -1127,7 +1128,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     if (result.controls.length) retained?.push(result.controls);
     if (range) {
       rendered.push(<span hidden aria-hidden="true" key={`position:${turn.start}`} data-window-turn={index} />);
-      budget?.retain(turn, result.nodes.length);
+      budget?.retain(turn, index, result.nodes.length);
     }
     for (const node of result.nodes) rendered.push(node);
   }
