@@ -110,7 +110,7 @@ describe("inline / autocomplete in the composer", () => {
 
   it("moves the highlight without rebuilding the rest of the catalog and accepts the wrapped row", () => {
     const actions = Array.from({ length: 24 }, (_, index) => ({
-      id: "item-" + index, label: "검색행 " + index, run: vi.fn(),
+      id: `item-${index}`, label: `검색행 ${index}`, run: vi.fn(),
     }));
     const { getByTestId } = render(<Harness actions={actions} />);
     const ta = getByTestId(TEST_IDS.composerTextarea) as HTMLTextAreaElement;
