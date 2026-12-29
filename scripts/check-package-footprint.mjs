@@ -280,6 +280,7 @@ if (unexpectedMainRootScripts.length > 0) {
 // Missing lazy chunks degrade silently, so assert archive membership at build time.
 // Match content-hashed names by pattern.
 const LAZY_RENDERER_CHUNKS = [
+  { name: "mcp-app-bridge", pattern: /^\/dist\/src\/renderer\/chunks\/mcp-app-bridge\.[0-9a-f]{8}\.js$/ },
   { name: "memory-map-graph", pattern: /^\/dist\/src\/renderer\/chunks\/memory-map-graph\.[0-9a-f]{8}\.js$/ },
   { name: "mermaid", pattern: /^\/dist\/src\/renderer\/chunks\/mermaid\.[0-9a-f]{8}\.js$/ },
   // Missing highlighting chunks silently degrade to plain text; assert membership here.

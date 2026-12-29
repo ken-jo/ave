@@ -4,21 +4,31 @@
 import { CALL_TOOL_NAME } from "../tools/registry.js";
 import type { GenericMessage } from "./llm/types.js";
 import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub } from "../shared/tool-result-stub.js";
-import type { ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
-import type { ToolResultArtifactUnavailableInfo } from "../shared/tool-result-stub.js";
 
-/** Size-cap stubs retain paging guidance; -1 counts mean scans skipped at the hard byte ceiling.
- * Sanitize tool names defensively so weakened registration validation cannot permit stub injection. */
-function buildToolResultTruncatedStubForWire(
-  toolUseId: string,
-  toolName: string | undefined,
-  info: NonNullable<GenericMessage["meta"]>["truncated"],
-  content: string,
-  outputArtifact?: ToolOutputArtifactInfo,
-  artifactUnavailable?: ToolResultArtifactUnavailableInfo,
-  outputArtifactUnavailable?: boolean,
-): string {
-  return buildToolResultTruncatedStub(toolUseId, toolName, info, content, { outputArtifact, artifactUnavailable, outputArtifactUnavailable });
+type ToolResult = Extract<GenericMessage, { role: "tool_result" }>;
+
+// Reuse only the bounded preview for ordinary size caps. Live rows can be edited
+// in place. Artifact recovery and image placeholders stay request-specific.
+const previews = new WeakMap<ToolResult, {
+  toolUseId: string; toolName?: string; content: string;
+  originalLines: number; originalTokens: number; originalBytes: number; text: string;
+}>();
+
+function buildToolResultTruncatedStubForWire(row: ToolResult, meta: NonNullable<ToolResult["meta"]>): string {
+  const { toolUseId, toolName, content } = row;
+  const { truncated, outputArtifact, artifactUnavailable, outputArtifactUnavailable } = meta;
+  if (!truncated || outputArtifact !== undefined || artifactUnavailable !== undefined || outputArtifactUnavailable === true) {
+    return buildToolResultTruncatedStub(toolUseId, toolName, truncated, content, { outputArtifact, artifactUnavailable, outputArtifactUnavailable });
+  }
+  const { originalLines, originalTokens, originalBytes } = truncated;
+  const prior = previews.get(row);
+  if (prior && prior.toolUseId === toolUseId && prior.toolName === toolName && prior.content === content &&
+      prior.originalLines === originalLines && prior.originalTokens === originalTokens && prior.originalBytes === originalBytes) {
+    return prior.text;
+  }
+  const text = buildToolResultTruncatedStub(toolUseId, toolName, truncated, content);
+  previews.set(row, { toolUseId, toolName, content, originalLines, originalTokens, originalBytes, text });
+  return text;
 }
 
 /** What a tool result sends once its image is gone; the text of VS Code Copilot's replaceImagesWithPlaceholders (see the header). */
@@ -94,9 +104,7 @@ export function prepareMarkedToolResultsForWire(history: GenericMessage[]): Gene
     if (marked && msg.meta.serializedStub !== true) {
       // Oversized previews retain retrieval paths after compaction; other stale results use shorter stubs.
       const compactedResultText = msg.meta.truncated !== undefined || (msg.meta.outputArtifact !== undefined || msg.meta.outputArtifactUnavailable === true)
-        ? buildToolResultTruncatedStubForWire(
-          msg.toolUseId, msg.toolName, msg.meta.truncated, msg.content, msg.meta.outputArtifact, msg.meta.artifactUnavailable, msg.meta.outputArtifactUnavailable,
-        )
+        ? buildToolResultTruncatedStubForWire(msg, msg.meta)
         : isToolResultStrippedStub(msg.content)
           // An exact stub (e.g. restored from disk, where restore drops serializedStub) already carries the original length.
           ? msg.content

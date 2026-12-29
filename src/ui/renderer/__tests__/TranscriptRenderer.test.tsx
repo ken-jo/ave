@@ -1,7 +1,7 @@
 /** Render with only required props to verify optional interaction clusters have safe defaults. */
 import { getLocale, setLocale, t as translate } from "../../../i18n/runtime.js";
 import "../../../../test/renderer/setup.js";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
 import { deferred, withTz, userEntry } from "../../../__tests__/test-helpers.js";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import type React from "react";
@@ -17,6 +17,7 @@ import { serializeHistoryMessage } from "../../../shared/chat-history.js";
 import { useStarred, type StarredItem } from "../hooks/use-starred.js";
 import type { AveApi } from "../types.js";
 import { historyToEntries } from "../utils/history.js";
+import * as sentMessage from "../utils/sent-message.js";
 
 // Radix Tooltip (used by WorkGroup / TurnActionBar primitives) requires a provider in the tree — the real app mounts it in
 // App.tsx. Wrap the isolated core the same way so these unit renders mirror production context.
@@ -39,6 +40,46 @@ const toolGroup = (toolUseId = "t1"): ChatEntry => ({
 const RETRY_TITLE = "다시 시도 (깊이: high)";
 const EDIT_TITLE = "편집"; // chatView.editButtonTitle
 const RETURN_HERE_TITLE = "여기로 되돌아가기"; // chatView.returnHereButtonTitle
+
+it("updates notices independently of cached messages and keeps actions current across streaming", () => {
+  const controls = vi.spyOn(sentMessage, "sentMessageControls");
+  onTestFinished(() => controls.mockRestore());
+  const entries: ChatEntry[] = [
+    { kind: "user", text: "First", messageId: "a" }, assistant("Answer"),
+    { kind: "user", text: "Next", messageId: "b" },
+  ];
+  const fork = vi.fn();
+  const latestFork = vi.fn();
+  const show = (id: string | undefined, onFork: () => void, streaming = false) => (
+    <TooltipProvider>
+      <TranscriptRenderer entries={entries} streaming={streaming} currentSessionId="s"
+        actions={{ onFork, onReturnHere: vi.fn() }}
+        renderAfterUserMessage={id ? key => key === id ? <span>Notice {key}</span> : null : undefined} />
+    </TooltipProvider>
+  );
+  const view = render(show("a", fork));
+  expect(view.getByText("Notice a")).toBeVisible();
+  const button = view.getAllByTitle(translate("chatView.forkButtonTitle"))[0];
+  button.focus();
+  controls.mockClear();
+  view.rerender(show("b", latestFork));
+  expect(view.queryByText("Notice a")).toBeNull();
+  expect(view.getByText("Notice b")).toBeVisible();
+  expect(controls).not.toHaveBeenCalled();
+  expect(button).toHaveFocus();
+  fireEvent.click(button);
+  expect(latestFork).toHaveBeenCalledWith(0);
+  expect(fork).not.toHaveBeenCalled();
+
+  view.rerender(show(undefined, latestFork, true));
+  expect(view.queryByText("Notice b")).toBeNull();
+  const rewind = view.getAllByTitle(RETURN_HERE_TITLE)[0];
+  expect(rewind).toBeDisabled();
+  expect(rewind).toHaveAttribute("aria-haspopup", "dialog");
+  view.rerender(show("a", latestFork));
+  expect(view.getByText("Notice a")).toBeVisible();
+  expect(rewind).toBeEnabled();
+});
 
 const completedTurnSummary = (): Map<number, TurnSummary> => new Map([[
   0,

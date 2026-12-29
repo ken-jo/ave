@@ -292,9 +292,9 @@ export function clearAgedToolResults(
   // Markable, not an error or image, not named by a kept read_file pointer (see ConversationHistory.toolResultClearCandidates),
   // and large enough to be worth a cache break.
   const targets = history.toolResultClearCandidates(oldestKeptTurnStart(rows))
-    .filter((row) => estimateMessageTokensForWire(row) >= TOOL_RESULT_CLEAR_MIN_TOKENS);
+    .filter((row) => estimateRowTokens(row, UNKNOWN_WIRE_ROUTE) >= TOOL_RESULT_CLEAR_MIN_TOKENS);
   const compactedAt = input.now ?? new Date().toISOString();
-  const freed = targets.reduce((sum, row) => sum + estimateMessageTokensForWire(row)
+  const freed = targets.reduce((sum, row) => sum + estimateRowTokens(row, UNKNOWN_WIRE_ROUTE)
     - estimateMessageTokensForWire({ ...row, meta: { ...row.meta, compactedAt } }), 0);
   if (targets.length === 0 || freed < input.requestTokens * TOOL_RESULT_CLEAR_MIN_GAIN) return idle;
   for (const row of targets) history.markToolResultStubbed(row, "turn-start-clear", { at: compactedAt });

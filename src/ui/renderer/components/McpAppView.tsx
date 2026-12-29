@@ -17,9 +17,7 @@ import {
   type McpAppCardSize,
 } from "../../../shared/mcp-app-card-size.js";
 import { useHostAppearance } from "../theme/HostAppearanceProvider.js";
-// The host-side wiring lives in its own React-free module so the real-<webview> e2e gate can import and exercise THE
-// SHIPPING WIRING rather than a look-alike copy.
-import { createMcpAppBridge } from "./mcp-app-bridge.js";
+import type { createMcpAppBridge } from "./mcp-app-bridge.js";
 // Standard ext-apps `McpUiHostContext` builder (theme/locale/timeZone → standard style-variable vocabulary). React-free so
 // it stays importable by the e2e gate.
 import { buildMcpAppHostContext } from "./mcp-app-host-context.js";
@@ -118,7 +116,7 @@ export function McpAppView({
   // the two (see the render branch below).
   const location = useSyncExternalStore(subscribeLocation, getLocationSnapshot);
 
-  const [bundle, setBundle] = useState<McpUiResourceBundle | null>(null);
+  const [bundle, setBundle] = useState<(McpUiResourceBundle & { createMcpAppBridge: typeof createMcpAppBridge }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   // b3.3 — disable-in-place on server disconnect. Lives INSIDE McpAppView so
   // every mount site (inline preview rail + away panels) inherits it from
@@ -232,10 +230,18 @@ export function McpAppView({
       }
     }
 
-    window.ave.mcp.readUiResource(payload.serverId, payload.resourceUri, payload.generationId)
-      .then((next) => {
+    // Load the SDK only for an app card. Resolve it before minting a proxy session so a failed chunk
+    // cannot orphan a session or let a webview navigate before its bridge is available.
+    void import(/* webpackChunkName: "mcp-app-bridge" */ "./mcp-app-bridge.js")
+      .then(async ({ createMcpAppBridge }) => {
         if (cancelled) return;
-        setBundle(next);
+        const next = await window.ave.mcp.readUiResource(payload.serverId, payload.resourceUri, payload.generationId);
+        if (cancelled) {
+          const token = tokenFromProxyUrl(next.proxyUrl);
+          if (token) window.ave?.mcp?.disposeUiSession?.(token);
+          return;
+        }
+        setBundle({ ...next, createMcpAppBridge });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -273,7 +279,7 @@ export function McpAppView({
       bridgeRef.current = null;
     }
     if (node && bundle) {
-      const { bridge, transport } = createMcpAppBridge(
+      const { bridge, transport } = bundle.createMcpAppBridge(
         payload,
         bundle.html,
         node as unknown as BridgeWebviewElement,

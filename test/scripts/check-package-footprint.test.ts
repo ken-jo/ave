@@ -19,7 +19,7 @@ const node = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
 const roots: string[] = [];
 const repo = process.cwd();
 
-function fixture(outputDirectory: string, mac: boolean) {
+function fixture(outputDirectory: string, mac: boolean, omitMcpBridge = false) {
   const root = mkdtempSync(join(tmpdir(), "footprint-cli-"));
   roots.push(root);
   const appOutDir = join(root, outputDirectory);
@@ -31,6 +31,7 @@ function fixture(outputDirectory: string, mac: boolean) {
     "dist/src/main/main.js", "dist/src/renderer.js", "dist/src/preload.cjs",
     "dist/src/renderer/chunks/mermaid.12345678.js",
     "dist/src/renderer/chunks/memory-map-graph.12345678.js",
+    ...(omitMcpBridge ? [] : ["dist/src/renderer/chunks/mcp-app-bridge.12345678.js"]),
     "dist/src/renderer/chunks/highlight.12345678.js",
     "dist/src/renderer/chunks/hljs-typescript.12345678.js",
     "dist/src/renderer/chunks/i18n-ko.12345678.js",
@@ -62,6 +63,14 @@ afterEach(() => {
 });
 
 describe("package footprint CLI native target validation", () => {
+  it("rejects an archive missing the lazy MCP app bridge", () => {
+    const { appAsar } = fixture("win-unpacked", false, true);
+    const result = audit(appAsar);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("required lazy renderer chunks missing");
+    expect(result.stderr).toContain("mcp-app-bridge");
+  });
+
   it("refuses macOS output without an arm64 target directory", () => {
     const { appAsar } = fixture("mac/Client.app/Contents", true);
     const result = audit(appAsar);
