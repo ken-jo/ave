@@ -94,6 +94,22 @@ describe("resident conversation history", () => {
     expect(budget.available({}, "one")).toBe(24 * mib);
   });
 
+  it("keeps the mounted page and one neighbour on return, and can reverse across the released range", async () => {
+    const { result, load, ids, history } = mount();
+    for (let n = 0; n < 10; n++) await load();
+    expect(ids()).toEqual(["q38", "q39", "q40", "q41", "q42", "q43"]);
+    const mounted = result.current.entries.at(-1);
+    await act(async () => { await result.current.laterMessages?.load(undefined, () => mounted); });
+    expect(ids()).toEqual(["q42", "q43", "q44"]);
+    expect(transcriptBudget(document).available({}, "one")).toBe(24 * mib - 3 * cost);
+    await load();
+    expect(history).toHaveBeenLastCalledWith("one", cursor(42));
+    expect(ids()).toEqual(["q41", "q42", "q43", "q44"]);
+    const unmatched: ChatEntry = { kind: "assistant", text: "unmatched" };
+    await act(async () => { await result.current.laterMessages?.load(undefined, () => unmatched); });
+    expect(ids()).toEqual(["q41", "q42", "q43", "q44", "q45"]);
+  });
+
   it("shares allowances between sessions and never revokes another tile's visible page", async () => {
     const first = mount("one");
     const second = mount("two");
@@ -158,6 +174,24 @@ describe("resident conversation history", () => {
     await load();
     expect(history).toHaveBeenCalledTimes(2);
     expect(result.current.entries).toHaveLength(1);
+  });
+
+  it("notifies the loading indicator without rendering the session until the read settles", async () => {
+    const { result, history } = mount();
+    const pending = deferred<SavedChatHistory>();
+    history.mockReturnValueOnce(pending.promise);
+    const before = result.current;
+    const pageControl = before.earlierMessages;
+    const changed = vi.fn();
+    const unsubscribe = pageControl?.subscribe?.(changed);
+    act(() => { void pageControl?.load(); });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(result.current).toBe(before);
+    expect(pageControl?.status).toBe("loading");
+    unsubscribe?.();
+    await act(async () => pending.resolve(page(47)));
+    expect(result.current.earlierMessages?.status).toBe("ready");
+    expect(result.current.earlierMessages).not.toBe(pageControl);
   });
 
   it("returns to the intact live tail on a remote send, even during a read of a dropped page", async () => {

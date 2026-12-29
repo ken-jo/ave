@@ -84,26 +84,15 @@ export function getToolCallLabel(toolName: string, input: unknown): string {
   return getToolDisplayName(toolName);
 }
 
-/**
- * Replace tool code-names (e.g. `web_search`) with their Korean display names
- * inside free-form LLM response text.  Code spans and fenced code blocks are
- * left untouched so code examples are never mangled.
- * Only underscore-containing names are replaced — single-word names like
- * `bash` are excluded to avoid false positives in normal prose.
- */
+// Match code spans first so even tool names inside fenced code stay literal.
+// Compile only identifiers, never translations: the active locale can change.
+const toolNames = Object.keys(TOOL_DISPLAY_KEYS)
+  .filter(name => name.includes("_"))
+  .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+const codeSpan = /```[\s\S]*?```|`[^`\n]*`/;
+const MARKDOWN_TOOL_PATTERN = new RegExp(`${codeSpan.source}|\\b(?:${toolNames.join("|")})\\b`, "g");
+
 export function replaceToolNamesInText(text: string): string {
-  // Split into alternating [prose, code-block, prose, …] segments. Regex captures both fenced blocks (``` … ```) and inline
-  // backtick spans.
-  const segments = text.split(/(```[\s\S]*?```|`[^`\n]*`)/);
-  return segments
-    .map((seg, idx) => {
-      if (idx % 2 === 1) return seg; // code segment — leave as-is
-      let out = seg;
-      for (const [code, key] of Object.entries(TOOL_DISPLAY_KEYS)) {
-        if (!code.includes("_")) continue; // single-word names → skip (unsafe to replace in prose)
-        out = out.replace(new RegExp(`\\b${code}\\b`, "g"), t(key));
-      }
-      return out;
-    })
-    .join("");
+  if (!text.includes("_")) return text;
+  return text.replace(MARKDOWN_TOOL_PATTERN, match => match.startsWith("`") ? match : t(TOOL_DISPLAY_KEYS[match]));
 }

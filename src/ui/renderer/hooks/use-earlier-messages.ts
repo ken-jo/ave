@@ -15,7 +15,8 @@ export interface HistoryPageOptions {
 
 export interface EarlierMessages {
   status: "ready" | "loading" | "failed";
-  load(canApply?: (applying?: boolean) => boolean): Promise<void>;
+  subscribe?(listener: () => void): () => void;
+  load(canApply?: (applying?: boolean) => boolean, firstMounted?: () => ChatEntry | undefined): Promise<void>;
   latest?(): void;
 }
 
@@ -130,20 +131,31 @@ export function useEarlierMessages(
       const { window } = state;
       const cursor = historyCursor(window, direction);
       if (!cursor) return;
+      // A control is valid for one read only. Notify just the paging UI when it
+      // starts. Completion, cancellation and errors publish fresh controls.
+      const listeners = new Set<() => void>();
+      let loading = state.loading === direction;
+      const idle = state.failed === direction ? "failed" : "ready";
       return {
-        status: state.loading === direction ? "loading" : state.failed === direction ? "failed" : "ready",
+        get status(): EarlierMessages["status"] { return loading ? "loading" : idle; },
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
         ...(direction === "later" && { latest }),
-        async load(canApply) {
+        async load(canApply, firstMounted) {
           if (!attached.current || current.current !== state || state.loading || protectedRows() || canApply?.() === false) return;
           const pending: Reader = { window, loading: direction };
-          publish(pending);
+          current.current = pending;
+          loading = true;
+          for (const listener of listeners) listener();
           try {
             const history = await api.chatSessionHistory(window.sessionId, cursor);
             if (!attached.current || current.current !== pending) return;
             // A non-paged response may be a fresh latest page. Never insert it here.
             if (history.ok && history.historyPage && history.messages.length) {
               const next = moveHistory(window, direction, history.historyPage, historyToEntries(history.messages),
-                budget.available(ticket, window.sessionId));
+                budget.available(ticket, window.sessionId), direction === "later" ? firstMounted?.() : undefined);
               if (next) {
                 if (protectedRows() || canApply?.(true) === false) publish({ window });
                 else publish({ window: next });
