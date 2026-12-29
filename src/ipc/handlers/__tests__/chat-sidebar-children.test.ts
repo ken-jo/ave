@@ -53,7 +53,7 @@ afterEach(async () => {
   await cleanupTmpDir(home);
 });
 
-it("uses a single activity snapshot per sidebar listing and refreshes it on the next query", async () => {
+it("uses a single activity snapshot for a synchronous sidebar listing and refreshes it on the next query", async () => {
   const runner = deps.getSubAgentRunner?.();
   if (!runner) throw new Error("Missing sidebar runner");
   const snapshot = vi.spyOn(runner, "getSessionActivitySnapshot");

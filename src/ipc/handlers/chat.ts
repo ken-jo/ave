@@ -624,13 +624,16 @@ export async function handleChatSessions(
         .filter((child) => sameSessionProject(parent, child)));
     }
   }
-  // Project exactly the activity snapshot that selected the off-page rows.
-  const activity = sidebar || families.has("subagent") ? runner?.getSessionActivitySnapshot().sessions ?? [] : [];
+  // A synchronous page can share its activity snapshot. Any awaited lookup can change live status.
+  const readActivity = () => runner?.getSessionActivitySnapshot().sessions ?? [];
+  const activity = families.has("subagent") ? readActivity() : undefined;
+  let refreshActivity = false;
   const running: SessionListRow[] = [];
-  if (families.has("subagent")) {
+  if (activity) {
     for (const state of activity) {
       if (!state.running && !state.attention || pageById.has(state.sessionId)) continue;
       const row = await sessionRowById(deps, children, state.sessionId);
+      refreshActivity = true;
       if (row?.family === "subagent" && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) running.push(row);
     }
   }
@@ -639,10 +642,17 @@ export async function handleChatSessions(
   for (const id of sidebar?.keptSessionIds ?? []) {
     if (pageById.has(id)) continue;
     const row = await sessionRowById(deps, children, id);
+    refreshActivity = true;
     if (row && families.has(row.family) && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) expanded.push(row);
   }
-  const related = [...running, ...expanded, ...await sessionPageParents(deps, children, [...federated, ...running, ...expanded])];
-  const projection = sidebar ? sidebarSessionRows(listing, [...federated, ...related], activity, sidebar) : undefined;
+  const related = [...running, ...expanded];
+  const page = [...federated, ...related];
+  if (page.some((row) => row.family === "subagent" && row.originSessionId)) {
+    related.push(...await sessionPageParents(deps, children, page));
+    refreshActivity = true;
+  }
+  const projection = sidebar ? sidebarSessionRows(listing, [...federated, ...related],
+    activity && !refreshActivity ? activity : readActivity(), sidebar) : undefined;
   return { current: conversationLoop.getSessionId(), sessions: federated, related, ...(projection ? { sidebar: projection } : {}) };
 }
 

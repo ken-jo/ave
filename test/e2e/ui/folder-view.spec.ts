@@ -24,7 +24,7 @@ async function openFolderView(page: Page): Promise<void> {
 }
 
 function row(page: Page, name: string): Locator {
-  return page.locator(`[data-testid="folder-row"][data-path$="/${name}"]`);
+  return page.locator(`[data-testid="folder-row"][data-path$=${JSON.stringify(path.sep + name)}]`);
 }
 
 /** Resolve once every running layout transition (the sidebar folding at a new window width, for example) has finished. */
@@ -49,7 +49,7 @@ async function viewerAction(page: Page, id: string): Promise<Locator> {
 
 /** The path of the row that has keyboard focus, or null when focus is elsewhere. */
 function focusedRowPath(page: Page): Promise<string | null> {
-  return page.evaluate(() => document.activeElement?.getAttribute("data-path") ?? null);
+  return page.evaluate(() => document.activeElement?.getAttribute("data-path")?.replaceAll("\\", "/") ?? null);
 }
 
 /** A container's rectangle and its buttons' rectangles from one layout read, for geometry assertions. */
@@ -108,7 +108,8 @@ test.describe("folder view", () => {
     expect(native.view).toBeGreaterThan(0);
     expect(native.view).toBeLessThanOrEqual(420);
     const windowWidth = await mainWindow.evaluate(() => window.innerWidth);
-    expect(windowWidth).toBe(native.view);
+    // Windows can round CSS pixels one DIP away from the native view at fractional display scale.
+    expect(Math.abs(windowWidth - (native.view ?? 0))).toBeLessThanOrEqual(process.platform === "win32" ? 1 : 0);
     const narrow = await headerGeometry(header);
     expect(narrow.overflows).toBe(false);
     expect(narrow.right).toBeLessThanOrEqual(windowWidth + 0.5);
@@ -203,7 +204,7 @@ test.describe("folder view", () => {
     await expect(row(mainWindow, "zz-last-folder")).toBeVisible();
     await expect(mainWindow.getByTestId("folder-column-truncated")).toHaveText(t("folderView.truncated", { shown: "1,000", omitted: "101" }));
     await expect(mainWindow.getByTestId("folder-status")).toContainText(t("folderView.statusOmitted", { count: "101" }));
-    await expect(mainWindow.locator('[data-testid="folder-row"][data-path*="/many/"]')).toHaveCount(1000);
+    await expect(mainWindow.locator(`[data-testid="folder-row"][data-path*=${JSON.stringify(path.sep + "many" + path.sep)}]`)).toHaveCount(1000);
   });
 
   test("moves through a list from the keyboard and offers each row's actions in a menu", async ({ app, mainWindow, aveHome, t }) => {
@@ -340,7 +341,7 @@ test.describe("folder view", () => {
     // Save from the keyboard while the text has focus.
     await mainWindow.getByTestId("folder-viewer-action-edit").click();
     await expect(editor).toBeFocused();
-    await mainWindow.keyboard.press("ControlOrMeta+ArrowDown");
+    await mainWindow.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
     await mainWindow.keyboard.type("typed");
     await mainWindow.keyboard.press("ControlOrMeta+s");
     await expect(editor).toHaveCount(0);
