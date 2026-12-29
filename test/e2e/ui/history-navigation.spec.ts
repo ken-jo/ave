@@ -23,8 +23,8 @@ test("scrolls beyond the retained history in both directions without modifying t
   });
   try {
     const { page } = ctx;
-    await page.getByTestId("sidebar-session-" + SESSION_ID).click({ timeout: 20_000 });
-    const latest = page.getByText("Summary " + (turns - 1), { exact: true });
+    await page.getByTestId(`sidebar-session-${SESSION_ID}`).click({ timeout: 20_000 });
+    const latest = page.getByText(`Summary ${turns - 1}`, { exact: true });
     await expect(latest).toBeAttached({ timeout: 20_000 });
     const viewport = page.locator(".ave-chat-scroll [data-radix-scroll-area-viewport]").last();
     const later = page.getByTestId("load-later-messages");
