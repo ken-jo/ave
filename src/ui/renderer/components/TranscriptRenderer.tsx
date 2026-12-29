@@ -8,7 +8,7 @@ import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { childControl, messageTarget, resolveMessage, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
-import { createContext, memo, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
+import { createContext, memo, use, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
@@ -41,7 +41,7 @@ import { ToolGroupCard, toolSandboxModes } from "./ToolGroupCard.js";
 import type { ViewModeState } from "./ViewModeBanner.js";
 import { WorkGroup } from "./WorkGroup.js";
 import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
-import { TurnActionBar } from "./TurnActionBar.js";
+import { TranscriptStreamingContext, TurnActionBar } from "./TurnActionBar.js";
 import { useNativeContextMenu } from "../hooks/use-native-context-menu.js";
 import {
   DEFAULT_PROCESSING_DISPLAY_LEVEL,
@@ -185,16 +185,15 @@ function AfterUserMessage({ messageId }: { messageId: string }) {
 }
 
 // Only rewind availability changes when another turn starts or stops.
-const UserMessageAction = memo(function UserMessageAction({ index, invoke, label, icon: Icon, disabled, dialog }: {
+const UserMessageAction = memo(function UserMessageAction({ index, invoke, label, icon: Icon, dialog }: {
   index: number;
   invoke: (index: number) => unknown;
   label: string;
   icon: typeof Pencil;
   dialog?: boolean;
-  disabled?: boolean;
 }) {
   return (
-    <Button type="button" variant="ghost" size="icon-xs" disabled={disabled} aria-haspopup={dialog ? "dialog" : undefined}
+    <Button type="button" variant="ghost" size="icon-xs" disabled={dialog && use(TranscriptStreamingContext)} aria-haspopup={dialog ? "dialog" : undefined}
       className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={label} onClick={() => void invoke(index)}>
       <Icon className="h-3 w-3" />
     </Button>
@@ -359,7 +358,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const handleEnterView = useTranscriptHandler(actions?.handleEnterView);
   const handleBranchFrom = useTranscriptHandler(actions?.handleBranchFrom);
 
-  const captureMessage = useTranscriptHandler((row: Extract<ChatEntry, { kind: "user" }>) => messageTarget(entries, row));
+  const captureMessage = useTranscriptHandler((row: Extract<ChatEntry, { kind: "user" }>) => ({
+    message: messageTarget(entries, row),
+    canRewind: !streaming,
+  }));
   // A native menu can outlive the row's position, its session, or the ability to mutate it.
   const selectMessage = useTranscriptHandler((
     origin: TranscriptView, sessionId: string, message: ReturnType<typeof messageTarget>,
@@ -619,8 +621,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             data-transcript-row={identity}
             className={`group relative ml-auto w-fit min-w-0 max-w-[75%] ${userGapCls}`}
             onContextMenu={(event) => {
-              const message = captureMessage?.(entry);
-              if (!message) return;
+              const captured = captureMessage?.(entry);
+              if (!captured) return;
+              const { message, canRewind } = captured;
               openNativeContextMenu(event, "message", {
                 "message.copy": () => selectMessage?.(view, currentSessionId, message, "copy"),
                 ...(!viewMode && handleEdit
@@ -629,7 +632,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                 ...(!viewMode && onFork
                   ? { "message.fork": () => selectMessage?.(view, currentSessionId, message, "fork") }
                   : {}),
-                ...(!viewMode && onReturnHere && !streaming
+                ...(!viewMode && onReturnHere && canRewind
                   ? { "message.returnHere": () => selectMessage?.(view, currentSessionId, message, "returnHere") }
                   : {}),
               });
@@ -669,7 +672,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                     {onFork && <UserMessageAction index={idx} invoke={onFork} label={t("chatView.forkButtonTitle")} icon={GitBranch} />}
                     {/* Rewinding drops the turns after this message, so it is
                         offered only when no turn is producing more of them. */}
-                    {onReturnHere && <UserMessageAction index={idx} invoke={onReturnHere} label={t("chatView.returnHereButtonTitle")} icon={Undo2} dialog disabled={streaming} />}
+                    {onReturnHere && <UserMessageAction index={idx} invoke={onReturnHere} label={t("chatView.returnHereButtonTitle")} icon={Undo2} dialog />}
                   </div>
                 ) : null}
                 {sentAtLabel ? (
@@ -686,7 +689,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       // Only the active turn's start can need the placeholder, so only it pays for the scan (a scan per user message made long
       // sessions quadratic).
       const needsActiveStart =
-        streaming &&
+        turn.active &&
         idx === lastTurnStartIdx &&
         !activeEntries.some(
           (nextEntry, nextIdx) =>
@@ -791,13 +794,13 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       const groupStart = i;
       const groupTurnStart = start;
       // Spinner is shown only while this WorkGroup belongs to the currently active turn
-      const groupIsActiveTurn = groupTurnStart === lastTurnStartIdx && streaming;
+      const groupIsActiveTurn = turn.active;
       if (debugStreamEnabled && groupIsActiveTurn) {
         debugLog("ChatView", "WorkGroup:render-decision", {
           groupStart,
           groupTurnStart,
           lastTurnStartIdx,
-          globalStreaming: streaming,
+          globalStreaming: turn.active,
           groupIsActiveTurn,
         });
       }
@@ -1016,9 +1019,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       const summaryVendor = summary?.vendorProvider;
       const hasSubscriptionUsage = (summary?.subscriptionUsage?.length ?? 0) > 0;
       // Retry replays the latest segment from the host. A historical answer cannot target its own prompt.
-      const canMutate = !viewMode && !(streaming && turnStartIdx === lastTurnStartIdx);
-      const canRetry = !streaming && (!hasSteering || (i === lastAssistantIdx && turnStartIdx === lastTurnStartIdx
-        && !(latestPromptIsSteering && entry.interrupted) && !entry.terminalError && !entry.systemNotice && !!entry.text.trim()));
+      const canMutate = !viewMode && !turn.active;
+      const canRetry = !hasSteering || (i === lastAssistantIdx && turnStartIdx === lastTurnStartIdx
+        && !(latestPromptIsSteering && entry.interrupted) && !entry.terminalError && !entry.systemNotice && !!entry.text.trim());
       rendered.push(
           <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
           <AssistantCard
@@ -1085,7 +1088,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     searchHighlight,
     handleEdit,
     showTokenCostBadge,
-    streaming,
     viewMode,
     workGroupsForceOpen,
     processingDisplayLevel,
@@ -1170,23 +1172,25 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // A session, and a checkpoint view of it, is its own population: what it shows on arrival is restored, not new. The
   // scope gets every enter id the entries hold, so an item inside a collapsed group is known before it ever mounts.
   return (
-    <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds} entryCount={windowed ? entries.length : 0}>
-      <AfterUserMessageContext.Provider value={renderAfterUserMessage}>
-        <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
-          {range ? <><ProgressiveBlocksContext.Provider value={range.blocks}>{rows}</ProgressiveBlocksContext.Provider>
-          {windowing?.overlayHost && createPortal(<>
-            {range.indicator && <div className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</div>}
-            {range.notice && <div role="status" className="pointer-events-none absolute inset-x-4 bottom-14 z-10 flex justify-end">
-              <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">
-                {range.notice.ok ? <>{t("transcriptContent.copied")} <Button size="sm" onClick={range.show}>{t("transcriptContent.show")}</Button></>
-                  : t("transcriptContent.failed")}
-                <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
-              </div>
-            </div>}
-          </>, windowing.overlayHost)}</> : rows}
-        </GuideReplyShownContext.Provider>
-      </AfterUserMessageContext.Provider>
-    </EnterScope>
+    <TranscriptStreamingContext.Provider value={streaming}>
+      <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds} entryCount={windowed ? entries.length : 0}>
+        <AfterUserMessageContext.Provider value={renderAfterUserMessage}>
+          <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
+            {range ? <><ProgressiveBlocksContext.Provider value={range.blocks}>{rows}</ProgressiveBlocksContext.Provider>
+            {windowing?.overlayHost && createPortal(<>
+              {range.indicator && <div className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</div>}
+              {range.notice && <div role="status" className="pointer-events-none absolute inset-x-4 bottom-14 z-10 flex justify-end">
+                <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">
+                  {range.notice.ok ? <>{t("transcriptContent.copied")} <Button size="sm" onClick={range.show}>{t("transcriptContent.show")}</Button></>
+                    : t("transcriptContent.failed")}
+                  <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
+                </div>
+              </div>}
+            </>, windowing.overlayHost)}</> : rows}
+          </GuideReplyShownContext.Provider>
+        </AfterUserMessageContext.Provider>
+      </EnterScope>
+    </TranscriptStreamingContext.Provider>
   );
 });
 

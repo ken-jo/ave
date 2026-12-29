@@ -1,5 +1,5 @@
 import { Copy, Check, RefreshCw, GitBranch, Pin } from "lucide-react";
-import { useMemo } from "react";
+import { createContext, use, useMemo } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { Button } from "../../../components/ui/button.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -16,6 +16,9 @@ export type TurnSummaryForBadge = Pick<
   TokenCostBadgeProps,
   "tokensIn" | "freshInputTokens" | "tokensOut" | "cacheReadTokens" | "cacheWriteTokens" | "usageByModel" | "subscriptionUsage"
 >;
+
+// Starting another turn changes retry and rewind availability, not the transcript content.
+export const TranscriptStreamingContext = createContext(false);
 
 export function TurnActionBar({
   timestamp,
@@ -126,7 +129,7 @@ export function TurnActionBar({
       {turnSummary ? <TokenCostBadge {...turnSummary} pricing={pricing} vendor={vendor} /> : null}
       <div className="flex-1" />
       {copyButton}
-      {onRetry && (
+      {onRetry && !use(TranscriptStreamingContext) && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
