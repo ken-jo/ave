@@ -64,7 +64,8 @@ function installDeterministicScrollMetrics(initialScrollHeight = 2400, clientHei
 describe("ChatView", () => {
   it("keeps the mounted transcript idle during draft edits", async () => {
     const sessionId = "sess-typing";
-    const { container } = await renderApp({
+    // Flush initial session and schedule hydration before measuring the first keystroke.
+    const { container } = await act(async () => renderApp({
       hasApiKey: true,
       history: {
         sessionId,
@@ -74,7 +75,7 @@ describe("ChatView", () => {
         ],
       },
       mainActiveState: { mainActiveSessionId: sessionId, mainActiveMode: "resume", updatedAt: "2026-05-16T00:00:00.000Z" },
-    });
+    }));
     await waitFor(() => expect(container.textContent).toContain("First reply"));
     const textarea = container.querySelector("textarea");
     if (!textarea) throw new Error("Missing composer");
