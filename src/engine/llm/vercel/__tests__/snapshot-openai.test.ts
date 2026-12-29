@@ -355,6 +355,9 @@ describe("VercelUnifiedProvider openai — L1/L2/L3 (mocked streamText)", () => 
           id: "txt-1",
           text: "_search` 가 있습니다.",
         };
+        for (const text of [" AV", "E_TOOL\\_SEAR", "CH,ave_tool_search! a", "ve\\_tool\\_search xave_tool_searchZ"]) {
+          yield { type: "text-delta", id: "txt-1", text };
+        }
         yield {
           type: "tool-call",
           toolCallId: "tu-2",
@@ -500,7 +503,7 @@ describe("VercelUnifiedProvider openai — L1/L2/L3 (mocked streamText)", () => 
       .filter((event): event is Extract<StreamEvent, { type: "text_delta" }> =>
         event.type === "text_delta")
       .map((event) => event.text)
-      .join("")).toBe("현재 빌트인 도구에는 `tool_search` 가 있습니다.");
+      .join("")).toBe("현재 빌트인 도구에는 `tool_search` 가 있습니다. tool_search,tool_search! tool_search xave_tool_searchZ");
     const toolEv = events.find((event) => event.type === "tool_call");
     expect(toolEv).toMatchObject({
       type: "tool_call",

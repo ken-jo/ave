@@ -65,9 +65,16 @@ function thinkingWithheld(msg: GenericMessage): boolean {
 
 /** The calls as the model wrote them. The provider must see call_tool again, or the prefix it cached no longer matches. */
 function withForwardedCallsAsWritten(messages: GenericMessage[]): GenericMessage[] {
-  const forwarded = new Set(messages.flatMap((row) => row.role === "assistant"
-    ? (row.toolCalls ?? []).filter((call) => call.via === CALL_TOOL_NAME).map((call) => call.id) : []));
-  if (forwarded.size === 0) return messages;
+  let forwarded: Set<string> | undefined;
+  for (const row of messages) {
+    if (row.role !== "assistant" || !row.toolCalls) continue;
+    for (const call of row.toolCalls) {
+      if (call.via !== CALL_TOOL_NAME) continue;
+      forwarded ??= new Set();
+      forwarded.add(call.id);
+    }
+  }
+  if (!forwarded) return messages;
   return messages.map((row) => {
     if (row.role === "assistant" && row.toolCalls?.some((call) => forwarded.has(call.id))) {
       return { ...row, toolCalls: row.toolCalls.map(({ via, viaInput, ...call }) => via === CALL_TOOL_NAME
@@ -77,15 +84,25 @@ function withForwardedCallsAsWritten(messages: GenericMessage[]): GenericMessage
   });
 }
 
+function visibleResultIds(messages: GenericMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const row of messages) {
+    if (row.role === "tool_result" && row.isError !== true && toolResultContentReachesWire(row.meta)) {
+      ids.add(row.toolUseId);
+    }
+  }
+  return ids;
+}
+
 export function prepareMarkedToolResultsForWire(history: GenericMessage[]): GenericMessage[] {
   const messages = withForwardedCallsAsWritten(history);
   const firstEligibleIdx = messages.findIndex((msg) =>
     (msg.role === "tool_result" && msg.meta !== undefined) || thinkingWithheld(msg));
   if (firstEligibleIdx === -1) return messages;
 
-  // read_file results whose text this request still sends in full: a pointer may name only one of them.
-  const shownInFull = new Set(messages.flatMap((msg) =>
-    msg.role === "tool_result" && msg.isError !== true && toolResultContentReachesWire(msg.meta) ? [msg.toolUseId] : []));
+  // Most requests have no read pointers. Build the complete target index
+  // only on the first pointer, including results later in the same request.
+  let shownInFull: Set<string> | undefined;
   const out: GenericMessage[] = messages.slice(0, firstEligibleIdx);
   for (let i = firstEligibleIdx; i < messages.length; i++) {
     const msg = messages[i];
@@ -121,7 +138,11 @@ export function prepareMarkedToolResultsForWire(history: GenericMessage[]): Gene
       const { meta: _meta, ...wireMessage } = msg;
       // A pointer whose result was summarized away or is sent as a stub must not send the model to it.
       const pointerTo = msg.meta.readPointerTo;
-      const content = pointerTo !== undefined && !shownInFull.has(pointerTo) ? orphanReadPointerText(pointerTo) : msg.content;
+      let content = msg.content;
+      if (pointerTo !== undefined) {
+        shownInFull ??= visibleResultIds(messages);
+        if (!shownInFull.has(pointerTo)) content = orphanReadPointerText(pointerTo);
+      }
       out.push({ ...wireMessage, content: toolResultWireText(msg, content) } as GenericMessage);
     }
   }

@@ -108,6 +108,32 @@ it("preserves bytes across reused read buffers and a row spanning three chunks",
   ]);
 });
 
+it("grows and reuses split-row storage without stale bytes across different row lengths", async () => {
+  const mib = 1024 * 1024;
+  const rows = [
+    { role: "user", content: "x".repeat(mib + 17) },
+    { role: "assistant", content: "한".repeat(mib) },
+    { role: "user", content: "🙂".repeat(mib / 4) },
+  ];
+  const lines = rows.map(row => JSON.stringify(row));
+  const data = lines.join("\r\n");
+  const file = fixture(data);
+  const result: Array<[unknown, number, number]> = [];
+  const proof: { digest?: string } = {};
+  await scanTranscriptRows(file, regularTranscript(file), (row, offset, length) => {
+    result.push([row, offset, length]);
+    return true;
+  }, undefined, proof);
+  let offset = 0;
+  for (const [i, line] of lines.entries()) {
+    const length = Buffer.byteLength(line) + Number(i < lines.length - 1);
+    expect(result[i]).toEqual([rows[i], offset, length]);
+    offset += length + 1;
+  }
+  expect(result).toHaveLength(rows.length);
+  expect(proof.digest).toBe(createHash("sha256").update(data).digest("hex"));
+});
+
 it("decodes a non-ASCII row ending in an ASCII batch, including an unterminated last line", async () => {
   const row = { role: "user", content: `한글🙂${"a".repeat(1024 * 1024)}` };
   const file = fixture(JSON.stringify(row));

@@ -20,6 +20,25 @@ describe("prepareMarkedToolResultsForWire", () => {
     expect(out).toBe(messages);
   });
 
+  it("resolves later targets on each projection and keeps forwarded calls paired without mutating history", () => {
+    const messages: GenericMessage[] = [
+      { role: "tool_result", toolUseId: "pointer", content: "unchanged", meta: { readPointerTo: "target" } },
+      { role: "assistant", content: "", toolCalls: [{ id: "target", name: "read_file", input: { path: "a" }, via: "call_tool" }] },
+      { role: "tool_result", toolUseId: "target", toolName: "read_file", content: "original" },
+    ];
+    const copy = structuredClone(messages);
+    const first = prepareMarkedToolResultsForWire(messages);
+    expect(first).toMatchObject([
+      { content: "unchanged" },
+      { toolCalls: [{ name: "call_tool", input: { name: "read_file", arguments: { path: "a" } } }] },
+      { toolName: "call_tool" },
+    ]);
+    expect(messages).toEqual(copy);
+    messages[2].meta = { compactedAt: "2026-05-08T00:00:00.000Z" };
+    expect(prepareMarkedToolResultsForWire(messages)[0].content).toContain("summarized or cleared");
+    expect(first[0].content).toBe("unchanged");
+  });
+
   it("replaces marked tool_result content and excludes host metadata from the request", () => {
     const verbatim = "raw output 200 chars".repeat(50);
     const messages: GenericMessage[] = [
