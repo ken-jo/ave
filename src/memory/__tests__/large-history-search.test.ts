@@ -85,9 +85,17 @@ it("rechecks the first possible archived row for a longer needle, and starts ove
   expect(await find(" 마커-789 ")).toMatchObject([{ matchedMessage: first }]);
   expect(start()).toBe(offset);
   expect(await find("마커-79")).toMatchObject([{ matchedMessage: second }]);
-  expect(start()).toBe(0);
+  // Both variants extend the earlier "마커-7"; the row with that shorter hit cannot be skipped.
+  expect(start()).toBe(offset);
   expect(await find("마커-790")).toMatchObject([{ matchedMessage: second }]);
   expect(start()).toBe(offset + Buffer.byteLength(line(first)));
+  expect(await find("마커-790?")).toEqual([]);
+  expect(await find("마커-790??")).toEqual([]);
+  expect(start()).toBe(statSync(archive).size);
+  expect(await find("마커-79")).toMatchObject([{ matchedMessage: second }]);
+  expect(start()).toBe(offset + Buffer.byteLength(line(first)));
+  expect(await find("마커-7")).toMatchObject([{ matchedMessage: first }]);
+  expect(start()).toBe(0);
   // The final sigma in the shorter lowercase needle changes on extension.
   expect(await find("ΟΣ")).toMatchObject([{ matchedMessage: second }]);
   expect(await find("ΟΣΑ")).toMatchObject([{ matchedMessage: first }]);
@@ -114,6 +122,12 @@ it("bounds archive cursors and distinguishes unpaired UTF-16 units", () => {
   archives.remember("one", "q\ud800", 79);
   expect(archives.resumeAt("one", "q\ud801")).toBe(0);
   expect(archives.resumeAt("one", "q\ud800x")).toBe(79);
+  for (let i = 0; i < 4; i++) archives.remember("recent", `term${i}`, 100 + i);
+  archives.remember("recent", "term2", 102);
+  expect(archives.resumeAt("recent", "term0")).toBe(100);
+  archives.remember("recent", "term4", 104);
+  expect(archives.resumeAt("recent", "term0")).toBe(0);
+  expect(archives.resumeAt("recent", "term1")).toBe(101);
   for (let i = 0; i < 128; i++) archives.remember(String(i), "needle", 100);
   expect(archives.resumeAt("one", "q\ud800x")).toBe(0);
   expect(archives.resumeAt("127", "needle")).toBe(100);

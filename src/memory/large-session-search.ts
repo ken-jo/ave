@@ -22,19 +22,28 @@ function queryKey(text: string) {
 export class ArchivedSearchSources {
   private known = new Set<string>();
   private discovered = false;
-  private readonly cursors = new Map<string, { key: string; length: number; start: number }>();
+  private readonly cursors = new Map<string, Array<{ key: string; length: number; start: number }>>();
 
   // Prefix comparison is on the actual normalized needles. Any row matching the
   // longer needle must contain the old one. Re-read the first possible row itself.
   resumeAt(copy: string, needle: string): number {
-    const prior = this.cursors.get(copy);
-    return prior && needle.length >= prior.length && queryKey(needle.slice(0, prior.length)) === prior.key ? prior.start : 0;
+    let start = 0;
+    for (const prior of this.cursors.get(copy) ?? []) {
+      if (prior.start > start && needle.length >= prior.length && queryKey(needle.slice(0, prior.length)) === prior.key) {
+        start = prior.start;
+      }
+    }
+    return start;
   }
 
   remember(copy: string, needle: string, start: number) {
     if (!start || needle.length > 320) return;
+    // Keep a few distinct searches so backspacing can reuse an earlier, shorter prefix.
+    const key = queryKey(needle);
+    const recent = this.cursors.get(copy)?.filter(cursor => cursor.key !== key).slice(-3) ?? [];
+    recent.push({ key, length: needle.length, start });
     this.cursors.delete(copy);
-    this.cursors.set(copy, { key: queryKey(needle), length: needle.length, start });
+    this.cursors.set(copy, recent);
     if (this.cursors.size > 128) {
       const oldest = this.cursors.keys().next();
       if (!oldest.done) this.cursors.delete(oldest.value);

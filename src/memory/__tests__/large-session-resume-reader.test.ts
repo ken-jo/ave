@@ -176,6 +176,38 @@ it("refuses partial digest proofs and out-of-bounds search cursors", async () =>
   expect(visit).not.toHaveBeenCalled();
 });
 
+it("stops a search at the first row without prefetching a second buffer", async () => {
+  const file = fixture(first + "x".repeat(1024 * 1024));
+  const fd = await files.openReadOnlyFile(file);
+  const open = vi.spyOn(files, "openReadOnlyFile").mockResolvedValueOnce(fd);
+  const read = vi.spyOn(fd, "read");
+  try {
+    await scanTranscriptRows(file, regularTranscript(file), () => false, undefined, undefined, 0);
+    expect(read).toHaveBeenCalledOnce();
+    expect(read.mock.calls[0]).toEqual([expect.any(Buffer), 0, 16 * 1024, 0]);
+  } finally {
+    open.mockRestore();
+  }
+  expect(fd.fd).toBe(-1);
+});
+
+it("continues from a nonzero search offset with UTF-8 split across the first read and an unterminated last row", async () => {
+  const prefix = '{"role":"user","content":"';
+  const content = `${"a".repeat(16 * 1024 - 1 - prefix.length)}🙂한글`;
+  const line = `${prefix}${content}"}\r\n`;
+  const offset = Buffer.byteLength(first);
+  const file = fixture(first + line + first.trimEnd());
+  const rows: unknown[] = [];
+  await scanTranscriptRows(file, regularTranscript(file), (row, start) => {
+    rows.push({ row, start });
+    return true;
+  }, undefined, undefined, offset);
+  expect(rows).toEqual([
+    { row: { role: "user", content }, start: offset },
+    { row: prompt, start: offset + Buffer.byteLength(line) },
+  ]);
+});
+
 it("does not accept malformed JSON before a valid summary", async () => {
   const boundary = JSON.stringify({ ...prompt, meta: { compactBoundary: true } });
   const file = fixture(`${first}{"role":"assistant","content":"bad",}\n${boundary}`);
