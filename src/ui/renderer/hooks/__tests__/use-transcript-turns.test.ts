@@ -9,6 +9,28 @@ describe("transcript turns across stream frames", () => {
   const next: ChatEntry = { kind: "user", text: "next" };
   const delta: ChatEntry = { kind: "assistant", text: "working", streaming: true };
 
+  it("reuses only unchanged turn slices as pages enter and leave the window", () => {
+    const tail: ChatEntry[] = [next, delta];
+    const { result, rerender } = renderHook(({ entries, live }) => useTranscriptTurns(entries, live), {
+      initialProps: { entries: tail, live: false },
+    });
+    const original = result.current[0];
+    const entries = [prompt, answer, ...tail];
+    rerender({ entries, live: false });
+    const shifted = result.current[1];
+    expect(shifted).toMatchObject({ start: 2, followsAnswer: true, messageKey: original.messageKey });
+    expect(shifted.entries).toBe(original.entries);
+    expect(shifted.classes).toBe(original.classes);
+    rerender({ entries: tail, live: false });
+    expect(result.current[0]).toMatchObject({ start: 0, followsAnswer: false });
+    expect(result.current[0].classes).toBe(original.classes);
+    rerender({ entries, live: true });
+    expect(result.current[1].classes).not.toBe(original.classes);
+    rerender({ entries: [next, answer], live: false });
+    expect(result.current[0].entries).toEqual([next, answer]);
+    expect(result.current[0].classes).not.toBe(original.classes);
+  });
+
   it("reuses settled turns but rechecks late edits and streaming transitions", () => {
     const initial: ChatEntry[] = [prompt, answer, next];
     const { result, rerender } = renderHook(({ entries, live }) => useTranscriptTurns(entries, live), {

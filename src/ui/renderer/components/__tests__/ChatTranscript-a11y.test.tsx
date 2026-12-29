@@ -85,7 +85,8 @@ describe("ChatTranscript accessibility", () => {
     const load = vi.fn(async (_canApply?: (applying?: boolean) => boolean) => {});
     const { rerender } = render(<ChatTranscript {...input} laterMessages={{ status: "ready", load }} />);
     const viewport = input.scrollViewportRef.current as HTMLDivElement;
-    Object.defineProperties(viewport, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } });
+    let height = 1400;
+    Object.defineProperties(viewport, { clientHeight: { value: 400 }, scrollHeight: { get: () => height } });
     viewport.scrollTop = 1000;
     fireEvent.wheel(viewport, { deltaY: 50 });
     const canApply = load.mock.calls[0]?.[0];
@@ -100,6 +101,9 @@ describe("ChatTranscript accessibility", () => {
     expect(canApply?.()).toBe(true);
     viewport.scrollTop = 700;
     expect(canApply?.(true)).toBe(false);
+    height = 1101;
+    expect(canApply?.(true)).toBe(true);
+    height = 1400;
     viewport.scrollTop = 1000;
     rerender(<ChatTranscript {...input} />);
     expect(canApply?.(true)).toBe(false);

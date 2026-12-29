@@ -41,10 +41,15 @@ export function HistoryPageButton({ history, viewport, later = false }: {
     const root = viewport.current;
     if (!root) return;
     const start = root.scrollTop;
+    // Measuring virtual rows can shrink scrollTop by hundreds of pixels while
+    // the reader remains pinned to the bottom. Only discard a real retreat.
+    const movedAway = () => later
+      ? start - root.scrollTop > PAGE_EDGE && root.scrollHeight - root.clientHeight - root.scrollTop > PAGE_EDGE
+      : root.scrollTop - start > PAGE_EDGE;
     // A pending read must not drop the page the reader has returned to or begun selecting.
     const canApply = (applying = false) => {
       if (!edge.current || viewport.current !== root) return false;
-      if (applying && (later ? start - root.scrollTop : root.scrollTop - start) > PAGE_EDGE) return false;
+      if (applying && movedAway()) return false;
       if (hasTranscriptSelection(root)) return false;
       return windowNavigation(root)?.preparePage?.(applying, later ? "later" : "earlier") ?? true;
     };

@@ -53,6 +53,25 @@ function pageWindow(view: ReturnType<typeof useTranscriptPages>) {
   return view.window;
 }
 
+it("shares deeply frozen rows without sharing per-view state", async () => {
+  const api = savedApi(async request => pageBytes(request, 0));
+  const views = [new TranscriptStore(api, document, () => {}), new TranscriptStore(api, document, () => {})];
+  try {
+    for (const view of views) await view.open(selection);
+    const [first, second] = await Promise.all(views.map(view => view.read({ direction: "latest" })));
+    if ("error" in first || "error" in second) throw new Error("Expected two pages");
+    expect(first.entries).toBe(second.entries);
+    expect(first.preceding).not.toBe(second.preceding);
+    const entry = second.entries[0];
+    if (entry.kind !== "message") throw new Error("Expected a message");
+    for (const part of [second, second.entries, entry, entry.message, entry.dependencies, second.preceding, second.schedules]) {
+      expect(Object.isFrozen(part)).toBe(true);
+    }
+  } finally {
+    for (const view of views) view.close();
+  }
+});
+
 it("reads only on opt-in, serializes edge requests and releases and revisits the opposite edge", async () => {
   const read = vi.fn(async (request: PageRequests["read"]) => pageBytes(request, request.range.direction === "before" ? 0 : 1));
   const api = savedApi(read);
