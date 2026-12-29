@@ -1,12 +1,13 @@
 import { test, expect } from "@playwright/test";
-import { statSync } from "node:fs";
-import { generate, MIB, SESSION_ID, sessionPath, STRIDE } from "../../../scripts/perf/transcript-scale/fixture.js";
+import { closeSync, openSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { join } from "node:path";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron } from "./seeded-electron.js";
 
 test("scrolls beyond the retained history in both directions without modifying the transcript", async () => {
   test.setTimeout(90_000);
-  const size = 128;
-  const turns = size * MIB / STRIDE;
+  const sessionId = "b4000000-2222-4000-8000-000000000001";
+  const turns = 8192;
+  const sessionPath = (home: string) => join(home, "sessions", `${sessionId}.jsonl`);
   const version = (home: string) => {
     const file = statSync(sessionPath(home), { bigint: true });
     return [file.ino, file.size, file.mtimeNs];
@@ -17,13 +18,25 @@ test("scrolls beyond the retained history in both directions without modifying t
     historyRows: [{ role: "user", content: "Start here" }],
     seedApiKey: true,
     prepareHome(home) {
-      generate(home, size);
+      // A 128 MiB history with short visible messages. JSON whitespace keeps each turn at 16 KiB.
+      const fd = openSync(sessionPath(home), "wx");
+      try {
+        for (let i = 0; i < turns; i++) {
+          const question = JSON.stringify({ role: "user", content: `Question ${i}`, meta: { messageId: `q${i}` } });
+          const answer = JSON.stringify({ role: "assistant", content: `Summary ${i}`, meta: { messageId: `a${i}` } });
+          const pair = `${question}\n${answer}`.padEnd(16 * 1024 - 1);
+          writeSync(fd, `${pair}\n`);
+        }
+      } finally {
+        closeSync(fd);
+      }
+      writeFileSync(join(home, "sessions", `${sessionId}.meta.json`), JSON.stringify({ sessionKind: "main", title: "Older turns" }));
       original = version(home);
     },
   });
   try {
     const { page } = ctx;
-    await page.getByTestId(`sidebar-session-${SESSION_ID}`).click({ timeout: 20_000 });
+    await page.getByTestId(`sidebar-session-${sessionId}`).click({ timeout: 20_000 });
     const latest = page.getByText(`Summary ${turns - 1}`, { exact: true });
     await expect(latest).toBeAttached({ timeout: 20_000 });
     const viewport = page.locator(".ave-chat-scroll [data-radix-scroll-area-viewport]").last();
