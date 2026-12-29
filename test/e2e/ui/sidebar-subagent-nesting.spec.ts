@@ -113,7 +113,8 @@ test("nests persisted sub-agent conversations at native window sizes and keeps o
         return { controls, viewport: { width: innerWidth, height: innerHeight }, parent: read(parentId), child: read(childId), orphan: read(orphanId), crossProject: read(crossProjectId) };
       }, { parentId, childId, orphanId, crossProjectId });
       const native = await readWindowGeometry(ctx.app, page);
-      expect(native.content.width).toBe(width);
+      // Match setWindowSize's one-pixel tolerance for fractional display scaling.
+      expect(Math.abs(native.content.width - width)).toBeLessThanOrEqual(1);
       expect(layout.viewport).toEqual({ width: native.ui.width, height: native.ui.height });
       expect(layout.controls.glyphVisibility).toBe("visible");
       expect(layout.controls.glyphWidth).toBeGreaterThan(0);
