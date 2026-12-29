@@ -33,6 +33,7 @@ import {
 import { errorMessage } from "../shared/error-message.js";
 import { getHostResources } from "../main/host-resources.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { MxcEarlyStartAnswer } from "./mxc-start-watch.js";
 import { compileGlobMatcher, globToRegExp } from "../lib/glob-matcher.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
@@ -2229,18 +2230,55 @@ async function withHostMxcDeps<T extends MxcSupport>(
       probeDirectory,
       systemRoot: process.platform === "win32" ? windowsSystemRoot() : "",
       ...(probeHelper === undefined ? {} : { probeHelper }),
-      run: (file, args, timeoutMs) =>
-        new Promise((resolve, reject) => {
+      run: async (file, args, timeoutMs) => {
+        // Only the two read-only queries. A container launch has no such prefix and must never be repeated.
+        const query = process.platform === "win32" && args.length === 3 && args[1] === "--config-base64"
+          && (args[0] === "--probe" || args[0] === "--dry-run") && file === wxcExecPathFor(getHostResources().resourcePath, process.arch);
+        const deadline = performance.now() + timeoutMs;
+        const directory = query ? lstatSync(probeDirectory, { bigint: true }) : undefined;
+        const launch = (watch: boolean) => new Promise<MxcRunResult | undefined>((resolve, reject) => {
           assertLaunch();
-          execFile(file, [...args], { cwd: path.dirname(file), timeout: timeoutMs, windowsHide: true, maxBuffer: MXC_MAX_LAUNCHER_OUTPUT_BYTES }, (error, stdout, stderr) => {
-            const code = error === null ? 0 : typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : null;
-            if (error !== null && code === null) {
-              reject(error);
+          const timeout = query ? Math.floor(deadline - performance.now()) : timeoutMs;
+          if (timeout < 1) throw new Error("MXC probe deadline reached");
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let stopped = false;
+          const disarm = () => clearTimeout(timer);
+          const child = execFile(file, [...args], { cwd: path.dirname(file), timeout, windowsHide: true, maxBuffer: MXC_MAX_LAUNCHER_OUTPUT_BYTES }, (error, stdout, stderr) => {
+            disarm();
+            // execFile finishes on close. Require the observed exit signal as well as our own successful stop.
+            if (stopped && error?.killed && error.code === null && error.signal === "SIGTERM" && child.signalCode === "SIGTERM"
+              && child.exitCode === null && stdout === "" && stderr === "") {
+              resolve(undefined);
               return;
             }
-            resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+            const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
+            if (error !== null && code === null) reject(error);
+            else resolve({ code, stdout, stderr });
           });
-        }),
+          if (!watch) return;
+          timer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) stopped = child.kill("SIGTERM");
+          }, TOOL_TIMEOUT_POLICY.mxcStaticProbeStallMs);
+          child.stdout?.once("data", disarm);
+          child.stderr?.once("data", disarm);
+          child.once("exit", disarm);
+        });
+        const first = await launch(query);
+        if (first !== undefined) return first;
+        const verifyRetry = () => {
+          const current = lstatSync(probeDirectory, { bigint: true, throwIfNoEntry: false });
+          if (!directory?.isDirectory() || !current?.isDirectory() || current.dev !== directory.dev || current.ino !== directory.ino
+            || current.ctimeNs !== directory.ctimeNs || expectedLauncherIdentity === undefined) {
+            throw new MxcLauncherIntegrityError("MXC probe directory or launcher changed");
+          }
+          assertHostWxcExecPin(expectedLauncherIdentity);
+        };
+        verifyRetry();
+        const second = await launch(false);
+        verifyRetry();
+        if (!second || performance.now() >= deadline) throw new Error("MXC probe deadline reached");
+        return second;
+      },
     }, assertLaunch, release);
   } finally {
     await release();
@@ -2268,16 +2306,19 @@ export async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHel
 }
 
 // probeMxcPowerShellStart against this host's shipped binary (after boot).
-export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: string, early?: MxcEarlyStartAnswer): Promise<MxcStartSupport> {
+export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: string, check?: MxcEarlyStartAnswer | "availability"): Promise<MxcStartSupport> {
   // The probe starts a container too: a runtime root that was not proved private refuses it, under its own reason.
   const { MxcRuntimeRootError, requireMxcContainerStartRoot } = await import("./mxc-runtime-root.js");
   try {
     const root = requireMxcContainerStartRoot();
     const launcherIdentity = expectedLauncherIdentity ?? getHostWxcExecIdentity();
     await resolveHostWxcExecPath(launcherIdentity);
-    const openListener = process.platform === "win32"
+    // Index admission needs a fresh contained exit, but cannot publish a network verdict.
+    // Boot and loss confirmation still own the complete egress measurement.
+    const early = check === "availability" ? undefined : check;
+    const openListener = process.platform === "win32" && check !== "availability"
       ? (await import("./egress-invocation-listener.js")).openInvocationProxyListener : undefined;
-    const probeHelper = process.platform === "win32" ? await resolveHostMxcStartProbeHelper() : undefined;
+    const probeHelper = openListener && await resolveHostMxcStartProbeHelper();
     return await withHostMxcDeps((deps, assertLaunch, release) => probeMxcPowerShellStart(deps, openListener, early && {
       signal: early.signal,
       onAnswer: (support) => {

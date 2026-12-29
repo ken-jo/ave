@@ -1524,6 +1524,38 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     },
   );
 
+  it.each(["success", "failed", "aborted", "replaced", "changed pin"] as const)(
+    "keeps the desktop usable and shell blocked during a slow inventory (%s)", async scenario => {
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+      const inventory = deferred<unknown>();
+      const controller = new AbortController();
+      h.detectMxc.mockReturnValue(inventory.promise);
+      const context = harness.context(true, false);
+      await initSandboxGate({ ...context, mainWindow: {} } as typeof context, controller.signal);
+      expect(h.startProbe).not.toHaveBeenCalled();
+      expect(isWindowsShellRoutePending()).toBe(true);
+      expect(getHostShellExecutionPlan("host")).toMatchObject({ mode: "blocked", fallbackReason: "sandbox-start-pending" });
+      expect(h.assertLauncherPin).toHaveBeenCalled();
+      if (scenario === "aborted") controller.abort();
+      if (scenario === "replaced") __resetWindowsSandboxSubstrateForTest();
+      if (scenario === "changed pin") h.requireLauncher.mockReturnValue("C:/replacement.exe");
+      inventory.resolve(scenario === "failed" ? MXC_OLD : MXC_OK);
+      await afterQueuedCallbacks();
+      if (scenario === "success") {
+        await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
+        expect(h.startProbe).toHaveBeenCalledOnce();
+      } else {
+        expect(h.startProbe).not.toHaveBeenCalled();
+        expect(getWindowsSandboxSubstrate()?.shells).not.toBe("mxc");
+        if (scenario === "failed" || scenario === "changed pin") {
+          expect(getWindowsSandboxSubstrate()?.mxc.state).toBe("unavailable");
+        }
+      }
+      expect(h.detectMxc).toHaveBeenCalledOnce();
+    },
+  );
+
+
   it("holds shells while the PowerShell start probe is checking instead of taking the approved route", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishProbe!: (value: unknown) => void;

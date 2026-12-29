@@ -3,13 +3,13 @@ import { isPackagedElectronProcess } from "../boot/dev-flags.js";
 import { appendLogRecordSync } from "../lib/log-file-sink.js";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
+import { markPreBoot, type StartStep } from "./pre-boot-timing.js";
 
 const log = createLogger("ave");
 
-type StartStep = "browser download policy" | "main window" | "splash page" | "native modules" | "instance lock" | "system language" | "first drive query" | "host boot";
-
 /** Name a step before it runs. The file sink attaches later in boot and writes asynchronously, so a call that never returns would leave no record. */
 export function logStartStep(step: StartStep): void {
+  markPreBoot(step);
   const msg = `start step: ${step}`;
   log.info(msg);
   if (process.env.AVE_LOG_FILE !== "1" && process.env.NODE_ENV !== "production" && !isPackagedElectronProcess()) return;

@@ -28,15 +28,3 @@ export function readPersistedSystemBooleanSync(
   const value = readPersistedSystemSectionSync(userDataPath)?.[key];
   return typeof value === "boolean" ? value : undefined;
 }
-
-// A `system.<key>` string, or `undefined` when it is absent, not a string, or blank. Blank counts as absent: a text field the user emptied is a field
-// they left to the default, not an instruction to search for the empty name.
-export function readPersistedSystemStringSync(
-  userDataPath: string,
-  key: string,
-): string | undefined {
-  const value = readPersistedSystemSectionSync(userDataPath)?.[key];
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed === "" ? undefined : trimmed;
-}

@@ -195,9 +195,9 @@ async function main() {
     }
     if (isAppQuitRequested()) return null;
     updateSplashStatus("be_main.splashCheckingCerts");
+    logStartStep("native modules");
     return loadMainStartupDependencies(
       () => {
-        logStartStep("native modules");
         return import("./desktop-boot.js").catch((cause: unknown) => {
           // The import can fail before quit but be consumed after certificate setup.
           if (!isAppQuitRequested()) throw cause;

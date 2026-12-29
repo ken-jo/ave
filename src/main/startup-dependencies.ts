@@ -1,3 +1,5 @@
+import { markPreBoot } from "./pre-boot-timing.js";
+
 export class DesktopImportError extends Error {}
 export class DesktopIpcLoadError extends DesktopImportError {}
 
@@ -20,8 +22,15 @@ export async function loadMainStartupDependencies<TBootModule>(
   prepareCorporateCa: () => Promise<void>,
   onCorporateCaReady: () => void,
 ): Promise<TBootModule> {
-  const boot = observeStartupImport(loadBootModule());
-  await prepareCorporateCa();
+  // Dispatch the trust-store query before module loading can occupy the main thread.
+  const certificates = prepareCorporateCa();
+  const boot = observeStartupImport((async () => {
+    const loaded = await loadBootModule();
+    markPreBoot("native-modules-ready");
+    return loaded;
+  })());
+  await certificates;
+  markPreBoot("certificates-ready");
   onCorporateCaReady();
   return boot();
 }

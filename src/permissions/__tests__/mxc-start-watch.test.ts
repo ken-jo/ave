@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { readMxcRawIpProbeScript } from "../../__tests__/support/mxc-raw-ip-probe.js";
 import type { MxcRawIpUdpArrival } from "../mxc-raw-ip-udp.js";
-import type { MxcEarlyStartAnswer } from "../mxc-start-watch.js";
 import type { MxcContainerRequest, MxcStartSupport } from "../mxc-windows.js";
 
 const h = vi.hoisted(() => ({ warn: vi.fn(), udp: vi.fn(), execFile: vi.fn(), root: "root" }));
@@ -30,6 +29,8 @@ const UDP_WARNING = "raw-ip-reachable (udp)";
 function answerOf(args: readonly string[], code = 0) {
   if (args[0] !== "--config-base64") return { code: 0, stdout: "192.0.2.2:49152", stderr: "" };
   const request: MxcContainerRequest = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
+  const command = Buffer.from(request.process.commandLine.split(" ").at(-1) ?? "", "base64").toString("utf16le");
+  if (command.endsWith("\nexit 0")) return { code, stdout: "", stderr: "" };
   const prefix = /'(AVE_MXC_RAW_IP [a-f0-9]{32} )'/.exec(readMxcRawIpProbeScript(request.process.commandLine))?.[1];
   if (!prefix) throw new Error("Missing probe inputs");
   const evidence = { control: true, t4: 10013, t6: 10013, tl: 10013, capabilitySids: [], udp: "sent" };
@@ -64,7 +65,7 @@ describe("container start answer before the packet watch ends", () => {
     const { probeMxcPowerShellStart } = await import("../mxc-windows.js");
     const watch = await import("../mxc-start-watch.js");
     const whole = vi.fn<(support: MxcStartSupport) => void>();
-    const answer = watch.answerBeforeWatchEnds(async (early) => {
+    const answer = watch.checkBootStart(async (early) => {
       const support = await probeMxcPowerShellStart({
         platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild: STARTED.windowsBuild,
         probeDirectory: "C:\\example\\scratch", systemRoot: "C:\\Windows", exists: () => true, sha256: async () => "",
@@ -73,7 +74,7 @@ describe("container start answer before the packet watch ends", () => {
       whole(support);
       return support;
     });
-    return { answer, whole, watch };
+    return { answer: answer.then(result => result.support), whole, watch };
   }
 
   it("reports a packet that arrives after the answer, and then closes the listener", async () => {
@@ -89,12 +90,12 @@ describe("container start answer before the packet watch ends", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it("gives a refused start as early and still reports the packet", async () => {
+  it("reports a packet even for a refused boot start", async () => {
     const { answer, whole } = await start(1);
-    expect(await answer).toMatchObject({ state: "unavailable", reason: "powershell-start-failed" });
-    expect(whole).not.toHaveBeenCalled();
     arrival.resolve("arrived");
-    await vi.waitFor(() => expect(h.warn.mock.calls).toEqual([[UDP_WARNING]]));
+    expect(await answer).toMatchObject({ state: "unavailable", reason: "powershell-start-failed" });
+    expect(whole).toHaveBeenCalledOnce();
+    expect(h.warn.mock.calls).toEqual([[UDP_WARNING]]);
   });
 
   it("closes the listener at quit without waiting for a packet, and lets no later check wait", async () => {
@@ -105,55 +106,41 @@ describe("container start answer before the packet watch ends", () => {
     expect(close).toHaveBeenCalledOnce();
     expect(h.warn).not.toHaveBeenCalled();
     const later = await start();
-    expect(await later.answer).toEqual(STARTED);
+    expect(await later.answer).toMatchObject({ ...STARTED, rawIpProbe: { udpArrival: "unmeasured" } });
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2));
   });
 
-  it("overlaps two independent watches and waits for either to finish before admitting a third", async () => {
-    const { answerBeforeWatchEnds } = await import("../mxc-start-watch.js");
-    const firstEnd = deferred<void>();
-    const secondEnd = deferred<void>();
-    const ends = [firstEnd, secondEnd, firstEnd];
-    const check = vi.fn(async (early: MxcEarlyStartAnswer): Promise<MxcStartSupport> => {
-      const watchEnd = ends.shift();
-      if (!watchEnd) throw new Error("unexpected extra watch");
-      early.onAnswer(STARTED);
-      await watchEnd.promise;
-      throw new Error("the watch failed");
-    });
-    expect(await answerBeforeWatchEnds(check)).toBe(STARTED);
-    expect(await answerBeforeWatchEnds(check)).toBe(STARTED);
-    const next = answerBeforeWatchEnds(check);
-    await afterQueuedCallbacks();
-    expect(check).toHaveBeenCalledTimes(2);
-    secondEnd.resolve();
-    expect(await next).toBe(STARTED);
-    expect(check).toHaveBeenCalledTimes(3);
-    firstEnd.resolve();
-  });
-
   it("passes on a check that fails before it has an answer", async () => {
-    const { answerBeforeWatchEnds } = await import("../mxc-start-watch.js");
-    await expect(answerBeforeWatchEnds(async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
+    const { checkBootStart } = await import("../mxc-start-watch.js");
+    await expect(checkBootStart(async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
   });
 
   describe.runIf(process.platform === "win32" && existsSync(join("resources", "mxc", process.arch, "wxc-exec.exe")))("on this host", () => {
-    it("gives the evidence owner its answer early, while the check after a failed shell waits for the watch", async () => {
+    it("requires a new contained exit per admission and measures packets on loss confirmation", async () => {
       await simulateHostLauncher();
       const evidence = await import("../windows-confinement-evidence.js");
       expect(await evidence.WINDOWS_BACKEND_EVIDENCE.container.provider.probeRoute()).toBe(true);
-      expect(close).not.toHaveBeenCalled();
-      arrival.resolve("absent");
-      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+      expect(await evidence.WINDOWS_BACKEND_EVIDENCE.container.provider.probeRoute()).toBe(true);
+      expect(h.execFile).toHaveBeenCalledTimes(2);
+      for (const [, args] of h.execFile.mock.calls) expect(args[0]).toBe("--config-base64");
+      expect(h.udp).not.toHaveBeenCalled();
 
-      arrival = deferred<MxcRawIpUdpArrival>();
       const settled = vi.fn();
       const recheck = evidence.recheckWindowsContainerBackendAfterShellFailure().then(settled);
-      await vi.waitFor(() => expect(h.udp).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(h.udp).toHaveBeenCalledOnce());
       await afterQueuedCallbacks();
       expect(settled).not.toHaveBeenCalled();
       arrival.resolve("absent");
       await recheck;
+      expect(close).toHaveBeenCalledOnce();
+    });
+
+    it("rejects an admission if the private runtime root changed before cleanup", async () => {
+      await simulateHostLauncher();
+      rootAfterStart = "changed";
+      const evidence = await import("../windows-confinement-evidence.js");
+      expect(await evidence.WINDOWS_BACKEND_EVIDENCE.container.provider.probeRoute()).toBe(false);
+      expect(h.udp).not.toHaveBeenCalled();
     });
 
     it("gives no early answer when the runtime root changed during the start", async () => {
