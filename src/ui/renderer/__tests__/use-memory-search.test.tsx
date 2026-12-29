@@ -146,6 +146,54 @@ describe("useMemorySearch", () => {
   const shown = (id: string) => screen.getByTestId(id).textContent;
   const found = (sessionId: string) => [{ sessionId, matchedMessage: "", timestamp: "2026-04-20T00:00:00Z" }];
 
+  it("starts only the first visible two-code-point query early and debounces later edits", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn().mockResolvedValue(found("match"));
+    const api = searchApi(search);
+    const { rerender } = render(<Harness api={api} sessionsVisible />);
+    type(" 🔎 ");
+    await pass(50);
+    expect(search).not.toHaveBeenCalled();
+    type("🔎한");
+    await pass(0);
+    expect(search.mock.calls).toEqual([["🔎한"]]);
+    expect(api.memorySearchEntries).not.toHaveBeenCalled();
+    expect(shown("sessions")).toBe("");
+    rerender(<Harness api={api} sessionsVisible={false} />);
+    rerender(<Harness api={api} sessionsVisible />);
+    type("🔎");
+    type("🔎하");
+    type("🔎한국");
+    await pass(199);
+    expect(search).toHaveBeenCalledTimes(1);
+    await pass(1);
+    expect(search.mock.calls).toEqual([["🔎한"], ["🔎한국"]]);
+    expect(api.memorySearchEntries).toHaveBeenCalledTimes(1);
+    expect(shown("sessions")).toBe("match");
+    type("");
+    type("다시");
+    await pass(0);
+    expect(search).toHaveBeenLastCalledWith("다시");
+  });
+
+  it("keeps a hidden first request debounced and cancels pending work on unmount", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn().mockResolvedValue([]);
+    const api = searchApi(search);
+    const { rerender, unmount } = render(<Harness api={api} sessionsVisible={false} />);
+    type("word");
+    await pass(100);
+    rerender(<Harness api={api} sessionsVisible />);
+    await pass(99);
+    expect(search).not.toHaveBeenCalled();
+    await pass(1);
+    expect(search).toHaveBeenCalledTimes(1);
+    type("other");
+    unmount();
+    await pass(1_000);
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+
   it("drops the previous retry when the same query is typed again before the debounce", async () => {
     vi.useFakeTimers();
     const next = deferred<unknown>();
@@ -235,7 +283,7 @@ describe("useMemorySearch", () => {
     const search = vi.fn(async (): Promise<unknown> => { at.push(Date.now()); return { unanswered }; });
     render(<Harness api={searchApi(search)} />);
     type("word");
-    await pass(200);
+    await pass(0); // Commit the first answer before advancing the retry clock.
     for (const pause of [1_000, 2_000, 4_000, 8_000, 16_000]) {
       expect(screen.queryByText("again")).toBeNull();
       await pass(pause);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n/runtime.js";
 import type { MemorySummariesResult } from "../../../shared/memory-detail.js";
 import type { SessionSearchGap } from "../../../shared/session-search.js";
@@ -93,7 +93,7 @@ interface MemorySearchOptions {
   keepNotes?: boolean;
 }
 
-/** Memory search hook. Debounces query (200 ms), fires IPC calls, guards post-unmount setState with aliveRef pattern. */
+/** Debounce notes and session edits while letting the first visible conversation query start early. */
 export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, { sessionsVisible = true, keepNotes = false }: MemorySearchOptions = {}) {
   const [query, setQuery] = useState("");
   const [summaries, setSummaries] = useState<MemorySummariesResult>();
@@ -231,9 +231,20 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [api, project, query, searchKey]);
 
+  // A real query can join an in-flight boot check only before it settles.
+  // Visibility changes alone must not cancel or resubmit a search.
+  const visibleAtRequest = useEffectEvent(() => sessionsVisible);
+  const started = useRef(false);
   useEffect(() => {
-    if (searching) return searchSessions(0, SEARCH_DEBOUNCE_MS);
-  }, [searching, searchSessions, requested]);
+    if (!searching) {
+      started.current = false;
+      return;
+    }
+    // Two Unicode code points, matching the session reader's minimum.
+    const first = !started.current && /^../su.test(query.trim());
+    if (first) started.current = true;
+    return searchSessions(0, first && visibleAtRequest() ? 0 : SEARCH_DEBOUNCE_MS);
+  }, [query, searching, searchSessions, requested]);
 
   useEffect(() => {
     if (!sessionsVisible || found?.key !== searchKey || found.gap === undefined || found.gap === "off") return;
