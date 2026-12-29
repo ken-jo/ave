@@ -63,7 +63,7 @@ describe.runIf(process.platform === "win32")("MXC start-probe capability SIDs in
       ...(helper === undefined ? {} : { probeHelper: { path: helper, check: () => undefined } }),
       run: async (_file, args) => {
         if (target === "host" && args.at(-2) === "-EncodedCommand") {
-          script = Buffer.from(args.at(-1)!, "base64").toString("utf16le");
+          script = Buffer.from(args.at(-1) ?? "", "base64").toString("utf16le");
         } else if (target === "container" && args[0] === "--config-base64") {
           const request = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
           script = readMxcRawIpProbeScript(request.process.commandLine);
