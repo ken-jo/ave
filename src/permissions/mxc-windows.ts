@@ -511,8 +511,15 @@ async function lookupMxcHostNetwork(
 $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
-# Avoid searching the system module tree for Get-NetRoute. Keep automatic discovery for other layouts.
-try { Import-Module ([IO.Path]::Combine($env:PSModulePath, 'NetTCPIP', 'NetTCPIP.psd1')) } catch {}
+# Load only the two query modules. The full manifest also loads unrelated commands and formatting.
+$netTcp = [IO.Path]::Combine($env:PSModulePath, 'NetTCPIP')
+try {
+  Import-Module ([IO.Path]::Combine($netTcp, 'MSFT_NetRoute.cdxml'))
+  Import-Module ([IO.Path]::Combine($netTcp, 'MSFT_NetIPAddress.cdxml'))
+} catch {
+  # Retain the system manifest and normal discovery on other layouts.
+  try { Import-Module ([IO.Path]::Combine($netTcp, 'NetTCPIP.psd1')) } catch {}
+}
 try {
   $prefixes = @(Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore | Select-Object -ExpandProperty DestinationPrefix)
   [Console]::WriteLine('${MXC_IPV6_ROUTES_MARKER}' + (ConvertTo-Json -InputObject $prefixes -Compress))

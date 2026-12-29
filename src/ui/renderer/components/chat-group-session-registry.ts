@@ -316,7 +316,7 @@ export interface PendingAnswerInput {
   /** Overlay cards that name the conversation they came from. */
   overlayCards: readonly { originSessionId?: string }[];
   /** The conversation list, for the family of a row and a side chat's parent. */
-  sessions: readonly { id: string; family: SessionFamily; originSessionId?: string }[];
+  sessionsById: ReadonlyMap<string, { family: SessionFamily; originSessionId?: string }>;
   /** Whether a surface has claimed `sessionId`'s cards (a side chat in a terminal or web pane's own panel, which is no tile).
    * That surface draws them, so the lane must not draw them a second time. */
   isClaimed: (sessionId: string) => boolean;
@@ -364,7 +364,7 @@ export function pendingAnswers(input: PendingAnswerInput): PendingAnswers {
   const hiddenPaneIds = new Set<string>();
   const sideChatSessionIds = new Set<string>();
   const unattributed: ApprovalRequest[] = [];
-  const listed = new Map(input.sessions.map((session) => [session.id, session]));
+  const listed = input.sessionsById;
 
   // A side chat's row nests under its parent's, and a card parked in a side
   // chat is news about the parent conversation too. The list knows the

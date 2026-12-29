@@ -405,7 +405,7 @@ describe("pendingAnswers", () => {
     { id: "s-board", family: "work-board" as const },
     { id: "s-side", family: "side-chat" as const, originSessionId: "s-main" },
   ];
-  const empty = { approvals: [], overlayCards: [], sessions, isClaimed: () => false };
+  const empty = { approvals: [], overlayCards: [], sessionsById: new Map(sessions.map(row => [row.id, row])), isClaimed: () => false };
 
   it("marks the row, and no control, for a card drawn where the user is", () => {
     // Over a drawn pane's composer: the conversation is interrupted, so its row says so — but nothing is hidden, so no control

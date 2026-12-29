@@ -196,14 +196,14 @@ function readMarkerIfPresent(markerPath: string): Buffer | null {
 function seedOne(
   home: string,
   filename: string,
+  packagedSource: string,
   result: { seeded: string[]; upgraded: string[] },
   options: SeedOneOptions,
 ): void {
-  const packagedSource = resolvePackagedResource(filename);
-  if (packagedSource === null) {
-    console.warn(`[seed-ave-home-docs] packaged ${filename} not found — skipping`);
-    return;
-  }
+  const target = join(home, filename);
+  const present = existsSync(target);
+  // Seed-only documents never offer upgrades. An installed copy needs no template read.
+  if (present && options.upgradePolicy === "seed-only") return;
 
   // Read the packaged template once and compare against that snapshot, avoiding path check/read races.
   let packagedBuf: Buffer;
@@ -214,9 +214,7 @@ function seedOne(
     return;
   }
 
-  const target = join(home, filename);
-  const upgradeTarget = join(home, `${filename}.new`);
-  if (!existsSync(target)) {
+  if (!present) {
     try {
       // COPYFILE_EXCL closes the TOCTOU window between existsSync and the write: if another process (concurrent boot from a second app instance, background
       // sync agent) lands a file in the gap, this throws EEXIST and we honor their write rather than clobbering it.
@@ -231,7 +229,7 @@ function seedOne(
     return;
   }
 
-  if (options.upgradePolicy === "seed-only") return;
+  const upgradeTarget = join(home, `${filename}.new`);
 
   // Offer only a packaged version that differs from the live file and previously offered versions.
   try {
@@ -307,7 +305,7 @@ function seedDir(
 
   for (const entry of entries) {
     if (!entry.toLowerCase().endsWith(".md")) continue;
-    seedOne(home, join(subdir, entry), result, options);
+    seedOne(home, join(subdir, entry), join(packagedDir, entry), result, options);
   }
 }
 

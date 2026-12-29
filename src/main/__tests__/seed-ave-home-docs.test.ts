@@ -155,6 +155,19 @@ describe("seedAveHomeDocs — first boot", () => {
     }
   });
 
+  it("does not open packaged profiles already present in the home", async () => {
+    await seedAveHomeDocs();
+    const name = "installed.md";
+    writeFileSync(join(home, "agents", name), "local");
+    // This packaged entry would fail if read as a file.
+    mkdirSync(join(fixtures, "resources", "agents", name));
+    const warn = vi.spyOn(console, "warn");
+    const result = await seedAveHomeDocs();
+    expect(warn.mock.calls.some(([message]) => String(message).includes(name))).toBe(false);
+    expect(result.seeded).toEqual([]);
+    expect(readFileSync(join(home, "agents", name), "utf8")).toBe("local");
+  });
+
   it("keeps user-edited agent profiles seed-only without creating .new markers", async () => {
     await seedAveHomeDocs();
     writeFileSync(join(home, "agents", "executor.md"), "user executor\n");

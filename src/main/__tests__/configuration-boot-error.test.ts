@@ -134,11 +134,12 @@ function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, spl
     startRoutinesScheduler,
   };
   const core = { conversationSurfaceRuntime: {}, startLocalApi: vi.fn(), startTailnetSurface: vi.fn() };
+  const resumeStoredConnection = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const connections = {
     startCore: vi.fn(() => core),
     loadTailnetObserverConfig: () => ({}), telegramConversationDigest: vi.fn(),
     createTelegramConnectionStore: () => ({ open: vi.fn() }), createNetworkOnlineSource: vi.fn(),
-    createTelegramConnectionService: () => ({ dispose: vi.fn(), resumeStoredConnection: vi.fn() }),
+    createTelegramConnectionService: () => ({ dispose: vi.fn(), resumeStoredConnection }),
     createTailnetObserverConfigService: vi.fn(), localMemoryEmbeddings: vi.fn(),
     applySettingsPatchFromMain: vi.fn(), broadcastSettingsFromMain: vi.fn(),
     maybeStartRemoteA2AReceiverServer: vi.fn(),
@@ -184,7 +185,7 @@ function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, spl
   });
   const startup = (runInNewContext(script, context) as Promise<void>).catch(boot.handle);
   return {
-    ...boot, context, bootstrap, waitingForImport, connections, core, services,
+    ...boot, context, bootstrap, waitingForImport, connections, core, services, resumeStoredConnection,
     win, registerIpcHandlers, loadInitialMainInterface, startRoutinesScheduler, setRendererReloadReady,
     settle(failure?: Error) {
       pending.resolve(failure);
@@ -294,6 +295,32 @@ describe("deferred desktop startup", () => {
       boot.win, recovery ? "bootstrap-recovery" : "bootstrap-complete",
     );
     expect(boot.quit).not.toHaveBeenCalled();
+  });
+
+  it("hands off the desktop before waiting on a stored connection", async () => {
+    const boot = await pendingDesktopStartup();
+    const remote = deferred<void>();
+    boot.resumeStoredConnection.mockReturnValueOnce(remote.promise);
+    const startup = boot.settle();
+    await afterQueuedCallbacks();
+    try {
+      expect(boot.resumeStoredConnection).toHaveBeenCalledOnce();
+      expect(boot.loadInitialMainInterface).toHaveBeenCalledBefore(boot.resumeStoredConnection);
+      expect(boot.connections.maybeStartRemoteA2AReceiverServer).toHaveBeenCalledBefore(boot.resumeStoredConnection);
+    } finally {
+      remote.resolve();
+      await startup;
+    }
+    expect(boot.quit).not.toHaveBeenCalled();
+  });
+
+  it("skips stored connection activation if quit arrives during renderer handoff", async () => {
+    const boot = await pendingDesktopStartup();
+    boot.loadInitialMainInterface.mockImplementation(() => {
+      boot.context.isAppQuitRequested = () => true;
+    });
+    await boot.settle();
+    expect(boot.resumeStoredConnection).not.toHaveBeenCalled();
   });
 
   it("offers own computers without Tailscale sharing, and hears of the quit before what they register", async () => {

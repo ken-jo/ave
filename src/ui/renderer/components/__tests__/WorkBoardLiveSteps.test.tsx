@@ -113,7 +113,7 @@ describe("Work Board — a run's tool approval (owner decision B)", () => {
       approvals: queue,
       tiles: [],
       overlayCards: [],
-      sessions: [{ id: CHILD, family: "work-board" }],
+      sessionsById: new Map([[CHILD, { family: "work-board" }]]),
       isClaimed: (id) => surface.claims.ownerOf(id) !== null,
     });
     expect(routed.unattributed).toEqual([]);
@@ -419,7 +419,7 @@ describe("Work Board — the path to a card while no board is open", () => {
       approvals: queue,
       tiles: [],
       overlayCards: [],
-      sessions: [{ id: CHILD, family: "work-board" }],
+      sessionsById: new Map([[CHILD, { family: "work-board" }]]),
       isClaimed: (id) => surface.claims.ownerOf(id) !== null,
     });
     expect([...parked.sessionIds]).toEqual([CHILD]);
