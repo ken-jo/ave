@@ -959,6 +959,21 @@ describe("transcript window", () => {
       expect(navigation?.pinned()).toBe(false);
     });
 
+    it("holds the last shared turn when a later page arrives before the bottom rows mount", () => {
+      const entries = rows(250);
+      const { host, settle, scrollTo, visible, show } = mountRows(entries.slice(0, 180), () => 300);
+      settle();
+      scrollTo(0);
+      settle();
+      // A direct jump and page response can precede the scroll frame that mounts the new edge.
+      scrollTo(host.scrollHeight);
+      expect(visible()).toHaveLength(0);
+      expect(windowNavigation(host)?.preparePage?.(true, "later")).toBe(true);
+      show(entries.slice(40));
+      expect(visible().map(row => row.id)).toContain("179");
+      expect(windowNavigation(host)?.pinned()).toBe(false);
+    });
+
     it.each(["earlier", "later"] as const)("opens the adjacent edge when a single oversized page replaces all rows going %s", direction => {
       const entries = rows(250);
       const { host, settle, scrollTo, visible, show } = mountRows(entries.slice(80, 170), () => 210);

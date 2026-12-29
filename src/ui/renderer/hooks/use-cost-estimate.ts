@@ -41,6 +41,7 @@ type EnabledCostEstimate = { costEstimate: EstimateBreakdown; costBadgeClass: st
 type DisabledCostEstimate = { costEstimate: undefined; costBadgeClass: undefined; draftTokenEstimate: 0 };
 
 // Transcript reducers replace edited rows. Cache only their numeric estimate, never the serialized text or tool output.
+const historyTotals = new WeakMap<ChatEntry[], number>();
 const rowTokens = new WeakMap<ChatEntry, number>();
 
 function historyEntryTokens(entry: ChatEntry): number {
@@ -59,6 +60,14 @@ function historyEntryTokens(entry: ChatEntry): number {
   return tokens;
 }
 
+function historyTokenTotal(entries: ChatEntry[]): number {
+  const cached = historyTotals.get(entries);
+  if (cached !== undefined) return cached;
+  const total = entries.reduce((sum, entry) => sum + historyEntryTokens(entry), 0);
+  historyTotals.set(entries, total);
+  return total;
+}
+
 export function useCostEstimate(params: CostEstimateParams & { enabled?: true }): EnabledCostEstimate;
 export function useCostEstimate(params: CostEstimateParams & { enabled: false }): DisabledCostEstimate;
 export function useCostEstimate(params: CostEstimateParams & { enabled: boolean }): EnabledCostEstimate | DisabledCostEstimate;
@@ -69,11 +78,8 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
   const { entries, draft, llmVendor, llmModel, imageRoute, pricingRoute, maxOutputTokens, outputLimitSource, enabled = true } = params;
   const pricingOverrides = usePricingOverrides();
 
-  const { usage, contextCarrierTokens } = useContextUsage(entries, enabled);
-  const historyTokens = useMemo(() => {
-    if (!enabled) return 0;
-    return contextCarrierTokens ?? entries.reduce((total, entry) => total + historyEntryTokens(entry), 0);
-  }, [enabled, contextCarrierTokens, entries]);
+  const { completedTurnOutputs, contextCarrierTokens } = useContextUsage(entries, enabled);
+  const historyTokens = enabled ? contextCarrierTokens ?? historyTokenTotal(entries) : 0;
 
   // Price and context usage share this estimate even when history changes under the draft.
   const draftTokenEstimate = useMemo(() => enabled
@@ -102,10 +108,6 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
   }, [enabled, historyTokens, draftTokenEstimate, llmVendor, llmModel, pricingRoute, maxOutputTokens, pricingOverrides]);
   // What this conversation's turns have produced, not the most a turn may: the limit is the upper end of the range, never
   // the tier on its own.
-  const completedTurnOutputs = useMemo(() => {
-    if (!enabled) return [];
-    return usage.flatMap((entry) => (entry.kind === "turn_summary" ? [entry.tokensOut] : []));
-  }, [enabled, usage]);
   const sourcedCostEstimate = useMemo<EstimateBreakdown | undefined>(() => {
     if (!costEstimate) return costEstimate;
     const expectedOutput = expectedTurnOutput(completedTurnOutputs, costEstimate.outputTokens);
