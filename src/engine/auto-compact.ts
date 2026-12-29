@@ -365,9 +365,9 @@ export function applyRequestImageBound(history: ConversationHistory, excess: num
 }
 
 /** Project withheld user images: the first `withheldImages` image parts of a user row go out as the placeholder.
- * Idempotent: projected rows carry no count. */
-export function projectWithheldImages(rows: readonly GenericMessage[]): GenericMessage[] {
-  if (!rows.some((row) => (row.meta?.withheldImages ?? 0) > 0)) return [...rows];
+ * The input is the request's own array. Reuse it when no row needs projecting. */
+export function projectWithheldImages(rows: GenericMessage[]): GenericMessage[] {
+  if (!rows.some((row) => (row.meta?.withheldImages ?? 0) > 0)) return rows;
   return rows.map((row) => {
     const limit = row.meta?.withheldImages ?? 0;
     if (row.role !== "user" || limit <= 0 || !Array.isArray(row.content)) return row;

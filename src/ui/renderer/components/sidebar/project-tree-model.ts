@@ -77,15 +77,19 @@ export function treeEntries({ sessions, surfaces, isPinned, surfaceAt }: {
   isPinned: (sessionId: string) => boolean;
   surfaceAt: (tabId: string) => number;
 }): TreeEntry[] {
-  const entries: TreeEntry[] = [
-    ...sessions.map((session): TreeEntry => ({ kind: "session", key: sessionEntryKey(session.id), session, at: sessionTime(session) })),
-    ...surfaces.map((surface): TreeEntry => ({ kind: "surface", key: surfaceEntryKey(surface.tabId), surface, at: surfaceAt(surface.tabId) })),
-  ];
-  const pinned = (entry: TreeEntry) => entry.kind === "session" && isPinned(entry.session.id);
-  return entries
-    .map((entry, index) => ({ entry, index }))
-    .sort((a, b) => Number(pinned(b.entry)) - Number(pinned(a.entry)) || b.entry.at - a.entry.at || a.index - b.index)
-    .map(({ entry }) => entry);
+  const pinned: TreeEntry[] = [];
+  const recent: TreeEntry[] = [];
+  for (const session of sessions) {
+    const bucket = isPinned(session.id) ? pinned : recent;
+    bucket.push({ kind: "session", key: sessionEntryKey(session.id), session, at: sessionTime(session) });
+  }
+  for (const surface of surfaces) {
+    recent.push({ kind: "surface", key: surfaceEntryKey(surface.tabId), surface, at: surfaceAt(surface.tabId) });
+  }
+  // Stable sort preserves arrival order within each bucket, including timestamp ties.
+  const newestFirst = (a: TreeEntry, b: TreeEntry) => b.at - a.at;
+  recent.sort(newestFirst);
+  return pinned.length ? pinned.sort(newestFirst).concat(recent) : recent;
 }
 
 /** The entries under each header, in order. Entries must already be in `treeEntries` order, which puts pinned rows first. */
@@ -126,24 +130,30 @@ export function nestSessionEntries(
   entries: readonly TreeEntry[],
   { paneSurfaceOf }: { paneSurfaceOf?: (session: SessionSummary) => string | undefined } = {},
 ): TreeEntry[] {
-  const sessions = new Map(entries.flatMap((entry) => entry.kind === "session" ? [[entry.session.id, entry] as const] : []));
+  const sessions = new Map<string, Extract<TreeEntry, { kind: "session" }>>();
+  const surfaceEntries = new Map<string, Extract<TreeEntry, { kind: "surface" }>>();
+  for (const entry of entries) {
+    if (entry.kind === "session") sessions.set(entry.session.id, entry);
+    else surfaceEntries.set(entry.surface.tabId, entry);
+  }
   const parentOf = new Map<string, string>();
   for (const [id, entry] of sessions) {
     const origin = subAgentOriginId(entry.session);
     const parent = origin ? sessions.get(origin) : undefined;
     if (origin && parent && origin !== id && (entry.session.projectRoot === undefined && parent.session.projectRoot === undefined || projectRootEquals(entry.session.projectRoot, parent.session.projectRoot))) parentOf.set(id, origin);
   }
+  // Each session has at most one parent. Reaching an earlier walk ends
+  // this one; revisiting a node in the same walk identifies the cycle root.
+  const visitedBy = new Map<string, string>();
   for (const id of parentOf.keys()) {
-    const seen = new Set([id]);
-    let next = parentOf.get(id);
-    while (next !== undefined) {
-      if (seen.has(next)) { parentOf.delete(next); break; }
-      seen.add(next);
+    let next: string | undefined = id;
+    while (next !== undefined && !visitedBy.has(next)) {
+      visitedBy.set(next, id);
       next = parentOf.get(next);
     }
+    if (next !== undefined && visitedBy.get(next) === id) parentOf.delete(next);
   }
   // A surface's parent, once the chain above it is known not to come back to it through a pane chat.
-  const surfaceEntries = new Map(entries.flatMap((entry) => entry.kind === "surface" ? [[entry.surface.tabId, entry] as const] : []));
   const surfaceParent = new Map<string, string>();
   for (const [tabId, entry] of surfaceEntries) {
     const parent = surfaceParentSessionId(entry.surface, (id) => sessions.has(id));
@@ -170,7 +180,10 @@ export function nestSessionEntries(
   const children = new Map<string, TreeEntry[]>();
   for (const entry of entries) {
     const parent = entry.kind === "session" ? parentOf.get(entry.session.id) : surfaceParent.get(entry.surface.tabId);
-    if (parent) children.set(parent, [...(children.get(parent) ?? []), entry]);
+    if (!parent) continue;
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(entry);
+    else children.set(parent, [entry]);
   }
   const nest = (entry: TreeEntry): TreeEntry => entry.kind === "session"
     ? { ...entry, children: (children.get(entry.session.id) ?? []).map(nest) }

@@ -3,6 +3,7 @@ import "../../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, fireEvent, act } from "@testing-library/react";
 import { useRef, useState } from "react";
+import * as slashPickerData from "../slash-picker-data.js";
 import { Composer, type ComposerHandle } from "../Composer.js";
 import type { Attachment } from "../../types/attachments.js";
 import type { QuickAction } from "../command-actions.js";
@@ -107,6 +108,35 @@ describe("inline / autocomplete in the composer", () => {
     expect(ta.value).toBe("");
   });
 
+  it("moves the highlight without rebuilding the rest of the catalog and accepts the wrapped row", () => {
+    const actions = Array.from({ length: 24 }, (_, index) => ({
+      id: `item-${index}`, label: `검색행 ${index}`, run: vi.fn(),
+    }));
+    const { getByTestId } = render(<Harness actions={actions} />);
+    const ta = getByTestId(TEST_IDS.composerTextarea) as HTMLTextAreaElement;
+    act(() => typeInto(ta, "/검색행"));
+    const labels = vi.spyOn(slashPickerData, "catLabel");
+    try {
+      fireEvent.keyDown(ta, { key: "ArrowUp" });
+      expect(getByTestId("inline-slash-item-0").getAttribute("aria-selected")).toBe("false");
+      expect(getByTestId("inline-slash-item-23").getAttribute("aria-selected")).toBe("true");
+      expect(labels.mock.calls.length).toBeLessThanOrEqual(2);
+      fireEvent.keyDown(ta, { key: "Tab" });
+      expect(actions[23].run).toHaveBeenCalledOnce();
+      expect(ta.value).toBe("");
+    } finally {
+      labels.mockRestore();
+    }
+  });
+
+  it("accepts a pressed row even when no pointer hover precedes it", () => {
+    const { getByTestId } = render(<Harness />);
+    const ta = getByTestId(TEST_IDS.composerTextarea) as HTMLTextAreaElement;
+    act(() => typeInto(ta, "/"));
+    fireEvent.mouseDown(getByTestId("inline-slash-item-1"));
+    expect(ta.value).toBe("/sessions ");
+  });
+
   it("routes a right-clicked row through the native menu and activates that exact row", async () => {
     const previousAve = window.ave;
     let actionHandler: ((action: NativeContextMenuAction) => void) | null = null;
@@ -131,6 +161,8 @@ describe("inline / autocomplete in the composer", () => {
     act(() => typeInto(ta, "/"));
     const row = getByTestId("inline-slash-item-1");
     expect(row.textContent).toContain("/sessions");
+    fireEvent.mouseDown(row, { button: 2 });
+    expect(ta.value).toBe("/");
     fireEvent.contextMenu(row);
 
     expect(showNativeContextMenu).toHaveBeenCalledOnce();

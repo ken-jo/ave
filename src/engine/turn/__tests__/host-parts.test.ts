@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { GenericMessage } from "../../llm/types.js";
-import { projectHostParts, withPendingHostParts } from "../host-parts.js";
+import { hostContextBaseline, hostPartsPatch, projectHostParts } from "../host-parts.js";
 
 it("leaves unrelated metadata unread and flushes host text after the last sibling result", () => {
   let reads = 0;
@@ -49,8 +49,32 @@ it("preserves serialized request prefixes across projection, estimation and hist
   expect(projectHostParts(projected)).toEqual(projected);
   expect(projectHostParts(JSON.parse(stored))).toEqual(expected);
   const next: GenericMessage[] = [...rows, { role: "user", content: "next" }];
-  const pending = withPendingHostParts(next, ["notice"]);
+  const pending = projectHostParts(next, "notice");
   expect(JSON.stringify(pending.slice(0, projected.length))).toBe(JSON.stringify(projected));
   expect(pending.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: "next" }, { type: "text", text: "notice" }], meta: {} });
   expect(JSON.stringify(rows)).toBe(stored);
+});
+
+it("previews an additional context exactly as if it had been stored on the trailing user row", () => {
+  const row: GenericMessage = {
+    role: "user", content: "continue", meta: { hostParts: ["first"], hostContextState: { scope: "prior" } },
+  };
+  const rows: GenericMessage[] = [{ role: "assistant", content: "answer" }, row];
+  const stored = { ...row, meta: { ...row.meta, ...hostPartsPatch(row, ["next"], { scope: "now" }) } };
+  expect(JSON.stringify(projectHostParts(rows, "next"))).toBe(JSON.stringify(projectHostParts([rows[0], stored])));
+  expect(projectHostParts(rows, "")).toEqual(projectHostParts(rows));
+  expect(projectHostParts([row, rows[0]], "next")).toEqual(projectHostParts([row, rows[0]]));
+  expect(projectHostParts([], "next")).toEqual([]);
+  expect(row.meta?.hostParts).toEqual(["first"]);
+});
+
+it("reads the newest own context values still present after a rollback", () => {
+  const prior = { scope: "prior", message: "kept" };
+  const latest = Object.assign(Object.create({ inherited: "ignore" }), { scope: "new" });
+  const rows: GenericMessage[] = [prior, latest].map(hostContextState => ({
+    role: "user", content: "question", meta: { hostContextState },
+  }));
+  expect(hostContextBaseline(rows)).toEqual({ scope: "new", message: "kept" });
+  rows.pop();
+  expect(hostContextBaseline(rows)).toEqual(prior);
 });

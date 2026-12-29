@@ -99,8 +99,9 @@ describe("withholdOldestImages (request image bound)", () => {
     const projected = projectWithheldImages(out);
     expect(countRequestImages(projected)).toBe(1);
     expect(JSON.stringify(projected[0]?.content).match(/previously shown/g)).toHaveLength(3);
-    // Projection is idempotent.
-    expect(projectWithheldImages(projected)).toEqual(projected);
+    // A second projection keeps the request array and the remaining image.
+    expect(projectWithheldImages(projected)).toBe(projected);
+    expect(countRequestImages(projected)).toBe(1);
   });
 
   it("adds to a count a row already carries", () => {

@@ -40,12 +40,12 @@ import type {
 } from "./types.js";
 import { McpGovernance } from "./mcp-governance.js";
 import { StdioOwnership } from "./stdio-ownership.js";
-import { McpClient, scrubSecrets } from "./mcp-client.js";
+import { scrubShortError as scrubSecrets } from "../shared/dlp.js";
 import type { McpSkill } from "./mcp-skills.js";
 import { McpOAuthError, McpOAuthSession, tryMcpOAuthCredentialKey, type McpOAuthDependencies, type McpOAuthSecrets } from "./mcp-oauth.js";
 import { ToolRegistry, type PreparedMcpRegistryReplacement } from "../tools/registry.js";
 import type { Tool } from "../tools/base.js";
-import type { McpInputRequestResolver } from "./mcp-client.js";
+import type { McpClient, McpInputRequestResolver } from "./mcp-client.js";
 import { FileLockReleaseError } from "../lib/with-file-lock.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
@@ -853,6 +853,8 @@ export class McpManager {
     // The receipt and the eventual create must name the same selected credential revision.
     const selected = windowsSelection ? readMcpSelectionSync(this.configPath, config) : undefined;
     const { approval, storedTrust } = await this.installUserServerApproval(config, stageWindows, selected, image?.identity);
+    // An empty server list needs no transport runtime. Finish loading before rechecking ownership.
+    const { McpClient } = await import("./mcp-client.js");
     if (image) requireLocalOwner(owner);
     if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
     let existing = this.clients.get(config.id);
@@ -1597,6 +1599,8 @@ export class McpManager {
       [...this.activeBundledServerIds].some((id) => this.bundledStableIds.get(id) === reconnect.stableId);
     try {
       for (const inputProjection of projections) {
+        const { McpClient } = await import("./mcp-client.js");
+        options?.signal?.throwIfAborted();
         const policyApproval = this.governance.policyFingerprintApproval(inputProjection.approval);
         const projection = policyApproval
           ? { ...inputProjection, approval: policyApproval }

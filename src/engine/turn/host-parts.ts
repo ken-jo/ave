@@ -5,13 +5,19 @@
 import { createHash } from "node:crypto";
 import type { GenericMessage, MessageMeta, ToolSchema, UserContentPart } from "../llm/types.js";
 
-/** Project stored host parts into request rows. Pure over the rows and idempotent: projected rows carry no host parts. */
-export function projectHostParts(rows: readonly GenericMessage[]): GenericMessage[] {
-  if (!rows.some((row) => (row.meta?.hostParts?.length ?? 0) > 0)) return [...rows];
-  const out: GenericMessage[] = [];
+/** Project stored host parts, optionally including the turn context an estimate previews on the last user row. */
+export function projectHostParts(rows: readonly GenericMessage[], turnContext?: string): GenericMessage[] {
+  // Copy the unchanged prefix once. Estimation may need to project just the last row.
+  const limit = turnContext && rows.at(-1)?.role === "user" ? rows.length - 1 : rows.length;
+  let first = 0;
+  while (first < limit && !rows[first].meta?.hostParts?.length) first++;
+  if (first === rows.length) return [...rows];
+  const out = rows.slice(0, first);
   const toolParts: string[] = [];
-  for (const [index, row] of rows.entries()) {
-    const parts = row.meta?.hostParts;
+  for (let index = first; index < rows.length; index++) {
+    const row = rows[index];
+    const stored = row.meta?.hostParts;
+    const parts = index === limit && turnContext ? [...(stored ?? []), turnContext] : stored;
     if (!parts?.length) {
       out.push(row);
     } else {
@@ -36,28 +42,17 @@ export function projectHostParts(rows: readonly GenericMessage[]): GenericMessag
   return out;
 }
 
-/** Estimation only: the request as it would look once `texts` are stored on the last row. */
-export function withPendingHostParts(rows: readonly GenericMessage[], texts: readonly string[]): GenericMessage[] {
-  const parts = texts.filter((text) => text.length > 0);
-  const last = rows[rows.length - 1];
-  if (parts.length === 0 || last === undefined) return projectHostParts(rows);
-  return projectHostParts([
-    ...rows.slice(0, -1),
-    { ...last, meta: { ...(last.meta ?? {}), hostParts: [...(last.meta?.hostParts ?? []), ...parts] } } as GenericMessage,
-  ]);
-}
-
 /**
  * The latest emitted value of each turn-context key among the rows still in history. Compaction or a rolled-back
  * row removes its copy, so the next turn sends that item again.
  */
 export function hostContextBaseline(rows: readonly GenericMessage[]): Record<string, string> {
   const baseline: Record<string, string> = {};
-  for (const row of [...rows].reverse()) {
-    const state = row.meta?.hostContextState;
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const state = rows[index].meta?.hostContextState;
     if (!state) continue;
-    for (const [key, value] of Object.entries(state)) {
-      if (!(key in baseline)) baseline[key] = value;
+    for (const key in state) {
+      if (!(key in baseline) && Object.hasOwn(state, key)) baseline[key] = state[key];
     }
   }
   return baseline;

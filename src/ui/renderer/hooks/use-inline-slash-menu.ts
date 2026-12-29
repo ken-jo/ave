@@ -53,7 +53,7 @@ export interface UseInlineSlashMenuResult {
   activeIndex: number;
   setActiveIndex: (i: number) => void;
   move: (delta: number) => void;
-  accept: (index?: number) => void;
+  accept: (index: number) => void;
   close: () => void;
 }
 
@@ -200,12 +200,12 @@ export function useInlineSlashMenu({
     [items.length],
   );
 
-  const accept = useCallback((index?: number) => {
+  const accept = useCallback((index: number) => {
     if (!trigger) return;
-    const item = items[index ?? activeIndex];
+    const item = items[index];
     if (!item) return;
     item.apply({ start: trigger.start, end: trigger.end });
-  }, [trigger, items, activeIndex]);
+  }, [trigger, items]);
 
   const close = useCallback(() => {
     setDismissedToken(triggerKey);

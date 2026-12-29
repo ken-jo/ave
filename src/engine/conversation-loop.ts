@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
-import { hostContextBaseline, projectHostParts, turnContextBaseline, withPendingHostParts } from "./turn/host-parts.js";
+import { hostContextBaseline, projectHostParts, turnContextBaseline } from "./turn/host-parts.js";
 import { projectWithheldImages } from "./auto-compact.js";
 import { promptCacheLifetimeMs } from "./llm/vercel/prompt-cache.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
@@ -833,9 +833,10 @@ export class ConversationLoop {
   buildProviderMessages(
     history: GenericMessage[],
     sessionId = this.sessionId,
-    { hostParts = true }: { hostParts?: boolean } = {},
+    { hostParts = true, turnContext }: { hostParts?: boolean; turnContext?: string } = {},
   ): GenericMessage[] {
-    const rows = projectWithheldImages(hostParts ? projectHostParts(history) : history);
+    // A continuation can append a prefill, so both paths must own the request array.
+    const rows = projectWithheldImages(hostParts ? projectHostParts(history, turnContext) : [...history]);
     if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return rows;
     const records = this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
     return records.length === 0 ? rows : projectScheduleRunHistory(rows, records);
@@ -850,9 +851,7 @@ export class ConversationLoop {
     const history = params.history ?? this.history.getMessages();
     return this.projectProviderRequestInput({
       systemPrompt: params.systemPrompt,
-      messages: this.buildProviderMessages(params.turnContext && history.at(-1)?.role === "user"
-        ? withPendingHostParts(history, [params.turnContext])
-        : history),
+      messages: this.buildProviderMessages(history, this.sessionId, { turnContext: params.turnContext }),
       toolSchemas: params.toolSchemas,
     });
   }

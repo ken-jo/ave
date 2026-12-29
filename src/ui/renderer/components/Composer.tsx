@@ -199,6 +199,8 @@ export interface ComposerProps {
  * marker and the attachment together.
  */
 /** Keep optional plugin-selection fallback stable so memoized menu keyboard dependencies remain observable. */
+const EMPTY_ACTIONS: QuickAction[] = [];
+const EMPTY_PLUGINS: PluginEntry[] = [];
 const NOOP_SELECT_PLUGIN = () => {};
 const EMPTY_PROMPT_HISTORY: readonly string[] = [];
 
@@ -254,8 +256,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onImageAttachmentUnavailable,
     onImageAttachmentLimitExceeded,
     suggestedReplies,
-    commandActions = [],
-    inlinePlugins = [],
+    commandActions = EMPTY_ACTIONS,
+    inlinePlugins = EMPTY_PLUGINS,
     onSelectPlugin,
     promptHistory = EMPTY_PROMPT_HISTORY,
   },
@@ -316,6 +318,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   });
   const {
     open: inlineOpen,
+    activeIndex: inlineActiveIndex,
     move: inlineMove,
     accept: inlineAccept,
     close: inlineClose,
@@ -752,7 +755,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           !e.metaKey
         ) {
           e.preventDefault();
-          inlineAccept();
+          inlineAccept(inlineActiveIndex);
           return;
         }
         if (e.key === "Escape") {
@@ -925,6 +928,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       onTextChange,
       suggestedReplies,
       inlineOpen,
+      inlineActiveIndex,
       inlineMove,
       inlineAccept,
       inlineClose,
@@ -1068,7 +1072,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       <InlineSlashMenu
         open={inlineOpen}
         items={inlineSlash.items}
-        activeIndex={inlineSlash.activeIndex}
+        activeIndex={inlineActiveIndex}
         anchorRef={taRef}
         onHover={inlineSlash.setActiveIndex}
         onSelect={inlineSlash.accept}

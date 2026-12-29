@@ -69,6 +69,41 @@ it("matches decoded literals and still rejects malformed rows before a miss", as
   expect(await sessions.searchSessionsIncludingHistory("missing-8.5")).toEqual({ unanswered: "unavailable" });
 });
 
+it("preserves the exact UTF-16 excerpt around a decoded mixed-script match", async () => {
+  const { sessions, file } = await fixture(SessionRepository);
+  const left = `\ud800${"a".repeat(79)}`;
+  const right = `${"b".repeat(79)}\udfff`;
+  const needle = "한字カな";
+  const row = JSON.stringify({ role: "assistant", content: `${"x".repeat(1000) + left + needle + right}y` });
+  appendFileSync(file, `${row.replace("한", "\\ud55c")}\n`);
+  expect(await sessions.searchSessionsIncludingHistory(needle)).toMatchObject([
+    { matchedMessage: `…${left}${needle}${right}…` },
+  ]);
+});
+
+it("resumes a superseded archive search at a checked row without skipping the match or a later error", async () => {
+  const { sessions, file, archive, publish } = await fixture(SessionRepository);
+  const filler = `${JSON.stringify({ role: "assistant", content: "x".repeat(1024 * 1024) })}\n`;
+  for (let i = 0; i < 31; i++) appendFileSync(file, filler);
+  const offset = statSync(file).size;
+  appendFileSync(file, '{"role":"user","content":"late target"}\n{broken}\n');
+  await publish();
+  const controller = new AbortController();
+  const original = transcript.scanTranscriptRows;
+  const scan = vi.spyOn(transcript, "scanTranscriptRows");
+  scan.mockImplementationOnce((path, version, visit, ...rest) =>
+    original(path, version, (row, start, length) => {
+      const proceed = visit(row, start, length);
+      if (start === offset) controller.abort();
+      return proceed;
+    }, ...rest));
+  expect(await sessions.searchSessionsIncludingHistory("late tar", {}, controller.signal)).toEqual({ unanswered: "busy" });
+  expect(await sessions.searchSessionsIncludingHistory("late target")).toMatchObject([{ matchedMessage: "late target" }]);
+  expect(scan.mock.calls.filter(([path]) => path === archive).at(-1)?.[5]).toBe(offset);
+  expect(await sessions.searchSessionsIncludingHistory("late target?")).toEqual({ unanswered: "unavailable" });
+  expect(await sessions.searchSessionsIncludingHistory(QUERY)).toHaveLength(1);
+});
+
 it("rechecks the first possible archived row for a longer needle, and starts over for a different normalized prefix", async () => {
   const { sessions, file, archive, publish } = await fixture(SessionRepository);
   const first = "ΟΣΑ early 마커-7 and 마커-789 again";

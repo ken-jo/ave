@@ -74,6 +74,15 @@ describe("sub-agent conversation branches", () => {
     expect(nested.every((entry) => entry.kind !== "session" || entry.children?.length === 0)).toBe(true);
   });
 
+  it("keeps sibling order when several branches join an already visited ancestor", () => {
+    const rows = [child("a", "mid"), child("b", "mid"), child("mid", "root"), child("c", "root"), session("root", 3)];
+    const nested = nestSessionEntries(entries(rows));
+    expect(nested).toMatchObject([{ key: "session:root", children: [
+      { key: "session:mid", children: [{ key: "session:a" }, { key: "session:b" }] },
+      { key: "session:c", children: [] },
+    ] }]);
+  });
+
   it("keeps malformed cycles reachable", () => {
     const nested = nestSessionEntries(entries([child("one", "two"), child("two", "one")]));
     expect(nested).toHaveLength(1);

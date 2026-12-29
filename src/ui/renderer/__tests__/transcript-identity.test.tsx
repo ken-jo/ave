@@ -2,6 +2,7 @@ import "../../../../test/renderer/setup.js";
 import { makeMockAveNamespace } from "../../../../test/renderer/mock-ave-api.js";
 import { act, fireEvent, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { TranscriptStreamingContext } from "../components/TurnActionBar.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import {
   appendUserEntry, applyReasoningDelta, applyToolEnd, applyToolStart, applyUserMessageFrame,
@@ -34,7 +35,7 @@ function snapshot(container: HTMLElement, target: HTMLElement | undefined, previ
   const paths = new Map<Node, string>();
   function visit(fiber: Fiber, parent: string) {
     const type = typeof fiber.type === "string" ? fiber.type : fiber.type?.displayName ?? fiber.type?.name ?? fiber.tag;
-    const path = `${parent}/${type}[${fiber.key === null ? `#${fiber.index}` : JSON.stringify(fiber.key)}]`;
+    const path = fiber.type === TranscriptStreamingContext ? parent : `${parent}/${type}[${fiber.key === null ? `#${fiber.index}` : JSON.stringify(fiber.key)}]`;
     // The reference renders notices and actions inline. Normalize just the extra
     // context and leaf wrappers, preserving message keys, button slots and DOM survival.
     if (fiber.stateNode instanceof Node) {
@@ -157,6 +158,31 @@ const records: ScheduleRunRecord[] = [{
 }];
 
 describe("transcript key paths and focus", () => {
+  it("opens a cached prompt's menu with current rewind availability", () => {
+    const { ns, chooseNativeMenuCommand } = makeMockAveNamespace({ nativeContextMenu: true });
+    vi.stubGlobal("ave", ns);
+    const state = new TranscriptView(document, { tile: "left", scope: "main", lineage: "s" });
+    const entries: ChatEntry[] = [prompt, answer, { kind: "user", text: "Continue", messageId: "next" }];
+    const onReturnHere = vi.fn();
+    const view = render(null);
+    try {
+      for (const streaming of [false, true, false]) {
+        view.rerender(<TooltipProvider><TranscriptRenderer view={state} currentSessionId="s"
+          entries={entries} streaming={streaming} actions={{ onReturnHere }} /></TooltipProvider>);
+        fireEvent.contextMenu(view.getAllByTestId("user-message-bubble")[0]);
+        expect(ns.ui?.showNativeContextMenu).toHaveBeenLastCalledWith(expect.objectContaining({
+          commands: streaming ? ["message.copy"] : ["message.copy", "message.returnHere"],
+        }));
+      }
+      act(() => chooseNativeMenuCommand("message.returnHere"));
+      expect(onReturnHere).toHaveBeenCalledExactlyOnceWith(0);
+    } finally {
+      view.unmount();
+      state.release();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["text", "reasoning"])("matches a %s-first round through tool and final commits", first => {
     const thought = first === "reasoning" ? "Looking" : "";
     const start = thought ? applyReasoningDelta([prompt], thought) : [prompt];

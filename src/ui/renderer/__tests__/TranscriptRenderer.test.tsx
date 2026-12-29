@@ -53,7 +53,7 @@ it("updates notices independently of cached messages and keeps actions current a
   const show = (id: string | undefined, onFork: () => void, streaming = false) => (
     <TooltipProvider>
       <TranscriptRenderer entries={entries} streaming={streaming} currentSessionId="s"
-        actions={{ onFork, onReturnHere: vi.fn() }}
+        actions={{ onFork, onReturnHere: vi.fn(), onRetryEffort: vi.fn() }}
         renderAfterUserMessage={id ? key => key === id ? <span>Notice {key}</span> : null : undefined} />
     </TooltipProvider>
   );
@@ -70,6 +70,19 @@ it("updates notices independently of cached messages and keeps actions current a
   fireEvent.click(button);
   expect(latestFork).toHaveBeenCalledWith(0);
   expect(fork).not.toHaveBeenCalled();
+
+  // Keep the same history and notice capability when the next turn starts and finishes.
+  const retry = translate("turnActionBar.retryButton");
+  const rewindButton = view.getAllByTitle(RETURN_HERE_TITLE)[0];
+  expect(view.getByTitle(retry)).toBeVisible();
+  view.rerender(show("b", latestFork, true));
+  expect(view.queryByTitle(retry)).toBeNull();
+  expect(rewindButton).toBeDisabled();
+  view.rerender(show("b", latestFork));
+  expect(view.getByTitle(retry)).toBeVisible();
+  expect(rewindButton).toBeEnabled();
+  expect(controls.mock.calls.map(([, text]) => text)).toEqual(["Next", "Next"]);
+  expect(button).toHaveFocus();
 
   view.rerender(show(undefined, latestFork, true));
   expect(view.queryByText("Notice b")).toBeNull();
