@@ -49,7 +49,7 @@ export type DeclaredHistoryTransform = "image-placeholder" | "metadata-only";
 /** How rows enter: a live append (a model reply, a tool result, injected guidance) or a host transform (restore after compaction,
  * eviction, reload or wire input; a removal), which may declare what kind of rewrite it is. */
 type HistoryEntry =
-  | { via: "append"; row: GenericMessage; provenance: HistoryAppendProvenance | undefined }
+  | { via: "append"; row: StoredMessage; digest: CommittedRow; provenance: HistoryAppendProvenance | undefined }
   | { via: "transform"; declared?: DeclaredHistoryTransform };
 
 /** A commitment and a cached-prefix snapshot may outlive the row. Neither owns its content. */
@@ -309,14 +309,15 @@ export class ConversationHistory {
     }
     const next = [...this.messages];
     next.splice(index, 0, stored);
-    this.commit(next, { via: "append", row: stored, provenance });
+    const digest = rowDigests(stored);
+    this.commit(next, { via: "append", row: stored, digest, provenance });
     if (userText !== undefined) {
       const { sessionId, text } = userText;
       if (this.userQuoteSessionId !== sessionId) {
         this.clearUserQuoteEvidence();
         this.userQuoteSessionId = sessionId;
       }
-      if (text.length > 0) this.userQuoteEvidence.set(stored, { text, bare: rowDigests(stored).bare, messageId: stored.meta.messageId, revoked: false });
+      if (text.length > 0) this.userQuoteEvidence.set(stored, { text, bare: digest.bare, messageId: stored.meta.messageId, revoked: false });
     }
     this.trim();
     this.appendObserver?.(stored);
@@ -330,7 +331,11 @@ export class ConversationHistory {
    * whatever id it carries. */
   private commit(next: GenericMessage[], entry: HistoryEntry): void {
     const held = entry.via === "append" ? this.heldById : new Map<string, GenericMessage>();
-    for (const row of next) {
+    // appendAt inserts exactly one row. An intact, unique index already covers the unchanged rows.
+    // Keep the ordered pass for duplicate IDs (including an insertion before the existing owner).
+    const rows = entry.via === "append" && held.size === this.messages.length && !held.has(entry.row.meta.messageId)
+      ? [entry.row] : next;
+    for (const row of rows) {
       const id = row.meta?.messageId;
       // The same row object is unchanged (a removal, a reorder, a re-commit of the array); only a new object needs comparing.
       if (typeof id === "string" && this.heldById.get(id) === row &&
@@ -339,8 +344,9 @@ export class ConversationHistory {
         continue;
       }
       const prior = typeof id === "string" ? this.committed.get(id) : undefined;
-      const current = rowDigests(row);
-      if (entry.via === "append" && row === entry.row) {
+      const appended = entry.via === "append" && row === entry.row;
+      const current = appended ? entry.digest : rowDigests(row);
+      if (appended) {
         if (row.role === "tool_result") noteToolResultsReturnedToModel();
         else if (row.role === "user" && entry.provenance?.principal !== "user-keyboard"
           && entry.provenance?.principal !== "host-instruction") noteOtherPrincipalGuidance();
@@ -385,6 +391,7 @@ export class ConversationHistory {
     const prior = typeof id === "string" ? this.committed.get(id) : undefined;
     if (!prior || typeof id !== "string" || this.heldById.get(id) !== row) throw new Error("updateRowMeta: the row is not held by this history");
     row.meta = { ...(row.meta ?? {}), ...patch };
+    if (row.meta.messageId !== id) this.heldById.delete(id);
     const current = rowDigests(row);
     if (!isDeclaredRewrite(prior, current, "metadata-only")) noteToolResultsReturnedToModel();
     this.committed.set(id, current);

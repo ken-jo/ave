@@ -228,7 +228,7 @@ describe("computeToolActivity", () => {
     expect(activity.fetchedPageCount).toBe(2);
     // The fetched page is credited to the fetch that asked for it, not the search that listed it, and leads as the most recent
     // call's page.
-    expect(resolveTranscriptUrls(entries).map((page) => [page.url, page.toolUseId, page.origin])).toEqual([
+    expect(resolveTranscriptUrls(entries).pages.map((page) => [page.url, page.toolUseId, page.origin])).toEqual([
       ["https://a.example/one", "u2", "argument"],
       ["https://b.example/two", "s1", "result"],
     ]);

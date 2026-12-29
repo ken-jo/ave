@@ -12,7 +12,7 @@ import { LatestTurnSummary } from "./LatestTurnSummary.js";
 import type { WorkspaceChanges } from "../preview/workspace-changes.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { NoticeLiveRegion, NoticeToast, StatusBar, type StatusBarProps } from "./StatusBar.js";
-import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
+import { Composer, ComposerFrame, type ComposerHandle, type ComposerProps } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
 import { enterOpensSetup, openChatSetup, type ChatSetup } from "../utils/chat-setup.js";
@@ -40,6 +40,12 @@ import { supportsVision } from "../../../engine/llm/vendor-capabilities.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import type { RouteInputModalities } from "../../../shared/context-budget.js";
 type InputStatusRow = React.ComponentProps<typeof ComposerStatusRow>["statusRow"];
+
+const attachmentActions: Pick<ComposerProps, "saveClipboardImage" | "discardClipboardImage" | "openExternal"> = {
+  saveClipboardImage: (b64) => window.ave.attach.saveClipboardImage(b64),
+  discardClipboardImage: (filePath) => window.ave.attach.release([filePath]),
+  openExternal: (path) => window.ave.attach.openExternal(path),
+};
 
 export interface ChatComposerDockProps {
   dockColumnClass: string;
@@ -516,9 +522,7 @@ export function ChatComposerDock({
           attachments={attachments}
           onAttachmentsChange={setAttachments}
           allocateN={allocateN}
-          saveClipboardImage={(b64) => window.ave.attach.saveClipboardImage(b64)}
-          discardClipboardImage={(filePath) => window.ave.attach.release([filePath])}
-          openExternal={(p) => window.ave.attach.openExternal(p)}
+          {...attachmentActions}
           imagesEnabled={imagesEnabled}
           filesEnabled={filesEnabled}
           onDropFiles={onDropFiles}

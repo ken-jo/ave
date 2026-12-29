@@ -145,7 +145,7 @@ export interface ChatGroupEnvironment {
   /** Where the attention dot goes, decided once by the window. A tile reads its own side chat's verdict from here rather than
    * deciding for itself, so the panel toggle, the panel's tab and the sidebar row agree. */
   pendingAnswers: PendingAnswers;
-  sessions: readonly { id: string; title: string }[];
+  sessionsById: ReadonlyMap<string, { title: string }>;
   isSessionStarred: (sessionId: string) => boolean;
   handleToggleSessionStar: (sessionId: string, title?: string) => Promise<void>;
   starredMessages: ReadonlyMap<string, ReadonlyMap<number, string>>;
@@ -748,7 +748,8 @@ export function ChatGroupSession({
   const listingRef = useRef({ sessionId: currentSessionId, listed: false, refresh: env.refreshSessions, ownStream: ownStreamId, reading: false, reads: 0 });
   if (listingRef.current.sessionId !== currentSessionId) listingRef.current.reads = 0;
   listingRef.current.sessionId = currentSessionId;
-  listingRef.current.listed = env.sessions.some((session) => session.id === currentSessionId);
+  const listedSession = currentSessionId ? env.sessionsById.get(currentSessionId) : undefined;
+  listingRef.current.listed = listedSession !== undefined;
   listingRef.current.refresh = env.refreshSessions;
   listingRef.current.ownStream = ownStreamId;
   useEffect(() => api.onChatStream((ev) => {
@@ -1103,7 +1104,7 @@ export function ChatGroupSession({
         queue={drawnApprovals}
         conversation={{
           sessionId: currentSessionId,
-          title: env.sessions.find((session) => session.id === currentSessionId)?.title ?? storedSessionTitle,
+          title: listedSession?.title ?? storedSessionTitle,
           messages: entries.flatMap((entry) => entry.kind === "user" || entry.kind === "assistant"
             ? [{ role: entry.kind, content: entry.text }]
             : []),
@@ -1195,13 +1196,13 @@ export function ChatGroupSession({
         currentSessionId
           ? env.handleToggleSessionStar(
               currentSessionId,
-              env.sessions.find((s) => s.id === currentSessionId)?.title,
+              listedSession?.title,
             )
           : Promise.resolve(),
       onExport: env.onExport,
       onImport: handleImportAndLoad,
     }),
-    [t, currentSessionId, env, handleImportAndLoad],
+    [t, currentSessionId, listedSession?.title, env, handleImportAndLoad],
   );
 
   // Each column belongs to this conversation and opens from its own frame.
@@ -1389,7 +1390,7 @@ export function ChatGroupSession({
         onSelectPlugin={env.onSelectPlugin}
         onOpenApprovalQueue={env.onOpenApprovalQueue}
         currentSessionKind={currentSessionKind}
-        currentSessionTitle={env.sessions.find((session) => session.id === currentSessionId)?.title ?? currentSessionTitle}
+        currentSessionTitle={listedSession?.title ?? currentSessionTitle}
         onLoadSession={handleLoadSessionAndRefresh}
         commandActions={env.commandActions}
         slashPickerOpen={env.slashPickerOpen}

@@ -23,9 +23,9 @@ export function detectFromStream(rawText: string): DetectorResult {
 
   let lastMatch: RegExpExecArray | null = null;
   let match: RegExpExecArray | null;
-  const re = new RegExp(TITLE_PATTERN.source, "gi");
-  while ((match = re.exec(rawText)) !== null) {
-    lastMatch = match;
+  if (rawText.includes("<")) {
+    TITLE_PATTERN.lastIndex = 0;
+    while ((match = TITLE_PATTERN.exec(rawText)) !== null) lastMatch = match;
   }
 
   let newTitle: string | null = null;

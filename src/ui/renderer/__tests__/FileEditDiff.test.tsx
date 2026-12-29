@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, fireEvent, screen, waitFor } from "@testing-library/react";
 import { FileEditDiff } from "../components/FileEditDiff.js";
 import type { FileEditDiffData } from "../utils/file-diff.js";
+import * as fileDiff from "../utils/file-diff.js";
 import type { WriteDiffRecord } from "../../../shared/line-diff.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { t } from "../../../i18n/runtime.js";
@@ -35,6 +36,23 @@ afterEach(() => {
 });
 
 describe("FileEditDiff stored diff", () => {
+  it("reuses the fallback comparison while folded and refreshes it on updated data", () => {
+    const compute = vi.spyOn(fileDiff, "editDiffView");
+    try {
+      const data: FileEditDiffData = { tool: "edit_file", path: "readme", hunks: [{ oldText: "old", newText: "new" }] };
+      const card = render(<FileEditDiff data={data} />);
+      const calls = compute.mock.calls.length;
+      expect(calls).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole("button", { expanded: true }));
+      card.rerender(<FileEditDiff data={data} />);
+      expect(compute).toHaveBeenCalledTimes(calls);
+      card.rerender(<FileEditDiff data={{ ...data, hunks: [] }} />);
+      expect(compute.mock.calls.length).toBeGreaterThan(calls);
+    } finally {
+      compute.mockRestore();
+    }
+  });
+
   it("loads the stored diff for a write_file overwrite and numbers it from the file", async () => {
     const api = stubDiff(() => Promise.resolve(RECORD));
     render(<FileEditDiff data={OVERWRITE} source={SOURCE} />);

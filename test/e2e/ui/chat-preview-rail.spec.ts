@@ -369,8 +369,10 @@ test.describe("chat preview rail", () => {
       expect(Math.abs(railBox!.x - (mainColumnBox!.x + mainColumnBox!.width))).toBeLessThanOrEqual(1);
       expect(railBox!.x).toBeGreaterThanOrEqual(chatBox!.x + chatBox!.width - 2);
       expect(railBox!.x).toBeGreaterThan(actionBarBox!.x + actionBarBox!.width - 8);
-      expect(finalSplitterBox!.width).toBeGreaterThanOrEqual(7);
-      expect(finalSplitterBox!.width).toBeLessThanOrEqual(9);
+      // CDP can report a 7 CSS-pixel handle as 6.99609375 at fractional display scale.
+      const rounding = 1 / 64;
+      expect(finalSplitterBox!.width).toBeGreaterThanOrEqual(7 - rounding);
+      expect(finalSplitterBox!.width).toBeLessThanOrEqual(9 + rounding);
       expect(Math.abs(finalSplitterBox!.x - railBox!.x)).toBeLessThanOrEqual(1);
       // The pane's 1px border sits outside the rail, so the inner edge is within 2px of the outer box.
       expect(Math.abs((paneBox!.x + paneBox!.width) - (railBox!.x + railBox!.width))).toBeLessThanOrEqual(2);

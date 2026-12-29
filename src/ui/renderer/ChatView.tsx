@@ -61,7 +61,7 @@ import { SIDE_PANEL_WIDTH_PREF, usePanelWidth } from "./hooks/use-panel-width.js
 import { normalizeBrowserNavigationUrl } from "./preview/url-safety.js";
 import { createPortal } from "react-dom";
 import { usePanePanelSlot } from "./components/PaneFrame.js";
-import { computeToolActivity } from "./utils/tool-activity.js";
+import { computeToolActivity, resolveTranscriptUrls } from "./utils/tool-activity.js";
 import { collectPromptHistory } from "./utils/prompt-history.js";
 import { interruptedTurnOffer } from "./utils/history.js";
 import { InterruptedTurnBanner } from "./components/InterruptedTurnBanner.js";
@@ -270,8 +270,10 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   }, [emptyConversation]);
   // Sub-agent rows come only from live spawn events with addressable child session ids.
   const [openedDocuments, setOpenedDocuments] = useState<{ sessionId: string; targets: ChatPreviewTarget[] } | null>(null);
+  // Activity includes the whole loaded conversation. A checkpoint preview may only use its visible prefix.
+  const previewUrls = useMemo(() => resolveTranscriptUrls(previewEntries), [previewEntries]);
   const previewModel = useMemo(() => {
-    const model = collectChatPreviewModel({ entries: previewEntries, attachments });
+    const model = collectChatPreviewModel({ entries: previewEntries, attachments, urls: previewUrls });
     model.targets = model.targets.map((target) => target.kind === "file" && target.sourceTurnId !== undefined
       ? { ...target, workspaceRoot: activeProject?.projectRoot }
       : target);
@@ -281,7 +283,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       model.targets.push(...openedDocuments.targets);
     }
     return model;
-  }, [attachments, previewEntries, openedDocuments, currentSessionId, activeProject?.projectRoot]);
+  }, [attachments, previewEntries, previewUrls, openedDocuments, currentSessionId, activeProject?.projectRoot]);
   const reviewTurnKey = useMemo(() => latestUserTurnKey(previewEntries), [previewEntries]);
   const workspaceChanges = useWorkspaceChanges({ api, sessionId: currentSessionId, streaming,
     turnKey: reviewTurnKey, files: previewModel.files, targets: previewModel.targets, workspaceRoot: activeProject?.projectRoot });
@@ -468,7 +470,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   );
 
   // Tool-derived local paths have no authorized OS-open channel; offer system-open only for web items.
-  const toolActivity = useMemo(() => computeToolActivity(activityEntries), [activityEntries]);
+  const activityUrls = activityEntries === previewEntries ? previewUrls : undefined;
+  const toolActivity = useMemo(() => computeToolActivity(activityEntries, activityUrls), [activityEntries, activityUrls]);
   const promptHistory = useMemo(() => collectPromptHistory(activityEntries), [activityEntries]);
 
   // Memory notices sit under the message they came from; one whose row is not on screen follows the last row.
@@ -698,7 +701,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   }, [previewModel.targets, previewTargetIdKey, selectedPreviewId]);
 
   const hasActiveStreamingEntry = useMemo(
-    () => visibleEntries.some((entry) => "streaming" in entry && entry.streaming === true),
+    () => visibleEntries.findLastIndex((entry) => "streaming" in entry && entry.streaming === true) !== -1,
     [visibleEntries],
   );
 

@@ -1,9 +1,10 @@
 import { triggerIntersection } from "../../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { UnifiedSearchPanel, type UnifiedSearchPanelProps } from "../UnifiedSearchPanel.js";
 import { makeMockAveApi, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import type { AveApi } from "../../types.js";
+import { useSearch } from "../../hooks/use-search.js";
 import { SESSION_SEARCH_LIMIT } from "../../../../shared/session-search.js";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 
@@ -164,6 +165,31 @@ describe("UnifiedSearchPanel", () => {
     expect(props.onJumpToConversationMatch).not.toHaveBeenCalled();
     rerender(<UnifiedSearchPanel {...props} entries={[{ kind: "assistant", text: "updated NEEDLE" }]} />);
     expect(screen.getByText("NEEDLE", { selector: "mark" })).toBeTruthy();
+  });
+
+  it("reuses a bounded search excerpt without formatting the tool again", () => {
+    const read = vi.fn(() => `${"x".repeat(2000)}Needle${"y".repeat(2000)}`);
+    const props = defaultProps({
+      query: "needle", extended: true,
+      entries: [{ kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done", tools: [
+        { name: "read", toolUseId: "a", displayOrder: 0, status: "done", get result() { return read(); } },
+      ] }],
+    });
+    const { result } = renderHook(() => useSearch(props.entries));
+    act(() => {
+      result.current.toggleExtended();
+      result.current.changeQuery(props.query);
+    });
+    expect(result.current.matches).toEqual([0]);
+    const hit = result.current.excerpts?.get(props.entries[0]);
+    expect(hit?.before.length).toBeLessThanOrEqual(61);
+    expect(hit?.after.length).toBeLessThan(120);
+    read.mockClear();
+    render(<UnifiedSearchPanel {...props} conversationMatches={result.current.matches} toolExcerpts={result.current.excerpts} />);
+    expect(screen.getByText("Needle", { selector: "mark" })).toBeTruthy();
+    expect(read).not.toHaveBeenCalled();
+    act(() => result.current.toggleCase());
+    expect(result.current.matches).toEqual([]);
   });
 
   it("matches the full tool query again on case and whitespace changes, not on progress alone", () => {

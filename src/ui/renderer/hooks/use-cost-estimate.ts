@@ -9,7 +9,7 @@ import {
 } from "../../../shared/pricing-data.js";
 import { resolveModelPricing, type ModelPricingRoute } from "../../../shared/model-pricing.js";
 import { usePricingOverrides } from "./use-pricing-overrides.js";
-import { useTranscriptDerivationEntries } from "./use-transcript-derivation-entries.js";
+import { useContextUsage } from "./use-context-budget.js";
 import {
   estimateOutgoingUserMessageTokens,
   type ImageTokenRoute,
@@ -42,7 +42,6 @@ type DisabledCostEstimate = { costEstimate: undefined; costBadgeClass: undefined
 
 // Transcript reducers replace edited rows. Cache only their numeric estimate, never the serialized text or tool output.
 const rowTokens = new WeakMap<ChatEntry, number>();
-const noEntries: ChatEntry[] = [];
 
 function historyEntryTokens(entry: ChatEntry): number {
   const cached = rowTokens.get(entry);
@@ -70,18 +69,7 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
   const { entries, draft, llmVendor, llmModel, imageRoute, pricingRoute, maxOutputTokens, outputLimitSource, enabled = true } = params;
   const pricingOverrides = usePricingOverrides();
 
-  const usage = useTranscriptDerivationEntries(enabled ? entries : noEntries, ["turn_summary", "context_usage"]);
-  const contextCarrierTokens = useMemo(() => {
-    if (!enabled) return undefined;
-    for (let i = usage.length - 1; i >= 0; i--) {
-      const entry = usage[i];
-      if (entry?.kind === "turn_summary" || entry?.kind === "context_usage") {
-        return Math.max(0, entry.tokensIn);
-      }
-    }
-    return undefined;
-  }, [enabled, usage]);
-
+  const { usage, contextCarrierTokens } = useContextUsage(entries, enabled);
   const historyTokens = useMemo(() => {
     if (!enabled) return 0;
     return contextCarrierTokens ?? entries.reduce((total, entry) => total + historyEntryTokens(entry), 0);

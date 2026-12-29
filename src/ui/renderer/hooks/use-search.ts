@@ -6,7 +6,7 @@ import {
   type ProcessingDisplayLevel,
 } from "../../../shared/processing-display-level.js";
 import { useTranscriptTurns } from "./use-transcript-turns.js";
-import { searchBlockEnd, transcriptFinder } from "../state/transcript-find.js";
+import { searchBlockEnd, transcriptFinder, type ToolExcerpts } from "../state/transcript-find.js";
 import { matchesShortcut } from "./use-shortcuts.js";
 
 const EMPTY_ENTRIES: ChatEntry[] = [];
@@ -29,8 +29,10 @@ function useSearchPages(
   }: SearchVisibility,
 ) {
   const turns = useTranscriptTurns(query ? entries : EMPTY_ENTRIES, streaming);
-  const find = useMemo(() => transcriptFinder(query, caseSensitive, processingDisplayLevel, extended),
-    [query, caseSensitive, processingDisplayLevel, extended]);
+  const { find, excerpts } = useMemo(() => {
+    const excerpts: ToolExcerpts | undefined = extended ? new WeakMap() : undefined;
+    return { excerpts, find: transcriptFinder(query, caseSensitive, processingDisplayLevel, extended, excerpts) };
+  }, [query, caseSensitive, processingDisplayLevel, extended]);
   const [scan, setScan] = useState<{ find: typeof find; start: number; first: typeof turns[number] }>();
   const first = turns[0];
   const start = scan?.find === find && scan.first === first ? Math.min(turns.length, scan.start) : 0;
@@ -68,7 +70,7 @@ function useSearchPages(
     published.current = query && end < turns.length ? { find, turns, end, matches, matchSet } : undefined;
   }, [query, find, turns, end, matches, matchSet]);
   const progress = query && end < turns.length ? Math.floor(100 * end / turns.length) : undefined;
-  return { matches, matchSet, progress };
+  return { matches, matchSet, progress, excerpts };
 }
 
 /** Unified search hook. Owns: Ctrl/Cmd+F open state, query + case toggle, current-conversation match index list, and
@@ -92,7 +94,7 @@ export function useSearch(entries: ChatEntry[], visibility: SearchVisibility = {
   }, []);
 
   const [extended, setExtended] = useState(false);
-  const { matches, matchSet, progress } = useSearchPages(entries, query, caseSensitive, extended, visibility);
+  const { matches, matchSet, progress, excerpts } = useSearchPages(entries, query, caseSensitive, extended, visibility);
   const matchCount = matches.length;
   const toggleExtended = useCallback(() => {
     setExtended(value => !value);
@@ -143,6 +145,7 @@ export function useSearch(entries: ChatEntry[], visibility: SearchVisibility = {
     caseSensitive,
     matches,
     matchSet,
+    excerpts,
     matchIdx,
     highlight,
     changeQuery,

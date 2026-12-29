@@ -83,7 +83,9 @@ export function FileEditDiff({ data: toolData, review, source, control }: {
     : toolData;
   // An overwrite whose earlier content is not available has nothing to compare; say so instead of "no changes".
   const comparable = data.view !== undefined || data.hunks.length > 0;
-  if (review) {
+  const projection = useMemo(() => review ? { review } : { view: editDiffView(data) }, [review, data]);
+  if (projection.review) {
+    const review = projection.review;
     return (
       <div className="min-w-0 space-y-2.5" data-testid="file-edit-diff" data-tool={data.tool}>
         {data.hunks.map((hunk, index) => (
@@ -94,7 +96,7 @@ export function FileEditDiff({ data: toolData, review, source, control }: {
       </div>
     );
   }
-  const view = editDiffView(data);
+  const view = projection.view;
   const totals = { added: view.added, removed: view.removed };
   const verb = t(data.isNewFile ? "fileEditDiff.verbCreate" : VERB_KEY_BY_TOOL[data.tool]);
   const Icon = data.isNewFile ? FilePlus2 : FilePenLine;

@@ -2,6 +2,22 @@ import { useMemo } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { hostTpmDefault } from "../../../shared/model-host-policy.js";
 import { getUsableContext } from "../../../shared/context-budget.js";
+import { useTranscriptDerivationEntries } from "./use-transcript-derivation-entries.js";
+
+const noEntries: ChatEntry[] = [];
+const carrierTokens = new WeakMap<ChatEntry[], number | null>();
+
+/** The cost estimate and budget ring share one lookup. A missing carrier differs from a measured zero. */
+export function useContextUsage(entries: ChatEntry[], enabled: boolean) {
+  const usage = useTranscriptDerivationEntries(enabled ? entries : noEntries, ["turn_summary", "context_usage"]);
+  let tokens = carrierTokens.get(usage);
+  if (tokens === undefined) {
+    const latest = usage.findLast(entry => entry.kind === "turn_summary" || entry.kind === "context_usage");
+    tokens = latest ? Math.max(0, latest.tokensIn) : null;
+    carrierTokens.set(usage, tokens);
+  }
+  return { usage, contextCarrierTokens: tokens };
+}
 
 /** Use engine-projected usage, including cache tokens, and canonical composed-draft estimates; retain the last carrier
  * during streaming. Apply the shared usable-context reservation to the resolved route window so 100% matches compaction. */
@@ -40,18 +56,7 @@ export function useContextBudget(params: {
     return getUsableContext(contextWindow, inputLimit);
   }, [enabled, contextWindow, inputLimit]);
 
-  const baseTokens = useMemo(() => {
-    if (!enabled) return 0;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const e = entries[i];
-      if (e?.kind === "turn_summary" || e?.kind === "context_usage") {
-        return Math.max(0, e.tokensIn);
-      }
-    }
-    return 0;
-    // Memo key avoids the O(n) scan on every streaming delta — the array identity changes but the *last* entry is the only one
-    // that matters for the latest turn_summary. Mirrors the pattern in `use-cost-estimate`.
-  }, [enabled, entries.length, entries[entries.length - 1]]);
+  const { contextCarrierTokens } = useContextUsage(entries, enabled);
 
   // App supplies one canonical composed-draft estimate so this hook stays a lightweight budget aggregator and never
   // recreates renderer/engine policy.
@@ -60,7 +65,7 @@ export function useContextBudget(params: {
     return Math.max(0, Math.ceil(draftTokenEstimate));
   }, [enabled, draftTokenEstimate]);
 
-  const usedTokens = baseTokens + draftTokens;
+  const usedTokens = (contextCarrierTokens ?? 0) + draftTokens;
 
   const contextOverflowPct = useMemo(
     () => (contextBudget > 0 ? usedTokens / contextBudget : 0),

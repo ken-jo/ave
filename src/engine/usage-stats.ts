@@ -195,7 +195,7 @@ function parseUsageSegments(entry: UsageTurnEntry): UsageSegment[] {
     });
   }
   if (!entry.tokenUsage) return [];
-  const { vendor, model } = parseRoute(entry.route);
+  const { vendor, model } = recordedRoute;
   const tokenUsage =
     vendor === "claude"
       // Legacy rows without normalized segments use raw SDK semantics; split cache input before pricing.

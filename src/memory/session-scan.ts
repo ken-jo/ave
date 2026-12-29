@@ -252,7 +252,9 @@ export function scanSessionRows(source: SessionSource, visitor: SessionVisitor) 
     }, visitor);
     if (emitted < messageCount) {
       let next = source.firstIndex ?? 0;
-      visitOrdered({ ...source, hooks: { onChunk: source.hooks?.onChunk, onRow: source.hooks?.onRow } }, (row, origin) => {
+      visitOrdered({ ...source, hooks: {
+        onChunk: source.hooks?.onChunk, onRow: source.hooks?.onRow, onRecordBytes: source.hooks?.onRecordBytes,
+      } }, (row, origin) => {
         const index = next++;
         if (index < emitted) return;
         const normalized = source.normalizeCapture(row);

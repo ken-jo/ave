@@ -17,6 +17,8 @@ export interface PhysicalSpan {
 
 export interface ScanHooks {
   onChunk?(offset: number, end: number): void;
+  /** Borrowed input. The row occupies span.end - span.start bytes at start. Do not retain or modify it. */
+  onRecordBytes?(row: unknown, span: PhysicalSpan, chunk: Buffer, start: number): void;
   onBlock?(offset: number, digest: Buffer): void;
   onSkipped?(span: PhysicalSpan, malformed: boolean): void;
   firstLine?: number;
@@ -152,14 +154,13 @@ export function scanJsonlFile(path: string, visitor: JsonlVisitor, cursor = 0) {
     const length = carryBytes + end - start;
     if (length > MAX_ROW_BYTES) throw new RangeError("Session row exceeds scan memory budget");
     // Split bytes before decoding so a short read cannot split a code point.
-    let line: string;
-    if (carryBytes === 0) {
-      line = chunk.toString("utf8", start, end);
-    } else {
+    if (carryBytes !== 0) {
       parts.push(chunk.subarray(start, end));
-      line = Buffer.concat(parts, length).toString("utf8");
+      chunk = Buffer.concat(parts, length);
+      start = 0;
       parts.length = carryBytes = 0;
     }
+    let line = chunk.toString("utf8", start, start + length);
     const cr = line.endsWith("\r");
     const span = { source: visitor.source ?? "transcript", line: ordinal++, start: lastCompleteOffset,
       end: lastCompleteOffset + length, lf, cr };
@@ -174,6 +175,7 @@ export function scanJsonlFile(path: string, visitor: JsonlVisitor, cursor = 0) {
       visitor.onMalformedLine();
       return;
     }
+    visitor.onRecordBytes?.(row, span, chunk, start);
     visitor.onRecord(row, length, span);
   }
   const bytes = scanChunks(path, cursor, visitor, (data, offset, last) => {

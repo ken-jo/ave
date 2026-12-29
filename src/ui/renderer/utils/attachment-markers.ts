@@ -8,19 +8,30 @@ import {
 const MARKER_LABELS = "Image|File|Pasted text|Resource";
 const MARKER_BODY = `\\[(?:${MARKER_LABELS}) #(\\d+)(?:\\s+\\+\\d+\\s+lines)?\\]`;
 const MARKER_RE = new RegExp(MARKER_BODY, "g");
+const STRIP_MARKER_RE = new RegExp(`${MARKER_BODY} ?`, "g");
+const LEADING_MARKER_RE = new RegExp(`^${MARKER_BODY}`);
 
 /** Parse all marker numbers present in the textarea body. Order of appearance is preserved; duplicates are deduplicated. */
 export function parseMarkers(text: string): number[] {
+  return [...markerNumbers(text)];
+}
+
+function markerNumbers(text: string): Set<number> {
   const seen = new Set<number>();
-  const result: number[] = [];
+  if (!text.includes("[")) return seen;
   for (const match of text.matchAll(MARKER_RE)) {
     const n = Number.parseInt(match[1], 10);
-    if (Number.isFinite(n) && !seen.has(n)) {
-      seen.add(n);
-      result.push(n);
-    }
+    if (Number.isFinite(n)) seen.add(n);
   }
-  return result;
+  return seen;
+}
+
+/** Ordinary edits keep both the attachment list and its derived chip groups stable. */
+export function markedAttachments(text: string, attachments: Attachment[]): Attachment[] {
+  if (!attachments.length) return attachments;
+  const present = markerNumbers(text);
+  const retained = (attachment: Attachment) => present.has(attachment.n);
+  return attachments.every(retained) ? attachments : attachments.filter(retained);
 }
 
 /**
@@ -32,7 +43,7 @@ export function parseMarkers(text: string): number[] {
  * tab and line break stays, for the text may hold pasted code.
  */
 export function stripMarkers(text: string): string {
-  return text.replace(new RegExp(`${MARKER_BODY} ?`, "g"), "").trim();
+  return (text.includes("[") ? text.replace(STRIP_MARKER_RE, "") : text).trim();
 }
 
 /** `text` without the marker of attachment number `n`, and without the one space the attach flow puts after a marker. A
@@ -90,7 +101,7 @@ export function findMarkerAt(
   }
   if (openIdx === -1) return null;
   const slice = text.slice(openIdx);
-  const m = slice.match(new RegExp(`^${MARKER_BODY}`));
+  const m = LEADING_MARKER_RE.exec(slice);
   if (!m) return null;
   const end = openIdx + m[0].length;
   if (cursor > openIdx && cursor <= end) return { start: openIdx, end };

@@ -2,6 +2,15 @@ import { describe, it, expect } from "vitest";
 import { detectFromStream } from "../checkpoint-detector.js";
 
 describe("detectFromStream", () => {
+  it("keeps the last title local to each frame and handles checkpoint-only frames", () => {
+    expect(detectFromStream("before<TITLE>1234567890</TITLE>").newTitle).toBe("1234567890");
+    expect(detectFromStream("  untouched  ").cleanedText).toBe("  untouched  ");
+    expect(detectFromStream("done [checkpoint]")).toEqual({
+      cleanedText: "done", checkpointSuggested: true, newTitle: null,
+    });
+    expect(detectFromStream("<title>abcdefghij</title>").newTitle).toBe("abcdefghij");
+  });
+
   it("extracts title from <title>...</title> tag", () => {
     const raw = "답변 내용입니다.<title>업무 회의 요약 정리</title>";
     const result = detectFromStream(raw);

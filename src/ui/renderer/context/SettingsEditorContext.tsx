@@ -56,6 +56,7 @@ interface SettingsEditorState {
  */
 interface SettingsEditorControlsState {
   controls: ReadonlyMap<string, SettingsControlDescriptor>;
+  sections: ReadonlyMap<string, readonly SettingsControlDescriptor[]>;
   /** Controls stay disabled until settings, defaults and every registered control have loaded. */
   locked: boolean;
 }
@@ -105,10 +106,21 @@ export function SettingsEditorProvider({ api, modifiedOnly, reloadEpoch = 0, onR
   const unregister = useCallback((owner: object) => {
     setOwners((current) => { if (!current.has(owner)) return current; const next = new Map(current); next.delete(owner); return next; });
   }, []);
-  const controls = useMemo(() => {
+  const { controls, sections, pending, controlLoadError } = useMemo(() => {
     const merged = new Map<string, SettingsControlDescriptor>();
     for (const group of owners.values()) for (const control of group) merged.set(control.id, control);
-    return merged;
+    // Group after resolving duplicate ids so the latest owner wins everywhere.
+    const sections = new Map<string, SettingsControlDescriptor[]>();
+    let pending = false;
+    let controlLoadError: string | undefined;
+    for (const control of merged.values()) {
+      const section = sections.get(control.section);
+      if (section) section.push(control);
+      else sections.set(control.section, [control]);
+      if (control.loading) pending = true;
+      if (control.loadError) controlLoadError ??= control.loadError;
+    }
+    return { controls: merged, sections, pending, controlLoadError };
   }, [owners]);
   const controlsRef = useRef(controls); controlsRef.current = controls;
   const reset = useCallback(async (path: string) => {
@@ -150,11 +162,10 @@ export function SettingsEditorProvider({ api, modifiedOnly, reloadEpoch = 0, onR
   });
   // The separate evaluator store can change while every consumer is unmounted.
   useEffect(() => window.ave?.permission?.onConfigChanged?.(() => cache.invalidate(PERMISSION_JUDGE_CACHE_KEY)), [cache]);
-  const locked = settings === null || defaults === null || failed || [...controls.values()].some((control) => control.loading || control.loadError);
+  const locked = settings === null || defaults === null || failed || pending || !!controlLoadError;
   const settingsCurrent = settings !== null && loadedEpoch === epoch;
   const value = useMemo(() => ({ settings, settingsCurrent, defaults, modifiedOnly, reloadEpoch: epoch, register, unregister, reset, cache, refreshSettings }), [settings, settingsCurrent, defaults, modifiedOnly, epoch, register, unregister, reset, cache, refreshSettings]);
-  const controlsValue = useMemo(() => ({ controls, locked }), [controls, locked]);
-  const controlLoadError = [...controls.values()].find((control) => control.loadError)?.loadError;
+  const controlsValue = useMemo(() => ({ controls, sections, locked }), [controls, sections, locked]);
   return <SettingsEditorContext.Provider value={value}><SettingsEditorControlsContext.Provider value={controlsValue}>
     {(failed || controlLoadError) && <div role="alert" className="p-3 text-body-sm text-destructive">{controlLoadError ?? t("settingsEditor.defaultsFailed")} <Button size="sm" variant="outline" onClick={() => { if (onRetryLoad) onRetryLoad(); else setLocalReload((epoch) => epoch + 1); }}>{t("settingsEditor.retry")}</Button></div>}
     {children}
@@ -251,9 +262,9 @@ export function SettingsControlActions({ section }: { section: string }) {
   const [failed, setFailed] = useState(false);
   if (!editor?.settings || !editor.defaults || !registry) return null;
   const resetControl = editor.reset;
-  const controls = [...registry.controls.values()].filter((control) => control.section === section);
-  if (controls.length === 0) return null;
-  const modified = controls.filter((control) => descriptorModified(editor, control));
+  const controls = registry.sections.get(section);
+  if (!controls) return null;
+  const modified = new Set(controls.filter((control) => descriptorModified(editor, control)));
   async function reset(path: string) {
     setBusy(path); setFailed(false);
     try { await resetControl(path); } catch { setFailed(true); } finally { setBusy(null); }
@@ -261,14 +272,15 @@ export function SettingsControlActions({ section }: { section: string }) {
   async function copyId(path: string) {
     setFailed(false); try { await navigator.clipboard.writeText(path); } catch { setFailed(true); }
   }
-  return <><div hidden data-settings-control-registry={section}>{controls.map((control) => <span key={control.id} data-setting-control-id={control.id} data-setting-registered="true" data-setting-modified={descriptorModified(editor, control) ? "true" : "false"} />)}</div><details open={editor.modifiedOnly || undefined} className="mt-3 border-t border-border pt-2 text-micro" data-settings-actions={section}>
-    <summary className="cursor-pointer text-muted-foreground">{t("settingsEditor.actions")}{modified.length > 0 && <span className="ml-2 rounded bg-accent px-1.5 py-0.5 text-accent-foreground">{t("settingsEditor.modifiedCount", { count: modified.length })}</span>}</summary>
+  return <><div hidden data-settings-control-registry={section}>{controls.map((control) => <span key={control.id} data-setting-control-id={control.id} data-setting-registered="true" data-setting-modified={modified.has(control) ? "true" : "false"} />)}</div><details open={editor.modifiedOnly || undefined} className="mt-3 border-t border-border pt-2 text-micro" data-settings-actions={section}>
+    <summary className="cursor-pointer text-muted-foreground">{t("settingsEditor.actions")}{modified.size > 0 && <span className="ml-2 rounded bg-accent px-1.5 py-0.5 text-accent-foreground">{t("settingsEditor.modifiedCount", { count: modified.size })}</span>}</summary>
     <div className="mt-2 space-y-2">
-      {controls.filter((control) => !editor.modifiedOnly || descriptorModified(editor, control)).map((control) => {
+      {(editor.modifiedOnly ? [...modified] : controls).map((control) => {
+        const changed = modified.has(control);
         const disabledReason = control.disabledReason ?? control.loadError ?? (control.loading ? t("settingsEditor.loadingPresence") : undefined) ?? (!control.reset && effectiveSettingValue(editor.defaults, control.id) === undefined ? t("settingsEditor.noDefault") : undefined);
-        return <div key={control.id} data-setting-id={control.id} data-setting-registered="true" data-setting-modified={descriptorModified(editor, control) ? "true" : "false"} className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{control.label}{descriptorModified(editor, control) && <span className="ml-2 text-primary">{t("settingsEditor.modified")}</span>}</span>
-          <Button size="sm" variant="ghost" className="h-7 text-micro" disabled={busy !== null || !descriptorModified(editor, control) || !!disabledReason} aria-label={t("settingsEditor.resetLabel", { label: control.label })} onClick={() => void reset(control.id)}>{t("settingsEditor.reset")}</Button>
+        return <div key={control.id} data-setting-id={control.id} data-setting-registered="true" data-setting-modified={changed ? "true" : "false"} className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{control.label}{changed && <span className="ml-2 text-primary">{t("settingsEditor.modified")}</span>}</span>
+          <Button size="sm" variant="ghost" className="h-7 text-micro" disabled={busy !== null || !changed || !!disabledReason} aria-label={t("settingsEditor.resetLabel", { label: control.label })} onClick={() => void reset(control.id)}>{t("settingsEditor.reset")}</Button>
           <Button size="sm" variant="ghost" className="h-7 text-micro" aria-label={t("settingsEditor.copyLabel", { label: control.label })} onClick={() => void copyId(control.id)}>{t("settingsEditor.copyId")}</Button>
           {disabledReason && <p className="w-full text-micro text-muted-foreground">{disabledReason}</p>}
         </div>;

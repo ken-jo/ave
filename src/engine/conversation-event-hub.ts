@@ -152,10 +152,11 @@ export function createConversationEventHub(
       ...(turnId === undefined ? {} : { turnId }),
       emittedAt,
       payload: input.payload,
-    }) as ConversationEventEnvelope;
+    });
 
     session.latestCursor = cursor;
-    if (input.replay !== false && replayLimit > 0) {
+    const retained = input.replay !== false && replayLimit > 0;
+    if (retained) {
       session.events.push(stored);
       if (session.events.length > replayLimit) {
         session.events.splice(0, session.events.length - replayLimit);
@@ -173,7 +174,10 @@ export function createConversationEventHub(
     for (const subscriber of targets) subscriber.pending.push(stored);
     for (const subscriber of targets) drainSubscriber(subscriber);
 
-    return cloneEnvelope(stored) as ConversationEventEnvelope<TPayload>;
+    // A live-only snapshot belongs to the caller once every listener has drained its own copy.
+    // Re-entrant publishes can still be queued behind an active listener.
+    return retained || targets.some((subscriber) => subscriber.pending.length > 0)
+      ? cloneEnvelope(stored) : stored;
   }
 
   function read(

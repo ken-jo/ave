@@ -59,34 +59,36 @@ async function listRoot(nativeRoot: string, now: number, options: NonNullable<Pa
 }
 
 function isSubsequence(needle: string, hay: string): boolean {
-  let i = 0;
-  for (let j = 0; j < hay.length && i < needle.length; j += 1) {
-    if (hay[j] === needle[i]) i += 1;
+  let position = -1;
+  for (let i = 0; i < needle.length; i++) {
+    position = hay.indexOf(needle[i], position + 1);
+    if (position < 0) return false;
   }
-  return i === needle.length;
+  return true;
 }
 
 /** File names only, for a search box scoped to one folder: a path-wide subsequence match would list files whose own name
  * has nothing to do with the query. Lower is better; null = no match. */
-function rankByName(query: string, relativePath: string): number | null {
+function rank(query: string, relativePath: string, namesOnly: boolean): number | null {
+  if (query.length === 0) return relativePath.split("/").length;
   const rel = relativePath.toLowerCase();
-  const base = rel.slice(rel.lastIndexOf("/") + 1);
-  if (query.length === 0) return rel.split("/").length;
-  if (base.startsWith(query)) return 0;
-  if (base.includes(query)) return 1;
+  const start = rel.lastIndexOf("/") + 1;
+  if (rel.startsWith(query, start)) return 0;
+  if (rel.includes(query, start + 1)) return 1;
+  if (namesOnly) return null;
+  if (start > 0 && rel.includes(query)) return 2;
+  if (isSubsequence(query, rel)) return 3;
   return null;
 }
 
-/** Lower is better; null = no match. */
-function rank(query: string, relativePath: string): number | null {
-  const rel = relativePath.toLowerCase();
-  if (query.length === 0) return rel.split("/").length;
-  const base = rel.slice(rel.lastIndexOf("/") + 1);
-  if (base.startsWith(query)) return 0;
-  if (base.includes(query)) return 1;
-  if (rel.includes(query)) return 2;
-  if (isSubsequence(query, rel)) return 3;
-  return null;
+// Preserve listing order for locale-equivalent names. Only sort ties reached by
+// the read guard, which may need to go past the visible limit to fill the page.
+function* rankedMatches(scores: Map<number, Map<number, Candidate[]>>) {
+  for (const [, lengths] of [...scores].sort(([a], [b]) => a - b)) {
+    for (const [, group] of [...lengths].sort(([a], [b]) => a - b)) {
+      yield* group.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+    }
+  }
 }
 
 type SearchArgs = {
@@ -122,40 +124,42 @@ async function search(args: SearchArgs, withDrive: ReturnType<typeof createWindo
 Promise<WorkspaceFileSearchResult> {
   const query = args.query.trim().toLowerCase();
   const now = args.now ?? Date.now();
-  const scored: Array<{ score: number; match: Candidate }> = [];
   let listingCut = false;
+  const scores = new Map<number, Map<number, Candidate[]>>();
+  const collect = (root: string, listing: Listing) => {
+    listingCut ||= listing.truncated;
+    for (const file of listing.files) {
+      const score = rank(query, file.relativePath, !!args.folder);
+      if (score === null) continue;
+      const length = file.relativePath.length;
+      let lengths = scores.get(score);
+      if (!lengths) {
+        lengths = new Map();
+        scores.set(score, lengths);
+      }
+      const group = lengths.get(length);
+      if (group) group.push({ ...file, root });
+      else lengths.set(length, [{ ...file, root }]);
+    }
+  };
   const isWindows = process.platform === "win32";
   const folder = args.folder;
   let walked: string | undefined;
   if (folder) {
     const root = isWindows ? folder.root : resolvePathForPolicy(folder.root);
     walked = isWindows ? folder.path : resolvePathForPolicy(folder.path);
-    const listing = await listFileNames(walked, MAX_FILES_PER_ROOT, { withDrive, signal });
-    listingCut = listing.truncated;
-    for (const file of listing.files) {
-      const score = rankByName(query, file.relativePath);
-      if (score !== null) scored.push({ score, match: { ...file, root } });
-    }
+    collect(root, await listFileNames(walked, MAX_FILES_PER_ROOT, { withDrive, signal }));
   } else {
     const roots = args.nativeRoots ?? (isWindows
       ? withDrive(() => withLocalityDecision(() => new Set(args.roots.map((root) => resolvePathForPolicy(root)))))
       : args.roots);
     for (const inputRoot of roots) {
       const root = isWindows ? inputRoot : resolvePathForPolicy(inputRoot);
-      const listing = await listRoot(root, now, { withDrive, signal });
-      listingCut ||= listing.truncated;
-      for (const file of listing.files) {
-        const score = rank(query, file.relativePath);
-        if (score !== null) scored.push({ score, match: { ...file, root } });
-      }
+      collect(root, await listRoot(root, now, { withDrive, signal }));
     }
   }
-  scored.sort((a, b) =>
-    a.score - b.score
-    || a.match.relativePath.length - b.match.relativePath.length
-    || a.match.relativePath.localeCompare(b.match.relativePath));
   // One more than is shown, so the hint that there is more rests on a file the user may see.
-  const readable = await readableMatches(scored.map(({ match }) => match), MAX_MATCHES + 1, walked, args, withDrive, signal);
+  const readable = await readableMatches(rankedMatches(scores), MAX_MATCHES + 1, walked, args, withDrive, signal);
   return { matches: readable.slice(0, MAX_MATCHES), truncated: listingCut || readable.length > MAX_MATCHES, listingCut };
 }
 
@@ -164,7 +168,7 @@ Promise<WorkspaceFileSearchResult> {
  * give. The listing holds unjudged names, so a file is judged here, both before its stat and after it.
  */
 async function readableMatches(
-  ranked: Candidate[],
+  ranked: Iterator<Candidate>,
   count: number,
   walked: string | undefined,
   args: { cwd: string; extraAllowed: readonly string[] },
@@ -173,13 +177,27 @@ async function readableMatches(
 ): Promise<WorkspaceFileMatch[]> {
   const isWindows = process.platform === "win32";
   const sizes = new Map<string, number>();
-  let candidates = ranked;
+  let candidates: Candidate[] = [];
   while (!signal?.aborted) {
     const picked = withDrive(() => withLocalityDecision(() => {
       const found = new Map<string, { candidate: Candidate; path: string }>();
-      const judges = new Map([...new Set(candidates.map(({ root }) => root))].map(root => [root, createWalkJudge(walked ?? root)]));
-      for (let next = 0; next < candidates.length && found.size < count; next += count) {
-        const listed = candidates.slice(next, next + count).filter(({ path, root }) => judges.get(root)?.(path) === false);
+      // Re-check permissions after every await. Reuse names, never earlier verdicts.
+      const judges = new Map<string, ReturnType<typeof createWalkJudge>>();
+      for (let next = 0; found.size < count; next += count) {
+        while (candidates.length < next + count) {
+          const item = ranked.next();
+          if (item.done) break;
+          candidates.push(item.value);
+        }
+        if (next >= candidates.length) break;
+        const listed = candidates.slice(next, next + count).filter(({ path, root }) => {
+          let judge = judges.get(root);
+          if (!judge) {
+            judge = createWalkJudge(walked ?? root);
+            judges.set(root, judge);
+          }
+          return judge(path) === false;
+        });
         const verdicts = listed.length === 0 ? [] : assertReadableFilePaths(listed.map(({ path }) => path), args.cwd, args.extraAllowed);
         for (const [index, candidate] of listed.entries()) {
           const verdict = verdicts[index];

@@ -7,6 +7,27 @@ import { MARKDOWN_REMARK_PLUGINS, remarkKoreanAdjacentStrong } from "../markdown
 // All markdown consumers must import the shared remark configuration; source scans reject private option copies.
 
 describe("MARKDOWN_REMARK_PLUGINS shared config", () => {
+  it("keeps ordinary text and unmatched markers intact while replacing nested strong spans", () => {
+    const untouched = { type: "text", value: "ordinary", position: { start: 0 } };
+    const unmatched = { type: "text", value: "still **streaming" };
+    const paragraph = { children: [untouched, unmatched] };
+    const children = [paragraph];
+    const before = paragraph.children;
+    const transform = remarkKoreanAdjacentStrong();
+    const tree = { children };
+    transform(tree);
+    expect(tree.children).toBe(children);
+    expect(paragraph.children).toBe(before);
+    paragraph.children.push({ type: "text", value: "**제목**입니다" });
+    transform(tree);
+    expect(paragraph.children[0]).toBe(untouched);
+    expect(paragraph.children[1]).toBe(unmatched);
+    expect(paragraph.children.slice(2)).toEqual([
+      { type: "strong", children: [{ type: "text", value: "제목" }] },
+      { type: "text", value: "입니다" },
+    ]);
+  });
+
   it("exposes the shared plugin entries", () => {
     expect(MARKDOWN_REMARK_PLUGINS).toBeDefined();
     expect(MARKDOWN_REMARK_PLUGINS).toHaveLength(2);

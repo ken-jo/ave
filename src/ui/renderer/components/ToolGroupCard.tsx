@@ -282,6 +282,16 @@ function WorkflowOutputRefusal({ tool }: { tool: ToolItem }) {
   return message === key ? null : <p className="px-3 py-1 text-destructive" role="status">{message}</p>;
 }
 
+// Completed tools are immutable. Share parsed hunks across group expansion and live sibling updates.
+const completedDiffs = new WeakMap<ToolItem, FileEditDiffData>();
+function fileDiffFor(tool: ToolItem) {
+  const prior = completedDiffs.get(tool);
+  if (prior) return prior;
+  const diff = extractFileEditDiff(tool);
+  if (diff) completedDiffs.set(tool, diff);
+  return diff;
+}
+
 /** Single-tool inline indicator — no collapsible wrapper */
 function SingleToolInline({
   control,
@@ -340,7 +350,7 @@ function SingleToolInline({
     tool.name === "render_html" && tool.status === "done"
       ? parseRenderHtmlResult(tool.result)
       : null;
-  const fileDiff: FileEditDiffData | null = extractFileEditDiff(tool);
+  const fileDiff = fileDiffFor(tool);
   return (
     <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
       {/* The header is a wrapping flex surface rather than one <button>: the
@@ -495,7 +505,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
 
   const fileDiffs = tools
     .map((t) => {
-      const data = extractFileEditDiff(t);
+      const data = fileDiffFor(t);
       return data != null ? { toolUseId: t.toolUseId, data } : null;
     })
     .filter((entry): entry is { toolUseId: string; data: FileEditDiffData } => entry !== null);

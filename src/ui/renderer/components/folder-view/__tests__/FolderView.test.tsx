@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FolderView } from "../FolderView.js";
+import * as folderModel from "../folder-columns.js";
 import { notifyWorkspaceFilesChanged } from "../../../utils/workspace-files-signal.js";
 
 const ROOT = "/p/checkout-service";
@@ -70,6 +71,27 @@ listings[NFC_ROOT] = { ok: true, entries: [dir(`${NFD_ROOT}/문서`.normalize("N
 listings[`${NFD_ROOT}/문서`.normalize("NFD")] = { ok: true, entries: [file(`${NFD_ROOT}/문서/메모.md`.normalize("NFD"))], truncated: false, hidden: 0 };
 
 describe("FolderView", () => {
+  it("moves focus across columns without resolving file types again", async () => {
+    const resolve = vi.spyOn(folderModel, "folderFileKind");
+    try {
+      await openView();
+      fireEvent.keyDown(row(`${ROOT}/data`), { key: "ArrowRight" });
+      const first = `${ROOT}/data/settlement.sqlite`;
+      await waitFor(() => expect(document.activeElement).toBe(row(first)));
+      expect(resolve).toHaveBeenCalledWith("big.log");
+      resolve.mockClear();
+      fireEvent.keyDown(row(first), { key: "ArrowDown" });
+      const next = row(`${ROOT}/data/big.log`);
+      expect(document.activeElement).toBe(next);
+      expect(next.tabIndex).toBe(0);
+      expect(row(first).tabIndex).toBe(-1);
+      expect(row(`${ROOT}/data`).tabIndex).toBe(0);
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
   it("lists the project root first, folders before files, with the first row focused and the key hint", async () => {
     await openView();
     expect(columns()).toEqual([ROOT]);

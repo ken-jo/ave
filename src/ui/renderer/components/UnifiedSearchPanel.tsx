@@ -9,13 +9,13 @@ import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { RoutineRecord } from "../../../shared/routines-types.js";
 import type { StarredItem } from "../hooks/use-starred.js";
 import type { SessionSummary } from "../hooks/use-sessions.js";
-import { contentMatch, matchingResult } from "../state/transcript-find.js";
+import { contentMatch, matchingResult, searchExcerpt, type ToolExcerpts } from "../state/transcript-find.js";
 import { ConversationSearchStatus } from "./ConversationSearchStatus.js";
 import { useMemorySearch } from "../hooks/use-memory-search.js";
 import type { AveApi } from "../types.js";
 import type { ProjectIdentity } from "../../../shared/project-identity.js";
 import { highlightText, SEARCH_MATCH_CLASS } from "../utils/html-preview.js";
-import { t } from "../../../i18n/runtime.js";
+import type { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { formatMediumDateTime } from "../../../shared/format-time.js";
 import { shortSessionId } from "../../../shared/session-lookup.js";
@@ -38,6 +38,7 @@ export interface UnifiedSearchPanelProps {
   progress?: number;
   entries: ChatEntry[];
   conversationMatches: number[];
+  toolExcerpts?: ToolExcerpts;
   currentConversationMatch: number;
   sessions: SessionSummary[];
   project?: ProjectIdentity;
@@ -73,21 +74,20 @@ function previewText(text: string, max = 180): string {
 
 // New search pages and stream updates can leave every visible hit unchanged.
 // Reuse its excerpt until the immutable entry or the search options change.
-const ConversationPreview = memo(function ConversationPreview({ entry, query, sensitive }: {
+const ConversationPreview = memo(function ConversationPreview({ entry, query, sensitive, excerpts }: {
   entry: ConversationMatch["entry"];
   query: string;
   sensitive: boolean;
+  excerpts?: ToolExcerpts;
 }) {
-  const text = entry.kind === "tool_group" ? matchingResult(entry, query, sensitive) ?? "" : entry.text;
-  const hit = contentMatch(text, query.trim(), sensitive);
-  if (!hit) return previewText(text);
-  let start = Math.max(0, hit.start - 60);
-  if (text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start--;
-  let end = Math.min(text.length, start + 180);
-  if (text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end++;
-  return <>{start > 0 && "…"}{text.slice(start, hit.start)}
-    <mark className={SEARCH_MATCH_CLASS}>{text.slice(hit.start, Math.min(end, hit.end))}</mark>
-    {text.slice(hit.end, end)}{end < text.length && "…"}</>;
+  let excerpt = excerpts?.get(entry);
+  if (!excerpt) {
+    const result = entry.kind === "tool_group" ? matchingResult(entry, query, sensitive) :
+      { text: entry.text, hit: contentMatch(entry.text, query.trim(), sensitive) };
+    if (!result?.hit) return previewText(result?.text ?? "");
+    excerpt = searchExcerpt(result.text, result.hit);
+  }
+  return <>{excerpt.before}<mark className={SEARCH_MATCH_CLASS}>{excerpt.match}</mark>{excerpt.after}</>;
 });
 
 function routineTitle(routine: RoutineRecord): string {
@@ -99,11 +99,11 @@ function routineTitle(routine: RoutineRecord): string {
   );
 }
 
-function routineBody(routine: RoutineRecord): string {
+function routineBody(routine: RoutineRecord, translate: typeof t): string {
   return [
     routine.prePrompt,
     routine.notificationBody,
-    routine.execution === "llm-session" ? t("unifiedSearchPanel.executionLlmSession") : t("unifiedSearchPanel.executionNotification"),
+    routine.execution === "llm-session" ? translate("unifiedSearchPanel.executionLlmSession") : translate("unifiedSearchPanel.executionNotification"),
     routine.id,
   ].filter(Boolean).join(" ");
 }
@@ -115,7 +115,7 @@ export function UnifiedSearchPanel({
   caseSensitive,
   extended, onToggleExtended, progress,
   entries,
-  conversationMatches,
+  conversationMatches, toolExcerpts,
   currentConversationMatch,
   sessions,
   project,
@@ -221,10 +221,18 @@ export function UnifiedSearchPanel({
     return filtered;
   }, [caseSensitive, starred, needle]);
 
-  const routineResults = useMemo(
-    () => firstMatches(routines, routine => `${routineTitle(routine)} ${routineBody(routine)}`, needle, caseSensitive),
-    [caseSensitive, routines, needle],
-  );
+  const routineResults = useMemo(() => {
+    const results = [];
+    for (const routine of routines) {
+      const title = routineTitle(routine);
+      const body = routineBody(routine, t);
+      const value = `${title} ${body}`;
+      if (needle && !(caseSensitive ? value : value.toLowerCase()).includes(needle)) continue;
+      results.push({ routine, title, preview: previewText(body, 96) });
+      if (results.length === 8) break;
+    }
+    return results;
+  }, [caseSensitive, routines, needle, t]);
 
   const noResults =
     progress === undefined &&
@@ -329,7 +337,7 @@ export function UnifiedSearchPanel({
                   meta={t("unifiedSearchPanel.metaCurrentSession")}
                   onClick={() => onJumpToConversationMatch(result.matchIndex)}
                 >
-                  <ConversationPreview entry={result.entry} query={query} sensitive={caseSensitive} />
+                  <ConversationPreview excerpts={toolExcerpts} entry={result.entry} query={query} sensitive={caseSensitive} />
                 </SearchResultButton>
               ))}
             </SearchSection>
@@ -374,17 +382,17 @@ export function UnifiedSearchPanel({
               icon={<Repeat2 className="h-3.5 w-3.5" />}
               loading={routinesLoading}
             >
-              {routineResults.map((routine) => (
+              {routineResults.map(({ routine, title, preview }) => (
                 <SearchResultButton
                   key={`routine:${routine.id}`}
                   label={routine.execution === "llm-session" ? t("unifiedSearchPanel.labelLlmRoutine") : t("unifiedSearchPanel.labelNotificationRoutine")}
                   meta={routine.lastFiredAt ? formatMediumDateTime(routine.lastFiredAt, locale) : routine.id.slice(0, 8)}
                   onClick={onOpenRoutinesView}
                 >
-                  <span className="font-medium">{highlightText(routineTitle(routine), trimmedQuery, { caseSensitive }) ?? routineTitle(routine)}</span>
-                  {routineBody(routine) ? (
+                  <span className="font-medium">{highlightText(title, trimmedQuery, { caseSensitive }) ?? title}</span>
+                  {preview ? (
                     <span className="ml-2 text-muted-foreground">
-                      {highlightText(previewText(routineBody(routine), 96), trimmedQuery, { caseSensitive }) ?? previewText(routineBody(routine), 96)}
+                      {highlightText(preview, trimmedQuery, { caseSensitive }) ?? preview}
                     </span>
                   ) : null}
                 </SearchResultButton>

@@ -57,6 +57,8 @@ export interface UseInlineSlashMenuResult {
   close: () => void;
 }
 
+const closedItems: InlineSlashItem[] = [];
+
 export function useInlineSlashMenu({
   text,
   caret,
@@ -82,9 +84,10 @@ export function useInlineSlashMenu({
 
   const triggerKey = trigger ? `${trigger.start}:${trigger.end}:${trigger.query}` : null;
 
+  const triggeredText = trigger ? text : "";
   const spliceText = useCallback(
     (range: { start: number; end: number }, insertion: string) => {
-      const next = text.slice(0, range.start) + insertion + text.slice(range.end);
+      const next = triggeredText.slice(0, range.start) + insertion + triggeredText.slice(range.end);
       onTextChange(next);
       const pos = range.start + insertion.length;
       requestAnimationFrame(() => {
@@ -95,27 +98,11 @@ export function useInlineSlashMenu({
         }
       });
     },
-    [text, onTextChange, taRef],
-  );
-
-  const stripTrigger = useCallback(
-    (range: { start: number; end: number }) => {
-      // Remove the typed "/query" token entirely (used when an item runs an action / opens a view rather than inserting text).
-      const next = text.slice(0, range.start) + text.slice(range.end);
-      onTextChange(next);
-      requestAnimationFrame(() => {
-        const ta = taRef.current;
-        if (ta) {
-          ta.setSelectionRange(range.start, range.start);
-          ta.focus();
-        }
-      });
-    },
-    [text, onTextChange, taRef],
+    [triggeredText, onTextChange, taRef],
   );
 
   const items = useMemo<InlineSlashItem[]>(() => {
-    if (!trigger) return [];
+    if (!trigger) return closedItems;
     const q = trigger.query;
     const out: InlineSlashItem[] = [];
     // NOTE: `mcp-prompts` has no branch here, and must not get one. Every item in
@@ -141,7 +128,7 @@ export function useInlineSlashMenu({
             key: `act:${a.id}`,
             label: a.label,
             apply: (range) => {
-              stripTrigger(range);
+              spliceText(range, "");
               void a.run();
             },
           });
@@ -153,7 +140,7 @@ export function useInlineSlashMenu({
             key: `plg:${p.viewKey}`,
             label: p.label,
             apply: (range) => {
-              stripTrigger(range);
+              spliceText(range, "");
               onSelectPlugin(p.viewKey);
             },
           });
@@ -181,7 +168,7 @@ export function useInlineSlashMenu({
       }
     }
     return out;
-  }, [trigger, t, commandActions, plugins, mcpTools, skills, spliceText, stripTrigger, onSelectPlugin]);
+  }, [trigger, t, commandActions, plugins, mcpTools, skills, spliceText, onSelectPlugin]);
 
   // Reset the active row whenever the result set changes shape.
   useEffect(() => {

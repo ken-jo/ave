@@ -11,8 +11,6 @@ import { getToolDisplayName } from "../utils/tool-display.js";
 // artifacts" while the activity list showed dozens of sources.
 import {
   collectFileChanges,
-  collectUrls,
-  isBrowserTool,
   resolveTranscriptUrls,
 } from "../utils/tool-activity.js";
 import {
@@ -262,9 +260,8 @@ function collectPathStrings(value: unknown): string[] {
  * form (`shared/file-listing-text.ts`); a JSON result with `matches[]` (string
  * paths) is what earlier sessions stored and what other tools may return.
  */
-function extractGlobMatches(toolName: string, result: unknown): string[] {
+function extractGlobMatches(toolName: string, result: unknown, parsed: unknown): string[] {
   if (typeof result !== "string") return [];
-  const parsed = parseJson(result);
   const rawMatches: unknown = isRecord(parsed) ? parsed.matches
     : parsed === null && toolName === "glob_files" ? parseGlobFilesText(result)
     : undefined;
@@ -304,9 +301,7 @@ interface SearchResultHit {
   text?: string;
 }
 
-function extractSearchResultHits(result: unknown): SearchResultHit[] {
-  if (typeof result !== "string") return [];
-  const parsed = parseJson(result);
+function extractSearchResultHits(parsed: unknown): SearchResultHit[] {
   if (!isRecord(parsed)) return [];
   const rawHits = parsed.hits ?? parsed.results;
   if (!Array.isArray(rawHits)) return [];
@@ -420,8 +415,10 @@ function addOrMergeFile(items: Map<string, WorkspaceFileItem>, item: WorkspaceFi
 export function collectChatPreviewModel({
   entries,
   attachments,
+  urls = resolveTranscriptUrls(entries),
 }: {
   entries: ChatEntry[];
+  urls?: ReturnType<typeof resolveTranscriptUrls>;
   attachments: Attachment[];
 }): ChatPreviewModel {
   const targets: ChatPreviewTarget[] = [];
@@ -431,7 +428,6 @@ export function collectChatPreviewModel({
   // search that returns a link and the fetch that follows it are the same
   // document. Decided up front — the winning call is the only one that emits
   // it below, and pages past the shared cap are absent from the map entirely.
-  const urlAttributions = new Map(resolveTranscriptUrls(entries).map((page) => [page.url, page]));
   let order = 0;
 
   for (const attachment of attachments) {
@@ -630,10 +626,9 @@ export function collectChatPreviewModel({
       }
 
       // Read result URLs only for web tools; a URL quoted by a file read is not evidence that the turn visited that page.
-      if (isBrowserTool(tool)) {
-        for (const url of new Set([...collectUrls(tool.input), ...collectUrls(tool.result)])) {
-          const attribution = urlAttributions.get(url);
-          if (attribution?.toolUseId !== tool.toolUseId) continue;
+      const pages = urls.byTool.get(tool);
+      if (pages) {
+        for (const { url, origin } of pages) {
           addUnique(targets, {
             id: `url:${tool.toolUseId}:${url}`,
             kind: "url",
@@ -645,7 +640,7 @@ export function collectChatPreviewModel({
             toolName: tool.name,
             status: tool.status,
             url,
-            origin: attribution.origin,
+            origin,
           }, targetIds);
         }
       }
@@ -671,7 +666,8 @@ export function collectChatPreviewModel({
 
       // Search-result hits (§6.10.8 부가-B): promote path-bearing hits to file-preview targets carrying their inline snippet, so a
       // hit opens the source document in-preview instead of collapsing into one JSON card.
-      const searchHits = extractSearchResultHits(tool.result);
+      const parsedJson = typeof tool.result === "string" ? parseJson(tool.result) : null;
+      const searchHits = extractSearchResultHits(parsedJson);
       for (const hit of searchHits) {
         const targetId = `search-hit:${tool.toolUseId}:${hit.path}:${hit.page ?? ""}`;
         const subtitleParts = [hit.docName, hit.page != null ? `page ${hit.page}` : null]
@@ -707,7 +703,7 @@ export function collectChatPreviewModel({
       // file, but each concrete match IS — surface them as openable file
       // targets so a `glob_files`/`list_files` call yields a real file list
       // instead of a dead pattern placeholder.
-      const globMatches = extractGlobMatches(tool.name, tool.result);
+      const globMatches = extractGlobMatches(tool.name, tool.result, parsedJson);
       for (const matchPath of globMatches) {
         const targetId = `glob-match:${tool.toolUseId}:${matchPath}`;
         addUnique(targets, {
@@ -737,7 +733,6 @@ export function collectChatPreviewModel({
       }
 
       if (typeof tool.result === "string" && tool.result.length > 0) {
-        const parsedJson = parseJson(tool.result);
         const hasRicherPreview =
           htmlPayload != null || diff != null || tool.uiPayload != null || searchHits.length > 0 || globMatches.length > 0;
         if (parsedJson !== null && !hasRicherPreview) {

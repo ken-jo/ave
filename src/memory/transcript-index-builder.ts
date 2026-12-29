@@ -40,8 +40,8 @@ function posting(table: "tools" | "ids" | "claims" | "navigation", id: string, i
 
 // The scanner already validated the row. Record only byte positions of direct members,
 // never a copy of the body, tool id or private review text. Last duplicate key wins.
-function resultFields(index: number, bytes: Buffer) {
-  const fields = record("resultFields", index);
+function resultFields(bytes: Buffer) {
+  const fields = record("resultFields", 0);
   function object(start: number, visit: (key: string, value: number) => void) {
     if (bytes[start] !== 123) return;
     let depth = 1;
@@ -358,6 +358,9 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
     }
   }
   let lines = line;
+  // A tool batch may be reordered before it gets logical indices. Keep the 40-byte
+  // field record with its physical span, never the borrowed scan buffer.
+  const fieldsBySpan = new WeakMap<PhysicalSpan, Buffer>();
   const scan = scanSessionRows({
     path: source.path, sessionId: source.sessionId, journal: source.journal, recoveryText: source.recoveryText,
     checkpointSpan, checkpointUser, owners, offset, firstIndex: first,
@@ -366,6 +369,12 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
     normalizeCapture: normalize,
     hooks: {
       firstLine: line, onChunk,
+      onRecordBytes(row, span, chunk, start) {
+        const length = span.end - span.start;
+        if (length > BLOCK && isRecord(row) && row.role === "tool_result") {
+          fieldsBySpan.set(span, resultFields(chunk.subarray(start, start + length)));
+        }
+      },
       onBlock(start, bytes) {
         const block = Math.floor(start / BLOCK), base = block * BLOCK;
         const b = record("blocks", block);
@@ -453,8 +462,10 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
           : typeof meta.createdAt === "number" ? meta.createdAt : NaN;
         row.writeDoubleLE(time, 72);
         if (message.role === "tool_result" && span.source === "transcript" && span.end - span.start > BLOCK) {
-          account(span.start, span.end);
-          push("resultFields", resultFields(index, readAt(source.path, span.start, span.end - span.start, current)));
+          const fields = fieldsBySpan.get(span);
+          check(fields);
+          put(fields, 0, index);
+          push("resultFields", fields);
         }
         push("rows", row);
         push("ids", owner);
