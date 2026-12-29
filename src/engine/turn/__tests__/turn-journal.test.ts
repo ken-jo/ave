@@ -195,9 +195,9 @@ describe("append cost on a 60-round turn", () => {
         if (path === transcript) {
           const append = handle.appendFile.bind(handle);
           handle.appendFile = async (data, options) => {
-            if (typeof data !== "string") throw new TypeError("Expected transcript text");
+            if (!Buffer.isBuffer(data)) throw new TypeError("Expected encoded transcript bytes");
             await append(data, options);
-            appendBytes.push(Buffer.byteLength(data));
+            appendBytes.push(data.length);
           };
           const datasync = handle.datasync.bind(handle);
           handle.datasync = async () => {
