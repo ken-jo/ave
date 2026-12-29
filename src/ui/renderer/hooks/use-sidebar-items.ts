@@ -28,7 +28,7 @@ export interface SidebarSurface extends Omit<ToolMainSurface, "projectRoot"> {
 }
 
 /** Creator ownership, or its listed parent, takes precedence over pane membership. */
-function sidebarBoundSessionId(surface: Pick<MainSurface, "kind" | "tabId">, owner: BrowserSessionActor | null | undefined, bindings: SessionTabBindingsState | null, sessionIds: ReadonlySet<string>): string | undefined {
+function sidebarBoundSessionId(surface: Pick<MainSurface, "kind" | "tabId">, owner: BrowserSessionActor | null | undefined, bindings: SessionTabBindingsState | null, sessionIds: Pick<ReadonlySet<string>, "has">): string | undefined {
   if (owner?.directParentSessionId && !sessionIds.has(owner.sessionId) && sessionIds.has(owner.directParentSessionId)) return owner.directParentSessionId;
   return owner?.sessionId ?? bindings?.bindings.find((binding) =>
     (surface.kind === "browser" ? binding.browserTabIds : binding.terminalTabIds).includes(surface.tabId))?.sessionId;
@@ -41,7 +41,7 @@ function creatorOf(tabId: string, live: BrowserSessionActor | null | undefined, 
 }
 
 /** Read the existing surface stores, guest metadata and main-owned session bindings. */
-export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupIds: readonly string[], browserTabs: BrowserTabsApi | undefined, sessionIds: ReadonlySet<string>): { surfaces: SidebarSurface[]; bindingsLoaded: boolean } {
+export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupIds: readonly string[], browserTabs: BrowserTabsApi | undefined, sessionIds: Pick<ReadonlySet<string>, "has">): { surfaces: SidebarSurface[]; bindingsLoaded: boolean } {
   const [, refresh] = useReducer((revision: number) => revision + 1, 0);
   const bindings = useSessionTabBindings(browserTabs);
   useEffect(() => {

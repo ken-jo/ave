@@ -103,21 +103,21 @@ export async function appendJsonlRecords(path: string, records: readonly unknown
   const handle = await open(path, options?.existingOnly ? constants.O_RDWR | constants.O_APPEND : "a+", 0o600);
   try {
     const before = options?.observe ? await handle.stat({ bigint: true }).catch(() => undefined) : undefined;
-    const { size } = await handle.stat();
+    const size = before ? Number(before.size) : (await handle.stat()).size;
     let prefix = "";
     if (size > 0) {
       const last = Buffer.alloc(1);
       await handle.read(last, 0, 1, size - 1);
       if (last[0] !== 0x0a) prefix = "\n";
     }
-    const payload = prefix + records.map((record) => JSON.stringify(record)).join("\n") + "\n";
-    await handle.appendFile(payload, { encoding: "utf-8" });
+    const payload = Buffer.from(`${prefix}${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+    await handle.appendFile(payload);
     await handle.datasync();
     const after = await handle.stat();
     if (before && options?.observe) {
       try {
         const durable = await handle.stat({ bigint: true });
-        if (durable.size === before.size + BigInt(Buffer.byteLength(payload))) {
+        if (durable.size === before.size + BigInt(payload.length)) {
           options.observe({ before, after: durable, hash: hash("sha256", payload),
             firstMessage: records[0], idValidationMs: options.idValidationMs ?? 0 });
         }
@@ -132,12 +132,13 @@ export async function appendJsonlRecords(path: string, records: readonly unknown
 }
 
 export function rowIdsOf(messages: readonly unknown[]): string[] | null {
-  const ids: string[] = [];
-  for (const message of messages) {
+  const ids = new Array<string>(messages.length);
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
     const meta = isRecord(message) && isRecord(message.meta) ? message.meta : undefined;
     const id = meta?.messageId;
     if (typeof id !== "string" || id.length === 0) return null;
-    ids.push(id);
+    ids[i] = id;
   }
   return ids;
 }
@@ -183,27 +184,43 @@ export function sessionProgressRows(
 }
 
 export function orderToolResultRows(messages: readonly unknown[]): unknown[] {
-  const ordered: unknown[] = [];
-  for (let i = 0; i < messages.length; i++) {
+  const ordered = messages.slice();
+  for (let i = 0; i + 2 < messages.length; i++) {
     const message = messages[i];
-    ordered.push(message);
     if (!isRecord(message) || message.role !== "assistant" || !Array.isArray(message.toolCalls)) continue;
-    const order = new Map(message.toolCalls.flatMap((call, index) =>
-      isRecord(call) && typeof call.id === "string" ? [[call.id, index] as const] : []));
-    let end = i + 1;
+    const start = i + 1;
+    let end = start;
     while (end < messages.length) {
       const result = messages[end];
       if (!isRecord(result) || result.role !== "tool_result") break;
       end++;
     }
-    const rank = (result: unknown): number => isRecord(result) && typeof result.toolUseId === "string"
-      ? order.get(result.toolUseId) ?? Number.MAX_SAFE_INTEGER
-      : Number.MAX_SAFE_INTEGER;
-    // Stable ordering preserves duplicate and unmatched rows for the pairing validator.
-    ordered.push(...messages.slice(i + 1, end).sort((a, b) => rank(a) - rank(b)));
+    if (end - start >= 2 && message.toolCalls.length) orderResultGroup(ordered, start, end, message.toolCalls);
     i = end - 1;
   }
   return ordered;
+}
+
+function orderResultGroup(rows: unknown[], start: number, end: number, calls: readonly unknown[]): void {
+  const order = new Map<string, number>();
+  for (let i = 0; i < calls.length; i++) {
+    const call = calls[i];
+    if (isRecord(call) && typeof call.id === "string") order.set(call.id, i);
+  }
+  const rank = (result: unknown): number => isRecord(result) && typeof result.toolUseId === "string"
+    ? order.get(result.toolUseId) ?? Number.MAX_SAFE_INTEGER
+    : Number.MAX_SAFE_INTEGER;
+  // Only sort on an inversion. Keep duplicate and unmatched results stable for the pairing validator.
+  let previous = rank(rows[start]);
+  for (let i = start + 1; i < end; i++) {
+    const current = rank(rows[i]);
+    if (previous > current) {
+      const sorted = rows.slice(start, end).sort((a, b) => rank(a) - rank(b));
+      for (let j = 0; j < sorted.length; j++) rows[start + j] = sorted[j];
+      return;
+    }
+    previous = current;
+  }
 }
 
 export interface InterruptedTurnRecoveryText {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../../hooks/use-sidebar-items.js";
-import { bucketEntries, expandedParentIds, groupProjectRows, nestSessionEntries, rememberSessionBranch, SESSION_BRANCH_MEMORY, sessionBranchExpanded, sessionHasRowsBelow, TREE_RECENT_LIMIT, treeEntries, type SessionBranches, type TreeEntry } from "../project-tree-model.js";
+import { bucketEntries, expandedParentIds, groupProjectRows, indexTreeSessions, nestSessionEntries, rememberSessionBranch, SESSION_BRANCH_MEMORY, sessionBranchExpanded, sessionHasRowsBelow, TREE_RECENT_LIMIT, treeEntries, type SessionBranches, type TreeEntry } from "../project-tree-model.js";
 
 const NOW = Date.parse("2026-11-05T12:00:00Z");
 const DAY = 86_400_000;
@@ -24,6 +24,19 @@ describe("project tree model", () => {
     const overlapping = groupProjectRows([home, drive, posix, alias], rows, (root) => root);
     expect(overlapping(home)).toEqual(group(home));
     expect(overlapping(alias)).toEqual(["/home"]);
+  });
+
+  it("resolves a selected project ahead of its open-project snapshot without losing default orphans", () => {
+    const home = { projectRoot: "/home", projectName: "Home", isDefault: true };
+    const drive = { projectRoot: "D:/work", projectName: "Work" };
+    const rows = [{ ...session("drive", 0), projectRoot: "D:\\WORK\\" }, session("orphan", 1)];
+    const first = indexTreeSessions([home], rows);
+    expect(first.sessionsOf(drive)).toEqual([rows[0]]);
+    expect(first.sessionsOf(home)).toEqual(rows);
+    const next = indexTreeSessions([home, drive], rows);
+    expect(next.sessionsOf(home)).toEqual([rows[1]]);
+    expect(next.sessionsOf(drive)).toEqual([rows[0]]);
+    expect(next.roots.has("orphan")).toBe(true);
   });
 
   it("interleaves conversations and surfaces by recency, pinned conversations first", () => {

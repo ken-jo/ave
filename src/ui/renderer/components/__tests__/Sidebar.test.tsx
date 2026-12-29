@@ -1734,6 +1734,26 @@ describe("Sidebar project tree paging", () => {
       }
     });
 
+    it("keeps only bound side chats under a terminal in list order, independent of recency and binding order", async () => {
+      const chat = (id: string, age: number) => sessionRow({ id, title: id, modifiedAt: new Date(Date.now() - age).toISOString(),
+        family: "side-chat", paneTabId: tabId, projectRoot: DEFAULT_ROOT });
+      const sessions = [chat("older", 9000), chat("detached", 5000), chat("newer", 1000)];
+      const browserTabs = {
+        getSessionBindings: async () => ({ revision: 1, nativeBrowserTabIds: [],
+          bindings: ["newer", "older"].map((sessionId) => ({ sessionId, browserTabIds: [], terminalTabIds: [tabId] })) }),
+        onSessionBindingsChanged: () => () => {},
+      } as unknown as AveApi["browserTabs"];
+      const { findByTestId, getByTestId, restore } = renderSidebar({ ...inDefault, sessions, mainSurfaces: [surface] }, { browserTabs });
+      try {
+        const chats = await findByTestId(`sidebar-surface-chats-${tabId}`);
+        expect([...chats.querySelectorAll('[data-testid^="sidebar-row-session-"]')].map((row) => row.getAttribute("data-testid")))
+          .toEqual(["sidebar-row-session-older", "sidebar-row-session-newer"]);
+        expect(chats).not.toContainElement(getByTestId("sidebar-row-session-detached"));
+      } finally {
+        restore();
+      }
+    });
+
     it("keeps a conversation that is responding, and names it to main", () => {
       const onSessionListOptionsChange = vi.fn();
       const conversationActions = { isArchived: () => false, isUnread: () => false, isResponding: (id: string) => id === idOf(8),
