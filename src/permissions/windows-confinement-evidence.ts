@@ -1,7 +1,7 @@
 import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../shared/sandbox-capability-info.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
-import { answerBeforeWatchEnds, checkBootStart, type MxcEarlyStartAnswer } from "./mxc-start-watch.js";
+import { checkBootStart } from "./mxc-start-watch.js";
 import { onWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
@@ -39,6 +39,7 @@ interface WindowsBackendMeasurement {
 /** Owns the epoch and the exact receipt issued by its current probe. */
 export class WindowsBackendEvidenceOwner {
   private epoch = 0;
+  private readonly launches = new Set<Promise<boolean>>();
   private settled: (WindowsBackendEvidence & { readonly route: readonly unknown[] }) | undefined;
   private pending: { route: readonly unknown[]; receipt: Promise<WindowsBackendEvidence | undefined> } | undefined;
 
@@ -67,6 +68,16 @@ export class WindowsBackendEvidenceOwner {
     return receipt;
   }
 
+  // A revoked native process can still be exiting. Bound overlap across
+  // route changes without starting another check for an obsolete request.
+  private async probePublishedRoute(epoch: number, route: readonly unknown[]): Promise<boolean> {
+    while (this.launches.size >= 2) await Promise.race(this.launches).catch(() => false);
+    if (epoch !== this.epoch || !this.isSameRoute(route)) return false;
+    const launch = this.provider.probeRoute();
+    this.launches.add(launch);
+    try { return await launch; } finally { this.launches.delete(launch); }
+  }
+
   private async probe(epoch: number, route: readonly unknown[], joined: boolean): Promise<WindowsBackendEvidence | undefined> {
     if (epoch !== this.epoch) return undefined;
     let state: WindowsBackendState = "unavailable";
@@ -76,7 +87,7 @@ export class WindowsBackendEvidenceOwner {
       // Only the role the boot record gives a backend is worth a native query.
       const substrate = getWindowsSandboxSubstrate();
       if (substrate !== null && this.provider.isRoutePublished(substrate)) {
-        if (joined || await this.provider.probeRoute()) state = "operational";
+        if (joined || await this.probePublishedRoute(epoch, route)) state = "operational";
       } else if (substrate !== null && this.provider.isAbsentAtBoot(substrate)) {
         const absence = await this.provider.probeAbsence();
         if (absence !== false) state = "absent";
@@ -140,10 +151,10 @@ export class WindowsBackendEvidenceOwner {
   }
 }
 
-async function probeContainerPowerShellStart(early?: MxcEarlyStartAnswer) {
+async function probeContainerPowerShellStart(check?: "availability") {
   const launcher = getHostWxcExecIdentity();
   await resolveHostWxcExecPath(launcher);
-  return await probeHostMxcPowerShellStart(launcher, early);
+  return await probeHostMxcPowerShellStart(launcher, check);
 }
 
 const containerEvidenceListeners = new Set<() => void>();
@@ -163,7 +174,7 @@ const containerBackend = new WindowsBackendEvidenceOwner({
       capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
         ? getHostWxcExecIdentity() : undefined];
   },
-  probeRoute: async () => (await answerBeforeWatchEnds(probeContainerPowerShellStart)).state === "available",
+  probeRoute: async () => (await probeContainerPowerShellStart("availability")).state === "available",
   probeAbsence: async () => {
     const support = await detectHostMxcPrerequisites();
     if (support.state !== "unavailable" || support.reason !== "container-unavailable"

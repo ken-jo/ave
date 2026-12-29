@@ -271,6 +271,30 @@ describe('Windows local inference runtime', () => {
     expect((await replacement).areSwitchesAvailable()).toBe(true);
   });
 
+  it('bounds outstanding starts and drops an obsolete waiter before it can launch', async () => {
+    state.substrate = CONTAINER_ROUTE;
+    const starts = [deferred<object>(), deferred<object>()] as const;
+    const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+    const pending = [];
+    for (const start of starts) {
+      state.containerStart.mockReturnValueOnce(start.promise);
+      pending.push(policy(undefined));
+      await nextTurn();
+      invalidateWindowsBackendEvidence();
+    }
+    pending.push(policy(undefined));
+    await nextTurn();
+    invalidateWindowsBackendEvidence();
+    const current = policy(undefined);
+    await nextTurn();
+    expect(state.containerStart).toHaveBeenCalledTimes(2);
+    starts[0].resolve({ state: 'unavailable', reason: 'powershell-start-failed' });
+    await expect(current).resolves.toBe('enabled-with-recovery');
+    starts[1].resolve({ state: 'available', windowsBuild: null });
+    expect(await Promise.all(pending)).toEqual(['inactive', 'inactive', 'inactive']);
+    expect(state.containerStart).toHaveBeenCalledTimes(3);
+  });
+
   it('shares one probe between concurrent operations and admits nothing while it is pending or after a loss signal voids it', async () => {
     state.substrate = CONTAINER_ROUTE;
     const start = deferred<object>();

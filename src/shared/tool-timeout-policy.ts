@@ -70,6 +70,8 @@ export const TOOL_TIMEOUT_POLICY = {
   verifiedReadInspectionMs: 5_000,
   // Bound policy delivery even when the container launcher never connects.
   mxcRequestTransportMs: 15_000,
+  // Only a silent Windows launcher capability check may restart once, within its original deadline.
+  mxcStaticProbeStallMs: 1_500,
   // Process start identity for shell ownership markers.
   mxcProcessStartMs: 5_000,
   // The canary uses a short native request deadline before the shell watchdog.
@@ -98,6 +100,8 @@ export const TOOL_TIMEOUT_POLICY = {
   mxcLinuxRawIpProbeMs: 12_000,
   // A holder's own start must report its ready-frame evidence inside this bound, from supervisor start, or it is refused.
   mxcExtensionReadinessMs: 30_000,
+  // A slow static host check can continue behind a pending desktop shell route.
+  windowsHostCheckForegroundMs: 600,
   // How long a shell, hook or terminal command waits for the Windows container start check (about 8 s measured) before a retry refusal.
   windowsShellRouteSettleWaitMs: 15_000,
   // Includes native directory admission, container startup, and parser completion before an approval decision.

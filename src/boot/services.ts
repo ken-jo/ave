@@ -37,7 +37,8 @@ import {
 } from "../tools/shell-tools.js";
 import { BashAstValidator } from "../main/bash-ast-validator.js";
 import { PythonRuntimeBootstrapper } from "../main/python-runtime.js";
-import { createLogger, initFileLogSink } from "../lib/logger.js";
+import { createCompactLogger, createLogger, initFileLogSink } from "../lib/logger.js";
+import { finishPreBootTiming } from "../main/pre-boot-timing.js";
 import { setBackgroundUsageRecorder } from "../engine/background-usage.js";
 import { BackgroundUsageLog } from "../engine/background-usage-log.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
@@ -106,6 +107,11 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
     }
   }
 
+  // The measurements end at boot entry. Flush here so file diagnostics also retain them.
+  for (const timing of finishPreBootTiming()) {
+    createCompactLogger("ave").info(timing, "boot: pre-boot timing");
+  }
+
   // Install the catalog before model resolution; synchronous readers throw if boot order is wrong.
   await installBootModelCatalog();
 
@@ -164,15 +170,8 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
     memoryManager.sessions.closeSearchIndex();
   });
   log.info("boot: memory loaded from %s", memoryManager.getDir());
-  if (process.platform === "win32") {
-    if (process.platform !== "win32") await verifySessionSearchIndex(memoryManager);
-  } else {
-    // Recover corrupt or missing search indexes from JSONL; never scan linearly as a fallback.
-    await memoryManager.sessions.verifyOrRebuildSearchIndex().catch((err: unknown) => {
-      log.warn("boot: search index verify/rebuild failed: %s", (err as Error).message,
-      );
-    });
-  }
+  // Windows verifies all stores together after the sandbox gate in boot.ts.
+  if (process.platform !== "win32") await verifySessionSearchIndex(memoryManager);
   // Same aveDir as the main store: usage rows sit beside the memories they name.
   const memoryUsageLog = new MemoryUsageLog({ aveDir: memoryManager.getDir() });
   const backgroundUsageLog = new BackgroundUsageLog({

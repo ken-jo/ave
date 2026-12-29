@@ -5067,6 +5067,21 @@ in its directory.
   answer both lookups, so these results establish access to the host resolver.
   The resolver remains a potential egress path outside the proxy. MXC shell
   and extension plans report `dns: "host-resolver"`.
+- **Windows desktop shell readiness.** The static launcher queries remain
+  mandatory. Only a silent, timed-out read-only inventory or dry-run child
+  that the host stopped and confirmed exited may be replaced once within
+  the original deadline, after verifying the launcher and scratch directory.
+  This does not retry a refused check, a container launch or a user command.
+  For the default desktop shell, if inventory exceeds the foreground budget
+  and the protected holder is unavailable, the window may finish opening
+  with the shell route still checking. The private root, launcher pin,
+  ancestor and proxy checks still apply. This requires no pending trust
+  review, no explicit activation and no worker or MCP holder demand.
+  Neither a host shell nor a container shell can run on a pending route.
+  The original inventory and a real contained exit must both succeed
+  before publishing a verified shell. Shutdown or a replaced route voids
+  late results. A demanded holder still has to settle before extension
+  startup.
 - **Shell raw IP egress measurement.** The existing post-boot shell start check
   measures egress in a container with the same network policy as a user shell.
   The control requires a `403` with the `x-ave-egress-refused` header for a
@@ -5087,9 +5102,13 @@ in its directory.
   are checked again. The shell route reports unknown raw IP coverage until
   the full observation completes. Only the same live route can receive
   a late blocked verdict. That update preserves the route identity for
-  in-flight searches and outstanding failure reports. Quit ends the watch. A check
-  that needs the full result can run beside it, with a listener and nonce of its
-  own. The plain exit
+  in-flight searches and outstanding failure reports. Quit ends the watch. A loss confirmation runs the full check with its own listener and nonce.
+  Background index admission may join a still-running boot check. Otherwise
+  it runs a fresh contained PowerShell exit with the same launcher pin,
+  private scratch directory, root checks, proxy policy and cleanup. This
+  availability check neither repeats the host network lookup and packet
+  diagnostic nor emits another coverage verdict or reachability warning.
+  It cannot reuse a completed check. The plain exit
   check uses the remaining startup
   budget if the invocation listener is unavailable. A measured launch's exit
   result determines shell availability.

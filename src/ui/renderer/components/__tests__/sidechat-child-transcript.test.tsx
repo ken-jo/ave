@@ -1,7 +1,7 @@
 import { createChatGroupLifecycle } from "../../../../boot/chat-group-lifecycle.js";
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLayoutEffect, useMemo } from "react";
 import { mkdtempSync } from "node:fs";
@@ -132,6 +132,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // Unmount observers while the preload bridge is still available to passive effects.
+  cleanup();
   if (previousAveDescriptor) Object.defineProperty(window, "ave", previousAveDescriptor);
   else Reflect.deleteProperty(window, "ave");
   if (previousAveHome === undefined) delete process.env.AVE_HOME;

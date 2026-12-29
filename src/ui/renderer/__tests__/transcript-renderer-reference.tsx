@@ -22,7 +22,7 @@ import { trustOriginLabel } from "../utils/trust-origin-label.js";
 import { classifyTurnEntries, isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatHhMm } from "../../../shared/format-time.js";
 import { rowIdentity } from "../state/transcript-view.js";
-import { entryRenderRevision } from "../utils/chat-entry-revision.js";
+import { entryRenderRevision } from "./transcript-revision-reference.js";
 import { TerminalObservationCommands, useTerminalObservation } from "../components/TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "../components/BrowserToolPageLine.js";
 import { AssistantCard } from "../components/AssistantCard.js";

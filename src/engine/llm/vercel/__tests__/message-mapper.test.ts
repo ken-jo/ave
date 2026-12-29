@@ -161,6 +161,60 @@ describe("genericToModelMessages — multimodal user content", () => {
   });
 });
 
+describe("genericToModelMessages — request-local tool aliases", () => {
+  it("keeps literal user input, call arguments and the replay prefix across routes", () => {
+    const literal = "ave_tool_search";
+    const rows: GenericMessage[] = [
+      { role: "user", content: literal },
+      {
+        role: "assistant", content: literal,
+        toolCalls: [{ id: "t", name: "tool_search", input: { query: literal } }],
+      },
+      { role: "tool_result", toolUseId: "t", toolName: "tool_search", content: literal },
+      { role: "assistant", content: literal },
+      { role: "assistant", content: literal, meta: { systemNotice: "stream-error" } },
+      { role: "assistant", content: literal, meta: { systemNotice: "stream-error" } },
+    ];
+    const original = structuredClone(rows);
+    const plain = genericToModelMessages(rows, "openai");
+    const options = { useOpenAIResponsesAliases: true };
+    const request = genericToModelMessages(rows, "openai", options);
+    expect(request).toEqual([
+      { role: "user", content: [{ type: "text", text: literal }] },
+      { role: "assistant", content: [
+        { type: "text", text: "tool_search" },
+        { type: "tool-call", toolCallId: "t", toolName: literal, input: { query: literal } },
+      ] },
+      { role: "tool", content: [
+        { type: "tool-result", toolCallId: "t", toolName: literal, output: { type: "text", value: "tool_search" } },
+      ] },
+      { role: "assistant", content: [
+        { type: "text", text: "tool_search" },
+        { type: "text", text: "\n\ntool_search" },
+        { type: "text", text: "\n\ntool_search" },
+      ] },
+    ]);
+    const next = genericToModelMessages([...rows, { role: "user", content: "next" }], "openai", options);
+    expect(JSON.stringify(next.slice(0, request.length))).toBe(JSON.stringify(request));
+    expect(genericToModelMessages(rows, "openai")).toEqual(plain);
+    expect(rows).toEqual(original);
+  });
+
+  it("uses the same tool alias for the result and its detached error image", () => {
+    const out = genericToModelMessages([{
+      role: "tool_result", toolUseId: "t", toolName: "tool_search", content: "ave_tool_search",
+      isError: true, image: { data: "QUJD", mimeType: "image/png", bytes: 3 },
+    }], "openai", { useOpenAIResponsesAliases: true, toolResultImageWire: "native" });
+    expect(out[0]).toMatchObject({ role: "tool", content: [
+      { toolName: "ave_tool_search", output: { type: "error-text", value: "tool_search" } },
+    ] });
+    expect(out[1]).toMatchObject({ role: "user", content: [
+      { type: "text", text: expect.stringContaining('tool "ave_tool_search"') },
+      { type: "file", data: "QUJD" },
+    ] });
+  });
+});
+
 describe("genericToModelMessages — tool_result image (view_image)", () => {
   const imageMsg: GenericMessage = {
     role: "tool_result",

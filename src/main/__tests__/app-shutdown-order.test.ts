@@ -1133,9 +1133,9 @@ describe("shutdown hooks", () => {
   it("ends the packet watch of a container start check at quit", async () => {
     vi.resetModules();
     const { runShutdownHooks } = await configuredShutdown();
-    const { answerBeforeWatchEnds } = await import("../../permissions/mxc-start-watch.js");
+    const { checkBootStart } = await import("../../permissions/mxc-start-watch.js");
     let signal: AbortSignal | undefined;
-    await answerBeforeWatchEnds(async (early) => {
+    await checkBootStart(async (early) => {
       signal = early.signal;
       return { state: "available", windowsBuild: null };
     });

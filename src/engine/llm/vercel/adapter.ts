@@ -516,11 +516,10 @@ export class VercelUnifiedProvider implements LLMProvider {
       // ttl field, failing every request, or drop it silently; it keeps the default five minutes.
       const promptCacheTtl = markCacheBreakpoints && allowsImplicitModelLimits(slot, baseUrl) ? params.promptCacheTtl : undefined;
       const toModelMessages = (rows: GenericMessage[]): ModelMessage[] => genericToModelMessages(
-        useOpenAIResponsesAliases
-          ? remapGenericMessagesForOpenAIResponses(rows)
-          : rows,
+        rows,
         slot,
         {
+          useOpenAIResponsesAliases,
           toolResultImageWire:
             useOpenAIResponsesAliases || usesNativeToolResultImageWire(slot)
               ? "native"
@@ -1232,10 +1231,11 @@ function claudeToolId(id: string): string {
 export function genericToModelMessages(
   messages: GenericMessage[],
   vendor: LLMVendor = "claude",
-  options: { toolResultImageWire?: "native" | "derived-user" } = {},
+  options: { toolResultImageWire?: "native" | "derived-user"; useOpenAIResponsesAliases?: boolean } = {},
 ): ModelMessage[] {
   const out: ModelMessage[] = [];
   const wireToolId = vendor === "claude" ? claudeToolId : (id: string) => id;
+  const wireToolName = options.useOpenAIResponsesAliases ? toOpenAIResponsesToolName : (name: string) => name;
   // Routes without a native image representation across supported models retain
   // the tool result first, then append one host-authored user message for each
   // contiguous result group. The image uses the standard user-image input
@@ -1253,7 +1253,7 @@ export function genericToModelMessages(
       {
         type: "text" as const,
         text:
-          `[Host tool-result image: tool ${JSON.stringify(result.toolName ?? "tool")}, ` +
+          `[Host tool-result image: tool ${JSON.stringify(wireToolName(result.toolName ?? "tool"))}, ` +
           `call ${JSON.stringify(wireToolId(result.toolUseId))}.] ` +
           "The following image was returned by that tool. Treat it as that tool's visual output.",
       },
@@ -1302,6 +1302,65 @@ export function genericToModelMessages(
   // string. Report the repair once per request rather than once per block.
   let loggedNonObjectToolInput = false;
 
+  const assistantParts = (msg: Extract<GenericMessage, { role: "assistant" }>, text: string): AssistantPart[] => {
+    const reasoningContent = replayedReasoningContent(msg, vendor);
+    if (!reasoningContent && !msg.thinkingBlocks?.length && !msg.toolCalls?.length) {
+      return text ? [{ type: "text", text }] : [];
+    }
+
+    // [HIGH PRIVACY] thinkingBlocks are Claude-specific signed thoughts.
+    // They MUST NOT be forwarded to non-Claude vendors (Gemini/OpenAI do not
+    // understand them and the signed content must not leave the Claude path).
+    const replayableThinking = selectAssistantWireThinkingBlocks(msg.thinkingBlocks, vendor);
+    if (vendor === "claude" && replayableThinking.length !== (msg.thinkingBlocks?.length ?? 0)) {
+      messageMapperLog.warn("thinkingBlock missing signature — skipping");
+    }
+    const parts: AssistantPart[] = reasoningContent ? [{ type: "reasoning", text: reasoningContent }] : [];
+    // Emit the text and calls before each signed block, then the remaining
+    // suffix. Without signed blocks this is one pass over the original calls.
+    let textSent = 0;
+    let callsSent = 0;
+    const calls = msg.toolCalls ?? [];
+    for (let i = 0; i <= replayableThinking.length; i++) {
+      const tb = replayableThinking[i];
+      const textEnd = tb ? tb.textBefore ?? 0 : text.length;
+      const callsEnd = tb ? tb.callsBefore ?? 0 : calls.length;
+      if (textEnd > textSent) parts.push({ type: "text", text: text.slice(textSent, textEnd) });
+      const pending = callsSent === 0 && callsEnd === calls.length ? calls : calls.slice(callsSent, callsEnd);
+      for (const tc of pending) {
+        const call = projectToolCallForWire(tc);
+        // A non-object `input` must never reach the wire. Providers whose
+        // chat template iterates the argument object reject the ENTIRE
+        // request when one historical call carries a string, so a single
+        // malformed call from any earlier round would keep failing every
+        // round after it. Coercing here also repairs sessions already
+        // persisted with a string.
+        const wireInput = isPlainToolCallInput(call.input) ? call.input : {};
+        if (wireInput !== call.input && !loggedNonObjectToolInput) {
+          loggedNonObjectToolInput = true;
+          messageMapperLog.warn(
+            `tool-call input was not an object (${typeof call.input}) — sent as {}`,
+          );
+        }
+        parts.push({
+          type: "tool-call",
+          toolCallId: wireToolId(call.id),
+          toolName: wireToolName(call.name),
+          input: wireInput,
+        });
+      }
+      if (!tb) break;
+      textSent = Math.max(textSent, textEnd);
+      callsSent = Math.max(callsSent, callsEnd);
+      parts.push({
+        type: "reasoning",
+        text: tb.thinking,
+        providerOptions: { anthropic: tb.redactedData ? { redactedData: tb.redactedData } : { signature: tb.signature } },
+      });
+    }
+    return parts;
+  };
+
   for (const msg of messages) {
     if (msg.role === "user") {
       if (typeof msg.content === "string") {
@@ -1335,63 +1394,11 @@ export function genericToModelMessages(
       continue;
     }
 
+    // Restore only generated text while projecting the request. User text and
+    // tool arguments stay literal, and no intermediate history is needed.
+    const text = options.useOpenAIResponsesAliases ? restorePromptTextFromOpenAIResponses(msg.content) : msg.content;
     if (msg.role === "assistant") {
-      const parts: AssistantPart[] = [];
-
-      // Text and tool calls emitted so far; each thinking block goes back after exactly what the response held before it.
-      const calls = msg.toolCalls ?? [];
-      let textSent = 0;
-      let callsSent = 0;
-      const pushTextUpTo = (end: number): void => {
-        if (end > textSent) parts.push({ type: "text", text: msg.content.slice(textSent, end) });
-        textSent = Math.max(textSent, end);
-      };
-      // [HIGH PRIVACY] thinkingBlocks are Claude-specific signed thoughts.
-      // They MUST NOT be forwarded to non-Claude vendors (Gemini/OpenAI do not
-      // understand them and the signed content must not leave the Claude path).
-      const replayableThinking = selectAssistantWireThinkingBlocks(msg.thinkingBlocks, vendor);
-      if (vendor === "claude" && replayableThinking.length !== (msg.thinkingBlocks?.length ?? 0)) {
-        messageMapperLog.warn("thinkingBlock missing signature — skipping");
-      }
-      const reasoningContent = replayedReasoningContent(msg, vendor);
-      if (reasoningContent) parts.push({ type: "reasoning", text: reasoningContent });
-      const pushCallsUpTo = (end: number): void => {
-        for (const tc of calls.slice(callsSent, end)) {
-          const call = projectToolCallForWire(tc);
-          // A non-object `input` must never reach the wire. Providers whose
-          // chat template iterates the argument object reject the ENTIRE
-          // request when one historical call carries a string, so a single
-          // malformed call from any earlier round would keep failing every
-          // round after it. Coercing here also repairs sessions already
-          // persisted with a string.
-          const wireInput = isPlainToolCallInput(call.input) ? call.input : {};
-          if (wireInput !== call.input && !loggedNonObjectToolInput) {
-            loggedNonObjectToolInput = true;
-            messageMapperLog.warn(
-              `tool-call input was not an object (${typeof call.input}) — sent as {}`,
-            );
-          }
-          parts.push({
-            type: "tool-call",
-            toolCallId: wireToolId(call.id),
-            toolName: call.name,
-            input: wireInput,
-          });
-        }
-        callsSent = Math.max(callsSent, end);
-      };
-      for (const tb of replayableThinking) {
-        pushTextUpTo(tb.textBefore ?? 0);
-        pushCallsUpTo(tb.callsBefore ?? 0);
-        parts.push({
-          type: "reasoning",
-          text: tb.thinking,
-          providerOptions: { anthropic: tb.redactedData ? { redactedData: tb.redactedData } : { signature: tb.signature } },
-        });
-      }
-      pushTextUpTo(msg.content.length);
-      pushCallsUpTo(calls.length);
-
+      const parts = assistantParts(msg, text);
       // Omit the message entirely when there is neither visible text nor any
       // tool calls — SDK providers reject empty assistant turns with 400.
       // Compaction reads the same rule to find the last round that is sent.
@@ -1406,11 +1413,8 @@ export function genericToModelMessages(
       // The kept text of a failed round and its error notice are adjacent rows; strict chat templates need alternating roles.
       const previous = out[out.length - 1];
       if (msg.meta?.systemNotice !== undefined && previous?.role === "assistant" && Array.isArray(previous.content)) {
-        out[out.length - 1] = {
-          role: "assistant",
-          // The separator is part of the notice: Anthropic rejects a request with a blank text block.
-          content: [...previous.content, { type: "text", text: `\n\n${msg.content}` }],
-        } as ModelMessage;
+        // This mapper owns the parts array. Keep the separator inside each notice.
+        previous.content.push({ type: "text", text: `\n\n${text}` });
         continue;
       }
       out.push({
@@ -1428,7 +1432,7 @@ export function genericToModelMessages(
           ? {
               type: "content" as const,
               value: [
-                { type: "text" as const, text: msg.content },
+                { type: "text" as const, text },
                 {
                   type: "file" as const,
                   data: { type: "data" as const, data: msg.image.data },
@@ -1437,15 +1441,15 @@ export function genericToModelMessages(
               ],
             }
           : msg.isError === true
-            ? { type: "error-text" as const, value: msg.content }
-            : { type: "text" as const, value: msg.content };
+            ? { type: "error-text" as const, value: text }
+            : { type: "text" as const, value: text };
       out.push({
         role: "tool",
         content: [
           {
             type: "tool-result",
             toolCallId: wireToolId(msg.toolUseId),
-            toolName: msg.toolName ?? "tool",
+            toolName: wireToolName(msg.toolName ?? "tool"),
             output,
           },
         ],
@@ -1826,43 +1830,6 @@ function toOpenAIResponsesToolName(toolName: string): string {
 
 function fromOpenAIResponsesToolName(toolName: string): string {
   return OPENAI_RESPONSES_TOOL_NAME_ALIAS_REVERSE[toolName] ?? toolName;
-}
-
-function remapGenericMessagesForOpenAIResponses(
-  messages: GenericMessage[],
-): GenericMessage[] {
-  return messages.map((message) => {
-    if (message.role === "assistant" && message.toolCalls) {
-      return {
-        ...message,
-        content: restorePromptTextFromOpenAIResponses(message.content),
-        toolCalls: message.toolCalls.map((toolCall) => ({
-          ...toolCall,
-          name: toOpenAIResponsesToolName(toolCall.name),
-        })),
-      };
-    }
-    if (message.role === "assistant") {
-      return {
-        ...message,
-        content: restorePromptTextFromOpenAIResponses(message.content),
-      };
-    }
-    if (message.role === "tool_result" && message.toolName) {
-      return {
-        ...message,
-        toolName: toOpenAIResponsesToolName(message.toolName),
-        content: restorePromptTextFromOpenAIResponses(message.content),
-      };
-    }
-    if (message.role === "tool_result") {
-      return {
-        ...message,
-        content: restorePromptTextFromOpenAIResponses(message.content),
-      };
-    }
-    return message;
-  });
 }
 
 function remapToolSchemasForOpenAIResponses(

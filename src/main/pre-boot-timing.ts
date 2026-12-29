@@ -1,4 +1,6 @@
-type PreBootPhase = "desktop-entry" | "main-module-evaluated" | "when-ready-resolved" | "boot-starting";
+export type StartStep = "browser download policy" | "main window" | "splash page" | "native modules" | "instance lock" | "system language" | "first drive query" | "host boot";
+
+type PreBootPhase = StartStep | "desktop-entry" | "main-module-evaluated" | "when-ready-resolved" | "native-modules-ready" | "certificates-ready" | "boot-starting";
 
 let entryClock: { monotonic: bigint; epoch: number } | undefined;
 const marks: { phase: PreBootPhase; monotonic: bigint }[] = [];

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hash } from "node:crypto";
 import * as fsPromises from "node:fs/promises";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
 import { extractSearchableContent } from "../session-repository.js";
-import { appendJsonlRecords, turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+import { appendJsonlRecords, orderToolResultRows, turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const memoryLogInfo = vi.hoisted(() => vi.fn());
@@ -118,6 +119,18 @@ describe("appendSessionProgress", () => {
     expect(await mm.sessions.appendSessionProgress(SESSION, history)).toBe("unchanged");
   });
 
+  it("keeps duplicate and unknown results stable within each group without mutating stored rows", () => {
+    const second = { ...result1, toolUseId: "call-2" };
+    const duplicate = { ...result1, content: "another result" };
+    const unknown = { ...result1, toolUseId: "unknown" };
+    const missing = { role: "tool_result" };
+    const parallel = { role: "assistant", toolCalls: [{ id: "call-1" }, { id: "call-2" }] };
+    const stored = Object.freeze([round1, result1, parallel, second, unknown, result1, duplicate, missing, round2, second]);
+    const ordered = orderToolResultRows(stored);
+    expect(ordered).toEqual([round1, result1, parallel, result1, duplicate, second, unknown, missing, round2, second]);
+    expect(orderToolResultRows(ordered)).toEqual(ordered);
+  });
+
   it("rewrites an open tool tail when an existing result was removed", async () => {
     const assistant = row("parallel", { role: "assistant", content: "", toolCalls: [
       { id: "call-1", name: "read_file", input: {} },
@@ -162,6 +175,23 @@ describe("appendSessionProgress", () => {
 });
 
 describe("torn final line", () => {
+  it("binds append evidence to the exact repaired UTF-8 bytes", async () => {
+    const path = join(dir, "observed.jsonl");
+    const fragment = '{"role":"assi';
+    writeFileSync(path, fragment);
+    const observe = vi.fn();
+    const state = await appendJsonlRecords(path, [user, round1], { existingOnly: true, observe });
+    const appended = `\n${JSON.stringify(user)}\n${JSON.stringify(round1)}\n`;
+    const bytes = Buffer.from(fragment + appended);
+    expect(readFileSync(path)).toEqual(bytes);
+    expect(state.size).toBe(bytes.length);
+    expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      before: expect.objectContaining({ size: BigInt(Buffer.byteLength(fragment)) }),
+      after: expect.objectContaining({ size: BigInt(bytes.length) }),
+      hash: hash("sha256", appended),
+    }));
+  });
+
   it("skips a half-written last line on load and terminates it before the next append", async () => {
     await mm.sessions.saveSession(SESSION, [user, round1]);
     appendFileSync(transcriptPath(), '{"role":"tool_result","toolUseId":"call-1","con');

@@ -36,6 +36,7 @@ import {
   entryHoldsActive,
   expandedParentIds,
   groupProjectRows,
+  indexTreeSessions,
   nestSessionEntries,
   rememberSessionBranch,
   selectedTreeSessionId,
@@ -442,11 +443,6 @@ export function belongsToProject(root: string | undefined, project: ProjectIdent
   return !projects.some((each) => !each.isDefault && projectRootEquals(each.projectRoot, root));
 }
 
-/** The conversations one project's list nests over. */
-export function projectSessions(sessions: readonly SessionSummary[], project: ProjectIdentity, projects: readonly ProjectIdentity[]): SessionSummary[] {
-  return sessions.filter((session) => belongsToProject(session.projectRoot, project, projects));
-}
-
 const BUCKET_LABEL_KEYS: Record<TreeBucket, string> = {
   pinned: "sidebar.treePinned",
   recent: "sidebar.treeRecent",
@@ -495,6 +491,7 @@ export interface ProjectTreeProps {
   sessionBranches?: readonly [SessionBranches, Dispatch<SetStateAction<SessionBranches>>];
   addFlow: SidebarAddFlow;
   sessions: SessionSummary[];
+  sessionIndex?: ReturnType<typeof indexTreeSessions>;
   /** Main answered the first session query: the rows before it are a loading list, the first ones after it restored. */
   sessionsLoaded: boolean;
   hiddenRoots?: Record<string, number>;
@@ -567,6 +564,7 @@ export function ProjectTree({
   sessionBranches,
   addFlow,
   sessions,
+  sessionIndex = indexTreeSessions(projects, sessions),
   sessionsLoaded,
   hiddenRoots = {},
   hasArchived = false,
@@ -629,24 +627,26 @@ export function ProjectTree({
 
   const isSessionPinned = (sessionId: string) => Boolean(isSessionStarred?.(sessionId));
   const isSessionArchived = (session: SessionSummary) => Boolean(session.archivedAt);
-  const paneSurfaceOf = (session: SessionSummary) => session.family === "side-chat"
-    ? surfaces.find((surface) => surface.tabId === session.paneTabId && surface.boundSessionIds.includes(session.id))
-    : undefined;
+  const { roots, sessionsOf, paneChats } = sessionIndex;
+  const panes = paneChats.size ? new Map(surfaces.map((surface) => [surface.tabId, surface])) : undefined;
+  const paneSurfaceOf = (session: SessionSummary) => {
+    if (session.family !== "side-chat" || session.paneTabId === undefined) return undefined;
+    const surface = panes?.get(session.paneTabId);
+    return surface?.boundSessionIds.includes(session.id) ? surface.tabId : undefined;
+  };
   const hasArchivedSessions = hasArchived || sessions.some(isSessionArchived);
   const paneSessionEntries = new Map<string, Extract<TreeEntry, { kind: "session" }>>();
-  const sessionRoot = new Map(sessions.map((session) => [session.id, session.projectRoot]));
-  const surfaceRoot = (surface: SidebarSurface) => surface.projectRoot ?? (surface.sessionId ? sessionRoot.get(surface.sessionId) : undefined);
+  const surfaceRoot = (surface: SidebarSurface) => surface.projectRoot ?? (surface.sessionId ? roots.get(surface.sessionId) : undefined);
   const visibleTabs = visibleSurfaceIds && new Set(visibleSurfaceIds);
   const visibleSurfaces = visibleTabs ? surfaces.filter((surface) => visibleTabs.has(surface.tabId)) : surfaces;
-  const sessionsOf = selectedProject ? undefined : groupProjectRows(projects, sessions, (session) => session.projectRoot);
-  const surfacesOf = selectedProject ? undefined : groupProjectRows(projects, visibleSurfaces, surfaceRoot);
+  const surfacesOf = groupProjectRows(projects, visibleSurfaces, surfaceRoot);
   const now = Date.now();
   const entriesOf = (project: ProjectIdentity): TreeEntry[] => nestSessionEntries(treeEntries({
-    sessions: sessionsOf ? sessionsOf(project) : projectSessions(sessions, project, projects),
-    surfaces: surfacesOf ? surfacesOf(project) : visibleSurfaces.filter((surface) => belongsToProject(surfaceRoot(surface), project, projects)),
+    sessions: sessionsOf(project),
+    surfaces: surfacesOf(project),
     isPinned: isSessionPinned,
     surfaceAt: (tabId) => surfaceUsedAt(tabId, now),
-  }), { paneSurfaceOf: (session) => paneSurfaceOf(session)?.tabId }).filter((entry) => {
+  }), { paneSurfaceOf }).filter((entry) => {
     if (entry.kind !== "session" || !paneSurfaceOf(entry.session)) return true;
     paneSessionEntries.set(entry.session.id, entry);
     return false;
@@ -692,9 +692,11 @@ export function ProjectTree({
   const keepsRow = (entry: TreeEntry) => entry.kind === "session"
     ? entry.session.id === selectedId || Boolean(openSessionIds?.has(entry.session.id)) || isActive(entry.session.id)
     : Boolean(isSurfaceVisible?.(entry.surface.tabId)) || attention.has(entry.surface.tabId) || exitedTerminals.has(entry.surface.tabId);
+  // Bindings determine which entries are nested, but their order follows the session list, not the tree's recency sort.
+  const paneRows = (tabId: string) => paneChats.get(tabId)?.map((chat) => paneSessionEntries.get(chat.id)).filter((row) => row !== undefined) ?? [];
   const rowsBelow = (entry: TreeEntry): readonly TreeEntry[] => entry.kind === "session"
     ? entry.children ?? []
-    : sessions.flatMap((each) => paneSurfaceOf(each)?.tabId === entry.surface.tabId ? [paneSessionEntries.get(each.id)].filter((pane) => pane !== undefined) : []);
+    : paneRows(entry.surface.tabId);
   // A branch opens for what is selected, running or shown below it: a sub-agent, a page or terminal, or a chat in one of those.
   const surfaceShown = (tabId: string) => Boolean(isSurfaceVisible?.(tabId));
   const branchExpanded = (entry: Extract<TreeEntry, { kind: "session" }>) =>
@@ -709,9 +711,7 @@ export function ProjectTree({
         for (const child of entry.children ?? []) emit(child, entryLevel + 1);
       }
       if (entry.kind !== "surface") return;
-      for (const session of sessions.filter((each) => paneSurfaceOf(each)?.tabId === entry.surface.tabId)) {
-        const paneEntry = paneSessionEntries.get(session.id);
-        if (!paneEntry) continue;
+      for (const paneEntry of paneRows(entry.surface.tabId)) {
         lines.push({ type: "pane-chat", key: paneEntry.key, entry: paneEntry, level: entryLevel + 1 });
         if (branchExpanded(paneEntry)) {
           for (const child of paneEntry.children ?? []) emit(child, entryLevel + 2);
@@ -897,9 +897,11 @@ export function ProjectTree({
         return session.workBoardItemId === undefined
           ? undefined
           : () => onOpenWorkBoardItem?.(session.workBoardItemId!);
-      case "side-chat":
-        if (paneSurfaceOf(session)) return () => onOpenPaneChat?.(session.paneTabId!);
+      case "side-chat": {
+        const pane = paneSurfaceOf(session);
+        if (pane) return () => onOpenPaneChat?.(pane);
         return () => onOpenSideChat?.(session.id, session.originSessionId);
+      }
     }
   };
 

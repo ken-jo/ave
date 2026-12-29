@@ -38,6 +38,7 @@ export function surfaceTabIdOfKey(key: string): string | null {
 
 /** Count collapsed groups too, without scanning every row once per project. Unlisted roots belong to the default project. */
 export function groupProjectRows<T>(projects: readonly ProjectIdentity[], rows: readonly T[], rootOf: (row: T) => string | undefined) {
+  if (!rows.length) return () => rows;
   const named = new Map<string, T[]>();
   for (const project of projects) {
     const key = projectRootKey(project.projectRoot);
@@ -51,7 +52,8 @@ export function groupProjectRows<T>(projects: readonly ProjectIdentity[], rows: 
   return (project: ProjectIdentity): readonly T[] => {
     const key = projectRootKey(project.projectRoot);
     const group = named.get(key ?? "");
-    if (!project.isDefault) return group ?? [];
+    // A selected project can arrive before the open-project list includes it.
+    if (!project.isDefault) return group ?? (key ? rows.filter((row) => projectRootKey(rootOf(row)) === key) : []);
     if (!group) return unassigned;
     // A named alias of the default root also appears in the default group, in input order.
     return rows.filter((row) => {
@@ -59,6 +61,20 @@ export function groupProjectRows<T>(projects: readonly ProjectIdentity[], rows: 
       return root === key || !root || !named.has(root);
     });
   };
+}
+
+/** The rail and the tree nest the same rows. Keep only list-derived data here: bindings and recency change independently. */
+export function indexTreeSessions(projects: readonly ProjectIdentity[], sessions: readonly SessionSummary[]) {
+  const roots = new Map<string, string | undefined>();
+  const paneChats = new Map<string, SessionSummary[]>();
+  for (const session of sessions) {
+    roots.set(session.id, session.projectRoot);
+    if (session.family !== "side-chat" || session.paneTabId === undefined) continue;
+    const chats = paneChats.get(session.paneTabId);
+    if (chats) chats.push(session);
+    else paneChats.set(session.paneTabId, [session]);
+  }
+  return { roots, paneChats, sessionsOf: groupProjectRows(projects, sessions, (session) => session.projectRoot) };
 }
 
 function sessionTime(session: SessionSummary): number {
@@ -223,16 +239,17 @@ export function selectedTreeSessionId(activeSubAgentSessionId: string | undefine
 
 /** Whether a listed conversation has rows below it, by the parent rules `nestSessionEntries` nests with and the expander's
  * `hasChildren`: a sub-agent it started, or a page or terminal it created, its sub-agent created, or its panel holds. It leaves
- * out the tree's same-project and cycle checks, so it errs toward yes; pass the rows the tree nests over (`projectSessions`). */
+ * out the tree's same-project and cycle checks, so it errs toward yes; pass the rows the tree nests over (`sessionsOf`). */
 export function sessionHasRowsBelow(
   id: string,
   sessions: readonly SessionSummary[],
   surfaces: readonly Pick<SidebarSurface, "creator" | "panelOwner">[],
 ): boolean {
+  if (!sessions.some((session) => session.id === id)) return false;
+  if (sessions.some((session) => session.id === id ? session.hasChildren === true : subAgentOriginId(session) === id)) return true;
+  if (!surfaces.length) return false;
   const listed = new Set(sessions.map((session) => session.id));
-  if (!listed.has(id)) return false;
-  return sessions.some((session) => session.id === id ? session.hasChildren === true : subAgentOriginId(session) === id)
-    || surfaces.some((surface) => surfaceParentSessionId(surface, (each) => listed.has(each)) === id);
+  return surfaces.some((surface) => surfaceParentSessionId(surface, (each) => listed.has(each)) === id);
 }
 
 /** The parents main reads children for: the selection first, then open branches, newest first, within main's bound. */

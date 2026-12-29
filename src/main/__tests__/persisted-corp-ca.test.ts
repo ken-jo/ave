@@ -26,7 +26,6 @@ import { readPersistedCorpCaConfigSync } from "../persisted-corp-ca.js";
 import {
   readPersistedSystemBooleanSync,
   readPersistedSystemSectionSync,
-  readPersistedSystemStringSync,
 } from "../persisted-settings-sync.js";
 import { DEFAULT_CORP_CA_COMMON_NAME } from "../../shared/corp-ca-common-name.js";
 import { SettingsService } from "../../data/settings-store.js";
@@ -41,6 +40,21 @@ describe("readPersistedCorpCaConfigSync", () => {
 
   afterEach(async () => {
     await cleanupTmpDir(userDataPath);
+  });
+
+  it("reads a single settings snapshot per trust policy without reusing it on the next read", () => {
+    const system = { corpCaEnabled: false, corpCaCommonName: "Example Root", corpCaDebugLog: true };
+    writeSettingsFile(userDataPath, { system });
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const first = readPersistedCorpCaConfigSync(userDataPath, {});
+      expect(first).toEqual({ enabled: false, commonName: "Example Root", debugLog: true });
+      expect(parse.mock.calls.filter(([input]) => input === JSON.stringify({ system }))).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+    }
+    writeSettingsFile(userDataPath, { system: { corpCaCommonName: "Replacement Root" } });
+    expect(readPersistedCorpCaConfigSync(userDataPath, {}).commonName).toBe("Replacement Root");
   });
 
   it("reads back what the Settings UI wrote", async () => {
@@ -120,13 +134,13 @@ describe("persisted settings sync readers", () => {
   it("ignores a value of the wrong type", () => {
     write('{"system": {"corpCaEnabled": "false", "corpCaCommonName": 42}}');
     expect(readPersistedSystemBooleanSync(userDataPath, "corpCaEnabled")).toBeUndefined();
-    expect(readPersistedSystemStringSync(userDataPath, "corpCaCommonName")).toBeUndefined();
+    expect(readPersistedCorpCaConfigSync(userDataPath, {}).commonName).toBe(DEFAULT_CORP_CA_COMMON_NAME);
   });
 
   it("treats a blank string as a field left to the default", () => {
     write('{"system": {"corpCaCommonName": "   "}}');
-    expect(readPersistedSystemStringSync(userDataPath, "corpCaCommonName")).toBeUndefined();
+    expect(readPersistedCorpCaConfigSync(userDataPath, {}).commonName).toBe(DEFAULT_CORP_CA_COMMON_NAME);
     write('{"system": {"corpCaCommonName": "  Acme Root CA  "}}');
-    expect(readPersistedSystemStringSync(userDataPath, "corpCaCommonName")).toBe("Acme Root CA");
+    expect(readPersistedCorpCaConfigSync(userDataPath, {}).commonName).toBe("Acme Root CA");
   });
 });

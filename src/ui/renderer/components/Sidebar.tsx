@@ -41,8 +41,8 @@ import { PlateList, plateRow } from "./sidebar/SelectionPlate.js";
 import { ProjectMark, ProjectMenu, type ProjectMenuModel } from "./sidebar/ProjectMenu.js";
 import { ProjectPicker } from "./sidebar/ProjectPicker.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
-import { belongsToProject, ProjectTree, projectSessions, type ConversationRowActions, type ProjectRowActions, type SidebarAddFlow } from "./sidebar/ProjectTree.js";
-import { rememberSessionBranch, selectedTreeSessionId, sessionHasRowsBelow, type SessionBranches } from "./sidebar/project-tree-model.js";
+import { belongsToProject, ProjectTree, type ConversationRowActions, type ProjectRowActions, type SidebarAddFlow } from "./sidebar/ProjectTree.js";
+import { indexTreeSessions, rememberSessionBranch, selectedTreeSessionId, sessionHasRowsBelow, type SessionBranches } from "./sidebar/project-tree-model.js";
 import type { InlineViewKey } from "../../../shared/view-key.js";
 import type { PluginCardSummary, PluginUiExtension } from "../types.js";
 import type { SessionSummary } from "../hooks/use-sessions.js";
@@ -784,10 +784,10 @@ export function Sidebar({
 }: SidebarProps) {
   const { t } = useTranslation();
   const searchHint = useShortcutHint("app.search") ?? "";
-  const sessionIds = useMemo(() => new Set(sessions.map((session) => session.id)), [sessions]);
-  const { surfaces, bindingsLoaded } = useSidebarItems(mainSurfaces, chatGroupIds, browserTabs, sessionIds);
   const allProjects = projectSelection?.kind === "all";
   const allProjectList = useMemo(() => projects ?? [], [projects]);
+  const sessionIndex = useMemo(() => indexTreeSessions(allProjectList, sessions), [allProjectList, sessions]);
+  const { surfaces, bindingsLoaded } = useSidebarItems(mainSurfaces, chatGroupIds, browserTabs, sessionIndex.roots);
   // Nothing is named until the selection has loaded: "전체 프로젝트" before then would claim a choice nobody made.
   const shownName = selectedProject ? projectName(selectedProject) : allProjects ? t("sidebar.allProjects") : "";
   const resizable = !collapsed && Boolean(onWidthChange && onWidthCommit);
@@ -805,9 +805,9 @@ export function Sidebar({
   const conversationSurfaceVisible = activeView === "home";
   const selectedSessionId = selectedTreeSessionId(activeSubAgentSessionId, conversationSurfaceVisible, currentSessionId);
   // Judged over the rows the tree nests it with: its project's list.
-  const selectedRoot = sessions.find((session) => session.id === selectedSessionId)?.projectRoot;
+  const selectedRoot = selectedSessionId === undefined ? undefined : sessionIndex.roots.get(selectedSessionId);
   const treeProject = selectedProject ?? allProjectList.find((project) => belongsToProject(selectedRoot, project, allProjectList));
-  const treeSessions = treeProject ? projectSessions(sessions, treeProject, allProjectList) : sessions;
+  const treeSessions = treeProject ? sessionIndex.sessionsOf(treeProject) : sessions;
   const selectedHasChildren = selectedSessionId !== undefined && sessionHasRowsBelow(selectedSessionId, treeSessions, surfaces);
   useEffect(() => {
     if (selectedSessionId === undefined || !selectedHasChildren) return;
@@ -1342,6 +1342,7 @@ export function Sidebar({
                   sessionBranches={sessionBranches}
                   addFlow={addFlow}
                   sessions={sessions}
+                  sessionIndex={sessionIndex}
                   sessionsLoaded={sessionsLoaded}
                   hiddenRoots={hiddenRoots}
                   hasArchived={hasArchived}
