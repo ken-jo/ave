@@ -41,6 +41,23 @@ const RETRY_TITLE = "다시 시도 (깊이: high)";
 const EDIT_TITLE = "편집"; // chatView.editButtonTitle
 const RETURN_HERE_TITLE = "여기로 되돌아가기"; // chatView.returnHereButtonTitle
 
+it("updates the expanded work message after replacing equal-length text with a matching fingerprint", () => {
+  const prompt = userEntry("plan");
+  const group = toolGroup();
+  const answer = assistant("finished");
+  const show = (text: string) => (
+    <TooltipProvider>
+      <TranscriptRenderer entries={[prompt, assistant(text, { phase: "work" }), group, answer]}
+        streaming={false} currentSessionId="s" processingDisplayLevel="full" workGroupsForceOpen />
+    </TooltipProvider>
+  );
+  const view = render(show("02z777m"));
+  expect(view.getByText("02z777m")).toBeVisible();
+  view.rerender(show("0muarvc"));
+  expect(view.getByText("0muarvc")).toBeVisible();
+  expect(view.queryByText("02z777m")).toBeNull();
+});
+
 it("updates notices independently of cached messages and keeps actions current across streaming", () => {
   const controls = vi.spyOn(sentMessage, "sentMessageControls");
   onTestFinished(() => controls.mockRestore());

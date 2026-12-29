@@ -3,10 +3,9 @@ import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import {
   textRevision,
   valueRevision,
-  toolGroupRevision,
-  entryRenderRevision,
   bottomFollowSignature,
 } from "../utils/chat-entry-revision.js";
+import { toolGroupRevision, entryRenderRevision } from "./transcript-revision-reference.js";
 
 type ToolGroupEntry = Extract<ChatEntry, { kind: "tool_group" }>;
 

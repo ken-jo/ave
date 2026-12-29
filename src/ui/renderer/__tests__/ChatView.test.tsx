@@ -13,6 +13,7 @@ import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
 import { t } from "../../../i18n/runtime.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import { bindTranscriptSelection, TranscriptSelection } from "../state/transcript-selection.js";
+import * as transcriptWindow from "../hooks/use-transcript-window.js";
 
 function installDeterministicScrollMetrics(initialScrollHeight = 2400, clientHeight = 600) {
   const descriptors = {
@@ -61,6 +62,34 @@ function installDeterministicScrollMetrics(initialScrollHeight = 2400, clientHei
 }
 
 describe("ChatView", () => {
+  it("keeps the mounted transcript idle during draft edits", async () => {
+    const sessionId = "sess-typing";
+    const { container } = await renderApp({
+      hasApiKey: true,
+      history: {
+        sessionId,
+        messages: [
+          { index: 0, role: "user", content: "First question" },
+          { index: 1, role: "assistant", content: "First reply" },
+        ],
+      },
+      mainActiveState: { mainActiveSessionId: sessionId, mainActiveMode: "resume", updatedAt: "2026-05-16T00:00:00.000Z" },
+    });
+    await waitFor(() => expect(container.textContent).toContain("First reply"));
+    const textarea = container.querySelector("textarea");
+    if (!textarea) throw new Error("Missing composer");
+    const pass = vi.spyOn(transcriptWindow, "useTranscriptWindow");
+    try {
+      for (const value of ["m", "mo", "more", ""]) {
+        fireEvent.change(textarea, { target: { value } });
+        expect(textarea.value).toBe(value);
+      }
+      expect(pass).not.toHaveBeenCalled();
+    } finally {
+      pass.mockRestore();
+    }
+  });
+
   it("mounts without crashing", async () => {
     const { container } = await renderApp();
     expect(container).toBeTruthy();

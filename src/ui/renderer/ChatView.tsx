@@ -966,11 +966,24 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const { records: scheduleRunRecords, runnableRoutineIds } = useScheduleRunRecords(api, currentSessionId, onOpenRoutine !== undefined);
 
   const [transcriptOverlayHost, setTranscriptOverlayHost] = useState<HTMLDivElement | null>(null);
+  // Draft edits rerender this view. Keep the transcript's prop groups stable
+  // so typing alone doesn't trigger a new window measurement and row pass.
+  const transcriptWindow = useMemo(() => windowed
+    ? { viewport: scrollViewportRef, hidden, transfer: api.transcriptTransfer, overlayHost: transcriptOverlayHost }
+    : undefined, [windowed, scrollViewportRef, hidden, api.transcriptTransfer, transcriptOverlayHost]);
+  const transcriptEdit = useMemo(() => ({ editBusy, onEditSave }), [editBusy, onEditSave]);
+  const transcriptSearch = useMemo(
+    () => ({ searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight }),
+    [searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight],
+  );
+  const transcriptActions = useMemo(
+    () => ({ starredMessages, onFork, onReturnHere: handleReturnHere, onToggleStar, onRetryEffort, handleEnterView, handleBranchFrom }),
+    [starredMessages, onFork, handleReturnHere, onToggleStar, onRetryEffort, handleEnterView, handleBranchFrom],
+  );
   const transcriptEntries = (
     <TranscriptRenderer
       view={transcriptView}
-      windowing={windowed
-        ? { viewport: scrollViewportRef, hidden, transfer: api.transcriptTransfer, overlayHost: transcriptOverlayHost } : undefined}
+      windowing={transcriptWindow}
       observeTerminal={!hidden}
       entries={visibleEntries}
       scheduleRunRecords={viewMode ? undefined : scheduleRunRecords}
@@ -980,17 +993,9 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       streaming={streaming}
       currentSessionId={currentSessionId}
       viewMode={viewMode}
-      edit={{ editBusy, onEditSave }}
-      search={{ searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight }}
-      actions={{
-        starredMessages,
-        onFork,
-        onReturnHere: handleReturnHere,
-        onToggleStar,
-        onRetryEffort,
-        handleEnterView,
-        handleBranchFrom,
-      }}
+      edit={transcriptEdit}
+      search={transcriptSearch}
+      actions={transcriptActions}
       turnSummaryByTurnStart={turnSummaryByTurnStart}
       activeVendor={activeVendor}
       showTokenCostBadge={usageAvailable !== false}

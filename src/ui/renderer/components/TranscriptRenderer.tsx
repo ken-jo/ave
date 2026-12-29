@@ -26,7 +26,6 @@ import { highlightText } from "../utils/html-preview.js";
 import { trustOriginLabel } from "../utils/trust-origin-label.js";
 import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatHhMm } from "../../../shared/format-time.js";
-import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { SafetyFilterSummary } from "./SafetyFilterNote.js";
@@ -847,10 +846,11 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           }
         } else if (e.kind === "tool_group") {
           if (cls === "intermediate") {
-            groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
+            // A streamed answer revisits the same immutable tool groups. Use their
+            // identities instead of hashing all prior inputs and results per delta.
+            groupRevisions.push(`tools:${objectRevision(e)}`);
             // A review may arrive in a different turn, outside this group's own entries.
             for (const tool of e.tools) {
-              if (tool.input) groupRevisions.push(`input:${objectRevision(tool.input)}`);
               const review = reviews.get(e)?.get(tool.toolUseId);
               if (review) groupRevisions.push(`review:${objectRevision(review)}`);
             }
@@ -876,7 +876,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         } else if (e.kind === "assistant") {
           if (cls === "intermediate") {
             const starred = !!stars?.has(i);
-            groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred }));
+            groupRevisions.push(`assistant:${objectRevision(e)}:${starred}`);
             if (e.phase === "status" && groupIsActiveTurn) {
               progressLabel = e.text;
             } else if (reveal === i || shouldShowAssistantEntry(e, cls, processingDisplayLevel)) {
@@ -897,7 +897,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           }
         } else if (e.kind === "ask_user_answer") {
           if (isTurnStartEntry(activeEntries[0])) {
-            groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
+            groupRevisions.push(`answer:${objectRevision(e)}`);
             groupEntries.push({
               idx: i,
               node: <AskUserAnswerBubble key={`ask-${i}`} entry={e} />,
@@ -971,7 +971,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                 : hasCleanFinalResponse
             )}
             progressLabel={groupIsActiveTurn ? progressLabel : undefined}
-            revision={[currentSessionId, processingDisplayLevel, groupSearchRevision, ...groupRevisions].join("||")}
+            revision={JSON.stringify([currentSessionId, processingDisplayLevel, searchHighlight, groupSearchRevision, groupRevisions])}
             forceOpen={workGroupsForceOpen || groupHasPermissionReview || groupHasCurrentSearchMatch}
           >
             {groupEntries.map((ge) => (
