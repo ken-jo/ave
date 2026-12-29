@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
+import { forwardCalls } from "../turn/on-demand-tools.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
 import { CALL_TOOL_NAME, ToolRegistry, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
@@ -107,6 +108,24 @@ afterEach(() => { setLocale(previousLocale); });
 const LIST = [CALL_TOOL_NAME, "plain_read", TOOL_SEARCH_TOOL_NAME];
 const callOnDemand = (id: string, name: string, args: Record<string, unknown>) => toolRound(id, CALL_TOOL_NAME, { name, arguments: args });
 const sameList = (provider: RecordingProvider) => expect(new Set(provider.requests.map((request) => request.bytes)).size).toBe(1);
+
+it("only resolves the catalog and history for a forwarded call, once per round", () => {
+  const direct = { id: "direct", name: "plain_read", input: {} };
+  const context = vi.fn(() => ({
+    offered: { loaded: [], heldBack: [], skills: [], definition: () => undefined }, messages: [],
+  }));
+  for (const calls of [[], [direct]]) {
+    const outcome = forwardCalls(calls, context);
+    expect(outcome.calls).toEqual(calls);
+    expect(outcome.calls).not.toBe(calls);
+    expect(outcome.refusals.size + outcome.misfits.size).toBe(0);
+  }
+  expect(context).not.toHaveBeenCalled();
+  const forwarded = { id: "request", name: CALL_TOOL_NAME, input: { name: direct.name } };
+  const mixed = [direct, forwarded, { ...forwarded, id: "second" }];
+  expect(forwardCalls(mixed, context).calls).toEqual(mixed);
+  expect(context).toHaveBeenCalledTimes(1);
+});
 
 describe("a builtin that is held back", () => {
   it("is one line in the system prompt, not a tool of the list", async () => {

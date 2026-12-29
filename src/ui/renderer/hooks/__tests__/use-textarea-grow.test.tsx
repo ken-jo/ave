@@ -58,6 +58,33 @@ describe("useTextareaGrow", () => {
     rerender(<Field text="ab" />);
     expect(field.style.height).toBe("32px");
   });
+
+  it("keeps overflowing edits at the cap without collapsing and measures again when the text fits", () => {
+    let content = 180;
+    scrollHeight.mockImplementation(() => content);
+    const { getByTestId, rerender } = render(<Field text="long" />);
+    const field = getByTestId("field") as HTMLTextAreaElement;
+    field.style.maxHeight = "144px";
+    Object.defineProperty(field, "clientHeight", { value: 144 });
+    const computed = vi.spyOn(window, "getComputedStyle").mockReturnValue({ height: "144px", maxHeight: "144px" } as CSSStyleDeclaration);
+    const heights = vi.spyOn(field.style, "height", "set");
+    try {
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      rerender(<Field text="longer" />);
+      expect(heights).not.toHaveBeenCalled();
+      content = 200;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      rerender(<Field text="longer still" />);
+      expect(heights.mock.calls).toEqual([["200px"]]);
+      scrollHeight.mockImplementation(() => field.style.height === "auto" ? 32 : 144);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      rerender(<Field text="short" />);
+      expect(field.style.height).toBe("32px");
+    } finally {
+      heights.mockRestore();
+      computed.mockRestore();
+    }
+  });
 });
 
 describe("useTextareaGrow — only typing moves", () => {
