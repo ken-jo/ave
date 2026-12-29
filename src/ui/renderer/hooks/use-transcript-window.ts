@@ -168,7 +168,12 @@ export function useTranscriptWindow(
       // An oversized page can leave no shared row. Open its edge next to the page just left.
       if (!state.anchor) {
         state.pinned = state.page === "earlier";
-        state.top = 0;
+        // A jump can reach the later edge before its rows mount. Keep the old
+        // boundary in view if it survived, without pinning the newly loaded end.
+        const edge = state.page === "later" ? state.turns.at(-1)?.entries[0] : undefined;
+        const shared = edge && edge.kind !== "session_resume"
+          ? turns.findLastIndex(turn => turn.entries[0] === edge) : -1;
+        state.top = shared < 0 ? 0 : Math.max(0, state.heights.top(shared + 1) - state.height);
       }
       state.page = undefined;
     }

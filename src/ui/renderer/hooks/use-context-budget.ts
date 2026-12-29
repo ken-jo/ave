@@ -1,22 +1,50 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { hostTpmDefault } from "../../../shared/model-host-policy.js";
 import { getUsableContext } from "../../../shared/context-budget.js";
-import { useTranscriptDerivationEntries } from "./use-transcript-derivation-entries.js";
+import { sharedEntryCount } from "./use-transcript-derivation-entries.js";
 
-const noEntries: ChatEntry[] = [];
-const carrierTokens = new WeakMap<ChatEntry[], number | null>();
+interface ContextUsage {
+  lastCarrier: number;
+  contextCarrierTokens: number | null;
+  completedTurnOutputs: readonly number[];
+}
 
-/** The cost estimate and budget ring share one lookup. A missing carrier differs from a measured zero. */
-export function useContextUsage(entries: ChatEntry[], enabled: boolean) {
-  const usage = useTranscriptDerivationEntries(enabled ? entries : noEntries, ["turn_summary", "context_usage"]);
-  let tokens = carrierTokens.get(usage);
-  if (tokens === undefined) {
-    const latest = usage.findLast(entry => entry.kind === "turn_summary" || entry.kind === "context_usage");
-    tokens = latest ? Math.max(0, latest.tokensIn) : null;
-    carrierTokens.set(usage, tokens);
+const emptyUsage: ContextUsage = { lastCarrier: -1, contextCarrierTokens: null, completedTurnOutputs: [] };
+const usageByEntries = new WeakMap<ChatEntry[], ContextUsage>();
+
+/** Keep only numbers from the last usage-bearing frame. Holding its rows would pin replaced tool results. */
+export function useContextUsage(entries: ChatEntry[], enabled: boolean): ContextUsage {
+  const checked = useRef<ChatEntry[] | null>(null);
+  const before = checked.current;
+  checked.current = enabled ? entries : null;
+  if (!enabled) return emptyUsage;
+  const cached = usageByEntries.get(entries);
+  if (cached) return cached;
+
+  const prefix = before ? sharedEntryCount(before, entries) : 0;
+  const previous = before && usageByEntries.get(before);
+  // An edit before the last carrier may remove a completed turn or correct its token counts.
+  const retained = previous && previous.lastCarrier < prefix ? previous : undefined;
+  const base = retained ?? emptyUsage;
+  let lastCarrier = -1;
+  let contextCarrierTokens = 0;
+  let outputs: number[] | undefined;
+  for (let i = retained ? prefix : 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.kind !== "turn_summary" && entry.kind !== "context_usage") continue;
+    if (entry.kind === "turn_summary") {
+      outputs ??= [...base.completedTurnOutputs];
+      outputs.push(entry.tokensOut);
+    }
+    lastCarrier = i;
+    contextCarrierTokens = Math.max(0, entry.tokensIn);
   }
-  return { usage, contextCarrierTokens: tokens };
+  const usage = lastCarrier < 0 ? base : {
+    lastCarrier, contextCarrierTokens, completedTurnOutputs: outputs ?? base.completedTurnOutputs,
+  };
+  usageByEntries.set(entries, usage);
+  return usage;
 }
 
 /** Use engine-projected usage, including cache tokens, and canonical composed-draft estimates; retain the last carrier

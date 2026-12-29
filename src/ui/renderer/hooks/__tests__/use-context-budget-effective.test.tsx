@@ -4,7 +4,8 @@ import "../../../../../test/renderer/setup.js";
 import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { estimateOutgoingUserMessageTokens } from "../../../../shared/multimodal-token-estimate.js";
-import { useContextBudget } from "../use-context-budget.js";
+import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
+import { useContextBudget, useContextUsage } from "../use-context-budget.js";
 import { FALLBACK_CONTEXT_WINDOW } from "../../../../shared/model-host-policy.js";
 import { getUsableContext, resolveContextWindowForRoute } from "../../../../shared/context-budget.js";
 import { freshAllVendorBlocks } from "../../../../shared/llm-vendor-defaults.js";
@@ -195,4 +196,35 @@ describe("useContextBudget — effectiveBudget (Issue #912)", () => {
     expect(result.current.tpmLimit).toBeUndefined();
     expect(result.current.tpmPct).toBeUndefined();
   });
+});
+
+it("shares numeric usage across assistant edits but recomputes corrected or evicted summaries", () => {
+  const summary = (tokensOut: number): ChatEntry => ({
+    kind: "turn_summary", turnDurationMs: 100, toolCount: 1, cumulativeToolMs: 10,
+    tokensIn: 900, freshInputTokens: 800, tokensOut,
+  });
+  const first = summary(12);
+  const old: ChatEntry[] = [first, { kind: "assistant", text: "discarded" }];
+  const hook = renderHook(({ entries, enabled }) => useContextUsage(entries, enabled), {
+    initialProps: { entries: old, enabled: true },
+  });
+  const initial = hook.result.current;
+  expect(initial).toEqual({ lastCarrier: 0, contextCarrierTokens: 900, completedTurnOutputs: [12] });
+  const live: ChatEntry[] = [first, { kind: "assistant", text: "edited" }];
+  hook.rerender({ entries: live, enabled: true });
+  expect(hook.result.current).toBe(initial);
+  const compact: ChatEntry = { kind: "context_usage", tokensIn: 0, source: "compact-estimate" };
+  const next = [...live, summary(44), compact];
+  hook.rerender({ entries: next, enabled: true });
+  expect(hook.result.current).toMatchObject({ contextCarrierTokens: 0, completedTurnOutputs: [12, 44] });
+  expect(initial.completedTurnOutputs).toEqual([12]);
+  hook.rerender({ entries: [summary(55), ...next.slice(1)], enabled: true });
+  expect(hook.result.current.completedTurnOutputs).toEqual([55, 44]);
+  hook.rerender({ entries: [compact], enabled: true });
+  expect(hook.result.current).toMatchObject({ contextCarrierTokens: 0, completedTurnOutputs: [] });
+  hook.rerender({ entries: next, enabled: false });
+  expect(hook.result.current).toMatchObject({ contextCarrierTokens: null, completedTurnOutputs: [] });
+  hook.rerender({ entries: next, enabled: true });
+  expect(hook.result.current.completedTurnOutputs).toEqual([12, 44]);
+  hook.unmount();
 });

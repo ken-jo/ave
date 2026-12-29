@@ -222,4 +222,53 @@ describe("CompactedToolResult", () => {
     const body = container.querySelector(".tre-body > div");
     expect(body).not.toBeNull();
   });
+
+  it("memoizes formatted expanded content across parent re-renders", async () => {
+    const content = JSON.stringify({
+      status: "ok",
+      items: ["one", "two", "three"],
+    });
+    vi.stubGlobal(
+      "aveApi",
+      compactedToolResultApi(() => Promise.resolve({ content, lineCount: 1 })),
+    );
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      const { container, rerender } = render(
+        <CompactedToolResult
+          toolUseId={TOOL_USE_ID}
+          toolName="Read"
+          compactedResultText={STUB}
+          sessionId={SESSION_ID}
+        />,
+      );
+
+      fireEvent.click(container.querySelector("button") as HTMLButtonElement);
+      await waitFor(() => expect(container.textContent).toContain("▼"));
+      const parsesAfterExpand = parseSpy.mock.calls.length;
+      expect(parsesAfterExpand).toBe(1);
+
+      rerender(
+        <CompactedToolResult
+          toolUseId={TOOL_USE_ID}
+          toolName="Read (updated)"
+          compactedResultText={STUB}
+          sessionId={SESSION_ID}
+        />,
+      );
+      rerender(
+        <CompactedToolResult
+          toolUseId={TOOL_USE_ID}
+          toolName="Read (updated again)"
+          compactedResultText={STUB}
+          sessionId={SESSION_ID}
+        />,
+      );
+
+      expect(parseSpy.mock.calls.length).toBe(parsesAfterExpand);
+      expect(container.textContent).toContain("8줄");
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
 });

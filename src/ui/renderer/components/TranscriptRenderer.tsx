@@ -271,8 +271,7 @@ function sameKinds(before: ChatEntry[], after: ChatEntry[]) {
   return true;
 }
 
-/** Read-only transcript sources omit mutating callbacks; render each action only when its capability is present. */
-export const TranscriptRenderer = memo(function TranscriptRenderer({
+function useTranscriptState({
   view,
   windowing,
   entries,
@@ -295,7 +294,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   processingDisplayLevel = DEFAULT_PROCESSING_DISPLAY_LEVEL,
   onPreviewTarget: previewTarget,
   renderAfterUserMessage,
-}: SharedTranscriptProps): React.ReactElement {
+}: SharedTranscriptProps) {
   const { t, locale } = useTranslation();
   const terminalObservation = useTerminalObservation(currentSessionId, observeTerminal, entries.length);
   const openNativeContextMenu = useNativeContextMenu();
@@ -445,7 +444,38 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // Retry is unavailable while streaming, so steering cannot affect a live row.
   const hasSteering = !streaming && entries.some(entry => entry.kind === "user" && entry.steering);
   const hasAfterUserMessage = !!renderAfterUserMessage;
-  const renderTurn = useCallback((inputs: TurnInputs): RenderedTurn => {
+  // Cached row handlers must only close over the row and these display bindings.
+  // Capturing this render scope would retain entire replaced transcript windows.
+  const bindings = useMemo(() => ({
+    hasSteering, windowed, view, editor, t, activeVendor, currentSessionId, locale, debugStreamEnabled,
+    editBusy, handleBranchFrom, handleEnterView, onEditSave, onFork, onRetryEffort, onReturnHere,
+    onToggleStar, onPreviewTarget, onOpenRoutine, onRunRoutine, runnableRoutineIds, scheduleRunRecords,
+    openNativeContextMenu, selectMessage, captureMessage, hasAfterUserMessage, searchHighlight, handleEdit,
+    showTokenCostBadge, viewMode, workGroupsForceOpen, processingDisplayLevel, terminalObservation,
+    sandboxModesByToolUseId,
+  }), [
+    hasSteering, windowed, view, editor, t, activeVendor, currentSessionId, locale, debugStreamEnabled,
+    editBusy, handleBranchFrom, handleEnterView, onEditSave, onFork, onRetryEffort, onReturnHere,
+    onToggleStar, onPreviewTarget, onOpenRoutine, onRunRoutine, runnableRoutineIds, scheduleRunRecords,
+    openNativeContextMenu, selectMessage, captureMessage, hasAfterUserMessage, searchHighlight, handleEdit,
+    showTokenCostBadge, viewMode, workGroupsForceOpen, processingDisplayLevel, terminalObservation,
+    sandboxModesByToolUseId,
+  ]);
+  return {
+    bindings,
+    range, turns, records, view, windowed, searchOpen, searchMatches, searchIdx, searchMatchSet, tools, stars,
+    turnSummaryByTurnStart, editor, detached, editBusy, toolEntries, t,
+  };
+}
+
+function renderTurn({
+    hasSteering, windowed, view, editor, t, activeVendor, currentSessionId, locale, debugStreamEnabled,
+    editBusy, handleBranchFrom, handleEnterView, onEditSave, onFork, onRetryEffort, onReturnHere,
+    onToggleStar, onPreviewTarget, onOpenRoutine, onRunRoutine, runnableRoutineIds, scheduleRunRecords,
+    openNativeContextMenu, selectMessage, captureMessage, hasAfterUserMessage, searchHighlight, handleEdit,
+    showTokenCostBadge, viewMode, workGroupsForceOpen, processingDisplayLevel, terminalObservation,
+    sandboxModesByToolUseId,
+}: ReturnType<typeof useTranscriptState>["bindings"], inputs: TurnInputs): RenderedTurn {
   const { reviews, attached, callCounts, pageTrail } = inputs.tools;
   const { turn, last, firstRecord, summary, currentMatch, matches, stars } = inputs;
   const reveal = windowed ? currentMatch : undefined;
@@ -1089,49 +1119,22 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   }
   if (last) pushScheduleRecordsThrough(Infinity);
   return { ...inputs, nodes: rendered, controls, nextRecord };
-  }, [
-    hasSteering,
-    windowed,
-    view,
-    editor,
-    t,
-    activeVendor,
-    currentSessionId,
-    locale,
-    debugStreamEnabled,
-    editBusy,
-    handleBranchFrom,
-    handleEnterView,
-    onEditSave,
-    onFork,
-    onRetryEffort,
-    onReturnHere,
-    onToggleStar,
-    onPreviewTarget,
-    onOpenRoutine,
-    onRunRoutine,
-    runnableRoutineIds,
-    scheduleRunRecords,
-    openNativeContextMenu,
-    selectMessage,
-    captureMessage,
-    hasAfterUserMessage,
-    searchHighlight,
-    handleEdit,
-    showTokenCostBadge,
-    viewMode,
-    workGroupsForceOpen,
-    processingDisplayLevel,
-    terminalObservation,
-    sandboxModesByToolUseId,
-  ]);
+}
 
+/** Read-only transcript sources omit mutating callbacks; render each action only when its capability is present. */
+export const TranscriptRenderer = memo(function TranscriptRenderer(props: SharedTranscriptProps): React.ReactElement {
+  const { windowing, entries, streaming, currentSessionId, edit, viewMode, renderAfterUserMessage } = props;
+  const {
+    bindings,
+    range, turns, records, view, windowed, searchOpen, searchMatches, searchIdx, searchMatchSet, tools, stars,
+    turnSummaryByTurnStart, editor, detached, editBusy, toolEntries, t,
+  } = useTranscriptState(props);
   // The turn object covers the immutable entries, their absolute positions, classification and
   // preceding answer. The render callback covers shared props. Compare the remaining per-turn
   // inputs below, including the incoming schedule cursor, and replay the original flat siblings.
   // A budget smaller than the rows held on the page would render the rest of them again on every update.
   const held = !!range?.held;
-  const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn, held]);
+  const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [bindings, held]);
   const budget = useMemo(() => windowed && !held ? new RenderBudget(cache) : undefined, [cache, windowed, held]);
   useLayoutEffect(() => budget?.attach(view.document), [budget, view]);
   useLayoutEffect(() => budget?.releaseReplaced(turns), [budget, turns]);
@@ -1152,7 +1155,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       || (last ? result.tools !== tools : !sameTurnTools(turn, result.tools, tools))
       || result.currentMatch !== currentMatch || !sameMembership(turn, result.matches, searchMatchSet)
       || !sameMembership(turn, result.stars, stars)) {
-      result = renderTurn({ turn, tools, last, summary, firstRecord, currentMatch, matches: searchMatchSet, stars });
+      result = renderTurn(bindings, { turn, tools, last, summary, firstRecord, currentMatch, matches: searchMatchSet, stars });
       cache.set(turn, result);
     }
     firstRecord = result.nextRecord;

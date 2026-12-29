@@ -288,10 +288,6 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const workspaceChanges = useWorkspaceChanges({ api, sessionId: currentSessionId, streaming,
     turnKey: reviewTurnKey, files: previewModel.files, targets: previewModel.targets, workspaceRoot: activeProject?.projectRoot });
   const [fileReveal, setFileReveal] = useState<{ sessionId: string; request: FileWorkspaceReveal } | null>(null);
-  const previewTargetIdKey = useMemo(
-    () => previewModel.targets.map((target) => target.id).join("\u0001"),
-    [previewModel.targets],
-  );
   const previewTargetIds = useMemo(
     () => new Set(previewModel.targets.map((target) => target.id)),
     [previewModel.targets],
@@ -696,9 +692,9 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       setSelectedPreviewId(null);
       return;
     }
-    if (selectedPreviewId && previewModel.targets.some((target) => target.id === selectedPreviewId)) return;
+    if (selectedPreviewId && previewTargetIds.has(selectedPreviewId)) return;
     setSelectedPreviewId(previewModel.targets[0]?.id ?? null);
-  }, [previewModel.targets, previewTargetIdKey, selectedPreviewId]);
+  }, [previewModel.targets, previewTargetIds, selectedPreviewId]);
 
   const hasActiveStreamingEntry = useMemo(
     () => visibleEntries.findLastIndex((entry) => "streaming" in entry && entry.streaming === true) !== -1,

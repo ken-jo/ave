@@ -1,10 +1,10 @@
 import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
 import { ProgressiveContent } from "./ProgressiveContent.js";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { type CapturedResultState, type TranscriptControl, useControlValue } from "../state/transcript-view.js";
 import { getApi } from "../api-client.js";
-import { formatToolPayloadString } from "../utils/tool-payload-format.js";
+import { countToolPayloadLines, formatToolPayloadString } from "../utils/tool-payload-format.js";
 
 /** Lazily split content into at most `limit` lines without scanning the full string. */
 function splitLines(content: string, limit: number): { lines: string[]; truncated: boolean } {
@@ -70,6 +70,12 @@ export function CompactedToolResult({
 
   const inputStr = truncateInput(input);
   const origChars = parseStubChars(compactedResultText);
+  const expandedContent = state?.status === "loaded" && state.open ? state.content : null;
+  const formattedExpanded = useMemo(() => {
+    if (expandedContent === null) return null;
+    const content = formatToolPayloadString(expandedContent);
+    return { content, lineCount: countToolPayloadLines(content) };
+  }, [expandedContent]);
 
   function update(next: CapturedResultState) {
     if (control?.view.saveCaptured(control, next)) {
@@ -99,9 +105,9 @@ export function CompactedToolResult({
 
   const headerLabel = inputStr ? `${toolName}(${inputStr})` : toolName;
 
-  if (state?.status === "loaded" && state.open) {
-    const formattedContent = formatToolPayloadString(state.content);
-    const formattedLineCount = formattedContent.split("\n").length;
+  if (state?.status === "loaded" && state.open && formattedExpanded) {
+    const formattedContent = formattedExpanded.content;
+    const formattedLineCount = formattedExpanded.lineCount;
     return (
       <div className="tool-result-expanded min-w-0 w-full max-w-full rounded-md text-dense">
         <button
