@@ -93,16 +93,25 @@ async function snippet(path: string, sessionId: string, request: HistorySearch, 
   const needle = request.query.trim().toLowerCase();
   // Lowercasing cannot produce these literal characters. Reject misses on the
   // projected text before allocating a lowercased copy of a large tool result.
-  const literal = needle.match(/[0-9._-]+/)?.[0];
+  const literal = needle.match(/[0-9._\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}-]+/u)?.[0];
   let nextCheck = 0;
   let match: string | undefined;
   // Only sealed archive revisions qualify. A completed miss excludes the whole file.
   const from = copy ? request.archives.resumeAt(copy, needle) : 0;
+  const progressInterval = 32 * 1024 * 1024;
+  let nextProgress = from + progressInterval;
   let firstPossible = Number(version.size);
   await scanTranscriptRows(path, version, (row, start) => {
     if (start >= nextCheck) {
       check();
       nextCheck = start + 1024 * 1024;
+      // Typing can supersede a scan. Only the already searched prefix of
+      // this exact archive is excluded. Always start again at this row.
+      if (copy && request.signal && start >= nextProgress) {
+        checkVersion(version, regularTranscript(path));
+        request.archives.remember(copy, needle, start);
+        nextProgress = start + progressInterval;
+      }
     }
     if (isScheduleRunRecord(row)) return true;
     const text = request.text(row);
@@ -113,7 +122,10 @@ async function snippet(path: string, sessionId: string, request: HistorySearch, 
     firstPossible = start;
     const left = Math.max(0, offset - 80);
     const right = Math.min(text.length, offset + Math.min(needle.length, 320) + 80);
-    match = `${left ? "…" : ""}${text.slice(left, right)}${right < text.length ? "…" : ""}`;
+    // A sliced string can pin a whole multi-MiB tool result until every
+    // session finishes searching. Copy the visible code units, even lone surrogates.
+    const excerpt = Buffer.from(text.slice(left, right), "utf16le").toString("utf16le");
+    match = `${left ? "…" : ""}${excerpt}${right < text.length ? "…" : ""}`;
     return false;
   }, request.signal, undefined, from);
   if (copy) {

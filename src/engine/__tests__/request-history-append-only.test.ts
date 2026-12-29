@@ -257,6 +257,16 @@ describe("request history is append-only", () => {
     await cleanupTmpDir(dir);
   });
 
+  it("keeps a request-only prefill out of history with and without host text projection", () => {
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), new RecordingProvider());
+    const history: GenericMessage[] = [{ role: "user", content: "question" }];
+    for (const hostParts of [true, false]) {
+      const request = loop.buildProviderMessages(history, SESSION_ID, { hostParts });
+      request.push({ role: "assistant", content: "prefill" });
+      expect(history).toEqual([{ role: "user", content: "question" }]);
+    }
+  });
+
   it("shares the synchronous prefix check but fingerprints each outgoing request independently", async () => {
     const provider = new RecordingProvider();
     const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider);
