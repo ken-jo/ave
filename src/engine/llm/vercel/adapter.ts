@@ -1897,12 +1897,13 @@ async function* restoreStreamEventsFromOpenAIResponses(
   ): StreamEvent | null => {
     const text = buffers[kind];
     if (text.length === 0) return null;
+    const lower = final ? "" : text.toLowerCase();
     let safeLength = final
       ? text.length
-      : text.length - longestOpenAIResponseAliasPrefixSuffix(text);
+      : text.length - longestOpenAIResponseAliasPrefixSuffix(lower);
     if (safeLength <= 0) return null;
-    if (!final) {
-      safeLength = avoidCuttingOpenAIResponseAlias(text, safeLength);
+    if (safeLength < lower.length) {
+      safeLength = avoidCuttingOpenAIResponseAlias(lower, safeLength);
       if (safeLength <= 0) return null;
     }
     const emitText = text.slice(0, safeLength);
@@ -1940,9 +1941,8 @@ async function* restoreStreamEventsFromOpenAIResponses(
   if (flushed) yield flushed;
 }
 
-function avoidCuttingOpenAIResponseAlias(text: string, safeLength: number): number {
+function avoidCuttingOpenAIResponseAlias(lower: string, safeLength: number): number {
   let adjusted = safeLength;
-  const lower = text.toLowerCase();
   for (const alias of PROVIDER_TOOL_SEARCH_TEXT_ALIASES) {
     const needle = alias.toLowerCase();
     let index = lower.indexOf(needle);
@@ -1957,20 +1957,17 @@ function avoidCuttingOpenAIResponseAlias(text: string, safeLength: number): numb
   return adjusted;
 }
 
-function longestOpenAIResponseAliasPrefixSuffix(text: string): number {
-  const lower = text.toLowerCase();
-  let longest = 0;
-  for (const aliasText of PROVIDER_TOOL_SEARCH_TEXT_ALIASES) {
-    const alias = aliasText.toLowerCase();
-    const maxLength = Math.min(alias.length - 1, lower.length);
-    for (let length = maxLength; length > longest; length--) {
-      if (alias.startsWith(lower.slice(lower.length - length))) {
-        longest = length;
-        break;
-      }
-    }
+// Only an unfinished alias may cross a delta boundary. Prepare the possible
+// suffixes once so ordinary chunks need no substring allocations.
+const aliasPrefixes = [...new Set(PROVIDER_TOOL_SEARCH_TEXT_ALIASES.flatMap((alias) =>
+  Array.from({ length: alias.length - 1 }, (_, i) => alias.slice(0, i + 1).toLowerCase()),
+))].sort((a, b) => b.length - a.length);
+
+function longestOpenAIResponseAliasPrefixSuffix(lower: string): number {
+  for (const prefix of aliasPrefixes) {
+    if (lower.endsWith(prefix)) return prefix.length;
   }
-  return longest;
+  return 0;
 }
 
 function restoreNonTextStreamEventFromOpenAIResponses(event: StreamEvent): StreamEvent {

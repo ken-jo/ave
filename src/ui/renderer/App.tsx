@@ -211,6 +211,8 @@ export function App() {
 
   // The conversation list belongs to the window, independently of tile sessions.
   const { sessions, sessionsLoaded, sessionsLoadFailed, hiddenRoots, hasArchived, visibleSurfaceIds, refreshSessions, configureSessions } = useSessionList(api);
+  // The cards, sidebar actions and pane captions read the same immutable window projection.
+  const sessionsById = useMemo(() => new Map(sessions.map(row => [row.id, row])), [sessions]);
 
   // Window-scoped toasts subscribe before plugin auth can emit them.
   const {
@@ -1023,9 +1025,15 @@ export function App() {
     }),
     tiles: tileSessions,
     overlayCards: overlayQueue,
-    sessions,
+    sessionsById,
     isClaimed: (sessionId) => approvalClaims.ownerOf(sessionId) !== null,
-  }), [approvalQueue, tileSessions, overlayQueue, sessions, approvalClaims, approvalClaimsVersion, workBoardProjectRoot, activeProject?.isDefault]);
+  }), [approvalQueue, tileSessions, overlayQueue, sessionsById, approvalClaims, approvalClaimsVersion, workBoardProjectRoot, activeProject?.isDefault]);
+  const pendingAnswerSessionIds = useMemo(() => {
+    const ids = new Set(pendingAnswers.sessionIds);
+    for (const row of sessions) if (row.attention) ids.add(row.id);
+    return ids;
+  }, [pendingAnswers.sessionIds, sessions]);
+  const openSessionIds = useMemo(() => new Set(tileSessions.filter(tile => !tile.paneHidden).map(tile => tile.sessionId)), [tileSessions]);
   const sidebarAnswerPending = [...pendingAnswers.sessionIds].some((sessionId) => {
     const tile = tileSessions.find((candidate) => candidate.sessionId === sessionId || candidate.sideChat?.sessionId === sessionId);
     return tile === undefined || tile.paneHidden || (tile.sideChat?.sessionId === sessionId && !tile.sideChat.shown);
@@ -1351,6 +1359,7 @@ export function App() {
     isSessionStarred,
     handleToggleSessionStar,
   } = useStarred(api);
+  const pinnedSessionIds = useMemo(() => starred.filter(item => item.messageIndex === -1).map(item => item.sessionId), [starred]);
   const handleProjectError = useCallback<ProjectErrorReporter>((operation, error, message) => {
     statusPushToast({
       severity: "error",
@@ -2283,7 +2292,6 @@ export function App() {
 
   // Refresh the conversation list after every row mutation.
   const conversationActions = useMemo<ConversationRowActions>(() => {
-    const findSession = (sessionId: string) => sessions.find((session) => session.id === sessionId);
     const applyUpdate = async (
       payload: { sessionId: string; title?: string; archived?: boolean; unread?: boolean },
     ) => {
@@ -2295,8 +2303,8 @@ export function App() {
       await refreshSessions();
     };
     return {
-      isArchived: (sessionId) => Boolean(findSession(sessionId)?.archivedAt),
-      isUnread: (sessionId) => Boolean(findSession(sessionId)?.unreadSince),
+      isArchived: (sessionId) => Boolean(sessionsById.get(sessionId)?.archivedAt),
+      isUnread: (sessionId) => Boolean(sessionsById.get(sessionId)?.unreadSince),
       isResponding: (sessionId) => workingSessions.has(sessionId),
       onRename: (sessionId, title) => applyUpdate({ sessionId, title }),
       onSetArchived: (sessionId, archived) => applyUpdate({ sessionId, archived }),
@@ -2335,7 +2343,7 @@ export function App() {
         return result;
       },
     };
-  }, [api, sessions, workingSessions, refreshSessions, handleExport, handleImportAndLoad, handleDeletedSession]);
+  }, [api, sessionsById, workingSessions, refreshSessions, handleExport, handleImportAndLoad, handleDeletedSession]);
   // Turns ending off screen mark their rows unread; viewing the conversation clears the mark.
   useTurnAttention({
     tiles: tileSessions,
@@ -3090,7 +3098,7 @@ export function App() {
                 hasArchived={hasArchived}
                 visibleSurfaceIds={visibleSurfaceIds}
                 onSessionListOptionsChange={configureSessions}
-                pinnedSessionIds={starred.filter((item) => item.messageIndex === -1).map((item) => item.sessionId)}
+                pinnedSessionIds={pinnedSessionIds}
                 currentSessionId={currentSessionId}
                 onLoadSession={async (sessionId) => {
                   const loaded = await handleLoadSessionAndRefresh(sessionId);
@@ -3103,8 +3111,8 @@ export function App() {
                 onOpenPaneChat={openPaneChat}
                 onOpenSideChat={(sideChatSessionId, originSessionId) =>
                   void openSideChat(sideChatSessionId, originSessionId)}
-                pendingAnswerSessionIds={new Set([...pendingAnswers.sessionIds, ...sessions.filter((row) => row.attention).map((row) => row.id)])}
-                openSessionIds={new Set(tileSessions.filter((tile) => !tile.paneHidden).map((tile) => tile.sessionId))}
+                pendingAnswerSessionIds={pendingAnswerSessionIds}
+                openSessionIds={openSessionIds}
                 suggestionsPendingCount={suggestionsPendingCount}
                 queueCounts={queueCounts}
                 pluginRequestPending={pendingAnswers.unattributed.length > 0}
@@ -3412,7 +3420,7 @@ export function App() {
                                         title={
                                           sessionDisplayTitle(
                                             tileSessionId,
-                                            sessions.find((session: SessionSummary) => session.id === tileSessionId)?.title,
+                                            sessionsById.get(tileSessionId)?.title,
                                             t,
                                           )
                                           ?? t("mainToolbar.newChat")
@@ -3443,7 +3451,7 @@ export function App() {
                                         trailing={trailing}
                                         titleAccessory={<>
                                           {titleAccessory}
-                                          {!sessions.some(session => session.id === tileSessionId) && (
+                                          {!sessionsById.has(tileSessionId) && (
                                             <QueueCountBadge queue={queueCounts.get(tileSessionId)} testId="chat-header-queue-count" />
                                           )}
                                         </>}
@@ -3505,7 +3513,7 @@ export function App() {
             <ApprovalRequestStatus queue={pendingAnswers.unattributed} />
 
             {/* App-level dialogs that remain available after removing setup flows. */}
-            <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
+            <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessionsById.get(openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
             <ArtifactShareDialog />
             <BackgroundWorkNotices cards={pluginCards} onOpenPluginSettings={openPluginSettings} />

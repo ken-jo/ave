@@ -15,7 +15,7 @@ import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
 import { locateStar } from "../hooks/use-starred.js";
 import { contentMatch, searchBlockEnd, transcriptFinder } from "../state/transcript-find.js";
 import { TranscriptHeights } from "../state/transcript-heights.js";
-import { LocalTranscriptRange, locateTurn, windowNavigation } from "../state/transcript-range.js";
+import { LocalTranscriptRange, locateTurn, RenderBudget, windowNavigation } from "../state/transcript-range.js";
 import { transcriptMessages } from "../state/transcript-text.js";
 import { childControl, TranscriptView } from "../state/transcript-view.js";
 import { bindTranscriptSelection, holdsSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
@@ -82,6 +82,28 @@ function layOut(host: HTMLElement, rowHeight: (row: HTMLElement) => number, widt
 }
 
 describe("transcript window", () => {
+  it("retires replaced stream frames without evicting unchanged turns outside the viewport", () => {
+    const cache = new WeakMap<TranscriptTurn, object>();
+    const budget = new RenderBudget(cache);
+    const original = makeTurn(0, []);
+    let frame = makeTurn(1, [], true);
+    cache.set(original, {});
+    budget.retain(original, 0, 1);
+    for (let i = 0; i < 150; i++) {
+      const next = makeTurn(1, [], true);
+      cache.set(next, {});
+      budget.retain(next, 1, 2);
+      budget.releaseReplaced([original, next]);
+      expect(cache.has(frame)).toBe(false);
+      frame = next;
+    }
+    expect(cache.has(original)).toBe(true);
+    expect(cache.has(frame)).toBe(true);
+    budget.releaseReplaced([original]);
+    expect(cache.has(frame)).toBe(false);
+    expect(cache.has(original)).toBe(true);
+  });
+
   it("keeps fractional corrections across canvas boundaries and ignores hidden observations", () => {
     const tree = new TranscriptHeights();
     tree.resize(300000);
@@ -997,6 +1019,23 @@ describe("transcript window", () => {
         settle();
         expect(host.scrollTop).toBe(from - 40);
       }
+    });
+
+    it("skips settled rows above the pinned view and measures again on an offscreen resize", () => {
+      const timeline = rows(28);
+      let height = 330;
+      const { host, settle, show, visible } = mountRows(timeline, id => id === "6" ? height : 330);
+      settle();
+      const row = host.querySelector<HTMLElement>('[data-chat-entry-index="6"]');
+      assert(row);
+      const read = vi.fn(row.getBoundingClientRect.bind(row));
+      row.getBoundingClientRect = read;
+      show([...timeline, user("28")]);
+      expect(read).not.toHaveBeenCalled();
+      height = 510;
+      show([...timeline, user("28"), user("29")]);
+      expect(read).toHaveBeenCalled();
+      expect(visible().at(-1)?.id).toBe("29");
     });
 
     it("keeps every row of a conversation up to 30 turns, and the reader's place when a longer one drops some", () => {

@@ -122,7 +122,7 @@ export function connectWindow(viewport: HTMLElement, target: Navigation) {
   return () => { navigation.delete(viewport); };
 }
 
-interface TurnCost { bytes: number; siblings: number }
+interface TurnCost { index: number; bytes: number; siblings: number }
 const budgets = new WeakMap<Document, Set<RenderBudget>>();
 
 // The memo owns nodes, not history. Include a conservative allowance per
@@ -146,7 +146,15 @@ export class RenderBudget {
     };
   }
 
-  retain(turn: TranscriptTurn, siblings: number) {
+  // The cost ledger holds strong references. A replaced frame can never be
+  // reused; only retain turns still present in the committed timeline.
+  releaseReplaced(turns: readonly TranscriptTurn[]) {
+    this.costs.forEach((cost, turn) => {
+      if (turns[cost.index] !== turn) this.release(turn, cost);
+    });
+  }
+
+  retain(turn: TranscriptTurn, index: number, siblings: number) {
     if (this.costs.has(turn)) return;
     let bytes = siblings * 2048;
     for (const entry of turn.entries) {
@@ -155,7 +163,7 @@ export class RenderBudget {
         for (const tool of entry.tools) if (typeof tool.result === "string") bytes += tool.result.length * 2;
       }
     }
-    this.costs.set(turn, { bytes, siblings });
+    this.costs.set(turn, { index, bytes, siblings });
     this.bytes += bytes;
     this.siblings += siblings;
     const views = this.document && budgets.get(this.document);
@@ -170,13 +178,17 @@ export class RenderBudget {
     for (const view of views) view.trim(this.limit(views.size));
   }
 
+  private release(turn: TranscriptTurn, size: TurnCost) {
+    this.bytes -= size.bytes;
+    this.siblings -= size.siblings;
+    this.costs.delete(turn);
+    this.cache.delete(turn);
+  }
+
   private trim(limit: number) {
     for (const [turn, size] of this.costs) {
       if (this.bytes <= limit && this.costs.size <= 128 && this.siblings <= 512) break;
-      this.bytes -= size.bytes;
-      this.siblings -= size.siblings;
-      this.costs.delete(turn);
-      this.cache.delete(turn);
+      this.release(turn, size);
     }
   }
 }

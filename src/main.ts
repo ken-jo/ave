@@ -554,20 +554,6 @@ async function main() {
   }
   if (isAppQuitRequested()) return;
 
-  // Telegram is a separately configured external-platform adapter. It remains
-  // OFF until the owner connects a bot from the desktop; it never registers a
-  // webhook and never shares Tailnet, Local API, or A2A authority.
-  try {
-    if (telegramConnectionService) {
-      // Resume whatever the owner left connected. A paused or disconnected
-      // store is a no-op, so nothing reaches Telegram until they ask for it.
-      await telegramConnectionService.resumeStoredConnection();
-    }
-  } catch (err) {
-    log.error({ err }, "telegram bridge failed to start (continuing boot)");
-  }
-  if (isAppQuitRequested()) return;
-
   // The remote A2A receiver ingress has an independent immutable gate and
   // listener; it never widens or reuses the local API route family. The app
   // binds only loopback; a separately trusted HTTPS tunnel/terminator owns
@@ -633,6 +619,16 @@ async function main() {
   // The marketplace's boot sync and installs, then the periodic sync (design
   // §7.3, §10.2). After the load so the renderer hears what they publish.
   void ipcRegistration.gitMarketplace.startBackground();
+
+  // A stored connection may need a network round trip. Hand off the desktop
+  // first. The service rechecks the owner's desired state on its serial queue.
+  if (telegramConnectionService && !isAppQuitRequested()) {
+    try {
+      await telegramConnectionService.resumeStoredConnection();
+    } catch (err) {
+      log.error({ err }, "telegram bridge failed to start (continuing boot)");
+    }
+  }
 }
 
 // ave:// custom URI scheme.

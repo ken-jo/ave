@@ -16,16 +16,11 @@ export function normalizeProviderToolAliasName(toolName: string): string {
     : toolName;
 }
 
+const providerToolAliasPattern = new RegExp(
+  `(^|[^A-Za-z0-9_])(?:${PROVIDER_TOOL_SEARCH_TEXT_ALIASES.map(escapeRegExp).join("|")})(?=$|[^A-Za-z0-9_])`,
+  "gi",
+);
+
 export function normalizeProviderToolAliasText(text: string): string {
-  let restored = text;
-  for (const alias of PROVIDER_TOOL_SEARCH_TEXT_ALIASES) {
-    restored = restored.replace(
-      new RegExp(
-        `(^|[^A-Za-z0-9_])${escapeRegExp(alias)}(?=$|[^A-Za-z0-9_])`,
-        "gi",
-      ),
-      `$1${TOOL_SEARCH_TOOL_NAME}`,
-    );
-  }
-  return restored;
+  return text.replace(providerToolAliasPattern, `$1${TOOL_SEARCH_TOOL_NAME}`);
 }

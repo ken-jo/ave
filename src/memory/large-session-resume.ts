@@ -42,6 +42,7 @@ export async function scanTranscriptRows(
     const allocate = () => hash ? Buffer.from(new SharedArrayBuffer(MIB)) : Buffer.allocUnsafe(MIB);
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const pending: Buffer[] = [];
+    let split: Buffer | undefined;
     let start = fromOffset;
     let position = fromOffset;
     function rows(chunk: Buffer, bytesRead: number) {
@@ -54,7 +55,16 @@ export async function scanTranscriptRows(
         const length = position + end - start;
         if (length > MAX_ROW) throw new RangeError("Session row exceeds scan memory budget");
         if (lf < 0 && bytesRead) {
-          pending.push(Buffer.from(bytes.subarray(from, end)));
+          // Reuse enough space for both sides of one split. Keep unusually
+          // long rows in chunks rather than retaining a maximum-size scratch.
+          // A short probe or small fragment should not reserve this space.
+          if (!pending.length && (split || length >= MIB / 8)) {
+            split ??= Buffer.allocUnsafe(2 * MIB);
+            bytes.copy(split, 0, from, end);
+            pending.push(split.subarray(0, length));
+          } else {
+            pending.push(Buffer.from(bytes.subarray(from, end)));
+          }
           break;
         }
         // An all-ASCII batch needs no per-row byte view or UTF-8 validation.
@@ -64,7 +74,13 @@ export async function scanTranscriptRows(
           line = bytes.toString("latin1", from, end);
         } else {
           const part = bytes.subarray(from, end);
-          const buffer = pending.length ? Buffer.concat([...pending, part]) : part;
+          let buffer = part;
+          if (split && pending.length === 1) {
+            part.copy(split, pending[0].length);
+            buffer = split.subarray(0, length);
+          } else if (pending.length) {
+            buffer = Buffer.concat([...pending, part]);
+          }
           line = isAscii(buffer) ? buffer.toString("latin1") : decoder.decode(buffer);
           pending.length = 0;
         }
