@@ -128,9 +128,15 @@ export interface ForwardedCalls {
  * Turns call_tool into the real call, before anything else reads the round's calls. Only a tool this request offers is
  * reachable; the executor then decides about the real tool as it does for a direct call.
  */
-export function forwardCalls(calls: readonly ToolCallBlock[], offered: OfferedTools, messages: readonly GenericMessage[]): ForwardedCalls {
+export function forwardCalls(
+  calls: readonly ToolCallBlock[],
+  context: () => { offered: OfferedTools; messages: readonly GenericMessage[] },
+): ForwardedCalls {
   const refusals = new Map<string, string>();
   const misfits = new Map<string, string>();
+  // A text reply or a direct tool call needs neither a fresh catalog nor a history snapshot.
+  if (!calls.some(call => call.name === CALL_TOOL_NAME && !call.invalidInput)) return { calls: [...calls], refusals, misfits };
+  const { offered, messages } = context();
   // A run that was not shown call_tool refuses it like any other tool it was not shown.
   const loaded = new Set(offered.loaded.map((tool) => tool.name));
   if (!loaded.has(CALL_TOOL_NAME)) return { calls: [...calls], refusals, misfits };

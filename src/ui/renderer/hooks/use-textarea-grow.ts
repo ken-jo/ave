@@ -45,7 +45,18 @@ export function useTextareaGrow(ref: RefObject<HTMLTextAreaElement | null>, text
 
 function sizeToContent(field: HTMLTextAreaElement, animate: boolean): void {
   // A grow still running is part way to its target: the next one starts from the height painted now, not the target.
-  const painted = animate ? getComputedStyle(field).height : "";
+  const style = animate ? getComputedStyle(field) : undefined;
+  const painted = style?.height ?? "";
+  // At the cap, overflow already gives us the content height. Collapsing the field would only
+  // reflow the conversation twice. Once the text fits, measure normally so it can shrink.
+  if (painted === style?.maxHeight && painted.endsWith("px") && field.value !== "") {
+    const height = field.scrollHeight;
+    if (height > field.clientHeight) {
+      const target = `${height}px`;
+      if (target !== field.style.height) field.style.height = target;
+      return;
+    }
+  }
   const from = painted.endsWith("px") ? painted : field.style.height;
   field.style.transition = "none";
   field.style.height = "auto";

@@ -511,6 +511,8 @@ async function lookupMxcHostNetwork(
 $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+# Avoid searching the system module tree for Get-NetRoute. Keep automatic discovery for other layouts.
+try { Import-Module ([IO.Path]::Combine($env:PSModulePath, 'NetTCPIP', 'NetTCPIP.psd1')) } catch {}
 try {
   $prefixes = @(Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore | Select-Object -ExpandProperty DestinationPrefix)
   [Console]::WriteLine('${MXC_IPV6_ROUTES_MARKER}' + (ConvertTo-Json -InputObject $prefixes -Compress))
@@ -521,7 +523,14 @@ if (-not $route) { exit 0 }
 $address = Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $route.InterfaceIndex -AddressState Preferred |
   Where-Object { -not $_.SkipAsSource -and $_.IPAddress -notlike '127.*' } | Select-Object -First 1 -ExpandProperty IPAddress
 if (-not $address) { exit 0 }
-$listening = @(Get-NetTCPConnection -State Listen | Select-Object -ExpandProperty LocalPort)
+# Read both families' listening ports without materializing the connection table.
+# The invocation listener is already bound, so an empty snapshot needs the original lookup too.
+try {
+  $listening = @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Select-Object -ExpandProperty Port)
+} catch { $listening = @() }
+if ($listening.Count -eq 0) {
+  $listening = @(Get-NetTCPConnection -State Listen | Select-Object -ExpandProperty LocalPort)
+}
 $port = 49152..65535 | Where-Object { $_ -notin $listening } | Select-Object -First 1
 if ($port) { [Console]::WriteLine(('{0}:{1}' -f $address, $port)) }
 `;

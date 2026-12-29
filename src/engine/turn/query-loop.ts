@@ -1521,7 +1521,9 @@ export async function queryLoop(
 
       const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, stopReason } = stream;
       // From here on every reader sees the tool that was meant, never the one that passes the call on.
-      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = forwardCalls(writtenToolCalls, offeredTools(), self.history.getMessages());
+      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = forwardCalls(writtenToolCalls, () => ({
+        offered: offeredTools(), messages: self.history.getMessages(),
+      }));
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );

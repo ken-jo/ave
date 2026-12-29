@@ -13,6 +13,7 @@ test('composer placeholder renders one of the known hints at rest', async ({ mai
     [
       // The renderer fills in the paste key in the shortcut guide's platform form (utils/composer-placeholder.ts).
       t('composerPlaceholder.defaultHint', { pasteShortcut: process.platform === 'darwin' ? '⌘V' : 'Ctrl+V' }),
+      t('composerPlaceholder.modelMissing'),
       t('composerPlaceholder.apiKeyMissing'),
       t('composerPlaceholder.responding'),
     ]

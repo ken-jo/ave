@@ -27,8 +27,9 @@ export function regularTranscript(path: string) {
 export async function scanTranscriptRows(
   path: string, version: BigIntStats,
   visit: (row: unknown, start: number, length: number) => boolean,
-  signal?: AbortSignal, proof?: { digest?: string }, fromOffset = 0,
+  signal?: AbortSignal, proof?: { digest?: string }, searchOffset?: number,
 ) {
+  const fromOffset = searchOffset ?? 0;
   if (!Number.isSafeInteger(fromOffset) || fromOffset < 0 || fromOffset > Number(version.size) || (proof && fromOffset !== 0)) {
     throw new RangeError("Invalid transcript scan offset");
   }
@@ -39,8 +40,6 @@ export async function scanTranscriptRows(
     signal?.throwIfAborted();
     if (proof) hash = transcriptDigest(Number(version.size), signal);
     const allocate = () => hash ? Buffer.from(new SharedArrayBuffer(MIB)) : Buffer.allocUnsafe(MIB);
-    const front = allocate();
-    const back = allocate();
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const pending: Buffer[] = [];
     let start = fromOffset;
@@ -78,15 +77,22 @@ export async function scanTranscriptRows(
     // Overlap one read with decoding the preceding batch. A search can stop
     // early, so observe failures immediately and throw only on consumption.
     const read = (chunk: Buffer, offset: number) =>
-      fd.read(chunk, 0, MIB, offset).catch((error: unknown) => ({ error }));
+      fd.read(chunk, 0, chunk.length, offset).catch((error: unknown) => ({ error }));
     signal?.throwIfAborted();
-    let pendingRead = read(front, position);
+    // An early search hit (including a saved cursor) needs no MiB-scale read-ahead.
+    // Full validation keeps the original two alternating buffers from the first read.
+    const probe = searchOffset === undefined || proof ? undefined : Buffer.allocUnsafe(16 * 1024);
+    let spare: Buffer | undefined;
+    let pendingRead = read(probe ?? allocate(), position);
     while (true) {
       const chunk = await pendingRead;
       signal?.throwIfAborted();
       if ("error" in chunk) throw chunk.error;
       const { buffer, bytesRead } = chunk;
-      if (bytesRead) pendingRead = read(buffer === front ? back : front, position + bytesRead);
+      if (bytesRead && buffer !== probe) {
+        pendingRead = read(spare ?? allocate(), position + bytesRead);
+        spare = buffer;
+      }
       const ack = hash?.update(position, buffer.subarray(0, bytesRead));
       if (!rows(buffer, bytesRead)) return;
       if (proof && ack) {
@@ -98,6 +104,7 @@ export async function scanTranscriptRows(
       }
       if (!bytesRead) break;
       position += bytesRead;
+      if (buffer === probe) pendingRead = read(allocate(), position);
     }
     checkVersion(version, await fd.stat({ bigint: true }));
     checkVersion(version, regularTranscript(path));

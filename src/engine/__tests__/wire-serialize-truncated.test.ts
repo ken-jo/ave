@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as stubs from "../../shared/tool-result-stub.js";
 import type { GenericMessage } from "../llm/types.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { estimateMessagesTokens } from "../auto-compact.js";
@@ -35,6 +36,49 @@ function makeToolResult(opts: {
 }
 
 describe("prepareMarkedToolResultsForWire truncated output", () => {
+  it("reuses unchanged preview text and matches a fresh request after live edits", () => {
+    const truncated = { originalLines: 30, originalTokens: 9000, originalBytes: 16000, trimmedAt: "2026-01-01" };
+    const row = makeToolResult({ toolUseId: "t1", toolName: "read_file", content: "한글 📝\n".repeat(2000), truncated });
+    if (row.role !== "tool_result" || !row.meta) throw new Error("missing result");
+    const send = (message: GenericMessage) => JSON.stringify(prepareMarkedToolResultsForWire([message]));
+    const build = vi.spyOn(stubs, "buildToolResultTruncatedStub");
+    try {
+      const first = send(row);
+      expect(send(row)).toBe(first);
+      expect(build).toHaveBeenCalledTimes(1);
+      const check = () => expect(send(row)).toBe(send(structuredClone(row)));
+      truncated.originalLines = -1;
+      check();
+      truncated.originalTokens++;
+      check();
+      truncated.originalBytes++;
+      check();
+      row.content = `new prefix${row.content.slice(10)}`;
+      check();
+      row.toolUseId = "t2";
+      check();
+      row.toolName = "other";
+      check();
+      row.meta.imageShown = true;
+      check();
+      row.meta.outputArtifact = {
+        version: 1, captureId: "3138f9c6-89f0-4645-85ea-2c205f9523f4", status: "complete",
+        capturedBytes: 100, capturedChars: 100, observedBytes: 100, sha256: "a".repeat(64),
+      };
+      check();
+      delete row.meta.outputArtifact;
+      row.meta.artifactUnavailable = { reason: "artifact-too-large", maxBytes: 9000 };
+      check();
+      delete row.meta.artifactUnavailable;
+      row.meta.outputArtifactUnavailable = true;
+      check();
+      row.meta.serializedStub = true;
+      check();
+    } finally {
+      build.mockRestore();
+    }
+  });
+
   it.each(["complete", "partial", "unavailable"] as const)("projects %s capture status without a size marker", (status) => {
     const msg = makeToolResult({
       toolUseId: "t-capture", toolName: "bash", content: "short display prefix",

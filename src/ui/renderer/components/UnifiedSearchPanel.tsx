@@ -54,11 +54,16 @@ export interface UnifiedSearchPanelProps {
   onOpenRoutinesView: () => void;
 }
 
-function includesQuery(text: string, query: string, caseSensitive: boolean): boolean {
-  if (!query) return true;
-  const haystack = caseSensitive ? text : text.toLowerCase();
-  const needle = caseSensitive ? query : query.toLowerCase();
-  return haystack.includes(needle);
+function firstMatches<T>(items: readonly T[], text: (item: T) => string, needle: string, caseSensitive: boolean): T[] {
+  if (!needle) return items.slice(0, 8);
+  const results: T[] = [];
+  for (const item of items) {
+    const value = text(item);
+    if (!(caseSensitive ? value : value.toLowerCase()).includes(needle)) continue;
+    results.push(item);
+    if (results.length === 8) break;
+  }
+  return results;
 }
 
 function previewText(text: string, max = 180): string {
@@ -142,6 +147,7 @@ export function UnifiedSearchPanel({
 
   const conversationSection = useRef<HTMLElement>(null);
   const trimmedQuery = query.trim();
+  const needle = caseSensitive ? trimmedQuery : trimmedQuery.toLowerCase();
 
   useEffect(() => {
     setMemoryQuery(query);
@@ -196,18 +202,16 @@ export function UnifiedSearchPanel({
   );
 
   const sessionResultsByTitle = useMemo(
-    () =>
-      sessions
-        .filter((session) => includesQuery(sessionDisplayTitle(session.id, session.title, t) || t("unifiedSearchPanel.untitledSession"), trimmedQuery, caseSensitive))
-        .slice(0, 8),
-    [caseSensitive, sessions, trimmedQuery],
+    () => firstMatches(sessions, session => sessionDisplayTitle(session.id, session.title, t) || t("unifiedSearchPanel.untitledSession"), needle, caseSensitive),
+    [caseSensitive, sessions, needle, t],
   );
 
   const starredResults = useMemo(() => {
     const seen = new Set<string>();
     const filtered: StarredItem[] = [];
     for (const item of starred) {
-      if (!includesQuery(item.text || "", trimmedQuery, caseSensitive)) continue;
+      const text = item.text || "";
+      if (needle && !(caseSensitive ? text : text.toLowerCase()).includes(needle)) continue;
       const key = item.messageIndex === -1 ? `session:${item.sessionId}` : item.id;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -215,16 +219,11 @@ export function UnifiedSearchPanel({
       if (filtered.length >= 8) break;
     }
     return filtered;
-  }, [caseSensitive, starred, trimmedQuery]);
+  }, [caseSensitive, starred, needle]);
 
   const routineResults = useMemo(
-    () =>
-      routines
-        .filter((routine) =>
-          includesQuery(`${routineTitle(routine)} ${routineBody(routine)}`, trimmedQuery, caseSensitive)
-        )
-        .slice(0, 8),
-    [caseSensitive, routines, trimmedQuery],
+    () => firstMatches(routines, routine => `${routineTitle(routine)} ${routineBody(routine)}`, needle, caseSensitive),
+    [caseSensitive, routines, needle],
   );
 
   const noResults =

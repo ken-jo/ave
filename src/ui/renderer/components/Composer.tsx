@@ -286,10 +286,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const selectionRef = useRef<{ start: number; end: number; text: string } | null>(null);
   const syncCaret = useCallback(() => {
     const ta = taRef.current;
-    if (ta) {
-      setCaret(ta.selectionStart ?? 0);
-      selectionRef.current = { start: ta.selectionStart, end: ta.selectionEnd, text: ta.value };
-    }
+    if (!ta) return;
+    // Change, select and keyup can all report the same edit. Only the start drives the menus.
+    const { selectionStart: start, selectionEnd: end, value: text } = ta;
+    const saved = selectionRef.current;
+    if (saved?.start === start && saved.end === end && saved.text === text) return;
+    if (saved?.start !== start) setCaret(start);
+    selectionRef.current = { start, end, text };
   }, []);
 
   // Live MCP-server tools + registered skills back the inline menu's mcp / skills categories (real host IPC). Fetched only

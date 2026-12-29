@@ -8,7 +8,7 @@ import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { childControl, messageTarget, resolveMessage, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
-import { memo, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
+import { createContext, memo, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
@@ -175,6 +175,31 @@ function objectRevision(value: object) {
   }
   return revision;
 }
+
+// A new memory notice renderer should update the notices, not invalidate every cached turn.
+const AfterUserMessageContext = createContext<SharedTranscriptProps["renderAfterUserMessage"]>(undefined);
+
+function AfterUserMessage({ messageId }: { messageId: string }) {
+  const after = useContext(AfterUserMessageContext)?.(messageId);
+  return after ? <div className="min-w-0">{after}</div> : null;
+}
+
+// Only rewind availability changes when another turn starts or stops.
+const UserMessageAction = memo(function UserMessageAction({ index, invoke, label, icon: Icon, disabled, dialog }: {
+  index: number;
+  invoke: (index: number) => unknown;
+  label: string;
+  icon: typeof Pencil;
+  dialog?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <Button type="button" variant="ghost" size="icon-xs" disabled={disabled} aria-haspopup={dialog ? "dialog" : undefined}
+      className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={label} onClick={() => void invoke(index)}>
+      <Icon className="h-3 w-3" />
+    </Button>
+  );
+});
 
 interface TurnTools {
   reviews: Map<ToolGroupEntry, Map<string, PermissionReviewEntry>>;
@@ -387,6 +412,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
 
   // Retry is unavailable while streaming, so steering cannot affect a live row.
   const hasSteering = !streaming && entries.some(entry => entry.kind === "user" && entry.steering);
+  const hasAfterUserMessage = !!renderAfterUserMessage;
   const renderTurn = useCallback((inputs: TurnInputs): RenderedTurn => {
   const { reviews, attached, callCounts, pageTrail } = inputs.tools;
   const { turn, last, firstRecord, summary, currentMatch, matches, stars } = inputs;
@@ -639,23 +665,11 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                     data-testid="user-message-actions"
                     className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-(--motion-fast) ease-enter group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
                   >
-                    {handleEdit ? (
-                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => handleEdit(idx)}>
-                        <Pencil className="h-3 w-3" />
-                      </Button>
-                    ) : null}
-                    {onFork ? (
-                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.forkButtonTitle")} onClick={() => void onFork(idx)}>
-                        <GitBranch className="h-3 w-3" />
-                      </Button>
-                    ) : null}
+                    {handleEdit && <UserMessageAction index={idx} invoke={handleEdit} label={t("chatView.editButtonTitle")} icon={Pencil} />}
+                    {onFork && <UserMessageAction index={idx} invoke={onFork} label={t("chatView.forkButtonTitle")} icon={GitBranch} />}
                     {/* Rewinding drops the turns after this message, so it is
                         offered only when no turn is producing more of them. */}
-                    {onReturnHere ? (
-                      <Button type="button" variant="ghost" size="icon-xs" disabled={streaming} aria-haspopup="dialog" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.returnHereButtonTitle")} onClick={() => void onReturnHere(idx)}>
-                        <Undo2 className="h-3 w-3" />
-                      </Button>
-                    ) : null}
+                    {onReturnHere && <UserMessageAction index={idx} invoke={onReturnHere} label={t("chatView.returnHereButtonTitle")} icon={Undo2} dialog disabled={streaming} />}
                   </div>
                 ) : null}
                 {sentAtLabel ? (
@@ -668,10 +682,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           </div>
         );
       }
-      if (renderAfterUserMessage && entry.messageId) {
-        const after = renderAfterUserMessage(entry.messageId);
-        if (after) rendered.push(<div key={`after-${idx}`} className="min-w-0">{after}</div>);
-      }
+      if (hasAfterUserMessage && entry.messageId) rendered.push(<AfterUserMessage key={`after-${idx}`} messageId={entry.messageId} />);
       // Only the active turn's start can need the placeholder, so only it pays for the scan (a scan per user message made long
       // sessions quadratic).
       const needsActiveStart =
@@ -1070,7 +1081,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     openNativeContextMenu,
     selectMessage,
     captureMessage,
-    renderAfterUserMessage,
+    hasAfterUserMessage,
     searchHighlight,
     handleEdit,
     showTokenCostBadge,
@@ -1160,19 +1171,21 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // scope gets every enter id the entries hold, so an item inside a collapsed group is known before it ever mounts.
   return (
     <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds} entryCount={windowed ? entries.length : 0}>
-      <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
-        {range ? <><ProgressiveBlocksContext.Provider value={range.blocks}>{rows}</ProgressiveBlocksContext.Provider>
-        {windowing?.overlayHost && createPortal(<>
-          {range.indicator && <div className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</div>}
-          {range.notice && <div role="status" className="pointer-events-none absolute inset-x-4 bottom-14 z-10 flex justify-end">
-            <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">
-              {range.notice.ok ? <>{t("transcriptContent.copied")} <Button size="sm" onClick={range.show}>{t("transcriptContent.show")}</Button></>
-                : t("transcriptContent.failed")}
-              <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
-            </div>
-          </div>}
-        </>, windowing.overlayHost)}</> : rows}
-      </GuideReplyShownContext.Provider>
+      <AfterUserMessageContext.Provider value={renderAfterUserMessage}>
+        <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
+          {range ? <><ProgressiveBlocksContext.Provider value={range.blocks}>{rows}</ProgressiveBlocksContext.Provider>
+          {windowing?.overlayHost && createPortal(<>
+            {range.indicator && <div className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</div>}
+            {range.notice && <div role="status" className="pointer-events-none absolute inset-x-4 bottom-14 z-10 flex justify-end">
+              <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">
+                {range.notice.ok ? <>{t("transcriptContent.copied")} <Button size="sm" onClick={range.show}>{t("transcriptContent.show")}</Button></>
+                  : t("transcriptContent.failed")}
+                <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
+              </div>
+            </div>}
+          </>, windowing.overlayHost)}</> : rows}
+        </GuideReplyShownContext.Provider>
+      </AfterUserMessageContext.Provider>
     </EnterScope>
   );
 });

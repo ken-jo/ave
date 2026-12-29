@@ -108,6 +108,7 @@ beforeEach(() => {
   // McpAppPipPanel.test.tsx already do this).
   __resetMcpAppCardLocationStoreForTests();
   readUiResource.mockClear();
+  disposeUiSession.mockClear();
   stubAve();
   createMcpAppBridgeMock.mockClear();
   // Default fake bridge for every test in this file: a `setHostContext` spy plus
@@ -132,6 +133,26 @@ function webviewNode(container: HTMLElement): Element | null {
 }
 
 describe("McpAppView — MAJOR-1 per-server partition as a createElement PROP", () => {
+  it("does not mint a proxy session when closed while the bridge is loading", async () => {
+    const view = renderCard(payload("closed"));
+    view.unmount();
+    await vi.dynamicImportSettled();
+    expect(readUiResource).not.toHaveBeenCalled();
+    expect(createMcpAppBridgeMock).not.toHaveBeenCalled();
+  });
+
+  it("releases a proxy returned after the card closed without ever mounting the webview", async () => {
+    let release!: (resource: { proxyUrl: string; html: string }) => void;
+    readUiResource.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const view = renderCard(payload("pending"));
+    await waitFor(() => expect(readUiResource).toHaveBeenCalledOnce());
+    expect(webviewNode(view.container)).toBeNull();
+    view.unmount();
+    await act(async () => { release({ proxyUrl: "ave-mcp-app://test/proxy.html?t=pending", html: "" }); });
+    expect(disposeUiSession).toHaveBeenCalledWith("pending");
+    expect(createMcpAppBridgeMock).not.toHaveBeenCalled();
+  });
+
   it("sets partition=ave-mcp-app:<enc(serverId)> on the MOUNTED webview node", async () => {
     const { container } = renderCard(payload("github"));
     await waitFor(() => expect(webviewNode(container)).toBeTruthy());

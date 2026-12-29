@@ -62,6 +62,20 @@ describe("Composer changed-location references", () => {
   }
   const handle = createRef<ComposerHandle>();
 
+  it("remembers a changed selection end across duplicate caret events and blur", () => {
+    render(<ReferenceHarness />);
+    const ta = textarea();
+    ta.focus();
+    ta.setSelectionRange(7, 7);
+    fireEvent.select(ta);
+    ta.setSelectionRange(7, 15);
+    fireEvent.select(ta);
+    fireEvent.keyUp(ta, { key: "Shift" });
+    ta.blur();
+    act(() => { handle.current?.insertFileReference(reference); });
+    expect(ta.value).toBe("before [File #1] after");
+  });
+
   it("inserts at the live middle selection and commits the marker with its attachment", () => {
     render(<ReferenceHarness />);
     const ta = textarea();

@@ -1,7 +1,8 @@
 // The turn-start clear: once a request passes half the preflight threshold, older large tool results are sent as a stub
 // that names them and how to read them back, in one batch, re-armed only after real growth. Rows are marked, never
 // rewritten: the history keeps the text, so the chunk reader still recovers it.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as tokenEstimate from "../../shared/token-estimate.js";
 
 import { ConversationHistory } from "../conversation-history.js";
 import {
@@ -42,6 +43,23 @@ const results = (history: ConversationHistory) =>
   history.getMessages().filter((row): row is Extract<GenericMessage, { role: "tool_result" }> => row.role === "tool_result");
 
 describe("clearAgedToolResults", () => {
+  it("reuses preflight counts for unchanged tool text but recounts a live edit", () => {
+    const history = session(8);
+    const requestTokens = tokens(history);
+    const [first] = results(history);
+    first.content = "edited";
+    const estimate = vi.spyOn(tokenEstimate, "estimateTokens");
+    try {
+      const pass = clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: false });
+      expect(pass.cleared).toBe(4);
+      expect(first.meta?.compactedAt).toBeUndefined();
+      // Recount the edited row and count each proposed stub once.
+      expect(estimate).toHaveBeenCalledTimes(1 + pass.cleared);
+    } finally {
+      estimate.mockRestore();
+    }
+  });
+
   it("keeps the original rows in history order across size and sent status, excluding kept pointer targets", () => {
     const history = session(5, (turn) => {
       if (turn === 0) return [{ role: "tool_result", toolUseId: "small", content: "tiny" }];

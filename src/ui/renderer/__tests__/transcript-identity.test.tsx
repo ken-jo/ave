@@ -35,7 +35,14 @@ function snapshot(container: HTMLElement, target: HTMLElement | undefined, previ
   function visit(fiber: Fiber, parent: string) {
     const type = typeof fiber.type === "string" ? fiber.type : fiber.type?.displayName ?? fiber.type?.name ?? fiber.tag;
     const path = `${parent}/${type}[${fiber.key === null ? `#${fiber.index}` : JSON.stringify(fiber.key)}]`;
-    if (fiber.stateNode instanceof Node) paths.set(fiber.stateNode, path);
+    // The reference renders notices and actions inline. Normalize just the extra
+    // context and leaf wrappers, preserving message keys, button slots and DOM survival.
+    if (fiber.stateNode instanceof Node) {
+      paths.set(fiber.stateNode, path
+        .replace("/EnterScope[#0]/10[#0]/10[#0]/10[#0]/", "/EnterScope[#0]/10[#0]/10[#0]/")
+        .replace(/\/AfterUserMessage\[("after-\d+")\]\/div\[#0\]/, "/div[$1]")
+        .replace(/\/UserMessageAction\[(#\d+)\]\/Button\[#0\]/, "/Button[$1]"));
+    }
     for (let child = fiber.child; child; child = child.sibling) visit(child, path);
   }
   visit(root.stateNode.current, "");

@@ -54,15 +54,17 @@ describe.runIf(process.platform === "win32")("MXC start-probe capability SIDs in
     return file;
   };
 
-  // The probe script exactly as the start probe would send it into the container.
-  async function probeScript(helper: string | undefined): Promise<string> {
+  // The actual host lookup or container probe script assembled for this start.
+  async function probeScript(helper: string | undefined, target: "host" | "container" = "container"): Promise<string> {
     let script: string | undefined;
     await probeMxcPowerShellStart({
       platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild: null,
       probeDirectory: "C:\\example\\scratch", systemRoot: "C:\\Windows", exists: () => true, sha256: async () => "",
       ...(helper === undefined ? {} : { probeHelper: { path: helper, check: () => undefined } }),
       run: async (_file, args) => {
-        if (args[0] === "--config-base64") {
+        if (target === "host" && args.at(-2) === "-EncodedCommand") {
+          script = Buffer.from(args.at(-1) ?? "", "base64").toString("utf16le");
+        } else if (target === "container" && args[0] === "--config-base64") {
           const request = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
           script = readMxcRawIpProbeScript(request.process.commandLine);
         }
@@ -72,6 +74,34 @@ describe.runIf(process.platform === "win32")("MXC start-probe capability SIDs in
     if (script === undefined) throw new Error("Missing probe script");
     return script;
   }
+
+  it("excludes a listening port and falls back to the cmdlet on an empty or failed snapshot", async () => {
+    const host = await probeScript(undefined, "host");
+    const lookup = host.slice(host.indexOf("try {\n  $listening"), host.indexOf("if ($port)"));
+    const read = "[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()";
+    expect(lookup).toContain(read);
+    const harness = `
+$ErrorActionPreference = 'Stop'
+function Get-NetTCPConnection { param($State)
+  if ($State -ne 'Listen') { throw 'unexpected state' }
+  [pscustomobject]@{ LocalPort = 49152 }
+}
+$local = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+try {
+  $local.Start()
+  ${lookup}
+  if ($local.LocalEndpoint.Port -notin $listening -or $port -in $listening) { throw 'listener was missed' }
+} finally { $local.Stop() }
+${lookup.replace(read, "@()")}
+if ($port -ne 49153) { throw 'empty listener table' }
+${lookup.replace(read, "$(throw 'unavailable')")}
+if ($port -ne 49153) { throw 'failed listener table' }
+[Console]::WriteLine('ok')`;
+    const output = execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"),
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(harness, "utf16le").toString("base64")],
+      { encoding: "utf8", env: windowsPowerShellEnv(), windowsHide: true });
+    expect(output.trim()).toBe("ok");
+  });
 
   // Runs the script's own functions, capability assignment and evidence lines after a T6 no-route result.
   function evidence(script: string, budgetMs: number) {

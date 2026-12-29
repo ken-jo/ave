@@ -70,6 +70,25 @@ function defaultProps(overrides: Partial<UnifiedSearchPanelProps> = {}): Unified
 describe("UnifiedSearchPanel", () => {
   afterEach(() => { vi.useRealTimers(); });
 
+  it("stops reading titles after eight matches and keeps catalog order and casing rules", async () => {
+    const props = defaultProps();
+    const trailing = vi.fn(() => "Target last");
+    const sessions = Array.from({ length: 10 }, (_, i) => ({
+      ...props.sessions[0], id: `session-${i}`,
+      get title() { return i === 9 ? trailing() : i === 0 ? "Other" : `Target ${i}`; },
+    }));
+    const panel = (caseSensitive: boolean) =>
+      <UnifiedSearchPanel {...props} sessions={sessions} query=" target " caseSensitive={caseSensitive} />;
+    const view = render(panel(false));
+    const results = screen.getByTestId("unified-search-results");
+    await waitFor(() => expect(results.textContent).toContain("Target 8"));
+    expect(results.textContent?.indexOf("Target 1")).toBeLessThan(results.textContent?.indexOf("Target 8") ?? 0);
+    expect(trailing).not.toHaveBeenCalled();
+    view.rerender(panel(true));
+    expect(results.textContent).not.toContain("Target 1");
+    expect(trailing).toHaveBeenCalled();
+  });
+
   it("combines conversation, session, starred, routine, and memory results", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     render(<UnifiedSearchPanel {...defaultProps()} />);

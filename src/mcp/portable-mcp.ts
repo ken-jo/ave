@@ -45,12 +45,19 @@ export type StaticBundledMcp = Record<string, StaticBundledMcpServer>;
 type StaticBundledHttpServer = Extract<StaticBundledMcpServer, { transport: "http" }>;
 
 const Ajv2020 = ((Ajv2020Module as unknown as { default?: unknown }).default ?? Ajv2020Module) as AjvCtor;
-const ajv = new Ajv2020({ strict: true, allErrors: true });
 const SCHEMA = portableMcpSchema.$id as PortableMcpDocument["$schema"];
 const NEXT_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json";
 const SERVER_LIMIT = packageSchema.definitions.agentPluginComponents.properties.mcpServers.maxProperties;
-ajv.addSchema(portableMcpSchema);
-const validateEntry = ajv.compile({ $ref: `${SCHEMA}#/$defs/server` });
+
+// Most launches don't read a portable MCP declaration. Compile the fixed
+// schema on first use and keep validation mandatory for every server.
+function compileEntry() {
+  const ajv = new Ajv2020({ strict: true, allErrors: true });
+  ajv.addSchema(portableMcpSchema);
+  return ajv.compile({ $ref: `${SCHEMA}#/$defs/server` });
+}
+
+let validateEntry: ReturnType<typeof compileEntry> | undefined;
 
 type EntryFailure = { name: string; ordinal: number; reason: "invalid-server" | "unsupported-transport" | "invalid-auth"; message: string };
 type EnvelopeFailure = { reason: "invalid-document" | "version-mismatch" | "unsupported-version" | "server-limit"; message: string };
@@ -85,6 +92,7 @@ function readEntries(servers: Record<string, unknown>) {
   for (const [index, name] of names.entries()) {
     const server = servers[name];
     const ordinal = index + 1;
+    validateEntry ??= compileEntry();
     if (!validateEntry(server) || !SERVER_NAME.test(name) || name.trim() !== name) {
       failures.push({ name, ordinal, reason: "invalid-server", message: "Invalid MCP server declaration" });
       continue;
