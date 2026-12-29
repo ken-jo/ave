@@ -971,6 +971,8 @@ describe("transcript window", () => {
       expect(windowNavigation(host)?.preparePage?.(true, "later")).toBe(true);
       show(entries.slice(40));
       expect(visible().map(row => row.id)).toContain("179");
+      // The old jump must not mount two extra viewports beyond the new boundary.
+      expect(host.querySelectorAll("[data-chat-entry-index]").length).toBeLessThanOrEqual(8);
       expect(windowNavigation(host)?.pinned()).toBe(false);
     });
 

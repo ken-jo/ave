@@ -237,4 +237,84 @@ describe("computeToolActivity", () => {
       "https://b.example/two",
     ]);
   });
+
+  it("deduplicates by label and detail per category while keeping newest-first order and counts", () => {
+    const entries: ChatEntry[] = [
+      toolGroup([
+        tool({ name: "read_file", toolUseId: "r-old", status: "error", input: { paths: ["/a.ts", "/b.ts", "/a.ts"] } }),
+        tool({ name: "write_file", toolUseId: "w-old", status: "done", input: { path: "/edit.ts" } }),
+        tool({ name: "edit_file", toolUseId: "e-old", status: "error", input: { path: "/edit.ts" } }),
+        tool({ name: "plugin_sync", toolUseId: "p-old", source: "plugin", status: "error" }),
+        tool({ name: "srv_query", toolUseId: "m-old", source: "mcp", mcpServerId: "srv", status: "error" }),
+      ]),
+      toolGroup([
+        tool({ name: "grep_search", toolUseId: "g-new", status: "done", input: { path: "/a.ts" } }),
+        tool({ name: "read_file", toolUseId: "r-new", status: "done", input: { path: "/a.ts" } }),
+        tool({ name: "edit_file", toolUseId: "e-new", status: "done", input: { path: "/edit.ts" } }),
+        tool({ name: "plugin_sync", toolUseId: "p-new", source: "plugin", status: "done" }),
+        tool({ name: "srv_query", toolUseId: "m-new", source: "mcp", mcpServerId: "srv", status: "done" }),
+      ]),
+    ];
+
+    const activity = computeToolActivity(entries);
+    expect(activity.toolCallCount).toBe(10);
+    expect(activity.readFileCount).toBe(2);
+    expect(activity.changedFileCount).toBe(1);
+    expect(activity.pluginCallCount).toBe(2);
+    expect(activity.mcpCallCount).toBe(2);
+
+    expect(activity.readFiles).toEqual([
+      { id: "read:r-new:/a.ts", label: "/a.ts", detail: "read_file", target: "/a.ts", status: "done" },
+      { id: "read:g-new:/a.ts", label: "/a.ts", detail: "grep_search", target: "/a.ts", status: "done" },
+      { id: "read:r-old:/b.ts", label: "/b.ts", detail: "read_file", target: "/b.ts", status: "error" },
+    ]);
+    expect(activity.changedFiles).toEqual([
+      { id: "change:e-new:/edit.ts", label: "/edit.ts", detail: "edit_file", target: "/edit.ts", status: "done", operation: "modify" },
+      { id: "change:w-old:/edit.ts", label: "/edit.ts", detail: "write_file", target: "/edit.ts", status: "done", operation: "write" },
+    ]);
+    expect(activity.pluginCalls).toEqual([
+      { id: "plugin:p-new", label: "plugin_sync", detail: "plugin", status: "done" },
+    ]);
+    expect(activity.mcpCalls).toEqual([
+      { id: "mcp:m-new", label: "srv_query", detail: "srv", status: "done" },
+    ]);
+  });
+
+  it("keeps identical labels and details independent across categories", () => {
+    const dual = tool({ name: "query", toolUseId: "both", source: "plugin", pluginId: "shared", mcpServerId: "shared" });
+    const activity = computeToolActivity([toolGroup([dual, dual])]);
+    expect(activity.pluginCalls.map(item => item.id)).toEqual(["plugin:both"]);
+    expect(activity.mcpCalls.map(item => item.id)).toEqual(["mcp:both"]);
+  });
+
+  it("keeps the newest result for each item in a large grouped run", () => {
+    const uniqueCount = 400;
+    function batch(run: number, status: ToolEntryItem["status"]) {
+      return toolGroup(Array.from({ length: uniqueCount }, (_, i) => [
+        tool({ name: "read_file", toolUseId: `r${run}-${i}`, status, input: { path: `/src/file-${i}.ts` } }),
+        tool({ name: "edit_file", toolUseId: `c${run}-${i}`, status, input: { path: `/src/out-${i}.ts` } }),
+        tool({ name: `plugin_op_${i}`, toolUseId: `p${run}-${i}`, pluginId: "ext", status }),
+        tool({ name: `mcp_op_${i}`, toolUseId: `m${run}-${i}`, source: "mcp", mcpServerId: "srv", status }),
+      ]).flat());
+    }
+
+    const activity = computeToolActivity([batch(1, "error"), batch(2, "done")]);
+    expect(activity.toolCallCount).toBe(uniqueCount * 8);
+    expect(activity.readFileCount).toBe(uniqueCount);
+    expect(activity.changedFileCount).toBe(uniqueCount);
+    expect(activity.pluginCallCount).toBe(uniqueCount * 2);
+    expect(activity.mcpCallCount).toBe(uniqueCount * 2);
+
+    expect(activity.readFiles).toHaveLength(uniqueCount);
+    expect(activity.changedFiles).toHaveLength(uniqueCount);
+    expect(activity.pluginCalls).toHaveLength(uniqueCount);
+    expect(activity.mcpCalls).toHaveLength(uniqueCount);
+
+    expect(activity.readFiles[0]).toMatchObject({ id: `read:r2-${uniqueCount - 1}:/src/file-${uniqueCount - 1}.ts`, status: "done" });
+    expect(activity.readFiles[uniqueCount - 1]).toMatchObject({ id: "read:r2-0:/src/file-0.ts", status: "done" });
+    expect(activity.changedFiles[0]).toMatchObject({ id: `change:c2-${uniqueCount - 1}:/src/out-${uniqueCount - 1}.ts`, status: "done" });
+    expect(activity.changedFiles[uniqueCount - 1]).toMatchObject({ id: "change:c2-0:/src/out-0.ts", status: "done" });
+    expect(activity.pluginCalls[0]).toMatchObject({ id: `plugin:p2-${uniqueCount - 1}`, status: "done" });
+    expect(activity.mcpCalls[0]).toMatchObject({ id: `mcp:m2-${uniqueCount - 1}`, status: "done" });
+  });
 });

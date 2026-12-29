@@ -17,7 +17,7 @@ export interface TranscriptTurn {
 
 function triggerKey(entry: ChatEntry | undefined) {
   return entry && "messageId" in entry && entry.messageId
-    ? JSON.stringify([entry.kind, entry.messageId]) : rowIdentity(entry, 0);
+    ? `${entry.kind}:${entry.messageId}` : rowIdentity(entry, 0);
 }
 
 function sameEntries(turn: TranscriptTurn, entries: readonly ChatEntry[], start: number) {
@@ -30,35 +30,44 @@ function sameEntries(turn: TranscriptTurn, entries: readonly ChatEntry[], start:
 // The unchanged prefix already owns its keys. Match the rest once per
 // boundary change, reserving surviving objects before considering replays.
 function matchPreviousTurns(previous: TranscriptTurn[], prefix: number, entries: ChatEntry[], start: number) {
-  const candidates = previous.slice(prefix);
+  const remaining: (TranscriptTurn | undefined)[] = previous.slice(prefix);
   const starts: number[] = [];
   for (let i = start; i < entries.length; i++) {
     if (i === start || isTurnStartEntry(entries[i])) starts.push(i);
   }
   // A surviving prefix anchors appends on the left. For a rebuilt history
   // match ties from the right so prepended copies get fresh keys.
-  const remaining = new Set(prefix ? candidates.reverse() : candidates);
-  const incoming = new Set(prefix ? starts : starts.reverse());
+  if (prefix) remaining.reverse();
+  else starts.reverse();
   const matches = new Map<number, TranscriptTurn>();
+  // Paging usually moves many unique rows. Reuse candidate slots across passes
+  // and allocate a stack only when multiple rows share an address.
   function match(address: (row: ChatEntry, current: boolean) => ChatEntry | string | undefined) {
-    if (!remaining.size || !incoming.size) return;
-    const buckets = new Map<ChatEntry | string, TranscriptTurn[]>();
-    for (const turn of remaining) {
-      const row = turn.entries[0];
+    if (matches.size === remaining.length || !starts.length) return;
+    const buckets = new Map<ChatEntry | string, number | number[]>();
+    for (let i = 0; i < remaining.length; i++) {
+      const row = remaining[i]?.entries[0];
       const key = row && address(row, false);
       if (key === undefined) continue;
       const bucket = buckets.get(key);
-      if (bucket) bucket.push(turn);
-      else buckets.set(key, [turn]);
+      if (Array.isArray(bucket)) bucket.push(i);
+      else buckets.set(key, bucket === undefined ? i : [bucket, i]);
     }
-    for (const index of incoming) {
+    if (!buckets.size) return;
+    let pending = 0;
+    for (const index of starts) {
       const key = address(entries[index], true);
-      const prior = key !== undefined && buckets.get(key)?.pop();
-      if (!prior) continue;
+      const bucket = key === undefined ? undefined : buckets.get(key);
+      const i = (Array.isArray(bucket) ? bucket.pop() : bucket) ?? -1;
+      const prior = remaining[i];
+      if (!prior) {
+        starts[pending++] = index;
+        continue;
+      }
       matches.set(index, prior);
-      remaining.delete(prior);
-      incoming.delete(index);
+      remaining[i] = undefined;
     }
+    starts.length = pending;
   }
   // Exact text is part of the bucket key. Reserve saved rows before
   // acknowledgements, and acknowledgements before cloned pending rows.
@@ -97,7 +106,9 @@ export function useTranscriptTurns(entries: ChatEntry[], streaming: boolean): Tr
       samePrefix = samePrefix && prior?.entries[0] === trigger;
       let occurrence: number;
       let identity: string;
+      let retained: TranscriptTurn | undefined;
       if (samePrefix && prior) {
+        retained = prior;
         occurrence = prior.occurrence;
         identity = prior.identity;
       } else {
@@ -111,9 +122,10 @@ export function useTranscriptTurns(entries: ChatEntry[], streaming: boolean): Tr
         const key = triggerKey(trigger);
         occurrence = seen.get(key) ?? 0;
         seen.set(key, occurrence + 1);
-        identity = rowIdentity(trigger, occurrence);
+        retained = moved?.get(start);
+        identity = retained && retained.entries[0] === trigger && retained.occurrence === occurrence
+          ? retained.identity : rowIdentity(trigger, occurrence);
       }
-      const retained = samePrefix ? prior : moved?.get(start);
       const messageKey = retained?.messageKey ?? (trigger ? `message-${nextMessageKey.current++}` : "empty");
       const before = entries[start - 1];
       const followsAnswer = before?.kind === "assistant" && before.streaming !== true;

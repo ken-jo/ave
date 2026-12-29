@@ -9,6 +9,38 @@ describe("transcript turns across stream frames", () => {
   const next: ChatEntry = { kind: "user", text: "next" };
   const delta: ChatEntry = { kind: "assistant", text: "working", streaming: true };
 
+  it("keeps surviving keys ahead of replayed copies when a page shifts duplicate prompts", () => {
+    const saved: ChatEntry = { kind: "user", text: "repeat", messageId: "id" };
+    const copy = { ...saved };
+    const initialProps: ChatEntry[] = [saved, saved, copy];
+    const { result, rerender } = renderHook(rows => useTranscriptTurns(rows, false), { initialProps });
+    const [left, right, last] = result.current;
+    rerender([{ ...saved }, saved, saved, { ...saved }]);
+    const [fresh, firstSurvivor, secondSurvivor, replay] = result.current;
+    expect(firstSurvivor.messageKey).toBe(left.messageKey);
+    expect(secondSurvivor.messageKey).toBe(right.messageKey);
+    expect(replay.messageKey).toBe(last.messageKey);
+    expect(fresh.messageKey).not.toBe(left.messageKey);
+    expect(firstSurvivor.identity).toBe(right.identity);
+    expect(result.current.map(turn => turn.occurrence)).toEqual([0, 1, 2, 3]);
+    rerender([fresh.entries[0], { ...saved }, { ...saved }, { ...saved }, { ...saved }]);
+    expect(result.current.slice(0, 4).map(turn => turn.messageKey))
+      .toEqual([fresh, firstSurvivor, secondSurvivor, replay].map(turn => turn.messageKey));
+    expect(new Set(result.current.map(turn => turn.messageKey)).size).toBe(5);
+  });
+
+  it("does not rehash surviving immutable prompts on page shifts", () => {
+    let reads = 0;
+    const saved: ChatEntry = { kind: "user", messageId: "saved", get text() { reads++; return "saved"; } };
+    const initialProps: ChatEntry[] = [saved, answer];
+    const { result, rerender } = renderHook(rows => useTranscriptTurns(rows, false), { initialProps });
+    const identity = result.current[0].identity;
+    reads = 0;
+    rerender([prompt, answer, saved, answer]);
+    expect(result.current[1].identity).toBe(identity);
+    expect(reads).toBe(0);
+  });
+
   it("reuses only unchanged turn slices as pages enter and leave the window", () => {
     const tail: ChatEntry[] = [next, delta];
     const { result, rerender } = renderHook(({ entries, live }) => useTranscriptTurns(entries, live), {

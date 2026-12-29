@@ -41,9 +41,35 @@ export class WindowsBackendEvidenceOwner {
   private epoch = 0;
   private readonly launches = new Set<Promise<boolean>>();
   private settled: (WindowsBackendEvidence & { readonly route: readonly unknown[] }) | undefined;
+  private preparing: { route: readonly unknown[]; launch: Promise<boolean> } | undefined;
   private pending: { route: readonly unknown[]; receipt: Promise<WindowsBackendEvidence | undefined> } | undefined;
 
   constructor(readonly provider: WindowsBackendEvidenceProvider, private readonly onSuperseded?: () => void) {}
+
+  private launch(): Promise<boolean> {
+    const launch = this.provider.probeRoute();
+    this.launches.add(launch);
+    const release = (ok: boolean) => {
+      this.launches.delete(launch);
+      if (this.preparing?.launch !== launch) return;
+      this.preparing = undefined;
+      // An unused success is discarded. A failed start cannot leave old evidence current.
+      if (!ok) this.invalidate();
+    };
+    void launch.then(release, () => release(false));
+    return launch;
+  }
+
+  /** Overlap the native start with the search catalog, without issuing evidence. */
+  prepare(): void {
+    if (this.pending || this.launches.size) return;
+    try {
+      const substrate = getWindowsSandboxSubstrate();
+      if (!substrate || !this.provider.isRoutePublished(substrate)) return;
+      const route = this.provider.route();
+      this.preparing = { route, launch: this.launch() };
+    } catch { /* Only a real admission can make a decision. */ }
+  }
 
   /** One probe at a time: callers arriving during a probe share its result. */
   refresh(bootQuery?: symbol): Promise<WindowsBackendEvidence | undefined> {
@@ -57,9 +83,12 @@ export class WindowsBackendEvidenceOwner {
       this.invalidate();
       return Promise.resolve(undefined);
     }
+    // Claim synchronously. Neither a later request nor a different route can use a completed launch.
+    const prepared = this.preparing && sameRoute(this.preparing.route, route) ? this.preparing.launch : undefined;
+    this.preparing = undefined;
     const epoch = ++this.epoch;
     this.settled = undefined;
-    const receipt = Promise.resolve().then(() => this.probe(epoch, route, joined)).finally(() => {
+    const receipt = Promise.resolve().then(() => this.probe(epoch, route, joined, prepared)).finally(() => {
       if (this.pending?.receipt === receipt) this.pending = undefined;
     });
     // A boot answer has already arrived. A later caller must start a new probe.
@@ -73,12 +102,10 @@ export class WindowsBackendEvidenceOwner {
   private async probePublishedRoute(epoch: number, route: readonly unknown[]): Promise<boolean> {
     while (this.launches.size >= 2) await Promise.race(this.launches).catch(() => false);
     if (epoch !== this.epoch || !this.isSameRoute(route)) return false;
-    const launch = this.provider.probeRoute();
-    this.launches.add(launch);
-    try { return await launch; } finally { this.launches.delete(launch); }
+    return this.launch();
   }
 
-  private async probe(epoch: number, route: readonly unknown[], joined: boolean): Promise<WindowsBackendEvidence | undefined> {
+  private async probe(epoch: number, route: readonly unknown[], joined: boolean, prepared?: Promise<boolean>): Promise<WindowsBackendEvidence | undefined> {
     if (epoch !== this.epoch) return undefined;
     let state: WindowsBackendState = "unavailable";
     let platformIncompatibility: WindowsPlatformIncompatibilityCode | undefined;
@@ -87,7 +114,7 @@ export class WindowsBackendEvidenceOwner {
       // Only the role the boot record gives a backend is worth a native query.
       const substrate = getWindowsSandboxSubstrate();
       if (substrate !== null && this.provider.isRoutePublished(substrate)) {
-        if (joined || await this.probePublishedRoute(epoch, route)) state = "operational";
+        if (joined || await (prepared ?? this.probePublishedRoute(epoch, route))) state = "operational";
       } else if (substrate !== null && this.provider.isAbsentAtBoot(substrate)) {
         const absence = await this.provider.probeAbsence();
         if (absence !== false) state = "absent";
@@ -109,6 +136,7 @@ export class WindowsBackendEvidenceOwner {
 
   invalidate(): void {
     this.epoch += 1;
+    this.preparing = undefined;
     this.settled = undefined;
     this.pending = undefined;
     this.onSuperseded?.();

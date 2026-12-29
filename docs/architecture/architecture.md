@@ -5132,6 +5132,12 @@ in its directory.
   private scratch directory, root checks, proxy policy and cleanup. This
   availability check neither repeats the host network lookup and packet
   diagnostic nor emits another coverage verdict or reachability warning.
+  Opening a visible conversation search on Windows may start that same
+  check alongside the first catalog read. This does not issue admission.
+  Only an unfinished start on the same route can be claimed. An unused
+  success is discarded and a failed start invalidates existing evidence.
+  A superseded query releases its waiter immediately. The check continues
+  for a replacement on unchanged sources, without crossing a queued write.
   It cannot reuse a completed check. The plain exit
   check uses the remaining startup
   budget if the invocation listener is unavailable. A measured launch's exit

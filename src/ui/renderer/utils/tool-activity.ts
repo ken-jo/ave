@@ -137,10 +137,14 @@ export function collectFileChanges(tool: Pick<ToolEntryItem, "name" | "category"
   }));
 }
 
-function addUniqueActivity(list: ToolActivityItem[], item: ToolActivityItem): void {
-  const key = `${item.label}\u0000${item.detail ?? ""}`;
-  if (list.some((existing) => `${existing.label}\u0000${existing.detail ?? ""}` === key)) return;
-  list.push(item);
+type ActivityList = "pluginCalls" | "mcpCalls" | "changedFiles" | "readFiles";
+
+function activityKey(item: ToolActivityItem): string {
+  return `${item.label}\u0000${item.detail ?? ""}`;
+}
+
+function fallbackActivityDetail(tool: ToolEntryItem): string | undefined {
+  return formatToolSource(tool) || (isTerminalTool(tool) ? "terminal" : isBrowserTool(tool) ? "web" : undefined);
 }
 
 export function formatToolSource(tool: ToolEntryItem): string {
@@ -245,8 +249,22 @@ export function computeToolActivity(entries: ChatEntry[], urls = resolveTranscri
     toolCalls: [],
     fetchedPages: [],
   };
-  const readFileKeys = new Set<string>();
-  const changedFileKeys = new Set<string>();
+  let readFileKeys: Set<string> | undefined;
+  let changedFileKeys: Set<string> | undefined;
+  const seen: Partial<Record<ActivityList, Set<string>>> = {};
+
+  function addUniqueActivity(category: ActivityList, item: ToolActivityItem): void {
+    const list = activity[category];
+    // The newest item wins. Index a category only when a second candidate appears.
+    if (list.length) {
+      seen[category] ??= new Set([activityKey(list[0])]);
+      const keys = seen[category];
+      const key = activityKey(item);
+      if (keys.has(key)) return;
+      keys.add(key);
+    }
+    list.push(item);
+  }
 
   for (let entryIndex = entries.length - 1; entryIndex >= 0; entryIndex -= 1) {
     const entry = entries[entryIndex];
@@ -254,8 +272,6 @@ export function computeToolActivity(entries: ChatEntry[], urls = resolveTranscri
 
     for (let toolIndex = entry.tools.length - 1; toolIndex >= 0; toolIndex -= 1) {
       const tool = entry.tools[toolIndex];
-      const source = formatToolSource(tool);
-      const sourceDetail = source || (isTerminalTool(tool) ? "terminal" : isBrowserTool(tool) ? "web" : undefined);
       const argument = toolCallArgument(tool);
 
       activity.toolCallCount += 1;
@@ -273,31 +289,29 @@ export function computeToolActivity(entries: ChatEntry[], urls = resolveTranscri
 
       if (isPluginTool(tool)) {
         activity.pluginCallCount += 1;
-        addUniqueActivity(activity.pluginCalls, {
+        addUniqueActivity("pluginCalls", {
           id: `plugin:${tool.toolUseId}`,
           label: tool.name,
-          detail: tool.pluginId ?? sourceDetail,
+          detail: tool.pluginId ?? fallbackActivityDetail(tool),
           status: tool.status,
         });
       }
 
       if (tool.source === "mcp" || tool.mcpServerId) {
         activity.mcpCallCount += 1;
-        addUniqueActivity(activity.mcpCalls, {
+        addUniqueActivity("mcpCalls", {
           id: `mcp:${tool.toolUseId}`,
           label: tool.name,
-          detail: tool.mcpServerId ?? sourceDetail,
+          detail: tool.mcpServerId ?? fallbackActivityDetail(tool),
           status: tool.status,
         });
       }
 
       if (isFileChangeTool(tool)) {
         for (const change of collectFileChanges(tool)) {
-          if (!changedFileKeys.has(change.path)) {
-            changedFileKeys.add(change.path);
-            activity.changedFileCount += 1;
-          }
-          addUniqueActivity(activity.changedFiles, {
+          changedFileKeys ??= new Set();
+          changedFileKeys.add(change.path);
+          addUniqueActivity("changedFiles", {
             id: `change:${tool.toolUseId}:${change.path}`,
             label: change.path,
             detail: change.counterpart ? `${tool.name} · ${change.counterpart}` : tool.name,
@@ -307,12 +321,10 @@ export function computeToolActivity(entries: ChatEntry[], urls = resolveTranscri
           });
         }
       } else if (isReadTool(tool)) {
-        for (const path of new Set(collectPathStrings(tool.input))) {
-          if (!readFileKeys.has(path)) {
-            readFileKeys.add(path);
-            activity.readFileCount += 1;
-          }
-          addUniqueActivity(activity.readFiles, {
+        for (const path of collectPathStrings(tool.input)) {
+          readFileKeys ??= new Set();
+          readFileKeys.add(path);
+          addUniqueActivity("readFiles", {
             id: `read:${tool.toolUseId}:${path}`,
             label: path,
             detail: tool.name,
@@ -324,6 +336,8 @@ export function computeToolActivity(entries: ChatEntry[], urls = resolveTranscri
     }
   }
 
+  activity.readFileCount = readFileKeys?.size ?? 0;
+  activity.changedFileCount = changedFileKeys?.size ?? 0;
   for (const page of urls.pages) {
     activity.fetchedPageCount += 1;
     activity.fetchedPages.push({
