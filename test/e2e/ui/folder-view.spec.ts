@@ -204,7 +204,7 @@ test.describe("folder view", () => {
     await expect(row(mainWindow, "zz-last-folder")).toBeVisible();
     await expect(mainWindow.getByTestId("folder-column-truncated")).toHaveText(t("folderView.truncated", { shown: "1,000", omitted: "101" }));
     await expect(mainWindow.getByTestId("folder-status")).toContainText(t("folderView.statusOmitted", { count: "101" }));
-    await expect(mainWindow.locator(`[data-testid="folder-row"][data-path*=${JSON.stringify(path.sep + "many" + path.sep)}]`)).toHaveCount(1000);
+    await expect(mainWindow.locator(`[data-testid="folder-row"][data-path*=${JSON.stringify(`${path.sep}many${path.sep}`)}]`)).toHaveCount(1000);
   });
 
   test("moves through a list from the keyboard and offers each row's actions in a menu", async ({ app, mainWindow, aveHome, t }) => {
