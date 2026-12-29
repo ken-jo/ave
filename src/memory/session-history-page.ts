@@ -8,7 +8,9 @@ import { isScheduleRunRecord } from "./session-scan.js";
 
 export const LARGE_SESSION_BYTES = 128 * 1024 * 1024;
 const PAGE_BYTES = 256 * 1024;
-const INITIAL_READ_BYTES = PAGE_BYTES / 2;
+// Include the preceding LF so a turn aligned to a read boundary is complete
+// without fetching another chunk solely to discover its start.
+const INITIAL_READ_BYTES = PAGE_BYTES / 2 + 1;
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 
 export function isLargeSessionFile(path: string): boolean {
@@ -68,7 +70,7 @@ export function readSessionHistoryPage(
       // Small turns normally hit the turn limit in the first read. Switch
       // to larger reads for long turns, keeping one extra LF at the hard cap.
       const scanned = end - right;
-      if (scanned === PAGE_BYTES) chunk = Buffer.allocUnsafe(Math.min(PAGE_BYTES, right));
+      if (scanned >= PAGE_BYTES && chunk.length < PAGE_BYTES) chunk = Buffer.allocUnsafe(Math.min(PAGE_BYTES, right));
       const left = Math.max(0, right - Math.min(chunk.length, MAX_PAGE_BYTES + 1 - scanned));
       const data = chunk.subarray(0, right - left);
       readExactly(fd, data, data.length, left);

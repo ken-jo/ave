@@ -1,3 +1,4 @@
+import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -45,17 +46,10 @@ function readSessionMetadataObject(path: string): Record<string, unknown> | null
 
 const SEARCH_REPAIR_INTENT = ".search-repair.json";
 
-/** `admit` refuses while the sources moved since the check began. `policy` is that check's own answer, to tell the two apart. */
-type SearchIndexWork = (admit: () => SessionSearchIndexPolicy, policy: () => SessionSearchIndexPolicy) => void;
-
 export class WindowsSessionRepository extends SessionRepository {
   protected override readonly reuseIndex = false;
   private readonly getSearchIndexPolicy: () => SessionSearchIndexPolicy;
-  private readonly refreshSearchIndexPolicy: SessionSearchIndexPolicySource["refreshSearchIndexPolicy"];
-  private readonly searchIndexQueue: SearchIndexWork[] = [];
-  private searchIndexBatch: typeof this.searchIndexQueue = [];
-  private searchBatchRevision: number | undefined;
-  private searchIndexDrain: Promise<void> | undefined;
+  private readonly admission?: WindowsSearchAdmission;
   /** Rows the index still owes. `true` starts a check for the row; `false` waits for the next one or for a search. */
   private readonly pendingSearchWrites = new Map<string, boolean>();
   private searchSourceRevision = 0;
@@ -70,64 +64,25 @@ export class WindowsSessionRepository extends SessionRepository {
     super(options);
     this.sessionNamespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
     this.getSearchIndexPolicy = options?.getSearchIndexPolicy ?? (() => "enabled");
-    this.refreshSearchIndexPolicy = options?.refreshSearchIndexPolicy;
+    if (options?.refreshSearchIndexPolicy) {
+      this.admission = new WindowsSearchAdmission(options.refreshSearchIndexPolicy,
+        () => this.searchSourceWrites ? undefined : this.searchSourceRevision);
+    }
   }
 
   override closeSearchIndex(): void {
     // The last close can checkpoint the WAL. Release handles inside admitted operations, never at shutdown.
-    this.runSearchBatch([...this.searchIndexBatch.splice(0), ...this.searchIndexQueue.splice(0)], () => "inactive", () => "inactive");
+    this.admission?.close();
     this.pendingSearchWrites.clear();
     this.lastProjection = undefined;
   }
 
-  private runSearchBatch(batch: SearchIndexWork[], ...answer: Parameters<SearchIndexWork>): void {
-    for (const work of batch) {
-      try {
-        work(...answer);
-      } catch (error) {
-        log.warn({ error }, "session search index work failed");
-      }
-    }
+  private withSearchIndexPolicy(work: SearchIndexWork, read?: { bootQuery?: symbol; signal?: AbortSignal }): void {
+    if (this.admission) this.admission.enqueue(work, read);
+    else work(this.getSearchIndexPolicy, this.getSearchIndexPolicy);
   }
 
-  private withSearchIndexPolicy(work: SearchIndexWork, read?: { bootQuery?: symbol }): void {
-    const refresh = this.refreshSearchIndexPolicy;
-    if (refresh === undefined) {
-      work(this.getSearchIndexPolicy, this.getSearchIndexPolicy);
-      return;
-    }
-    // A newer query may supersede one still waiting for the native answer.
-    // Join only an unfinished check over the same sources, never a settled
-    // receipt. Do not overtake a queued write or repair.
-    if (read && this.searchIndexBatch.length && !this.searchIndexQueue.length
-      && this.searchBatchRevision === this.searchSourceRevision && !this.searchSourceWrites) {
-      this.searchIndexBatch.push(work);
-      return;
-    }
-    this.searchIndexQueue.push(work);
-    this.searchIndexDrain ??= this.drainSearchIndexQueue(refresh, read?.bootQuery);
-  }
-
-  private async drainSearchIndexQueue(refresh: NonNullable<SessionSearchIndexPolicySource["refreshSearchIndexPolicy"]>, bootQuery?: symbol): Promise<void> {
-    try {
-      while (this.searchIndexQueue.length > 0) {
-        this.searchIndexBatch = this.searchIndexQueue.splice(0);
-        const revision = this.searchSourceRevision;
-        // The native answer for a boot waiter may already be in hand. Keep
-        // that batch closed to later reads while it validates publication.
-        this.searchBatchRevision = bootQuery === undefined ? revision : undefined;
-        const readPolicy = await refresh(bootQuery).catch((): (() => SessionSearchIndexPolicy) => () => "inactive");
-        bootQuery = undefined;
-        const admit = (): SessionSearchIndexPolicy => revision === this.searchSourceRevision && this.searchSourceWrites === 0
-          ? readPolicy() : "inactive";
-        this.runSearchBatch(this.searchIndexBatch.splice(0), admit, readPolicy);
-      }
-    } finally {
-      this.searchIndexDrain = undefined;
-    }
-  }
-
-  private answerFromSearchIndex<T>(work: (...answer: Parameters<SearchIndexWork>) => T | Promise<T>, read?: { bootQuery?: symbol }): Promise<T> {
+  private answerFromSearchIndex<T>(work: (...answer: Parameters<SearchIndexWork>) => T | Promise<T>, read?: { bootQuery?: symbol; signal?: AbortSignal }): Promise<T> {
     return new Promise((resolve, reject) => {
       this.withSearchIndexPolicy((...answer) => {
         try {
@@ -140,7 +95,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   searchIndexIdle(): Promise<void> {
-    return this.searchIndexDrain ?? Promise.resolve();
+    return this.admission?.idle() ?? Promise.resolve();
   }
 
   /** Says why the index could not be read, so that a refused search is never shown as one without matches. */
@@ -165,7 +120,7 @@ export class WindowsSessionRepository extends SessionRepository {
       };
       onAdmission?.(assertLive);
       return this.searchAdmittedHistory(query, options, assertLive, signal);
-    }, { bootQuery });
+    }, { bootQuery, signal });
   }
 
   override searchSessionsIncludingHistory(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
@@ -176,7 +131,7 @@ export class WindowsSessionRepository extends SessionRepository {
   override searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
-    const admit = this.refreshSearchIndexPolicy === undefined ? this.getSearchIndexPolicy : (): SessionSearchIndexPolicy => "inactive";
+    const admit = this.admission === undefined ? this.getSearchIndexPolicy : (): SessionSearchIndexPolicy => "inactive";
     return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }
 
@@ -275,7 +230,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   private beginSearchMutation(): void {
-    if (!this.refreshSearchIndexPolicy) {
+    if (!this.admission) {
       this.deferInactiveSearchWrite();
       return;
     }
@@ -290,7 +245,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   private finishSearchMutation(sessionId: string, messages?: unknown[]): void {
-    if (!this.refreshSearchIndexPolicy && !this.searchSourceWrites && !this.pendingSearchWrites.size) {
+    if (!this.admission && !this.searchSourceWrites && !this.pendingSearchWrites.size) {
       this.indexSessionForSearch(sessionId, messages);
       return;
     }
@@ -320,7 +275,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   /** Only this conversation's row is out of date, not the whole index. */
   private markSessionChanged(sessionId: string): void {
-    if (!this.refreshSearchIndexPolicy) {
+    if (!this.admission) {
       this.markSearchSourceChanged();
       return;
     }

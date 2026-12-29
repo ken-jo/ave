@@ -104,8 +104,9 @@ describe("queued session index repair", () => {
       const first = store.searchSessionsIncludingHistory("unrelated", {}, stop.signal);
       stop.abort();
       const latest = store.searchSessionsIncludingHistory("early archived");
-      held.resolve(current);
+      // The superseded IPC must release its input even if the launcher never responds.
       expect(await first).toEqual({ unanswered: "busy" });
+      held.resolve(current);
       expect(await latest).toHaveLength(1);
       expect(refresh).toHaveBeenCalledOnce();
       expect(await store.searchSessionsIncludingHistory("early archived")).toEqual({ unanswered: "unavailable" });

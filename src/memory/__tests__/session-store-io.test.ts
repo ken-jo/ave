@@ -161,6 +161,23 @@ it.each([128, 256].flatMap(kib => [-1, 0, 1].map(delta => kib * 1024 + delta)))(
   });
 });
 
+it("stops a reverse scan at the preceding delimiter of a full page", () => {
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  const line = `${JSON.stringify(ROWS[0]).padEnd(16 * 1024 - 1)}\n`;
+  const block = line.repeat(16);
+  writeFileSync(path, block + block + line);
+  const end = Buffer.byteLength(block) * 2;
+  const source = historyRevision(ID, regularTranscript(path));
+  vi.mocked(readSync).mockClear();
+  const page = readSessionHistoryPage(path, ID, historyCursor(source, end),
+    (_id, offset) => offset, { source, copy: source, end });
+  expect(page?.messages).toEqual(Array.from({ length: 16 }, (_, index) => block.length + index * line.length));
+  expect(page?.before).toBe(historyCursor(source, block.length));
+  const bytes = vi.mocked(readSync).mock.results.reduce((sum, read) => sum + Number(read.value), 0);
+  // Allow delimiter look-behind, but never another full chunk to locate the first row.
+  expect(bytes).toBeLessThanOrEqual(block.length + line.length);
+});
+
 it("rejects a history source that changes while stamping the page", () => {
   const path = join(dir, "sessions", `${ID}.jsonl`);
   const first = `${JSON.stringify(ROWS[0])}\n`;

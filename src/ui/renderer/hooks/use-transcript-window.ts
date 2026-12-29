@@ -280,6 +280,8 @@ export function useTranscriptWindow(
         // The end of a page is not the end of the conversation. Keep a visible row across the
         // replacement even if the browser clamps scrollTop when a page above it is evicted.
         state.page = direction;
+        // The jump to the old boundary is not a velocity sample for the newly loaded rows.
+        state.lead = 0;
         // The resume divider is shared by every page. It must not displace a surviving message.
         const shift = stuck(root);
         const rows = measureRows(root, shift, i => state.turns[i]?.entries[0]?.kind === "session_resume");
