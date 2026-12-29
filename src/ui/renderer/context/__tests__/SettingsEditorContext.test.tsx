@@ -8,6 +8,11 @@ import { SettingsControlActions, SettingsEditorFieldset, SettingsEditorProvider,
 
 function RegisteredActions({ section }: { section: string }) { useAppSettingsControls([section]); return <SettingsControlActions section={section} />; }
 
+function Owner({ section }: { section: string }) {
+  useSettingsControls([{ id: "chat.autoCompact", label: section, section, modified: true }]);
+  return <SettingsControlActions section={section} />;
+}
+
 function setup(section: string, settings: typeof DEFAULT_SETTINGS) {
   const { api } = makeMockAveApi({ settings });
   api.getSettingsDefaults.mockResolvedValue(structuredClone(DEFAULT_SETTINGS));
@@ -21,10 +26,6 @@ describe("modified settings actions", () => {
   it("groups only the winning registration and restores the earlier owner on unmount", async () => {
     const { api } = makeMockAveApi({ settings: structuredClone(DEFAULT_SETTINGS) });
     api.getSettingsDefaults.mockResolvedValue(structuredClone(DEFAULT_SETTINGS));
-    function Owner({ section }: { section: string }) {
-      useSettingsControls([{ id: "chat.autoCompact", label: section, section, modified: true }]);
-      return <SettingsControlActions section={section} />;
-    }
     const view = (second: boolean) => (
       <SettingsEditorProvider api={api as never} modifiedOnly>
         <Owner section="original" />

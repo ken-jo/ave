@@ -76,12 +76,12 @@ describe("FolderView", () => {
     try {
       await openView();
       fireEvent.keyDown(row(`${ROOT}/data`), { key: "ArrowRight" });
-      const first = `${ROOT}/data/big.log`;
+      const first = `${ROOT}/data/settlement.sqlite`;
       await waitFor(() => expect(document.activeElement).toBe(row(first)));
       expect(resolve).toHaveBeenCalledWith("big.log");
       resolve.mockClear();
       fireEvent.keyDown(row(first), { key: "ArrowDown" });
-      const next = row(`${ROOT}/data/mock.psd`);
+      const next = row(`${ROOT}/data/big.log`);
       expect(document.activeElement).toBe(next);
       expect(next.tabIndex).toBe(0);
       expect(row(first).tabIndex).toBe(-1);
