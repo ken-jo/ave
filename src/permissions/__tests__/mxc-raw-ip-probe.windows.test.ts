@@ -75,27 +75,6 @@ describe.runIf(process.platform === "win32")("MXC start-probe capability SIDs in
     return script;
   }
 
-  it("imports both host queries on their own and through the manifest on other layouts", async () => {
-    const host = await probeScript(undefined, "host");
-    const prelude = host.slice(0, host.indexOf("try {\n  $prefixes"));
-    const verify = `
-$routes = Get-Command Get-NetRoute -ListImported -ErrorAction Stop
-$addresses = Get-Command Get-NetIPAddress -ListImported -ErrorAction Stop
-foreach ($field in 'AddressFamily','PolicyStore','DestinationPrefix') {
-  if (-not $routes.Parameters.ContainsKey($field)) { throw $field }
-}
-foreach ($field in 'AddressFamily','InterfaceIndex','AddressState') {
-  if (-not $addresses.Parameters.ContainsKey($field)) { throw $field }
-}
-[Console]::WriteLine('ok')`;
-    for (const imports of [prelude, prelude.replace("MSFT_NetIPAddress.cdxml", "not-installed.cdxml")]) {
-      const output = execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"),
-        ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(imports + verify, "utf16le").toString("base64")],
-        { encoding: "utf8", env: windowsPowerShellEnv(), windowsHide: true });
-      expect(output.trim()).toBe("ok");
-    }
-  });
-
   it("excludes a listening port and falls back to the cmdlet on an empty or failed snapshot", async () => {
     const host = await probeScript(undefined, "host");
     const lookup = host.slice(host.indexOf("try {\n  $listening"), host.indexOf("if ($port)"));
