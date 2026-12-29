@@ -265,6 +265,58 @@ describe("ConversationHistory.restore — row identity", () => {
 });
 
 describe("ConversationHistory sent rows", () => {
+  it("keeps only the replacement under a reused id when append evicts its predecessor", () => {
+    const h = new ConversationHistory({ maxMessages: 1 });
+    const previous = h.append({ role: "user", content: "before", meta: { messageId: "reuse" } });
+    const oldPrefix = h.noteRequestSent([previous], true)?.heldRows ?? [];
+    const next = h.append({ role: "user", content: "after", meta: { messageId: "reuse" } });
+    expect(h.getMessages()).toEqual([next]);
+    expect(h.holdsUnchanged(oldPrefix)).toBe(false);
+    expect(() => h.updateRowMeta(previous, { displayText: "stale" })).toThrow(/not held/);
+    const newPrefix = h.noteRequestSent([next], true)?.heldRows ?? [];
+    expect(newPrefix).toHaveLength(1);
+    expect(h.holdsUnchanged(newPrefix)).toBe(true);
+    h.updateRowMeta(next, { displayText: "new" });
+    expect(h.holdsUnchanged(newPrefix)).toBe(false);
+  });
+
+  it("does not carry sent ids or prefix identity into another session with matching row ids", () => {
+    const h = new ConversationHistory();
+    const first = h.append({ role: "user", content: "same" });
+    const prefix = h.noteRequestSent([first], true)?.heldRows ?? [];
+    expect(h.wasSent(first)).toBe(true);
+    h.clearSessionHistory();
+    h.restore([first]);
+    expect(h.holdsUnchanged(prefix)).toBe(false);
+    expect(h.wasSent(first)).toBe(false);
+    expect(() => h.updateRowMeta(first, { displayText: "stale" })).toThrow(/not held/);
+  });
+
+  it.each(["clear", "replace", "truncate", "trim"] as const)(
+    "keeps prefix evidence free of transcript content and rejects retired rows after %s", (action) => {
+      const h = new ConversationHistory({ maxMessages: 1 });
+      const original = h.append({ role: "user", content: "retired transcript body" });
+      const snapshot = h.noteRequestSent([original], true)?.heldRows ?? [];
+      expect(snapshot).toHaveLength(1);
+      expect(JSON.stringify(snapshot)).not.toContain(original.content);
+      if (action === "clear") h.clear();
+      if (action === "replace") h.restore([{ role: "user", content: "summary" }]);
+      if (action === "truncate") h.truncate(0);
+      if (action === "trim") h.append({ role: "user", content: "new" });
+
+      expect(h.holdsUnchanged(snapshot)).toBe(false);
+      expect(h.noteRequestSent([original], true)?.heldRows).toHaveLength(0);
+      expect(() => h.updateRowMeta(original, { displayText: "stale" })).toThrow(/not held/);
+      h.restore([original]);
+      expect(h.holdsUnchanged(snapshot)).toBe(false);
+      const restored = h.getMessages();
+      expect(restored.every(row => h.wasSent(row))).toBe(true);
+      const fresh = h.noteRequestSent(restored, true)?.heldRows ?? [];
+      expect(fresh).toHaveLength(1);
+      expect(h.holdsUnchanged(fresh)).toBe(true);
+    },
+  );
+
   it("captures held rows in request order and covers every projected message and schedule key", () => {
     const h = new ConversationHistory();
     const first = h.append({ role: "user", content: "first" });

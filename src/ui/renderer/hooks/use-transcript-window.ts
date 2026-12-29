@@ -1,3 +1,4 @@
+import type { Direction } from "../state/history-window.js";
 import type { TranscriptView } from "../state/transcript-view.js";
 import { bindTranscriptSelection, TranscriptSelection, WHOLE_TURNS } from "../state/transcript-selection.js";
 import type { Transfer, TransferResult } from "../../../shared/transcript-blocks.js";
@@ -109,6 +110,7 @@ function windowState() {
     reveal: undefined as number | undefined,
     notice: undefined as TransferResult | undefined,
     origin: 0, top: 0, height: 800, lead: 0, pinned: true, layout: "", dragging: false,
+    page: undefined as Direction | undefined,
     anchor: undefined as Anchor | undefined, target: undefined as number | undefined,
     frame: 0, restoring: true, locked: false,
     span: undefined as { first: number; last: number } | undefined, // Turns that stay mounted for a selection.
@@ -161,6 +163,14 @@ export function useTranscriptWindow(
         state.anchor.index = found;
         state.anchor.entry = turns[found].entries[0];
       } else state.anchor = undefined;
+    }
+    if (state.page && turns !== state.turns) {
+      // An oversized page can leave no shared row. Open its edge next to the page just left.
+      if (!state.anchor) {
+        state.pinned = state.page === "earlier";
+        state.top = 0;
+      }
+      state.page = undefined;
     }
     state.turns = turns;
     state.copy = copy;
@@ -259,7 +269,23 @@ export function useTranscriptWindow(
       state.restoring = true;
       redraw();
     };
-    const disconnect = connectWindow(root, { pinned: () => state.pinned, latest: () => navigate(), around: navigate });
+    const preparePage = (applying: boolean, direction: Direction) => {
+      if (state.locked) return false;
+      if (applying) {
+        // The end of a page is not the end of the conversation. Keep a visible row across the
+        // replacement even if the browser clamps scrollTop when a page above it is evicted.
+        state.page = direction;
+        // The resume divider is shared by every page. It must not displace a surviving message.
+        const shift = stuck(root);
+        const rows = measureRows(root, shift, i => state.turns[i]?.entries[0]?.kind === "session_resume");
+        state.anchor = capture(root, state.turns, shift, rows);
+        state.pinned = false;
+        state.restoring = true;
+        state.target = state.reveal = undefined;
+      }
+      return true;
+    };
+    const disconnect = connectWindow(root, { pinned: () => state.pinned, latest: () => navigate(), around: navigate, preparePage });
     const observer = win.ResizeObserver && new win.ResizeObserver(frame);
     observer?.observe(root);
     const column = root.querySelector('[role="log"]');

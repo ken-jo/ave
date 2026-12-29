@@ -1041,6 +1041,11 @@ function restoredSubAgentRows(deps: IpcDeps, originSessionId: string): RestoredS
     .map((entry) => ({ ...entry, modifiedAt: entry.modifiedAt.toISOString() }));
 }
 
+function displayPage(page: ReturnType<IpcDeps["memoryManager"]["sessions"]["loadHistoryPage"]>, before?: string) {
+  if (page) return { historyPage: { before, start: page.start, end: page.end, bytes: page.bytes } };
+  return before ? { historyPage: { before } } : {};
+}
+
 export function handleChatGetHistory(deps: IpcDeps, runtime = deps.conversationSurfaceRuntime): LiveChatHistory {
   const { conversationLoop, memoryManager } = deps;
   const page = memoryManager.sessions.loadHistoryPage?.(conversationLoop.getSessionId());
@@ -1060,7 +1065,7 @@ export function handleChatGetHistory(deps: IpcDeps, runtime = deps.conversationS
     ...(conversationLoop.getSessionProjectIsDefault() ? { projectIsDefault: true } : {}),
     // Startup history must restore sub-agent rows because the prior process's live events are gone.
     restoredSubAgents: restoredSubAgentRows(deps, conversationLoop.getSessionId()),
-    ...((before || page) && { historyPage: { before } }),
+    ...displayPage(page, before),
     messages: messages.map((message, index) => serializeHistoryMessage(message, (page?.start ?? 0) + index)),
   };
 }
@@ -1124,7 +1129,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, befor
     ...(projectName ? { projectName } : {}),
     // Rebuild child rows from disk during history load; live spawn events do not survive restart.
     restoredSubAgents: restoredSubAgentRows(deps, sessionId),
-    ...((earlier || page) && { historyPage: { before: earlier } }),
+    ...displayPage(page, earlier),
     messages: raw.map((message, index) => serializeHistoryMessage(message, (page?.start ?? 0) + index)),
     preambleChars,
   };

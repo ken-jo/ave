@@ -3,7 +3,7 @@ import {
   type DisplayPage, type PageBinding, type PageFailure, type PageRequests, type TranscriptPages,
 } from "../../../shared/transcript-pages.js";
 
-const MIB = 1024 * 1024;
+import { transcriptBudget, transcriptPageCost } from "./transcript-budget.js";
 const documents = new WeakMap<Document, DocumentPages>();
 const requestId = () => crypto.randomUUID().replaceAll("-", "");
 const stale = { ok: false, error: "stale" } as const;
@@ -19,20 +19,15 @@ function freeze<T>(value: T): T {
 
 class DocumentPages {
   private pages = new Map<string, { entries: DisplayPage["entries"]; references: number }>();
-  private reservations = new Map<object, { session: string; cost: number; sharedKey?: string }>();
+  private readonly reservations;
+  constructor(document: Document) {
+    this.reservations = transcriptBudget(document);
+  }
   readonly requests = new Map<object, { speculative: boolean; cancel(): void }>();
 
   reserve(ticket: object, session: string, bytes: number) {
-    // Charge parsed fields, strings, object headers and validation copies before UTF-8 decoding.
-    const cost = bytes * 12 + 512 * 1024;
-    const fits = () => {
-      let total = cost, own = cost;
-      for (const item of this.reservations.values()) {
-        total += item.cost;
-        if (item.session === session) own += item.cost;
-      }
-      return total <= 64 * MIB && own <= 24 * MIB;
-    };
+    const cost = transcriptPageCost(bytes);
+    const fits = () => cost <= this.reservations.available(ticket, session);
     if (!fits()) {
       for (const [key, job] of this.requests) if (key !== ticket && job.speculative) job.cancel();
       if (!fits()) return false;
@@ -89,7 +84,7 @@ export class TranscriptStore {
 
   constructor(private readonly api: TranscriptPages, document: Document,
     private readonly onInvalidated: () => void, private readonly onProgress?: (bytes: number) => void) {
-    this.cache = documents.get(document) ?? new DocumentPages();
+    this.cache = documents.get(document) ?? new DocumentPages(document);
     documents.set(document, this.cache);
   }
 

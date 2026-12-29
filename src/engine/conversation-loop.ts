@@ -217,6 +217,7 @@ export class ConversationLoop {
     this.cancelSuggestedReplies();
     if (this.manualCompactionAbortController) this.abortCurrentTurn(new Error("session changed"));
     updateApprovalSurface({ kind: "move", previousSessionId: this.approvalSessionId, sessionId });
+    this.clearSessionPromptCache();
     this.approvalSessionId = sessionId;
     this.deletedSessionId = null;
     this.sessionEpochValue += 1;
@@ -285,6 +286,7 @@ export class ConversationLoop {
   lastCachedChatRequest: CachedChatRequest | undefined;
   lastCompactionTurn: import("./turn/compaction.js").PreviousCompactionTurn | undefined;
   private cachedChatRequestExpiry: ReturnType<typeof setTimeout> | undefined;
+  private promptCacheRetired = false;
   /** Until when a cached conversation prefix is known to stay readable: the latest send time plus older-message-breakpoint
    * lifetime among the requests the provider reported prompt-cache use for. Kept as the latest such end, so a request
    * sent without the one-hour lifetime cannot shorten what an earlier one wrote. */
@@ -737,9 +739,22 @@ export class ConversationLoop {
     return generateTextForRoute(route.provider, route.llmSettings, prompt, systemPrompt, abortSignal, options);
   }
 
+  private clearSessionPromptCache(): void {
+    this.rememberCachedChatRequest(undefined);
+    this.lastCompactionTurn = undefined;
+    this.promptCacheWarmUntil = undefined;
+  }
+
+  /** Only for a discarded loop. A provider response can still arrive after a pane aborts its turn. */
+  retirePromptCache(): void {
+    this.promptCacheRetired = true;
+    this.clearSessionPromptCache();
+  }
+
   /** Keep the request for compaction's cached prefix only while the cache it proves can still be read: it holds the
    * whole wire request, images included, so it is dropped when the cache lifetime ends or the request stops counting. */
   rememberCachedChatRequest(request: CachedChatRequest | undefined): void {
+    if (request && (this.promptCacheRetired || this.holdsDeletedSession())) return;
     if (this.cachedChatRequestExpiry !== undefined) clearTimeout(this.cachedChatRequestExpiry);
     this.cachedChatRequestExpiry = undefined;
     this.lastCachedChatRequest = request;
@@ -1050,7 +1065,8 @@ export class ConversationLoop {
   /** The held conversation was deleted: drop its transcript so leaving it writes nothing back, and refuse turns until it leaves. */
   discardDeletedSession(sessionId: string): void {
     if (this.sessionId !== sessionId) return;
-    this.history.clear();
+    this.clearSessionPromptCache();
+    this.history.clearSessionHistory();
     this.deletedSessionId = sessionId;
   }
 
@@ -1063,6 +1079,7 @@ export class ConversationLoop {
   cleanupSession(lease?: SessionTransitionLease): Promise<void> {
     const cleanup = async (ownedLease: SessionTransitionLease): Promise<void> => {
       this.assertSessionTransitionLease(ownedLease);
+      this.retirePromptCache();
       disposeSessionFileReads(ownedLease.sessionId);
       let report: Awaited<ReturnType<typeof endShellSession>>;
       try {

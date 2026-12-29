@@ -118,8 +118,7 @@ function applyFreshSessionState(
   self.sessionStartFiredFor = null;
   self.sessionSource = "clear";
   self.turnAdditionalDirectories = [];
-  self.history.clear();
-  self.history.clearUserQuoteEvidence();
+  self.history.clearSessionHistory();
   self.cumulativeUsage = { inputTokens: 0, outputTokens: 0 };
   self.lastRoundProviderInputTokens = 0;
   self.lastReportedSubscriptionContextWindow = null;
@@ -134,9 +133,6 @@ function applyFreshSessionState(
   self.toolResultClearArmedAbove = 0;
   self.cutOffCompaction = undefined;
   self.compactionHold = undefined;
-  self.rememberCachedChatRequest(undefined);
-  self.lastCompactionTurn = undefined;
-  self.promptCacheWarmUntil = undefined;
   self.lastSentSystemPromptSha256 = undefined;
   self.rateLimitRecoveryAttempted = false;
   // The next turn awaits the rebuild through whenProviderReady and reports a failure with providerBuildError.
@@ -424,8 +420,12 @@ async function loadHeldSession(
           ...(sessionMeta.projectName ? { projectName: sessionMeta.projectName } : {}),
         }
       : self.deps.getDefaultProject?.());
-    self.history.clear();
-    self.history.clearUserQuoteEvidence();
+    if (outgoingSessionId !== sessionId) self.history.clearSessionHistory();
+    else {
+      // Reloading the same transcript must still check already-sent rows against their original contents.
+      self.history.clear();
+      self.history.clearUserQuoteEvidence();
+    }
     if (source) pendingResume.set(self, { epoch: self.sessionEpoch, source });
     else pendingResume.delete(self);
     self.history.restore(source ? [] : withSummaryBoundary(normalized.messages, {
@@ -447,9 +447,6 @@ async function loadHeldSession(
     self.toolResultClearArmedAbove = 0;
     self.cutOffCompaction = undefined;
     self.compactionHold = undefined;
-    self.rememberCachedChatRequest(undefined);
-    self.lastCompactionTurn = undefined;
-    self.promptCacheWarmUntil = undefined;
     // A resident change while the session was closed (AGENTS.md, locale) still withholds replayed thinking on its first turn.
     self.lastSentSystemPromptSha256 = latestSystemPromptSha256(self.history.getMessages());
     // Use maximum checkpoint number, not filtered array length, to prevent number reuse.

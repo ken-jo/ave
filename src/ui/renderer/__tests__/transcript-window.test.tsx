@@ -18,7 +18,7 @@ import { TranscriptHeights } from "../state/transcript-heights.js";
 import { LocalTranscriptRange, locateTurn, RenderBudget, windowNavigation } from "../state/transcript-range.js";
 import { transcriptMessages } from "../state/transcript-text.js";
 import { childControl, TranscriptView } from "../state/transcript-view.js";
-import { bindTranscriptSelection, holdsSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
+import { bindTranscriptSelection, hasTranscriptSelection, holdsSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
 import { classifyTurnEntries } from "../utils/classify-turn-entries.js";
 
 function makeTurn(start: number, entries: ChatEntry[], active = false): TranscriptTurn {
@@ -82,6 +82,26 @@ function layOut(host: HTMLElement, rowHeight: (row: HTMLElement) => number, widt
 }
 
 describe("transcript window", () => {
+  it("keeps a hidden viewport's retained selection protected until a new transcript binds", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const bind = (state: TranscriptSelection) => bindTranscriptSelection(root, () => [], "s", undefined,
+      vi.fn(), state, vi.fn(), vi.fn(), () => ({ text: "", html: "" }));
+    const selected = new TranscriptSelection();
+    const release = bind(selected);
+    selected.anchor = { turn: 0, offset: 1 };
+    selected.focus = { turn: 0, offset: 2 };
+    release?.();
+    expect(hasTranscriptSelection(root)).toBe(true);
+    const releaseNext = bind(new TranscriptSelection());
+    try {
+      expect(hasTranscriptSelection(root)).toBe(false);
+    } finally {
+      releaseNext?.();
+      root.remove();
+    }
+  });
+
   it("retires replaced stream frames without evicting unchanged turns outside the viewport", () => {
     const cache = new WeakMap<TranscriptTurn, object>();
     const budget = new RenderBudget(cache);
@@ -488,8 +508,11 @@ describe("transcript window", () => {
       for (const key of ["ArrowRight", "ArrowDown", "Home", "End"]) document.dispatchEvent(new KeyboardEvent("keydown", { key }));
       button.focus();
       expect(holdsSelection()).toBe(true);
+      expect(hasTranscriptSelection(root)).toBe(true);
+      expect(hasTranscriptSelection(field)).toBe(false);
       field.focus();
       expect(holdsSelection()).toBe(false);
+      expect(hasTranscriptSelection(root)).toBe(false);
       button.remove();
       field.remove();
     } finally {
@@ -813,7 +836,8 @@ describe("transcript window", () => {
     function mountRows(entries: ChatEntry[], heightOf: (id: string) => number, transfer?: Transfer) {
       const host = document.createElement("div");
       document.body.append(host);
-      const layout = layOut(host, row => row.dataset.chatEntryIndex ? heightOf(shown[Number(row.dataset.chatEntryIndex)]) : 0);
+      const layout = layOut(host, row => row.dataset.testid === "session-resume-divider" ? 32
+        : row.dataset.chatEntryIndex ? heightOf(shown[Number(row.dataset.chatEntryIndex)]) : 0);
       const frames: FrameRequestCallback[] = [];
       const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(run => frames.push(run));
       const viewport = { current: host };
@@ -910,6 +934,48 @@ describe("transcript window", () => {
         // A jump lands on the row that the estimate puts there.
         const landed = Number(now[0].id) - (300 + direction * 100);
         if (passed) expect(Math.abs(landed - direction * 100)).toBeLessThan(5);
+      }
+    });
+
+    it.each(["earlier", "later"] as const)("holds visible rows while paging %s and evicting the opposite end", direction => {
+      const entries = rows(230);
+      const header: ChatEntry = { kind: "session_resume", preambleChars: 40 };
+      const { host, settle, scrollTo, visible, show } = mountRows([header, ...entries.slice(70, 210)], id => 100 + Number(id) * 37 % 120);
+      settle();
+      if (direction === "earlier") {
+        scrollTo(0);
+        settle();
+      }
+      // A newly revealed row may now fill the old divider’s 32px. Every previously visible message stays put.
+      const placed = () => visible().filter(({ id }) => Number(id) >= 70 && Number(id) < 210).map(({ id, rect }) => [id, rect.top]);
+      const before = placed();
+      expect(before.length).toBeGreaterThan(1);
+      const navigation = windowNavigation(host);
+      expect(navigation?.preparePage?.(false, direction)).toBe(true);
+      expect(navigation?.pinned()).toBe(direction === "later");
+      expect(navigation?.preparePage?.(true, direction)).toBe(true);
+      show([header, ...(direction === "earlier" ? entries.slice(0, 130) : entries.slice(170))]);
+      expect(placed()).toEqual(before);
+      expect(navigation?.pinned()).toBe(false);
+    });
+
+    it.each(["earlier", "later"] as const)("opens the adjacent edge when a single oversized page replaces all rows going %s", direction => {
+      const entries = rows(250);
+      const { host, settle, scrollTo, visible, show } = mountRows(entries.slice(80, 170), () => 210);
+      settle();
+      if (direction === "earlier") {
+        scrollTo(0);
+        settle();
+      }
+      expect(windowNavigation(host)?.preparePage?.(true, direction)).toBe(true);
+      show(direction === "earlier" ? entries.slice(0, 80) : entries.slice(170));
+      const drawn = visible();
+      if (direction === "earlier") {
+        expect(drawn.at(-1)?.id).toBe("79");
+        expect(drawn.at(-1)?.rect.bottom).toBe(640);
+      } else {
+        expect(drawn[0].id).toBe("170");
+        expect(drawn[0].rect.top).toBe(0);
       }
     });
 

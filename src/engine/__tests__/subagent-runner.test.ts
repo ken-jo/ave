@@ -742,6 +742,7 @@ describe("SubAgentRunner — calls nobody can approve", () => {
 
 describe("SubAgentRunner — shared SkillOverlay teardown", () => {
   it("drops the finished child's read-skill entries and keeps the parent's", async () => {
+    const retireCache = vi.spyOn(ConversationLoop.prototype, "retirePromptCache");
     const overlay = new SkillOverlay();
     const parentSessionId = "8f0f47bf-c978-4a4b-948d-eb86cd8f9258";
     const skill = (name: string) => ({
@@ -803,9 +804,12 @@ describe("SubAgentRunner — shared SkillOverlay teardown", () => {
       expect(childSessionIds).toHaveLength(1);
       const [childSessionId] = childSessionIds;
       expect(childSessionId).not.toBe(parentSessionId);
+      expect(retireCache).toHaveBeenCalledOnce();
+      expect(retireCache.mock.contexts[0]).toMatchObject({ sessionId: childSessionId });
       expect(overlay.list(childSessionId)).toEqual([]);
       expect(overlay.list(parentSessionId).map((entry) => entry.name)).toEqual(["parent-skill"]);
     } finally {
+      retireCache.mockRestore();
       hasProviderSpy.mockRestore();
       refreshProviderSpy.mockRestore();
       await cleanupTmpDir(permissionDirectory);

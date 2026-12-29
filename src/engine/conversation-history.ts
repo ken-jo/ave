@@ -52,8 +52,8 @@ type HistoryEntry =
   | { via: "append"; row: GenericMessage; provenance: HistoryAppendProvenance | undefined }
   | { via: "transform"; declared?: DeclaredHistoryTransform };
 
-/** What was committed under a row id: the row object, and digests of it with and without its metadata. */
-interface CommittedRow { row: GenericMessage; full: string; bare: string }
+/** A commitment and a cached-prefix snapshot may outlive the row. Neither owns its content. */
+interface CommittedRow { id: string; full: string; bare: string; withoutImage?: string }
 /** Opaque: only {@link ConversationHistory.holdsUnchanged} reads it. */
 export type HeldRowsSnapshot = readonly object[];
 
@@ -63,6 +63,8 @@ export class ConversationHistory {
   /** Every row id this history has held, with what was committed under it. It survives clear(), so a clear() then restore() of the
    * same rows is not new content; an id is proof of nothing by itself, so a row under a held id is compared with what was committed. */
   private readonly committed = new Map<string, CommittedRow>();
+  /** Only the current rows own content. A transform replaces this index along with the array. */
+  private heldById = new Map<string, GenericMessage>();
   private readonly sentMessageIds = new Set<string>();
   private readonly maxMessages: number;
   private userQuoteSessionId: string | undefined;
@@ -327,12 +329,17 @@ export class ConversationHistory {
    * then refused). Rows it already held, re-written by eviction, compaction or repair, are not new; an appended row is always new,
    * whatever id it carries. */
   private commit(next: GenericMessage[], entry: HistoryEntry): void {
+    const held = entry.via === "append" ? this.heldById : new Map<string, GenericMessage>();
     for (const row of next) {
       const id = row.meta?.messageId;
-      const prior = typeof id === "string" ? this.committed.get(id) : undefined;
       // The same row object is unchanged (a removal, a reorder, a re-commit of the array); only a new object needs comparing.
-      if (prior?.row === row && !(entry.via === "append" && row === entry.row)) continue;
-      const current = { row, ...rowDigests(row) };
+      if (typeof id === "string" && this.heldById.get(id) === row &&
+          (entry.via === "append" ? row !== entry.row : !held.has(id))) {
+        if (entry.via === "transform") held.set(id, row);
+        continue;
+      }
+      const prior = typeof id === "string" ? this.committed.get(id) : undefined;
+      const current = rowDigests(row);
       if (entry.via === "append" && row === entry.row) {
         if (row.role === "tool_result") noteToolResultsReturnedToModel();
         else if (row.role === "user" && entry.provenance?.principal !== "user-keyboard"
@@ -340,8 +347,12 @@ export class ConversationHistory {
       } else if (!(prior && entry.via === "transform" && isDeclaredRewrite(prior, current, entry.declared))) {
         noteToolResultsReturnedToModel();
       }
-      if (typeof id === "string") this.committed.set(id, current);
+      if (typeof id === "string") {
+        this.committed.set(id, current);
+        held.set(id, row);
+      }
     }
+    this.heldById = held;
     this.messages = next;
   }
 
@@ -372,11 +383,11 @@ export class ConversationHistory {
   updateRowMeta(row: GenericMessage, patch: Partial<NonNullable<GenericMessage["meta"]>>): void {
     const id = row.meta?.messageId;
     const prior = typeof id === "string" ? this.committed.get(id) : undefined;
-    if (!prior || prior.row !== row || !this.messages.includes(row)) throw new Error("updateRowMeta: the row is not held by this history");
+    if (!prior || typeof id !== "string" || this.heldById.get(id) !== row) throw new Error("updateRowMeta: the row is not held by this history");
     row.meta = { ...(row.meta ?? {}), ...patch };
-    const current = { row, ...rowDigests(row) };
+    const current = rowDigests(row);
     if (!isDeclaredRewrite(prior, current, "metadata-only")) noteToolResultsReturnedToModel();
-    this.committed.set(id!, current);
+    this.committed.set(id, current);
   }
 
   /** Only a live, unchanged native user row supplies citation evidence. */
@@ -410,14 +421,9 @@ export class ConversationHistory {
 
   /** True when every row of the snapshot is still held and unchanged: not removed, rewritten or given new metadata since. */
   holdsUnchanged(snapshot: HeldRowsSnapshot): boolean {
-    let held: Set<GenericMessage> | undefined;
-    return snapshot.every((entry, index) => {
-      const { row } = entry as CommittedRow;
-      const id = row.meta?.messageId;
-      if (typeof id !== "string" || this.committed.get(id) !== entry) return false;
-      if (this.messages[index] === row) return true;
-      held ??= new Set(this.messages);
-      return held.has(row);
+    return snapshot.every((entry) => {
+      const { id } = entry as CommittedRow;
+      return this.committed.get(id) === entry && this.heldById.get(id)?.meta?.messageId === id;
     });
   }
 
@@ -426,24 +432,14 @@ export class ConversationHistory {
   noteRequestSent(requestRows: readonly GenericMessage[], capturePrefix = false):
     { heldRows: HeldRowsSnapshot; coveredKeys: ReadonlySet<string> } | undefined {
     const prefix = capturePrefix ? { heldRows: [] as CommittedRow[], coveredKeys: new Set<string>() } : undefined;
-    let heldIds: Set<string | undefined> | undefined;
-    let held: Set<GenericMessage> | undefined;
-    let next = 0;
     for (const { meta } of requestRows) {
       const id = meta?.messageId;
       if (typeof id === "string") {
-        // Normally the request follows history order, including projected copies. Build membership sets
-        // only on divergence, e.g. a removed row, an extra schedule message or a reordered result.
-        const current = this.messages[next];
-        const aligned = current?.meta?.messageId === id;
-        if (aligned) next++;
-        else heldIds ??= new Set(this.messages.map(row => row.meta?.messageId));
-        if (aligned || heldIds?.has(id)) this.sentMessageIds.add(id);
-        if (prefix) {
-          prefix.coveredKeys.add(`id:${id}`);
-          const entry = this.committed.get(id);
-          if (entry && entry.row !== current) held ??= new Set(this.messages);
-          if (entry && (entry.row === current || held?.has(entry.row))) prefix.heldRows.push(entry);
+        prefix?.coveredKeys.add(`id:${id}`);
+        if (this.heldById.get(id)?.meta?.messageId === id) {
+          this.sentMessageIds.add(id);
+          const entry = prefix && this.committed.get(id);
+          if (prefix && entry) prefix.heldRows.push(entry);
         }
       }
       if (meta?.scheduleRunId !== undefined) prefix?.coveredKeys.add(`run:${meta.scheduleRunId}`);
@@ -500,6 +496,14 @@ export class ConversationHistory {
     // Sent ids outlive clear(): compaction, the image placeholder and restore clear and refill the same rows, and the
     // model has still seen them.
     this.commit([], { via: "transform" });
+  }
+
+  /** Only on deletion or replacement by a different session. Compaction and reload use clear(). */
+  clearSessionHistory(): void {
+    this.clear();
+    this.committed.clear();
+    this.sentMessageIds.clear();
+    this.clearUserQuoteEvidence();
   }
 
   /** `declared` names the host transform this restore is, when it rewrites rows already held; without one, any changed row counts as new content. */
@@ -597,24 +601,24 @@ export function dropToolResultImage(
 }
 
 /** Digests of a row with and without its metadata. Row id and creation time are bookkeeping, never content. */
-function rowDigests(row: GenericMessage): { full: string; bare: string } {
+function rowDigests(row: GenericMessage): CommittedRow {
   const { meta, ...body } = row;
-  const { messageId: _id, createdAt: _created, ...rest } = meta ?? {};
+  const { messageId, createdAt: _created, ...rest } = meta ?? {};
   const hash = (value: unknown) => createHash("sha256").update(canonicalStringify(value)).digest("hex");
-  return { full: hash({ body, meta: rest }), bare: hash(body) };
+  const entry: CommittedRow = { id: messageId ?? "", full: hash({ body, meta: rest }), bare: hash(body) };
+  // Verify a later placeholder against the original commitment, even after the source row is gone.
+  if (row.role === "tool_result" && row.image !== undefined) {
+    const { meta: _meta, ...withoutImage } = dropToolResultImage(row, { dropImage: true });
+    entry.withoutImage = hash({ body: withoutImage, meta: rest });
+  }
+  return entry;
 }
 
 /** Whether a changed row under a held id is the rewrite its transform declared; anything else is new content. */
 function isDeclaredRewrite(prior: CommittedRow, current: CommittedRow, declared: DeclaredHistoryTransform | undefined): boolean {
   if (prior.full === current.full) return true;
   if (declared === "metadata-only") return prior.bare === current.bare;
-  if (declared === "image-placeholder") {
-    if (prior.row.role !== "tool_result" || current.row.role !== "tool_result") return false;
-    // Rebuild what the host rewrite makes of the committed row with the change the current row shows; only an exact match is exempt.
-    const expected = dropToolResultImage(prior.row, { dropImage: current.row.image === undefined });
-    return rowDigests(expected).full === current.full;
-  }
-  return false;
+  return declared === "image-placeholder" && prior.withoutImage === current.full;
 }
 
 interface NormalizeToolPairOptions {

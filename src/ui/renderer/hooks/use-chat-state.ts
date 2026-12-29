@@ -1,5 +1,5 @@
 import type { TranscriptView } from "../state/transcript-view.js";
-import { useEarlierMessages } from "./use-earlier-messages.js";
+import { useEarlierMessages, type HistoryPageOptions } from "./use-earlier-messages.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n/runtime.js";
 import {
@@ -66,18 +66,19 @@ export function useChatState(
    */
   onProviderFallback: (message: string) => void,
   initialHistory?: LiveChatHistory,
+  historyOptions?: HistoryPageOptions,
 ) {
   const suggestions = suggestedRepliesStore(api);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
-  const prependHistory = useCallback((older: ChatEntry[]) => {
-    // Preserve ownership and identity of the current turn when the viewport moves up.
-    setEntries(current => current[0]?.kind === "session_resume"
-      ? [current[0], ...older, ...current.slice(1)]
-      : [...older, ...current]);
-  }, []);
-  const { earlierMessages, reset: resetHistoryPage, cancel: cancelHistoryRead, afterTurn } =
-    useEarlierMessages(api, prependHistory, initialHistory);
   const [streaming, updateStreaming] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const streamingRef = useRef(false);
+  const { entries: visibleEntries, earlierMessages, laterMessages, reset: resetHistoryPage, cancel: cancelHistoryRead,
+    afterTurn, returnToLive, takeReplayPrefix } = useEarlierMessages(api, entries, setEntries, initialHistory, {
+      hidden: historyOptions?.hidden,
+      protected: () => streamingRef.current || editBusy ||
+        (typeof historyOptions?.protected === "function" ? historyOptions.protected() : !!historyOptions?.protected),
+    });
   // Progress precedes the first model round. Keep it out of entries, exports and replay.
   const [resumeProgress, publishResumeProgress] = useState<ResumeProgress>();
   const resuming = useRef(false);
@@ -87,7 +88,6 @@ export function useChatState(
     resuming.current = Boolean(progress);
     publishResumeProgress(progress);
   }, []);
-  const streamingRef = useRef(false);
   const isStreaming = useCallback(() => streamingRef.current, []);
   const setStreaming = useCallback((active: boolean) => {
     if (!active) setResumeProgress(undefined);
@@ -146,7 +146,6 @@ export function useChatState(
   const streamingRequestRef = useRef(0);
   const assistantRoundRef = useRef<AssistantRoundView | null>(null);
 
-  const [editBusy, setEditBusy] = useState(false);
   const pendingEdit = useRef<number | null>(null);
   const retireEdit = useCallback(() => {
     if (pendingEdit.current === null) return;
@@ -310,11 +309,14 @@ export function useChatState(
         if (ev.replayState === "accepted") {
           if (replay?.state !== "pending" || replay.streamId !== streamId) return;
           replay.state = "accepted";
+          const prefix = takeReplayPrefix(ev.replacesMessageId);
           setEntries((current) => {
-            const replaced = applyUserMessageFrame(current, ev);
-            return replaced === current ? current : [...replaced, ...replay.notices];
+            const base = prefix && current[0]?.kind === "session_resume" ? [current[0], ...prefix] : prefix ?? current;
+            const replaced = applyUserMessageFrame(base, ev);
+            return replaced === base ? current : [...replaced, ...replay.notices];
           });
         } else {
+          returnToLive();
           setEntries((current) => applyUserMessageFrame(current, ev));
         }
       } else if (ev.type === "llm_status") {
@@ -446,7 +448,7 @@ export function useChatState(
         delete w.__aveChatStream;
       }
     };
-  }, [flushStreamingText, api, cancelHistoryRead, releaseActiveStream, setStreaming, setResumeProgress, suggestions]);
+  }, [flushStreamingText, api, cancelHistoryRead, releaseActiveStream, setStreaming, setResumeProgress, suggestions, returnToLive, takeReplayPrefix]);
 
   // Imperative method exposed to App.tsx — App owns the trigger-import
   // listener (it has access to handleAsk for the auto-fired chat
@@ -478,7 +480,8 @@ export function useChatState(
     return () => hostSubmittedStreamIdRef.current === streamId;
   }, []);
 
-  const beginStreamingRequest = useCallback(() => {
+  const beginStreamingRequest = useCallback((preserveHistory = false) => {
+    if (!preserveHistory) returnToLive();
     suggestions.reset();
     const requestId = ++streamingRequestRef.current;
     if (activeStreamIdRef.current === null) assistantRoundRef.current = null;
@@ -490,7 +493,7 @@ export function useChatState(
     }
     setStreaming(true);
     return requestId;
-  }, [setStreaming, suggestions]);
+  }, [setStreaming, suggestions, returnToLive]);
 
   const finishStreamingRequest = useCallback((requestId: number) => {
     const match = streamingRequestRef.current === requestId && activeReplay.current === null;
@@ -522,14 +525,14 @@ export function useChatState(
   const handleEditSave = useCallback(
     async (entryIdx: number, newText: string, view: TranscriptView) => {
       const draft = view.editing;
-      const messageId = view.editMessageId(entries, entryIdx, newText);
+      const messageId = view.editMessageId(visibleEntries, entryIdx, newText);
       if (messageId === undefined || pendingEdit.current !== null) return;
       // Captured synchronously inside the save gesture; main runs the replay as the user's turn only with it.
       const userIntent = api.captureUserKeyboardIntent();
       setEditBusy(true);
       const prevEntries = entries;
       let failed = false;
-      const requestId = beginStreamingRequest();
+      const requestId = beginStreamingRequest(true);
       pendingEdit.current = requestId;
       const current = () => view.active && pendingEdit.current === requestId;
       try {
@@ -563,7 +566,7 @@ export function useChatState(
         }
       }
     },
-    [api, entries, beginStreamingRequest, finishStreamingRequest, releaseActiveStream],
+    [api, entries, visibleEntries, beginStreamingRequest, finishStreamingRequest, releaseActiveStream],
   );
 
   const handleRetryEffort = useCallback(async () => {
@@ -790,8 +793,9 @@ export function useChatState(
     // The rewind drops the assistant turn the suggestions were generated from, so they no longer describe any reply the user
     // can see.
     suggestions.reset();
-    setEntries((p) => p.slice(0, entryIndex + 1));
-  }, [releaseActiveStream, suggestions]);
+    resetHistoryPage("");
+    setEntries(visibleEntries.slice(0, entryIndex + 1));
+  }, [releaseActiveStream, suggestions, resetHistoryPage, visibleEntries]);
 
   /** Intercept /compact and leave successful history rendering to compact_notice. */
   const handleCompactCommand = useCallback(
@@ -822,7 +826,7 @@ export function useChatState(
   const ownStreamId = useCallback(() => activeStreamIdRef.current, []);
 
   return {
-    entries,
+    entries: visibleEntries,
     streaming,
     resumeProgress,
     isStreaming,
@@ -855,6 +859,7 @@ export function useChatState(
     applyInitialSession,
     applyLoadedSession,
     earlierMessages,
+    laterMessages,
     resetHistoryPage,
     cancelHistoryRead,
     truncateToEntry,

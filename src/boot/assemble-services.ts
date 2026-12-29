@@ -138,10 +138,10 @@ export function assembleAppServices(
         attempt(() => ctx.stopWorkBoardDueSoon?.());
         attempt(() => ctx.alertsService.stop());
 
-        attempt(() => ctx.conversationLoop.abortCurrentTurn(new HostExitAbortError()));
-        attempt(() => ctx.sideChatConversationLoop.abortCurrentTurn(new HostExitAbortError()));
-        for (const paneLoop of ctx.paneChatLoops.all()) {
-          attempt(() => paneLoop.abortCurrentTurn(new HostExitAbortError()));
+        // Includes idle groups, which have no running turn to tear down at exit.
+        for (const loop of [...ctx.listChatGroupLoops(), ctx.sideChatConversationLoop, ...ctx.paneChatLoops.all()]) {
+          attempt(() => loop.retirePromptCache());
+          attempt(() => loop.abortCurrentTurn(new HostExitAbortError()));
         }
         attempt(() => ctx.rationaleHostWiring.stop());
 
