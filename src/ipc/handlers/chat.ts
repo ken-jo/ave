@@ -1091,6 +1091,10 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, befor
     (m): m is GenericMessage =>
       m != null && typeof m === "object" && "role" in m && "content" in m,
   );
+  const messages = raw.map((message, index) => serializeHistoryMessage(message, (page?.start ?? 0) + index));
+  // Cursor reads extend an open view. Only opening the session needs its header
+  // and a directory scan to recover child sessions.
+  if (before !== undefined && page) return { ok: true, messages, ...displayPage(page, page.before) };
   // Return resume-preamble length only; its system-prompt text must not enter chat history.
   let preambleChars = 0;
   let sessionKind: SessionKind = "main";
@@ -1130,7 +1134,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, befor
     // Rebuild child rows from disk during history load; live spawn events do not survive restart.
     restoredSubAgents: restoredSubAgentRows(deps, sessionId),
     ...displayPage(page, earlier),
-    messages: raw.map((message, index) => serializeHistoryMessage(message, (page?.start ?? 0) + index)),
+    messages,
     preambleChars,
   };
 }

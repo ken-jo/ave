@@ -228,8 +228,10 @@ it("pages complete turns on the ordinary open path without reading the full tran
     { role: "assistant", content: "end" },
   ];
   appendFileSync(path, `\n${rows.map(row => JSON.stringify(row)).join("\r\n")}`);
+  const listPersistedSpawnsForOrigin = vi.fn(() => []);
   const deps = {
     memoryManager: { sessions },
+    getSubAgentRunner: () => ({ listPersistedSpawnsForOrigin }),
     conversationLoop: {
       getHistory: () => { throw new Error("display must not use model history"); },
       getSessionId: () => ID, getSessionKind: () => "main",
@@ -239,6 +241,8 @@ it("pages complete turns on the ordinary open path without reading the full tran
   } as unknown as Parameters<typeof handleChatGetHistory>[0];
   const full = vi.spyOn(sessions, "loadSession");
   const saved = handleChatSessionHistory(deps, ID);
+  expect(listPersistedSpawnsForOrigin).toHaveBeenCalledWith(ID);
+  expect(saved.restoredSubAgents).toEqual([]);
   expect(saved.messages.map(m => m.content)).toEqual(["start", "", text, "notice", "end"]);
   const live = handleChatGetHistory(deps);
   expect(live.messages).toEqual(saved.messages);
@@ -248,7 +252,14 @@ it("pages complete turns on the ordinary open path without reading the full tran
   const bytes = Buffer.byteLength(rows.slice(64).map(row => JSON.stringify(row)).join("\r\n"));
   expect(saved.historyPage).toEqual({ before, start: end - bytes, end, bytes });
   expect(live.historyPage).toEqual(saved.historyPage);
+  listPersistedSpawnsForOrigin.mockClear();
+  const metadata = vi.spyOn(sessions, "loadSessionMetadata");
+  const listing = vi.spyOn(sessions, "getSessionListEntry");
   const older = handleChatSessionHistory(deps, ID, before);
+  expect(older.restoredSubAgents).toBeUndefined();
+  expect(listPersistedSpawnsForOrigin).not.toHaveBeenCalled();
+  expect(metadata).not.toHaveBeenCalled();
+  expect(listing).not.toHaveBeenCalled();
   const previousBytes = Buffer.byteLength(rows.slice(32, 64).map(row => `${JSON.stringify(row)}\r\n`).join(""));
   expect(older.historyPage).toMatchObject({ start: end - bytes - previousBytes, end: end - bytes, bytes: previousBytes });
   expect(older.messages).toHaveLength(32);

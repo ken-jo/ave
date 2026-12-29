@@ -9,12 +9,17 @@ const requestId = () => crypto.randomUUID().replaceAll("-", "");
 const stale = { ok: false, error: "stale" } as const;
 const unavailable = { ok: false, error: "unavailable" } as const;
 
-function freeze<T>(value: T): T {
-  if (value && typeof value === "object") {
+// Only parsed JSON enters this store. The only pre-frozen values are arrays
+// already published by this store, including all their descendants.
+function freeze(value: unknown): void {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    if (Object.isFrozen(value)) return;
+    for (const child of value) freeze(child);
+  } else {
     for (const child of Object.values(value)) freeze(child);
-    Object.freeze(value);
   }
-  return value;
+  Object.freeze(value);
 }
 
 class DocumentPages {
