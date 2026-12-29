@@ -89,9 +89,8 @@ export function getToolCallLabel(toolName: string, input: unknown): string {
 const toolNames = Object.keys(TOOL_DISPLAY_KEYS)
   .filter(name => name.includes("_"))
   .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-const MARKDOWN_TOOL_PATTERN = new RegExp(
-  /```[\s\S]*?```|`[^`\n]*`/.source + `|\\b(?:${toolNames.join("|")})\\b`, "g",
-);
+const codeSpan = /```[\s\S]*?```|`[^`\n]*`/;
+const MARKDOWN_TOOL_PATTERN = new RegExp(`${codeSpan.source}|\\b(?:${toolNames.join("|")})\\b`, "g");
 
 export function replaceToolNamesInText(text: string): string {
   if (!text.includes("_")) return text;

@@ -99,13 +99,14 @@ describe("resident conversation history", () => {
     for (let n = 0; n < 10; n++) await load();
     expect(ids()).toEqual(["q38", "q39", "q40", "q41", "q42", "q43"]);
     const mounted = result.current.entries.at(-1);
-    await act(() => result.current.laterMessages!.load(undefined, () => mounted));
+    await act(async () => { await result.current.laterMessages?.load(undefined, () => mounted); });
     expect(ids()).toEqual(["q42", "q43", "q44"]);
     expect(transcriptBudget(document).available({}, "one")).toBe(24 * mib - 3 * cost);
     await load();
     expect(history).toHaveBeenLastCalledWith("one", cursor(42));
     expect(ids()).toEqual(["q41", "q42", "q43", "q44"]);
-    await act(() => result.current.laterMessages!.load(undefined, () => ({ kind: "assistant", text: "unmatched" })));
+    const unmatched: ChatEntry = { kind: "assistant", text: "unmatched" };
+    await act(async () => { await result.current.laterMessages?.load(undefined, () => unmatched); });
     expect(ids()).toEqual(["q41", "q42", "q43", "q44", "q45"]);
   });
 
