@@ -2,7 +2,8 @@ import { ProgressiveBlocksContext } from "./ProgressiveContent.js";
 import { RenderBudget, offscreenControls } from "../state/transcript-range.js";
 import { useTranscriptWindow, type WindowOptions } from "../hooks/use-transcript-window.js";
 import { transcriptRow } from "../hooks/use-transcript-interactions.js";
-import { sameEntryPrefix, useTranscriptTurns, type TranscriptTurn } from "../hooks/use-transcript-turns.js";
+import { useTranscriptTurns, type TranscriptTurn } from "../hooks/use-transcript-turns.js";
+import { sharedEntryCount } from "../hooks/use-transcript-derivation-entries.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
@@ -242,12 +243,32 @@ function sameMembership(turn: TranscriptTurn, a?: ReadonlySet<number>, b?: Reado
 // Browser page ownership also depends on the timestamps preceding a tool. Ignore only the
 // suffix beyond the last tool or review, where text and reasoning deltas normally land.
 function useToolTimeline(entries: ChatEntry[]) {
-  const previous = useRef<ChatEntry[]>([]);
-  const end = entries.findLastIndex(entry => entry.kind === "tool_group" || entry.kind === "permission_review") + 1;
-  if (previous.current.length !== end || !sameEntryPrefix(previous.current, entries, end)) {
-    previous.current = entries.slice(0, end);
+  const previous = useRef<{ checked: ChatEntry[]; tools: ChatEntry[] }>({ checked: [], tools: [] });
+  const { checked, tools } = previous.current;
+  if (checked === entries) return tools;
+  const prefix = sharedEntryCount(checked, entries);
+  // Only the changed suffix can extend a fully preserved timeline.
+  const retained = prefix >= tools.length;
+  let end = retained ? tools.length : 0;
+  for (let i = entries.length - 1; i >= (retained ? prefix : 0); i--) {
+    if (entries[i].kind === "tool_group" || entries[i].kind === "permission_review") {
+      end = i + 1;
+      break;
+    }
   }
-  return previous.current;
+  previous.current.checked = entries;
+  if (!retained || tools.length !== end) {
+    previous.current.tools = entries.slice(0, end);
+  }
+  return previous.current.tools;
+}
+
+function sameKinds(before: ChatEntry[], after: ChatEntry[]) {
+  if (before.length !== after.length) return false;
+  for (let i = sharedEntryCount(before, after); i < after.length; i++) {
+    if (before[i].kind !== after[i].kind) return false;
+  }
+  return true;
 }
 
 /** Read-only transcript sources omit mutating callbacks; render each action only when its capability is present. */
@@ -334,8 +355,17 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
 
   const onPreviewTarget = useTranscriptHandler(previewTarget);
   const starredMessages = actions?.starredMessages;
+  const priorStars = useRef<{ rows: ChatEntry[]; messages: ReadonlyMap<number, string>; stars: Set<number> } | null>(null);
   const stars = useMemo(() => {
-    if (!starredMessages?.size) return undefined;
+    if (!starredMessages?.size) {
+      priorStars.current = null;
+      return undefined;
+    }
+    const prior = priorStars.current;
+    if (prior?.messages === starredMessages && sameKinds(prior.rows, entries)) {
+      prior.rows = entries;
+      return prior.stars;
+    }
     // Message ranks ignore tools and other rows. Stop once all saved positions are accounted for.
     const starred = new Set<number>();
     let remaining = starredMessages.size;
@@ -348,6 +378,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       if (id && kind === "assistant") starred.add(i);
       if (--remaining === 0) break;
     }
+    priorStars.current = { rows: entries, messages: starredMessages, stars: starred };
     return starred;
   }, [entries, starredMessages]);
   const onFork = useTranscriptHandler(actions?.onFork);

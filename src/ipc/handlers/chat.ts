@@ -613,33 +613,36 @@ export async function handleChatSessions(
       return delta !== 0 ? delta : b.id.localeCompare(a.id);
     })
     .slice(0, limit);
+  const pageById = new Map<string, SessionListRow>();
+  for (const row of federated) if (!pageById.has(row.id)) pageById.set(row.id, row);
   const expanded: SessionListRow[] = [];
   if (sidebar && families.has("subagent")) {
     for (const id of sidebar.expandedParentIds) {
-      const parent = federated.find((row) => row.id === id) ?? await sessionRowById(deps, children, id);
+      const parent = pageById.get(id) ?? await sessionRowById(deps, children, id);
       if (!parent || projectRoot !== undefined && !projectRootEquals(parent.projectRoot, projectRoot) && !(includeUnscoped && parent.projectRoot === undefined)) continue;
       expanded.push(parent, ...subAgentRows(children, { limit: SESSION_LIST_MAX_LIMIT, originSessionId: id, projectRoot: parent.projectRoot, includeUnscoped: false })
         .filter((child) => sameSessionProject(parent, child)));
     }
   }
-  const activity = deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [];
+  // Project exactly the activity snapshot that selected the off-page rows.
+  const activity = sidebar || families.has("subagent") ? runner?.getSessionActivitySnapshot().sessions ?? [] : [];
   const running: SessionListRow[] = [];
   if (families.has("subagent")) {
     for (const state of activity) {
-      if (!state.running && !state.attention || federated.some((row) => row.id === state.sessionId)) continue;
+      if (!state.running && !state.attention || pageById.has(state.sessionId)) continue;
       const row = await sessionRowById(deps, children, state.sessionId);
       if (row?.family === "subagent" && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) running.push(row);
     }
   }
   // A conversation the window keeps (open in a pane, waiting) may be older than the page: read it by id, as an expanded parent is.
+  for (const row of expanded) pageById.set(row.id, row);
   for (const id of sidebar?.keptSessionIds ?? []) {
-    if (federated.some((row) => row.id === id) || expanded.some((row) => row.id === id)) continue;
+    if (pageById.has(id)) continue;
     const row = await sessionRowById(deps, children, id);
     if (row && families.has(row.family) && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) expanded.push(row);
   }
   const related = [...running, ...expanded, ...await sessionPageParents(deps, children, [...federated, ...running, ...expanded])];
-  const rows = [...new Map([...federated, ...related].map((row) => [row.id, row])).values()];
-  const projection = sidebar ? sidebarSessionRows(listing, rows, deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [], sidebar) : undefined;
+  const projection = sidebar ? sidebarSessionRows(listing, [...federated, ...related], activity, sidebar) : undefined;
   return { current: conversationLoop.getSessionId(), sessions: federated, related, ...(projection ? { sidebar: projection } : {}) };
 }
 
@@ -728,16 +731,20 @@ function sidebarSessionRows(
   activity: readonly { sessionId: string; running: boolean; attention: boolean }[],
   query: SessionSidebarQuery,
 ): NonNullable<SessionListResult["sidebar"]> {
-  const hasArchived = rows.some((row) => row.archivedAt !== undefined);
   const paneSurfaces = new Map<string, string>();
-  for (const row of rows) {
-    const surface = row.family === "side-chat" && row.paneTabId
-      ? query.surfaces?.find((surface) => surface.id === row.paneTabId && surface.boundSessionIds?.includes(row.id))
-      : undefined;
-    if (surface) paneSurfaces.set(row.id, surface.id);
-  }
-  rows = rows.filter((row) => row.family !== "side-chat" || !row.paneTabId || row.archivedAt || paneSurfaces.has(row.id));
   const byId = new Map(rows.map((row) => [row.id, row]));
+  for (const surface of query.surfaces ?? []) {
+    for (const id of surface.boundSessionIds ?? []) {
+      const row = byId.get(id);
+      if (row?.family === "side-chat" && row.paneTabId === surface.id) paneSurfaces.set(id, surface.id);
+    }
+  }
+  let hasArchived = false;
+  for (const row of byId.values()) {
+    if (row.archivedAt !== undefined) hasArchived = true;
+    if (row.family === "side-chat" && row.paneTabId && !row.archivedAt && !paneSurfaces.has(row.id)) byId.delete(row.id);
+  }
+  rows = [...byId.values()];
   const parentOf = new Map<string, string>();
   for (const row of rows) {
     const parent = row.family === "subagent" && row.originSessionId ? byId.get(row.originSessionId) : undefined;

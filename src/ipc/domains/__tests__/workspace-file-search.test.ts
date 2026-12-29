@@ -42,6 +42,20 @@ const paths = (r: { matches: Array<{ relativePath: string }> }) => r.matches.map
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
 describe("searchWorkspaceFiles", () => {
+  it("orders tied names across the page limit after rejecting unreadable candidates", async () => {
+    const dir = join(workspace, "ordered");
+    mkdirSync(dir);
+    const names = Array.from({ length: 56 }, (_, index) => `pick-${100 - index}.txt`);
+    for (const name of names) writeFileSync(join(dir, name), "x");
+    writeFileSync(join(dir, ".env"), "x");
+    const results = await searchWorkspaceFiles({
+      query: "", roots: [workspace], cwd: workspace, extraAllowed: [], folder: { path: dir, root: workspace },
+    });
+    const expected = names.sort((a, b) => a.length - b.length || a.localeCompare(b));
+    expect(paths(results)).toEqual(expected.slice(0, 50));
+    expect(results.truncated).toBe(true);
+  });
+
   it("searches the named folder itself, so a large sibling cannot use up the match cap", async () => {
     const big = join(workspace, "many");
     const docs = join(workspace, "docs");

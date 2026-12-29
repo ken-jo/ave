@@ -108,6 +108,27 @@ describe("conversation event hub", () => {
     expect(tail.events.map((event) => event.cursor)).toEqual([3]);
   });
 
+  it("keeps live-only return values separate from inputs, listeners and re-entrant queued deliveries", () => {
+    const hub = createConversationEventHub();
+    const input = { sessionId: "s", channel: "delta", replay: false, payload: { text: "live" } };
+    const seen: string[] = [];
+    hub.subscribe((event) => {
+      const payload = event.payload as { text: string };
+      seen.push(payload.text);
+      payload.text = "listener";
+      if (event.cursor === 1) {
+        const nested = hub.publish(input);
+        nested.payload.text = "caller";
+      }
+    });
+    const outer = hub.publish(input);
+    expect(outer.payload.text).toBe("live");
+    outer.payload.text = "changed";
+    expect(input.payload.text).toBe("live");
+    expect(seen).toEqual(["live", "live"]);
+    expect(hub.read("s").events).toEqual([]);
+  });
+
   it("queues retained replay before re-entrant live delivery", () => {
     const hub = createConversationEventHub();
     hub.publish({ sessionId: "session-a", channel: "first", payload: null });

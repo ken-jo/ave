@@ -61,6 +61,24 @@ function cachedIds() {
   return [...store.sessionSummaries.keys()];
 }
 
+it("rechecks bounded page order when a candidate changes during metadata reads", () => {
+  const ids = [ID, OTHER, ...["c", "d", "e"].map(letter => ID.replace("aaaaaaaa", letter.repeat(8)))];
+  const time = new Date("2026-01-02T00:00:00Z");
+  for (const [i, id] of ids.entries()) {
+    writeFileSync(path(id), line(id));
+    const modified = new Date(time.getTime() - 1000 * i);
+    utimesSync(path(id), modified, modified);
+  }
+  vi.spyOn(sessions, "loadSessionMetadata").mockImplementationOnce(() => {
+    const newer = new Date(time.getTime() + 1000);
+    utimesSync(path(OTHER), newer, newer);
+    return null;
+  });
+  const page = sessions.listSessionsPage({ limit: 2 });
+  expect(page.map(row => row.id)).toEqual([OTHER, ID]);
+  expect(sessions.listSessionsPage({ limit: 1, before: time, beforeId: ID })[0]?.id).toBe(ids[2]);
+});
+
 it("shares only current summaries between single entries and list pages", async () => {
   const first = sessions.listSessionsPage()[0];
   const parse = vi.spyOn(jsonl, "parseJsonlLines");

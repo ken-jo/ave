@@ -265,6 +265,32 @@ describe("ConversationHistory.restore — row identity", () => {
 });
 
 describe("ConversationHistory sent rows", () => {
+  it("keeps the last owner of a duplicate ID when inserting before it, without changing the request prefix", () => {
+    const h = new ConversationHistory();
+    const start = h.append({
+      role: "assistant", content: "",
+      toolCalls: ["a", "b"].map((id) => ({ id, name: "read_file", input: {} })),
+    });
+    const prefix = h.noteRequestSent([start], true)?.heldRows ?? [];
+    const second = h.appendToolResult({ role: "tool_result", toolUseId: "b", content: "B", meta: { messageId: "same" } });
+    const first = h.appendToolResult({ role: "tool_result", toolUseId: "a", content: "A", meta: { messageId: "same" } });
+    h.append({ role: "assistant", content: "done" });
+    expect(h.getMessages().slice(1, 3)).toEqual([first, second]);
+    expect(h.holdsUnchanged(prefix)).toBe(true);
+    expect(() => h.updateRowMeta(first, { displayText: "stale" })).toThrow(/not held/);
+    h.updateRowMeta(second, { displayText: "current" });
+  });
+
+  it("rechecks the index after a metadata edit changes a row ID", () => {
+    const h = new ConversationHistory();
+    const row = h.append({ role: "user", content: "first" });
+    const prefix = h.noteRequestSent([row], true)?.heldRows ?? [];
+    h.updateRowMeta(row, { messageId: "changed" });
+    h.append({ role: "assistant", content: "next" });
+    expect(h.holdsUnchanged(prefix)).toBe(false);
+    h.updateRowMeta(row, { displayText: "current" });
+  });
+
   it("keeps only the replacement under a reused id when append evicts its predecessor", () => {
     const h = new ConversationHistory({ maxMessages: 1 });
     const previous = h.append({ role: "user", content: "before", meta: { messageId: "reuse" } });

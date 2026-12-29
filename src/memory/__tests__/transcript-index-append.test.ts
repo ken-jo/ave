@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdirSync, truncateSync } from "node:fs";
+import { readdirSync, statSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
@@ -7,6 +7,21 @@ import { ensureIndex, readTurns, release } from "../transcript-index.js";
 import { SESSION_LIMIT } from "../transcript-index-format.js";
 
 const fixture = transcriptFixture();
+
+it.each([false, true])("indexes large reordered tool results from a split UTF-8 row (legacy replay %s)", async legacy => {
+  const { write, build, path } = fixture();
+  const result = (toolUseId: string, n: number) => ({
+    role: "tool_result", content: "가".repeat(n), toolUseId, meta: { messageId: toolUseId },
+  });
+  const calls = { role: "assistant", content: "", toolCalls: [{ id: "a" }, { id: "b" }], meta: { messageId: "calls" } };
+  const first = legacy ? { role: "user", content: "first" } : question("first");
+  const a = result("a", 32768), b = result("b", 400000);
+  write([first, calls, b, a]);
+  const snapshot = await build();
+  expect(snapshot.stats.sourceBytes).toBe(statSync(path).size * (legacy ? 2 : 1));
+  const page = await readTurns(snapshot, { kind: "latest" });
+  expect(page.messages.slice(1)).toEqual([calls, a, b]);
+});
 
 it("extends durable history through live partial updates and journal retirement", async () => {
   const { sessions, build } = fixture();

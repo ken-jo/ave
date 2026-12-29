@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type MouseEvent, type ReactNode, type SetStateAction } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type MouseEvent, type ReactNode, type SetStateAction } from "react";
 import { ChevronDown, ChevronRight, MessageSquareText, MoreHorizontal, Pin, Plus } from "lucide-react";
 import { isValidSessionId } from "../../../../shared/session-id.js";
 import { Button } from "../../../../components/ui/button.js";
@@ -606,7 +606,7 @@ export function ProjectTree({
   // Re-read on every change of the shown surface: showing one is what moves it up the list.
   const activeSurface = useActiveSurface();
   // And on each time an agent starts working in one: that moves it up too.
-  useSurfaceUsedRevision();
+  const usedRevision = useSurfaceUsedRevision();
   const attention = useTerminalAttention();
   const exitedTerminals = useExitedTerminals();
   const { pendingWarning, addProject, confirmAddProject, cancelPendingFolder } = addFlow;
@@ -628,29 +628,41 @@ export function ProjectTree({
   const isSessionPinned = (sessionId: string) => Boolean(isSessionStarred?.(sessionId));
   const isSessionArchived = (session: SessionSummary) => Boolean(session.archivedAt);
   const { roots, sessionsOf, paneChats } = sessionIndex;
-  const panes = paneChats.size ? new Map(surfaces.map((surface) => [surface.tabId, surface])) : undefined;
-  const paneSurfaceOf = (session: SessionSummary) => {
-    if (session.family !== "side-chat" || session.paneTabId === undefined) return undefined;
-    const surface = panes?.get(session.paneTabId);
-    return surface?.boundSessionIds.includes(session.id) ? surface.tabId : undefined;
-  };
   const hasArchivedSessions = hasArchived || sessions.some(isSessionArchived);
-  const paneSessionEntries = new Map<string, Extract<TreeEntry, { kind: "session" }>>();
-  const surfaceRoot = (surface: SidebarSurface) => surface.projectRoot ?? (surface.sessionId ? roots.get(surface.sessionId) : undefined);
-  const visibleTabs = visibleSurfaceIds && new Set(visibleSurfaceIds);
-  const visibleSurfaces = visibleTabs ? surfaces.filter((surface) => visibleTabs.has(surface.tabId)) : surfaces;
-  const surfacesOf = groupProjectRows(projects, visibleSurfaces, surfaceRoot);
-  const now = Date.now();
-  const entriesOf = (project: ProjectIdentity): TreeEntry[] => nestSessionEntries(treeEntries({
-    sessions: sessionsOf(project),
-    surfaces: surfacesOf(project),
-    isPinned: isSessionPinned,
-    surfaceAt: (tabId) => surfaceUsedAt(tabId, now),
-  }), { paneSurfaceOf }).filter((entry) => {
-    if (entry.kind !== "session" || !paneSurfaceOf(entry.session)) return true;
-    paneSessionEntries.set(entry.session.id, entry);
-    return false;
-  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: surfaceUsedAt reads an external clock updated by activeSurface and usedRevision.
+  const { paneSurfaceOf, paneSessionEntries, entriesOf, surfaceOptions } = useMemo(() => {
+    const panes = paneChats.size ? new Map(surfaces.map((surface) => [surface.tabId, surface])) : undefined;
+    const paneSurfaceOf = (session: SessionSummary) => {
+      if (session.family !== "side-chat" || session.paneTabId === undefined) return undefined;
+      const surface = panes?.get(session.paneTabId);
+      return surface?.boundSessionIds.includes(session.id) ? surface.tabId : undefined;
+    };
+    const paneSessionEntries = new Map<string, Extract<TreeEntry, { kind: "session" }>>();
+    const surfaceRoot = (surface: SidebarSurface) => surface.projectRoot ?? (surface.sessionId ? roots.get(surface.sessionId) : undefined);
+    const visibleTabs = visibleSurfaceIds && new Set(visibleSurfaceIds);
+    const visibleSurfaces = visibleTabs ? surfaces.filter((surface) => visibleTabs.has(surface.tabId)) : surfaces;
+    const surfacesOf = groupProjectRows(projects, visibleSurfaces, surfaceRoot);
+    const now = Date.now();
+    const grouped = new Map<ProjectIdentity, TreeEntry[]>();
+    for (const project of selectedProject ? [selectedProject] : projects) {
+      grouped.set(project, nestSessionEntries(treeEntries({
+        sessions: sessionsOf(project),
+        surfaces: surfacesOf(project),
+        isPinned: (id) => Boolean(isSessionStarred?.(id)),
+        surfaceAt: (tabId) => surfaceUsedAt(tabId, now),
+      }), { paneSurfaceOf }).filter((entry) => {
+        if (entry.kind !== "session" || !paneSurfaceOf(entry.session)) return true;
+        paneSessionEntries.set(entry.session.id, entry);
+        return false;
+      }));
+    }
+    const surfaceOptions = surfaces.map((surface) => ({
+      id: surface.tabId, projectRoot: surfaceRoot(surface), modifiedAt: new Date(surfaceUsedAt(surface.tabId, now)).toISOString(),
+      boundSessionIds: [...surface.boundSessionIds], ...(surface.creator ? { creator: { ...surface.creator } } : {}),
+      ...(surface.panelOwner ? { panelOwner: surface.panelOwner } : {}),
+    }));
+    return { paneSurfaceOf, paneSessionEntries, entriesOf: (project: ProjectIdentity) => grouped.get(project) ?? [], surfaceOptions };
+  }, [paneChats, surfaces, roots, visibleSurfaceIds, projects, selectedProject, sessionsOf, isSessionStarred, activeSurface, usedRevision]);
   // A project's list starts at its few recent rows; each "더 보기" adds a page. An all-projects group starts at one page.
   const firstPage = (scope: string) => scope === "project" ? TREE_RECENT_LIMIT : GROUP_PAGE_SIZE;
   const showMore = (scope: string, page: number) =>
@@ -680,7 +692,7 @@ export function ProjectTree({
     showArchived,
     defaultProjectRoot: projects.find((project) => project.isDefault)?.projectRoot,
     projectRoots: projects.map((project) => project.projectRoot),
-    surfaces: surfaces.map((surface) => ({ id: surface.tabId, projectRoot: surfaceRoot(surface), modifiedAt: new Date(surfaceUsedAt(surface.tabId, now)).toISOString(), boundSessionIds: [...surface.boundSessionIds], ...(surface.creator ? { creator: { ...surface.creator } } : {}), ...(surface.panelOwner ? { panelOwner: surface.panelOwner } : {}) })),
+    surfaces: surfaceOptions,
   } satisfies NonNullable<SessionListQuery["sidebar"]>);
   useEffect(() => {
     onSessionListOptionsChange?.(JSON.parse(sessionListOptions));
@@ -760,21 +772,22 @@ export function ProjectTree({
   const lineGuides = (key: string): TreeGuide[] => guidesOf.get(key) ?? [];
   // Each row's place among its siblings (aria-posinset / aria-setsize, as VS Code's tree sets them): rows at one level under
   // the same parent row. Headers and empty notes are not rows; a pinned and a recent row are siblings under the project.
-  const siblingsOf = new Map<string, string[]>();
+  const siblingCounts = new Map<string, number>();
   const parentAt: string[] = [];
-  const parentOfLine = new Map<string, string>();
+  const positions = new Map<string, { parent: string; posInSet: number }>();
   for (const line of lines) {
     if (line.type === "header" || line.type === "empty") continue;
     const level = line.type === "group" ? 1 : line.level;
     const parent = `${parentAt[level - 1] ?? ""}|${level}`;
     parentAt.length = level;
     parentAt[level] = line.key;
-    parentOfLine.set(line.key, parent);
-    siblingsOf.set(parent, [...(siblingsOf.get(parent) ?? []), line.key]);
+    const posInSet = (siblingCounts.get(parent) ?? 0) + 1;
+    siblingCounts.set(parent, posInSet);
+    positions.set(line.key, { parent, posInSet });
   }
   const rowPlace = (key: string): { setSize: number; posInSet: number } => {
-    const siblings = siblingsOf.get(parentOfLine.get(key) ?? "") ?? [key];
-    return { setSize: siblings.length, posInSet: siblings.indexOf(key) + 1 };
+    const place = positions.get(key);
+    return place ? { setSize: siblingCounts.get(place.parent) ?? 1, posInSet: place.posInSet } : { setSize: 1, posInSet: 1 };
   };
   const currentKey = conversationSurfaceVisible && currentSessionId
     ? sessionEntryKey(currentSessionId)

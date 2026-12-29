@@ -2525,7 +2525,7 @@ export class SessionRepository {
     return this.readSessionPage(options, (id) => this.loadSessionMetadata(id));
   }
 
-  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
+  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader, verifyAll = false): SessionListEntry[] {
     const limit = Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit ?? 0))
       : Number.POSITIVE_INFINITY;
@@ -2535,10 +2535,14 @@ export class SessionRepository {
     const afterTime = options.after?.getTime();
     // Reconcile external deletions against the full directory, before filtering by cursor or scope.
     const missing = new Set(this.sessionSummaries.keys());
-    const candidates = readdirIfPresent(this.sessionsDir)
-      .filter((f) => f.endsWith(".jsonl"))
+    const files = readdirIfPresent(this.sessionsDir).filter((f) => f.endsWith(".jsonl"));
+    // Rank large directories without opening every transcript. Path stats never authorize
+    // a summary or sidecar read. Confirm each candidate by descriptor before using it.
+    const deferOpen = !verifyAll && files.length > 2 * limit;
+    const candidates = files
       .flatMap((f) => {
-        const stat = statPathIfPresent(join(this.sessionsDir, f));
+        const path = join(this.sessionsDir, f);
+        const stat = deferOpen ? statSync(path, { throwIfNoEntry: false }) : statPathIfPresent(path);
         if (!stat) return [];
         const id = f.replace(".jsonl", "");
         missing.delete(id);
@@ -2564,6 +2568,13 @@ export class SessionRepository {
     for (const session of candidates) {
       if (!isValidSessionId(session.id)) {
         throw new InvalidSessionFilenameError(`loadSessionMetadata: invalid sessionId "${session.id}"`);
+      }
+      if (deferOpen) {
+        const stat = statPathIfPresent(join(this.sessionsDir, `${session.id}.jsonl`));
+        if (!stat || stat.size !== session.size || stat.mtime.getTime() !== session.modifiedAt.getTime()) {
+          // Retry the full descriptor scan once when a concurrent edit invalidates the ranking.
+          return this.readSessionPage(options, readMetadata, true);
+        }
       }
       const metadata = readMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;

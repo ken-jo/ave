@@ -181,8 +181,9 @@ const URL_ORIGIN_RANK: Record<TranscriptUrlOrigin, number> = {
 
 /** Argument URLs outrank result mentions, with latest call winning ties; keep all visited pages and bound result-only links
  * through the shared limit. */
-export function resolveTranscriptUrls(entries: ChatEntry[]): TranscriptUrl[] {
-  const credited = new Map<string, TranscriptUrl & { producedAt: number }>();
+export function resolveTranscriptUrls(entries: ChatEntry[]) {
+  const credited = new Map<string, { page: TranscriptUrl; tool: ToolEntryItem; producedAt: number; order: number }>();
+  let order = 0;
   let producedAt = 0;
 
   for (const entry of entries) {
@@ -194,20 +195,28 @@ export function resolveTranscriptUrls(entries: ChatEntry[]): TranscriptUrl[] {
       for (const url of new Set([...argumentUrls, ...collectUrls(tool.result)])) {
         const origin: TranscriptUrlOrigin = argumentUrls.has(url) ? "argument" : "result";
         const existing = credited.get(url);
-        if (existing && URL_ORIGIN_RANK[origin] < URL_ORIGIN_RANK[existing.origin]) {
+        if (existing && URL_ORIGIN_RANK[origin] < URL_ORIGIN_RANK[existing.page.origin]) {
           existing.producedAt = producedAt;
           continue;
         }
-        credited.set(url, { url, toolUseId: tool.toolUseId, origin, status: tool.status, producedAt });
+        const page = { url, toolUseId: tool.toolUseId, origin, status: tool.status };
+        credited.set(url, { page, tool, producedAt, order: order++ });
       }
     }
   }
 
   const newestFirst = [...credited.values()].sort((left, right) => right.producedAt - left.producedAt);
   let mentioned = 0;
-  return newestFirst
-    .filter((page) => page.origin === "argument" || ++mentioned <= TOOL_ACTIVITY_MENTIONED_URL_LIMIT)
-    .map(({ producedAt: _producedAt, ...page }) => page);
+  const selected = newestFirst.filter(({ page }) => page.origin === "argument" || ++mentioned <= TOOL_ACTIVITY_MENTIONED_URL_LIMIT);
+  const pages = selected.map(({ page }) => page);
+  // Activity is newest first, while preview cards follow input then result order within the winning call.
+  const byTool = new WeakMap<ToolEntryItem, TranscriptUrl[]>();
+  for (const { tool, page } of selected.sort((a, b) => a.order - b.order)) {
+    const list = byTool.get(tool);
+    if (list) list.push(page);
+    else byTool.set(tool, [page]);
+  }
+  return { pages, byTool };
 }
 
 /** The first path or URL a call named — what it acted on, in one string. */
@@ -221,7 +230,7 @@ function toolCallArgument(tool: ToolEntryItem): string | undefined {
  * — walks the entries newest-first and dedupes by activity key, so each list
  * reads most recent first. ChatView wraps it in a `useMemo`.
  */
-export function computeToolActivity(entries: ChatEntry[]): ToolActivityState {
+export function computeToolActivity(entries: ChatEntry[], urls = resolveTranscriptUrls(entries)): ToolActivityState {
   const activity: ToolActivityState = {
     readFileCount: 0,
     changedFileCount: 0,
@@ -315,7 +324,7 @@ export function computeToolActivity(entries: ChatEntry[]): ToolActivityState {
     }
   }
 
-  for (const page of resolveTranscriptUrls(entries)) {
+  for (const page of urls.pages) {
     activity.fetchedPageCount += 1;
     activity.fetchedPages.push({
       id: `url:${page.toolUseId}:${page.url}`,

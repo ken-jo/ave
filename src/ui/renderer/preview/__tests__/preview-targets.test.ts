@@ -1,10 +1,29 @@
 import { describe, expect, it } from "vitest";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import type { Attachment } from "../../types/attachments.js";
+import { computeToolActivity, resolveTranscriptUrls } from "../../utils/tool-activity.js";
 import { toolGroup } from "./support/tool-group.js";
 import { collectChatPreviewModel } from "../preview-targets.js";
 
 describe("collectChatPreviewModel", () => {
+  it("keeps winning call order in previews and scopes URLs to the visible checkpoint", () => {
+    const first = "https://example.com/first";
+    const second = "https://example.com/second";
+    const later = "https://example.com/later";
+    const web = { name: "web_fetch", status: "done", category: "network" };
+    const prefix = [toolGroup([{ ...web, toolUseId: "a", input: { url: first }, result: second }])];
+    const entries = [...prefix, toolGroup([
+      { ...web, toolUseId: "b", input: { urls: [later, second] }, result: first },
+    ], "g2")];
+    const urls = resolveTranscriptUrls(entries);
+    const activity = computeToolActivity(entries, urls);
+    const preview = collectChatPreviewModel({ entries, urls, attachments: [] });
+    const history = collectChatPreviewModel({ entries: prefix, attachments: [] });
+    const ids = (model: typeof preview) => model.targets.filter(t => t.kind === "url").map(t => t.id);
+    expect(ids(preview)).toEqual([`url:a:${first}`, `url:b:${later}`, `url:b:${second}`]);
+    expect(ids(history)).toEqual([`url:a:${first}`, `url:a:${second}`]);
+    expect(activity.fetchedPages.map(p => p.id).sort()).toEqual(ids(preview).sort());
+  });
   it("collects attachment files and tool file paths without granting tool paths external-open rights", () => {
     const attachments: Attachment[] = [
       {

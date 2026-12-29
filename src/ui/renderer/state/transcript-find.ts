@@ -43,18 +43,39 @@ export function searchBlockEnd(turns: TranscriptTurn[], start: number, extended:
 
 // Search the same renderer projection as the payload card. Never request an
 // artifact or unwrap a compacted result for a search.
+export function searchExcerpt(text: string, hit: { start: number; end: number }) {
+  let start = Math.max(0, hit.start - 60);
+  if (text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start--;
+  let end = Math.min(text.length, start + 180);
+  if (text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end++;
+  // A substring may retain the entire formatted payload. Copy at most 181 units.
+  const excerpt = Array.from(text.slice(start, end)).join("");
+  return {
+    before: (start ? "…" : "") + excerpt.slice(0, hit.start - start),
+    match: excerpt.slice(hit.start - start, hit.end - start),
+    after: excerpt.slice(hit.end - start) + (end < text.length ? "…" : ""),
+  };
+}
+
+export type ToolExcerpts = WeakMap<ChatEntry, ReturnType<typeof searchExcerpt>>;
+
 export function matchingResult(entry: Extract<ChatEntry, { kind: "tool_group" }>, query: string, sensitive: boolean) {
-  const needle = sensitive ? query : query.toLowerCase();
+  const trimmed = query.trim();
   for (const tool of entry.tools.toSorted((a, b) => a.displayOrder - b.displayOrder)) {
-    if (tool.result === undefined || tool.status === "running"
-      || (typeof tool.result === "string" && isToolResultStubContent(tool.result))) continue;
-    const text = formatToolPayloadValue(tool.result);
-    if ((sensitive ? text : text.toLowerCase()).includes(needle)) return text;
+    if (tool.status === "running") continue;
+    const result = tool.result;
+    if (result === undefined || (typeof result === "string" && isToolResultStubContent(result))) continue;
+    const text = formatToolPayloadValue(result);
+    const hit = contentMatch(text, query, sensitive);
+    if (hit) return { text, hit: query === trimmed ? hit : contentMatch(text, trimmed, sensitive) };
   }
 }
 
-export function transcriptFinder(query: string, sensitive: boolean, level: ProcessingDisplayLevel, extended: boolean) {
+export function transcriptFinder(
+  query: string, sensitive: boolean, level: ProcessingDisplayLevel, extended: boolean, excerpts?: ToolExcerpts,
+) {
   const needle = sensitive ? query : query.toLowerCase();
+  let excerptCount = 0;
   const ranks = new WeakMap<TranscriptTurn, number[]>();
   // Stream deltas rebuild the active turn but leave earlier tool groups intact.
   // Cache only the hit, never the formatted payload or the group's position.
@@ -67,7 +88,12 @@ export function transcriptFinder(query: string, sensitive: boolean, level: Proce
       if (toolHits && entry.kind === "tool_group") {
         let hit = toolHits.get(entry);
         if (hit === undefined) {
-          hit = matchingResult(entry, query, sensitive) !== undefined;
+          const result = matchingResult(entry, query, sensitive);
+          hit = result !== undefined;
+          if (excerpts && result?.hit && excerptCount < 8) {
+            excerpts.set(entry, searchExcerpt(result.text, result.hit));
+            excerptCount++;
+          }
           if (turn.active) toolHits.set(entry, hit);
         }
         if (hit) hits.push(turn.start + i);

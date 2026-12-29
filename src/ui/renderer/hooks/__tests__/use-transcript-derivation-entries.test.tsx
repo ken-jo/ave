@@ -3,6 +3,40 @@ import { renderHook } from "@testing-library/react";
 import { expect, it } from "vitest";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import { useTranscriptDerivationEntries } from "../use-transcript-derivation-entries.js";
+import { useContextBudget, useContextUsage } from "../use-context-budget.js";
+
+it("checks immutable history once per frame and refreshes a corrected carrier before an unchanged tail", () => {
+  const prefix: ChatEntry[] = Array.from({ length: 512 }, () => ({ kind: "assistant", text: "old" }));
+  const first: ChatEntry[] = [
+    ...prefix, { kind: "context_usage", tokensIn: 42, source: "compact-estimate" },
+    { kind: "assistant", streaming: true, text: "a" },
+  ];
+  const hook = renderHook((entries: ChatEntry[]) => ({
+    cost: useContextUsage(entries, true).contextCarrierTokens,
+    ring: useContextBudget({ entries, contextWindow: 400_000 }).usedTokens,
+    preview: useTranscriptDerivationEntries(entries, ["tool_group"]),
+  }), { initialProps: first });
+  let reads = 0;
+  const next = first.slice();
+  next[next.length - 1] = { kind: "assistant", streaming: true, text: "ab" };
+  hook.rerender(new Proxy(next, {
+    get(target, key, receiver) {
+      if (key === "0") reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  }));
+  expect(reads).toBe(1);
+  expect(hook.result.current.preview).toBe(first);
+  expect(hook.result.current.ring).toBe(42);
+  const corrected = next.slice();
+  corrected[prefix.length] = { kind: "context_usage", tokensIn: 0, source: "compact-estimate" };
+  hook.rerender(corrected);
+  expect(hook.result.current.ring).toBe(0);
+  expect(hook.result.current.cost).toBe(0);
+  hook.rerender(prefix);
+  expect(hook.result.current.cost).toBeNull();
+  hook.unmount();
+});
 
 it("releases a discarded history page even when it contained no tracked rows", () => {
   const live: ChatEntry[] = [{ kind: "user", text: "latest" }];

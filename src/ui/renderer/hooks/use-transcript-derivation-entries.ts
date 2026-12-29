@@ -1,6 +1,26 @@
 import { useRef } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 
+// Several projections consume the same immutable transition. Neither array may keep the other alive.
+const prefixes = new WeakMap<ChatEntry[], WeakMap<ChatEntry[], number>>();
+
+export function sharedEntryCount(before: ChatEntry[], after: ChatEntry[]): number {
+  if (before === after) return after.length;
+  const limit = Math.min(before.length, after.length);
+  if (!limit) return 0;
+  let byPrevious = prefixes.get(after);
+  const cached = byPrevious?.get(before);
+  if (cached !== undefined) return cached;
+  let count = 0;
+  while (count < limit && before[count] === after[count]) count++;
+  if (!byPrevious) {
+    byPrevious = new WeakMap();
+    prefixes.set(after, byPrevious);
+  }
+  byPrevious.set(before, count);
+  return count;
+}
+
 /** Retain positions for index-based derivations and ignore edits to entry kinds they never read. */
 export function useTranscriptDerivationEntries(entries: ChatEntry[], kinds: readonly ChatEntry["kind"][]): ChatEntry[] {
   const previous = useRef({ checked: entries, retained: entries, kinds });
@@ -13,8 +33,8 @@ export function useTranscriptDerivationEntries(entries: ChatEntry[], kinds: read
     // A streaming edit can leave the derived rows unchanged. Remember that the
     // current transcript was already compared when the draft alone rerenders.
     previous.current.checked = entries;
-    for (let i = 0; i < Math.max(prior.length, entries.length); i++) {
-      const before = prior[i];
+    for (let i = sharedEntryCount(checked, entries); i < Math.max(checked.length, entries.length); i++) {
+      const before = checked[i];
       const after = entries[i];
       // Sliding a full history window can replace all rows without changing its length.
       if (before !== after && (before?.kind === "user" || (before && kinds.includes(before.kind)) || (after && kinds.includes(after.kind)))) {

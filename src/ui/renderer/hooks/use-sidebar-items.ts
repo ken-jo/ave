@@ -1,4 +1,4 @@
-import { useEffect, useReducer } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 import type { BrowserSessionActor, BrowserTabsApi, SessionTabBindingsState } from "../../../shared/browser-surface.js";
 import { useBrowserControlState } from "../preview/agent-browser-bridge.js";
 import { guestFaviconSource } from "../preview/favicon-source.js";
@@ -28,17 +28,27 @@ export interface SidebarSurface extends Omit<ToolMainSurface, "projectRoot"> {
 }
 
 /** Creator ownership, or its listed parent, takes precedence over pane membership. */
-function sidebarBoundSessionId(surface: Pick<MainSurface, "kind" | "tabId">, owner: BrowserSessionActor | null | undefined, bindings: SessionTabBindingsState | null, sessionIds: Pick<ReadonlySet<string>, "has">): string | undefined {
+function sidebarBoundSessionId(owner: BrowserSessionActor | null | undefined, boundSessionIds: readonly string[], sessionIds: Pick<ReadonlySet<string>, "has">): string | undefined {
   if (owner?.directParentSessionId && !sessionIds.has(owner.sessionId) && sessionIds.has(owner.directParentSessionId)) return owner.directParentSessionId;
-  return owner?.sessionId ?? bindings?.bindings.find((binding) =>
-    (surface.kind === "browser" ? binding.browserTabIds : binding.terminalTabIds).includes(surface.tabId))?.sessionId;
+  return owner?.sessionId ?? boundSessionIds[0];
 }
 
-/** Main's durable creator, restored with the layout and known before the page binds; the live control entry otherwise. */
-function creatorOf(tabId: string, live: BrowserSessionActor | null | undefined, bindings: SessionTabBindingsState | null): { creator?: BrowserSessionActor } {
-  const creator = bindings?.creators?.find((each) => each.tabId === tabId)?.owner ?? live ?? undefined;
-  return creator ? { creator } : {};
+function indexBindings(state: SessionTabBindingsState | null) {
+  const browser = new Map<string, string[]>();
+  const terminal = new Map<string, string[]>();
+  const add = (index: Map<string, string[]>, tabId: string, sessionId: string) => {
+    const ids = index.get(tabId);
+    if (ids) ids.push(sessionId);
+    else index.set(tabId, [sessionId]);
+  };
+  for (const binding of state?.bindings ?? []) {
+    for (const id of binding.browserTabIds) add(browser, id, binding.sessionId);
+    for (const id of binding.terminalTabIds) add(terminal, id, binding.sessionId);
+  }
+  return { browser, terminal, creators: new Map(state?.creators?.map(({ tabId, owner }) => [tabId, owner])) };
 }
+
+const noSurfaces: SidebarSurface[] = [];
 
 /** Read the existing surface stores, guest metadata and main-owned session bindings. */
 export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupIds: readonly string[], browserTabs: BrowserTabsApi | undefined, sessionIds: Pick<ReadonlySet<string>, "has">): { surfaces: SidebarSurface[]; bindingsLoaded: boolean } {
@@ -52,6 +62,8 @@ export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupI
     return () => { unsubscribeLayout(); unsubscribeLocations(); unsubscribeSurfaces(); unsubscribePanels(); };
   }, []);
   const control = useBrowserControlState();
+  const browsers = useMemo(() => new Map(control.tabs.map((tab) => [tab.rendererTabId, tab])), [control.tabs]);
+  const index = useMemo(() => indexBindings(bindings), [bindings]);
   const surfaces = new Map<string, SidebarSurface>();
   // Folder views have no project-tree row: the rail's folder launcher opens one, and a pane shows it.
   // Side tabs are listed with the conversation whose panel holds them: the one a pane shows, or a parked panel's.
@@ -66,22 +78,22 @@ export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupI
   const panelOwnerOf = new Map(panelTabs.flatMap(({ surface, owner }) => owner ? [[surface.tabId, owner] as const] : []));
   const existing = [...mainSurfaces.filter(isToolMainSurface), ...panelTabs.map(({ surface }) => surface)];
   for (const surface of existing) {
-    const browser = surface.kind === "browser" ? control.tabs.find((tab) => tab.rendererTabId === surface.tabId) : undefined;
+    const browser = surface.kind === "browser" ? browsers.get(surface.tabId) : undefined;
+    const boundSessionIds = (surface.kind === "browser" ? index.browser : index.terminal).get(surface.tabId) ?? [];
+    const creator = index.creators.get(surface.tabId) ?? browser?.owner;
     const panelOwner = panelOwnerOf.get(surface.tabId);
-    const sessionId = sidebarBoundSessionId(surface, browser?.owner, bindings, sessionIds) ?? panelOwner;
+    const sessionId = sidebarBoundSessionId(browser?.owner, boundSessionIds, sessionIds) ?? panelOwner;
     const url = surface.kind === "browser" ? webSurfaceLocation(surface.tabId) ?? browser?.url ?? surface.url : surface.url;
     surfaces.set(surface.tabId, {
       ...surface,
-      boundSessionIds: bindings?.bindings.filter((binding) =>
-        (surface.kind === "browser" ? binding.browserTabIds : binding.terminalTabIds).includes(surface.tabId))
-        .map((binding) => binding.sessionId) ?? [],
+      boundSessionIds,
       url,
       ...(browser ? { title: browser.title } : {}),
       ...(sessionId ? { sessionId } : {}),
-      ...creatorOf(surface.tabId, browser?.owner, bindings),
+      ...(creator ? { creator } : {}),
       ...(panelOwner ? { panelOwner } : {}),
       faviconDataUrl: guestFaviconSource(webSurfaceFavicon(surface.tabId)),
     });
   }
-  return { surfaces: [...surfaces.values()], bindingsLoaded: bindings !== null };
+  return { surfaces: surfaces.size ? [...surfaces.values()] : noSurfaces, bindingsLoaded: bindings !== null };
 }

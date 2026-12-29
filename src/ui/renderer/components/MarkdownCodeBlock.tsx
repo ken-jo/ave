@@ -1,5 +1,5 @@
 /** Copy raw fenced source from the markdown AST so rendered UI and trailing newlines do not enter the clipboard. */
-import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import { useMemo, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import type { ExtraProps } from "react-markdown";
 import { useTranslation } from "../../../i18n/react.js";
@@ -15,19 +15,53 @@ interface HastLike {
   children?: readonly HastLike[];
 }
 
+interface CodeBlockMeta {
+  language: string | undefined;
+  className: string | undefined;
+  source: string;
+}
+
+function hastChildrenText(children: readonly HastLike[] | undefined): string {
+  if (!children || children.length === 0) return "";
+  if (children.length === 1) return hastText(children[0]);
+  let out = "";
+  for (const child of children) out += hastText(child);
+  return out;
+}
+
 /** Concatenated text of a hast subtree. */
 function hastText(node: HastLike | undefined): string {
   if (!node) return "";
   if (node.type === "text" && typeof node.value === "string") return node.value;
-  return (node.children ?? []).map((child) => hastText(child)).join("");
+  return hastChildrenText(node.children);
 }
 
-/** The `<code>` child's class list, kept on the highlighted `<code>` too. */
-function codeClassName(pre: HastLike | undefined): string | undefined {
-  const code = pre?.children?.find((child) => child.type === "element" && child.tagName === "code");
+/** Extract the `<code>` element's fence language, class list, and trimmed raw source in a single pass over `pre`. */
+function extractCodeBlockMeta(pre: HastLike | undefined): CodeBlockMeta {
+  if (!pre) return { language: undefined, className: undefined, source: "" };
+  if (pre.type === "text" && typeof pre.value === "string") {
+    return { language: undefined, className: undefined, source: pre.value.replace(/\n$/, "") };
+  }
+  const children = pre.children;
+  const code = children?.find((child) => child.type === "element" && child.tagName === "code");
   const raw = code?.properties?.className;
-  if (Array.isArray(raw)) return raw.filter((c) => typeof c === "string").join(" ");
-  return typeof raw === "string" ? raw : undefined;
+  const classes = Array.isArray(raw) ? raw.filter((cls): cls is string => typeof cls === "string")
+    : typeof raw === "string" ? raw.split(/\s+/) : [];
+  const className = typeof raw === "string" ? raw : Array.isArray(raw) ? classes.join(" ") : undefined;
+  let language: string | undefined;
+  for (const cls of classes) {
+    if (!cls.startsWith("language-")) continue;
+    const lang = cls.slice("language-".length).trim();
+    if (lang) {
+      language = lang;
+      break;
+    }
+  }
+  return {
+    language,
+    className,
+    source: hastChildrenText(children).replace(/\n$/, ""),
+  };
 }
 
 /** Highlighter hast → React. lowlight emits only `span` elements carrying `hljs-*` classes and text nodes; anything else is
@@ -51,28 +85,19 @@ function renderHighlighted(nodes: readonly HastLike[] | undefined, keyPrefix = "
   });
 }
 
-/** `language-ts` → `ts`; `undefined` when the fence named no language. */
-function fenceLanguage(pre: HastLike | undefined): string | undefined {
-  const code = pre?.children?.find((child) => child.type === "element" && child.tagName === "code");
-  const raw = code?.properties?.className;
-  const classes = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/\s+/) : [];
-  for (const cls of classes) {
-    if (typeof cls === "string" && cls.startsWith("language-")) {
-      const lang = cls.slice("language-".length).trim();
-      if (lang) return lang;
-    }
-  }
-  return undefined;
-}
-
 export function MarkdownCodeBlock({ node, children, ...rest }: ComponentPropsWithoutRef<"pre"> & ExtraProps) {
   const { t } = useTranslation();
   const { copied, copy } = useCopyFlash();
   const hast = node as unknown as HastLike | undefined;
-  const language = fenceLanguage(hast);
-  const source = hastText(hast).replace(/\n$/, "");
+  const { language, className, source } = useMemo(() => extractCodeBlockMeta(hast), [hast]);
   const label = copied ? t("assistantCard.codeCopied") : t("assistantCard.codeCopy");
   const highlighted = useHighlightedCode(language, source);
+  // Reuse the rendered syntax spans when `useHighlightedCode` returns the same tree (e.g. copy-state flips or earlier
+  // finished fences re-rendered during streaming).
+  const highlightedNodes = useMemo(
+    () => (highlighted ? renderHighlighted(highlighted.children as readonly HastLike[]) : null),
+    [highlighted],
+  );
 
   return (
     <div className="group/code relative my-3 min-w-0 max-w-full" data-testid="markdown-code-block">
@@ -101,9 +126,9 @@ export function MarkdownCodeBlock({ node, children, ...rest }: ComponentPropsWit
         className={`${rest.className ?? ""} mt-0! mb-0! rounded-t-none`}
         data-highlighted={highlighted ? "true" : undefined}
       >
-        {highlighted ? (
-          <code className={codeClassName(hast)}>
-            {renderHighlighted(highlighted.children as readonly HastLike[])}
+        {highlightedNodes !== null ? (
+          <code className={className}>
+            {highlightedNodes}
             {"\n"}
           </code>
         ) : children}

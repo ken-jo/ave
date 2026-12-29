@@ -101,6 +101,20 @@ describe("SessionRepository", () => {
     await cleanupTmpDir(dir);
   });
 
+  it("verifies read access before resolving metadata for a ranked candidate", () => {
+    for (const prefix of ["aaaaaaaa", "bbbbbbbb", "cccccccc"]) {
+      writeFileSync(join(dir, "sessions", `${prefix}-1111-4222-8333-444444444444.jsonl`), "");
+    }
+    const load = vi.spyOn(repository, "loadSessionMetadata");
+    const denied = Object.assign(new Error("access denied"), { code: "EACCES" });
+    recoveryProbe.beforeOpen = path => {
+      if (typeof path === "string" && path.endsWith(".jsonl")) throw denied;
+      return undefined;
+    };
+    expect(() => repository.listSessionsPage({ limit: 1 })).toThrow(denied);
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it("shares one transcript read across ranges and refreshes only changed sessions", async () => {
     const now = new Date(2026, 5, 16, 0, 1);
     const first = "aaaaaaaa-1111-2222-3333-444444444444";

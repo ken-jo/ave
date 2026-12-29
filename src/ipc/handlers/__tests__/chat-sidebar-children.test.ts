@@ -53,6 +53,19 @@ afterEach(async () => {
   await cleanupTmpDir(home);
 });
 
+it("uses a single activity snapshot per sidebar listing and refreshes it on the next query", async () => {
+  const runner = deps.getSubAgentRunner?.();
+  if (!runner) throw new Error("Missing sidebar runner");
+  const snapshot = vi.spyOn(runner, "getSessionActivitySnapshot");
+  const list = () => handleChatSessions(deps, {
+    families: ["main", "subagent"], sidebar: { rootLimit: 10, expandedParentIds: [first], keptSessionIds: [first, second] },
+  });
+  await list();
+  expect(snapshot).toHaveBeenCalledTimes(1);
+  await list();
+  expect(snapshot).toHaveBeenCalledTimes(2);
+});
+
 it("shares one metadata pass across families, pages, expansions, kept rows and parent hints", async () => {
   const project = { projectRoot: "/project" };
   for (let i = 2; i <= SESSION_LIST_MAX_LIMIT + 2; i++) child(i, first, project);

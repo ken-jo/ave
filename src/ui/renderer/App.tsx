@@ -352,7 +352,7 @@ export function App() {
   const {
     open: searchOpen, query: searchQuery, caseSensitive: searchCase,
     extended: searchExtended, toggleExtended: toggleSearchExtended, progress: searchProgress,
-    matches: searchMatches, matchSet: searchMatchSet, matchIdx: searchIdx, highlight: searchHighlight,
+    matches: searchMatches, matchSet: searchMatchSet, excerpts: searchExcerpts, matchIdx: searchIdx, highlight: searchHighlight,
     changeQuery: searchChangeQuery, toggleCase: searchToggleCase,
     openOverlay: searchOpenOverlay, toggleOverlay: searchToggleOverlay, closeOverlay: searchCloseOverlay,
     nextMatch: searchNext, prevMatch: searchPrev, jumpToMatch: searchJumpToMatch,
@@ -2466,7 +2466,7 @@ export function App() {
     enableThinkingChat, toggleThinking,
     processingDisplayLevel,
     busyEnterMode,
-    refreshSessions, sessions, focusChatGroup,
+    refreshSessions, sessionsById, focusChatGroup,
     onReturnToConversation: (chatGroupId) => {
       chatGroups.setPaneContent(chatGroupId, { view: "home" });
       focusChatGroup(chatGroupId);
@@ -2499,7 +2499,7 @@ export function App() {
     apiUsageProjectionAvailable, activeSubscriptionRuntime,
     effectiveLlmReady, chatReadyWithoutApiKey, activeChatModel, checkApiKey, onOpenSettings, handleOpenMemory, openRoutine, llmOutputTokenLimit,
     rolePresets, activePreset, activePresetId, setActivePresetId,
-    enableThinkingChat, toggleThinking, processingDisplayLevel, busyEnterMode, refreshSessions, focusChatGroup, sessions, chatGroups.setPaneContent,
+    enableThinkingChat, toggleThinking, processingDisplayLevel, busyEnterMode, refreshSessions, focusChatGroup, sessionsById, chatGroups.setPaneContent,
     sideChatOpenRequest,
     isSessionStarred, handleToggleSessionStar, starredMessages, starredToggle,
     searchOpen, searchQuery, searchCase, searchMatches, searchMatchSet, searchIdx,
@@ -3233,6 +3233,7 @@ export function App() {
                       caseSensitive={searchCase}
                       entries={entries as ChatEntry[]}
                       conversationMatches={searchMatches}
+                      toolExcerpts={searchExcerpts}
                       currentConversationMatch={searchIdx}
                       sessions={sessions}
                       project={activeProject ?? defaultWorkspaceProject}

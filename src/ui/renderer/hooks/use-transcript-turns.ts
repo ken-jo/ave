@@ -1,6 +1,7 @@
 import { useMemo, useRef } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { rowIdentity } from "../state/transcript-view.js";
+import { sharedEntryCount } from "./use-transcript-derivation-entries.js";
 import { classifyTurnEntries, isTurnStartEntry, type EntryClass } from "../utils/classify-turn-entries.js";
 
 export interface TranscriptTurn {
@@ -22,15 +23,6 @@ function triggerKey(entry: ChatEntry | undefined) {
 function sameEntries(turn: TranscriptTurn, entries: readonly ChatEntry[], start: number) {
   for (let i = turn.entries.length - 1; i >= 0; i--) {
     if (turn.entries[i] !== entries[start + i]) return false;
-  }
-  return true;
-}
-
-/** Stream frames share immutable entries. Check even the oldest one for late edits. */
-export function sameEntryPrefix(before: readonly ChatEntry[], after: readonly ChatEntry[], count: number) {
-  if (count > before.length || count > after.length) return false;
-  for (let i = count - 1; i >= 0; i--) {
-    if (before[i] !== after[i]) return false;
   }
   return true;
 }
@@ -92,7 +84,7 @@ export function useTranscriptTurns(entries: ChatEntry[], streaming: boolean): Tr
     // Include the final trigger in the comparison so the preceding boundary
     // still exists. The last turn itself must still handle streaming changes.
     const lastStart = priorTurns.at(-1)?.start ?? 0;
-    let start = lastStart && sameEntryPrefix(priorEntries, entries, lastStart + 1) ? lastStart : 0;
+    let start = lastStart && sharedEntryCount(priorEntries, entries) > lastStart ? lastStart : 0;
     const turns = start ? priorTurns.slice(0, -1) : [];
     let seen: Map<string, number> | undefined;
     let moved: Map<number, TranscriptTurn> | undefined;
