@@ -19,7 +19,7 @@ export function transcriptBudget(document: Document) {
 
 // Reservations never own page contents. The caller owns the ticket, and must
 // release it on cancellation, replacement and teardown.
-export class TranscriptBudget extends Map<object, Credit> {
+class TranscriptBudget extends Map<object, Credit> {
   available(ticket: object, session: string) {
     let global = 64 * MIB;
     let local = 24 * MIB;
