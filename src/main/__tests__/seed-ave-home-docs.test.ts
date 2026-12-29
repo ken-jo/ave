@@ -21,6 +21,7 @@ import {
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { useConfigurationOwner as registerConfigurationOwnerFixture } from "../../__tests__/support/configuration-owner.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import * as homeTrust from "../../shared/ave-home-trust.js";
 import * as trustManifest from "../../shared/ave-home-configuration-access.js";
 
 registerConfigurationOwnerFixture();
@@ -78,6 +79,20 @@ describe("seedAveHomeDocs — first boot", () => {
       intent.mockRestore();
       fixture.close();
     }
+  });
+
+  it("allows host events between completed template directories", async () => {
+    const events: string[] = [];
+    const write = homeTrust.writeAveHomeInputFileSync;
+    vi.spyOn(homeTrust, "writeAveHomeInputFileSync").mockImplementation((...args) => {
+      write(...args);
+      const dir = dirname(args[0]);
+      events.push(dir);
+      if (dir === join(home, "agents")) setImmediate(() => events.push("host"));
+    });
+
+    await seedAveHomeDocs();
+    expect(events).toEqual([join(home, "agents"), "host", join(home, "skills"), join(home, "prompts")]);
   });
 
   it("installs instructions, agent profiles, skills, and role prompts on first boot", async () => {

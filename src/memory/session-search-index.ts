@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { createLogger } from "../lib/logger.js";
 import type { SessionKind } from "../shared/session-lookup.js";
 import { SESSION_SEARCH_LIMIT } from "../shared/session-search.js";
+import { sessionSearchExcerpt } from "./session-search-excerpt.js";
 import type BetterSqlite3 from "better-sqlite3";
 import { isMissingPathError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
 
@@ -80,16 +81,6 @@ function escapeFtsQuery(raw: string): string {
 }
 
 const LIKE_EXCERPT_RADIUS = 100;
-
-// LIKE cannot use snippet(); derive a bounded excerpt centered on the first match.
-function excerptAroundMatch(content: string, needle: string): string {
-  const idx = content.toLowerCase().indexOf(needle.toLowerCase());
-  if (idx < 0) return content.slice(0, LIKE_EXCERPT_RADIUS * 2);
-  const start = Math.max(0, idx - LIKE_EXCERPT_RADIUS);
-  const end = Math.min(content.length, idx + needle.length + LIKE_EXCERPT_RADIUS);
-  const core = content.slice(start, end);
-  return `${start > 0 ? "…" : ""}${core}${end < content.length ? "…" : ""}`;
-}
 
 // Escape percent, underscore, and the escape character before adding substring wildcards.
 function escapeLikePattern(raw: string): string {
@@ -294,13 +285,20 @@ export class SessionSearchIndex {
         LIMIT ?
       `;
       params.push(limit);
-      const rows = this.db.prepare(sql).all(...params) as Array<{
-        sessionId: string;
-        title: string;
-        timestamp: string;
-        sessionKind: SessionKind;
-        matchedMessage: string;
-      }>;
+      // LIKE returns whole transcripts. Release each body before reading the next hit.
+      const needle = useLike ? trimmed.toLowerCase() : undefined;
+      const rows: SessionSearchIndexHit[] = [];
+      for (const row of this.db.prepare<unknown[], SessionSearchIndexHit>(sql).iterate(...params)) {
+        rows.push({
+          sessionId: row.sessionId,
+          ...(row.title ? { title: row.title } : {}),
+          matchedMessage: needle === undefined ? row.matchedMessage : sessionSearchExcerpt(
+            row.matchedMessage, row.matchedMessage.toLowerCase().indexOf(needle), trimmed.length, LIKE_EXCERPT_RADIUS,
+          ),
+          timestamp: row.timestamp,
+          sessionKind: row.sessionKind,
+        });
+      }
       // Collect only scoped source identifiers on the admitted connection.
       if (rows.length < limit && onGap) {
         const gaps = this.db.prepare(`
@@ -310,15 +308,7 @@ export class SessionSearchIndex {
         `).iterate(...params.slice(0, scopeSize)) as Iterable<{ sessionId: string }>;
         for (const gap of gaps) onGap(gap.sessionId);
       }
-      return rows.map((row) => ({
-        sessionId: row.sessionId,
-        ...(row.title ? { title: row.title } : {}),
-        matchedMessage: useLike
-          ? excerptAroundMatch(row.matchedMessage, trimmed)
-          : row.matchedMessage,
-        timestamp: row.timestamp,
-        sessionKind: row.sessionKind,
-      }));
+      return rows;
     } catch (err) {
       log.warn("query failed: %s", (err as Error).message);
       if (onGap) throw err;

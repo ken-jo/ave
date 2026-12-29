@@ -1,7 +1,7 @@
 import { locateStar } from "./use-starred.js";
 import { findBar, findBarInset, findHit } from "../state/find-bar.js";
 import { windowNavigation } from "../state/transcript-range.js";
-import { usePrefersReducedMotion } from "./use-prefers-reduced-motion.js";
+import { usePrefersReducedMotion } from "../../../components/ui/motion/use-prefers-reduced-motion.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { flushSync } from "react-dom";

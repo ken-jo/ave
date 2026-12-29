@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isIpcErrorResult, type AveApi } from "../types.js";
 import { normalizeSettingsTab, type SettingsTab } from "../../../shared/settings-tabs.js";
-import { usePrefersReducedMotion } from "./use-prefers-reduced-motion.js";
+import { usePrefersReducedMotion } from "../../../components/ui/motion/use-prefers-reduced-motion.js";
 
 export interface UseSettingsTabResult {
   /** Which settings page the inline panel is on. */

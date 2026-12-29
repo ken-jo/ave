@@ -255,8 +255,11 @@ export class AgentProfileStore {
     }
     if (name.startsWith("agent-plugin:")) return this.agentPluginProfiles.get(name) ?? null;
     if (!AGENT_NAME_ALLOWLIST.test(name)) return null;
-    const all = await this.list();
-    return all.find((a) => a.name === name) ?? null;
+    // User files can declare aliases. Match the last entry for each name, as list() does.
+    const user = (await this.listUser()).findLast((profile) => profile.name === name);
+    if (user) return user;
+    const dir = this.packageDirs.get(name);
+    return dir === undefined ? null : this.readPackageProfile(name, dir);
   }
 
   private agentCandidate(entry: Dirent): { baseName: string; filePath: string } | null {

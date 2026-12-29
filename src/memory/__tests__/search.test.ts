@@ -489,6 +489,32 @@ describe("MemoryManager.searchSessions — timestamp sourcing", () => {
     },
   );
 
+  it("clips each two-character hit independently without changing UTF-16 boundaries or gap reads", () => {
+    const index = new SessionSearchIndex(dir);
+    expect(index.open()).toBe(true);
+    try {
+      const row = { timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;
+      const left = "가".repeat(99);
+      const right = "나".repeat(99);
+      const padding = "x".repeat(32_768);
+      index.upsertSession({ ...row, sessionId: "first", content: `${padding}🎵${left}매출${right}🎵${padding}` });
+      index.upsertSession({ ...row, sessionId: "second", content: `매출${padding}` });
+      index.upsertSession({ ...row, sessionId: "paged", content: "", unavailable: true });
+      const gaps: string[] = [];
+      const hits = index.query("매출", {}, id => gaps.push(id));
+      expect(gaps).toEqual(["paged"]);
+      expect(hits.map(hit => hit.matchedMessage)).toEqual([
+        `…\udfb5${left}매출${right}\ud83c…`,
+        `매출${"x".repeat(100)}…`,
+      ]);
+      // Context-sensitive final sigma can make the folded needle miss an exact SQL hit.
+      index.upsertSession({ ...row, sessionId: "sigma", content: `ΟΣΑ${padding}` });
+      expect(index.query("ΟΣ")[0].matchedMessage).toBe(`ΟΣΑ${"x".repeat(197)}`);
+    } finally {
+      index.close();
+    }
+  });
+
   it("preserves replacement semantics when repairing duplicate rows and rebuilding timestamps", () => {
     const index = new SessionSearchIndex(dir);
     expect(index.open()).toBe(true);

@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
-import { useSearch } from "../use-search.js";
+import { useSearch, type TranscriptEntriesSource } from "../use-search.js";
 import * as search from "../../state/transcript-find.js";
 import * as payload from "../../utils/tool-payload-format.js";
 
@@ -230,5 +230,78 @@ describe("useSearch processing visibility", () => {
     expect(result.current.matches).toEqual([]);
     act(() => result.current.changeQuery("thought"));
     expect(result.current.matches).toEqual([]);
+  });
+});
+
+describe("useSearch lazy transcript subscription", () => {
+  function createEntriesSource(initial: readonly ChatEntry[] = []) {
+    let current = initial;
+    const listeners = new Set<() => void>();
+    const subscribe = vi.fn((listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+    const source: TranscriptEntriesSource = {
+      subscribe,
+      read: () => current,
+    };
+    const push = (next: readonly ChatEntry[]) => {
+      current = next;
+      for (const listener of listeners) listener();
+    };
+    return { source, subscribe, push, listenerCount: () => listeners.size };
+  }
+
+  it("does not subscribe or re-render on streamed updates while query is empty, then tracks live deltas once searching", () => {
+    const stream = createEntriesSource([{ kind: "user", text: "prompt" }]);
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useSearch(stream.source, { streaming: true });
+    });
+
+    const rendersBeforeStream = renders;
+    expect(stream.subscribe).not.toHaveBeenCalled();
+    expect(stream.listenerCount()).toBe(0);
+
+    // Stream deltas while search is closed — host must not re-render.
+    act(() => {
+      for (let i = 1; i <= 20; i++) {
+        stream.push([{ kind: "user", text: "prompt" }, { kind: "assistant", text: `chunk-${i}`, streaming: true }]);
+      }
+    });
+    expect(renders).toBe(rendersBeforeStream);
+    expect(stream.subscribe).not.toHaveBeenCalled();
+
+    // Opening the overlay with an empty query still avoids per-token renders.
+    act(() => result.current.openOverlay());
+    const rendersWhenOpenEmpty = renders;
+    act(() => {
+      stream.push([{ kind: "user", text: "prompt" }, { kind: "assistant", text: "still empty query", streaming: true }]);
+    });
+    expect(renders).toBe(rendersWhenOpenEmpty);
+    expect(stream.listenerCount()).toBe(0);
+
+    // Entering a query subscribes immediately and follows live streaming deltas.
+    act(() => result.current.changeQuery("needle"));
+    expect(stream.listenerCount()).toBe(1);
+    expect(result.current.matches).toEqual([]);
+
+    const matchedEntries: ChatEntry[] = [
+      { kind: "user", text: "prompt" },
+      { kind: "assistant", text: "found needle here", streaming: true },
+    ];
+    act(() => stream.push(matchedEntries));
+    expect(result.current.matches).toEqual([1]);
+    expect(result.current.entries).toBe(matchedEntries);
+
+    // Closing search clears the query and detaches the streaming subscription.
+    act(() => result.current.closeOverlay());
+    expect(stream.listenerCount()).toBe(0);
+    const rendersAfterClose = renders;
+    act(() => {
+      stream.push([{ kind: "user", text: "prompt" }, { kind: "assistant", text: "post-close delta", streaming: true }]);
+    });
+    expect(renders).toBe(rendersAfterClose);
   });
 });

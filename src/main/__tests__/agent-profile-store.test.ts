@@ -1,12 +1,54 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { AgentProfileStore } from "../agent-profile-store.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
+vi.mock("node:fs/promises", async original => ({ ...await original<typeof fs>() }));
+
 describe("AgentProfileStore", () => {
+  it("uses the last user alias in catalog order before an installed package", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-agents-"));
+    try {
+      const userDir = join(dir, "user");
+      mkdirSync(userDir);
+      writeFileSync(join(userDir, "a.md"), "---\nname: reviewer\n---\nFirst");
+      writeFileSync(join(userDir, "b.md"), "---\nname: reviewer\n---\nLast");
+      writeFileSync(join(dir, "AGENTS.md"), "---\nname: reviewer\n---\nPackage");
+      const store = new AgentProfileStore({ userDir });
+      store.setInstalledPackages([{ name: "reviewer", dir }]);
+      const reviewer = await store.load("reviewer");
+      expect(reviewer?.body).toBe("Last");
+      expect(await store.list()).toEqual([reviewer]);
+    } finally {
+      await cleanupTmpDir(dir);
+    }
+  });
+
+  it("checks only the requested package and revalidates its declared name on each load", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-agents-"));
+    const realpath = vi.spyOn(fs, "realpath");
+    try {
+      const store = new AgentProfileStore({ userDir: join(dir, "user") });
+      const unrelated = join(dir, "unrelated");
+      store.setInstalledPackages([{ name: "other", dir: unrelated }, { name: "reviewer", dir }]);
+      const file = join(dir, "AGENTS.md");
+      writeFileSync(file, "---\nname: reviewer\n---\nPackage");
+      expect((await store.load("reviewer"))?.body).toBe("Package");
+      writeFileSync(file, "---\nname: other\n---\nChanged");
+      expect(await store.load("reviewer")).toBeNull();
+      expect(await store.load("unknown")).toBeNull();
+      expect(realpath).toHaveBeenCalledWith(dir);
+      expect(realpath).not.toHaveBeenCalledWith(unrelated);
+    } finally {
+      realpath.mockRestore();
+      await cleanupTmpDir(dir);
+    }
+  });
+
   it("loads flat markdown agent profiles", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-agents-"));
     try {
