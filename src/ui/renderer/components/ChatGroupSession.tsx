@@ -381,6 +381,11 @@ export function ChatGroupSession({
     upsertTileNotice("provider-fallback", { severity: "warning", message, ttlMs: DEFAULT_TOAST_TTL_MS });
   }, [upsertTileNotice]);
 
+  // The viewport owns live selections and edits. Ask it again when a pending page arrives.
+  const historyProtection = useRef<(() => boolean) | null>(null);
+  const historyOptions = useMemo(() => ({
+    hidden, protected: () => historyProtection.current?.() ?? true,
+  }), [hidden]);
   const {
     entries, streaming, isStreaming, ownStreamId, isCompacting, compactTriggerSource, isRecoveryExhausted,
     beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
@@ -389,8 +394,8 @@ export function ChatGroupSession({
     flushStreamingText, resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
     clearForNewChat, appendUserEntry, dropUserEntry, appendSystemEntry,
     applyInitialSession, applyLoadedSession, truncateToEntry,
-    earlierMessages, resetHistoryPage, cancelHistoryRead, resumeProgress,
-  } = useChatState(api, announceProviderFallback, createdChat?.history);
+    earlierMessages, laterMessages, resetHistoryPage, cancelHistoryRead, resumeProgress,
+  } = useChatState(api, announceProviderFallback, createdChat?.history, historyOptions);
 
   // What this tile's composer dock draws above the composer, built once per change of the queue so the memoized view below
   // is not re-rendered by a fresh object every turn of this component.
@@ -1258,6 +1263,8 @@ export function ChatGroupSession({
     : { ...env.search, searchMatches: [], searchMatchSet: new Set<number>() }, [focused, env.search]);
   const chatContextValue = useMemo<ChatContextValue>(() => ({
     earlierMessages: sessionChangePending ? undefined : earlierMessages,
+    laterMessages: sessionChangePending ? undefined : laterMessages,
+    historyProtection,
     openingSession,
     resumeProgress: streaming && !sessionChangePending ? resumeProgress : undefined,
     entries, streaming, editBusy,
@@ -1295,7 +1302,7 @@ export function ChatGroupSession({
     llmVendor: chatEnv.llmVendor, llmModel: chatEnv.llmModel, llmRouteModalities: chatEnv.llmRouteModalities,
     llmImageTokenRoute: chatEnv.llmImageTokenRoute,
   }), [
-    earlierMessages, sessionChangePending, openingSession, resumeProgress,
+    earlierMessages, laterMessages, sessionChangePending, openingSession, resumeProgress,
     entries, streaming, editBusy,
     question, composerDraft, currentSessionId, hidden, env, chatEnv, onChooseModel, search, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,

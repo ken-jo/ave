@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { ChatTranscript, type ChatTranscriptProps } from "../ChatTranscript.js";
 import { t } from "../../../../i18n/runtime.js";
+import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { PermissionReviewStatusCard } from "../PermissionReviewStatusCard.js";
 
 function props(streaming: boolean): ChatTranscriptProps {
@@ -43,6 +44,78 @@ describe("ChatTranscript accessibility", () => {
     // A new turn clears the previous notice so the next completion is announced again.
     rerender(<ChatTranscript {...props(true)} />);
     expect(screen.getByTestId("chat-transcript-status").textContent).toBe("");
+  });
+
+  it("only loads in the direction of motion at a page edge and leaves newer-message retry manual", () => {
+    const input = props(false);
+    const earlier = vi.fn(async () => {});
+    const later = vi.fn(async () => {});
+    const renderPage = (status: "ready" | "loading" | "failed") => <ChatTranscript {...input}
+      earlierMessages={{ status: "ready", load: earlier }} laterMessages={{ status, load: later }} />;
+    const { rerender } = render(renderPage("ready"));
+    const viewport = input.scrollViewportRef.current as HTMLDivElement;
+    Object.defineProperties(viewport, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } });
+    expect(later).not.toHaveBeenCalled();
+    viewport.scrollTop = 500;
+    fireEvent.scroll(viewport);
+    expect(later).not.toHaveBeenCalled();
+    viewport.scrollTop = 970;
+    fireEvent.scroll(viewport);
+    expect(later).toHaveBeenCalledTimes(1);
+    fireEvent.wheel(viewport, { deltaY: -1 });
+    expect(earlier).not.toHaveBeenCalled();
+    expect(later).toHaveBeenCalledTimes(1);
+
+    rerender(renderPage("loading"));
+    expect(screen.getByTestId("load-later-messages")).toBeDisabled();
+    expect(screen.getByTestId("chat-transcript-status")).toHaveTextContent(t("chatView.loadingLater"));
+    rerender(renderPage("failed"));
+    fireEvent.wheel(viewport, { deltaY: 50 });
+    expect(later).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: t("chatView.laterFailed") }));
+    expect(later).toHaveBeenCalledTimes(2);
+
+    viewport.scrollTop = 0;
+    fireEvent.scroll(viewport);
+    expect(earlier).toHaveBeenCalledTimes(1);
+  });
+
+  it("protects selected text before and during a page read, and ignores a late reply after leaving the edge", () => {
+    const input = props(false);
+    const load = vi.fn(async (_canApply?: (applying?: boolean) => boolean) => {});
+    const { rerender } = render(<ChatTranscript {...input} laterMessages={{ status: "ready", load }} />);
+    const viewport = input.scrollViewportRef.current as HTMLDivElement;
+    Object.defineProperties(viewport, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } });
+    viewport.scrollTop = 1000;
+    fireEvent.wheel(viewport, { deltaY: 50 });
+    const canApply = load.mock.calls[0]?.[0];
+    expect(canApply?.()).toBe(true);
+
+    const selection = document.getSelection();
+    selection?.selectAllChildren(screen.getByText("entries"));
+    fireEvent.wheel(viewport, { deltaY: 50 });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(canApply?.(true)).toBe(false);
+    selection?.removeAllRanges();
+    expect(canApply?.()).toBe(true);
+    viewport.scrollTop = 700;
+    expect(canApply?.(true)).toBe(false);
+    viewport.scrollTop = 1000;
+    rerender(<ChatTranscript {...input} />);
+    expect(canApply?.(true)).toBe(false);
+  });
+
+  it("keeps surviving skill badges mounted when a repeat moves a skill to the end", () => {
+    const input = props(false);
+    const draw = (...names: string[]) => <TooltipProvider><ChatTranscript {...input}
+      loadedSkills={names.map((name) => ({ name, description: name }))} /></TooltipProvider>;
+    const { rerender } = render(draw("a", "b", "c"));
+    const original = screen.getAllByTestId("skill-badge");
+    rerender(draw("b", "c", "a"));
+    const moved = screen.getAllByTestId("skill-badge");
+    expect(moved[0]).toBe(original[1]);
+    expect(moved[1]).toBe(original[2]);
+    expect(moved[2]).toBe(original[0]);
   });
 
   it("keeps status cards from being a second live region inside the log", () => {

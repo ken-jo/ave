@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, readSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readSync, renameSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -143,12 +143,12 @@ it("keeps usage rows across chunk boundaries without retaining the transcript", 
   await expect(readLargeUsage(path, file)).rejects.toThrow("changed");
 });
 
-it.each([-1, 0, 1])("retains the first turn when a line ends beside a reverse read boundary (%i)", delta => {
+it.each([128, 256].flatMap(kib => [-1, 0, 1].map(delta => kib * 1024 + delta)))("retains the first turn beside a reverse read boundary (%i bytes)", size => {
   const path = join(dir, "sessions", `${ID}.jsonl`);
   const first = { role: "user", content: "처음" };
   const prefix = `${JSON.stringify(first)}\r\n`;
   const last = { role: "assistant", content: "답변🙂" };
-  last.content += "x".repeat(256 * 1024 + delta - Buffer.byteLength(JSON.stringify(last)));
+  last.content += "x".repeat(size - Buffer.byteLength(JSON.stringify(last)));
   const archived = prefix + JSON.stringify(last);
   writeFileSync(path, `${archived}\n${JSON.stringify({ role: "user", content: "later" })}`);
   const end = Buffer.byteLength(archived);
@@ -156,9 +156,61 @@ it.each([-1, 0, 1])("retains the first turn when a line ends beside a reverse re
   const page = readSessionHistoryPage(path, ID, historyCursor(source, end),
     (_id, offset, row) => ({ offset, row }), { source, copy: source, end });
   expect(page).toEqual({
-    start: 0,
+    start: 0, end, bytes: end,
     messages: [{ offset: 0, row: first }, { offset: Buffer.byteLength(prefix), row: last }],
   });
+});
+
+it("rejects a history source that changes while stamping the page", () => {
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  const first = `${JSON.stringify(ROWS[0])}\n`;
+  writeFileSync(path, `${first}${first}`);
+  const end = Buffer.byteLength(first);
+  const source = historyRevision(ID, regularTranscript(path));
+  expect(() => readSessionHistoryPage(path, ID, historyCursor(source, end), () => appendFileSync(path, first),
+    { source, copy: source, end })).toThrow("Session source changed during scan");
+});
+
+it("revisits exact byte ranges across archival without replaying the live suffix", async () => {
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  await sessions.saveSession(ID, ROWS);
+  truncateSync(path, LARGE_SESSION_BYTES);
+  const turns = Array.from({ length: 128 }, (_, i) => ({ role: "user", content: `질문 ${i} 🙂` }));
+  const encode = (rows: unknown[]) => rows.map(row => JSON.stringify(row)).join("\r\n");
+  appendFileSync(path, `\n${encode(turns)}`);
+  const source = historyRevision(ID, regularTranscript(path));
+  const newest = sessions.loadHistoryPage(ID);
+  if (!newest?.before) throw new Error("Missing recent cursor");
+  const recent = sessions.loadHistoryPage(ID, newest.before);
+  if (!recent?.before) throw new Error("Missing middle cursor");
+  const middle = sessions.loadHistoryPage(ID, recent.before);
+  if (!middle?.before) throw new Error("Missing earlier cursor");
+  const oldest = sessions.loadHistoryPage(ID, middle.before);
+  if (!oldest) throw new Error("Missing earlier page");
+  expect([oldest.end, middle.end, recent.end, newest.end]).toEqual([middle.start, recent.start, newest.start, statSync(path).size]);
+  expect([oldest, middle, recent, newest].flatMap(page => page.messages)).toMatchObject(turns);
+  expect(middle.bytes).toBe(Buffer.byteLength(`${encode(turns.slice(32, 64))}\r\n`));
+  expect(sessions.loadHistoryPage(ID, recent.before)).toEqual(middle);
+  expect(sessions.loadHistoryPage(ID, newest.before)).toEqual(recent);
+  expect(() => sessions.loadHistoryPage(ID, historyCursor(source, recent.start + 1))).toThrow("Stale");
+
+  const folder = join(dir, "sessions", ".checkpoints", ID);
+  mkdirSync(folder, { recursive: true });
+  const archived = join(folder, "1.jsonl");
+  renameSync(path, archived);
+  const boundary = { role: "user", content: "summary", meta: { compactBoundary: true } };
+  writeFileSync(path, encode([boundary, ...turns.slice(64)]));
+  const copy = historyRevision(ID, regularTranscript(archived));
+  await sessions.saveSessionMetadata(ID, { checkpoints: [{
+    id: "boundary", trigger: "manual", triggeredAt: new Date().toISOString(), compactNum: 1, ctxUsageAtTrigger: 1,
+    summary: "summary", messageCountAtTrigger: turns.length, archivedHistory: { source, copy, end: recent.start },
+  }] });
+  expect(sessions.archivedHistoryBefore(ID, boundary)).toBe(recent.before);
+  expect(sessions.loadHistoryPage(ID, middle.before)).toEqual(oldest);
+  expect(sessions.loadHistoryPage(ID, recent.before)).toEqual(middle);
+  expect(() => sessions.loadHistoryPage(ID, newest.before)).toThrow("Stale");
+  appendFileSync(archived, "\n");
+  expect(() => sessions.loadHistoryPage(ID, recent.before)).toThrow("Invalid history page source");
 });
 
 it("pages complete turns on the ordinary open path without reading the full transcript", async () => {
@@ -188,10 +240,17 @@ it("pages complete turns on the ordinary open path without reading the full tran
   const full = vi.spyOn(sessions, "loadSession");
   const saved = handleChatSessionHistory(deps, ID);
   expect(saved.messages.map(m => m.content)).toEqual(["start", "", text, "notice", "end"]);
-  expect(handleChatGetHistory(deps).messages).toEqual(saved.messages);
+  const live = handleChatGetHistory(deps);
+  expect(live.messages).toEqual(saved.messages);
   const before = saved.historyPage?.before;
   if (!before) throw new Error("Expected earlier history");
+  const end = statSync(path).size;
+  const bytes = Buffer.byteLength(rows.slice(64).map(row => JSON.stringify(row)).join("\r\n"));
+  expect(saved.historyPage).toEqual({ before, start: end - bytes, end, bytes });
+  expect(live.historyPage).toEqual(saved.historyPage);
   const older = handleChatSessionHistory(deps, ID, before);
+  const previousBytes = Buffer.byteLength(rows.slice(32, 64).map(row => `${JSON.stringify(row)}\r\n`).join(""));
+  expect(older.historyPage).toMatchObject({ start: end - bytes - previousBytes, end: end - bytes, bytes: previousBytes });
   expect(older.messages).toHaveLength(32);
   expect(older.messages[0].content).toBe("turn 32");
   expect(older.messages.at(-1)?.index).toBeLessThan(saved.messages[0].index);

@@ -20,8 +20,8 @@ export interface RestoredSubAgentRow {
 
 /** The active loop's history. A refused read gets {@link RefusedChatHistory} instead. */
 export interface LiveChatHistory {
-  /** An opaque cursor into earlier complete turns. Never used as model context. */
-  historyPage?: { before?: string };
+  /** Display only. Use the opaque cursor for reads. Byte bounds identify adjacent pages and account for retained data. */
+  historyPage?: { before?: string; start?: number; end?: number; bytes?: number };
   /** Only the in-flight replay on this surface. The messages already reflect any accepted replacement. */
   replay?: { streamId: number; state: "pending" | "accepted" };
   /** What a running answer has shown since its last finished step, for a tile that opens the conversation now. */

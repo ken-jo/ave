@@ -34,6 +34,7 @@ vi.mock("../../main/managed-child-processes.js", async (importOriginal) => ({
 
 function shutdownContext(approvalGate: ApprovalGate, abortCurrentTurn = () => {}): ReadyBootContext {
   const stop = () => {};
+  const main = { abortCurrentTurn, retirePromptCache: stop };
   return {
     host: createBootHostFixture(),
     disposeRefreshActiveLlmWildcard: stop,
@@ -41,8 +42,9 @@ function shutdownContext(approvalGate: ApprovalGate, abortCurrentTurn = () => {}
     memoryCaptureService: { stop },
     routinesScheduler: { stop },
     alertsService: { stop },
-    conversationLoop: { abortCurrentTurn },
-    sideChatConversationLoop: { abortCurrentTurn: stop },
+    conversationLoop: main,
+    listChatGroupLoops: () => [main],
+    sideChatConversationLoop: { abortCurrentTurn: stop, retirePromptCache: stop },
     rationaleHostWiring: { stop },
     paneChatLoops: { all: () => [] },
     approvalGate,

@@ -202,7 +202,17 @@ function part(elements: Element[], offset: number, after: boolean): CopyText {
   return { text: slice, html: host.innerHTML };
 }
 
+// Track just the flag while a hidden tile has no DOM listeners. Its view owns the selected rows.
+const detachedSelections = new WeakSet<HTMLElement>();
 const bound = new Map<HTMLElement, { state: TranscriptSelection; copy: () => CopyText | undefined }>();
+
+/** Protect this viewport only. A selection can outlive the native range when a selected row is virtualized. */
+export function hasTranscriptSelection(root: HTMLElement): boolean {
+  const state = bound.get(root)?.state;
+  if (state?.dragging || state?.retained || detachedSelections.has(root)) return true;
+  const selection = root.ownerDocument.getSelection();
+  return !!selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(root);
+}
 
 /** Whether a transcript in view holds a selection that the browser no longer has, because rows of it left the page. */
 export function holdsSelection() {
@@ -344,6 +354,7 @@ export function bindTranscriptSelection(
     return join([from && part(elementsOf(from.turn), from.offset, true), copy([from ? from.turn + 1 : 0, to?.turn]),
       to && part(elementsOf(to.turn), to.offset, false)]);
   };
+  detachedSelections.delete(root);
   bound.set(root, { state, copy: covered });
   // Of a selection from a click to a far click with Shift.
   const between = (from: Point & { elements: Element[] }, to: Point): CopyText => {
@@ -669,7 +680,10 @@ export function bindTranscriptSelection(
     state.projected();
     observer.disconnect();
     events.abort();
-    if (state.anchor && state.focus) state.retained = true;
+    if (state.anchor && state.focus) {
+      state.retained = true;
+      detachedSelections.add(root);
+    }
     detach();
     state.trim();
   };

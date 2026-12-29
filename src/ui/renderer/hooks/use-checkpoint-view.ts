@@ -3,14 +3,13 @@ import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { SHORT_TOAST_TTL_MS } from "../constants.js";
 import type { ViewModeState } from "../components/ViewModeBanner.js";
-import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { AveApi } from "../types.js";
 import type { ContinueAuthority } from "../../../shared/chat-origin.js";
 
 export interface UseCheckpointViewParams {
   api: AveApi;
   currentSessionId: string;
-  entries: ChatEntry[];
+  entryCount: number;
   streaming: boolean;
   hasActiveStreamingEntry: boolean;
   onLoadSession?: (sessionId: string) => void | boolean | Promise<void | boolean>;
@@ -30,7 +29,7 @@ export interface UseCheckpointViewResult {
 export function useCheckpointView({
   api,
   currentSessionId,
-  entries,
+  entryCount,
   streaming,
   hasActiveStreamingEntry,
   onLoadSession,
@@ -54,10 +53,10 @@ export function useCheckpointView({
     if (!result || "error" in result) return;
     // Engine history counts do not map 1:1 to renderer entries; cap slices safely, accepting approximate ranges in tool-heavy
     // sessions.
-    const slicedRangeEnd = Math.min(result.messageIndexAtCreation, entries.length);
+    const slicedRangeEnd = Math.min(result.messageIndexAtCreation, entryCount);
     setViewMode({ compactNum, slicedRangeEnd });
     scrollChatToBottom("auto");
-  }, [api, currentSessionId, entries.length, scrollChatToBottom, setViewMode]);
+  }, [api, currentSessionId, entryCount, scrollChatToBottom, setViewMode]);
 
   const handleExitView = useCallback(async () => {
     await api.chatExitCheckpointView?.();

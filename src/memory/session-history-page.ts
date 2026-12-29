@@ -8,6 +8,7 @@ import { isScheduleRunRecord } from "./session-scan.js";
 
 export const LARGE_SESSION_BYTES = 128 * 1024 * 1024;
 const PAGE_BYTES = 256 * 1024;
+const INITIAL_READ_BYTES = PAGE_BYTES / 2;
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 
 export function isLargeSessionFile(path: string): boolean {
@@ -46,23 +47,38 @@ export function readSessionHistoryPage(
     checkVersion(version, fstatSync(fd, { bigint: true }));
     const size = Number(version.size);
     const revision = historyRevision(sessionId, version);
-    if (archive ? archive.copy !== revision : size < LARGE_SESSION_BYTES) throw new Error("Invalid history page source");
+    if (archive ? archive.copy !== revision || !Number.isSafeInteger(archive.end) || archive.end <= 0 || archive.end >= size
+      : size < LARGE_SESSION_BYTES) throw new Error("Invalid history page source");
     const cursor = (offset: number) => historyCursor(archive?.source ?? revision, offset);
     const end = before === undefined ? size : Number(before.split(".", 1)[0]);
-    if (before !== undefined && (!Number.isSafeInteger(end) || end <= 0 || end >= size || before !== cursor(end))) {
+    // A cursor issued before archival remains valid only in the portion that
+    // wasn't carried into the new transcript. Never repeat its retained tail.
+    if ((archive && end > archive.end)
+      || (before !== undefined && (!Number.isSafeInteger(end) || end <= 0 || end >= size || before !== cursor(end)))) {
       throw new Error("Stale history page");
     }
 
     const messages: unknown[] = [];
-    const chunk = Buffer.allocUnsafe(PAGE_BYTES);
+    let chunk = Buffer.allocUnsafe(Math.min(INITIAL_READ_BYTES, end));
     let start = end;
     let turns = 0;
     // Track only offsets across chunks. Re-read a split line once rather than
     // concatenating a growing string or splitting a multibyte character.
     scan: for (let right = end; right > 0;) {
-      const left = Math.max(0, right - PAGE_BYTES);
+      // Small turns normally hit the turn limit in the first read. Switch
+      // to larger reads for long turns, keeping one extra LF at the hard cap.
+      const scanned = end - right;
+      if (scanned === PAGE_BYTES) chunk = Buffer.allocUnsafe(Math.min(PAGE_BYTES, right));
+      const left = Math.max(0, right - Math.min(chunk.length, MAX_PAGE_BYTES + 1 - scanned));
       const data = chunk.subarray(0, right - left);
       readExactly(fd, data, data.length, left);
+      if (right === end && before !== undefined && data.at(-1) !== 10) {
+        // Archive boundaries may exclude the final delimiter.
+        const delimiter = Buffer.allocUnsafe(1);
+        if (end !== archive?.end) throw new Error("Stale history page");
+        readExactly(fd, delimiter, 1, end);
+        if (delimiter[0] !== 10) throw new Error("Stale history page");
+      }
       for (let i = data.length; i >= 0;) {
         // Negative search offsets wrap from the end. Only the first chunk has an implicit line start.
         i = i === 0 ? -1 : data.lastIndexOf(10, i - 1);
@@ -72,9 +88,16 @@ export function readSessionHistoryPage(
         if (end - offset > MAX_PAGE_BYTES) throw new RangeError("History turn exceeds the display limit");
         start = offset;
         if (!length) continue;
-        const bytes = offset + length <= right ? data.subarray(i + 1, i + 1 + length) : Buffer.allocUnsafe(length);
-        if (offset + length > right) readExactly(fd, bytes, length, offset);
-        const line = bytes.toString("utf8").trim();
+        let line: string;
+        if (offset + length <= right) {
+          line = data.toString("utf8", i + 1, i + 1 + length);
+        } else {
+          const bytes = Buffer.allocUnsafe(length);
+          const copied = data.copy(bytes, 0, i + 1);
+          readExactly(fd, bytes.subarray(copied), length - copied, right);
+          line = bytes.toString("utf8");
+        }
+        line = line.trim();
         if (!line) continue;
         let row: unknown;
         try { row = JSON.parse(line); } catch (error) {
@@ -86,11 +109,11 @@ export function readSessionHistoryPage(
         if (isTurnStartMessage(row as GenericMessage) && (++turns >= 32 || end - offset >= PAGE_BYTES)) break scan;
       }
       right = left;
-      if (end - right >= MAX_PAGE_BYTES && right > 0) throw new RangeError("History turn exceeds the display limit");
+      if (end - right > MAX_PAGE_BYTES && right > 0) throw new RangeError("History turn exceeds the display limit");
     }
     checkVersion(version, fstatSync(fd, { bigint: true }));
     checkVersion(version, regularTranscript(path));
-    return { messages: messages.reverse(), start, ...(start ? { before: cursor(start) } : {}) };
+    return { messages: messages.reverse(), start, end, bytes: end - start, ...(start ? { before: cursor(start) } : {}) };
   } finally {
     closeSync(fd);
   }

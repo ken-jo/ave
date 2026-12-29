@@ -24,6 +24,8 @@ describe("assembleAppServices rationale shutdown", () => {
     const mark = (name: string) => () => {
       order.push(name);
     };
+    const loop = (name: string) => ({ abortCurrentTurn: mark(`${name}-abort`), retirePromptCache: mark(`${name}-retire`) });
+    const main = loop("main");
     const ctx = {
       host: createBootHostFixture(),
       disposeRefreshActiveLlmWildcard: mark("active-llm-wildcard"),
@@ -33,10 +35,11 @@ describe("assembleAppServices rationale shutdown", () => {
       idleScheduler: { stop: mark("idle") },
       routinesScheduler: { stop: mark("routines") },
       stopWorkBoardDueSoon: undefined,
-      conversationLoop: { abortCurrentTurn: mark("main-abort") },
-      sideChatConversationLoop: { abortCurrentTurn: mark("side-abort") },
+      conversationLoop: main,
+      listChatGroupLoops: () => [main, loop("tile")],
+      sideChatConversationLoop: loop("side"),
       paneChatLoops: {
-        all: () => [{ abortCurrentTurn: mark("pane-abort-1") }, { abortCurrentTurn: mark("pane-abort-2") }],
+        all: () => [loop("pane-1"), loop("pane-2")],
       },
       rationaleHostService: undefined,
       rationaleHostWiring: {
@@ -71,10 +74,11 @@ describe("assembleAppServices rationale shutdown", () => {
       "idle",
       "routines",
       "alerts",
-      "main-abort",
-      "side-abort",
-      "pane-abort-1",
-      "pane-abort-2",
+      "main-retire", "main-abort",
+      "tile-retire", "tile-abort",
+      "side-retire", "side-abort",
+      "pane-1-retire", "pane-1-abort",
+      "pane-2-retire", "pane-2-abort",
       "rationale",
       "invocations-seal",
       "running-turn-abort",

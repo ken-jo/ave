@@ -316,6 +316,64 @@ describe("compaction summary request on the cached prefix", () => {
     expect(loop.lastCachedChatRequest).toBeUndefined();
   });
 
+  it("keeps a live prefix through an unrelated deletion, then releases its timer on a session swap", async () => {
+    const { loop } = await session(1);
+    const request = loop.lastCachedChatRequest;
+    expect(request).toBeDefined();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    loop.rememberCachedChatRequest(request);
+    loop.discardDeletedSession("another-session");
+    expect(vi.getTimerCount()).toBe(1);
+    expect(loop.lastCachedChatRequest).toBe(request);
+    loop.replaceSessionIdentity("replacement");
+    expect(vi.getTimerCount()).toBe(0);
+    expect(loop.lastCachedChatRequest).toBeUndefined();
+    expect(loop.promptCacheWarmUntil).toBeUndefined();
+    loop.rememberCachedChatRequest(request);
+    expect(vi.getTimerCount()).toBe(1);
+    loop.discardDeletedSession("replacement");
+    expect(vi.getTimerCount()).toBe(0);
+    expect(loop.lastCachedChatRequest).toBeUndefined();
+  });
+
+  it("releases a discarded loop immediately and ignores a late provider response", async () => {
+    const { loop } = await session(1);
+    const request = loop.lastCachedChatRequest;
+    expect(request).toBeDefined();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    loop.rememberCachedChatRequest(request);
+    expect(vi.getTimerCount()).toBe(1);
+    await loop.cleanupSession();
+    expect(vi.getTimerCount()).toBe(0);
+    loop.rememberCachedChatRequest(request);
+    expect(loop.lastCachedChatRequest).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("preserves sent rows only on a reload of the same conversation", async () => {
+    const { loop } = await session(1);
+    const current = loop.getSessionId();
+    const target = "2607e5c1-3fd3-4000-b031-e9e92498f780";
+    const history = loop.getHistory();
+    const row = history.getMessages().find(message => history.wasSent(message));
+    if (!row) throw new Error("The first turn sent no rows");
+    const request = loop.lastCachedChatRequest;
+    expect(await loop.loadSession(target)).toBe(false);
+    expect(loop.lastCachedChatRequest).toBe(request);
+    expect(history.wasSent(row)).toBe(true);
+
+    await repository.saveSession(current, history.getMessages());
+    await repository.saveSession(target, history.getMessages());
+    expect(await loop.loadSession(current)).toBe(true);
+    expect(history.wasSent(row)).toBe(true);
+    expect(await loop.loadSession(target)).toBe(true);
+    expect(history.wasSent(row)).toBe(false);
+    history.noteRequestSent(history.getMessages());
+    expect(history.wasSent(row)).toBe(true);
+    await loop.newConversation();
+    expect(history.wasSent(row)).toBe(false);
+  });
+
   it("sends the digest alone for a compaction forced by a rate limit", async () => {
     const { loop, digest } = await session(8);
     const guard = loop as unknown as { runPreflightGuard: (...args: unknown[]) => Promise<boolean> };

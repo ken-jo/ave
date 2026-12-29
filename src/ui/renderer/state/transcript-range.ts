@@ -1,3 +1,4 @@
+import type { Direction } from "./history-window.js";
 import { sentMessageControls } from "../utils/sent-message.js";
 import { childControl, type TranscriptControl, type TranscriptView } from "./transcript-view.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
@@ -110,6 +111,7 @@ export function* offscreenControls(
 
 interface Navigation {
   pinned(): boolean;
+  preparePage?(applying: boolean, direction: Direction): boolean;
   around(index: number, reveal?: boolean): void;
   latest(): void;
 }

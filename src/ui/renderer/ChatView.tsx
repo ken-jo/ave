@@ -1,4 +1,5 @@
 import { useTranscriptDerivationEntries } from "./hooks/use-transcript-derivation-entries.js";
+import { useIdleTranscript } from "./hooks/use-idle-transcript.js";
 import { useFocusOnce } from "./hooks/use-focus-once.js";
 import { indexTurnSummaries } from "./utils/index-turn-summaries.js";
 import { useScheduleRunRecords } from "./hooks/use-schedule-run-records.js";
@@ -223,7 +224,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const suggestedRepliesActive = hasActiveSuggestedReplies(suggestedReplies);
   const readingColumnClass = "chat-reading-column mx-auto w-full max-w-(--reading-column-max)";
   const {
-    entries, streaming, editBusy, earlierMessages, openingSession, resumeProgress,
+    entries, streaming, editBusy, earlierMessages, laterMessages, historyProtection, openingSession, resumeProgress,
     question, appSource, draftIdentity, setQuestion, chatEndRef, currentSessionId, hidden,
     hasApiKey, activeChatModel, onChooseModel, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix, composerFocusRequest = null,
     searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight, searchCase,
@@ -481,14 +482,20 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   // composer redraws the transcript.
   const composerTextFlag = useComposerTextFlag(question.trim() !== "");
   const userTextByMessageId = useMemo(() => {
+    if (memoryNoticeList.length === 0) return;
+    const anchors = new Set(memoryNoticeList.map(notice => notice.anchorMessageId));
     const byId = new Map<string, string>();
-    for (const entry of previewEntries) if (entry.kind === "user" && entry.messageId) byId.set(entry.messageId, entry.text);
+    for (const entry of previewEntries) {
+      if (entry.kind === "user" && entry.messageId && anchors.has(entry.messageId)) {
+        byId.set(entry.messageId, /^\/remember\s/.test(entry.text) ? entry.text : "");
+      }
+    }
     return byId;
-  }, [previewEntries]);
+  }, [previewEntries, memoryNoticeList]);
   const renderMemoryNotices = useCallback((notices: MemoryNotice[], anchorMessageId?: string) => {
-    const commandText = anchorMessageId !== undefined ? userTextByMessageId.get(anchorMessageId) : undefined;
+    const commandText = anchorMessageId !== undefined ? userTextByMessageId?.get(anchorMessageId) : undefined;
     // 다시 시도 puts the /remember command back in the composer: sending stays the user's own keystroke.
-    const retry = commandText !== undefined && /^\/remember\s/.test(commandText)
+    const retry = commandText
       ? {
           composerHasText: composerTextFlag,
           onRetry: () => {
@@ -520,7 +527,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     );
   }, [conversationModel, memoryNoticeList, onOpenSettings, renderMemoryNotices]);
   const trailingMemoryNotices = memoryNoticeList.filter(
-    (notice) => notice.anchorMessageId === undefined || !userTextByMessageId.has(notice.anchorMessageId),
+    (notice) => notice.anchorMessageId === undefined || !userTextByMessageId?.has(notice.anchorMessageId),
   );
   // Offer interrupted-session continuation; never run it automatically.
   const interruptedOffer = useMemo(
@@ -718,10 +725,20 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   useTranscriptInteractions(transcriptView, scrollViewportRef,
     hidden || !!viewMode || pendingApprovals.length > 0 || hasAskQuestions || sessionChangePending === true);
 
+  const historyBusy = !windowed || streaming || editBusy || !!openingSession || !!sessionChangePending
+    || searchOpen || revealMessage?.sessionId === currentSessionId || hasAskQuestions || pendingApprovals.length > 0;
+  const parked = useIdleTranscript({
+    view: transcriptView, viewport: scrollViewportRef, historyProtection, hidden,
+    readingHistory: showJumpToBottom || !!laterMessages,
+    busy: historyBusy,
+  });
+  const canPage = !historyBusy && !hidden;
+
   const { forkToast, handleEnterView, handleExitView, handleBranchFrom } = useCheckpointView({
     api,
     currentSessionId,
-    entries,
+    // Checkpoint callbacks can outlive many scroll windows. Only the count is needed.
+    entryCount: entries.length,
     streaming,
     hasActiveStreamingEntry,
     onLoadSession,
@@ -980,7 +997,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     () => ({ starredMessages, onFork, onReturnHere: handleReturnHere, onToggleStar, onRetryEffort, handleEnterView, handleBranchFrom }),
     [starredMessages, onFork, handleReturnHere, onToggleStar, onRetryEffort, handleEnterView, handleBranchFrom],
   );
-  const transcriptEntries = (
+  const transcriptEntries = parked ? null : (
     <TranscriptRenderer
       view={transcriptView}
       windowing={transcriptWindow}
@@ -1043,7 +1060,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         </div>
       )}
       <ChatTranscript
-        earlierMessages={windowed && !hidden && !editBusy && !streaming ? earlierMessages : undefined}
+        earlierMessages={canPage ? earlierMessages : undefined}
+        laterMessages={canPage ? laterMessages : undefined}
         scrollViewportRef={scrollViewportRef}
         readingColumnClass={readingColumnClass}
         loadedSkills={loadedSkills}
@@ -1084,13 +1102,17 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
           ) : null
         }
       />
-      {showJumpToBottom && (
+      {(laterMessages ? canPage && laterMessages.latest : showJumpToBottom) && (
         <Button
           type="button"
           size="sm"
           variant="secondary"
           className="absolute bottom-4 right-5 z-20 h-8 rounded-full px-3 text-micro shadow-(--depth-plane)"
-          onClick={() => scrollChatToBottom("smooth")}
+          onClick={() => {
+            if (laterMessages && historyProtection?.current?.()) return;
+            laterMessages?.latest?.();
+            scrollChatToBottom("smooth");
+          }}
           data-testid="jump-to-bottom"
         >
           <ChevronDown className="mr-1 h-3.5 w-3.5" />

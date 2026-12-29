@@ -402,6 +402,7 @@ export async function wireConversation(
       const entry = paneLoops.get(paneKey(windowId, tabId));
       if (!entry) return undefined;
       paneLoops.delete(paneKey(windowId, tabId));
+      entry.loop.retirePromptCache();
       entry.loop.abortCurrentTurn(new Error("pane chat ended"));
       updateApprovalSurface({ kind: "release", sessionId: entry.loop.getSessionId() });
       return entry.loop;

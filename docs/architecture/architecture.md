@@ -1438,6 +1438,30 @@ never on a continuation, whose request must end with the assistant prefill. Its
 text says which round it describes, so it stays true in history; the
 `progress.nudge` decision records the cause. `0` turns it off.
 
+### Conversation history ownership
+
+The renderer reads large transcripts and archived turns through the existing
+session history channel. A page ends at a complete turn boundary. Its byte
+range lets the reader verify adjacency, and its opaque cursor identifies a
+particular version of the original file. Scrolling back toward the latest
+turn replays the same cursors. A stale or failed read leaves the visible rows
+in place. The host also checks the archive boundary when a large transcript
+has become a checkpoint. Navigation performs no writes to either file.
+
+The renderer charges reloadable pages against a shared estimate of 24 MiB
+per session and 64 MiB per document. It releases rows at the opposite edge
+and keeps the small addresses needed for a return trip. A single large turn
+can exceed the estimate. The working history, live stream and drafts have
+separate owners. A hidden tile at the live end can release its reloadable
+pages after five idle seconds. Active edits, selection and a reader positioned
+in older turns keep their place.
+
+Model context is independent of viewport position. The loop owns its current
+rows. After compaction it can verify past content and allowed image rewrites
+from digests without retaining the removed bodies. Restoring the same session
+preserves this evidence. Switching sessions retires the old evidence, and
+disposing of a loop releases its cached request and expiry timer.
+
 ### Append-only request history
 
 Within one conversation every request is an exact prefix of the next one: the

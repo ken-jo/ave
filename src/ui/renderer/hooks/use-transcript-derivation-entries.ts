@@ -5,7 +5,9 @@ import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 export function useTranscriptDerivationEntries(entries: ChatEntry[], kinds: readonly ChatEntry["kind"][]): ChatEntry[] {
   const previous = useRef({ checked: entries, retained: entries, kinds });
   const { checked, retained: prior, kinds: priorKinds } = previous.current;
-  if (kinds.length !== priorKinds.length || kinds.some((kind, i) => kind !== priorKinds[i])) {
+  // A shorter window must release removed pages even if none of their rows
+  // contributed to this derivation.
+  if (prior.length > entries.length || kinds.length !== priorKinds.length || kinds.some((kind, i) => kind !== priorKinds[i])) {
     previous.current = { checked: entries, retained: entries, kinds };
   } else if (checked !== entries) {
     // A streaming edit can leave the derived rows unchanged. Remember that the
@@ -14,7 +16,8 @@ export function useTranscriptDerivationEntries(entries: ChatEntry[], kinds: read
     for (let i = 0; i < Math.max(prior.length, entries.length); i++) {
       const before = prior[i];
       const after = entries[i];
-      if (before !== after && ((before && kinds.includes(before.kind)) || (after && kinds.includes(after.kind)))) {
+      // Sliding a full history window can replace all rows without changing its length.
+      if (before !== after && (before?.kind === "user" || (before && kinds.includes(before.kind)) || (after && kinds.includes(after.kind)))) {
         previous.current.retained = entries;
         break;
       }
