@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { getToolCallLabel, getToolDisplayName } from "../tool-display.js";
+import { getToolCallLabel, getToolDisplayName, replaceToolNamesInText } from "../tool-display.js";
+import { getLocale, setLocale } from "../../../../i18n/runtime.js";
 import { en } from "../../../../i18n/messages/en.js";
 import { ko } from "../../../../i18n/messages/ko.js";
 
@@ -47,5 +48,50 @@ describe("tool call labels", () => {
     }
     expect(en["toolDisplay.skillLoadNamed"]).toContain("{name}");
     expect(ko["toolDisplay.skillReadNamed"]).toContain("{path}");
+  });
+});
+
+describe("replaceToolNamesInText", () => {
+  let previousLocale = getLocale();
+
+  beforeEach(() => {
+    previousLocale = getLocale();
+  });
+
+  afterEach(() => {
+    setLocale(previousLocale);
+  });
+
+  it("replaces underscore tool names in prose while preserving code spans, fenced blocks, and single-word tools", () => {
+    setLocale("en");
+    const input = [
+      "Used web_search and (read_file) with bash, powershell, and noop.",
+      "Keep `web_search` and my_web_search and read_file_extra intact.",
+      "```ts\nconst x = edit_file(read_tool_result_chunk);\n```",
+      "Then workflow_template_propose finished.",
+    ].join("\n");
+
+    expect(replaceToolNamesInText(input)).toBe(
+      [
+        "Used Web search and (Read file) with bash, powershell, and noop.",
+        "Keep `web_search` and my_web_search and read_file_extra intact.",
+        "```ts\nconst x = edit_file(read_tool_result_chunk);\n```",
+        "Then Draft workflow template finished.",
+      ].join("\n"),
+    );
+  });
+
+  it("reflects active locale changes without caching stale translations", () => {
+    setLocale("en");
+    expect(replaceToolNamesInText("Ran web_search and edit_file.")).toBe("Ran Web search and Edit file.");
+
+    setLocale("ko");
+    expect(replaceToolNamesInText("Ran web_search and edit_file.")).toBe("Ran 웹 검색 and 파일 편집.");
+  });
+
+  it("preserves plain text and inline code even across unmatched delimiters", () => {
+    setLocale("en");
+    expect(replaceToolNamesInText("A plain answer")).toBe("A plain answer");
+    expect(replaceToolNamesInText("`read_file` web_search `edit_file")).toBe("`read_file` Web search `Edit file");
   });
 });
