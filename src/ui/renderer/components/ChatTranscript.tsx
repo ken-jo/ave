@@ -1,5 +1,5 @@
 import type React from "react";
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Button } from "../../../components/ui/button.js";
@@ -30,6 +30,11 @@ export interface ChatTranscriptProps {
 
 const PAGE_EDGE = 48;
 
+const noSubscription = () => () => {};
+function usePageStatus(history?: EarlierMessages) {
+  return useSyncExternalStore(history?.subscribe ?? noSubscription, () => history?.status);
+}
+
 export function HistoryPageButton({ history, viewport, later = false }: {
   later?: boolean;
   history: EarlierMessages;
@@ -53,7 +58,7 @@ export function HistoryPageButton({ history, viewport, later = false }: {
       if (hasTranscriptSelection(root)) return false;
       return windowNavigation(root)?.preparePage?.(applying, later ? "later" : "earlier") ?? true;
     };
-    if (canApply()) void history.load(canApply);
+    if (canApply()) void history.load(canApply, windowNavigation(root)?.firstMounted);
   }, [history, later, viewport]);
   useEffect(() => {
     const root = viewport.current;
@@ -107,8 +112,10 @@ export function ChatTranscript({
 }: ChatTranscriptProps) {
   const { t } = useTranslation();
   // Hold ARIA log announcements while streaming; announce completion once from a separate status node.
-  const loading = earlierMessages?.status === "loading" ? t("chatView.loadingEarlier")
-    : laterMessages?.status === "loading" ? t("chatView.loadingLater") : "";
+  const earlier = usePageStatus(earlierMessages);
+  const later = usePageStatus(laterMessages);
+  const loading = earlier === "loading" ? t("chatView.loadingEarlier")
+    : later === "loading" ? t("chatView.loadingLater") : "";
   const wasStreamingRef = useRef(streaming);
   const [completionNotice, setCompletionNotice] = useState("");
   useEffect(() => {

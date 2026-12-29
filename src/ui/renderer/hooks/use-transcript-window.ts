@@ -285,7 +285,10 @@ export function useTranscriptWindow(
       }
       return true;
     };
-    const disconnect = connectWindow(root, { pinned: () => state.pinned, latest: () => navigate(), around: navigate, preparePage });
+    const disconnect = connectWindow(root, {
+      pinned: () => state.pinned, latest: () => navigate(), around: navigate, preparePage,
+      firstMounted: () => state.previous && state.turns[state.previous.first]?.entries[0],
+    });
     const observer = win.ResizeObserver && new win.ResizeObserver(frame);
     observer?.observe(root);
     const column = root.querySelector('[role="log"]');

@@ -30,6 +30,7 @@ export function historyCursor(window: HistoryWindow, direction: Direction) {
 // dropped pages with that same cursor, never by guessing the length of a turn.
 export function moveHistory(
   window: HistoryWindow, direction: Direction, page: HistoryPage, entries: ChatEntry[], allowance: number,
+  firstMounted?: ChatEntry,
 ): HistoryWindow | undefined {
   const cursor = historyCursor(window, direction);
   if (!cursor || !entries.length || page.before === cursor) return;
@@ -49,6 +50,15 @@ export function moveHistory(
   const pages = earlier ? [next, ...window.pages] : [...window.pages, next];
   let later = earlier ? window.later : window.later?.next;
   let bytes = window.bytes + cost;
+  // On return, rows above the mounted overscan can be read again from the
+  // surviving first cursor. Keep a neighbouring page for an immediate reversal.
+  // Without a matching row (including a resume divider), trust only the budget.
+  if (!earlier && firstMounted && pages.length > 3) {
+    const first = window.pages.findIndex(p => p.entries.includes(firstMounted));
+    if (first > 1) {
+      for (const dropped of pages.splice(0, first - 1)) bytes -= dropped.cost;
+    }
+  }
   // A single oversized turn must remain readable. Only that page is pinned
   // until the next move; a failed read never removes the current anchor.
   while (bytes > allowance && pages.length > 1) {
