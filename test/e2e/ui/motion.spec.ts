@@ -242,16 +242,26 @@ test.describe("motion foundations", () => {
       return !!under && !!row && [under.x - row.x, under.y - row.y, under.width - row.width, under.height - row.height]
         .every((delta) => Math.abs(delta) < 1);
     };
-    const plateSlides = () => plate.evaluate((element) => element.getAnimations()
-      .some((animation) => String(((animation.effect as KeyframeEffect).getKeyframes()[0] as Keyframe).transform ?? "").startsWith("translateY(")));
+    const selectAndObserveSlide = async (button: Locator) => {
+      // Record the move in its own frame. By the time the click round trip ends the slide may already have settled.
+      const observation = await plate.evaluateHandle((element) => {
+        let slid = false;
+        const observer = new MutationObserver(() => {
+          slid ||= element.getAnimations().some((animation) =>
+            String(((animation.effect as KeyframeEffect).getKeyframes()[0] as Keyframe).transform ?? "").startsWith("translateY("));
+        });
+        observer.observe(element, { attributes: true, attributeFilter: ["style"] });
+        return () => { observer.disconnect(); return slid; };
+      });
+      await button.click();
+      await expect(button).toHaveAttribute("aria-current", "page");
+      return observation.evaluate((finish) => finish());
+    };
     await views.nth(0).click();
     await expect(views.nth(0)).toHaveAttribute("aria-current", "page");
     await expect.poll(() => onButton(views.nth(0))).toBe(true);
     await expectSettles(page);
-    await views.nth(1).click();
-    expect(await plateSlides()).toBe(true);
-    // The row's own text changes at once; the plate is the only thing that travels, and it lands on the new view.
-    await expect(views.nth(1)).toHaveAttribute("aria-current", "page");
+    expect(await selectAndObserveSlide(views.nth(1))).toBe(true);
     await expectSettles(page);
     expect(await onButton(views.nth(1))).toBe(true);
     // A resized window moves the plate with its button, without a slide.
@@ -259,8 +269,7 @@ test.describe("motion foundations", () => {
     await setWindowSize(context.app, 1243, 640);
     await expect.poll(() => onButton(views.nth(1))).toBe(true);
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await views.nth(0).click();
-    expect(await plateSlides()).toBe(false);
+    expect(await selectAndObserveSlide(views.nth(0))).toBe(false);
     expect(await onButton(views.nth(0))).toBe(true);
   });
 
@@ -308,6 +317,9 @@ test.describe("motion foundations", () => {
     const tiles = page.locator('[data-testid="pane"]');
     await expect(tiles).toHaveCount(1);
     await expect(tiles.first()).not.toHaveClass(/ave-anim-slide-up/);
+    // With an expanded sidebar, leave the canvas above the split exit threshold even at fractional display scales.
+    if (!context) throw new Error("app not launched");
+    await setWindowSize(context.app, 1400, 768);
     await page.getByTestId("pane-split").first().click();
     await page.getByTestId("pane-split-row").click();
     await expect(tiles).toHaveCount(2);
