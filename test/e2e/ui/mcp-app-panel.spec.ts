@@ -1,5 +1,5 @@
 import { test, expect, type ElectronFixtures } from './fixtures.js';
-import { buildLlmSettings, quitElectron } from './seeded-electron.js';
+import { buildLlmSettings, quitElectron, setWindowSize } from './seeded-electron.js';
 import { admitFixturePlugins } from './admit-fixture-plugins.js';
 import { VIEW_FIXTURE_DISPATCH_MARKER, VIEW_FIXTURE_TOOL } from '../../fixtures/e2e-plugins/view-fixture.js';
 import type { ElectronApplication, Page } from 'playwright';
@@ -122,11 +122,17 @@ test('mounting a dock panel preserves the main renderer theme throughout initial
         const computed = getComputedStyle(node);
         return { display: computed.display, paddingLeft: computed.paddingLeft, paddingTop: computed.paddingTop, borderBottomWidth: computed.borderBottomWidth, backgroundColor: computed.backgroundColor, color: computed.color, appRegion: computed.getPropertyValue('-webkit-app-region') };
       };
-      return { shell: document.documentElement.getAttribute('data-shell'), cardBackground: style(document.querySelector('.slot .rounded.border'))?.backgroundColor ?? null, schemeBackground: schemeBackground(), stylesheetRules: sheet?.cssRules.length ?? 0, slotHead: style(head), slotTitle: head?.querySelector('.slot-title')?.textContent ?? null, cardHeader: style(cardHeader), cardHeaderText: [...(cardHeader?.children ?? [])].map((child) => child.textContent) };
+      // Chromium snaps a 1px line to physical pixels at fractional display scales.
+      const line = document.createElement('div');
+      line.style.borderBottom = '1px solid';
+      document.body.appendChild(line);
+      const singlePixel = getComputedStyle(line).borderBottomWidth;
+      line.remove();
+      return { singlePixel, shell: document.documentElement.getAttribute('data-shell'), cardBackground: style(document.querySelector('.slot .rounded.border'))?.backgroundColor ?? null, schemeBackground: schemeBackground(), stylesheetRules: sheet?.cssRules.length ?? 0, slotHead: style(head), slotTitle: head?.querySelector('.slot-title')?.textContent ?? null, cardHeader: style(cardHeader), cardHeaderText: [...(cardHeader?.children ?? [])].map((child) => child.textContent) };
     });
     expect(chrome.stylesheetRules).toBeGreaterThan(0);
     expect(chrome.slotHead).toMatchObject({ display: 'flex', paddingLeft: '10px', appRegion: 'drag' });
-    expect(chrome.cardHeader).toMatchObject({ display: 'flex', borderBottomWidth: '1px' });
+    expect(chrome.cardHeader).toMatchObject({ display: 'flex', borderBottomWidth: chrome.singlePixel });
     expect(Number.parseFloat(chrome.cardHeader!.paddingLeft)).toBeGreaterThan(0);
     expect(chrome.cardHeaderText).toHaveLength(2);
     // The card's stylesheet tokens follow the dock's scheme, not the light :root fallback.
@@ -271,6 +277,8 @@ test('sidebar app messages fill the composer without sending a turn', async ({ a
     await page.screenshot({ path: testInfo.outputPath('composer-draft.png') });
     const composer = page.locator('textarea').first();
     await composer.fill(''); await composer.fill('Keep my user draft');
+    // A narrow canvas intentionally has no split control.
+    await setWindowSize(app, 1440, 860, page);
     await page.getByTestId('pane-split').first().click();
     await page.getByTestId('pane-split-row').click();
     await openPanel(app, page);
