@@ -8,6 +8,12 @@ describe("modified settings", () => {
     expect(settingValuesEqual([1, 2], [2, 1])).toBe(false);
     expect(settingValuesEqual(null, {})).toBe(false);
   });
+  it("only compares own enumerable keys, even when absent values read as undefined", () => {
+    expect(settingValuesEqual({ a: undefined }, { b: undefined })).toBe(false);
+    const hidden = Object.defineProperty({ b: 1 }, "a", { value: 1 });
+    expect(settingValuesEqual({ a: 1 }, hidden)).toBe(false);
+    expect(settingValuesEqual({ toString: 1 }, { toString: 1 })).toBe(true);
+  });
   it("resets one setting without widening a patch to its siblings", () => {
     expect(settingPatch("appearance.terminalFont.size", 12)).toEqual({ appearance: { terminalFont: { size: 12 } } });
     expect(settingPatch("features.osToolSandbox", true)).toEqual({ features: { osToolSandbox: true } });

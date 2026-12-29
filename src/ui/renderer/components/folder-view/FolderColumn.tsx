@@ -2,7 +2,7 @@
 import { fileManagerRevealKey } from "../../utils/file-manager-reveal-key.js";
 import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { Loader, useLoadingReveal } from "../../../../components/ui/loader.js";
-import { forwardRef, type KeyboardEvent } from "react";
+import { forwardRef, memo, type KeyboardEvent } from "react";
 import {
   ChevronRight, Database, File, FileCode, FileImage, FileSpreadsheet, FileText, Folder, Layers, Link2, Lock,
   Presentation, RefreshCw, ScrollText, SquareTerminal,
@@ -57,7 +57,12 @@ export interface FolderColumnProps {
   registerRow: (path: string, node: HTMLElement | null) => void;
 }
 
-export const FolderColumn = forwardRef<HTMLDivElement, FolderColumnProps>(function FolderColumn({
+const EntryIcon = memo(function EntryIcon({ entry, locked }: { entry: FolderEntry; locked: boolean }) {
+  const Icon = folderEntryIcon(entry, locked);
+  return <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />;
+});
+
+export const FolderColumn = memo(forwardRef<HTMLDivElement, FolderColumnProps>(function FolderColumn({
   column, index, selectedPath, isCurrent, focusedPath, locked, onSelect, onFocusRow, onKey, onRowMenu, onRetry, onReveal, onOpenTerminal, registerRow,
 }, ref) {
   const { t, locale } = useTranslation();
@@ -107,7 +112,6 @@ export const FolderColumn = forwardRef<HTMLDivElement, FolderColumnProps>(functi
         {column.entries.map((entry) => {
           const selected = entry.path === selectedPath;
           const isLocked = entry.type === "directory" && locked.has(entry.path);
-          const Icon = folderEntryIcon(entry, isLocked);
           const large = entry.type === "file" && entry.size > MAX_TEXT_FILE_BYTES;
           return (
             <div
@@ -141,7 +145,7 @@ export const FolderColumn = forwardRef<HTMLDivElement, FolderColumnProps>(functi
                 isLocked && !(selected && isCurrent) && "text-warning",
               )}
             >
-              <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
+              <EntryIcon entry={entry} locked={isLocked} />
               <span className={cn("min-w-0 flex-1 truncate", selected && isCurrent && "font-semibold")} title={entry.name}>{entry.name}</span>
               {entry.type === "link" && entry.outside ? (
                 <span className="shrink-0 text-tiny text-muted-foreground" data-testid="folder-row-outside">{t("folderView.outsideProject")}</span>
@@ -172,4 +176,4 @@ export const FolderColumn = forwardRef<HTMLDivElement, FolderColumnProps>(functi
       {body}
     </div>
   );
-});
+}));

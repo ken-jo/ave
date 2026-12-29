@@ -4,7 +4,7 @@ import { fireEvent, render, waitFor } from "@testing-library/react";
 import { DEFAULT_SETTINGS } from "../../../../data/settings-defaults.js";
 import { requiredFixture } from "../../../../__tests__/support/required-fixture.js";
 import { makeMockAveApi, makeMockAveNamespace } from "../../../../../test/renderer/mock-ave-api.js";
-import { SettingsControlActions, SettingsEditorFieldset, SettingsEditorProvider, useAppSettingsControls } from "../SettingsEditorContext.js";
+import { SettingsControlActions, SettingsEditorFieldset, SettingsEditorProvider, useAppSettingsControls, useSettingsControls } from "../SettingsEditorContext.js";
 
 function RegisteredActions({ section }: { section: string }) { useAppSettingsControls([section]); return <SettingsControlActions section={section} />; }
 
@@ -18,6 +18,28 @@ function setup(section: string, settings: typeof DEFAULT_SETTINGS) {
 }
 
 describe("modified settings actions", () => {
+  it("groups only the winning registration and restores the earlier owner on unmount", async () => {
+    const { api } = makeMockAveApi({ settings: structuredClone(DEFAULT_SETTINGS) });
+    api.getSettingsDefaults.mockResolvedValue(structuredClone(DEFAULT_SETTINGS));
+    function Owner({ section }: { section: string }) {
+      useSettingsControls([{ id: "chat.autoCompact", label: section, section, modified: true }]);
+      return <SettingsControlActions section={section} />;
+    }
+    const view = (second: boolean) => (
+      <SettingsEditorProvider api={api as never} modifiedOnly>
+        <Owner section="original" />
+        {second && <Owner section="replacement" />}
+      </SettingsEditorProvider>
+    );
+    const { container, rerender } = render(view(true));
+    const owner = () => container.querySelector("[data-settings-actions]")?.getAttribute("data-settings-actions");
+    await waitFor(() => expect(owner()).toBe("replacement"));
+    expect(container.querySelectorAll("[data-setting-id]")).toHaveLength(1);
+    rerender(view(false));
+    await waitFor(() => expect(owner()).toBe("original"));
+    expect(container.querySelector("[data-setting-id]")?.getAttribute("data-setting-modified")).toBe("true");
+  });
+
   it("resets only the selected setting to its canonical default", async () => {
     const settings = structuredClone(DEFAULT_SETTINGS);
     settings.chat.autoCompact = false;

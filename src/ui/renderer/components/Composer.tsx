@@ -35,7 +35,7 @@ import {
   type FileAttachment,
   type ResourceAttachment,
 } from "../types/attachments.js";
-import { findMarkerAt, parseMarkers, removeMarker } from "../utils/attachment-markers.js";
+import { findMarkerAt, markedAttachments, removeMarker } from "../utils/attachment-markers.js";
 import { handleClipboardPaste } from "../utils/clipboard-paste.js";
 import { isComposingKeyEvent } from "../utils/ime-key-event.js";
 import { IDLE_PROMPT_HISTORY, stepPromptHistory, type PromptHistoryCursor } from "../utils/prompt-history.js";
@@ -193,7 +193,7 @@ export interface ComposerProps {
  *
  * Single source of truth: the textarea body holds marker tokens
  * ([Image #N], [File #N], [Pasted text #N +X lines]). The attachment
- * list is derived per-render from `parseMarkers(text)`. When the user
+ * list is derived by `markedAttachments`. When the user
  * deletes a marker, the matching attachment disappears automatically. A
  * chip's remove button does the same from the other side: it deletes the
  * marker and the attachment together.
@@ -327,11 +327,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const captureUserKeyboardIntent = useCallback((): UserKeyboardIntentSnapshot => captureComposerKeyboardIntent(), []);
 
   // Live-derive attachments from textarea body (single source of truth). Drop any whose N is no longer present in the body.
-  const liveAttachments = useMemo(() => {
-    if (!attachments.length) return attachments;
-    const present = new Set(parseMarkers(text));
-    return attachments.filter((a) => present.has(a.n));
-  }, [text, attachments]);
+  const liveAttachments = useMemo(() => markedAttachments(text, attachments), [text, attachments]);
 
   useEffect(() => {
     if (liveAttachments.length !== attachments.length) {
@@ -340,11 +336,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   }, [liveAttachments, attachments, onAttachmentsChange]);
 
   // Picker count and resource-text budget are independent: resource attachments must not consume screenshot/file slots.
-  const resourceCount = useMemo(
-    () => liveAttachments.filter((a) => a.kind === "resource").length,
-    [liveAttachments],
-  );
-  const chipStripCount = attachmentSlotsUsed(liveAttachments);
+  const { chipStripCount, referenceAttachments, ordinaryAttachments } = useMemo(() => ({
+    chipStripCount: attachmentSlotsUsed(liveAttachments),
+    referenceAttachments: liveAttachments.filter((attachment): attachment is FileAttachment => attachment.kind === "file" && attachment.reference === true),
+    ordinaryAttachments: liveAttachments.filter((attachment) => attachment.kind !== "file" || !attachment.reference),
+  }), [liveAttachments]);
+  const resourceCount = liveAttachments.length - chipStripCount;
   const referenceInputRef = useRef({ disabled, filesEnabled, chipStripCount, attachments: liveAttachments });
   referenceInputRef.current = { disabled, filesEnabled, chipStripCount, attachments: liveAttachments };
   const [dropActive, setDropActive] = useState(false);
@@ -943,9 +940,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     ],
   );
 
-  const isFull = attachmentSlotsFull(liveAttachments);
-  const referenceAttachments = liveAttachments.filter((attachment): attachment is FileAttachment => attachment.kind === "file" && attachment.reference === true);
-  const ordinaryAttachments = liveAttachments.filter((attachment) => attachment.kind !== "file" || !attachment.reference);
+  const isFull = chipStripCount >= ATTACH_MAX_COUNT;
   const ghostText = suggestedReplies?.text ?? null;
   // Spec §3 line 42 + §8: ghost hidden when (a) user has typed any char, (b) IME composition active (preedit), (c) no
   // suggestion, or (d) dismissed.

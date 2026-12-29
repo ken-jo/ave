@@ -8,7 +8,7 @@ import { LiveTerminal, type LiveTerminalStyle } from "../live-terminal.js";
 import { DEFAULT_TERMINAL_BEHAVIOR } from "../../../../shared/appearance-settings.js";
 import { resetMainLayoutRestoreForTest, stageRestoredLayout } from "../../preview/main-layout-restore.js";
 import { terminalSessionFixture } from "../../../../__tests__/support/terminal-session-fixtures.js";
-import type { TerminalDataEvent, TerminalExitEvent, TerminalSpawnResult } from "../../../../shared/terminal-session.js";
+import { TERMINAL_REPLAY_MAX_BYTES, type TerminalDataEvent, type TerminalExitEvent, type TerminalSpawnResult } from "../../../../shared/terminal-session.js";
 import { keptTerminalOutput } from "../terminal-serialize.js";
 
 const STYLE: LiveTerminalStyle = { terminalPalette: {}, terminalFont: { family: "monospace", size: 12, lineHeight: 1.2 }, behavior: DEFAULT_TERMINAL_BEHAVIOR };
@@ -98,6 +98,18 @@ afterEach(() => {
 });
 
 describe("output drawn as history", () => {
+  it("evicts whole pending chunks by UTF-8 bytes before handing the queue to the spawned shell", async () => {
+    const terminal = await mounted("terminal:0000aaaa-1");
+    disposers.push(terminal.dispose);
+    terminal.output("가".repeat(Math.floor(TERMINAL_REPLAY_MAX_BYTES / 3)));
+    terminal.output("OK");
+    terminal.reply({ ok: true, tabId: terminal.session.tabId, replayed: false, session: terminal.session, blockMarkerToken: "view-token" });
+    await vi.waitFor(() => expect(terminal.api.control).toHaveBeenCalled());
+    await terminal.drawn();
+    expect(terminal.screen()).toContain("OK");
+    expect(terminal.screen()).not.toContain("가");
+  });
+
   it("answers none of the queries in a reloaded view's replay, and answers the running shell's next one", async () => {
     const terminal = await mounted("terminal:0000aaaa-1");
     disposers.push(terminal.dispose);

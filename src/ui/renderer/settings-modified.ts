@@ -14,8 +14,9 @@ export function settingValuesEqual(one: unknown, other: unknown): boolean {
   }
   const first = one as Record<string, unknown>;
   const second = other as Record<string, unknown>;
-  const keys = Object.keys(first).sort();
-  return settingValuesEqual(keys, Object.keys(second).sort()) && keys.every((key) => settingValuesEqual(first[key], second[key]));
+  const keys = Object.keys(first);
+  return keys.length === Object.keys(second).length && keys.every((key) =>
+    Object.prototype.propertyIsEnumerable.call(second, key) && settingValuesEqual(first[key], second[key]));
 }
 
 export interface SettingControlDefinition { path: string; label: string }

@@ -19,7 +19,7 @@ import { listWorkspaceDir } from "../files/workspace-listing.js";
 import { FileActionNotice } from "../files/FileActionNotice.js";
 import { FileRowMenu, type FileRowMenuState } from "../files/FileRowMenu.js";
 import { FileViewer } from "./FileViewer.js";
-import { FolderColumn } from "./FolderColumn.js";
+import { FolderColumn, type FolderColumnProps } from "./FolderColumn.js";
 import {
   collapseMiddle,
   columnsHiddenLeft,
@@ -126,9 +126,11 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
 
   // A refresh can remove the row that had keyboard focus; focus then goes to the deepest column's choice or first row
   // instead of falling out of the view.
+  const focusedColumn = useMemo(() => focusedPath
+    ? state.columns.find(column => column.entries.some(entry => entry.path === focusedPath))
+    : undefined, [focusedPath, state.columns]);
   useEffect(() => {
-    if (!focusedPath || state.columns.some((column) => column.status === "loading"
-      || column.entries.some((entry) => entry.path === focusedPath))) return;
+    if (!focusedPath || focusedColumn || state.columns.some(column => column.status === "loading")) return;
     const active = document.activeElement;
     const focusWasLost = active === null || active === document.body || !active.isConnected;
     const deepest = state.columns[state.columns.length - 1];
@@ -136,7 +138,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
       ?? state.selected[state.columns.length - 2]?.path;
     setFocusedPath(next);
     if (focusWasLost && next) rows.current.get(next)?.focus();
-  }, [state.columns, state.selected, focusedPath]);
+  }, [state.columns, state.selected, focusedPath, focusedColumn]);
 
   // The first row of the project root takes focus when the view opens (case 15).
   const rootColumn = state.columns[0];
@@ -381,15 +383,29 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
   }, [projectRoot, folder]);
   const crumbs = collapseMiddle(crumbDirs);
   const deepestSelected = state.selected.length - 1;
-  const counts = lastColumn?.status === "ok"
-    ? { folders: lastColumn.entries.filter((entry) => entry.type === "directory").length,
-      files: lastColumn.entries.filter((entry) => entry.type !== "directory").length } : null;
+  const counts = useMemo(() => {
+    if (lastColumn?.status !== "ok") return null;
+    let folders = 0;
+    for (const entry of lastColumn.entries) if (entry.type === "directory") folders++;
+    return { folders, files: lastColumn.entries.length - folders, omitted: lastColumn.omitted };
+  }, [lastColumn]);
+  // Keyboard moves only change the roving tab stop in the affected columns.
+  const columns = useMemo(() => state.columns.map((column, index): Omit<FolderColumnProps, "focusedPath"> => ({
+    column, index, selectedPath: state.selected[index]?.path, isCurrent: index === deepestSelected,
+    locked: state.locked, registerRow, onFocusRow: setFocusedPath,
+    onSelect: entry => select(index, entry),
+    onKey: (event, entry) => onRowKey(event, index, entry),
+    onRowMenu: (entry, at) => openRowMenu(index, entry, at),
+    onRetry: () => dispatch({ type: "retry", dir: column.dir }),
+    onReveal: () => void window.ave.workspace.reveal(column.dir),
+    onOpenTerminal: onOpenTerminal ? () => onOpenTerminal(column.dir) : undefined,
+  })), [state.columns, state.selected, state.locked, deepestSelected, registerRow, select, onRowKey, openRowMenu, onOpenTerminal]);
   const statusLeft = viewing
     ? relativeToRoot(projectRoot, viewing.path)
     : `${relativeToRoot(projectRoot, folder) || pathSegments(projectRoot, projectRoot)[0]}${lastColumn?.status === "error"
       ? ` · ${t("folderView.statusUnreadable")}`
-      : counts ? ` · ${t("folderView.statusCounts", { folders: counts.folders, files: counts.files })}${lastColumn.omitted > 0
-        ? ` · ${t("folderView.statusOmitted", { count: lastColumn.omitted.toLocaleString(locale) })}` : ""}` : ""}`;
+      : counts ? ` · ${t("folderView.statusCounts", { folders: counts.folders, files: counts.files })}${counts.omitted > 0
+        ? ` · ${t("folderView.statusOmitted", { count: counts.omitted.toLocaleString(locale) })}` : ""}` : ""}`;
   const parentName = viewing ? (pathSegments(projectRoot, viewing.path).slice(-2, -1)[0] ?? "") : "";
 
   const crumb = (each: { dir: string; name: string }, last: boolean) => (
@@ -473,24 +489,8 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
         {showViewerOnly ? null : (
           <div ref={scrollerRef} onScroll={updateHiddenLeft} data-testid="folder-columns"
             className={cn("flex min-h-0 min-w-0 shrink overflow-x-auto overflow-y-hidden", viewing && !narrow ? "max-w-[calc(100%-380px)]" : "max-w-full")}>
-            {state.columns.map((column, index) => (
-              <FolderColumn
-                key={column.dir}
-                column={column}
-                index={index}
-                selectedPath={state.selected[index]?.path}
-                isCurrent={index === deepestSelected}
-                focusedPath={focusedPath}
-                locked={state.locked}
-                onSelect={(entry) => select(index, entry)}
-                onFocusRow={setFocusedPath}
-                onKey={(event, entry) => onRowKey(event, index, entry)}
-                onRowMenu={(entry, at) => openRowMenu(index, entry, at)}
-                onRetry={() => dispatch({ type: "retry", dir: column.dir })}
-                onReveal={() => void window.ave.workspace.reveal(column.dir)}
-                onOpenTerminal={onOpenTerminal ? () => onOpenTerminal(column.dir) : undefined}
-                registerRow={registerRow}
-              />
+            {columns.map(props => (
+              <FolderColumn key={props.column.dir} {...props} focusedPath={props.column === focusedColumn ? focusedPath : undefined} />
             ))}
           </div>
         )}

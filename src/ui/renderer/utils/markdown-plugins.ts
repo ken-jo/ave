@@ -18,19 +18,25 @@ export function remarkKoreanAdjacentStrong() {
 
 function transformChildren(node: MarkdownNode): void {
   if (!node.children) return;
-  const next: MarkdownNode[] = [];
-  for (const child of node.children) {
+  let next: MarkdownNode[] | undefined;
+  for (let index = 0; index < node.children.length; index++) {
+    const child = node.children[index];
     if (child.type === "text" && typeof child.value === "string") {
-      next.push(...splitLiteralStrong(child.value));
-      continue;
+      const replacement = child.value.includes("**") && splitLiteralStrong(child.value);
+      if (replacement) {
+        next ??= node.children.slice(0, index);
+        next.push(...replacement);
+        continue;
+      }
+    } else {
+      transformChildren(child);
     }
-    transformChildren(child);
-    next.push(child);
+    next?.push(child);
   }
-  node.children = next;
+  if (next) node.children = next;
 }
 
-function splitLiteralStrong(value: string): MarkdownNode[] {
+function splitLiteralStrong(value: string): MarkdownNode[] | undefined {
   const out: MarkdownNode[] = [];
   let cursor = 0;
   let changed = false;
@@ -61,7 +67,7 @@ function splitLiteralStrong(value: string): MarkdownNode[] {
     changed = true;
   }
 
-  if (!changed) return [{ type: "text", value }];
+  if (!changed) return undefined;
   appendText(value.slice(cursor));
   return out;
 }

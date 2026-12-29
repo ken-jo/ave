@@ -91,7 +91,7 @@ function diagnostic(text: string): string {
   return `\r\n\x1b[33m${text}\x1b[0m\r\n`;
 }
 
-const TYPE_AHEAD_ENCODER = new TextEncoder();
+const TERMINAL_ENCODER = new TextEncoder();
 /** Below the shortest line a terminal device holds before the shell reads it (1,024 bytes on macOS), with room for its end. */
 const EARLY_LINE_MAX_BYTES = 1000;
 export class LiveTerminal {
@@ -119,7 +119,7 @@ export class LiveTerminal {
   /** The purpose main last accepted for the running shell. */
   private purpose: TerminalPurpose | null = null;
   // Replay precedes spawn's reply. Buffer by incarnation until the host confirms it.
-  private pending: Array<TerminalDataEvent | TerminalExitEvent> = [];
+  private pending: Array<{ event: TerminalDataEvent | TerminalExitEvent; bytes: number }> = [];
   private pendingBytes = 0;
   private spawning = false;
   private exited = false;
@@ -521,7 +521,7 @@ export class LiveTerminal {
     // Several lines need bracketed paste, which a prompt that has only started may still turn on. Until the shell's line editor runs, the
     // terminal device also cuts a line that is too long.
     if (this.initialPrompt === "started" && !this.term.modes.bracketedPasteMode
-      && (staged.command.trimEnd().includes("\n") || TYPE_AHEAD_ENCODER.encode(staged.command).length > EARLY_LINE_MAX_BYTES)) return;
+      && (staged.command.trimEnd().includes("\n") || TERMINAL_ENCODER.encode(staged.command).length > EARLY_LINE_MAX_BYTES)) return;
     this.initialCommand = undefined;
     this.typeStaged(staged);
   }
@@ -716,14 +716,14 @@ export class LiveTerminal {
     }
     // Output of an incarnation this view has not been told about is kept only while a spawn reply is outstanding.
     if (!this.spawning) return;
-    const bytes = "chunk" in event ? new TextEncoder().encode(event.chunk).length : 0;
+    const bytes = "chunk" in event ? TERMINAL_ENCODER.encode(event.chunk).length : 0;
     // Both a chunk and the whole waiting queue stay within the replay ring ceiling.
     if (bytes > TERMINAL_REPLAY_MAX_BYTES) return;
-    this.pending.push(event);
+    this.pending.push({ event, bytes });
     this.pendingBytes += bytes;
     while (this.pendingBytes > TERMINAL_REPLAY_MAX_BYTES || this.pending.length > 1024) {
       const dropped = this.pending.shift();
-      if (dropped && "chunk" in dropped) this.pendingBytes -= new TextEncoder().encode(dropped.chunk).length;
+      if (dropped) this.pendingBytes -= dropped.bytes;
     }
   }
 
@@ -808,7 +808,7 @@ export class LiveTerminal {
   /** Keep input typed while no shell is attached yet. More than a shell accepts in one piece is not kept, and the user is told. */
   private holdInput(data: string): void {
     // Counted as the shell's side counts it: what is held is sent in one write, and that write is refused whole above the limit.
-    const bytes = TYPE_AHEAD_ENCODER.encode(data).length;
+    const bytes = TERMINAL_ENCODER.encode(data).length;
     if (this.typedAheadBytes + bytes > TERMINAL_INPUT_MAX_BYTES) {
       this.typedAhead = "";
       this.typedAheadBytes = 0;
@@ -860,7 +860,7 @@ export class LiveTerminal {
     // The replay goes in before anything that can let a live chunk of this incarnation be written ahead of it.
     const waiting = this.pending;
     this.dropPending();
-    for (const event of waiting) if (sameTerminalSession(result.session, event)) this.renderEvent(event);
+    for (const { event } of waiting) if (sameTerminalSession(result.session, event)) this.renderEvent(event);
     // What was typed while this shell was starting is this shell's. One that ended before it could take it leaves the input undelivered:
     // it is not kept for whichever shell is started next.
     if (this.exited) this.discardHeldInput();

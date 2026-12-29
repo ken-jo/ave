@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   parseMarkers,
+  markedAttachments,
+  stripMarkers,
   collapsePath,
   buildMarkerText,
   findMarkerAt,
@@ -11,6 +13,19 @@ import type {
   FileAttachment,
   PasteAttachment,
 } from "../../types/attachments.js";
+
+it("keeps chips stable during typing and drops only deleted markers", () => {
+  const attachments: PasteAttachment[] = [1, 2].map((n) => ({ id: String(n), n, kind: "paste", text: "x", lines: 1, chars: 1 }));
+  const markers = attachments.map(buildMarkerText);
+  const text = markers.join(" ");
+  expect(markedAttachments(text, attachments)).toBe(attachments);
+  expect(markedAttachments(`edit ${text} ${text}`, attachments)).toBe(attachments);
+  expect(markedAttachments(markers.slice(1).join(" "), attachments)).toEqual(attachments.slice(1));
+  expect(markedAttachments("plain", attachments)).toEqual([]);
+  expect(stripMarkers(`  ${text} ok  `)).toBe("ok");
+  expect(stripMarkers("  plain  ")).toBe("plain");
+  expect(stripMarkers(text)).toBe("");
+});
 
 describe("parseMarkers", () => {
   it("returns empty array for plain text", () => {

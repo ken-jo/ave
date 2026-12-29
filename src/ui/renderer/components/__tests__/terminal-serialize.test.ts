@@ -75,6 +75,16 @@ describe("what a host tab keeps of its terminal", () => {
     }
   });
 
+  it("keeps the colour of erased cells between visible runs and resets it for the following text", async () => {
+    const { snapshot, restored, original } = await kept("\x1b[31mA\x1b[44m\x1b[3X\x1b[3C\x1b[0mB");
+    expect(restored).toEqual(original);
+    const screen = terminal();
+    await written(screen, snapshot);
+    const line = screen.buffer.normal.getLine(0);
+    expect(line?.getCell(1)?.getBgColor()).toBe(4);
+    expect(line?.getCell(4)?.isBgDefault()).toBe(true);
+  });
+
   it("keeps a hyperlink's text, colours, wide characters and emoji where they were drawn", async () => {
     const { snapshot, restored, original } = await kept("\x1b]8;;https://example.test/\x07LINK\x1b]8;;\x07 \x1b[31m한국어\x1b[0m 😀 end\r\n", 20, 5);
     expect(original).toEqual(["LINK 한국어 😀 end"]);

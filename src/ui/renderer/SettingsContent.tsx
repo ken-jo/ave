@@ -184,6 +184,7 @@ export function SettingsContent({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [modifiedOnly, setModifiedOnly] = useState(false);
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
+  const filterStatus = useRef<HTMLParagraphElement>(null);
   const [filterCount, setFilterCount] = useState(0);
   const [editorActionFailed, setEditorActionFailed] = useState(false);
   const [editorReloadEpoch, setEditorReloadEpoch] = useState(0);
@@ -356,7 +357,9 @@ export function SettingsContent({
     // Panels mounting for the search commit many times in a row; rescanning the whole view after each commit repeats the
     // same work, so mutations within a frame share one rescan.
     let frame: number | undefined;
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((records) => {
+      // Announcing the count changes text inside the observed root, not the results.
+      if (records.every(({ target }) => filterStatus.current?.contains(target))) return;
       if (frame !== undefined) return;
       frame = requestAnimationFrame(() => { frame = undefined; applyFilter(); });
     });
@@ -416,7 +419,7 @@ export function SettingsContent({
       <Button type="button" size="sm" variant={modifiedOnly ? "default" : "outline"} aria-pressed={modifiedOnly}
         onClick={() => { setModifiedOnly(!modifiedOnly); setMobileDepth("detail"); }}>{t("settingsEditor.modifiedOnly")}</Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => { setEditorActionFailed(false); void api.openSettingsFile().then((result) => { if (!result.ok) setEditorActionFailed(true); }).catch(() => setEditorActionFailed(true)); }}>{t("settingsEditor.openFile")}</Button>
-      {filterActive && <p role="status" aria-live="polite" className="w-full text-micro text-muted-foreground">{filterCount === 0 ? t(modifiedOnly ? "settingsEditor.noModified" : "settingsContent.searchEmpty") : t("settingsEditor.filteredCount", { count: filterCount })}</p>}
+      {filterActive && <p ref={filterStatus} role="status" aria-live="polite" className="w-full text-micro text-muted-foreground">{filterCount === 0 ? t(modifiedOnly ? "settingsEditor.noModified" : "settingsContent.searchEmpty") : t("settingsEditor.filteredCount", { count: filterCount })}</p>}
       {editorActionFailed && <p role="alert" className="w-full text-micro text-destructive">{t("settingsEditor.actionFailed")}</p>}
     </div>
     <Tabs

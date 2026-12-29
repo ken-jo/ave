@@ -261,12 +261,14 @@ class TextSerializer {
     this.bytes += utf8Bytes(text);
   }
 
-  private diffStyle(cell: IBufferCell, oldCell: IBufferCell): number[] {
-    const sgr: number[] = [];
-    const fgChanged = !equalFg(cell, oldCell);
+  private diffStyle(cell: IBufferCell, oldCell: IBufferCell, empty: boolean): number[] | undefined {
     const bgChanged = !equalBg(cell, oldCell);
+    // An empty cell only draws its background, including the trailing blanks of each line.
+    if (empty && !bgChanged) return;
+    const fgChanged = !equalFg(cell, oldCell);
     const flagsChanged = !equalFlags(cell, oldCell);
-    if (!fgChanged && !bgChanged && !flagsChanged) return sgr;
+    if (!fgChanged && !bgChanged && !flagsChanged) return;
+    const sgr: number[] = [];
     if (isAttributeDefault(cell)) {
       if (!isAttributeDefault(oldCell)) sgr.push(0);
       return sgr;
@@ -307,12 +309,12 @@ class TextSerializer {
 
   private nextCell(cell: IBufferCell, row: number, col: number): void {
     // A zero-width cell is the placeholder after a wide character.
-    if (cell.getWidth() === 0) return;
-    const isEmptyCell = cell.getChars() === "";
-    const sgr = this.diffStyle(cell, this.cursorStyle);
-    // An empty cell's style counts as changed only with its background: its foreground is never drawn.
-    const styleChanged = isEmptyCell ? !equalBg(this.cursorStyle, cell) : sgr.length > 0;
-    if (styleChanged) {
+    const width = cell.getWidth();
+    if (width === 0) return;
+    const chars = cell.getChars();
+    const isEmptyCell = chars === "";
+    const sgr = this.diffStyle(cell, this.cursorStyle, isEmptyCell);
+    if (sgr && (isEmptyCell || sgr.length > 0)) {
       this.skipNullCells();
       this.lastContentRow = row;
       this.add(`\x1b[${sgr.join(";")}m`);
@@ -324,7 +326,7 @@ class TextSerializer {
       }
     }
     if (isEmptyCell) {
-      this.nullCellCount += cell.getWidth();
+      this.nullCellCount += width;
       return;
     }
     this.skipNullCells();
@@ -335,7 +337,7 @@ class TextSerializer {
       if (opened !== null) this.add(opened);
       this.openLinkId = opened === null ? 0 : link;
     }
-    this.add(cell.getChars());
+    this.add(chars);
     this.lastContentRow = row;
   }
 
