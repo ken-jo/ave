@@ -186,7 +186,7 @@ type PanelToast =
 export function MemorySearchPanel({ api, project, defaultProject, onStartConversation, onOpenSession, initialQuery, onAskAveToFix }: MemorySearchPanelProps) {
   const { t, locale } = useTranslation();
   const [tab, setTab] = useState("notes");
-  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, sessionGap, sessionsLoading, retrySessions, loading, refresh } = useMemorySearch(api, project, { sessionsVisible: tab === "sessions" });
+  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, sessionGap, sessionsLoading, sessionsDelayed, retrySessions, loading, refresh } = useMemorySearch(api, project, { sessionsVisible: tab === "sessions" });
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<PanelToast | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -585,8 +585,8 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             )}
             <ScrollArea className="h-full pr-2">
               <div className="flex flex-col gap-2 p-3">
-                <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={query.trim() ? sessionResults.length : undefined} onRetry={retrySessions} />
-                {sessionsLoading ? (
+                <ConversationSearchStatus loading={sessionsLoading} delayed={sessionsDelayed} gap={sessionGap} found={query.trim() ? sessionResults.length : undefined} onRetry={retrySessions} />
+                {sessionsDelayed ? null : sessionsLoading ? (
                   <p className="py-4 text-micro text-muted-foreground">{t("memorySearchPanel.searching")}</p>
                 ) : sessionGap ? null : sessionResults.length === 0 ? (
                   <EmptyState className="px-0 py-4" title={query === "" ? t("memorySearchPanel.noSessionsEmpty") : t("memorySearchPanel.noResults")} />

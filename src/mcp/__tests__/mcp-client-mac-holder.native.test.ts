@@ -118,7 +118,7 @@ describe.runIf(MAC_HOLDER_ROUTE)("an MCP stdio server on macOS's holder route (n
     const dependencies = join(project, "node_modules");
     mkdirSync(dependencies, { recursive: true });
     for (let i = 0; i < 17_000; i++) writeFileSync(join(dependencies, String(i)), "");
-    const receipt = prepareMcpAccess({ sites: [], deniedSites: [], folders: [project] }, "a", "a", "");
+    const receipt = await prepareMcpAccess({ sites: [], deniedSites: [], folders: [project] }, "a", "a", "");
     const access = await openMcpAccess(receipt, () => {});
     const marker = join(access.home, ".cache", "uv", "sdists-v11", ".git");
     const secret = join(root, "ave-home", "secrets", "token");

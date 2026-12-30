@@ -8,8 +8,8 @@ import { aveHome } from "../shared/ave-home.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { MCP_ACCESS_AVE_HOME, MCP_ACCESS_FOLDER_MISSING } from "../shared/mcp-error-code.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
-import { routeLocality } from "../shared/local-path-io.js";
-import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
+import { inspectUnlinkedLocalPaths, routeLocality, withLocalityDecision } from "../shared/local-path-io.js";
+import { withWindowsPathInspection, withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import type { McpAccessScope } from "./types.js";
 
@@ -53,8 +53,8 @@ function existingPath(path: string): string {
   }
 }
 
-function folderPath(path: string): string {
-  if (!isAbsolute(path) || routeLocality(path) !== "local") throw invalid();
+function localFolderPath(path: string): string {
+  if (!isAbsolute(path)) throw invalid();
   const candidate = resolve(path);
   const physical = existingPath(candidate);
   const home = realpathSync.native(aveHome());
@@ -74,15 +74,29 @@ export interface McpAccessReceipt {
   readonly pins: readonly string[];
 }
 
-export function prepareMcpAccess(
+export async function prepareMcpAccess(
   scope: McpAccessScope, trust: string, definition: string, installation: string, previous?: McpAccessReceipt,
-): McpAccessReceipt {
+): Promise<McpAccessReceipt> {
   if (!isMcpAccessScope(scope)) throw invalid();
-  const folders = withWindowsRuntimePathFacts(() => [...new Set(scope.folders.map(folderPath))].sort());
+  const sites = siteNames(scope.sites);
+  const deniedSites = siteNames(scope.deniedSites);
+  const requested = [...new Set(scope.folders)];
+  const pins = new Map<string, string>();
+  if (requested.length) {
+    const checked = await withWindowsPathInspection(() => inspectUnlinkedLocalPaths(requested, path => {
+      const folder = localFolderPath(path);
+      return { folder, pin: directoryPin(folder) };
+    }));
+    for (const check of checked) {
+      if (!check) throw invalid();
+      pins.set(check.folder, check.pin);
+    }
+  }
+  const ordered = [...pins].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   return { trust, definition, installation,
     key: previous?.definition === definition && previous.installation === installation ? previous.key : randomBytes(16).toString("hex"),
-    scope: { sites: siteNames(scope.sites), deniedSites: siteNames(scope.deniedSites), folders },
-    pins: folders.map(directoryPin) };
+    scope: { sites, deniedSites, folders: ordered.map(([folder]) => folder) },
+    pins: ordered.map(([, pin]) => pin) };
 }
 
 export function readMcpAccess(stored: string | null): McpAccessReceipt | undefined {
@@ -94,13 +108,16 @@ export function readMcpAccess(stored: string | null): McpAccessReceipt | undefin
   return receipt;
 }
 
-function folderIsCurrent(receipt: McpAccessReceipt, path: string, index: number): boolean {
-  try { return folderPath(path) === path && directoryPin(path) === receipt.pins[index]; }
+function localFolderIsCurrent(receipt: McpAccessReceipt, path: string, index: number): boolean {
+  try { return localFolderPath(path) === path && directoryPin(path) === receipt.pins[index]; }
   catch { return false; }
 }
 
-export function unavailableMcpFolders(receipt: McpAccessReceipt): readonly string[] | undefined {
-  const folders = withWindowsRuntimePathFacts(() => receipt.scope.folders.filter((path, index) => !folderIsCurrent(receipt, path, index)));
+export async function unavailableMcpFolders(receipt: McpAccessReceipt): Promise<readonly string[] | undefined> {
+  if (!receipt.scope.folders.length) return;
+  const checked = await withWindowsPathInspection(() => inspectUnlinkedLocalPaths(receipt.scope.folders,
+    (path, index) => localFolderIsCurrent(receipt, path, index)));
+  const folders = receipt.scope.folders.filter((_, index) => !checked[index]);
   return folders.length > 0 ? folders : undefined;
 }
 
@@ -134,10 +151,12 @@ export async function openMcpAccess(receipt: McpAccessReceipt, onBlocked: (host:
   assertParents();
   const home = await profiles.childDir(`${receipt.key}/home`, { assertStillValid: assertParents });
   const pin = directoryPin(home);
-  const assertCurrent = () => withWindowsRuntimePathFacts(() => {
-    if (directoryPin(home) !== pin || receipt.scope.folders.some((path, index) => !folderIsCurrent(receipt, path, index))) throw invalid();
-  });
-  assertCurrent();
+  if (await unavailableMcpFolders(receipt) || directoryPin(home) !== pin) throw invalid();
+  // Keep this fresh, synchronous decision adjacent to native creation. No inspection grants authority.
+  const assertCurrent = () => withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
+    if (directoryPin(home) !== pin || receipt.scope.folders.some((path, index) =>
+      routeLocality(path) !== "local" || !localFolderIsCurrent(receipt, path, index))) throw invalid();
+  }));
   if (process.platform === "darwin") seedUvCacheMarker(home);
   return { home, scope: receipt.scope, assertCurrent, onBlocked };
 }

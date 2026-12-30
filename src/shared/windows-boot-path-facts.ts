@@ -1,10 +1,13 @@
 /// <reference lib="es2024.sharedmemory" />
-import { existsSync } from "node:fs";
+import { createDriveSessions, windowsDriveSessionStats } from "./windows-paths/drive-sessions.js";
+import { existsSync, fstatSync } from "node:fs";
+import { assertConfigurationIdentity, openConfigurationRead, type ConfigurationFileIdentity, type OpenConfigurationRead } from "./windows-paths/configuration-read.js";
 import { join } from "node:path";
 import { getRuntimePaths } from "../main/runtime-paths.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
 import { toUSVString } from "node:util";
+import { isUint8Array } from "node:util/types";
 import { isWindowsHelperReplyOverflow, isWindowsPathKindHelperUnavailable, WindowsHelperReplyOverflowError, windowsPathKindHelperUnavailable } from "./windows-paths/path-kind-errors.js";
 import { raceWithAbort } from "./abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -328,6 +331,13 @@ class WindowsBootPathFactsSession {
       this.driveInspections--;
       if (!this.driveInspections) this.queue = idleQueue;
     }
+  }
+
+  configurationTransport(): MessagePort | undefined {
+    if (!this.assertInspection || !this.connection) return undefined;
+    this.assertInspection();
+    if (!this.active || this.workerFailed || this.cleanupFailed || this.refused) throw requestFailure({ kind: "framing" });
+    return this.connection.port;
   }
 
   get exhaustedDriveIds(): boolean {
@@ -791,7 +801,7 @@ export async function _retireWindowsRuntimePathFactsForTest(signal: AbortSignal)
 export async function stopWindowsRuntimePathFacts(signal: AbortSignal): Promise<void> {
   runtimePathFactsClosed = true;
   retireWindowsDesktopPathFacts();
-  const results = await Promise.allSettled([runtimePathFacts?.close(signal), stopWindowsDriveSession(signal),
+  const results = await Promise.allSettled([runtimePathFacts?.close(signal), drives.stopWindowsDriveSession(signal),
     ...Array.from(activeInspections, inspection => raceWithAbort(inspection.close(), signal)),
     desktopRetirement && raceWithAbort(desktopRetirement.session.drainDesktop(desktopRetirement.released), signal)]);
   for (const result of results) if (result.status === "rejected") throw result.reason;
@@ -799,6 +809,8 @@ export async function stopWindowsRuntimePathFacts(signal: AbortSignal): Promise<
 
 /** A request owns its asynchronous observations. Never install its worker as a synchronous pin scope. */
 interface PathInspectionOptions {
+  /** Borrow only an active inventory session. Independently cancellable work keeps an isolated channel. */
+  readonly reuseInventory?: boolean;
   readonly signal?: AbortSignal;
   readonly assertCurrent?: () => void;
   readonly entry?: string;
@@ -810,21 +822,27 @@ class PathInspection {
   readonly entry: string | undefined;
   private retirement?: Promise<void>;
   private facts?: WindowsBootPathFactsSession;
-  private drive?: DriveSession;
-  private driveFailed = false;
+  private readonly inventory?: WindowsBootPathFactsSession;
+  private drive?: InstanceType<typeof drives.DriveInspection>;
 
   constructor(private readonly options: PathInspectionOptions) {
     const signals = [this.controller.signal];
     if (options.signal) signals.push(options.signal);
     const parent = inspections.getStore();
     if (parent) signals.push(parent.signal);
+    if (options.reuseInventory && !options.signal && !options.entry) {
+      const session = parent ? parent.paths() : bootPathFacts.getStore();
+      if (session?.active) this.inventory = session;
+    }
     this.signal = AbortSignal.any(signals);
     this.entry = options.entry ?? getWindowsPathFactsWorkerEntry();
   }
 
   readonly assertCurrent = (): void => {
     this.signal.throwIfAborted();
-    if (runtimePathFactsClosed) throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
+    if (runtimePathFactsClosed || this.inventory?.active === false) {
+      throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
+    }
     try { this.options.assertCurrent?.(); }
     catch (error) {
       this.controller.abort(error);
@@ -834,38 +852,23 @@ class PathInspection {
 
   paths(): WindowsBootPathFactsSession | undefined {
     this.assertCurrent();
+    if (this.inventory) return this.inventory;
     if (!this.entry) return undefined;
     this.facts ??= new WindowsBootPathFactsSession(this.entry, undefined, false, false, false, this.assertCurrent);
     return this.facts;
   }
 
-  async inspectDrive(executable: string, image: string, drive: string, waitMs: number, signal: AbortSignal) {
-    this.assertCurrent();
-    if (!this.entry || this.driveFailed) return { kind: "retired" } as const;
-    this.drive ??= takeInspectionDrive(this.entry, executable, image);
-    const current = this.drive;
-    if (current.image !== image || current.executable !== executable) {
-      this.driveFailed = true;
-      return { kind: "identity-changed" } as const;
-    }
-    let result: WindowsBootPathFactsResult;
-    try { result = await current.transport.inspectDrive(executable, drive, waitMs, signal, this.assertCurrent); }
-    catch (error) { result = driveFault(error); }
-    this.assertCurrent();
-    signal.throwIfAborted();
-    if (result.kind !== "facts" && result.kind !== "native-refusal" && !this.driveFailed) {
-      this.driveFailed = true;
-      driveFaults++;
-    }
-    return result;
+  inspectDrive(executable: string, image: string, drive: string, waitMs: number, signal: AbortSignal) {
+    this.drive ??= new drives.DriveInspection(this.entry, this.assertCurrent);
+    return this.drive.inspectDrive(executable, image, drive, waitMs, signal);
   }
 
   close(reuseDrive = false): Promise<void> {
     if (this.retirement) return this.retirement;
-    if (reuseDrive && !this.signal.aborted && !this.driveFailed && this.drive && returnInspectionDrive(this.drive)) this.drive = undefined;
+    const reusable = reuseDrive && !this.signal.aborted;
     this.controller.abort();
     const deadline = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
-    this.retirement = Promise.allSettled([this.facts?.close(deadline), this.drive?.transport.close(deadline)]).then(results => {
+    this.retirement = Promise.allSettled([this.facts?.close(deadline), this.drive?.release(reusable, deadline)]).then(results => {
       for (const result of results) if (result.status === "rejected") throw result.reason;
     });
     return this.retirement;
@@ -899,6 +902,58 @@ export async function withWindowsPathInspection<T>(work: () => Promise<T>, optio
   return result;
 }
 
+/** Send only to the request's private worker. Shared boot, desktop and admission workers never queue behind file IO. */
+export async function readWindowsInspectionConfiguration(path: string, facts: ConfigurationFileIdentity): Promise<OpenConfigurationRead> {
+  const owner = inspections.getStore();
+  const transport = owner?.paths()?.configurationTransport();
+  const { volumeSerialNumber, fileIndex, changeTime } = facts;
+  const expected = { volumeSerialNumber, fileIndex, changeTime };
+  const duration = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+  const deadline = performance.now() + duration;
+  const timeout = AbortSignal.timeout(duration);
+  const signal = owner ? AbortSignal.any([owner.signal, timeout]) : timeout;
+  const pending = transport
+    ? requestConfigurationRead(transport, path, expected, deadline)
+    : openConfigurationRead(path, expected, deadline);
+  try {
+    const read = await raceWithAbort(pending, signal);
+    owner?.assertCurrent();
+    if (performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
+    const opened = fstatSync(read.handle.fd, { bigint: true });
+    assertConfigurationIdentity(opened, expected);
+    if (!isUint8Array(read.bytes) || BigInt(read.bytes.byteLength) !== opened.size) throw requestFailure({ kind: "framing" });
+    return read;
+  } catch (error) {
+    // The operation owns the descriptor until transfer. A late reply can never return bytes or leak a handle.
+    void pending.then(read => read.handle.close()).catch(() => {});
+    throw error;
+  }
+}
+
+function requestConfigurationRead(transport: MessagePort, path: string, expected: ConfigurationFileIdentity,
+  deadline: number): Promise<OpenConfigurationRead> {
+  return new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel();
+    const failed = () => reject(requestFailure({ kind: "framing" }));
+    port1.once("close", failed);
+    port1.once("messageerror", failed);
+    port1.once("message", (value: OpenConfigurationRead | { error: string; code?: string }) => {
+      port1.off("close", failed);
+      port1.close();
+      if (!value || typeof value !== "object") return failed();
+      if ("error" in value) reject(Object.assign(new Error(value.error), { code: value.code }));
+      else resolve(value);
+    });
+    try {
+      transport.postMessage({ operation: "read-configuration", path, expected, deadline, reply: port2 } satisfies WindowsBootPathFactsCommand, [port2]);
+    } catch (error) {
+      port1.close();
+      port2.close();
+      reject(error);
+    }
+  });
+}
+
 export function windowsPathInspectionSignal(): AbortSignal | undefined {
   const inspection = inspections.getStore();
   inspection?.assertCurrent();
@@ -908,7 +963,7 @@ export function windowsPathInspectionSignal(): AbortSignal | undefined {
 export function windowsDriveInspectionEntry(): string | undefined {
   const inspection = inspections.getStore();
   if (!inspection) return windowsDriveSessionEntry();
-  return driveClosed || driveFaults >= WINDOWS_DRIVE_FAULT_LIMIT || driveRetirement ? undefined : inspection.entry;
+  return drives.canInspect() ? inspection.entry : undefined;
 }
 
 class WindowsPinScope {
@@ -1032,144 +1087,20 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify, onSpawnTiming, pinDeadline);
 }
 
-const WINDOWS_DRIVE_FAULT_LIMIT = 3;
+const drives = createDriveSessions({
+  open: entry => new WindowsBootPathFactsSession(entry, undefined, false, true),
+  entry: getWindowsPathFactsWorkerEntry,
+  bootActive: () => !!bootPathFacts.getStore()?.active,
+  onIdle: expire => inspections.exit(() => setTimeout(expire, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref()),
+});
 
-let driveScope: { faults: number; replaced: boolean } | undefined;
-interface DriveSession {
-  readonly entry: string;
-  readonly transport: WindowsBootPathFactsSession;
-  readonly image: string;
-  readonly executable: string;
-}
-let driveSession: DriveSession | undefined;
-let driveRetirement: Promise<void> | undefined;
-let driveIdle: NodeJS.Timeout | undefined;
-let driveClosed = false;
-let driveFaults = 0;
-
-export const windowsDriveSessionStats = { requests: 0, discardedFaults: 0, starts: 0 };
-
-export function createWindowsDriveOperation() {
-  const operation = { faults: 0, replaced: false };
-  return <T>(check: () => T): T => {
-    if (process.platform !== "win32") return check();
-    const previous = driveScope;
-    driveScope = operation;
-    try {
-      return check();
-    } finally {
-      driveScope = previous;
-    }
-  };
-}
-
-// Every drive query asks the helper afresh; after boot, a query outside an operation is an operation of its own.
-export function windowsDriveSessionEntry(): string | undefined {
-  if (!driveScope && bootPathFacts.getStore()?.active) return undefined;
-  if ((driveScope?.faults ?? 0) >= 2 || driveFaults >= WINDOWS_DRIVE_FAULT_LIMIT || driveClosed || driveRetirement
-    || (!driveSession && driveScope?.replaced === true)) return undefined;
-  return getWindowsPathFactsWorkerEntry();
-}
-
-export function retireWindowsDriveSession(signal?: AbortSignal): void {
-  clearTimeout(driveIdle);
-  const session = driveSession;
-  if (!session) return;
-  driveSession = undefined;
-  driveRetirement = session.transport.close(signal);
-  // Shutdown can observe a failed retirement even after background cleanup has finished.
-  void driveRetirement.then(() => {
-    driveRetirement = undefined;
-  }, () => {
-    driveClosed = true;
-    console.warn("Windows drive classifier teardown could not be confirmed");
-  });
-}
-
-async function stopWindowsDriveSession(signal: AbortSignal): Promise<void> {
-  driveClosed = true;
-  retireWindowsDriveSession(signal);
-  if (driveRetirement) await raceWithAbort(driveRetirement, signal);
-}
-
-// Only the verified, idle process may cross a request boundary. Remove it from the
-// global slot for the entire inspection. Neither evidence nor the request owner is retained.
-function takeInspectionDrive(entry: string, executable: string, image: string): DriveSession {
-  const idle = driveSession;
-  if (idle?.entry === entry && idle.image === image && idle.executable === executable && idle.transport.idleDrive) {
-    clearTimeout(driveIdle);
-    driveSession = undefined;
-    return idle;
-  }
-  return { entry, image, executable, transport: new WindowsBootPathFactsSession(entry, undefined, false, true) };
-}
-
-function returnInspectionDrive(session: DriveSession): boolean {
-  if (driveSession || driveClosed || driveRetirement || !session.transport.idleDrive) return false;
-  driveSession = session;
-  armDriveRetirement();
-  return true;
-}
-
-function armDriveRetirement(): void {
-  clearTimeout(driveIdle);
-  driveIdle = inspections.exit(() => setTimeout(retireWindowsDriveSession, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref());
-}
-
-function driveTransport(entry: string, executable: string, image: string) {
-  if (driveSession && (driveSession.entry !== entry || driveSession.image !== image || driveSession.executable !== executable)) {
-    return { kind: "identity-changed" } as const;
-  }
-  if (driveSession?.transport.exhaustedDriveIds) return { kind: "retired" } as const;
-  if (!driveSession) {
-    if (driveScope?.faults) driveScope.replaced = true;
-    driveSession = { entry, image, executable, transport: new WindowsBootPathFactsSession(entry, undefined, false, true) };
-  }
-  return driveSession.transport;
-}
-
-function driveFault(error: unknown): WindowsBootPathFactsFailure {
-  return { kind: (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT" ? "timeout" : "framing" };
-}
-
-function completeDriveRequest(result: ReturnType<WindowsBootPathFactsSession["readDrive"]>) {
-  if (result.kind === "facts" || result.kind === "native-refusal" || result.kind === "not-ready") {
-    armDriveRetirement();
-  } else {
-    driveFaults++;
-    if (driveScope) driveScope.faults++;
-  }
-  return result;
-}
-
-export function readWindowsDriveSession(entry: string, executable: string, image: string, drive: string, waitMs: number) {
-  const transport = driveTransport(entry, executable, image);
-  if ("kind" in transport) return transport;
-  try { return completeDriveRequest(transport.readDrive(executable, drive, waitMs)); }
-  catch (error) { return completeDriveRequest(driveFault(error)); }
-}
+export const { createWindowsDriveOperation, windowsDriveSessionEntry, retireWindowsDriveSession, readWindowsDriveSession } = drives;
+export { windowsDriveSessionStats, recordDiscardedWindowsDriveFault } from "./windows-paths/drive-sessions.js";
 
 export async function inspectWindowsDriveSession(entry: string, executable: string, image: string, drive: string,
   waitMs: number, signal: AbortSignal) {
   signal.throwIfAborted();
   const inspection = inspections.getStore();
   if (inspection) return inspection.inspectDrive(executable, image, drive, waitMs, signal);
-  const transport = driveTransport(entry, executable, image);
-  if ("kind" in transport) {
-    retireWindowsDriveSession();
-    return transport;
-  }
-  clearTimeout(driveIdle);
-  let result: WindowsBootPathFactsResult;
-  try { result = await transport.inspectDrive(executable, drive, waitMs, signal); }
-  catch (error) { result = driveFault(error); }
-  if (driveSession?.transport !== transport) return { kind: "retired" } as const;
-  if (result.kind !== "facts" && result.kind !== "native-refusal") retireWindowsDriveSession();
-  signal.throwIfAborted();
-  return completeDriveRequest(result);
-}
-
-export function recordDiscardedWindowsDriveFault(kind: WindowsBootPathFactsFailure["kind"]): void {
-  windowsDriveSessionStats.discardedFaults++;
-  console.warn("Windows drive classifier recovered via a fresh one-shot query", kind);
+  return drives.inspectWindowsDriveSession(entry, executable, image, drive, waitMs, signal);
 }

@@ -14,6 +14,7 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import * as authority from "../../shared/ave-home-authority.js";
+import * as folderAccess from "../stdio-access.js";
 import {
   dropExtensionStart, getTrustedWindowsRetry, listPendingExtensionStarts, mcpStdioStartKey,
   settlePendingExtensionStarts, TrustedWindowsDesktopRequiredError, trustedWindowsDesktopOwner,
@@ -1090,6 +1091,32 @@ it("refuses a bundled access retry if Settings loses its local owner while the t
     expect(disconnect).not.toHaveBeenCalled();
   } finally {
     writer.mockRestore();
+    await manager.disconnectAll();
+  }
+});
+
+it("does not show a bundled grant revoked while Settings is checking its folders", async () => {
+  const { manager, projection, trust, reconnect } = await browserAccessFixture("browser-revoked");
+  const folder = join(realpathSync.native(root), "browser-downloads");
+  mkdirSync(folder);
+  const inspect = vi.spyOn(folderAccess, "unavailableMcpFolders");
+  try {
+    await reconnect();
+    const review = (await manager.getManagementState()).servers[projection.serverId];
+    const result = await manager.startServer(projection.serverId, review.fingerprint, {
+      mode: "on", accessRevision: review.accessRevision,
+      access: { sites: [], deniedSites: [], folders: [folder] },
+    }, () => true);
+    if (result.pending) await reconnect();
+    inspect.mockImplementationOnce(async () => {
+      await trust.revoke(projection);
+      return undefined;
+    });
+    const snapshot = await manager.getManagementState();
+    expect(trust.isApproved(projection)).toBe(false);
+    expect(snapshot.servers[projection.serverId]).toBeUndefined();
+  } finally {
+    inspect.mockRestore();
     await manager.disconnectAll();
   }
 });

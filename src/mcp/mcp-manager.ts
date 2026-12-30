@@ -2591,7 +2591,7 @@ export class McpManager {
           : stdioRoute(config.sandboxEnabled, trusted);
       servers[config.id] = { fingerprint, trusted, ...(route ? {
         route, image, accessRevision: sha256Hex(stored ?? ""), inheritedSites: workerEgressAllowedDomains(undefined),
-        ...(scope && scope.trust === expected ? { access: scope.scope, unavailableFolders: unavailableMcpFolders(scope) } : {}),
+        ...(scope && scope.trust === expected ? { access: scope.scope, unavailableFolders: await unavailableMcpFolders(scope) } : {}),
         blockedSites: this.blockedSites.get(config.id),
       } : {}),
         arguments: (config.args ?? []).map((argument) => secrets.some((secret) => containsStoredCredential(argument, secret)) ? "[redacted]" : argument),
@@ -2611,9 +2611,16 @@ export class McpManager {
       const definition = review.projection.config;
       const fingerprint = bundledAccessFingerprint(review.projection);
       const access = readMcpAccess(scope ?? null);
+      const reviewed = access?.trust === bundledAccessIdentity(review.projection) ? access : undefined;
+      let unavailableFolders: readonly string[] | undefined;
+      if (reviewed?.scope.folders.length) {
+        unavailableFolders = await unavailableMcpFolders(reviewed);
+        if (this.bundledAccessReviews.get(stableId) !== review || review.current?.() === false
+          || !review.trust.isApproved(review.projection) || review.trust.access(review.projection) !== scope) continue;
+      }
       servers[config.id] = { fingerprint, trusted: true, accessRevision: sha256Hex(scope ?? ""),
         inheritedSites: workerEgressAllowedDomains(undefined), blockedSites: this.blockedSites.get(stableId),
-        ...(access?.trust === bundledAccessIdentity(review.projection) ? { access: access.scope, unavailableFolders: unavailableMcpFolders(access) } : {}),
+        ...(reviewed ? { access: reviewed.scope, unavailableFolders } : {}),
         arguments: (definition.args ?? []).map(argument => secrets.some(secret => containsStoredCredential(argument, secret)) ? "[redacted]" : argument),
         argumentCount: definition.args?.length ?? 0, environmentKeys: Object.keys(definition.env ?? {}) };
     }
@@ -2654,7 +2661,7 @@ export class McpManager {
         if (change.mode === "on" && change.access) {
           if (change.accessRevision !== sha256Hex(oldTrust ?? "")) throw new Error("mcp-trust-stale: Server access changed");
           const installed = await verifyInstalledMcpFiles(aveHome(), serverId, selection ? found : undefined, this.configPath, selection);
-          access = prepareMcpAccess(change.access, trust, definitionFingerprint, installed?.digest ?? "", previousAccess);
+          access = await prepareMcpAccess(change.access, trust, definitionFingerprint, installed?.digest ?? "", previousAccess);
         }
         const changes = new Map<string, string>();
         if (selection && found.apiKey && next.sandboxEnabled !== found.sandboxEnabled) changes.set(serverApiKeySecretId(serverId), found.apiKey);
@@ -2742,12 +2749,13 @@ export class McpManager {
         throw new Error("mcp-trust-stale: Bundled server access changed");
       }
       const identity = bundledAccessIdentity(projection);
-      const access = prepareMcpAccess(change.access, identity, identity, "", readMcpAccess(previous ?? null));
+      const access = await prepareMcpAccess(change.access, identity, identity, "", readMcpAccess(previous ?? null));
       this.admitConfigEffect();
       await trust.setAccess(projection, JSON.stringify(access), () => {
         requireLocalOwner(owner);
         this.admitConfigEffect();
-        return review.current?.() !== false && trust.isApproved(projection) && trust.access(projection) === previous
+        return this.bundledAccessReviews.get(stableId) === review && this.bundledCredentialSources.get(bundled.packageRef.kind) === source
+          && review.current?.() !== false && trust.isApproved(projection) && trust.access(projection) === previous
           && fingerprint === bundledAccessFingerprint(projection)
           && this.governance.isRuntimeApprovalAdmitted(projection.approval);
       });

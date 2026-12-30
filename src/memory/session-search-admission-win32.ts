@@ -30,12 +30,20 @@ export class WindowsSearchAdmission {
     this.deliver(this.waiting, inactive, inactive);
   }
 
+  private readBatch(): Set<SearchIndexWork> {
+    const current = this.active;
+    return current?.revision !== undefined && !this.waiting.size && current.revision === this.revision()
+      ? current.batch : this.waiting;
+  }
+
+  canJoinRead(): boolean {
+    return this.readBatch() !== this.waiting;
+  }
+
   enqueue(work: SearchIndexWork, read?: Read): void {
     // Removing the last waiter does not cancel a native start or make its eventual
     // answer reusable. A replacement can still join until that start finishes.
-    const current = this.active;
-    const batch = read && current?.revision !== undefined && !this.waiting.size && current.revision === this.revision()
-      ? current.batch : this.waiting;
+    const batch = read ? this.readBatch() : this.waiting;
     const signal = read?.signal;
     if (signal) {
       const cancel = () => {

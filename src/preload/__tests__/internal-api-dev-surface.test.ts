@@ -11,6 +11,19 @@ afterEach(() => {
   invoke.mockReset();
 });
 
+it("keeps ordinary search arguments and forwards only the explicit edit intent", async () => {
+  const api = buildInternalApiSurface();
+  const options = { projectRoot: "C:\\project", projectName: "project" };
+  await api.memorySearchSessions("ordinary");
+  await api.memorySearchSessions("scoped", options);
+  await api.memorySearchSessions("newer", options, "join");
+  expect(invoke.mock.calls).toEqual([
+    [CHANNELS.memory.sessionsSearch, "ordinary"],
+    [CHANNELS.memory.sessionsSearch, "scoped", options],
+    [CHANNELS.memory.sessionsSearch, "newer", options, "join"],
+  ]);
+});
+
 describe("dev preload surface: IPC round-trip bench", () => {
   it("omits perfNoop outside the E2E runtime", () => {
     vi.stubEnv("AVE_E2E", "");

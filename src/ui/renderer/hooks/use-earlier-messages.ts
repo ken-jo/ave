@@ -16,7 +16,7 @@ export interface HistoryPageOptions {
 export interface EarlierMessages {
   status: "ready" | "loading" | "failed";
   subscribe?(listener: () => void): () => void;
-  load(canApply?: (applying?: boolean) => boolean, firstMounted?: () => ChatEntry | undefined): Promise<void>;
+  load(canApply?: (applying?: boolean) => boolean, mountedEdge?: (direction: Direction) => ChatEntry | undefined): Promise<void>;
   latest?(): void;
 }
 
@@ -143,7 +143,7 @@ export function useEarlierMessages(
           return () => { listeners.delete(listener); };
         },
         ...(direction === "later" && { latest }),
-        async load(canApply, firstMounted) {
+        async load(canApply, mountedEdge) {
           if (!attached.current || current.current !== state || state.loading || protectedRows() || canApply?.() === false) return;
           const pending: Reader = { window, loading: direction };
           current.current = pending;
@@ -155,7 +155,7 @@ export function useEarlierMessages(
             // A non-paged response may be a fresh latest page. Never insert it here.
             if (history.ok && history.historyPage && history.messages.length) {
               const next = moveHistory(window, direction, history.historyPage, historyToEntries(history.messages),
-                budget.available(ticket, window.sessionId), direction === "later" ? firstMounted?.() : undefined);
+                budget.available(ticket, window.sessionId), mountedEdge?.(direction));
               if (next) {
                 if (protectedRows() || canApply?.(true) === false) publish({ window });
                 else publish({ window: next });

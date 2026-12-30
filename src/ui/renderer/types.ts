@@ -813,7 +813,9 @@ export type AvePreloadApi = {
   memoryUpdateIndexIfUnchanged: (expectedContent: string, nextContent: string) => Promise<boolean>;
   memoryUpdateIndexSections: (sections: { urgentMemory?: string; references?: string }) => Promise<unknown>;
   memoryListSessions: (opts?: ProjectQueryOptions, intent?: "search") => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }>>;
-  memorySearchSessions: (q: string, opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }> | SessionSearchUnanswered>;
+  memorySearchSessions: (q: string, opts?: ProjectQueryOptions, intent?: "join") => Promise<
+    Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }> | SessionSearchUnanswered | { deferred: true }
+  >;
   memoryGetAgentsMd: () => Promise<import("../../shared/agents-md-contract.js").AgentsMdGetResult>;
   memoryUpdateAgentsMd: (baseline: string, content: string) => Promise<import("../../shared/agents-md-contract.js").AgentsMdSaveResult>;
   memoryGetUserPrefs: () => Promise<string>;

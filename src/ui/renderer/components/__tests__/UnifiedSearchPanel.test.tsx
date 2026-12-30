@@ -385,6 +385,44 @@ describe("UnifiedSearchPanel", () => {
     expect(screen.queryByText("대화 본문 검색")).toBeNull();
   });
 
+  it("marks a slow outstanding search once without a retry or a guessed failure", async () => {
+    vi.useFakeTimers();
+    const props = defaultProps();
+    const request = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    vi.mocked(props.api.memorySearchSessions).mockReturnValue(request.promise);
+    render(<UnifiedSearchPanel {...props} />);
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await pass(999);
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("대화를 아직 검색하고 있습니다.");
+    await pass(1);
+    expect(status.textContent).toContain("대화 검색이 길어지고 있습니다");
+    expect(status.parentElement?.querySelector("[data-loader]")).toBeTruthy();
+    await pass(37_000);
+    expect(props.api.memorySearchSessions).toHaveBeenCalledOnce();
+    expect(status.textContent).toContain("대화 검색이 길어지고 있습니다");
+    await act(async () => { request.resolve([{ sessionId: "late", matchedMessage: "뒤늦은 결과", timestamp: "2026-05-11T00:00:00.000Z" }]); });
+    expect(status.textContent).toBe("찾은 대화: 1개");
+    expect(status.parentElement?.querySelector("[data-loader]")).toBeNull();
+    expect(screen.getByText("뒤늦은 결과")).toBeTruthy();
+  });
+
+  it("withdraws a delayed status on edits and preserves the replacement's actual refusal", async () => {
+    vi.useFakeTimers();
+    const props = defaultProps();
+    const old = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    vi.mocked(props.api.memorySearchSessions).mockReturnValueOnce(old.promise).mockResolvedValueOnce({ unanswered: "off" });
+    const { rerender } = render(<UnifiedSearchPanel {...props} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.getByRole("status").textContent).toContain("대화 검색이 길어지고 있습니다");
+    rerender(<UnifiedSearchPanel {...props} query="다른 검색" />);
+    expect(screen.getByRole("status").textContent).toBe("대화를 아직 검색하고 있습니다.");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => { old.resolve([]); await vi.advanceTimersByTimeAsync(38_000); });
+    expect(screen.getByRole("status").textContent).toContain("색인이 꺼져");
+    expect(props.api.memorySearchSessions).toHaveBeenCalledTimes(2);
+  });
+
   it("adds late conversations below everything else, keeping the focused result and its place", async () => {
     const props = defaultProps();
     const conversations = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();

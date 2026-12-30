@@ -65,6 +65,8 @@ type OnAtomicFileStagedAsync = (identity: AtomicFileIdentity, path: string, befo
 /** Sees every whole-file write before it starts. It may refuse the write by throwing, or return a ticket to settle afterwards. */
 export type AtomicWriteGuard = (filePath: string, content: string | Uint8Array) => AtomicWriteTicket | undefined;
 export interface AsyncAtomicWriteTicket {
+  /** Recheck a suspended guard on the owner immediately before entering the write. */
+  beforeWrite?: () => void;
   committed: AtomicSideEffect;
   failed: AtomicSideEffect;
 }
@@ -153,7 +155,16 @@ export function guardAtomicWrite<T>(filePath: string, content: string | Uint8Arr
 export async function guardAtomicWriteAsync<T>(filePath: string, content: string | Uint8Array, write: () => Promise<T>): Promise<T> {
   boundWriteAdmission(filePath)?.();
   const pending = (asyncAtomicWriteGuard ?? atomicWriteGuard)?.(filePath, content);
-  const ticket = pending instanceof Promise ? await pending : pending;
+  const ticket: AsyncAtomicWriteTicket | undefined = pending instanceof Promise ? await pending : pending;
+  if (pending instanceof Promise) {
+    try {
+      boundWriteAdmission(filePath)?.();
+      ticket?.beforeWrite?.();
+    } catch (error) {
+      await ticket?.failed();
+      throw error;
+    }
+  }
   if (!ticket) return write();
   let result: T;
   try {

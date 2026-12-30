@@ -101,16 +101,36 @@ describe("queued session index repair", () => {
     const store = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: refresh });
     try {
       const stop = new AbortController();
+      expect(store.canJoinSearchAdmission()).toBe(false);
       const first = store.searchSessionsIncludingHistory("unrelated", {}, stop.signal);
       stop.abort();
+      expect(store.canJoinSearchAdmission()).toBe(true);
       const latest = store.searchSessionsIncludingHistory("early archived");
       // The superseded IPC must release its input even if the launcher never responds.
       expect(await first).toEqual({ unanswered: "busy" });
       held.resolve(current);
       expect(await latest).toHaveLength(1);
+      expect(store.canJoinSearchAdmission()).toBe(false);
       expect(refresh).toHaveBeenCalledOnce();
       expect(await store.searchSessionsIncludingHistory("early archived")).toEqual({ unanswered: "unavailable" });
       expect(refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      store.closeSearchIndex();
+    }
+  });
+
+  it.each([true, false])("does not lend a closed boot answer or admit an edit across a queued write (boot=%s)", async bootQuery => {
+    const held = deferred<() => SessionSearchIndexPolicy>();
+    const store = new WindowsSessionRepository({ aveDir: makeDir(), refreshSearchIndexPolicy: () => held.promise });
+    try {
+      const first = store.searchSessionsWithCurrentPolicy("first", {}, undefined, undefined, bootQuery ? Symbol() : undefined);
+      expect(store.canJoinSearchAdmission()).toBe(!bootQuery);
+      await store.saveSession(sessionId, [{ role: "user", content: "latest" }]);
+      expect(store.canJoinSearchAdmission()).toBe(false);
+      held.resolve(current);
+      await first;
+      await store.searchIndexIdle();
+      expect(store.canJoinSearchAdmission()).toBe(false);
     } finally {
       store.closeSearchIndex();
     }

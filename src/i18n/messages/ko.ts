@@ -7873,6 +7873,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "unifiedSearchPanel.noItems": "검색할 항목이 없습니다.",
   "unifiedSearchPanel.searching": "검색 중",
   "conversationSearch.searching": "대화를 아직 검색하고 있습니다.",
+  "conversationSearch.waiting": "대화 검색이 길어지고 있습니다. 기다리는 동안 검색어를 바꿀 수 있습니다.",
   "conversationSearch.found": "찾은 대화: {count}개",
   "conversationSearch.foundAtLeast": "찾은 대화: {count}개 이상",
   "conversationSearch.goTo": "찾은 대화로 이동 ({count}개)",

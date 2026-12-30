@@ -12,10 +12,10 @@ import { isMemoryNoteFilename } from "./memory-note-name.js";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { isCommittedAtomicWriteError, isMissingPathError, setAtomicWriteGuard, type AsyncAtomicWriteTicket, type AtomicWriteTicket } from "../lib/atomic-file.js";
+import { isMissingPathError, setAtomicWriteGuard, type AsyncAtomicWriteTicket, type AtomicWriteTicket } from "../lib/atomic-file.js";
 import { retryOnFileLock } from "../lib/transient-fs-lock-retry.js";
 import { AGENTS_DOC_NAME, assertAveHomeAuthorityEffect, assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
-import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
+import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, withAveHomeTrustPublication, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { readWindowsBootDacls, readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
@@ -488,8 +488,10 @@ export function readAveHomeEntrySync(path: string): AveHomeEntry {
   }
 }
 
-function persist(trust: ActiveTrust): void {
-  writeAveHomeTrustManifestSync(trust.home, `${JSON.stringify(trust.manifest, null, 2)}\n`);
+function persist(trust: ActiveTrust, publish?: (content: string) => void): void {
+  const content = `${JSON.stringify(trust.manifest, null, 2)}\n`;
+  if (publish) publish(content);
+  else writeAveHomeTrustManifestSync(trust.home, content);
 }
 
 /** Refuse a write that the gate does not allow; return the key to record, or undefined when the path is outside the gate. */
@@ -564,20 +566,26 @@ function landedHash(trust: ActiveTrust, key: string, kind: "file" | "entry", own
 }
 
 /** Always reserialize the current manifest after contention. Another input can settle while we wait. */
-function collapse(trust: ActiveTrust, retry: boolean): void | Promise<void> {
-  if (retry) return retryOnFileLock(async () => {
-    if (active === trust) persist(trust);
-  }).catch(() => { /* boot reconciles durable intents */ });
-  try { persist(trust); } catch { /* boot reconciles durable intents */ }
+function collapse(trust: ActiveTrust, owner?: () => void): void | Promise<void> {
+  try {
+    if (!owner) return persist(trust);
+    owner();
+    const pending = withAveHomeTrustPublication(trust.home, publish => {
+      if (active === trust) persist(trust, publish);
+    });
+    return pending?.catch(() => { /* boot reconciles durable intents */ });
+  } catch { /* boot reconciles durable intents */ }
 }
 
-function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: string, retry = false): AsyncAtomicWriteTicket {
+function stage(
+  trust: ActiveTrust, key: string, kind: "file" | "entry", hash: string, publish?: (content: string) => void, owner?: () => void,
+): AsyncAtomicWriteTicket {
   const before = trust.manifest.entries[key];
   inFlight.set(key, [...(inFlight.get(key) ?? []), hash]);
   overlapping.set(key, (overlapping.get(key) ?? new Set()).add(hash));
   // One persisted slot: the newest write's intent. Older writes still in flight stay listed in memory.
   settle(trust, key, before?.current);
-  try { persist(trust); }
+  try { persist(trust, publish); }
   catch (error) {
     dropInFlight(key, hash, true);
     settle(trust, key, before?.current);
@@ -591,14 +599,14 @@ function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: st
       settle(trust, key, landed);
       // Every intent is durable before its write. Distinct synchronous writes can share the final collapse.
       if (inputWriteBatchDepth > 0 && !hasOverlappingWrites) completedInputWrites.add(trust);
-      else return collapse(trust, retry);
+      else return collapse(trust, owner);
     },
     failed: () => {
       // A failed write clears its own intent at once, so restored old bytes that happen to match it never become trusted (R5).
       // What another write committed meanwhile stays current.
       dropInFlight(key, hash, true);
       settle(trust, key, trust.manifest.entries[key]?.current);
-      return collapse(trust, retry);
+      return collapse(trust, owner);
     },
   };
 }
@@ -630,22 +638,19 @@ function guardWriteAsync(path: string, content: string | Uint8Array): AsyncAtomi
   const admitted = admitWrite(path, action);
   if (admitted === undefined) return undefined;
   const { trust, key, kind } = admitted;
-  const hash = kind === "entry" ? entryFileDigestOf(content) : sha256Hex(content);
-  const publish = () => stage(trust, key, kind, hash, true);
-  try { return publish(); }
-  catch (error) {
-    if (isCommittedAtomicWriteError(error)) throw error;
-    // Count the already failed immediate attempt in the file-lock budget.
-    let first = true;
-    return retryOnFileLock(async () => {
-      if (first) { first = false; throw error; }
+  const digest = () => kind === "entry" ? entryFileDigestOf(content) : sha256Hex(content);
+  const hash = digest();
+  return withAveHomeTrustPublication(trust.home, (publish, resumed, owner) => {
+    const beforeWrite = () => {
+      owner();
       const current = admitWrite(path, action);
-      if (current?.trust !== trust || current.key !== key || current.kind !== kind) {
+      if (current?.trust !== trust || current.key !== key || current.kind !== kind || (typeof content !== "string" && digest() !== hash)) {
         throw new AveHomeConfigurationRefusedWriteError(path, action);
       }
-      return publish();
-    });
-  }
+    };
+    if (resumed) beforeWrite();
+    return { ...stage(trust, key, kind, hash, publish, owner), beforeWrite };
+  });
 }
 
 /** Keep each write intent durable, collapsing completed writes together when this synchronous scope ends. */

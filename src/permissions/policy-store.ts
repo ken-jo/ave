@@ -10,7 +10,7 @@ import type { AdminPolicyDiagnostic, PolicySource } from "../shared/policy-edita
 import { DEFAULT_REQUIRE_EXPLICIT_APPROVAL } from "../shared/policy-editability.js";
 import { adminPolicyAbsenceTimedOut, auditAdminPolicyFailure, isAdminPolicyFileAbsent, readAdminPolicyFile } from "../lib/admin-policy-file.js";
 import { WindowsPolicyReadError } from "../shared/windows-admin-policy.js";
-import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
+import { inspectAveHomeConfigurationFile, readAveHomeConfigurationFile, readAveHomeRestrictionSource, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 const log = createLogger("policy-store");
 
 export const USER_POLICY_FILENAME = "policy.json";
@@ -119,7 +119,8 @@ function completePolicy(stated: StatedPolicy): PolicyFile {
   return { ...defaultPolicy(), ...stated, version: 1 };
 }
 
-async function readPolicyFile(filePath: string, administrative = false): Promise<PolicyFileRead> {
+async function readPolicyFile(filePath: string, source: "admin" | "user" | "locked-user"): Promise<PolicyFileRead> {
+  const administrative = source === "admin";
   const invalid = (cause: string, audit = true): PolicyFileRead => {
     const reason = `invalid policy file at ${filePath}: ${cause}`;
     log.error(reason);
@@ -128,7 +129,9 @@ async function readPolicyFile(filePath: string, administrative = false): Promise
   };
   let raw: string;
   try {
-    const bytes = administrative ? await readAdminPolicyFile(filePath) : readAveHomeConfigurationFile(filePath);
+    const bytes = administrative ? await readAdminPolicyFile(filePath)
+      : source === "user" && process.platform === "win32" ? await inspectAveHomeConfigurationFile(filePath)
+      : readAveHomeConfigurationFile(filePath);
     if (bytes === undefined) return { status: "absent" };
     raw = bytes.toString("utf8");
   } catch (err: unknown) {
@@ -189,11 +192,11 @@ export type PolicyLoadStep = (step: "policy-resolve" | "policy-user-sync" | "pol
 async function loadPolicySources(userPath: string, adminPath: string, onStep?: PolicyLoadStep): Promise<LoadedPolicy> {
   // Each read's synchronous part is timed on its own; whatever either read still awaits lands in policy-admin-read.
   const userStarted = performance.now();
-  const userPending = readPolicyFile(userPath);
+  const userPending = readPolicyFile(userPath, "user");
   onStep?.("policy-user-sync", performance.now() - userStarted);
   // The admin read is asynchronous on every platform; admin-sync times only its synchronous start.
   const adminStarted = performance.now();
-  const adminPending = readPolicyFile(adminPath, true);
+  const adminPending = readPolicyFile(adminPath, "admin");
   onStep?.("policy-admin-sync", performance.now() - adminStarted);
   const [userRead, adminRead] = await Promise.all([userPending, adminPending]);
   onStep?.("policy-admin-read", performance.now() - adminStarted);
@@ -258,12 +261,12 @@ export async function savePolicy(
   const validated = validatePolicyPatch(patch);
   return withAveHomeConfigurationWrite(userPath, async (userPath) => {
     // Check admin-dir first.
-    const adminFile = await readPolicyFile(adminPath, true);
+    const adminFile = await readPolicyFile(adminPath, "admin");
     if (adminFile.status !== "absent") {
       throw new PolicyWriteError("managed", "Policy is managed by IT (admin-dir file exists)");
     }
 
-    const userRead = await readPolicyFile(userPath);
+    const userRead = await readPolicyFile(userPath, "locked-user");
     const existing = userRead.status === "valid" ? userRead.fields : null;
 
     // A user policy marked managed remains read-only.

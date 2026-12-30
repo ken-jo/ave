@@ -2777,9 +2777,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   if (process.platform === "win32") {
     // The matches are released in the turn that checks the page, the project and the live policy, so this one stays in main.
     const search = createWindowsSessionsSearchHandler(memoryManager.sessions, parseMemoryProjectOptions);
-    ipcMain.handle(CHANNELS.memory.sessionsSearch, (e, query: string, opts?: unknown) => {
+    ipcMain.handle(CHANNELS.memory.sessionsSearch, (e, query: string, opts?: unknown, intent?: unknown) => {
       if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
-      return search(e, query, opts);
+      return search(e, query, opts, intent);
     });
   } else {
     const pendingSearch = new Map<string, AbortController>();

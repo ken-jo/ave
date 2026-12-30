@@ -141,6 +141,7 @@ export function UnifiedSearchPanel({
     sessionResults,
     sessionGap,
     sessionsLoading,
+    sessionsDelayed,
     retrySessions,
     loading: memoryLoading,
   } = useMemorySearch(api, project, { sessionsVisible: open, unified: { query, composing } });
@@ -440,7 +441,7 @@ export function UnifiedSearchPanel({
         )}
         {/* Below the list and outside its scroll area: always in view, and it moves no result. */}
         {open && (
-          <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={trimmedQuery ? sessionResults.length : undefined} onRetry={retrySessions} section={conversationSection} />
+          <ConversationSearchStatus loading={sessionsLoading} delayed={sessionsDelayed} gap={sessionGap} found={trimmedQuery ? sessionResults.length : undefined} onRetry={retrySessions} section={conversationSection} />
         )}
       </div>
     </div>

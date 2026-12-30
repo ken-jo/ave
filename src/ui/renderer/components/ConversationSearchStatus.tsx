@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArrowDown } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { Loader } from "../../../components/ui/loader.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { SESSION_SEARCH_LIMIT, type SessionSearchGap } from "../../../shared/session-search.js";
 
@@ -14,8 +15,9 @@ const GAP_TEXT = {
 const SEEN_FROM_PX = 64;
 
 /** Stays mounted while empty: a live region that appears together with its text is not always read out. */
-export function ConversationSearchStatus({ loading, gap, found, onRetry, section }: {
+export function ConversationSearchStatus({ loading, delayed, gap, found, onRetry, section }: {
   loading: boolean;
+  delayed: boolean;
   gap: SessionSearchGap | undefined;
   found: number | undefined;
   /** Present once the search no longer repeats itself. */
@@ -49,10 +51,11 @@ export function ConversationSearchStatus({ loading, gap, found, onRetry, section
   const count = String(found);
   const limited = found === SESSION_SEARCH_LIMIT;
   const text = gap ? t(onRetry ? "conversationSearch.stopped" : GAP_TEXT[gap])
-    : loading ? t("conversationSearch.searching")
+    : loading ? t(delayed ? "conversationSearch.waiting" : "conversationSearch.searching")
       : found !== undefined && t(limited ? "conversationSearch.foundAtLeast" : "conversationSearch.found", { count });
   return (
-    <div ref={line} tabIndex={-1} className={gap || (section && found !== undefined) ? "flex min-h-8 items-center gap-2 px-3 py-1 text-micro text-muted-foreground" : "sr-only"}>
+    <div ref={line} tabIndex={-1} className={gap || delayed || (section && found !== undefined) ? "flex min-h-8 items-center gap-2 px-3 py-1 text-micro text-muted-foreground" : "sr-only"}>
+      {delayed && <Loader size={12} />}
       <p role="status" className={gap || loading ? undefined : "sr-only"}>{text}</p>
       {hasResults && outOfView && (
         <Button type="button" size="compact" variant="secondary" onClick={showSection}>

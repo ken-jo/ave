@@ -1,5 +1,8 @@
 import replies from "./windows-path-facts-replies.json" with { type: "json" };
 import { EventEmitter } from "node:events";
+import { statSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { useTempPaths } from "../../__tests__/test-helpers.js";
 import * as childProcess from "node:child_process";
 import { PassThrough } from "node:stream";
 import { createRequire } from "node:module";
@@ -11,8 +14,8 @@ import { pinWindowsBootPaths, pinWindowsPathForRead, pinWindowsPaths, readWindow
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-paths/path-facts-worker.js";
-import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, inspectWindowsBootPaths, stopWindowsRuntimePathFacts, withWindowsPathInspection, withWindowsRuntimePathFacts } from "../windows-boot-path-facts.js";
-import type { WindowsBootPathFactsWorkerData } from "../windows-paths/protocol.js";
+import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, inspectWindowsBootPaths, readWindowsInspectionConfiguration, stopWindowsRuntimePathFacts, withWindowsPathInspection, withWindowsRuntimePathFacts } from "../windows-boot-path-facts.js";
+import type { WindowsBootPathFactsWorkerData, WindowsConfigurationReadRequest } from "../windows-paths/protocol.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
@@ -377,6 +380,132 @@ describe("Windows path facts transport", () => {
           .toEqual([["--pin", path], ["--dacl", "--access", ...paths], ["--pin", path]]);
       });
       expect(child.closed).toBe(true);
+    });
+
+    describe.runIf(process.platform === "win32")("configuration ownership", () => {
+      const fixture = useTempPaths("ave-inspection-", "settings.json");
+      const identity = (path: string) => {
+        const stat = statSync(path, { bigint: true });
+        return { fileIndex: String(stat.ino), volumeSerialNumber: String(stat.dev), changeTime: String(stat.ctimeNs / 100n + 116444736000000000n) };
+      };
+
+      it("keeps the verified file open through the final pin without consuming framed replies", async () => {
+        const file = fixture();
+        writeFileSync(file, "owner-bound settings");
+        delayWorkerStart = false;
+        const child = new BootChild();
+        startChild(child);
+        await withWindowsPathInspection(async () => {
+          await pinWindowsPathForRead(file);
+          const transport = workers[0].port.peer;
+          if (!transport) throw new Error("Missing inspection transport");
+          const sent = vi.spyOn(transport, "postMessage");
+          const read = await readWindowsInspectionConfiguration(file, identity(file));
+          try {
+            expect(sent.mock.calls[0]?.[0]).toMatchObject({ operation: "read-configuration", path: file });
+            expect(Buffer.from(read.bytes).toString()).toBe("owner-bound settings");
+            await pinWindowsPathForRead(file);
+            expect((await read.handle.stat({ bigint: true })).ino).toBe(statSync(file, { bigint: true }).ino);
+          } finally { await read.handle.close(); }
+          expect(child.write).toHaveBeenCalledTimes(2);
+          expect(execute).not.toHaveBeenCalled();
+        }, { entry: import.meta.filename });
+        expect(child.closed).toBe(true);
+      });
+
+      it("shares one boot inventory across six scopes without sending file contents through the boot worker", async () => {
+        const file = fixture();
+        writeFileSync(file, "boot");
+        delayWorkerStart = false;
+        const child = new BootChild();
+        startChild(child);
+        await runBoot(async () => {
+          for (let i = 0; i < 6; i++) {
+            await withWindowsPathInspection(async () => {
+              await pinWindowsPathForRead(file);
+              const transport = workers[0].port.peer;
+              if (!transport) throw new Error("Missing boot transport");
+              const sent = vi.spyOn(transport, "postMessage");
+              try {
+                const read = await readWindowsInspectionConfiguration(file, identity(file));
+                try { expect(Buffer.from(read.bytes).toString()).toBe("boot"); }
+                finally { await read.handle.close(); }
+                expect(sent).not.toHaveBeenCalled();
+              } finally { sent.mockRestore(); }
+            }, { reuseInventory: true });
+            expect(child.closed).toBe(false);
+          }
+        });
+        expect(child.closed).toBe(true);
+        expect(startProcess).toHaveBeenCalledOnce();
+        expect(child.write).toHaveBeenCalledTimes(6);
+        expect(execute).not.toHaveBeenCalled();
+      });
+
+      it("isolates cancellation from the ambient boot inventory", async () => {
+        const file = fixture();
+        writeFileSync(file, "cancel");
+        const boot = new BootChild();
+        const cancellable = new BootChild();
+        startChild(boot);
+        startChild(cancellable);
+        await runBoot(async () => {
+          delayWorkerStart = false;
+          await pinWindowsPathForRead(file);
+          vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "verified-image");
+          delayWorkerStart = true;
+          const abort = new AbortController();
+          const pending = withWindowsPathInspection(() => pinWindowsPathForRead(file), { signal: abort.signal, reuseInventory: true });
+          const failed = expect(pending).rejects.toThrow("cancel owner");
+          await tick();
+          expect(workers).toHaveLength(2);
+          abort.abort(new Error("cancel owner"));
+          workers[1].start();
+          await failed;
+          await pinWindowsPathForRead(file);
+          expect(cancellable.closed).toBe(true);
+          expect(boot.closed).toBe(false);
+          expect(boot.write).toHaveBeenCalledTimes(2);
+        });
+      });
+
+      it("closes a handle transferred after its owner cancels and never returns its bytes", async () => {
+        const file = fixture();
+        writeFileSync(file, "late");
+        delayWorkerStart = false;
+        const controller = new AbortController();
+        startChild(new BootChild());
+        const handle = await open(file, "r");
+        try {
+          await expect(withWindowsPathInspection(async () => {
+            await pinWindowsPathForRead(file);
+            const transport = workers[0].port.peer;
+            if (!transport) throw new Error("Missing inspection transport");
+            vi.spyOn(transport, "postMessage").mockImplementationOnce(message => {
+              const request = message as WindowsConfigurationReadRequest;
+              controller.abort(new Error("owner cancelled"));
+              setImmediate(() => request.reply.postMessage({ handle, bytes: Buffer.from("late") }));
+            });
+            await readWindowsInspectionConfiguration(file, identity(file));
+          }, { entry: import.meta.filename, signal: controller.signal })).rejects.toThrow("owner cancelled");
+          await vi.waitFor(() => expect(handle.fd).toBe(-1));
+        } finally { await handle.close(); }
+      });
+
+      it.each(["identity", "clock", "oversized"])("refuses a configuration read on %s without reopening or retrying", async fault => {
+        const file = fixture();
+        writeFileSync(file, fault === "oversized" ? Buffer.alloc(4 * 1024 * 1024 + 1) : "private");
+        const expected = identity(file);
+        if (fault === "identity") expected.fileIndex = "0";
+        if (fault === "clock") expected.changeTime = "0";
+        delayWorkerStart = false;
+        startChild(new BootChild());
+        await withWindowsPathInspection(async () => {
+          await pinWindowsPathForRead(file);
+          await expect(readWindowsInspectionConfiguration(file, expected)).rejects.toThrow(fault === "oversized" ? "size limit" : "identity changed");
+          expect(execute).not.toHaveBeenCalled();
+        }, { entry: import.meta.filename });
+      });
     });
 
     it("isolates concurrent request inspections, restores batched positions and expires detached work", async ({ onTestFinished }) => {

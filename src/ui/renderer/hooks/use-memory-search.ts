@@ -77,12 +77,14 @@ function memorySearchEntries(api: AveApi, query: string, project: ProjectIdentit
   return opts ? api.memorySearchEntries(query, opts) : api.memorySearchEntries(query);
 }
 
-function memorySearchSessions(api: AveApi, query: string, project: ProjectIdentity | undefined) {
+function memorySearchSessions(api: AveApi, query: string, project: ProjectIdentity | undefined, join: boolean) {
   const opts = memoryProjectOptions(project);
+  if (join) return api.memorySearchSessions(query, opts, "join");
   return opts ? api.memorySearchSessions(query, opts) : api.memorySearchSessions(query);
 }
 
 const SEARCH_DEBOUNCE_MS = 200;
+const LONG_SEARCH_MS = 1_000;
 const NO_SESSIONS: SessionResult[] = [];
 const NO_NOTES: NoteResult[] = [];
 // Each repeat checks the index again in full. After the last one the user decides.
@@ -122,6 +124,7 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
   // answer or retry must not compete with that search for the host's reader.
   const searchKey = useMemo(() => ({ query, scope, paused }), [query, scope, paused]);
   const [found, setFound] = useState<{ key: typeof searchKey; sessions: SessionResult[]; gap: SessionSearchGap | undefined; repeats: number }>();
+  const [waiting, setWaiting] = useState<typeof searchKey>();
   const [notesAnswered, setNotesAnswered] = useState<{ key: typeof searchKey; notes: NoteResult[]; sessionsFirst: boolean }>();
   const finishNotes = useEffectEvent((key: typeof searchKey, notes: NoteResult[]) => {
     setNotesAnswered({ key, notes, sessionsFirst: found?.key === key && found.sessions.length > 0 });
@@ -222,29 +225,42 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [query, api, activeCatalog, project, searchKey, searching, paused]);
 
-  const searchSessions = useCallback((repeats: number, delay: number) => {
+  const pending = useRef<typeof searchKey | undefined>(undefined);
+  const searchSessions = useCallback((repeats: number, delay: number, join = false) => {
     let cancelled = false;
-    const run = async () => {
+    let reveal: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = async (joinOnly = false) => {
       if (cancelled) return;
       let gap: SessionSearchGap | undefined;
       let sessions = NO_SESSIONS;
+      // Measure only the outstanding IPC, never composition, debounce or a retry pause.
+      if (!repeats) reveal = setTimeout(() => setWaiting(searchKey), LONG_SEARCH_MS);
+      pending.current = searchKey;
       try {
-        const answer = await memorySearchSessions(api, query, project);
+        const answer = await memorySearchSessions(api, query, project, joinOnly);
+        // No reader was claimed. The original edit debounce still applies;
+        // a real refusal or an error must never take this path.
+        if (joinOnly && "deferred" in answer && answer.deferred) {
+          if (!cancelled) timer = setTimeout(run, SEARCH_DEBOUNCE_MS);
+          return;
+        }
         if ("unanswered" in answer) gap = answer.unanswered;
-        else sessions = answer;
+        else if (Array.isArray(answer)) sessions = answer;
+        else gap = "unavailable";
       } catch {
         gap = "unavailable";
+      } finally {
+        if (pending.current === searchKey) pending.current = undefined;
+        clearTimeout(reveal);
       }
       if (!cancelled) setFound({ key: searchKey, sessions, gap, repeats });
     };
     // Let a replaced or unmounted effect withdraw the first request before IPC
     // without waiting for another event-loop turn.
-    if (delay === 0) {
-      queueMicrotask(() => { void run(); });
-      return () => { cancelled = true; };
-    }
-    const timer = setTimeout(run, delay);
-    return () => { cancelled = true; clearTimeout(timer); };
+    if (delay === 0 || join) queueMicrotask(() => { void run(join); });
+    else timer = setTimeout(run, delay);
+    return () => { cancelled = true; clearTimeout(reveal); clearTimeout(timer); };
   }, [api, project, query, searchKey]);
 
   // A real query can join an in-flight boot check only before it settles.
@@ -258,10 +274,14 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
       return;
     }
     // Two Unicode code points, matching the session reader's minimum.
-    const first = !started.current && /^../su.test(query.trim());
+    const valid = /^../su.test(query.trim());
+    const first = !started.current && valid;
     if (first) started.current = true;
-    return searchSessions(0, first && visibleAtRequest() ? 0 : SEARCH_DEBOUNCE_MS);
-  }, [query, searching, searchSessions, requested, paused]);
+    const visible = visibleAtRequest();
+    const join = valid && visible && !first && window.avePlatform?.platform === "win32"
+      && pending.current?.scope === scope && pending.current.query !== query;
+    return searchSessions(0, first && visible ? 0 : SEARCH_DEBOUNCE_MS, join);
+  }, [query, searching, searchSessions, requested, paused, scope]);
 
   useEffect(() => {
     if (!sessionsVisible || found?.key !== searchKey || found.gap === undefined || found.gap === "off") return;
@@ -270,6 +290,7 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
   }, [found, searchKey, searchSessions, sessionsVisible]);
 
   const retrySessions = useCallback(() => {
+    setWaiting(undefined);
     setFound(undefined);
     setRequested((count) => count + 1);
   }, []);
@@ -290,6 +311,7 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
     /** Present once the search no longer repeats itself. */
     retrySessions: searching && current?.gap && current.gap !== "off" && current.repeats === REPEAT_DELAYS_MS.length ? retrySessions : undefined,
     sessionsLoading: showQuery ? !current : loadingCatalog,
+    sessionsDelayed: sessionsVisible && waiting === searchKey && found?.key !== searchKey,
     loading: showQuery ? (unified ? !notes : loading) : loadingCatalog,
     refresh,
   };
