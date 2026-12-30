@@ -221,7 +221,7 @@ describe("concise tool help", () => {
       }
       expect(concise[i]?.description).toBe(help.description);
       for (const [field, text] of Object.entries(help.fields ?? {})) {
-        expect(entry.inputSchema.properties[field], entry.name + "." + field).toHaveProperty("description");
+        expect(entry.inputSchema.properties[field], `${entry.name}.${field}`).toHaveProperty("description");
         expect(concise[i]?.inputSchema.properties[field]).toHaveProperty("description", text);
       }
     }
@@ -247,7 +247,8 @@ describe("concise tool help", () => {
     expect(requests[0]).toBe(requests[1]);
     expect(requests[0]).toBe(requests[2]);
     const grep = compact ? compactBuiltinHelp("grep_files") : registry.findByName("grep_files");
-    expect(requests[0]).toContain(JSON.stringify(grep!.description));
+    expect(grep).toBeDefined();
+    expect(requests[0]).toContain(JSON.stringify(grep?.description));
     expect(loop.resolveToolScope("", undefined, "other")).not.toHaveProperty("compactTools");
   });
 });

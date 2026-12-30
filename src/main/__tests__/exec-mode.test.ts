@@ -501,7 +501,7 @@ describe("runExecTurn — stream-json output", () => {
 
   it("selects concise tool help only for an explicit command", async () => {
     const flag = "--exec-compact-tools";
-    for (const args of [[flag], ["--exec=x", flag + "=false"]]) {
+    for (const args of [[flag], ["--exec=x", `${flag}=false`]]) {
       expect(parseExecFlags(args, process.cwd())).toHaveProperty("error");
     }
     expect(expectRequest(parseExecFlags([flag, "--exec=x", "--exec-keep-alive"], process.cwd())).turn)
@@ -510,7 +510,7 @@ describe("runExecTurn — stream-json output", () => {
       const request = expectRequest(parseExecFlags(["--exec=x", ...(enabled ? [flag] : [])], process.cwd()));
       const harness = makeDeps();
       await runExecTurn(harness.deps, request);
-      const options = harness.runTurn.mock.calls[0]![3];
+      const options = harness.runTurn.mock.calls[0]?.[3];
       if (enabled) expect(options).toHaveProperty("compactTools", true);
       else expect(options).not.toHaveProperty("compactTools");
     }
