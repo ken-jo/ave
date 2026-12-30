@@ -4,8 +4,12 @@ import { join } from "node:path";
 import lockfile from "proper-lockfile";
 import { expect, it, vi } from "vitest";
 import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
+import * as storage from "../../main/storage/feature-namespace.js";
 import { ensureIndex, locate, readTurns, release } from "../transcript-index.js";
 import { digest, randomId, readAt, readRoot, segmentName } from "../transcript-index-format.js";
+import { SegmentHandoff } from "../transcript-index-handoff.js";
+
+vi.mock("../../main/storage/feature-namespace.js", async original => ({ ...await original<typeof storage>() }));
 
 const fixture = transcriptFixture();
 
@@ -182,7 +186,41 @@ it("pins immutable segments until readers release their snapshots", async () => 
   expect(readFileSync(file)).toEqual(bytes);
 });
 
-it("spills sorted owner runs and locates both sides of the merge", async () => {
+it("does not let a late write acknowledgement undo cancellation", () => {
+  const writer = new SegmentHandoff();
+  const scanner = new SegmentHandoff(writer.state);
+  scanner.claim();
+  writer.stop();
+  writer.complete();
+  expect(() => scanner.claim()).toThrow("stale");
+});
+
+it("rejects late final-segment corruption before publishing and cleans up the stage", async () => {
+  const { write, build } = fixture();
+  write([question("first")]);
+  const save = storage.writeNewNamespaceFile;
+  const stopped = vi.spyOn(SegmentHandoff.prototype, "stop");
+  let folder = "";
+  const writer = vi.spyOn(storage, "writeNewNamespaceFile").mockImplementationOnce(async (ns, name, bytes) => {
+    folder = ns.dir;
+    await save(ns, name, bytes);
+    // The worker can finish before the final storage operation.
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalled());
+    const corrupt = Buffer.from(bytes);
+    corrupt[corrupt.length - 1] ^= 1;
+    writeFileSync(join(folder, name), corrupt);
+  });
+  try {
+    await expect(build()).rejects.toMatchObject({ code: "corrupt" });
+    expect(readdirSync(folder).filter(name => name === "root" || name.startsWith("s-"))).toEqual([]);
+    expect((await build()).rows).toBe(1);
+  } finally {
+    writer.mockRestore();
+    stopped.mockRestore();
+  }
+});
+
+it("overlaps a single bounded write with scanning and locates both sides of the merged owner runs", async () => {
   const { path, build } = fixture();
   const fd = openSync(path, "w");
   try {
@@ -191,9 +229,31 @@ it("spills sorted owner runs and locates both sides of the merge", async () => {
       writeFileSync(fd, `${rows.join("\n")}\n`);
     }
   } finally { closeSync(fd); }
-  const snapshot = await build();
-  expect(snapshot.stats.spills).toBeGreaterThan(0);
-  for (const index of [0, 13200, 131071, 131999]) {
-    expect(await locate(snapshot, { messageId: String(index) })).toMatchObject({ turn: index, ordinal: index });
+  const save = storage.writeNewNamespaceFile;
+  let resumed = false;
+  let active = 0, peak = 0, largest = 0, writes = 0;
+  const writer = vi.spyOn(storage, "writeNewNamespaceFile").mockImplementation(async (ns, name, bytes) => {
+    active++;
+    writes++;
+    peak = Math.max(peak, active);
+    largest = Math.max(largest, bytes.length);
+    try {
+      if (writes === 1) await vi.waitFor(() => expect(resumed).toBe(true), { timeout: 5000 });
+      await save(ns, name, bytes);
+    } finally { active--; }
+  });
+  try {
+    const snapshot = await build(undefined, () => {
+      if (active) resumed = true;
+    });
+    expect(peak).toBe(1);
+    expect(writes).toBeGreaterThan(1);
+    expect(largest).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(snapshot.stats.spills).toBeGreaterThan(0);
+    for (const index of [0, 13200, 131071, 131999]) {
+      expect(await locate(snapshot, { messageId: String(index) })).toMatchObject({ turn: index, ordinal: index });
+    }
+  } finally {
+    writer.mockRestore();
   }
 }, 30000);

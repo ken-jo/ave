@@ -1,5 +1,6 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { mapBoundedInOrder } from "../../lib/bounded-map.js";
 import { openReadOnlyFile } from "../../shared/ave-home-authority.js";
 import { admitWindowsReparse, pinWindowsPathForRead } from "../../shared/windows-path-facts.js";
 import { treeDigest } from "../resolve/tree-digest.js";
@@ -8,6 +9,27 @@ import { hostPlatform } from "../../shared/platform.js";
 
 const WINDOWS_JUNCTION_TAG = 0xa0000003;
 const WINDOWS_SYMLINK_TAG = 0xa000000c;
+export const CONTENT_LOAD_CONCURRENCY = 8;
+
+// Drain in-flight handles before scratch cleanup. Stop assigning work on failure,
+// but report the earliest error in traversal order even if it arrives last.
+export async function readContentBatch<T>(
+  items: readonly T[], read: (item: T) => Promise<ContentFile>, concurrency = CONTENT_LOAD_CONCURRENCY,
+): Promise<ContentFile[]> {
+  const limit = Number.isFinite(concurrency) ? Math.max(1, Math.min(CONTENT_LOAD_CONCURRENCY, Math.trunc(concurrency))) : CONTENT_LOAD_CONCURRENCY;
+  let failure: { index: number; error: unknown } | undefined;
+  const files: ContentFile[] = [];
+  await mapBoundedInOrder(items, limit, async (item, index) => {
+    if (failure && index >= failure.index) return;
+    try {
+      files[index] = await read(item);
+    } catch (error) {
+      if (!failure || index < failure.index) failure = { index, error };
+    }
+  });
+  if (failure) throw failure.error;
+  return files;
+}
 
 export function digestOf(files: readonly ContentFile[]): string {
   return treeDigest(files.map((file) => ({ ...file, executable: file.executable === true })));
@@ -57,34 +79,58 @@ async function assertInstalledDirectory(dir: string): Promise<void> {
   }
 }
 
-async function scanInstalledTree(dir: string): Promise<{ files: ContentFile[]; directories: Set<string> }> {
+async function readInstalledFileEntry(full: string, path: string): Promise<ContentFile> {
+  const before = await lstat(full, { bigint: true });
+  if (!before.isFile()) throw new Error(`${path} is not a regular file or directory`);
+  let file: ContentFile;
+  const handle = await openReadOnlyFile(full);
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.mode !== before.mode) {
+      throw new Error(`${path} changed before installed content verification`);
+    }
+    file = { path, data: await handle.readFile(), executable: (opened.mode & 0o111n) !== 0n };
+  } finally {
+    await handle.close();
+  }
+  const after = await lstat(full, { bigint: true });
+  if (after.dev !== before.dev || after.ino !== before.ino || after.mode !== before.mode) {
+    throw new Error(`${path} changed during installed content verification`);
+  }
+  return file;
+}
+
+async function scanInstalledTree(dir: string, concurrency?: number): Promise<{ files: ContentFile[]; directories: Set<string> }> {
   const files: ContentFile[] = [];
   const directories = new Set<string>();
   const walk = async (current: string, prefix: string): Promise<void> => {
     const entries = await readdir(current, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
+    for (let i = 0; i < entries.length;) {
+      const entry = entries[i];
+      if (entry.isFile()) {
+        // Never read ahead across a directory or an unverified entry.
+        let end = i + 1;
+        while (entries[end]?.isFile()) end++;
+        const batch = await readContentBatch(entries.slice(i, end), ({ name }) =>
+          readInstalledFileEntry(join(current, name), prefix ? `${prefix}/${name}` : name), concurrency);
+        for (const file of batch) files.push(file);
+        i = end;
+        continue;
+      }
+      i++;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = join(current, entry.name);
       const before = await lstat(full, { bigint: true });
       if (entry.isDirectory() && before.isDirectory()) {
         directories.add(path);
         await walk(full, path);
-      } else if (entry.isFile() && before.isFile()) {
-        const handle = await openReadOnlyFile(full);
-        try {
-          const opened = await handle.stat({ bigint: true });
-          if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.mode !== before.mode) {
-            throw new Error(`${path} changed before installed content verification`);
-          }
-          files.push({ path, data: await handle.readFile(), executable: (opened.mode & 0o111n) !== 0n });
-        } finally {
-          await handle.close();
+        const after = await lstat(full, { bigint: true });
+        if (after.dev !== before.dev || after.ino !== before.ino || after.mode !== before.mode) {
+          throw new Error(`${path} changed during installed content verification`);
         }
-      } else throw new Error(`${path} is not a regular file or directory`);
-      const after = await lstat(full, { bigint: true });
-      if (after.dev !== before.dev || after.ino !== before.ino || after.mode !== before.mode) {
-        throw new Error(`${path} changed during installed content verification`);
+      } else {
+        throw new Error(`${path} is not a regular file or directory`);
       }
     }
   };
@@ -92,14 +138,19 @@ async function scanInstalledTree(dir: string): Promise<{ files: ContentFile[]; d
   return { files, directories };
 }
 
-export async function readInstalledFiles(dir: string): Promise<ContentFile[]> {
+export async function readInstalledFiles(dir: string, concurrency?: number): Promise<ContentFile[]> {
   if (!(await lstat(dir)).isDirectory()) throw new Error("Installed package root is not a directory");
-  return (await scanInstalledTree(dir)).files;
+  return (await scanInstalledTree(dir, concurrency)).files;
 }
 
-export async function readVerifiedInstalledFiles(dir: string, expectedDigest: string, executablePaths?: readonly string[]): Promise<ContentFile[]> {
+export async function readVerifiedInstalledFiles(
+  dir: string,
+  expectedDigest: string,
+  executablePaths?: readonly string[],
+  concurrency?: number,
+): Promise<ContentFile[]> {
   await assertInstalledDirectory(dir);
-  const { files, directories } = await scanInstalledTree(dir);
+  const { files, directories } = await scanInstalledTree(dir, concurrency);
   const executable = executablePaths && new Set(executablePaths);
   for (const file of files) {
     if (process.platform === "win32") file.executable = executable?.has(file.path) ?? false;

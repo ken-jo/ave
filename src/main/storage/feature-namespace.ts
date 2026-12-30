@@ -8,7 +8,7 @@ import { aveHome, AVE_HOME_PROTECTED_DIRECTORIES } from "../../shared/ave-home.j
 import { readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { createLogger } from "../../lib/logger.js";
-import { assertAtomicWritePhase, commitStagedFile, writeFileAtomic, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFile, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
+import { assertAtomicWritePhase, commitStagedFile, writeFileAtomic, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFileAsync, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { renameWindowsFileThrough } from "../../lib/windows-write-through-rename.js";
 import { platformFor } from "../../shared/platform.js";
@@ -163,8 +163,8 @@ export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | 
 }): Promise<void> {
   const admit = bindAveHomeAuthority(filePath);
   return withBoundAtomicWrite(filePath, admit, () => selection
-    ? writeFileAtomic(filePath, body, preparePrivateFileDirectory, stagedName, (staged) => {
-      replaceStagedFile(staged, filePath, {
+    ? writeFileAtomic(filePath, body, preparePrivateFileDirectory, stagedName, (staged) =>
+      replaceStagedFileAsync(staged, filePath, {
         platform,
         ...(process.platform === "win32" && selection.writeThrough && { rename: renameWindowsFileThrough }),
         withRenameAdmission: (rename) => publishAveHomeAuthority(admit, () => {
@@ -172,8 +172,7 @@ export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | 
           rename();
           selection.publish();
         }),
-      });
-    })
+      }))
     : writeFileAtomicAtPath(filePath, body));
 }
 

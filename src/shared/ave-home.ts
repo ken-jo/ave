@@ -3,6 +3,7 @@ import { execFile, type ChildProcess } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { z } from "zod";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
+import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { protectWindowsHome } from "./windows-home-protection.js";
 import { runWindowsHomeBoot } from "./windows-home-boot.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
@@ -11,7 +12,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { checkResolvedAveHome } from "./ave-home-test-guard.js";
 import { isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-paths/path-kind-launcher.js";
-import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, WINDOWS_SYSTEM_SID, pinWindowsPaths, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
+import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, WINDOWS_SYSTEM_SID, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { RESTART } from "./windows-paths/path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
 export { win32SystemBinary } from "./windows-system-path.js";
@@ -120,7 +121,8 @@ export function assertAveHomeAcceptsInstalls(action = "install or update extensi
 
 /** A fresh root-only check at a trusted write boundary, using the identity sealed by boot. */
 export function assertAveHomeRootWritable(home: string, path = home, action?: string): void {
-  if (process.platform !== "win32" || bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home)) return;
+  if (process.platform !== "win32" || bootHomePrivacy === undefined) return;
+  if (bootHomePrivacy.enforcement !== "pending" && configurationKey(home) !== configurationKey(bootHomePrivacy.home)) return;
   if (bootHomePrivacy.enforcement === "win32-dacl" && bootHomePrivacy.rootIdentity !== undefined) {
     let root: WindowsDaclFacts | undefined;
     try {
@@ -671,15 +673,28 @@ function timeHomeProtection<T>(timing: HomeProtectionTiming | undefined, step: s
   finally { timing(step, performance.now() - started); }
 }
 
-const DEFAULT_PRIVACY_RUNTIME: AveHomePrivacyRuntime = {
-  platform: process.platform,
-  readDacls: (paths, protect) => readWindowsDirectoryDacls(paths, protect, undefined, true),
-};
-
 /** Standalone inspection uses the shared native facts; protection retains same-handle checks. */
 export function readWindowsDirectoryDacls(paths: readonly string[], protect = false, claimableRuntimeRoot?: string,
   bootRepair = false, timing?: HomeProtectionTiming,
   _writerForTest?: (paths: readonly string[]) => WindowsDirectoryDacl[], terminalNonce?: string): WindowsDirectoryDacl[] {
+  return runChecksSync(directoryDaclChecks(paths, protect, claimableRuntimeRoot, bootRepair, timing, _writerForTest, terminalNonce));
+}
+
+function* bootDaclRead(paths: readonly string[], step: "read-root" | "read-boundaries", timing?: HomeProtectionTiming): Checks<readonly WindowsDaclFacts[]> {
+  const started = timing && performance.now();
+  try {
+    const options = { ...(step === "read-root" ? { access: true } : {}), onSpawnTiming: timing };
+    const rows = yield* check(() => readWindowsDacls(paths, options), () => readWindowsBootDacls(paths, options));
+    if (rows.length !== paths.length) throw new Error("Directory DACL read-back is missing");
+    return rows;
+  } finally {
+    if (started !== undefined) timing?.(step, performance.now() - started);
+  }
+}
+
+function* directoryDaclChecks(paths: readonly string[], protect: boolean, claimableRuntimeRoot: string | undefined,
+  bootRepair: boolean, timing?: HomeProtectionTiming,
+  _writerForTest?: (paths: readonly string[]) => WindowsDirectoryDacl[], terminalNonce?: string): Checks<WindowsDirectoryDacl[]> {
   try { windowsSystemRoot(); } catch {
     return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
   }
@@ -724,10 +739,21 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
         const [first, ...remaining] = pending;
         const rows = bootRepair && first?.index === 0
           ? [
-            ...timeHomeProtection(timing, "read-root", () => readWindowsDacls([resolve(first.path)], { access: true, onSpawnTiming: timing })),
-            ...timeHomeProtection(timing, "read-boundaries", () => readWindowsDacls(remaining.map(({ path }) => resolve(path)), { onSpawnTiming: timing })),
+            ...(yield* bootDaclRead([resolve(first.path)], "read-root", timing)),
+            ...(yield* bootDaclRead(remaining.map(({ path }) => resolve(path)), "read-boundaries", timing)),
           ]
           : readWindowsDacls(pending.map(({ path }) => resolve(path)));
+        // Each boundary walk retains its parent handle. Reject a replaced root or changed security stamp between reads.
+        const root = rows[0];
+        if (bootRepair && first?.index === 0 && root?.exists && root.directory && !writes[0]?.rootRefused) {
+          for (const boundary of rows.slice(1)) {
+            const parent = boundary.ancestors.at(-1);
+            if (!parent?.exists || !parent.directory || windowsObjectKey(parent) !== windowsObjectKey(root)
+                || !root.changeTime || parent.changeTime !== root.changeTime) {
+              throw new Error("Home root protection changed during verification");
+            }
+          }
+        }
         pending.forEach(({ index }, position) => {
           const row = rows[position];
           if (!row) throw new Error("Directory DACL read-back is missing");
@@ -1111,7 +1137,7 @@ export function acknowledgeHomeBoundaryRepair(home: string, path: string): void 
   runWindowsHomeBoot(home, { operation: "acknowledge-home-repair", name }, ["acknowledged"]);
 }
 
-let bootHomePrivacy: AveHomePrivacy | undefined;
+let bootHomePrivacy: AveHomePrivacy | { enforcement: "pending"; home: string } | undefined;
 let requireEffectSeal = false;
 let homePrivacyWriteFailure: Extract<AveHomePrivacy, { enforcement: "none" }> | undefined;
 let reportPrivacyRefusal: ((message: string) => void) | undefined;
@@ -1150,7 +1176,7 @@ export function getAveHomePrivacyDiagnostic(): ReturnType<typeof getAveHomePriva
 
 /** Boot published a positive result. An unpublished result is not verified. */
 export function isAveHomePrivacyVerifiedAtBoot(): boolean {
-  return bootHomePrivacy !== undefined && bootHomePrivacy.enforcement !== "none";
+  return bootHomePrivacy?.enforcement === "posix-mode" || bootHomePrivacy?.enforcement === "win32-dacl";
 }
 
 /** A read-boundary category: its failure carries no path into logs or audit. */
@@ -1315,10 +1341,10 @@ function directoriesResolving(path: string): string[] {
 /** Windows needs an explicit owner-only inheritable DACL; report failure so confinement refuses unprotected storage. */
 export function ensureAveHomePrivate(
   home = aveHome(),
-  runtime: AveHomePrivacyRuntime = DEFAULT_PRIVACY_RUNTIME,
+  runtime?: AveHomePrivacyRuntime,
   timing?: HomeProtectionTiming,
 ): AveHomePrivacy {
-  if (runtime.platform !== "win32") {
+  if ((runtime?.platform ?? process.platform) !== "win32") {
     mkdirSync(home, { recursive: true, mode: 0o700 });
     // The check reads the evidence before anything changes a mode: a chmod first would erase it.
     const unsafe = posixHomeProtectionFailure(home);
@@ -1350,6 +1376,22 @@ export function ensureAveHomePrivate(
     }
     return { enforcement: "posix-mode", home };
   }
+  return runChecksSync(windowsHomeChecks(home, runtime, timing));
+}
+
+/** Keep effects and confinement closed during verification. Bootstrap publishes the completed result after checking cancellation. */
+export async function ensureAveHomePrivateAtBoot(timing?: HomeProtectionTiming): Promise<AveHomePrivacy> {
+  if (process.platform !== "win32") return ensureAveHomePrivate();
+  const home = aveHome();
+  const pending = { enforcement: "pending" as const, home };
+  bootHomePrivacy = pending;
+  retireWindowsHomePathFacts();
+  const privacy = await runChecksAsync(windowsHomeChecks(home, undefined, timing));
+  if (bootHomePrivacy !== pending || aveHome() !== home) throw new Error("Home changed during boot verification");
+  return privacy;
+}
+
+function* windowsHomeChecks(home: string, runtime: AveHomePrivacyRuntime | undefined, timing?: HomeProtectionTiming): Checks<AveHomePrivacy> {
   retireWindowsDesktopPathFacts();
   let path = home;
   let category: AveHomePrivacyFailureCategory = "directory-failed";
@@ -1360,8 +1402,8 @@ export function ensureAveHomePrivate(
     category = "read-back-failed";
     path = home;
     const paths = [home, ...AVE_HOME_PROTECTED_DIRECTORIES.map((name) => join(home, name))];
-    const descriptors = runtime === DEFAULT_PRIVACY_RUNTIME && timing
-      ? readWindowsDirectoryDacls(paths, true, undefined, true, timing)
+    const descriptors = runtime === undefined
+      ? yield* directoryDaclChecks(paths, true, undefined, true, timing)
       : runtime.readDacls(paths, true);
     if (timing) verificationStarted = performance.now();
     const sid = descriptors[0]?.currentUserSid;

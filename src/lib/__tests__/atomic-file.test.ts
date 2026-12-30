@@ -20,9 +20,11 @@ import {
   isCommittedAtomicWriteError,
   isMissingPathError,
   replaceStagedFile,
+  replaceStagedFileAsync,
   replaceUtf8FileAtomicSyncIf,
   setAtomicWriteGuard,
   syncExistingFileSync,
+  writeFileAtomic,
   writeUtf8FileAtomic,
   writeUtf8FileAtomicSync,
 } from "../atomic-file.js";
@@ -203,6 +205,70 @@ describe("syncExistingFileSync", () => {
 });
 
 describe("replaceStagedFile", () => {
+  it("yields on a Windows lock and rechecks admission before publishing in the same turn", async () => {
+    const events: string[] = [];
+    const locked = Object.assign(new Error("Locked"), { code: "EBUSY" });
+    const rename = vi.fn().mockImplementationOnce(() => { throw locked; });
+    vi.useFakeTimers();
+    try {
+      const pending = replaceStagedFileAsync("stage", "target", {
+        platform: "win32", rename,
+        withRenameAdmission(write) {
+          events.push("validate");
+          queueMicrotask(() => events.push("tick"));
+          write();
+          events.push("publish");
+        },
+      });
+      expect(rename).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(transientFsLockDelayMs(1));
+      await pending;
+      expect(rename).toHaveBeenCalledTimes(2);
+      expect(events).toEqual(["validate", "tick", "validate", "publish", "tick"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the original lock budget on the asynchronous path", async () => {
+    const locked = Object.assign(new Error("Locked"), { code: "EACCES" });
+    const rename = vi.fn(() => { throw locked; });
+    vi.useFakeTimers();
+    try {
+      const pending = replaceStagedFileAsync("stage", "target", { platform: "win32", rename });
+      const rejected = expect(pending).rejects.toBe(locked);
+      await vi.advanceTimersByTimeAsync(SYNC_UI_BLOCKING_BUDGET_MS - 1);
+      expect(rename).toHaveBeenCalledTimes(SYNC_UI_BLOCKING_ATTEMPTS - 1);
+      await vi.advanceTimersByTimeAsync(1);
+      await rejected;
+      expect(rename).toHaveBeenCalledTimes(SYNC_UI_BLOCKING_ATTEMPTS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the stage pending until selection rejects expired authority and then cleans up", async () => {
+    const target = join(dir, "document.txt");
+    writeFileSync(target, "old");
+    const denied = Object.assign(new Error("Expired"), { code: "EACCES" });
+    let authorized = true;
+    const rename = vi.fn(() => {
+      queueMicrotask(() => { authorized = false; });
+      throw Object.assign(new Error("Locked"), { code: "EACCES" });
+    });
+    const withRenameAdmission = vi.fn((write: () => void) => {
+      if (!authorized) throw denied;
+      write();
+    });
+    const pending = writeFileAtomic(target, "new", async () => {}, () => "stage.tmp",
+      (stage) => replaceStagedFileAsync(stage, target, { platform: "win32", rename, withRenameAdmission }));
+    await expect(pending).rejects.toBe(denied);
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(withRenameAdmission).toHaveBeenCalledTimes(2);
+    expect(readFileSync(target, "utf8")).toBe("old");
+    expect(readdirSync(dir)).toEqual(["document.txt"]);
+  });
+
   it("checks authority before using the default replacement runtime", () => {
     const source = join(dir, "staged.tmp");
     const target = join(dir, "document.txt");

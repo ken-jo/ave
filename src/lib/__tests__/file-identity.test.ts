@@ -40,23 +40,34 @@ describe("birth times in a folder's identity", () => {
     return {
       stat: () => ({ ctimeNs: ctime, birthtimeNs: birthFollowsChange ? ctime : birth }),
       touch: () => { if (clockMoves) ctime += 4_000_000n; },
-      wait: () => {},
+      wait: vi.fn(),
     };
   }
 
   it("trusts a birth time that stays when the change time moves", () => {
     const { stat, touch, wait } = host(false);
     expect(probeBirthTimes(stat, touch, wait)).toBe(true);
+    expect(wait).not.toHaveBeenCalled();
   });
 
   it("refuses a birth time that follows the change time, as libuv reports it without statx", () => {
     const { stat, touch, wait } = host(true);
     expect(probeBirthTimes(stat, touch, wait)).toBe(false);
+    expect(wait).not.toHaveBeenCalled();
+  });
+
+  it("still accepts a coarse clock that first moves on the final delayed check", () => {
+    const { stat, touch, wait } = host(false);
+    expect(probeBirthTimes(stat, () => {
+      if (wait.mock.calls.length === 5) touch();
+    }, wait)).toBe(true);
+    expect(wait.mock.calls).toEqual([[10], [10], [10], [10], [10]]);
   });
 
   it("refuses when the change time never moved", () => {
     const { stat, touch, wait } = host(false, false);
     expect(probeBirthTimes(stat, touch, wait)).toBe(false);
+    expect(wait).toHaveBeenCalledTimes(5);
   });
 
   // Review #764 P3-1: a zero is statx answering for a filesystem without birth times (tmpfs before 6.6, /proc), not a

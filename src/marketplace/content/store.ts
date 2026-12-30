@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { mapBoundedInOrder } from "../../lib/bounded-map.js";
 import { createMarketplaceLogger } from "../log.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { assertNotRequiredByPolicy, requiredByPolicy } from "../boot-installs/run.js";
@@ -28,7 +29,7 @@ import type { AgentPluginPackageRecord } from "../sources/agent-plugin-package-r
 import { bindFolderAgentPluginProjection, readFolderAgentPluginProjection, readVerifiedFolderAgentPlugin, verifyAgentPluginProjectionFiles, type InstalledAgentPluginProjection } from "./installed-agent-plugin-projection.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
-import { digestOf, installedExecutable, installFileMode, readVerifiedInstalledFiles } from "./installed-files.js";
+import { CONTENT_LOAD_CONCURRENCY, readContentBatch, digestOf, installedExecutable, installFileMode, readVerifiedInstalledFiles } from "./installed-files.js";
 import type { PackageLifecycle, RepairTarget } from "./package-lifecycle.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
 import { ContentLedger, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
@@ -39,6 +40,11 @@ import { requireMcpSubject, type AgentPluginMcpDiagnostic } from "../../shared/a
 import { CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
 
 const log = createMarketplaceLogger("marketplace-content-store");
+
+interface LoadWarning {
+  detail: unknown;
+  message: string;
+}
 
 interface DataContentPlan extends PackagePlan {
   kind: DataContentKind;
@@ -199,11 +205,10 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
       dest,
       { maxFiles: rule.maxFiles + 1, maxBytes: rule.maxBytes + DESCRIPTOR_ALLOWANCE_BYTES },
     );
-    const files: ContentFile[] = [];
-    for (const file of exported) {
-      if (file.path === MARKETPLACE_DESCRIPTOR_FILE) continue;
-      files.push({ path: file.path, data: await readFile(join(dest, ...file.path.split("/"))), executable: file.executable });
-    }
+    const payloadFiles = exported.filter((file) => file.path !== MARKETPLACE_DESCRIPTOR_FILE);
+    const files = await readContentBatch(payloadFiles, async (file) => ({
+      path: file.path, data: await readFile(join(dest, ...file.path.split("/"))), executable: file.executable,
+    }));
     checkContentFiles(dataPlan.kind, files);
     const contentSha256 = digestOf(files);
     const content = parseContent(dataPlan.kind, files, {
@@ -547,14 +552,8 @@ export class ContentStore {
 
   private async prepareProjection(entry: Pick<LedgerEntry, "kind" | "name">, candidate?: LoadedContent): Promise<PreparedContentProjection | undefined> {
     if (!this.options.prepareProjection) return;
-    const loaded: LoadedContent[] = [];
-    const broken: BrokenContent[] = [];
-    for (const prior of this.ledger.list()) {
-      if (prior.kind === "language" || (prior.kind === entry.kind && prior.name === entry.name)) continue;
-      const item = await this.loadOne(prior);
-      if ("content" in item) loaded.push(item);
-      else broken.push(item);
-    }
+    const entries = this.ledger.list().filter((prior) => prior.kind !== "language" && !(prior.kind === entry.kind && prior.name === entry.name));
+    const { loaded, broken } = await this.loadEntries(entries);
     if (candidate) loaded.push(candidate);
     return this.options.prepareProjection({ loaded, broken });
   }
@@ -586,11 +585,11 @@ export class ContentStore {
   private async assertClaimFree(staged: StagedContent): Promise<void> {
     const claim = claimOf(staged.content);
     if (!claim) return;
-    for (const other of this.ledger.list()) {
-      if (other.kind !== staged.plan.kind || other.name === staged.plan.name) continue;
-      const loaded = await this.loadOne(other);
-      if ("content" in loaded && claimOf(loaded.content) === claim) {
-        throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${other.name} already provides ${claim}`);
+    const others = this.ledger.list().filter((other) => other.kind === staged.plan.kind && other.name !== staged.plan.name);
+    const { loaded } = await this.loadEntries(others);
+    for (const item of loaded) {
+      if (claimOf(item.content) === claim) {
+        throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${item.entry.name} already provides ${claim}`);
       }
     }
   }
@@ -730,31 +729,51 @@ export class ContentStore {
 
   async load(): Promise<{ loaded: LoadedContent[]; broken: BrokenContent[] }> {
     // Queued behind installs, so a load never reads a package directory mid-rename.
-    return this.serialize(async () => {
-      const loaded: LoadedContent[] = [];
-      const broken: BrokenContent[] = [];
-      for (const entry of this.ledger.list()) {
-        if (entry.kind === "language") continue;
-        const result = await this.loadOne(entry);
-        if ("content" in result) loaded.push(result);
-        else broken.push(result);
-      }
-      return { loaded, broken };
-    });
+    return this.serialize(() => this.loadEntries(this.ledger.list().filter((entry) => entry.kind !== "language")));
+  }
+
+  private async loadEntries(entries: readonly LedgerEntry[]): Promise<{ loaded: LoadedContent[]; broken: BrokenContent[] }> {
+    if (entries.length === 0) return { loaded: [], broken: [] };
+    // Split the concurrency budget across packages and per-package file reads so peak open handles stay bounded.
+    const packageConcurrency = Math.min(CONTENT_LOAD_CONCURRENCY, entries.length);
+    const fileConcurrency = Math.max(1, Math.floor(CONTENT_LOAD_CONCURRENCY / packageConcurrency));
+    const results = await mapBoundedInOrder(entries, packageConcurrency, (entry) => this.loadOneWithWarnings(entry, fileConcurrency));
+    const loaded: LoadedContent[] = [];
+    const broken: BrokenContent[] = [];
+    for (const { result, warnings } of results) {
+      for (const warning of warnings) log.warn(warning.detail, warning.message);
+      if ("content" in result) loaded.push(result);
+      else broken.push(result);
+    }
+    return { loaded, broken };
   }
 
   private async loadOne(entry: LedgerEntry): Promise<LoadedContent | BrokenContent> {
-    if (!isDataContentKind(entry.kind)) return { entry, problem: `${entry.kind} packages are not applied by this build` };
+    const { result, warnings } = await this.loadOneWithWarnings(entry);
+    for (const warning of warnings) log.warn(warning.detail, warning.message);
+    return result;
+  }
+
+  private async loadOneWithWarnings(
+    entry: LedgerEntry,
+    fileConcurrency?: number,
+  ): Promise<{ result: LoadedContent | BrokenContent; warnings: LoadWarning[] }> {
+    const warnings: LoadWarning[] = [];
+    if (!isDataContentKind(entry.kind)) {
+      return { result: { entry, problem: `${entry.kind} packages are not applied by this build` }, warnings };
+    }
     try {
       const dir = this.packageDir(entry);
       if (requiresAgentPluginReceipt(entry) && !legacyAgentPluginReceipt(entry)) {
-        const { projection, files } = await readVerifiedFolderAgentPlugin(entry, dir);
+        const { projection, files } = await readVerifiedFolderAgentPlugin(entry, dir, fileConcurrency);
         const content = revalidateFolderHttp(projectedContent(projection, files), entry.name);
-        for (const diagnostic of content.mcpDiagnostics ?? []) log.warn(diagnostic, "Agent plugin MCP discovery refused");
-        return { entry, content, dir };
+        for (const diagnostic of content.mcpDiagnostics ?? []) {
+          warnings.push({ detail: diagnostic, message: "Agent plugin MCP discovery refused" });
+        }
+        return { result: { entry, content, dir }, warnings };
       }
       if (!requiresAgentPluginReceipt(entry) && entry.origin.agentPluginReceipt !== undefined) throw new Error("Unexpected Agent Plugin receipt");
-      const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256);
+      const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256, undefined, fileConcurrency);
       checkContentFiles(entry.kind, files, { localAgentPlugin: entry.origin.sourceId === null });
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
       const local = entry.origin.sourceId === null
@@ -775,18 +794,30 @@ export class ContentStore {
           const diagnostic = toMcpDiscoveryDiagnostic(item);
           if (diagnostic) {
             mcpDiagnostics.push(diagnostic);
-            log.warn(diagnostic, "Agent plugin MCP discovery refused");
+            warnings.push({ detail: diagnostic, message: "Agent plugin MCP discovery refused" });
           } else {
-            log.warn(item, "Agent plugin component refused");
+            warnings.push({ detail: item, message: "Agent plugin component refused" });
           }
         }
-        return { entry, content: { kind: "agent-plugin", components, mcpSubjects, files,
-          ...(mcpDiagnostics.length ? { mcpDiagnostics } : {}) }, dir };
+        return {
+          result: {
+            entry,
+            content: {
+              kind: "agent-plugin",
+              components,
+              mcpSubjects,
+              files,
+              ...(mcpDiagnostics.length ? { mcpDiagnostics } : {}),
+            },
+            dir,
+          },
+          warnings,
+        };
       }
       const content = parseContent(entry.kind, files, context);
-      return { entry, content, dir };
+      return { result: { entry, content, dir }, warnings };
     } catch (error) {
-      return { entry, problem: errorMessage(error) };
+      return { result: { entry, problem: errorMessage(error) }, warnings };
     }
   }
 }

@@ -32,9 +32,10 @@ type BirthStats = Pick<BigIntStats, "birthtimeNs" | "ctimeNs">;
 export function probeBirthTimes(stat: () => BirthStats, touch: () => void, wait: (ms: number) => void): boolean {
   const before = stat();
   if (before.birthtimeNs === 0n) return true;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    // A coarse clock can give the change the creation's tick; wait a tick and look again.
-    wait(10);
+  // Try immediately on fine clocks. If creation and chmod share a tick, retain
+  // all five delayed checks before falling back to device and inode alone.
+  for (let attempt = 0; attempt <= 5; attempt += 1) {
+    if (attempt > 0) wait(10);
     touch();
     const after = stat();
     if (after.ctimeNs !== before.ctimeNs) return after.birthtimeNs === before.birthtimeNs;

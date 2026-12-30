@@ -1,5 +1,6 @@
 import { hash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type BigIntStats } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
 
 export const BLOCK = 65536;
@@ -157,6 +158,26 @@ export function readAt(path: string, offset: number, length: number, expected?: 
     check(same(current(), named) && same(sourceVersion(path), named), "stale");
     return b;
   } finally { closeSync(fd); }
+}
+
+// Parent-side readback uses the same name/descriptor identity checks as readAt.
+// Compare bytes directly in bounded blocks instead of hashing two full segments.
+export async function verifyWrittenSegment(path: string, data: Uint8Array) {
+  const named = version(await lstat(path, { bigint: true }));
+  check(named.size === data.length && named.size <= SEGMENT);
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const current = async () => version(await file.stat({ bigint: true }));
+    check(same(await current(), named), "stale");
+    const block = Buffer.allocUnsafe(Math.min(BLOCK, data.length));
+    for (let at = 0; at < data.length;) {
+      const { bytesRead } = await file.read(block, 0, Math.min(block.length, data.length - at), at);
+      check(bytesRead, "stale");
+      check(block.subarray(0, bytesRead).equals(data.subarray(at, at + bytesRead)));
+      at += bytesRead;
+    }
+    check(same(await current(), named) && same(version(await lstat(path, { bigint: true })), named), "stale");
+  } finally { await file.close(); }
 }
 
 export function readRoot(dir: string) {

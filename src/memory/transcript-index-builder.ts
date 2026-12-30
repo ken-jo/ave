@@ -193,25 +193,30 @@ class Runs {
 
 class RebuildError extends Error {}
 
-export function buildIndex(job: BuildJob, save: (name: string, bytes: Buffer, scratch: boolean) => void,
+interface SegmentOutput {
+  save(name: string, bytes: Buffer, scratch: boolean): void;
+  drain(): void;
+}
+
+export function buildIndex(job: BuildJob, output: SegmentOutput,
   progress: (bytes: number) => void) {
   const stats = emptyStats();
   try {
-    if (job.previous) return construct(job, save, progress, stats, job.previous);
+    if (job.previous) return construct(job, output, progress, stats, job.previous);
   } catch (error) {
     if (!(error instanceof RebuildError || (error instanceof TranscriptIndexError && error.code === "corrupt"))) throw error;
   }
-  return construct(job, save, progress, stats);
+  return construct(job, output, progress, stats);
 }
 
-function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: boolean) => void,
+function construct(job: BuildJob, output: SegmentOutput,
   progress: (bytes: number) => void, stats: BuildStats, previous?: IndexRoot) {
   const { source, root } = job;
   const current = root.sources[0];
   check(current);
   const dir = new Directory(job.dir, previous ?? { generation: randomId() });
-  const sink = new Segments(dir.generation, (name, b) => save(name, b, false));
-  const scratch = new Segments(randomId(), (name, b) => save(name, b, true));
+  const sink = new Segments(dir.generation, (name, b) => output.save(name, b, false));
+  const scratch = new Segments(randomId(), (name, b) => output.save(name, b, true));
   const tables = Object.keys(TABLES) as Table[];
   const trees = Object.fromEntries(tables.map(name => [name, new TreeWriter(name, sink)]));
   const runs = { navigation: new Runs("navigation", job.dir, scratch), claims: new Runs("claims", job.dir, scratch), ids: new Runs("ids", job.dir, scratch), tools: new Runs("tools", job.dir, scratch) };
@@ -475,6 +480,7 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
   }, { onMessage() {} });
   finishTurn(scan.messageCount);
   scratch.flush();
+  if (scratch.written) output.drain(); // Run merging reads the scratch files back.
   const truncate = { rows: first, resultFields: first, turns: restartRank,
     blocks: Math.floor(offset / BLOCK), skipped: offset, schedules: first };
   for (const table of tables) {
@@ -483,6 +489,7 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
       // Schedules are physically independent of message timestamps. Merge after normalization,
       // including a schedule appended after a later-dated message and ties in stored order.
       sink.flush();
+      output.drain();
       for (const row of dir.range("rows", first, scan.messageCount - 1)) {
         mergeSchedules(get(row, 0), row.readDoubleLE(72));
         if (nextSchedule === schedules.length) break;
