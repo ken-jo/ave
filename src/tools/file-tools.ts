@@ -2412,10 +2412,10 @@ async function walk(
   dirents.sort((a, b) => a.name.localeCompare(b.name));
   const policy = createFilePathPolicy("read");
   // One locality decision per chunk shares the resolved policy anchors; a decision per entry re-resolved them every time.
-  const judge = (paths: readonly string[]) => state.withDrive(() => withLocalityDecision(() => {
+  const judge = (paths: readonly string[]) => {
     const secretRoot = opts.secretRoot ?? policy.sensitive(root) !== null;
     return paths.map(path => policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || opts.skip(path));
-  }));
+  };
   const enters = (dirent: Dirent) => dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name);
   let start = 0;
   while (start < dirents.length) {
@@ -2434,54 +2434,70 @@ async function walk(
     const end = boundary < 0 ? limitEnd : start + boundary + 1;
     const chunk = dirents.slice(start, end);
     const paths = chunk.map(dirent => join(current, dirent.name));
-    const statted = judge(paths);
-    // A folder that is readable but not searchable (r without x) lists names whose stat the OS then refuses.
-    const stats = await Promise.all(paths.map((path, offset) => statted[offset] || chunk[offset]?.isFile() !== true
-      ? undefined
-      : stat(path).then(value => ({ value }), (error: unknown) => ({ error }))));
-    // Judged again after the stats' await: what is listed carries a verdict no await separates from its use.
-    state.signal?.throwIfAborted();
-    opts.seal?.verify();
-    const passedOver = judge(paths);
-    for (const [offset, full] of paths.entries()) {
-      const dirent = chunk[offset];
-      if (dirent === undefined) break;
-      if (output.length >= limit || state.truncated) return;
-      state.visited += 1;
-      if (state.visited > MAX_SCAN_ENTRIES) {
-        state.truncated = true;
-        return;
+    // A pending drive lookup can outlive the folder's seal or the walk budget.
+    // Start every stat from the turn that judged its spelling.
+    const batch = await dispatchFileListing(current, state.signal, state.withDrive, () => {
+      if (process.platform === "win32") {
+        if (walkEnds(root, current, state)) return;
+        opts.seal?.verify();
       }
-      if (statted[offset] || passedOver[offset]) continue;
-      const type = dirent.isDirectory()
-        ? "directory"
-        : dirent.isFile()
-          ? "file"
-          : dirent.isSymbolicLink()
-            ? "symlink"
-            : "other";
-      if (!opts.filesOnly || type === "file") {
-        const entryStat = stats[offset];
-        if (entryStat !== undefined && "error" in entryStat) {
-          if (skipUnreadable(entryStat.error, root, full, state)) continue;
-          throw entryStat.error;
+      return judge(paths);
+    }, async statted => {
+      if (!statted) return;
+      // A folder readable without search permission lists names the OS then refuses to stat.
+      const stats = await Promise.all(paths.map((path, offset) => statted[offset] || chunk[offset]?.isFile() !== true
+        ? undefined
+        : stat(path).then(value => ({ value }), (error: unknown) => ({ error }))));
+      return { statted, stats };
+    });
+    if (!batch) return;
+    // Recheck after IO, then emit entries and start the last folder in this chunk
+    // without yielding between the fresh decision and its use.
+    await dispatchFileListing(current, state.signal, state.withDrive, () => {
+      opts.seal?.verify();
+      return judge(paths);
+    }, passedOver => {
+      for (const [offset, full] of paths.entries()) {
+        const dirent = chunk[offset];
+        if (dirent === undefined) break;
+        if (output.length >= limit || state.truncated) return;
+        state.visited += 1;
+        if (state.visited > MAX_SCAN_ENTRIES) {
+          state.truncated = true;
+          return;
         }
-        const relativePath = normalizeRelativePath(relative(root, full));
-        if (opts.glob) {
-          // The scan cap counts readable files, including nonmatches.
-          state.scannedFiles++;
-          if (state.scannedFiles >= MAX_SCAN_FILES) state.truncated = true;
-          if (!opts.glob.test(relativePath)) continue;
+        if (batch.statted[offset] || passedOver[offset]) continue;
+        const type = dirent.isDirectory()
+          ? "directory"
+          : dirent.isFile()
+            ? "file"
+            : dirent.isSymbolicLink()
+              ? "symlink"
+              : "other";
+        if (!opts.filesOnly || type === "file") {
+          const entryStat = batch.stats[offset];
+          if (entryStat !== undefined && "error" in entryStat) {
+            if (skipUnreadable(entryStat.error, root, full, state)) continue;
+            throw entryStat.error;
+          }
+          const relativePath = normalizeRelativePath(relative(root, full));
+          if (opts.glob) {
+            // The scan cap counts readable files, including nonmatches.
+            state.scannedFiles++;
+            if (state.scannedFiles >= MAX_SCAN_FILES) state.truncated = true;
+            if (!opts.glob.test(relativePath)) continue;
+          }
+          output.push({
+            path: full,
+            relativePath,
+            type,
+            ...(entryStat ? { size: entryStat.value.size, mtimeMs: entryStat.value.mtimeMs } : {}),
+          });
         }
-        output.push({
-          path: full,
-          relativePath,
-          type,
-          ...(entryStat ? { size: entryStat.value.size, mtimeMs: entryStat.value.mtimeMs } : {}),
-        });
+        if (enters(dirent)) return walk(root, full, remainingDepth - 1, limit, output, opts, state);
       }
-      if (enters(dirent)) await walk(root, full, remainingDepth - 1, limit, output, opts, state);
-    }
+    });
+    if (output.length >= limit || state.truncated) return;
     start = end;
   }
 }

@@ -472,6 +472,18 @@ describe("a profile-child Ave home on Windows", () => {
     for (const entry of absent) expect(floor).toContain(join(original, ...entry.segments));
   });
 
+  it("pins the profile-child home once per sandbox config and observes new children on the next build", () => {
+    const build = () => buildSandboxConfig({ allowedDomains: [], strictAllowlist: true });
+    const pins = () => pinnedFirstPaths.filter((path) => trim(path).toLowerCase() === trim(original).toLowerCase()).length;
+    pinnedFirstPaths.length = 0;
+    build();
+    expect(pins()).toBe(1);
+    const child = join(original, "later-secret");
+    mkdirSync(child);
+    expect(spelled(build().filesystem.denyRead)).toContain(child);
+    expect(pins()).toBe(2);
+  });
+
   it("pins the profile-child home once per locality decision", () => {
     const pins = (): number => pinnedFirstPaths.filter((path) => trim(path).toLowerCase() === trim(original).toLowerCase()).length;
     const grant = [join(original, "workspace", "alice-project")];

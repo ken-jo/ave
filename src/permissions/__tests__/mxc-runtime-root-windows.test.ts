@@ -11,11 +11,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { getLocale, setLocale } from "../../i18n/runtime.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import * as pathFacts from "../../shared/windows-path-facts.js";
 import { windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import { win32SystemBinary } from "../../shared/ave-home.js";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import {
-  AVE_APP_ID, currentMxcRuntimeHost, establishMxcRuntimeRoot, establishMxcSandboxHomesParent, _forgetMxcRuntimeRootForTest, MxcRuntimeRootError,
+  AVE_APP_ID, currentMxcRuntimeHost, establishMxcRuntimeRoot, establishMxcSandboxHomesParent, initializeWindowsSandboxHomes, _forgetMxcRuntimeRootForTest, MxcRuntimeRootError,
   mxcRuntimeRootFloorPath, mxcSandboxHomesParent, mxcStagingParent, requireMxcRuntimeRoot, type MxcRuntimeHost,
 } from "../mxc-runtime-root.js";
 import {
@@ -494,6 +495,64 @@ describe.runIf(windows)("Windows runtime root", () => {
         [rootAfter.currentUserSid, SYSTEM].map((sid) => expect.objectContaining({ type: 0, flags: 3, mask: FULL_CONTROL, sid })),
       ));
       expect(WINDOWS_RUNTIME_HOST.readFacts(homes).dacl).toEqual(homesBefore);
+    });
+
+    it("inspects fresh and established Windows HOME roots without a synchronous worker wait", async () => {
+      const host = nativeHost();
+      const wait = vi.spyOn(Atomics, "wait");
+      try {
+        const homes = await initializeWindowsSandboxHomes(host);
+        expect(homes).toBe(join(rootPath(), "homes"));
+        _forgetMxcRuntimeRootForTest(host.cacheHome);
+        expect(await initializeWindowsSandboxHomes(host)).toBe(homes);
+        expect(mxcSandboxHomesParent(host)).toBe(homes);
+        expect(wait).not.toHaveBeenCalled();
+      } finally {
+        wait.mockRestore();
+      }
+    });
+
+    it("does not create the runtime root when startup stops during the native parent check", async () => {
+      const host = nativeHost();
+      const controller = new AbortController();
+      const pin = pathFacts.pinWindowsBootPaths;
+      const inspect = vi.spyOn(pathFacts, "pinWindowsBootPaths").mockImplementation(async (paths) => {
+        const rows = await pin(paths);
+        controller.abort();
+        return rows;
+      });
+      try {
+        await expect(initializeWindowsSandboxHomes(host, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+        expect(existsSync(rootPath())).toBe(false);
+        expect(() => requireMxcRuntimeRoot(host)).toThrow(/not established/u);
+      } finally {
+        inspect.mockRestore();
+      }
+    });
+
+    it.each(["root", "homes"])("refuses a changed %s after the asynchronous inspection, before writing a marker", async (target) => {
+      const host = nativeHost();
+      const homes = establishMxcSandboxHomesParent(host);
+      const root = rootPath();
+      const marks = () => readdirSync(root).filter((name) => name.startsWith(".established-"));
+      const before = marks();
+      _forgetMxcRuntimeRootForTest(host.cacheHome);
+      const read = pathFacts.readWindowsBootDacls;
+      const inspect = vi.spyOn(pathFacts, "readWindowsBootDacls").mockImplementation(async (paths, options) => {
+        const rows = await read(paths, options);
+        if (paths.includes(homes)) {
+          const directory = target === "root" ? root : homes;
+          writeFileSync(join(directory, "changed-after-inspection"), "");
+        }
+        return rows;
+      });
+      try {
+        await expect(initializeWindowsSandboxHomes(host)).rejects.toThrow(/changed during inspection/u);
+        expect(() => requireMxcRuntimeRoot(host)).toThrow(/not established/u);
+        expect(marks()).toEqual(before);
+      } finally {
+        inspect.mockRestore();
+      }
     });
 
     it("does not describe a junction HOME parent as an invalid protected access control list", () => {

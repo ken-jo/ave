@@ -209,6 +209,7 @@ vi.mock("../steps/plugin-runtime.js", () => ({
         clearWildcardConfigOverride: vi.fn(),
         restartPlugin: vi.fn(async () => {}),
         setToolInvocationDelegate: vi.fn(),
+        beginDirectoryReadRevocationScan: vi.fn(() => h.rec("directoryReadScan")),
         setGenerationAccess: vi.fn(),
       },
       deploymentGuard: {},
@@ -559,7 +560,7 @@ vi.mock("../../permissions/mxc-runtime-root.js", async (importOriginal) => {
   const unavailable = () => { throw new Error("Sandbox HOME root is unavailable in this fixture"); };
   return {
     ...await importOriginal<typeof import("../../permissions/mxc-runtime-root.js")>(),
-    establishMxcSandboxHomesParent: unavailable,
+    initializeWindowsSandboxHomes: unavailable,
     mxcSandboxHomesParent: unavailable,
   };
 });
@@ -998,6 +999,7 @@ describe("bootstrap() integration lock", () => {
     // The sandbox gate decides confinement before any configured stdio MCP server spawns; a spawn before it runs unconfined.
     assertBefore("sandboxGateDecided", "mcpConnectAll");
     assertBefore("sandboxGateDecided", "startPlugins");
+    if (process.platform === "win32") assertBefore("directoryReadScan", "startPlugins");
     // Spawns are refused from the start of boot until that decision.
     assertBefore("sandboxGatePending", "sandboxGateDecided");
     assertBefore("conversationLoop", "desktopImports");

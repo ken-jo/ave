@@ -858,12 +858,7 @@ export async function bootstrap(
   // startPluginsOnce refreshes it (same builder, safe global live-swap) after
   // load() and before startAll().
   recordBootPhase("conversation-wiring");
-  const sandboxCheck = initSandboxGate(ctx, startupSignal);
-  try {
-    onSandboxCheckStarted?.();
-  } finally {
-    await sandboxCheck;
-  }
+  await initSandboxGate(ctx, startupSignal, onSandboxCheckStarted);
   recordBootPhase("sandbox-gate");
   if (process.platform === "win32") {
     // Started together so the stores share one evidence refresh. Boot does not wait for the native answer: searches queue behind it.

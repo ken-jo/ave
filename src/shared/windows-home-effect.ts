@@ -71,7 +71,7 @@ function bind() {
       if (!descriptor || !strictHomeDacl(descriptor, sid)) return undefined;
       if (!chain.every(entry => matches(entry.handle, entry.path))) return undefined;
       retained = true;
-      return { close: release };
+      return { close: release, dacl: descriptor };
     } finally {
       if (!retained) release();
     }

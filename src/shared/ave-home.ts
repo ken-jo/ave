@@ -182,19 +182,19 @@ export function requireAveHomeEffectSeal(): void {
   requireEffectSeal = true;
 }
 
-export function assertAveHomeAuthorityEffect(home: string, path: string): void {
-  runAveHomeAuthorityEffect(home, path, () => {});
+export function assertAveHomeAuthorityEffect(home: string, path: string, action?: string): void {
+  runAveHomeAuthorityEffect(home, path, () => {}, action);
 }
 
 /** A write owns fresh evidence until the filesystem effect settles. No authority
  * crosses a retry, an asynchronous preparation or a change of destination. */
-export function runAveHomeAuthorityEffect<T>(home: string, path: string, effect: () => T): T {
+export function runAveHomeAuthorityEffect<T>(home: string, path: string, effect: () => T, action?: string): T {
   if (process.platform !== "win32") return effect();
   const refused = aveHomeRefusalReason(home);
-  if (refused === "recovery") throw new AveHomeConfigurationRefusedWriteError(path, undefined, refused);
-  if (refused === "permissions") throw new WindowsAveHomeDaclRefusedError(path);
+  if (refused === "recovery") throw new AveHomeConfigurationRefusedWriteError(path, action, refused);
+  if (refused === "permissions") throw new WindowsAveHomeDaclRefusedError(path, action);
   if (requireEffectSeal && (bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home))) {
-    throw new WindowsAveHomeDaclRefusedError(path);
+    throw new WindowsAveHomeDaclRefusedError(path, action);
   }
   const seal = bootHomePrivacy;
   if (requireEffectSeal && seal?.enforcement === "win32-dacl" && seal.rootIdentity && seal.sid
@@ -215,7 +215,7 @@ export function runAveHomeAuthorityEffect<T>(home: string, path: string, effect:
       return result;
     }
   }
-  assertAveHomeRootWritable(home, path);
+  assertAveHomeRootWritable(home, path, action);
   return effect();
 }
 

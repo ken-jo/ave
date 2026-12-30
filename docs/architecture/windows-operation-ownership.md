@@ -20,6 +20,26 @@
 
 The synchronous exchange still has three kinds of callers. Remove each caller by migrating the protected operation with its authority. A synchronous callback may own a single-use receipt, a process handle or an uncommitted file. Moving only its inputs to a worker would leave a second decision on the caller. The next shared library boundary is a single ownership protocol for cancellation, commit and uncertain results once both the storage and process owners implement it. Do not wrap the synchronous exchange in a promise.
 
+## Startup, admission and synchronous effects
+
+Windows starts inspecting the runtime root before loading the desktop module graph. The native helper
+checks the root and HOME parent asynchronously. Before startup writes its marker it checks the named
+directories against their NTFS identities and change times. Cancellation stops publication. A plugin
+scan can prepare pending revocation IDs while the OS probe runs. A changed settings file, changed
+ancestry or failed inspection requires another read. Only the live grant store can authorize work.
+
+Search projection is derived data. A resume, checkpoint and accepted input each commit their source
+and retain durable repair intent. While a turn is live, a search can drain pending changes immediately
+under a fresh admission. Journal closure schedules the final projection. A failed or interrupted journal
+cannot make an old index current. A single Windows environment creation may still block inside network
+filter registration. A completed environment check is not a lease.
+
+A synchronous effect may still need a native answer about a newly encountered volume, an unsealed
+manifest or a launch path. The transport keeps its bounded worker exchange for those operations.
+A synchronous child process also blocks the event loop. Direct in-process filesystem or account calls
+would lose the helper's termination boundary. Moving just the final check across an await separates it
+from its one-use claim. Migrate the effect together with its handles and cancellation protocol.
+
 ## Migration plan
 
 1. Separate presentation snapshots from commands. A snapshot can expose pending, failed or ready and descriptive metadata. It must not carry an executable grant. Inventory callers of the synchronous local path decision, home ownership guards, policy updates and MCP launch before changing return types.

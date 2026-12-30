@@ -61,7 +61,7 @@ vi.mock("../../permissions/mxc-runtime-root.js", async (importOriginal) => {
     ...actual,
     proveWindowsMxcRuntimeRoot: (required: boolean) => h.proveRoot.getMockImplementation() === undefined
       ? actual.proveWindowsMxcRuntimeRoot(required) : h.proveRoot(required),
-    establishMxcSandboxHomesParent: () => {
+    initializeWindowsSandboxHomes: () => {
       h.homesCalls.push("establish");
       if (h.establishHomesError !== undefined) throw h.establishHomesError;
       return h.establishHomes?.() ?? "C:/example/ave-runtime/homes";

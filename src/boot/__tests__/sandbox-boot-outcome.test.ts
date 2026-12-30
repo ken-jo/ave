@@ -57,7 +57,7 @@ vi.mock("../../permissions/mxc-runtime-root.js", async (original) => {
   const actual = await original<typeof import("../../permissions/mxc-runtime-root.js")>();
   return {
     ...actual,
-    establishMxcSandboxHomesParent: h.establishHomesParent,
+    initializeWindowsSandboxHomes: h.establishHomesParent,
     mxcSandboxHomesParent: () => {
       const parent = h.establishHomesParent.mock.results[0];
       if (parent?.type !== "return") throw new actual.MxcRuntimeRootError("Sandbox HOME parent is unproved");

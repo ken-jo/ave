@@ -13,7 +13,7 @@ import { isPendingAgentsMdEdit, type AgentsMdRefreshStatus } from "../shared/age
 import { formatManagedAgentsBlock, inspectAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { getConfiguredHostResources } from "./host-resources.js";
-import { AveHomeInputSizeLimitError, AveHomeTrustReviewError, batchAveHomeInputWritesSync, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
+import { AveHomeInputSizeLimitError, AveHomeTrustReviewError, batchAveHomeInputWrites, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
 import { bindAveHomeFilesSync, retryAveHomeAuthorityWrite } from "../shared/ave-home-authority.js";
 import { FileLockReleaseError } from "../lib/with-file-lock.js";
 
@@ -310,7 +310,7 @@ async function seedDir(
   let index = 0;
   while (index < entries.length) {
     try {
-      await retryAveHomeAuthorityWrite(targetDir, () => batchAveHomeInputWritesSync(() => {
+      await retryAveHomeAuthorityWrite(targetDir, () => batchAveHomeInputWrites(() => {
         for (; index < entries.length; index++) {
           const entry = entries[index];
           if (!entry.toLowerCase().endsWith(".md")) continue;

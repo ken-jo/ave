@@ -1924,7 +1924,7 @@ export function buildSandboxConfig(
   trustedSettings: TrustedSandboxSettings,
 ): SandboxRuntimeConfig {
   const watches: SandboxWatchPublication[] = [];
-  const config = withLocalityDecision(() => {
+  const config = withLocalityDecision(() => inAveHomeBoundarySnapshot(undefined, () => {
     assertWindowsPolicyBudget(trustedSettings, true);
     trustedSettings = admitFilesystemPolicy(trustedSettings);
     const network = withTailnetPortDenies({
@@ -2058,7 +2058,7 @@ export function buildSandboxConfig(
         : {}),
     };
     return config;
-  });
+  }));
   for (const watch of watches) watch.publish();
   return config;
 }

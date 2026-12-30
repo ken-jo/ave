@@ -1141,15 +1141,16 @@ export class SessionRepository {
       && isRecord(first) && isRecord(first.meta) && first.meta.compactNum === state.snapshot;
   }
 
-  async saveSession(sessionId: string, messages: unknown[]): Promise<void> {
+  // The hint affects only when a derived search row is written, never transcript durability.
+  async saveSession(sessionId: string, messages: unknown[], hint?: "before-journal"): Promise<void> {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`saveSession: invalid sessionId "${sessionId}"`);
     }
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
-    await withFileLock(targetPath, () => this.saveSessionLocked(sessionId, targetPath, messages.slice()), { createTarget: false });
+    await withFileLock(targetPath, () => this.saveSessionLocked(sessionId, targetPath, messages.slice(), undefined, hint), { createTarget: false });
   }
 
-  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
+  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], _hint?: "before-journal"): Promise<void> {
     await this.commitSessionLocked(sessionId, targetPath, messages, schedules);
     this.indexSessionForSearch(sessionId, messages);
   }
@@ -1829,7 +1830,7 @@ export class SessionRepository {
             home: this.aveDir, root: this.checkpointsDir, id: sessionId, path, version, digest,
             number: boundary.compactNum, end, first: rows[0], schedules,
             validate: linked => { validate(linked); signal.throwIfAborted(); },
-            publish: () => this.saveSessionLocked(sessionId, path, rows, schedules),
+            publish: () => this.saveSessionLocked(sessionId, path, rows, schedules, "before-journal"),
             onRollback: restored => { version = restored; },
             warn: error => {
               deferred = true;
@@ -1843,7 +1844,7 @@ export class SessionRepository {
             const metadata = this.loadSessionMetadata(sessionId) ?? {};
             await this.saveSessionMetadata(sessionId, {
               ...this.appendCheckpoint(metadata, boundary), summaryPreamble: boundary.summary ?? undefined,
-            });
+            }, "before-journal");
             if (boundary.archivedHistory) rmSync(pending, { force: true });
             if (deferred) rmSync(join(this.checkpointsDir, `${sessionId}.transfer`), { force: true });
           } catch (error) {
@@ -2100,7 +2101,7 @@ export class SessionRepository {
     await this.saveSessionMetadata(sessionId, next);
   }
 
-  async saveSessionMetadata(sessionId: string, metadata: SessionMetadata): Promise<void> {
+  async saveSessionMetadata(sessionId: string, metadata: SessionMetadata, hint?: "before-journal"): Promise<void> {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`saveSessionMetadata: invalid sessionId "${sessionId}"`);
     }
@@ -2193,7 +2194,7 @@ export class SessionRepository {
           if (committed) break;
         }
         this.notePaneSession(sessionId, safe);
-      });
+      }, hint);
     });
   }
 
@@ -2203,7 +2204,7 @@ export class SessionRepository {
     return write();
   }
 
-  protected async mutateSessionSearchSource(sessionId: string, write: () => Promise<void>): Promise<void> {
+  protected async mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, _hint?: "before-journal"): Promise<void> {
     await write();
     this.indexSessionForSearch(sessionId);
   }

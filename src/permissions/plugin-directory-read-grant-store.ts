@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { replaceOwnerConfigurationFileIf, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
+import { lstatSync } from "node:fs";
+import { configurationAncestryStamp, replaceOwnerConfigurationFileIf, resolveConfigurationFile, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
 import { ApprovalPersistenceError, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
@@ -78,6 +79,33 @@ export async function inspectPendingDirectoryReadRevocations(pathOverride?: stri
   } catch (error) {
     return directoryGrantReadFailure(error);
   }
+}
+
+// A different leaf, in-place edit, changed parent or replacement of any ancestor
+// invalidates speculative discovery. An unmeasurable path always takes the normal read.
+function revocationStoreStamp(path: string): string | undefined {
+  try {
+    const target = resolveConfigurationFile(path);
+    const chain = configurationAncestryStamp(target);
+    if (chain === undefined) return;
+    const file = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    if (file === undefined) return JSON.stringify([target, chain, "missing"]);
+    if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1n || file.ino === 0n) return;
+    return JSON.stringify([target, chain, ...[file.dev, file.ino, file.size, file.ctimeNs, file.mtimeNs].map(String)]);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Boot may discover withdrawal IDs during the sandbox check. This carries no
+ * grants, file contents or authority. Retirement still reads the current grant under the write lock. */
+export async function inspectBootDirectoryReadRevocations(pathOverride?: string) {
+  const path = pathOverride ?? permissionSettingsPath();
+  const before = revocationStoreStamp(path);
+  if (before === undefined) return;
+  const pending = (await inspectPendingDirectoryReadRevocations(path)).map(({ pluginId, grantId }) => ({ pluginId, grantId }));
+  if (revocationStoreStamp(path) !== before) return;
+  return () => (pathOverride ?? permissionSettingsPath()) === path && revocationStoreStamp(path) === before ? pending : undefined;
 }
 
 function directoryGrants(document: Record<string, unknown>) {
