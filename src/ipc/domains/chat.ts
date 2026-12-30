@@ -21,7 +21,8 @@ import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
 import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
 import { WINDOWS_BACKEND_EVIDENCE } from "../../permissions/windows-confinement-evidence.js";
-import { createSessionsSearchHandler } from "./sessions-search.js";
+import { createCoreSessionSearchReader, createSessionsSearchHandler } from "./sessions-search.js";
+import { createWindowsSessionSearchReader } from "./sessions-search-win32.js";
 import { RetiredMemoryConflictError } from "../../memory/memory-manager.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
@@ -2774,7 +2775,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (process.platform === "win32" && intent === "search") WINDOWS_BACKEND_EVIDENCE.container.prepare();
     return memoryManager.sessions.listSessionEntries(50, project.options);
   });
-  const searchSessions = createSessionsSearchHandler(memoryManager.sessions, parseMemoryProjectOptions, watchRendererLifetime);
+  const createSearchReader = process.platform === "win32" ? createWindowsSessionSearchReader : createCoreSessionSearchReader;
+  const searchSessions = createSessionsSearchHandler(createSearchReader(memoryManager.sessions, parseMemoryProjectOptions), watchRendererLifetime);
   ipcMain.handle(CHANNELS.memory.sessionsSearch, (e, query: string, opts?: unknown, intent?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
     return searchSessions(e, query, opts, intent);
