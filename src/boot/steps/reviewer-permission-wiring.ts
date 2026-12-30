@@ -1,4 +1,5 @@
 /** Wire reviewer policy, permission broadcasts, and integrity reporting; retain rewireReviewerAgent for settings and authentication changes. */
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import { sendToWindow } from "../../ipc/safe-send.js";
 import { broadcastPermissionConfigChangedFromHost } from "../permission-config-broadcast.js";
 import { PERMISSIONS } from "../../shared/ipc-channels.js";
@@ -212,12 +213,8 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
     permissionManager.completeReviewerReconfiguration(reconfiguration);
   };
   // Serialized: an overlapping rewire would replace the reconfiguration token the earlier one must complete with.
-  let rewireQueue: Promise<void> = Promise.resolve();
-  const rewireReviewerAgent = (): Promise<void> => {
-    const run = rewireQueue.then(rewireReviewerAgentNow);
-    rewireQueue = run.catch(() => undefined);
-    return run;
-  };
+  const rewireQueue = createSerialQueue();
+  const rewireReviewerAgent = () => rewireQueue(rewireReviewerAgentNow);
   await rewireReviewerAgent();
 
   // Install one stable memory-hit broadcaster that resolves the current main window.

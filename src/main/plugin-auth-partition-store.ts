@@ -1,5 +1,6 @@
 // Persist observed auth partitions so uninstall can clear names created in prior sessions; serialize writes and deletes together. Corrupt data throws;
 // empty files count as absent because Windows confinement may create deny-target placeholders.
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
@@ -38,15 +39,7 @@ function isPlaceholder(raw: string): boolean {
 }
 
 // Serialize writes and deletes together so stale snapshots cannot race uninstall deletion or overwrite unrelated plugins.
-
-// Serial promise chain; never rejects (errors propagate via the returned promise).
-let _mutationChain: Promise<void> = Promise.resolve();
-
-function enqueueMutation(operation: () => Promise<void>): Promise<void> {
-  const result = _mutationChain.then(operation);
-  _mutationChain = result.catch(() => undefined);
-  return result;
-}
+let enqueueMutation = createSerialQueue();
 
 // Deep-clone a partition map into a plain PartitionsFile object.
 function snapshotMap(partitions: ReadonlyMap<string, ReadonlySet<string>>): PartitionsFile {
@@ -64,7 +57,7 @@ async function doActualWrite(snapshot: PartitionsFile): Promise<void> {
 
 // For test isolation only — resets module-level write queue state. @internal
 export function __resetWriteQueueForTest(): void {
-  _mutationChain = Promise.resolve();
+  enqueueMutation = createSerialQueue();
 }
 
 // Missing files return null; corrupt or unexpected data throws so partition history cannot disappear silently.

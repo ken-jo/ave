@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { MarketplaceError } from "../marketplace/errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
@@ -293,20 +294,11 @@ export class McpManager {
   private readonly configFiles: ReturnType<typeof bindAveHomeFiles>;
   private readonly admitConfigEffect: ReturnType<typeof bindAveHomeAuthority>;
   /** Serialize config read-modify-write operations to prevent races. */
-  private configOpLock: Promise<void> = Promise.resolve();
+  private readonly withConfigLock = createSerialQueue();
   private readonly blockedSites = new Map<string, readonly string[]>();
   private readonly bundledAccessReviews = new Map<string, BundledAccessReview>();
   private removedUserServer: { config: McpServerConfig; trust: string | null; packageRevision?: McpPackageRevision } | undefined;
   private configRecoveryBlocked = false;
-
-  private withConfigLock<T>(fn: () => Promise<T>): Promise<T> {
-    const op = this.configOpLock.then(fn);
-    this.configOpLock = op.then(
-      () => undefined,
-      () => undefined,
-    );
-    return op;
-  }
 
   private withConfigFileLock<T>(fn: () => Promise<T>): Promise<T> {
     // Lock a stable sibling sentinel so Windows atomic config replacement is not disturbed.

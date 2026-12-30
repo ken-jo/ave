@@ -2,11 +2,9 @@
  * API provider factory. OpenAI shares request policy with its subscription
  * connection; every API connection retains the same lazy SDK wire transport.
  *
- * The Vercel adapter pulls in 5 `@ai-sdk/*` packages plus `ai` — together the
- * single largest dead weight on main-process cold start when reviewer mode
- * is `rule`/`disabled` or no API key is configured. To keep `createProvider`
- * cheap at call time we return a thin lazy proxy whose `streamTurn` awaits
- * the adapter module on first use; subsequent calls share the cached module.
+ * The first request loads the shared adapter and the selected vendor SDK.
+ * Creating an unused connection loads neither. Subsequent requests share
+ * module code while each connection keeps its own credentials and wire.
  */
 import type {
   LLMProvider,

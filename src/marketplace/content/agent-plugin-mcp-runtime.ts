@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import type { AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { randomUUID } from "node:crypto";
@@ -73,7 +74,7 @@ export class AgentPluginMcpRuntime {
   private active = new Map<string, ActivePackage>();
   private readonly activations = new Map<string, ActivationLeases>();
   private trust: PluginMcpTrustStore | undefined;
-  private queue: Promise<void> = Promise.resolve();
+  private readonly queue = createSerialQueue();
   private queued = 0;
 
   constructor(private readonly manager: BundledManager, private readonly options: AgentPluginMcpRuntimeOptions = {}) {
@@ -179,9 +180,13 @@ export class AgentPluginMcpRuntime {
 
   private serialize<T>(work: () => Promise<T>): Promise<T> {
     this.queued += 1;
-    const next = this.queue.then(work, work).finally(() => { this.queued -= 1; });
-    this.queue = next.then(() => undefined, () => undefined);
-    return next;
+    return this.queue(async () => {
+      try {
+        return await work();
+      } finally {
+        this.queued -= 1;
+      }
+    });
   }
 
   /** Close admission, wait for the calls in flight, then disconnect: the activation's servers stop only once unused. */

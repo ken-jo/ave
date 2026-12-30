@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentActionApprovalFailure, AgentActionApprovalResult } from "../permissions/agent-action-approver.js";
 import {
@@ -442,7 +443,7 @@ export class A2ASubAgentHandler implements A2ARequestHandler {
   // Task-specific disclosure grants allow polling without repeated prompts and expire on process restart.
   private readonly disclosureConsent = new Set<string>();
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
-  private expiryQueue: Promise<void> = Promise.resolve();
+  private readonly expiryQueue = createSerialQueue();
   private expirySweepQueued = false;
   private expiryStarted = false;
   private expiryDisposed = false;
@@ -489,14 +490,12 @@ export class A2ASubAgentHandler implements A2ARequestHandler {
 
   private requestExpirySweep(): Promise<void> {
     if (!this.expiryStarted || this.expiryDisposed) return Promise.resolve();
-    if (this.expirySweepQueued) return this.expiryQueue;
+    if (this.expirySweepQueued) return this.expiryQueue.flush();
     this.expirySweepQueued = true;
-    const scheduled = this.expiryQueue.then(async () => {
+    return this.expiryQueue(async () => {
       this.expirySweepQueued = false;
       if (!this.expiryDisposed) await this.runExpirySweep();
     });
-    this.expiryQueue = scheduled.catch(() => undefined);
-    return scheduled;
   }
 
   private async reconcileExpiryBootRecords(): Promise<boolean> {
@@ -695,7 +694,7 @@ export class A2ASubAgentHandler implements A2ARequestHandler {
     if (!this.expiryDisposePromise) {
       this.expiryDisposed = true;
       this.clearExpiryTimer();
-      this.expiryDisposePromise = this.expiryQueue.then(() => undefined);
+      this.expiryDisposePromise = this.expiryQueue.flush();
     }
     await this.expiryDisposePromise;
   }

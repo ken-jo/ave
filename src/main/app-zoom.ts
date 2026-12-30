@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import type { MainWindow } from "./main-window-host.js";
 
 import { MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL, nextZoomLevel, normalizeZoomLevel, type ZoomCommand } from "../shared/app-zoom.js";
@@ -8,7 +9,7 @@ import { preserveBrowserGuestZoom } from "./browser/browser-guest-tracking.js";
 
 const log = createLogger("app-zoom");
 let broadcastSettings: (() => Promise<void>) | undefined;
-let pending: Promise<void> = Promise.resolve();
+const enqueue = createSerialQueue();
 let wheelBatch: { window: MainWindow; levels: number[] } | undefined;
 
 export function configureAppZoom(onSettingsApplied: () => Promise<void>): void {
@@ -21,7 +22,7 @@ export function runAppZoomCommand(command: ZoomCommand): Promise<void> {
 
 function enqueueZoomCommand(command: ZoomCommand, resolveLevel = (level: number) => nextZoomLevel(level, command)): Promise<void> {
   wheelBatch = undefined;
-  const run = pending.then(async () => {
+  return enqueue(async () => {
     const settingsService = getServices()?.settingsService;
     if (!settingsService) return;
     const broadcast = broadcastSettings;
@@ -30,8 +31,6 @@ function enqueueZoomCommand(command: ZoomCommand, resolveLevel = (level: number)
     await settingsService.patch({ appearance: { zoomLevel: level } });
     await broadcast();
   });
-  pending = run.catch(() => {});
-  return run;
 }
 
 export function applyAppZoomLevel(level: number | undefined): void {

@@ -51,7 +51,7 @@ function replaceOnce(source: string, search: string, replacement: string): strin
 }
 
 function withGeminiFetch(source: string, declarations: string, fetchExpression: string): string {
-  const branch = 'if (slot === "gemini") {\n';
+  const branch = 'if (slot === "gemini") {\n      const { createGoogleGenerativeAI } = await import("@ai-sdk/google");\n';
   const factory = "      const google = createGoogleGenerativeAI({";
   const afterFetch = "\n      });\n      return google(modelId);";
   return replaceOnce(
@@ -121,7 +121,7 @@ describe("model transport structure", () => {
           "new Experimental_DecisionLanguageModel({ model: this.sideModel })"),
       })).toEqual([`${ADAPTER}: Experimental_DecisionLanguageModel must take the model wrapLanguageModel returned`]);
       expect(mutate({
-        [ADAPTER]: (source) => replaceOnce(source, "model: this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),\n        middleware", "model: this.sideModel,\n        middleware"),
+        [ADAPTER]: (source) => replaceOnce(source, "model: await this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),\n        middleware", "model: this.sideModel,\n        middleware"),
       })).toContain(`${ADAPTER}: wrapLanguageModel(…) must take its model from this.resolveModel(…)`);
     });
 
@@ -153,9 +153,19 @@ describe("model transport structure", () => {
       })).toEqual(expect.arrayContaining([`${ADAPTER}: createAnthropic(…) is not given the gated wire fetch`]));
     });
 
+    it.each(["sdk", "{ createGoogleGenerativeAI: other }", "{ createOpenAI }", "{ ...sdk }"])(
+      "rejects an untracked lazy provider binding %s",
+      (binding) => {
+        expect(mutate({
+          [ADAPTER]: (source) => source + `\nasync function extra() { const ${binding} = await import("@ai-sdk/google"); }`,
+        })).toContain(`${ADAPTER}: loads the model SDK (@ai-sdk/google) dynamically`);
+      },
+    );
+
     it("rejects outer options whose fetch is replaced before the factory call", () => {
       const original = [
         '    if (slot === "gemini") {',
+        '      const { createGoogleGenerativeAI } = await import("@ai-sdk/google");',
         "      const google = createGoogleGenerativeAI({",
         "        apiKey: this.apiKey,",
         "        baseURL: this.baseUrl || undefined,",
@@ -167,6 +177,7 @@ describe("model transport structure", () => {
       const replacement = [
         "    const options = { apiKey: this.apiKey, fetch: observedFetch };",
         '    if (slot === "gemini") {',
+        '      const { createGoogleGenerativeAI } = await import("@ai-sdk/google");',
         "      const buildGoogleModel = () => {",
         "        ({ fetch: options.fetch } = { fetch: this.customFetch ?? globalThis.fetch });",
         "        const google = createGoogleGenerativeAI(options);",
@@ -194,7 +205,7 @@ describe("model transport structure", () => {
     });
 
     it("rejects an ungated fetch alias even when a sibling branch reuses the name for a gated fetch", () => {
-      const openAiBranch = 'if (slot === "openai") {\n';
+      const openAiBranch = 'if (slot === "openai") {\n      const { createOpenAI } = await import("@ai-sdk/openai");\n';
       expect(mutate({
         [ADAPTER]: (source) => replaceOnce(
           replaceOnce(
