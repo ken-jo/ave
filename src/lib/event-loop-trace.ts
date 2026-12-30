@@ -10,6 +10,7 @@
  * how a sample becomes a number. Numbers from different runtimes are not comparable: Node and Bun fill the histogram
  * differently at idle.
  */
+import { createSerialQueue } from "./serial-queue.js";
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { monitorEventLoopDelay, type ELDHistogram } from "node:perf_hooks";
@@ -129,7 +130,7 @@ export function installTurnEventLoopTrace(options: TurnEventLoopTraceOptions): (
   const write = options.write ?? appendLine;
   let turn = 0;
   let active = false;
-  let pending: Promise<void> = Promise.resolve();
+  const writes = createSerialQueue();
   const offAcquired = options.activity.onTurnAcquired(() => {
     active = true;
     trace.start();
@@ -141,8 +142,12 @@ export function installTurnEventLoopTrace(options: TurnEventLoopTraceOptions): (
     const summary = trace.finish(`turn-${turn}`);
     const line = `${JSON.stringify({ at: new Date().toISOString(), ...summary })}\n`;
     // Asynchronous so the dump does not block the loop it measures; chained so lines land in turn order.
-    pending = pending.then(() => write(options.outputFile, line)).catch((error: unknown) => {
-      options.onWriteError?.(error);
+    void writes(async () => {
+      try {
+        await write(options.outputFile, line);
+      } catch (error) {
+        options.onWriteError?.(error);
+      }
     });
   });
   return () => {

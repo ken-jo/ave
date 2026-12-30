@@ -124,6 +124,18 @@ describe("TailnetPairingShareStore", () => {
     expect(reopened.resolveActiveShare(ACTOR, CONVERSATION, "observe")).toBeNull();
   });
 
+  it("continues after a rejected claim and admits only the first concurrent owner claim", async () => {
+    const { store } = await makeStore({ value: 50_000 });
+    const { code } = await store.createInvitation(100);
+    const refused = store.claimInvitation(code, OTHER_ACTOR);
+    const first = store.claimInvitation(code, ACTOR);
+    const second = store.claimInvitation(code, ACTOR);
+
+    await expect(refused).rejects.toThrow("tailnet-owner-identity-mismatch");
+    await expect(first).resolves.not.toBeNull();
+    await expect(second).resolves.toBeNull();
+  });
+
   it("uses an invite once, does not let an account create duplicate pending pairings, and expires claims", async () => {
     const now = { value: 50_000 };
     const { store } = await makeStore(now);

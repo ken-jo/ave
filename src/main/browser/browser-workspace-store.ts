@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { openFeatureNamespace, type FeatureNamespaceHandle } from "../storage/feature-namespace.js";
@@ -25,7 +26,7 @@ function storageError(error: unknown): never {
 export class BrowserWorkspaceStore {
   private value: PersistedWorkspace = EMPTY;
   private loading: Promise<void> | null = null;
-  private writes: Promise<void> = Promise.resolve();
+  private readonly writes = createSerialQueue();
   private status: "ready" | "corrupt" = "ready";
   constructor(private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("browser-workspace", undefined, { role: "ordinary" }), private readonly now: () => number = Date.now) {}
 
@@ -58,21 +59,19 @@ export class BrowserWorkspaceStore {
 
   async snapshot(): Promise<Omit<PersistedWorkspace, "version"> & { storageStatus: "ready" | "corrupt" }> {
     await this.load();
-    await this.writes;
+    await this.writes.flush();
     return structuredClone({ bookmarks: this.value.bookmarks, history: this.value.history, sitePermissions: this.value.sitePermissions, storageStatus: this.status });
   }
 
   private async update(change: (value: PersistedWorkspace) => PersistedWorkspace): Promise<void> {
     await this.load();
     if (this.status === "corrupt") throw new Error("storage-unavailable");
-    const pending = this.writes.then(async () => {
+    await this.writes(async () => {
       const next = change(this.value);
       if (next === this.value) return;
       try { await this.namespace.writeJson("workspace.json", next); } catch (error) { storageError(error); }
       this.value = next;
     });
-    this.writes = pending.catch(() => undefined);
-    await pending;
   }
 
   async setBookmark(request: BrowserBookmarkRequest): Promise<void> {

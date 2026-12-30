@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import type { ChildProcess } from "node:child_process";
 import { subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
@@ -155,7 +156,7 @@ export class CodexAppServerClient {
   private pendingLogin: PendingLogin | null = null;
   private completedLoginError: CodexAppServerErrorCode | null = null;
 
-  private loginLock: Promise<void> = Promise.resolve();
+  private readonly withLoginLock = createSerialQueue();
   constructor(options: CodexAppServerClientOptions) {
     this.onPlanUsage = options.onPlanUsage;
     this.openAuthorizationUrl = options.openAuthorizationUrl;
@@ -467,19 +468,6 @@ export class CodexAppServerClient {
     this.idleTimer.unref?.();
   }
 
-  private async withLoginLock<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = this.loginLock;
-    let release: () => void = () => {};
-    this.loginLock = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous.catch(() => undefined);
-    try {
-      return await operation();
-    } finally {
-      release();
-    }
-  }
   private assertNoPendingLogin(): void {
     if (this.pendingLogin) {
       throw new CodexAppServerError("codex-login-in-progress");

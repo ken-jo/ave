@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import { createHash, randomUUID } from "node:crypto";
 import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { realpathSync } from "node:fs";
@@ -38,7 +39,7 @@ export class AgentPluginHookRuntime {
   private readonly ownerPrefix: string;
   private readonly active = new Map<string, ActiveHooks>();
   private trust: PluginHookTrustStore | undefined;
-  private queue: Promise<void> = Promise.resolve();
+  private readonly serialize = createSerialQueue();
 
   constructor(private readonly manager: ScriptHookManager, private readonly options: AgentPluginHookRuntimeOptions = {}) {
     this.trust = options.trust;
@@ -88,12 +89,6 @@ export class AgentPluginHookRuntime {
       return openFeatureNamespace("plugins", undefined, { role: "authority" }).childDir(`local-data/${name}`);
     }
     return agentPluginDataDir(name, this.options.dataDirForPackage);
-  }
-
-  private serialize<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(work, work);
-    this.queue = next.then(() => undefined, () => undefined);
-    return next;
   }
 
   private async waitForDrain(record: ActiveHooks): Promise<void> {

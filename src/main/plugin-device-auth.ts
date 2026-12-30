@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { createHash, randomUUID } from "node:crypto";
 import { refreshAuthorization } from "@modelcontextprotocol/sdk/client/auth.js";
 import { OAuthTokensSchema, type OAuthTokens, type AuthorizationServerMetadata } from "@modelcontextprotocol/sdk/shared/auth.js";
@@ -96,7 +97,7 @@ export class PluginDeviceAuth {
   private readonly controller = new AbortController();
   private readonly credentials = new Map<string, LiveCredential>();
   private authorization?: Promise<{ handle: string }>;
-  private writes: Promise<void> = Promise.resolve();
+  private readonly writes = createSerialQueue();
 
   constructor(private readonly pluginId: string, private readonly dependencies: PluginDeviceAuthDependencies) {}
 
@@ -135,7 +136,7 @@ export class PluginDeviceAuth {
       this.credentials.set(handle, existing);
       return { handle };
     }
-    await Promise.allSettled([this.writes]);
+    await this.writes.flush();
     let stored: string | null;
     try { stored = await this.dependencies.getSecret(storageKey); }
     catch { throw new Error("oauth-device-storage-unreadable"); }
@@ -229,7 +230,7 @@ export class PluginDeviceAuth {
     this.assertActive();
     if (live.revoked) throw new Error("oauth-device-unknown-handle");
     const serialized = JSON.stringify(live.saved);
-    this.writes = this.writes.catch(() => {}).then(async () => {
+    await this.writes(async () => {
       this.assertActive();
       if (!await this.dependencies.canStoreEncrypted()) throw new PluginDeviceAuthError("oauth-device-encrypted-storage-unavailable");
       this.assertActive();
@@ -242,7 +243,6 @@ export class PluginDeviceAuth {
         throw error;
       }
     });
-    await this.writes;
     this.assertActive();
   }
 
@@ -343,7 +343,7 @@ export class PluginDeviceAuth {
         this.credentials.delete(handle);
       }
     }
-    await Promise.allSettled([this.writes, live.refresh]);
+    await Promise.allSettled([this.writes.flush(), live.refresh]);
     this.assertActive();
     await this.dependencies.deleteSecret(live.storageKey);
   }

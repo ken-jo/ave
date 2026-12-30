@@ -1,5 +1,6 @@
 /** Owns plugin admission, generation publication, dispatch, and retirement for one runtime lifetime. */
 
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import { TrustedWindowsDesktopRequiredError } from "../../permissions/extension-start-consent.js";
 import type { PluginAccessSpec, PluginManifest, PluginHostApi, PluginToolHandler, RuntimePlugin, RuntimePluginFactory, PluginAuthSpec, PluginConfigSchema, PluginOnboardingSpec, PluginUiExtension, PluginRegistryTrust } from "../types.js";
 import { parsePluginJson, buildManifestValidator, recordManifestDocument } from "./manifest-validation.js";
@@ -1794,24 +1795,13 @@ abstract class PluginRuntimeState {
   protected readonly pinnedGenerations =
     new AsyncLocalStorage<ReadonlyMap<string, string>>();
   /** Serialize only the final capability generation-pointer commit; imports, factories, and startup run outside the queue. */
-  private capabilityDependencyCommitTail: Promise<void> = Promise.resolve();
+  private readonly capabilityCommits = createSerialQueue();
   protected loaded = false;
 
-  protected async withCapabilityDependencyCommit<T>(
+  protected withCapabilityDependencyCommit<T>(
     operation: () => Promise<T>,
   ): Promise<T> {
-    const previous = this.capabilityDependencyCommitTail;
-    let release!: () => void;
-    const next = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    this.capabilityDependencyCommitTail = previous.then(() => next);
-    await previous;
-    try {
-      return await operation();
-    } finally {
-      release();
-    }
+    return this.capabilityCommits(operation);
   }
 
   protected createPendingRestartCancellation(): PendingRestartCancellation {

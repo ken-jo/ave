@@ -1,4 +1,5 @@
 /** Schedules discovery and update application from persisted wall-clock times. */
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import { AsyncResource } from "node:async_hooks";
 import type { AppBootstrapStatus, BootstrapConsentRequired } from "../../shared/bootstrap-status.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -458,9 +459,9 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   };
 
   // Serialize without joining so post-install reads see the completed install.
-  let tail: Promise<void> = Promise.resolve();
+  const enqueueOffers = createSerialQueue();
   const computeOffers = (): Promise<PackageUpdateOffer[]> => {
-    const run = tail.then(async () => {
+    return enqueueOffers(async () => {
       const service = await gate.work(() => input.service());
       const revoked = await gate.work(() => service.takeRevocationNotice());
       if (revoked) gate.emit(() => input.publishNotice(revoked));
@@ -473,11 +474,6 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       publish();
       return offered;
     });
-    tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
   };
 
   const recheck = async () => {
