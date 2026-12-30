@@ -264,7 +264,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
     getPerfStats: async () => ipcRenderer.invoke(CHANNELS.plugins.perfStats),
   },
 
-  getUsageRange: async (opts: { dateFrom: string; dateTo: string }) => ipcRenderer.invoke(CHANNELS.usage.range, opts),
+  getUsageRange: async (opts: Parameters<AvePreloadApi["getUsageRange"]>[0]) => ipcRenderer.invoke(CHANNELS.usage.range, opts),
   exportUsageCsv: async (rows: Array<Record<string, string | number>>) => ipcRenderer.invoke(CHANNELS.usage.exportCsv, rows),
   };
 }
