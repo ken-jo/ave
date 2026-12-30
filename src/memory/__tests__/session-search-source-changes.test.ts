@@ -312,6 +312,69 @@ describe("conversation search while conversations change", () => {
     expect(await repository.searchSessionsWithCurrentPolicy("needle")).toHaveLength(2);
   });
 
+  it("projects accepted input, the answer, and its summary under one check after the journal closes", async () => {
+    const refresh = vi.fn(async () => live);
+    const { repository, marker } = await indexed(refresh);
+    await repository.saveSession(ID, [ROW], "before-journal");
+    await repository.beginTurnJournal(ID, 1000);
+    await repository.saveSession(ID, [ROW, NEXT]);
+    await repository.saveSession(ID, [ROW, { ...NEXT, meta: { ...NEXT.meta, turnSummary: { costUsd: 0.1 } } }]);
+    await repository.searchIndexIdle();
+    const beforeClose = refresh.mock.calls.length;
+    repository.endTurnJournal(ID);
+    await repository.clearTurnJournal(ID);
+    await repository.searchIndexIdle();
+    expect([beforeClose, refresh.mock.calls.length]).toEqual([0, 1]);
+    expect(existsSync(marker)).toBe(false);
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads an accepted input before the journal opens and a later answer while it is live, under fresh policy", async () => {
+    const refresh = vi.fn(async () => live);
+    const { repository, marker } = await indexed(refresh);
+    await repository.saveSession(ID, [NEXT], "before-journal");
+    expect(repository.loadSession(ID)).toEqual([NEXT]);
+    expect(existsSync(marker)).toBe(true);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await repository.beginTurnJournal(ID, 1000);
+    await repository.saveSession(ID, [ROW]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    policy = "inactive";
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toEqual({ unanswered: "unavailable" });
+    expect(existsSync(marker)).toBe(true);
+    policy = "enabled-with-recovery";
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledTimes(3);
+  });
+
+  it("retains accepted input and releases journal ownership when the journal write is refused", async () => {
+    const refresh = vi.fn(async () => live);
+    const { repository, aveDir } = await indexed(refresh);
+    await repository.saveSession(ID, [NEXT], "before-journal");
+    vi.spyOn(journal, "writeTurnInflightRecord").mockRejectedValueOnce(new Error("refused"));
+    await expect(repository.beginTurnJournal(ID, 1000)).rejects.toThrow("refused");
+    expect(liveTurnJournals.has(journal.turnInflightPath(join(aveDir, "sessions"), ID))).toBe(false);
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+    await repository.saveSession(ID, [ROW]);
+    await repository.searchIndexIdle();
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers accepted input after a crash before the journal opens without trusting old search rows", async () => {
+    const { repository, aveDir, marker } = await indexed();
+    await repository.saveSession(ID, [NEXT], "before-journal");
+    repository.closeSearchIndex();
+    const restarted = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: async () => live });
+    open.push(restarted);
+    expect(existsSync(marker)).toBe(true);
+    expect(await restarted.searchSessionsWithCurrentPolicy("needle")).toEqual([]);
+    expect(await restarted.searchSessionsWithCurrentPolicy("written meanwhile", { projectRoot: PROJECT })).toHaveLength(1);
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it("answers while a running answer saves its partial text during every check", async () => {
     let check = 0;
     const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");

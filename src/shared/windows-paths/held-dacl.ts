@@ -1,11 +1,11 @@
 import type * as Ffi from "koffi";
 import type { WindowsDacl } from "./decode.js";
 
-export type HeldDacl = Pick<WindowsDacl, "owner" | "nullDacl" | "aces">;
+export type HeldDacl = Pick<WindowsDacl, "owner" | "group" | "nullDacl" | "aces">;
 
 /** Read the owner and DACL from the exact object the caller is holding. */
 export function createHeldDaclReader(ffi: Pick<typeof Ffi, "address" | "decode">, kernel: Ffi.LibraryHandle, security: Ffi.LibraryHandle, mode: "home" | "image"): (handle: number | bigint) => HeldDacl | undefined {
-  const getSecurity = security.func("uint32_t __stdcall GetSecurityInfo(intptr_t, int, uint32_t, _Out_ void **, void *, _Out_ void **, void *, _Out_ void **)");
+  const getSecurity = security.func(`uint32_t __stdcall GetSecurityInfo(intptr_t, int, uint32_t, _Out_ void **, ${mode === "home" ? "_Out_ void **" : "void *"}, _Out_ void **, void *, _Out_ void **)`);
   const control = mode === "home" ? security.func("int __stdcall GetSecurityDescriptorControl(void *, void *, void *)") : undefined;
   const getDescriptorLength = security.func("uint32_t __stdcall GetSecurityDescriptorLength(void *)");
   const isValidAcl = security.func("bool __stdcall IsValidAcl(void *)");
@@ -22,18 +22,21 @@ export function createHeldDaclReader(ffi: Pick<typeof Ffi, "address" | "decode">
   };
 
   return handle => {
-    const owner = [null], dacl = [null], descriptor = [null];
-    // SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
+    const owner = [null], group = mode === "home" ? [null] : null, dacl = [null], descriptor = [null];
+    // SE_FILE_OBJECT, OWNER | DACL, plus GROUP for home-boundary comparisons.
     try {
-      if (getSecurity(handle, 1, 5, owner, null, dacl, null, descriptor) !== 0 || !descriptor[0]) return undefined;
+      if (getSecurity(handle, 1, group ? 7 : 5, owner, group, dacl, null, descriptor) !== 0 || !descriptor[0]) return undefined;
       if (control) {
         const flags = Buffer.alloc(2);
         if (!control(descriptor[0], flags, Buffer.alloc(4)) || (flags.readUInt16LE() & 0x1004) !== 0x1004) return undefined;
       }
       const ownerSid = sid(owner[0]);
       if (ownerSid === null) return undefined;
+      const groupSid = group ? sid(group[0]) : null;
+      if (group && !groupSid) return undefined;
+      const principal = { owner: ownerSid, ...(groupSid && { group: groupSid }) };
       const aces: HeldDacl["aces"][number][] = [];
-      if (!dacl[0]) return { owner: ownerSid, nullDacl: true, aces };
+      if (!dacl[0]) return { ...principal, nullDacl: true, aces };
       const descriptorStart = ffi.address(descriptor[0]);
       const descriptorEnd = descriptorStart + BigInt(getDescriptorLength(descriptor[0]));
       const aclStart = ffi.address(dacl[0]);
@@ -71,7 +74,7 @@ export function createHeldDaclReader(ffi: Pick<typeof Ffi, "address" | "decode">
         aces.push({ type, flags, mask: bytes.readUInt32LE(4), sid: trustee });
       }
       if (expectedAce !== aclEnd) return undefined;
-      return { owner: ownerSid, nullDacl: false, aces };
+      return { ...principal, nullDacl: false, aces };
     } catch {
       return undefined;
     } finally { if (descriptor[0]) free(descriptor[0]); }

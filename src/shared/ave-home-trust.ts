@@ -14,8 +14,8 @@ import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AsyncAtomicWriteTicket, type AtomicWriteTicket } from "../lib/atomic-file.js";
 import { retryOnFileLock } from "../lib/transient-fs-lock-retry.js";
-import { AGENTS_DOC_NAME, assertAveHomeAuthorityEffect, assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
-import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, withAveHomeTrustPublication, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
+import { AGENTS_DOC_NAME, assertAveHomeAuthorityEffect, assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, runAveHomeAuthorityEffect, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
+import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, withPreparedAveHomeTrustBatch, withAveHomeTrustPublication, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { readWindowsBootDacls, readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
@@ -499,7 +499,7 @@ function admitWrite(path: string, action: string, directHome?: string): { trust:
   // The effect checks the root even for uncovered files. Only lexical key lookup separates it from the trust check.
   if (directHome !== undefined) assertAveHomeAuthorityEffect(directHome, path);
   const gate = gateFor(path);
-  if (gate !== undefined && gate.trust.home !== directHome) assertAveHomeRootWritable(gate.trust.home, path, action);
+  if (gate !== undefined && gate.trust.home !== directHome) assertAveHomeAuthorityEffect(gate.trust.home, path, action);
   if (gate === undefined || gate.kind === "inside") {
     if (gate !== undefined && gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, action, gate.trust.unavailable);
     return undefined;
@@ -620,7 +620,7 @@ function guardWritePhase(path: string): void {
   // Manifest-owned inputs use their trust record. Other stores bind their logical destinations.
   const gate = gateFor(path);
   if (!gate) return;
-  assertAveHomeRootWritable(gate.trust.home, path);
+  assertAveHomeAuthorityEffect(gate.trust.home, path);
   if (gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, gate.trust.unavailable);
 }
 
@@ -651,6 +651,18 @@ function guardWriteAsync(path: string, content: string | Uint8Array): AsyncAtomi
     if (resumed) beforeWrite();
     return { ...stage(trust, key, kind, hash, publish, owner), beforeWrite };
   });
+}
+
+/** No mutable batch state or provisional intent exists while inspecting a cold home. */
+export function batchAveHomeInputWrites<T>(write: () => T): T | Promise<T> {
+  const trust = active;
+  if (process.platform === "win32" && trust && !trust.unavailable) {
+    return withPreparedAveHomeTrustBatch(trust.home, () => {
+      if (active !== trust) throw new AveHomeConfigurationNotOwnerError();
+      return batchAveHomeInputWritesSync(write);
+    });
+  }
+  return batchAveHomeInputWritesSync(write);
 }
 
 /** Keep each write intent durable, collapsing completed writes together when this synchronous scope ends. */
@@ -696,7 +708,7 @@ export function forgetAveHomeInputSync(path: string): void {
   if (gate === undefined || gate.kind === "inside" || gate.trust.unavailable !== undefined) return;
   if (gate.trust.manifest.entries[gate.key] === undefined) return;
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
-  assertAveHomeRootWritable(gate.trust.home, path);
+  assertAveHomeAuthorityEffect(gate.trust.home, path);
   const entry = gate.trust.manifest.entries[gate.key];
   delete gate.trust.manifest.entries[gate.key];
   // A drop that cannot be recorded is undone in memory too, so the input stays admitted, as it still is on disk.
@@ -1045,13 +1057,20 @@ export function isAveHomeMemoryNoteReadmissionDue(): boolean {
  * Finish the one-shot re-admission: record each vouched note's current digest and close the window for good, in one manifest write.
  * A note whose bytes changed since the caller read them is not recorded. Only the host-instance lock owner may do this.
  */
-export function completeAveHomeMemoryNoteReadmissionSync(vouched: ReadonlyArray<{ path: string; content: string }>): number {
+export async function completeAveHomeMemoryNoteReadmission(vouched: ReadonlyArray<{ path: string; content: string }>): Promise<number> {
   const trust = active;
-  if (trust === undefined || trust.unavailable !== undefined) throw new Error("Memory note re-admission needs a usable home content trust manifest");
+  if (!trust || trust.unavailable) throw new Error("Memory note re-admission needs a usable home content trust manifest");
+  return withAveHomeTrustPublication(trust.home, publish => {
+    if (active !== trust) throw new AveHomeConfigurationNotOwnerError();
+    return runAveHomeAuthorityEffect(trust.home, trust.home,
+      () => recordReadmittedNotes(trust, vouched, publish), "re-admit memory notes");
+  });
+}
+
+function recordReadmittedNotes(trust: ActiveTrust, vouched: ReadonlyArray<{ path: string; content: string }>, publish: (content: string) => void): number {
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   if (trust.manifest.memoryNotesReadmitted === true) return 0;
   if (trust.pendingAtBoot) throw new Error("Memory note re-admission waits until the Ave home review is settled");
-  assertAveHomeRootWritable(trust.home, trust.home, "re-admit memory notes");
   const before = structuredClone(trust.manifest);
   let recorded = 0;
   for (const note of vouched) {
@@ -1064,7 +1083,7 @@ export function completeAveHomeMemoryNoteReadmissionSync(vouched: ReadonlyArray<
     recorded += 1;
   }
   trust.manifest.memoryNotesReadmitted = true;
-  try { persist(trust); }
+  try { persist(trust, publish); }
   catch (error) { trust.manifest = before; throw error; }
   return recorded;
 }

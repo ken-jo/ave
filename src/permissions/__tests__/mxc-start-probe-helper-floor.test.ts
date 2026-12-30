@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -18,7 +18,9 @@ vi.mock("../../lib/logger.js", async (importOriginal) => {
   } };
 });
 
-import { verifyMxcProbeBootstrap } from "../mxc-holder-bootstrap.js";
+import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { protectedReadDenyMatcher } from "../os-sandbox.js";
+import { mxcStartProbeHelper, verifyMxcProbeBootstrap } from "../mxc-holder-bootstrap.js";
 import { resolveHostMxcStartProbeHelper } from "../mxc-windows.js";
 
 let root: string;
@@ -48,6 +50,27 @@ it("withholds the start-probe grant when the host's protected read floor covers 
   expect(await resolveHostMxcStartProbeHelper()).toBeUndefined();
   expect(h.reads).toBe(3);
   expect(h.warnings).toEqual([]);
+});
+
+it.runIf(process.platform === "win32")("shares physical lookups only inside a single protected-floor judgment", async () => {
+  const { createHash } = await import("node:crypto");
+  const bootstrap = verifyMxcProbeBootstrap(helper, createHash("sha256").update("pinned helper bytes").digest("hex"));
+  h.bootstrap = bootstrap;
+  h.floor = Array.from({ length: 50 }, (_, index) => join(root, "elsewhere", String(index)));
+  const resolve = vi.spyOn(realpathSync, "native");
+  try {
+    expect(withLocalityDecision(() => mxcStartProbeHelper(bootstrap, protectedReadDenyMatcher(h.floor)))?.path).toBe(helper);
+    const original = resolve.mock.calls.length;
+    resolve.mockClear();
+    expect((await resolveHostMxcStartProbeHelper())?.path).toBe(helper);
+    const shared = resolve.mock.calls.length;
+    expect(shared).toBeLessThan(original);
+    resolve.mockClear();
+    expect((await resolveHostMxcStartProbeHelper())?.path).toBe(helper);
+    expect(resolve).toHaveBeenCalledTimes(shared);
+  } finally {
+    resolve.mockRestore();
+  }
 });
 
 it("warns by path and reason when the helper at the host path is not the pinned file", async () => {

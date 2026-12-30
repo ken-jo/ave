@@ -2,6 +2,7 @@ import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-di
 import {
   createAveRuntimeAreaMatcher,
   canonicalizePathForMatch,
+  foldCanonicalPathSeparators,
   createAdmissionDeniedPathMatcher,
   createPathCanonicalizer,
   createSensitivePathMatcher,
@@ -11,14 +12,14 @@ import {
   resolvePathForPolicy,
 } from "../permissions/sensitive-paths.js";
 import { createStageWorkspacesMatcher } from "../permissions/stage-workspace-binding.js";
-import { matcherMemo, withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
+import { decisionMemo, matcherMemo, withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
 import { markHostRefusal } from "./host-refusal.js";
 import { validateSandboxPath } from "../sandbox/path-validator.js";
 import type { ToolExecutionContext, ToolExecutionResult } from "./types.js";
 
 /** A path is judged as spelled and then as it resolves now. */
-function asSpelledThenResolved(match: (path: string) => string | null): (path: string) => string | null {
-  return (path) => withLocalityDecision(() => match(path) ?? match(resolvePathForPolicy(path)));
+function asSpelledThenResolved(match: (path: string) => string | null, resolve = resolvePathForPolicy): (path: string) => string | null {
+  return (path) => withLocalityDecision(() => match(path) ?? match(resolve(path)));
 }
 
 export function sensitiveFilePattern(path: string, effect: PathEffect = "read"): string | null {
@@ -31,8 +32,8 @@ export function sensitiveFilePattern(path: string, effect: PathEffect = "read"):
  * in the main process, and on Linux an open and close of an instance lock file there drops this process's POSIX lock,
  * after which another instance's start-up sweep may remove a live root.
  */
-function withRuntimeFloor(match: (path: string) => string | null): (path: string) => string | null {
-  const runtimeArea = createAveRuntimeAreaMatcher();
+function withRuntimeFloor(match: (path: string) => string | null, canonicalize = canonicalizePathForMatch): (path: string) => string | null {
+  const runtimeArea = createAveRuntimeAreaMatcher(canonicalize);
   return (path) => match(path) ?? runtimeArea(path);
 }
 
@@ -49,8 +50,20 @@ export function createFilePathPolicy(effect: PathEffect = "read", options: { key
   admissionDenied: (path: string) => string | null;
 } {
   const canonicalize = createPathCanonicalizer();
-  const sensitive = asSpelledThenResolved(createSensitivePathMatcher(effect, undefined, canonicalize, options));
-  const admissionDenied = asSpelledThenResolved(withRuntimeFloor(createAdmissionDeniedPathMatcher(effect, undefined, canonicalize)));
+  // The three rules share only the exact spelling's resolution within this
+  // synchronous decision. Both spellings still run through every policy.
+  const owner = {};
+  const resolve = (path: string) => {
+    const paths = decisionMemo<string>(owner);
+    const known = paths.get(path);
+    if (known !== undefined) return known;
+    const physical = resolvePathForPolicy(path);
+    paths.set(path, physical);
+    return physical;
+  };
+  const sensitive = asSpelledThenResolved(createSensitivePathMatcher(effect, undefined, canonicalize, options), resolve);
+  const denied = createAdmissionDeniedPathMatcher(effect, undefined, canonicalize);
+  const admissionDenied = asSpelledThenResolved(withRuntimeFloor(denied, path => foldCanonicalPathSeparators(resolve(path))), resolve);
   return {
     sensitive: (path) => withSharedLookups(() => sensitive(path)),
     admissionDenied: (path) => withSharedLookups(() => admissionDenied(path)),

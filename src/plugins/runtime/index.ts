@@ -7606,11 +7606,22 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     });
   }
 
+  private bootRevocations?: ReturnType<typeof import("../../permissions/plugin-directory-read-grant-store.js").inspectBootDirectoryReadRevocations>;
+
+  beginDirectoryReadRevocationScan(): void {
+    if (this.loaded || this.bootRevocations || this.isShuttingDown()) return;
+    this.bootRevocations = import("../../permissions/plugin-directory-read-grant-store.js")
+      .then(store => store.inspectBootDirectoryReadRevocations())
+      .catch(() => undefined); // The load boundary retries and reports failures.
+  }
+
   protected async replayPendingDirectoryReadRevocations(): Promise<void> {
     const { inspectPendingDirectoryReadRevocations } = await import("../../permissions/plugin-directory-read-grant-store.js");
     let pending: readonly { pluginId: string; grantId: string }[];
     try {
-      pending = await inspectPendingDirectoryReadRevocations();
+      const scan = this.bootRevocations;
+      this.bootRevocations = undefined;
+      pending = (await scan)?.() ?? await inspectPendingDirectoryReadRevocations();
     } catch (error) {
       // Grant admission still refuses an unreadable store. Other plugins can load.
       log.warn("Plugin directory read revocations could not be read: %s", errorMessage(error));

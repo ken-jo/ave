@@ -89,7 +89,8 @@ function verifyWriteBoundary(home: string, path: string, inspect?: (target: stri
       if (dirname(target) === config) {
         if (refused && inspect) return inspect(target);
         const known = [...windowsReadCertificates.values()].filter(item => item.root === home && item.directory === config);
-        if (!refused && verifyMutationBoundary(config, known, "before")) return;
+        if (!refused && (verifyMutationBoundary(config, known, "before")
+          || (refreshSealedRoot(known[0]) && verifyMutationBoundary(config, known, "before")))) return;
         if (inspect) return inspect(target);
       }
       const boundary = runChecksSync(windowsReadBoundary(target, { present: false }));
@@ -354,7 +355,9 @@ export function* readAveHomeTrustManifestBytes(home: string): Checks<Buffer | un
   try {
     if (isAveHomeConfigurationRefused(home)) return undefined;
     if (aveHomeConfigurationDirectory(home) !== dirname(path)) return undefined;
-    if (!(yield* entryChecks(path))) return undefined;
+    // A Windows boundary inventory already reports absence and rejects links.
+    // Keep that proof for creation of a missing manifest on this same boot.
+    if (process.platform !== "win32" && !(yield* entryChecks(path))) return undefined;
     return yield* readOpenedFile(path, { present: false });
   } catch (error) {
     if (error instanceof AveHomeConfigurationUntrustedError) throw error;
@@ -380,6 +383,26 @@ function verifiedManifestDestination(home: string): string {
   return path;
 }
 
+function inspectManifestWrite(home: string, owner: () => void) {
+  owner();
+  const path = verifiedManifestDestination(home);
+  const pending = verifyWriteBoundary(home, path, target => inspectWriteBoundary(home, path, target, owner));
+  return { path, pending };
+}
+
+/** Resolve a cold boundary before entering a synchronous batch. There is no
+ * transferable authorization: each intent still verifies its own destination. */
+export function withPreparedAveHomeTrustBatch<T>(home: string, run: () => T): T | Promise<T> {
+  const owner = bindOwner();
+  const { pending, path } = inspectManifestWrite(home, owner);
+  if (!pending) return run();
+  return pending.then(() => {
+    owner();
+    if (isAveHomeConfigurationRefused(home)) throw new AveHomeConfigurationRefusedWriteError(path);
+    return run();
+  });
+}
+
 /** Prepare before staging an intent. The callback must compose the current state and
  * publish it in this turn. The publisher cannot be retained or reused. */
 export function withAveHomeTrustPublication<T>(
@@ -401,10 +424,8 @@ export function withAveHomeTrustPublication<T>(
     } finally { available = false; }
   };
   const attempt = (retry: boolean) => {
-    owner();
-    const path = verifiedManifestDestination(home);
-    const inspect = verifyWriteBoundary(home, path, target => inspectWriteBoundary(home, path, target, owner));
-    return inspect ? inspect.then(() => run(path, true)) : run(path, retry);
+    const { path, pending } = inspectManifestWrite(home, owner);
+    return pending ? pending.then(() => run(path, true)) : run(path, retry);
   };
   const afterFailure = (error: unknown) => {
     if (isCommittedAtomicWriteError(error)) throw error;
@@ -450,6 +471,46 @@ interface WindowsReadBoundary {
 }
 
 const windowsReadCertificates = new Map<string, WindowsReadBoundary>();
+
+/** Creating a sibling of config/ changes the home clock. Renew only that clock,
+ * never the config directory, a child, or the ACL. The caller must still match
+ * its entire original chain and file before accepting anything. */
+function refreshSealedRoot(boundary: WindowsReadBoundary | undefined): boolean {
+  const seal = getWindowsConfigurationWriteSeal();
+  if (!boundary || seal?.kind !== "sealed" || !boundary.verifiedDacls[0] || boundary.privateSid !== seal.sid
+    || boundary.root !== seal.home || !boundary.protectedDirectory) return false;
+  const [root] = boundary.directories;
+  if (root?.fileSystemName !== "NTFS" || windowsObjectKey(root) !== seal.rootIdentity) return false;
+  const named = windowsHandleMetadata(seal.home, true);
+  if (!named?.changeTime || named.changeTime === root.changeTime || named.volumeSerial !== root.volumeSerial
+    || named.fileId !== root.fileId || (named.attributes & 0x410) !== 0x10 || BigInt(named.changeTime) <= 0n) return false;
+  let held: ReturnType<typeof acquireWindowsHomeRoot>;
+  try { held = acquireWindowsHomeRoot(seal.home, seal.rootIdentity, seal.sid); }
+  catch { return false; }
+  if (!held) return false;
+  try {
+    const { owner, group, nullDacl, aces } = held.dacl;
+    const identity = { volumeSerial: named.volumeSerial, fileId: named.fileId };
+    if (!group || windowsDaclDigest({ identity, owner, group, protected: true, nullDacl, aces }) !== boundary.verifiedDacls[0]) return false;
+    const next = { ...root, changeTime: named.changeTime };
+    const { handles } = openWindowsConfigurationHandles(windowsConfigurationDirectoryEntries(seal.home, next));
+    if (!handles) return false;
+    try {
+      if (!handles.matches()) return false;
+      // One fresh proof covers all certificates for this same home object and
+      // DACL. Keep each one's original ancestors, directory and file evidence.
+      for (const item of windowsReadCertificates.values()) {
+        const [previous, config] = item.directories;
+        if (!previous || !config || item.root !== boundary.root || item.privateSid !== seal.sid
+          || item.verifiedDacls[0] !== boundary.verifiedDacls[0] || windowsObjectKey(previous) !== seal.rootIdentity) continue;
+        const directories = [{ ...previous, changeTime: named.changeTime }, config];
+        item.identity = windowsBoundarySnapshot(item, directories).identity;
+        item.directories = directories;
+      }
+      return true;
+    } finally { handles.close(); }
+  } finally { held.close(); }
+}
 
 function configurationPins(paths: readonly string[]) {
   return check(() => withWindowsDesktopPathFacts(() => pinWindowsPaths(paths)), () => pinWindowsBootPaths(paths));
@@ -728,13 +789,18 @@ function* windowsReadBoundary(path: string, seen: { present: boolean }, publish 
   const cached = windowsReadCertificates.get(key);
   // Write preflight owns no descriptors across the asynchronous inspection.
   if (publish && cached !== undefined) {
-    const { handles, fileOpened } = openWindowsConfigurationHandles([
+    const open = () => openWindowsConfigurationHandles([
       ...windowsConfigurationDirectoryEntries(root, cached.directories[0]!, cached.verifiedDacls[0] !== null),
       ...(protectedDirectory ? windowsConfigurationDirectoryEntries(directory, cached.directories[1]!) : []),
       { path, facts: cached.file, changeTimeRequired: true },
     ]);
-    seen.present ||= fileOpened;
-    if (handles !== undefined) return { ...cached, handles };
+    let opened = open();
+    seen.present ||= opened.fileOpened;
+    if (!opened.handles && refreshSealedRoot(cached)) {
+      opened = open();
+      seen.present ||= opened.fileOpened;
+    }
+    if (opened.handles !== undefined) return { ...cached, handles: opened.handles };
   }
   const paths = [root, directory, path];
   const rows = yield* configurationDacls(paths);

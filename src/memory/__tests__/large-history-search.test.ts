@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -21,8 +21,9 @@ async function fixture(Repository: typeof SessionRepository) {
   const archive = join(folder, "3.jsonl");
   const scope = join(aveDir, "fixture-project");
   let policy: SessionSearchIndexPolicy = "enabled";
+  const refresh = vi.fn(async () => () => policy);
   const create = () => {
-    const options = { aveDir, refreshSearchIndexPolicy: async () => () => policy };
+    const options = { aveDir, refreshSearchIndexPolicy: refresh };
     const sessions = new Repository(options);
     vi.spyOn(sessions, "isLargeSession").mockImplementation(id =>
       id === ID && (statSync(file, { throwIfNoEntry: false })?.size ?? 0) > 1024 * 1024);
@@ -57,8 +58,28 @@ async function fixture(Repository: typeof SessionRepository) {
     }] });
     if (sessions instanceof WindowsSessionRepository) await sessions.searchIndexIdle();
   };
-  return { sessions, create, scope, file, archive, publish, policy: (value: SessionSearchIndexPolicy) => { policy = value; } };
+  return { sessions, create, scope, file, archive, publish, refresh, policy: (value: SessionSearchIndexPolicy) => { policy = value; } };
 }
+
+it("publishes the resumed transcript and checkpoint without a speculative Windows projection", async () => {
+  const { sessions, file, archive, refresh } = await fixture(WindowsSessionRepository);
+  const source = sessions.largeResumeSource(ID);
+  if (!source) throw new Error("Expected a paged source");
+  const original = readFileSync(file);
+  const { replay, commit, count } = await source(new AbortController().signal);
+  const rows: unknown[] = [];
+  await replay(message => rows.push(message));
+  const compact = { role: "user", content: "new active summary", meta: { messageId: "summary", compactBoundary: true, compactNum: 3 } };
+  refresh.mockClear();
+  await commit([compact, ...rows.slice(2)], {
+    id: "test", compactNum: 3, trigger: "auto-compact", triggeredAt: new Date().toISOString(),
+    messageCountAtTrigger: count, ctxUsageAtTrigger: 0.9, summary: "new active summary",
+  });
+  expect(refresh).not.toHaveBeenCalled();
+  expect(readFileSync(archive).equals(original)).toBe(true);
+  expect(await sessions.searchSessionsIncludingHistory(QUERY)).toMatchObject([{ sessionId: ID }]);
+  expect(refresh).toHaveBeenCalledOnce();
+});
 
 it("matches decoded literals and still rejects malformed rows before a miss", async () => {
   const { sessions, file } = await fixture(SessionRepository);

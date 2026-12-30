@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import {
-  approvePluginDirectoryReadGrant, beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocations,
+  approvePluginDirectoryReadGrant, beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocations, inspectBootDirectoryReadRevocations,
   readPluginDirectoryReadGrants, recordPluginDirectoryReadSupervisor, recordPluginDirectoryReadSupervisorRelease,
 } from "../plugin-directory-read-grant-store.js";
 import { readPermissionSettings, writePermissionSettings } from "../permission-settings-store.js";
@@ -44,6 +44,30 @@ describe("plugin directory read authority", () => {
   afterEach(() => {
     setAveHomeConfigurationOwner(undefined);
     rmSync(directoryPath, { recursive: true, force: true });
+  });
+
+  it.runIf(process.platform === "win32")("keeps only pending IDs and detects replacement or in-place edits without a grant event", async () => {
+    const grant = await approvePluginDirectoryReadGrant(principal, directory, authority, path);
+    await beginPluginDirectoryReadRevocation(grant.grantId, path);
+    const original = readFileSync(path);
+    const unchanged = await inspectBootDirectoryReadRevocations(path);
+    expect(unchanged?.()).toEqual([{ pluginId: grant.pluginId, grantId: grant.grantId }]);
+    const edited = await inspectBootDirectoryReadRevocations(path);
+    expect(edited).toBeTypeOf("function");
+    writeFileSync(path, Buffer.concat([original, Buffer.from(" ")]));
+    expect(edited?.()).toBeUndefined();
+    const replaced = await inspectBootDirectoryReadRevocations(path);
+    expect(replaced).toBeTypeOf("function");
+    renameSync(path, join(directoryPath, "old.json"));
+    writeFileSync(path, original);
+    expect(replaced?.()).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "win32")("does not reuse an empty scan after a settings file appears", async () => {
+    const absent = await inspectBootDirectoryReadRevocations(path);
+    expect(absent).toBeTypeOf("function");
+    await writePermissionSettings({ additionalDirectories: [] }, path);
+    expect(absent?.()).toBeUndefined();
   });
 
   it("uses only a dedicated approval and preserves the workspace ceiling", async () => {
