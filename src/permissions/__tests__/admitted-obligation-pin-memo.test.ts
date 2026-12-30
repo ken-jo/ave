@@ -1,7 +1,7 @@
 // windows-permission
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it, vi } from "vitest";
 import * as pathFacts from "../../shared/windows-boot-path-facts.js";
 import * as localFacts from "../../shared/windows-paths/local-facts.js";
@@ -42,7 +42,8 @@ describe.runIf(process.platform === "win32")("pin facts within one decision", ()
   let b: string;
   beforeAll(() => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-    root = realpathSync.native(mkdtempSync(join(tmpdir(), "pin-memo-")));
+    // Other workers create files in the run temp directory. Its change time would invalidate an otherwise stable pin.
+    root = realpathSync.native(mkdtempSync(join(dirname(tmpdir()), "pin-memo-")));
     a = join(root, "a.txt");
     b = join(root, "b.txt");
     writeFileSync(a, "");

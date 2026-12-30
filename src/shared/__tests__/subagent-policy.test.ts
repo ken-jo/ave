@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  BASE_TOOL_CALLS_PER_ROUND,
   MAX_AGENT_SPAWNS_PER_ROUND,
   MAX_TOOL_CALLS_PER_ROUND,
   SUBAGENT_MAX_ROUNDS_DEFAULT,
@@ -12,7 +13,8 @@ describe("sub-agent orchestration policy", () => {
   });
 
   it("keeps the ordinary tool budget independent of delegation", () => {
-    expect(MAX_TOOL_CALLS_PER_ROUND).toBe(5);
+    expect(BASE_TOOL_CALLS_PER_ROUND).toBe(5);
+    expect(MAX_TOOL_CALLS_PER_ROUND).toBe(32);
   });
 
   it("keeps the round budget floor at one so an agent can always finish a tool round-trip", () => {
