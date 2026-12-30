@@ -152,7 +152,16 @@ describe("agent document tools", () => {
   it("rejects a page selector for a sheet and oversized windows before parsing", async () => {
     const reader = tool("read_document");
     expect((await reader.execute({ path: "book.csv", selection: { kind: "page" } }, context)).isError).toBe(true);
-    expect((await reader.execute({ path: "book.csv", selection: { kind: "sheet", rowCount: 100, columnCount: 50 } }, context)).isError).toBe(true);
+    const oversized = await reader.execute({ path: "book.csv", selection: { kind: "sheet", rowCount: 100, columnCount: 50 } }, context);
+    expect(oversized.isError).toBe(true);
+    expect(JSON.parse(oversized.output)).toMatchObject({
+      error: "invalid-arguments", retryable: false, message: expect.stringContaining("rowCount × columnCount"),
+    });
+    expect(oversized.output).toContain("500 cells");
+    expect(oversized.output).toContain("rowCount 50 and columnCount 10");
+    const unknown = await reader.execute({ path: "book.csv", selection: { kind: "sheet", privateField: true } }, context);
+    expect(JSON.parse(unknown.output).message).toBe("Invalid document selection or window");
+    expect(unknown.output).not.toContain("privateField");
     expect(parser.acquire).not.toHaveBeenCalled();
   });
   it("releases the lease when child parsing refuses a document", async () => {
