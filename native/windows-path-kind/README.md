@@ -45,12 +45,20 @@ the subsequent descriptor reads to the original paths in order. Its session
 ends with the batch. Each helper uses a `READY` line and exchanges increasing
 request IDs, an operation and a hex UTF-16LE operand, then one JSON result and
 the matching `END` line. Claim operands separate paths with UTF-16 NUL units.
-The build receipt records both binaries. The bundle pins both PE images and
-the packaging hooks verify the copies before and after signing.
+
+`ave_path_facts.dll` exports `ave_observe_paths` for local observations that
+must finish in the caller's current turn. It accepts a bounded UTF-16LE argument
+buffer and returns the same fresh pin or DACL rows as the executable. Each call
+borrows both buffers and releases its handles before returning. The export
+accepts no mutation, launch or file-content request.
+
+The build receipt records both executables and the library. The bundle pins
+each PE image and the packaging hooks verify the copies before and after
+signing.
 
 The test maps `C:` to a local volume, a `subst` drive to its target, and an
 unused drive letter to exit `1` (fail closed). Installer `beforePack` builds
-the matching architecture and packages only the executable outside ASAR. A
+the matching architecture and packages all three images outside ASAR. A
 missing asset, a helper that cannot start, times out, or exits with anything
 but `0` or `1`, or output that is not one line fails the folder input with
 that cause: a broken install is reported, never guessed as a network folder.

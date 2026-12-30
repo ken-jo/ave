@@ -57,6 +57,7 @@ type WindowsPathKindTarget =
   | "ave-path-kind"
   | "ave-path-pin-test"
   | "ave-path-kind-hold-fixture"
+  | "ave_path_facts"
   | "ave-owner-claim"
   | "ave-owner-claim-fixture"
   | "ave-git-arch"
@@ -77,6 +78,7 @@ export function windowsPathKindHoldFixturePath(arch: string): string;
 export function windowsGitArchPath(arch: string): string;
 export function windowsNotificationCleanupPath(arch: string): string;
 export function windowsNotificationCleanupFixturePath(arch: string): string;
+export function windowsPathFactsPath(arch: string): string;
 export function windowsOwnerClaimPath(arch: string): string;
 export function windowsOwnerClaimFixturePath(arch: string): string;
 export function windowsUninstallDialogObserverFixturePath(arch: string): string;

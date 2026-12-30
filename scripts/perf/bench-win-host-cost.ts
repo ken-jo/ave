@@ -148,6 +148,7 @@ async function driver(): Promise<void> {
     external: [...MAIN_BUNDLE_EXTERNALS], logLevel: "warning" as const, charset: "utf8" as const,
     define: {
       __AVE_WINDOWS_PATH_KIND_SHA256__: pin("ave-path-kind.exe"),
+      __AVE_WINDOWS_PATH_FACTS_SHA256__: pin("ave_path_facts.dll"),
       __AVE_WINDOWS_OWNER_CLAIM_SHA256__: pin("ave-owner-claim.exe"),
       __AVE_WINDOWS_JOB_SHA256__: "null", __AVE_MACOS_DIR_OPS_SHA256__: "null", __AVE_MACOS_HOLDER_SWEEP_SHA256__: "null",
     },

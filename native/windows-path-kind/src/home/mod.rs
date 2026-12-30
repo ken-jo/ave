@@ -10,6 +10,7 @@ mod managed;
 pub(crate) mod offpath;
 pub(crate) mod protocol;
 mod recovery;
+mod replace;
 mod root;
 #[cfg(test)]
 mod tests;

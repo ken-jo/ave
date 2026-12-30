@@ -15,6 +15,7 @@ const NATIVE_FILES = [
   `windows-job/${ARCH}/ave-job.exe`,
   `windows-path-kind/${ARCH}/ave-path-kind.exe`,
   `windows-path-kind/${ARCH}/ave-owner-claim.exe`,
+  `windows-path-kind/${ARCH}/ave_path_facts.dll`,
 ];
 
 function assertArch(arch) {

@@ -87,6 +87,7 @@ const LAUNCH_FILES = [
   "plugins/installed-entry-fs.ts",
   "plugins/isolation/child-loopback-link.ts",
   "sandbox/linux-container-shell.ts", // Linux shell supervisor: the hash-pinned launcher, proved at boot, under the absolute resource path
+  "shared/ave-home-configuration-rename.ts",
   "shared/ave-home-configuration.ts",
   "shared/ave-home.ts",
   "shared/host-git.ts",

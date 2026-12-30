@@ -16,6 +16,7 @@ import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as enclosingRepository from "../../permissions/enclosing-repository-discovery.js";
 import { enclosingGitMetadataRows } from "../../permissions/enclosing-repository-policy.js";
+import { windowsPathKindHelperIn } from "../../main/windows-paths/path-kind-launcher.js";
 import childProcess, { ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { syncBuiltinESMExports } from "node:module";
@@ -625,7 +626,12 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
   };
 
   function installPathPolicyParser(parserInputs: string[]) {
-    return vi.spyOn(childProcess, "spawn").mockImplementation((_executable, argv) => {
+    const spawn = childProcess.spawn;
+    return vi.spyOn(childProcess, "spawn").mockImplementation((executable, argv, options) => {
+      if (process.platform === "win32" && executable === windowsPathKindHelperIn(join(process.cwd(), "resources"))) {
+        if (!Array.isArray(argv) || argv[0] !== "--pin") throw new Error("Unexpected helper operation");
+        return spawn(executable, argv, options);
+      }
       const args = Array.isArray(argv) ? argv : [];
       const encodedIndex = args.indexOf("-EncodedCommand");
       const script = encodedIndex >= 0 ? Buffer.from(args[encodedIndex + 1]!, "base64").toString("utf16le") : args.join(" ");
@@ -772,7 +778,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
       expect(preflight).toHaveBeenCalledOnce();
       expect(parserInputs.length).toBeGreaterThanOrEqual(1);
       expect(parserInputs.every(source => source === command)).toBe(true);
-      expect(spawn).toHaveBeenCalledTimes(parserInputs.length);
+      expect(spawn.mock.calls.filter(([file]) => file === "/protected-fixture/pwsh")).toHaveLength(parserInputs.length);
     } finally {
       startup.mockRestore();
       installation.mockRestore();

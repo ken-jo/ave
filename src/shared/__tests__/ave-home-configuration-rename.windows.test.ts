@@ -10,6 +10,9 @@ import { useTempPaths as registerTempPaths } from "../../__tests__/test-helpers.
 import { _resetAveHomePrivacyForTest, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_TRUST_MANIFEST, ensureAveHomePrivate, isAveHomeConfigurationRefused, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary } from "../ave-home.js";
 import { migrateAveHomeConfiguration, migrateAveHomeConfigurationAtBoot } from "../ave-home-configuration.js";
 import { setAveHomeConfigurationOwner, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../ave-home-configuration-access.js";
+import { permissionsFilePath, readPermissionsFile, updatePermissionsFile } from "../../permissions/permissions-store.js";
+import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../ave-home-trust.js";
+import * as native from "../ave-home-configuration-rename.js";
 import { commitConfigurationRename, type WindowsConfigurationRename } from "../ave-home-configuration-rename.js";
 import * as transport from "../windows-boot-path-facts.js";
 import * as facts from "../windows-path-facts.js";
@@ -34,14 +37,16 @@ function fixture() {
   return { home, target, before, save, dispatch, privacy };
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await native.retireWindowsConfigurationPipe();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  _resetAveHomeTrustForTest();
   _resetAveHomePrivacyForTest();
 });
 
 describe.runIf(process.platform === "win32")("sealed configuration commits", () => {
-  it.each(["replace", "create", "committed", "committed-create"])("checks and commits %s in the real path worker without a main-thread wait", async kind => {
+  it.each(["replace", "create", "committed", "committed-create"])("checks and commits %s in the native owner without a main-thread wait", async kind => {
     const { home, save, dispatch, target } = fixture();
     if (kind.endsWith("create")) renameSync(target, `${target}.preserved`);
     if (kind.startsWith("committed")) setAveHomeConfigurationRefusedAtBoot(home);
@@ -90,7 +95,7 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
         if (change === "owner") setAveHomeConfigurationOwner(undefined);
         else execFileSync(win32SystemBinary("icacls"), [dirname(target), "/grant", "*S-1-1-0:R", "/q"], { windowsHide: true, stdio: "pipe" });
         changed = true;
-        commitConfigurationRename(request);
+        await commitConfigurationRename(request);
       });
       await expect(save()).rejects.toThrow();
       expect(changed).toBe(true);
@@ -105,7 +110,7 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
     renameSync(target, `${target}.preserved`);
     dispatch.mockImplementation(async input => {
       writeFileSync(target, "concurrent");
-      commitConfigurationRename(input);
+      await commitConfigurationRename(input);
     });
     await expect(save()).rejects.toThrow();
     expect(dispatch.mock.calls[0]?.[0].targetIdentity).toBeNull();
@@ -117,11 +122,71 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
     setAveHomeConfigurationRefusedAtBoot(home);
     dispatch.mockImplementation(async input => {
       writeFileSync(join(home, "config", AVE_HOME_CONFIGURATION_MARKER), "changed");
-      commitConfigurationRename(input);
+      await commitConfigurationRename(input);
     });
     await expect(save()).rejects.toThrow();
     expect(dispatch.mock.calls[0]?.[0].committedMarkerIdentity).toBeTruthy();
     expect(readFileSync(target, "utf8")).toBe(before);
+  });
+
+  it.each(["owner", "marker", "target", "grant"])("refuses a changed %s after native preparation", async change => {
+    const { target, home, save, before, dispatch } = fixture();
+    if (change === "marker") setAveHomeConfigurationRefusedAtBoot(home);
+    let checks = 0;
+    dispatch.mockImplementation(async input => commitConfigurationRename(input, () => {
+      if (++checks !== 2) return;
+      if (change === "owner") setAveHomeConfigurationOwner(undefined);
+      if (change === "marker") writeFileSync(join(home, "config", AVE_HOME_CONFIGURATION_MARKER), "other");
+      if (change === "target") writeFileSync(target, "concurrent");
+      if (change === "grant") Atomics.store(input.claim, 0, 2);
+    }));
+    await expect(save()).rejects.toThrow();
+    expect(checks).toBe(2);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(readFileSync(target, "utf8")).toBe(change === "target" ? "concurrent" : before);
+  });
+
+  it.each(["success", "revoked", "changed", "widened", "replaced-stage", "sibling", "retired"])("gates the native permissions commit after preparation: %s", async outcome => {
+    const { home, dispatch } = fixture();
+    dispatch.mockRestore();
+    evaluateAveHomeTrustAtBoot(home);
+    const target = permissionsFilePath();
+    const wait = vi.spyOn(Atomics, "wait");
+    const write = () => updatePermissionsFile(target, file => { file.mode = "strict"; });
+    await write();
+    const previous = readFileSync(target, "utf8");
+    let current = true;
+    let granted = false;
+    const commit = native.commitConfigurationRename;
+    const calls = vi.spyOn(native, "commitConfigurationRename").mockImplementation((input, assertCurrent, signal) => {
+      let checks = 0;
+      return commit(input, () => {
+        if (++checks === 2) {
+          granted = true;
+          if (outcome === "revoked") current = false;
+          if (outcome === "retired") void native.retireWindowsConfigurationPipe();
+          if (outcome === "changed") writeFileSync(target, "other writer");
+          if (outcome === "sibling") writeFileSync(join(home, "unrelated.log"), "entry");
+          if (outcome === "widened") execFileSync(win32SystemBinary("icacls"), [home, "/grant", "*S-1-1-0:R", "/q"], { windowsHide: true, stdio: "pipe" });
+          if (outcome === "replaced-stage") writeFileSync(input.stagePath, "replacement");
+        }
+        assertCurrent?.();
+      }, signal);
+    });
+    const result = updatePermissionsFile(target, file => { file.mode = "auto"; }, {
+      refresh: async () => current, isCurrent: () => current,
+    });
+    if (outcome === "success" || outcome === "sibling" || outcome === "retired") {
+      await result;
+      expect((await readPermissionsFile(target))?.mode).toBe("auto");
+      if (outcome === "retired") expect(native.retireWindowsConfigurationPipe()).toBeUndefined();
+    } else {
+      await expect(result).rejects.toThrow();
+      expect(readFileSync(target, "utf8")).toBe(outcome === "changed" ? "other writer" : previous);
+    }
+    expect(granted).toBe(true);
+    expect(calls).toHaveBeenCalledOnce();
+    expect(wait).not.toHaveBeenCalled();
   });
 
   it("creates and recovers through the native migration owner without a synchronous wait", async () => {
@@ -172,7 +237,7 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
     const [request] = dispatch.mock.calls[0] ?? [];
     if (!request) throw new Error("No rename");
     expect(Atomics.load(request.claim, 0)).toBe(3);
-    expect(() => commitConfigurationRename(request)).toThrow();
+    await expect(commitConfigurationRename(request)).rejects.toThrow();
   });
 
   it.each(["owner", "refused", "stage", "target", "directory", "timeout"])("denies a changed %s", async change => {
@@ -193,7 +258,7 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
         writeFileSync(target, "replacement");
       }
       stateBeforeCommit = Atomics.load(input.claim, 0);
-      commitConfigurationRename(change === "timeout" ? { ...input, deadline: 0 } : input);
+      await commitConfigurationRename(change === "timeout" ? { ...input, deadline: 0 } : input);
     });
     await expect(save()).rejects.toThrow();
     expect(dispatch).toHaveBeenCalledTimes(1);
@@ -210,7 +275,7 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
     dispatch.mockImplementationOnce(async input => {
       const held = open(target, 0x80, 3, null, 3, 0x00200000, 0);
       expect(BigInt(held)).not.toBe(-1n);
-      try { commitConfigurationRename(input); }
+      try { await commitConfigurationRename(input); }
       finally { close(held); }
     });
     await save();
@@ -221,7 +286,7 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
   it.each(["success", "claimed", "preflight"])("never replays after transport loss at %s", async phase => {
     const { target, before, save, dispatch } = fixture();
     dispatch.mockImplementation(async (input: WindowsConfigurationRename) => {
-      if (phase === "success") commitConfigurationRename(input);
+      if (phase === "success") await commitConfigurationRename(input);
       if (phase === "claimed") Atomics.store(input.claim, 0, 1);
       throw Object.assign(new Error("worker exited"), { code: "EBUSY" });
     });

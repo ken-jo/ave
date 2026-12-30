@@ -156,6 +156,7 @@ test("kernel-objects probe staging verifies the built receipt, writes exclusivel
     "scripts/lib/windows-path-kind-build.mjs",
     `resources/windows-path-kind/${process.arch}/ave-path-kind.exe`,
     `resources/windows-path-kind/${process.arch}/ave-owner-claim.exe`,
+    `resources/windows-path-kind/${process.arch}/ave_path_facts.dll`,
     `resources/windows-path-kind/${process.arch}/ave-native-test-fixture.exe`,
     `resources/windows-path-kind/${process.arch}/ave-argv-echo-fixture.exe`,
     `resources/windows-path-kind/${process.arch}/ave-path-kind.exe.build.json`,

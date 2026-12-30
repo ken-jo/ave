@@ -10,7 +10,7 @@ import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { captureWindowsLaunchBase } from "../windows-launch-identity.js";
-import { admitObligations, admitWindowsLookupPaths, prepareSandboxDenies } from "../admitted-obligation.js";
+import { admitObligations, admitWindowsLookupPaths, prepareSandboxDenies, withWindowsShellDirectory } from "../admitted-obligation.js";
 
 vi.unmock("../../shared/windows-drive-locality.js");
 
@@ -50,6 +50,35 @@ describe.runIf(process.platform === "win32")("pin facts within one decision", ()
   beforeEach(() => { takeWindowsHelperLaunches(); });
   const pins = () => takeWindowsHelperLaunches()["--pin"] ?? 0;
   const lookUp = (path: string) => admitWindowsLookupPaths([path], "preview").get(path);
+
+  it("reopens the shell directory on the permit owner and never accepts a stale asynchronous pin", async () => {
+    const cwd = join(root, "shell-identity");
+    mkdirSync(cwd);
+    const read = () => admitWindowsLookupPaths([cwd], "pm-cwd-identity").get(cwd);
+    const before = await withWindowsShellDirectory(cwd, () => {
+      pins();
+      const result = read();
+      expect(pins()).toBe(0);
+      return result;
+    });
+    expect(before?.kind).toBe("dir");
+    const changed = await withWindowsShellDirectory(cwd, () => {
+      renameSync(cwd, `${cwd}.previous`);
+      mkdirSync(cwd);
+      return read();
+    });
+    expect(changed?.identity).not.toEqual(before?.identity);
+    expect(changed?.identity).toEqual(read()?.identity);
+  });
+
+  it("does not bind a shell directory for an aborted request", async () => {
+    const commit = vi.fn();
+    const controller = new AbortController();
+    const reading = withWindowsShellDirectory(root, commit, controller.signal);
+    controller.abort(new Error("shell cancelled"));
+    await expect(reading).rejects.toThrow("shell cancelled");
+    expect(commit).not.toHaveBeenCalled();
+  });
 
   it("rechecks boot pins and admits a changed identity only through a fresh walk", async () => {
     const target = join(root, "boot-identity.txt");

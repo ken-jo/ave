@@ -245,6 +245,7 @@ const PATH_KIND_TARGETS = new Map([
   ["ave-path-kind", "main.rs"],
   ["ave-git-arch", "git-arch.rs"],
   ["ave-owner-claim", "owner_claim.rs"],
+  ["ave_path_facts", "lib.rs"],
   ["ave-owner-claim-fixture", "owner-claim-fixture.rs"],
   ["ave-path-pin-test", "fixture.rs"],
   ["ave-path-kind-hold-fixture", "hold-fixture.rs"],
@@ -283,7 +284,7 @@ export function windowsPathKindCompilerCommand(identity, targetDir, metadata, na
     rustc, "--crate-name", name.replaceAll("-", "_"),
     "--edition=2024", `src\\${source}`,
     "--error-format=json", "--json=diagnostic-rendered-ansi,artifacts,future-incompat",
-    "--crate-type", "bin", "--emit=dep-info,link",
+    "--crate-type", name === "ave_path_facts" ? "cdylib" : "bin", "--emit=dep-info,link",
     "-C", `opt-level=${profileSettings["opt-level"]}`, "-C", "embed-bitcode=no",
     "-C", `codegen-units=${profileSettings["codegen-units"]}`,
     ...(FIXTURE_TARGETS.has(name) ? ["--cfg", 'feature="fixture"'] : []),
@@ -317,9 +318,17 @@ export function assertWindowsPathKindLinkInputs(stdout, identity, buildDir, exe)
   const normalize = (path) => win32.normalize(path).toLowerCase();
   const allowedFiles = new Set([...libraries, ...rustLibraries].map(({ path }) => normalize(path)));
   const allowedOptions = new Set([...LINK_OPTIONS, `/LIBPATH:${sdkImports}`, `/OUT:${exe}`].map((arg) => arg.toLowerCase()));
+  const library = win32.basename(exe) === "ave_path_facts.dll";
+  if (library) {
+    allowedOptions.add("/dll");
+    allowedOptions.add(`/IMPLIB:${exe}.lib`.toLowerCase());
+  }
+  const definitionRoot = `/DEF:${buildDir}\\`;
   const usedFiles = new Set();
   for (const arg of args) {
     if (allowedOptions.has(arg.toLowerCase())) continue;
+    // The pinned compiler generates one module definition inside its private staging directory.
+    if (library && arg.startsWith(definitionRoot) && /^rustc[A-Za-z0-9]+\\lib\.def$/u.test(arg.slice(definitionRoot.length))) continue;
     const input = arg.replace(/^\/NATVIS:/iu, "");
     if (!isFullyQualifiedWindowsPath(input)) throw invalid();
     const path = normalize(input);
@@ -356,6 +365,10 @@ export function windowsNotificationCleanupPath(arch) {
 
 export function windowsNotificationCleanupFixturePath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-notification-cleanup-fixture.exe");
+}
+
+export function windowsPathFactsPath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave_path_facts.dll");
 }
 
 export function windowsOwnerClaimPath(arch) {
@@ -513,6 +526,9 @@ export function assertWindowsPeSystemImports(bytes, allowedDlls) {
 
 export function windowsPathKindReceipt(root, arch, build, binary, name) {
   assertWindowsPathKindMachine(binary, arch);
+  if (name === "ave_path_facts" && !(binary.readUInt16LE(binary.readUInt32LE(60) + 22) & 0x2000)) {
+    throw new Error("Expected a Windows path facts DLL");
+  }
   assertSystemImports(binary, name);
   assertWindowsPathKindInvocation(build, name);
   const { identity, invocation, targetDir } = build;
@@ -533,10 +549,14 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
   if (!/^[0-9a-f]{64}$/u.test(receiptSha256 ?? "")) throw new Error(`Missing the producing build's digest for ${receiptFile}`);
   if (sha256(receiptBytes) !== receiptSha256) throw new Error(`${receiptFile} is not the output of the producing build`);
   const {
-    ownerClaim, ownerClaimFixtureSha256, gitArch: query, notificationCleanup, notificationCleanupFixtureSha256,
+    ownerClaim, pathFacts, ownerClaimFixtureSha256, gitArch: query, notificationCleanup, notificationCleanupFixtureSha256,
     uninstallDialogObserver, ownerFlowProbe, uninstallDialogProbe,
     nativeTestFixture, argvEchoFixture, mxcKernelObjectsProbe, jobRootProbe, jobRootProbeFixture,
   } = JSON.parse(receiptBytes.toString("utf8"));
+  if (!/^[0-9a-f]{64}$/u.test(pathFacts?.binarySha256 ?? "")
+    || sha256(readFileSync(join(root, windowsPathFactsPath(arch)))) !== pathFacts.binarySha256) {
+    throw new Error("The Windows path facts library is not the output of the producing build");
+  }
   if (!/^[0-9a-f]{64}$/u.test(ownerClaim?.binarySha256 ?? "")
     || sha256(readFileSync(join(root, windowsOwnerClaimPath(arch)))) !== ownerClaim.binarySha256) {
     throw new Error("The Windows owner claim helper is not the output of the producing build");
@@ -632,6 +652,7 @@ export function verifyWindowsPathKindReceipt(root, arch, {
     }
     return build.binarySha256;
   };
+  verifyTarget(receipt.pathFacts, windowsPathFactsPath(arch), "ave_path_facts", "Windows path facts library");
   const verifiedDialogFixtures = uninstallDialogFixtures
     ? {
         uninstallDialogObserverSha256: verifyTarget(receipt.uninstallDialogObserver,

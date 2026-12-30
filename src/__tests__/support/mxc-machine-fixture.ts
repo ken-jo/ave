@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rename
 import { isAbsolute, join, relative, sep } from "node:path";
 import { type MockInstance, onTestFinished, vi } from "vitest";
 import { MAIN_ENTRY_POINTS } from "../../../scripts/lib/main-entry-points.mjs";
-import { verifyWindowsPathKindReceipt, windowsPathKindReceiptPath } from "../../../scripts/lib/windows-path-kind-build.mjs";
+import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
+import { verifyWindowsPathKindReceipt, windowsPathKindReceiptPath, windowsPathFactsPath } from "../../../scripts/lib/windows-path-kind-build.mjs";
 import * as runtimePaths from "../../main/runtime-paths.js";
 import { _releaseWindowsHelperPinsForTest, verifyWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { buildMainBoundaryBundle, childBundleDir, repositoryRoot } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
@@ -138,6 +139,9 @@ export async function openMxcMachineFixture(
   const cache = childBundleDir("mxc-path-facts");
   mkdirSync(cache, { recursive: true });
   const pin = "__AVE_WINDOWS_PATH_KIND_SHA256__";
+  const libraryPin = "__AVE_WINDOWS_PATH_FACTS_SHA256__";
+  const libraryDigest = windowsPeImageDigest(readFileSync(join(root, windowsPathFactsPath(process.arch))));
+  const previousLibrary = Object.getOwnPropertyDescriptor(globalThis, libraryPin);
   const previous = Object.getOwnPropertyDescriptor(globalThis, pin);
   let mainDir: string | undefined;
   let lookup: MockInstance<typeof runtimePaths.getRuntimePaths> | undefined;
@@ -148,6 +152,8 @@ export async function openMxcMachineFixture(
     } finally {
       if (retirementOwner === "caller") callerOwnedPrefix = undefined;
       lookup?.mockRestore();
+      if (previousLibrary) Object.defineProperty(globalThis, libraryPin, previousLibrary);
+      else Reflect.deleteProperty(globalThis, libraryPin);
       if (previous) Object.defineProperty(globalThis, pin, previous);
       else Reflect.deleteProperty(globalThis, pin);
       _releaseWindowsHelperPinsForTest();
@@ -161,6 +167,7 @@ export async function openMxcMachineFixture(
     lookup = vi.spyOn(runtimePaths, "getRuntimePaths");
     lookup.mockReturnValue({ ...paths, mainDir });
     Object.defineProperty(globalThis, pin, { value: imageSha256, configurable: true });
+    Object.defineProperty(globalThis, libraryPin, { value: libraryDigest, configurable: true });
     verifyWindowsPathKindHelper(join(root, "resources"));
     await buildMainBoundaryBundle({ entryPoints: { [name]: source }, outdir: mainDir, splitting: false });
     const entry = join(mainDir, `${name}.js`);

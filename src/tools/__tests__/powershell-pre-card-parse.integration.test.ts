@@ -18,8 +18,9 @@ import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import * as policyPipe from "../../permissions/mxc-policy-pipe.js";
 import * as cwdIdentity from "../../permissions/shell-working-directory-identity.js";
-import { stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
+import { _retireWindowsRuntimePathFactsForTest, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
 import { pinWindowsPaths } from "../../shared/windows-path-facts.js";
+import * as localFacts from "../../shared/windows-paths/local-facts.js";
 import { _setPreCardParseBudgetForTest, findPowerShellAstPathViolation, parsePowerShellAstBeforeCard } from "../shell-tools.js";
 
 // A build ships the warm path-facts worker beside its main bundle; these rows build it from source into their own directory.
@@ -29,7 +30,7 @@ vi.mock("../../main/runtime-paths.js", async (importOriginal) => {
   return { ...actual, getRuntimePaths: () => ({ ...actual.getRuntimePaths(), ...(workerHome.dir === undefined ? {} : { mainDir: workerHome.dir }) }) };
 });
 
-// Every helper process a warm session starts, and every one-shot helper run, across the whole file.
+// Count runtime inventory sessions separately from blocking one-shot launches.
 const helperUse = vi.hoisted(() => ({ sessions: [] as Array<{ handles: { process: number | bigint }; exited(deadline: number): boolean }>, oneShots: 0 }));
 vi.mock("../../main/windows-paths/path-facts-job.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../main/windows-paths/path-facts-job.js")>();
@@ -147,7 +148,7 @@ function killSessionHelper(): number {
 }
 
 describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a warm path-facts session", () => {
-  const helper = resolve("resources", "windows-path-kind", process.arch, "ave-path-kind.exe");
+  const native = resolve("resources", "windows-path-kind", process.arch);
   let base: string;
   const enable = async () => {
     workerHome.dir = join(base, "main");
@@ -157,8 +158,8 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
       banner: { js: `import { createRequire as loadNative } from "node:module"; const require = loadNative(${JSON.stringify(join(process.cwd(), "package.json"))});` },
       logLevel: "error",
     });
-    // A build compiles in the helper's image digest; that pin is what turns the warm session on.
-    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(readFileSync(helper)));
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(readFileSync(join(native, "ave-path-kind.exe"))));
+    vi.stubGlobal("__AVE_WINDOWS_PATH_FACTS_SHA256__", windowsPeImageDigest(readFileSync(join(native, "ave_path_facts.dll"))));
   };
   const containerPlan = async (skip: Parameters<typeof requireMxcCapability>[0]) => {
     const started = await requireMxcCapability(skip);
@@ -184,6 +185,9 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
   });
   afterEach(async () => {
     _setPreCardParseBudgetForTest();
+    // The worker entry belongs to this test's temporary build. Retire its
+    // generation before removing the executable and its source directory.
+    await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     workerHome.dir = undefined;
@@ -195,7 +199,7 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
   });
   afterAll(() => stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs)));
 
-  it("parses exactly as without the session, with the session answering the seal pins", TIMEOUT, async (testContext) => {
+  it("parses identically with async inventory and live native seal checks", TIMEOUT, async (testContext) => {
     const project = join(base, "project");
     mkdirSync(project);
     const plan = await containerPlan(testContext.skip);
@@ -210,10 +214,11 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     expect(coldChecks).toBeGreaterThan(0);
     const sessionsFrom = helperUse.sessions.length;
     await enable();
+    const local = vi.spyOn(localFacts, "readLocalWindowsFacts");
     const warmFrom = helperUse.oneShots;
     expect(await parseAll(project, plan)).toEqual(cold);
     expect(directoryChecks.mock.calls.length - coldChecks).toBe(coldChecks);
-    // Seal, dispatch and working-directory checks all ran in the session: no one-shot helper run is left.
+    expect(local).toHaveBeenCalled();
     expect(helperUse.oneShots - warmFrom).toBe(0);
     // One session helper serves all four parses.
     expect(helperUse.sessions.length - sessionsFrom).toBe(1);
@@ -235,8 +240,8 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     const oneShotsFrom = helperUse.oneShots;
     expect(await parseAll(project, plan)).toEqual(cold);
     expect(killed).toBeGreaterThanOrEqual(CONTAINER_ROWS.length);
-    // The killed session's requests replayed as one-shot runs.
-    expect(helperUse.oneShots).toBeGreaterThan(oneShotsFrom);
+    // The launch checks are independent of the dead inventory process.
+    expect(helperUse.oneShots).toBe(oneShotsFrom);
   });
 
   it("parses exactly as without the session when its helper dies before a working-directory check", TIMEOUT, async (testContext) => {
@@ -254,7 +259,7 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     const oneShotsFrom = helperUse.oneShots;
     expect(await parseAll(project, plan)).toEqual(cold);
     expect(killed).toBeGreaterThanOrEqual(CONTAINER_ROWS.length);
-    expect(helperUse.oneShots).toBeGreaterThan(oneShotsFrom);
+    expect(helperUse.oneShots).toBe(oneShotsFrom);
   });
 
   it("observes a directory replaced between two checks in one warm session", async () => {

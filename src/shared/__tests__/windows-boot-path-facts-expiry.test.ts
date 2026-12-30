@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
 import { expect, it, vi } from "vitest";
+import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 
 vi.unmock("../windows-boot-path-facts.js");
 
@@ -68,8 +69,8 @@ it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as con
       const stop = () => facts.stopWindowsRuntimePathFacts(new AbortController().signal);
       try {
         await facts.withWindowsBootPathFacts(entry, async () => {
-          const reply = facts.readWindowsBootPathFacts(helper, args, 1024 * 1024, Buffer.from,
-            () => { throw new Error("Expected the session helper"); }, () => helper);
+          const reply = await facts.inspectWindowsBootPaths(helper, args, 1024 * 1024, performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+            new AbortController().signal, Buffer.from, () => helper);
           expect(reply).toBeInstanceOf(Buffer);
         }, () => ({ home: directory, rootIdentity: "fixture-root" }));
         const child = start.mock.results[0]?.value as import("../../main/windows-paths/path-facts-job.js").WindowsBootPathFactsProcess | undefined;
@@ -81,15 +82,14 @@ it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as con
 
         if (scenario === "expiry") {
           facts.activateWindowsDesktopPathFacts();
-          const started = performance.now();
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_020);
-          expect(performance.now() - started).toBeGreaterThanOrEqual(10_000);
+          const elapsed = vi.spyOn(performance, "now").mockReturnValueOnce(performance.now() + 10_020);
           expect(wait(processHandle, 0)).toBe(258);
           expect(attempts).toHaveLength(0);
           const identify = vi.fn(() => helper);
           expect(facts.withWindowsDesktopPathFacts(() =>
             facts.readWindowsDesktopPathFacts(helper, args, 1024 * 1024, Buffer.from, identify))).toBeUndefined();
           expect(identify).not.toHaveBeenCalled();
+          elapsed.mockRestore();
           await stop();
         } else {
           await expect(stop()).rejects.toMatchObject({

@@ -36,7 +36,7 @@ export type UsageSummaryResult = Awaited<ReturnType<typeof handleUsageSummary>>;
 /** Usage aggregated over an explicit date range ({@link handleUsageRange}). */
 export type UsageRangeResult = Awaited<ReturnType<typeof handleUsageRange>>;
 /** Explicit date range for {@link AveClient.getUsageRange}. */
-export type UsageRangeQuery = Parameters<typeof handleUsageRange>[1];
+export type UsageRangeQuery = Pick<Parameters<typeof handleUsageRange>[1], "dateFrom" | "dateTo">;
 
 /**
  * Raised when the host refuses a command (unknown, app-only, bad arguments, an approval card that was not approved).

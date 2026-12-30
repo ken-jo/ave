@@ -1219,6 +1219,7 @@ jobs:
             ave/resources/windows-path-kind/x64/ave-notification-cleanup.exe
             ave/resources/windows-path-kind/x64/ave-notification-cleanup-fixture.exe
             ave/resources/windows-path-kind/x64/ave-owner-claim.exe
+            ave/resources/windows-path-kind/x64/ave_path_facts.dll
             ave/resources/windows-path-kind/x64/ave-owner-claim-fixture.exe
             ave/resources/windows-path-kind/x64/ave-uninstall-dialog-observer-fixture.exe
             ave/resources/windows-path-kind/x64/ave-owner-flow-probe-fixture.exe
