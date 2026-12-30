@@ -845,11 +845,17 @@ describe("builtin shell — Windows MXC containers", () => {
     try {
       for (let run = 0; run < 20; run++) {
         const helper = directoryHoldHelper();
-        childProcessMock.holdDirectory.mockReturnValue(helper.child).mockClear();
+        const acquiring = deferred<void>();
+        childProcessMock.holdDirectory.mockImplementation(() => {
+          acquiring.resolve();
+          return helper.child;
+        }).mockClear();
         hold.mockClear();
         const outcome = vi.fn();
         const parsing = parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "stalled-preparation").then(outcome);
         try {
+          // The real directory inventory runs outside the fake timer queue.
+          await Promise.race([acquiring.promise, parsing]);
           await vi.advanceTimersByTimeAsync(2_999);
           expect(childProcessMock.holdDirectory).toHaveBeenCalledOnce();
           const parseDirectory = childProcessMock.holdDirectory.mock.lastCall?.[0];

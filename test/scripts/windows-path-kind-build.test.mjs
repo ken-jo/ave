@@ -14,7 +14,7 @@ import {
 } from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
 import {
-  assertSystemImports, windowsArgvEchoFixturePath, windowsGitArchPath, windowsJobRootProbeDir,
+  assertSystemImports, assertWindowsPathKindLinkInputs, windowsArgvEchoFixturePath, windowsGitArchPath, windowsJobRootProbeDir,
   windowsJobRootProbeFixturePath, windowsJobRootProbePath, windowsJobRootProbeReceiptPath, windowsMxcKernelObjectsProbePath,
   windowsNativeTestFixturePath, windowsNotificationCleanupPath, windowsOwnerFlowProbeFixturePath,
   windowsPathKindPath, windowsPathKindReceipt, windowsPathKindReceiptPath,
@@ -27,6 +27,21 @@ import { withVerifiedWindowsFixture } from "../../scripts/lib/windows-native-tes
 import { resolveUninstallDialogTool, stageFilteredUninstallDialogProbe } from "../../scripts/lib/windows-uninstall-dialog-tools.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mts";
 import { prepareNotificationRecoveryPair, resolveNotificationRecoveryArch } from "../../scripts/lib/windows-notification-recovery.mjs";
+
+it("confines library link options to the path reader and its generated module definition", () => {
+  const build = "D:\\staging";
+  const output = win32.join(build, "ave_path_facts.dll");
+  const identity = { linker: "link", inputs: { sdkImports: "", staticCrt: [], libraries: [], rustLibraries: [] } };
+  const check = (definition, target = output) => assertWindowsPathKindLinkInputs([
+    "link", "-flavor", "link", "/DLL", `/IMPLIB:${target}.lib`, `/DEF:${definition}`,
+  ].map(arg => JSON.stringify(arg)).join(" "), identity, build, target);
+  const generated = win32.join(build, "rustcABC123", "lib.def");
+  assert.doesNotThrow(() => check(generated));
+  assert.throws(() => check(generated, win32.join(build, "ave-path-kind.exe")), /linker inputs/u);
+  for (const unexpected of ["rustcABC123\\lib.def", "D:\\staging2\\rustcABC123\\lib.def", "D:\\staging\\rustcA\\..\\rustcB\\lib.def"]) {
+    assert.throws(() => check(unexpected), /linker inputs/u);
+  }
+});
 
 function pathKindBuildFixture(t) {
   const root = mkdtempSync(join(tmpdir(), "ave-windows-job-"));
@@ -146,6 +161,9 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     assert.equal(clean.status, 0, clean.stderr);
     const cleanReceipt = JSON.parse(readFileSync(receiptPath, "utf8"));
 
+    assert.match(cleanReceipt.pathFacts.invocation, /--crate-type cdylib/u);
+    const library = join(root, "resources", "windows-path-kind", process.arch, "ave_path_facts.dll");
+    assert.equal(createHash("sha256").update(readFileSync(library)).digest("hex"), cleanReceipt.pathFacts.binarySha256);
     const cargoHome = join(root, "user cargo home");
     mkdirSync(cargoHome);
     writeFileSync(join(cargoHome, "config.toml"), "[profile.release]\nopt-level = 1\n");
@@ -275,6 +293,7 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
       const gitArch = readFileSync(join(outputs[index], "ave-git-arch.exe"));
       assert.equal(createHash("sha256").update(gitArch).digest("hex"), result.gitArchBinarySha256);
       for (const [name, digest] of [
+        ["ave_path_facts.dll", result.pathFactsBinarySha256],
         ["ave-notification-cleanup.exe", result.notificationCleanupBinarySha256],
         ["ave-notification-cleanup-fixture.exe", result.notificationCleanupFixtureSha256],
         ["ave-native-test-fixture.exe", result.nativeTestFixtureSha256],
@@ -354,6 +373,8 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     assert.ok(bundle.includes('process.platform === "win32" ? buildWindowsPathKind({ root: repoRoot })'));
     assert.ok(bundle.includes('__AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN'));
     assert.ok(bundle.includes('{ platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration }'));
+    assert.ok(bundle.includes('{ platform: "win32", sha256: pathFactsSha256, declaration: windowsPathFactsBundlePinDeclaration }'));
+    assert.ok(bundle.includes('__AVE_WINDOWS_PATH_FACTS_SHA256__: pathFactsSha256 === null ? "null" : WINDOWS_PATH_FACTS_BUNDLE_PIN'));
     assert.ok(bundle.includes('{ platform: "win32", sha256: ownerClaimSha256, declaration: windowsOwnerClaimBundlePinDeclaration }'));
   });
 

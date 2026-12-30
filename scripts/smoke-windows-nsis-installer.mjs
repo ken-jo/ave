@@ -2386,7 +2386,12 @@ export function assertHostedGitPlacement({ installDir }, env = process.env) {
   if (residue.length) throw new Error(`Git staging residue: ${residue.join(", ")}`);
   const resources = join(installDir, "resources", "windows-path-kind", process.arch);
   const helpers = readdirSync(resources).sort();
-  deepStrictEqual(helpers, packagePredatesNativeHelpers(env) ? ["ave-path-kind.exe"] : ["ave-owner-claim.exe", "ave-path-kind.exe"]);
+  const expected = packagePredatesNativeHelpers(env) ? ["ave-path-kind.exe"] : ["ave-owner-claim.exe", "ave-path-kind.exe"];
+  // Older published clients did not carry the in-process path reader.
+  if (expected.length === 2 && !(env.AVE_PUBLISHED_UPDATER_OFFER && /^0\.17\.[0-3]$/u.test(env.AVE_REHEARSAL_VERSION))) {
+    expected.push("ave_path_facts.dll");
+  }
+  deepStrictEqual(helpers, expected);
   process.stdout.write("[windows-installer-smoke] verified MinGit layout and cleanup\n");
 }
 

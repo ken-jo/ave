@@ -4,6 +4,7 @@ import { delimiter, join } from "node:path";
 import * as childProcess from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { configureHostResources } from "../../main/host-resources.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
@@ -16,6 +17,7 @@ vi.mock("node:child_process", { spy: true });
 
 describe("native parser executable admission", () => {
   it("never runs a PATH-shadowing shell before an explicit tool deny", async () => {
+    if (process.platform === "win32") configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     const directory = mkdtempSync(join(tmpdir(), "shell-parser-path-"));
     const marker = join(directory, "shadow-ran");
     const shadow = join(directory, "pwsh");
@@ -40,6 +42,7 @@ describe("native parser executable admission", () => {
         { sessionId: "denied-parser", permissionContext: userPermissionContext() },
       ));
       expect(result.is_error).toBe(true);
+      expect(result.content).not.toContain("Execution route unavailable:");
       expect(execution).not.toHaveBeenCalled();
       expect(approval.requestAndWait).not.toHaveBeenCalled();
       expect(existsSync(marker)).toBe(false);

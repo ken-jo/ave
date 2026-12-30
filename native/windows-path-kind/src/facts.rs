@@ -160,12 +160,7 @@ fn descriptor_json(
     let owner = json(&security.owner_text()?);
     let mut output = format!(r#"{{"identity":{{{}}},"owner":{owner}"#, identity(facts.id));
     if security.has_group() {
-        write!(
-            output,
-            r#","group":{}"#,
-            json(&security.group_text()?)
-        )
-        .unwrap();
+        write!(output, r#","group":{}"#, json(&security.group_text()?)).unwrap();
     }
     write!(
         output,
@@ -492,6 +487,35 @@ pub fn request(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> u8 {
     }
 }
 
+/// Both transports accept only read-only identity and descriptor requests.
+pub(crate) fn observation(bytes: &[u8]) -> Result<String, u8> {
+    if bytes.is_empty() || bytes.len() > 32767 * 2 || !bytes.len().is_multiple_of(2) {
+        return Err(2);
+    }
+    let units: Vec<_> = bytes
+        .chunks_exact(2)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .collect();
+    let args: Vec<_> = units
+        .split(|unit| *unit == 0)
+        .map(<[u16]>::to_vec)
+        .collect();
+    match args.split_first() {
+        Some((verb, rest)) if eq(verb, "--pin") => pin_rows(rest),
+        Some((verb, rest))
+            if eq(verb, "--dacl")
+                && rest.iter().all(|arg| {
+                    eq(arg, "--access")
+                        || eq(arg, "--access-no-account")
+                        || !arg.starts_with(&[45, 45])
+                }) =>
+        {
+            dacl_rows(rest, &mut std::io::empty())
+        }
+        _ => Err(2),
+    }
+}
+
 // A private stdio session for the desktop boot. Each request runs the same
 // handle walk and releases all observations before accepting another request.
 pub fn serve_boot() -> u8 {
@@ -521,25 +545,7 @@ pub fn serve_boot() -> u8 {
         if input.read_exact(&mut bytes).is_err() {
             return 2;
         }
-        let units: Vec<_> = bytes
-            .chunks_exact(2)
-            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
-            .collect();
-        let args: Vec<_> = units.split(|unit| *unit == 0).map(<[u16]>::to_vec).collect();
-        let result = match args.split_first() {
-            Some((verb, rest)) if eq(verb, "--pin") => pin_rows(rest),
-            Some((verb, rest))
-                if eq(verb, "--dacl")
-                    && rest.iter().all(|arg| {
-                        eq(arg, "--access")
-                            || eq(arg, "--access-no-account")
-                            || !arg.starts_with(&[45, 45])
-                    }) =>
-            {
-                dacl_rows(rest, &mut std::io::empty())
-            }
-            _ => Err(2),
-        };
+        let result = observation(&bytes);
         // JSON escapes line endings. The fixed-width ID binds the reply to the
         // request, followed by the corresponding one-shot status digit.
         let reply = match result {

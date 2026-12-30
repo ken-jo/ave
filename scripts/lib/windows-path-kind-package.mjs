@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { extractFile, listPackage, statFile } from "@electron/asar";
-import { windowsOwnerClaimPath, windowsPathKindPath, windowsPathKindReceiptPath } from "./windows-path-kind-build.mjs";
+import { windowsPathFactsPath, windowsOwnerClaimPath, windowsPathKindPath, windowsPathKindReceiptPath } from "./windows-path-kind-build.mjs";
 import { windowsPeImageDigest } from "./windows-path-kind-image-digest.mjs";
 import { recordWindowsJobPackageBuild, windowsJobBundlePinDeclaration } from "./windows-job-package.mjs";
 
@@ -11,6 +11,7 @@ const builds = new Map();
 const BUNDLE_FILE = /^(?:chunks\/)?[a-z0-9_-]+\.js$/iu;
 const SHA256 = /^[a-f0-9]{64}$/u;
 export const WINDOWS_PATH_KIND_BUNDLE_PIN = "__aveWindowsPathKindPin";
+export const WINDOWS_PATH_FACTS_BUNDLE_PIN = "__aveWindowsPathFactsPin";
 export const WINDOWS_OWNER_CLAIM_BUNDLE_PIN = "__aveWindowsOwnerClaimPin";
 
 export function windowsPathKindBundlePinDeclaration(imageSha256) {
@@ -19,6 +20,15 @@ export function windowsPathKindBundlePinDeclaration(imageSha256) {
 
 export function windowsOwnerClaimBundlePinDeclaration(imageSha256) {
   return `const ${WINDOWS_OWNER_CLAIM_BUNDLE_PIN} = ${JSON.stringify(imageSha256)};`;
+}
+
+export function windowsPathFactsBundlePinDeclaration(imageSha256) {
+  return `const ${WINDOWS_PATH_FACTS_BUNDLE_PIN} = ${JSON.stringify(imageSha256)};`;
+}
+
+function pathHelperBanner({ imageSha256, ownerClaimImageSha256, pathFactsImageSha256 }) {
+  return `${[windowsPathKindBundlePinDeclaration(imageSha256), windowsOwnerClaimBundlePinDeclaration(ownerClaimImageSha256),
+    windowsPathFactsBundlePinDeclaration(pathFactsImageSha256)].join("\n")}\n`;
 }
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -48,12 +58,13 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
   }
   const pin = JSON.parse(readFileSync(receipt, "utf8"));
   if (pin?.arch !== arch || pin.imageSha256 !== build.imageSha256
+    || !SHA256.test(build.pathFactsImageSha256 ?? "") || pin.pathFactsImageSha256 !== build.pathFactsImageSha256
     || !SHA256.test(build.ownerClaimImageSha256 ?? "") || pin.ownerClaimImageSha256 !== build.ownerClaimImageSha256) {
     throw new Error(`The main bundle does not pin this ${arch} Windows path helper build. Rebuild the bundle for ${arch}.`);
   }
   const bundle = Object.entries(pin.bundleSha256 ?? {});
   if (!bundle.some(([file]) => file === "main.js")) throw new Error("Missing Windows main bundle build digests");
-  const declaration = `${windowsPathKindBundlePinDeclaration(build.imageSha256)}\n${windowsOwnerClaimBundlePinDeclaration(build.ownerClaimImageSha256)}\n`;
+  const declaration = pathHelperBanner(build);
   if (jobRoot && (typeof pin.jobSha256 !== "string" || !SHA256.test(pin.jobSha256))) {
     throw new Error("Missing Windows job helper main bundle pin");
   }
@@ -77,7 +88,7 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
 
 /** after-pack: the packaged copy must be the before-pack build byte for byte. */
 export function assertPackagedWindowsPathKind(appOutDir, arch) {
-  const { binarySha256, ownerClaimBinarySha256, bundle } = recordedBuild(appOutDir, arch);
+  const { binarySha256, ownerClaimBinarySha256, pathFactsBinarySha256, bundle } = recordedBuild(appOutDir, arch);
   if (sha256(readFileSync(packagedHelper(appOutDir, arch))) !== binarySha256) {
     throw new Error("The packaged Windows path helper is not the before-pack build");
   }
@@ -85,6 +96,9 @@ export function assertPackagedWindowsPathKind(appOutDir, arch) {
     throw new Error("The packaged Windows owner claim helper is not the before-pack build");
   }
   const archive = join(appOutDir, "resources", "app.asar");
+  if (sha256(readFileSync(packagedHelper(appOutDir, arch, "ave_path_facts.dll"))) !== pathFactsBinarySha256) {
+    throw new Error("The packaged Windows path facts library is not the before-pack build");
+  }
   const previousNoAsar = process.noAsar;
   process.noAsar = true;
   try {
@@ -117,7 +131,10 @@ export function assertSignedWindowsPathKind(appOutDir, arch) {
   assertWindowsPathKindImages(appOutDir, arch, build);
 }
 
-function assertWindowsPathKindImages(appOutDir, arch, { imageSha256, ownerClaimImageSha256 }) {
+function assertWindowsPathKindImages(appOutDir, arch, { imageSha256, ownerClaimImageSha256, pathFactsImageSha256 }) {
+  if (windowsPeImageDigest(readFileSync(packagedHelper(appOutDir, arch, "ave_path_facts.dll"))) !== pathFactsImageSha256) {
+    throw new Error("The signed Windows path facts library is not the before-pack build");
+  }
   if (windowsPeImageDigest(readFileSync(packagedHelper(appOutDir, arch))) !== imageSha256) {
     throw new Error("The signed Windows path helper is not the before-pack build");
   }
@@ -132,20 +149,22 @@ export function assertWindowsPathKindForSmoke(appOutDir, arch, buildRoot) {
   const unsignedReceiptPath = rehearsal ? process.env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT : undefined;
   if (rehearsal && !unsignedReceiptPath) throw new Error("Windows rehearsal requires the producing helper receipt");
   const receipt = JSON.parse(readFileSync(unsignedReceiptPath ?? join(buildRoot, windowsPathKindReceiptPath(arch)), "utf8"));
-  // The rehearsal ZIP is unsigned, so both exact packaged files must match the build byte for byte.
+  // The rehearsal ZIP is unsigned, so all packaged helpers must match the build byte for byte.
   const binary = readFileSync(unsignedReceiptPath ? packagedHelper(appOutDir, arch) : join(buildRoot, windowsPathKindPath(arch)));
   const claim = readFileSync(unsignedReceiptPath ? packagedHelper(appOutDir, arch, "ave-owner-claim.exe") : join(buildRoot, windowsOwnerClaimPath(arch)));
-  if (sha256(binary) !== receipt.binarySha256 || sha256(claim) !== receipt.ownerClaim?.binarySha256) {
+  const facts = readFileSync(unsignedReceiptPath ? packagedHelper(appOutDir, arch, "ave_path_facts.dll") : join(buildRoot, windowsPathFactsPath(arch)));
+  if (sha256(facts) !== receipt.pathFacts?.binarySha256 || sha256(binary) !== receipt.binarySha256 || sha256(claim) !== receipt.ownerClaim?.binarySha256) {
     throw new Error("Windows path helpers do not match the producing receipt");
   }
   const imageSha256 = windowsPeImageDigest(binary);
   const ownerClaimImageSha256 = windowsPeImageDigest(claim);
+  const pathFactsImageSha256 = windowsPeImageDigest(facts);
   const archive = join(appOutDir, "resources", "app.asar");
   const bundle = extractFile(archive, join("dist", "src", "main", "main.js"), false);
   const headerStart = bundle.subarray(0, 2).equals(Buffer.from("#!")) ? bundle.indexOf(10) + 1 : 0;
-  const pins = `${windowsPathKindBundlePinDeclaration(imageSha256)}\n${windowsOwnerClaimBundlePinDeclaration(ownerClaimImageSha256)}\n`;
+  const pins = pathHelperBanner({ imageSha256, ownerClaimImageSha256, pathFactsImageSha256 });
   if (bundle.toString("utf8", headerStart, headerStart + pins.length) !== pins) {
     throw new Error("Archived Windows helper pins do not match the producing receipt");
   }
-  assertWindowsPathKindImages(appOutDir, arch, { imageSha256, ownerClaimImageSha256 });
+  assertWindowsPathKindImages(appOutDir, arch, { imageSha256, ownerClaimImageSha256, pathFactsImageSha256 });
 }

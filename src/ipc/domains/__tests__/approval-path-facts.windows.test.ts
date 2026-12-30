@@ -1,10 +1,8 @@
-/** The path questions between a person's answer and the start of the approved command, against the real native helper. */
+/** The path questions between a person's answer and the start of the approved command, against the verified native library. */
 import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type * as Ffi from "koffi";
 import { afterEach, describe, expect, inject, it, type TestContext, vi } from "vitest";
 import { windowsPeImageDigest } from "../../../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { allowOnceCardAnswer } from "../../../__tests__/support/approval-card-answer.js";
@@ -24,7 +22,6 @@ import * as shellResolver from "../../../lib/shell-resolver.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
 import { setAveHomePrivacyAtBoot } from "../../../shared/ave-home.js";
 import * as policyHome from "../../../shared/policy-home.js";
-import { stopWindowsRuntimePathFacts } from "../../../shared/windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { ToolExecutor } from "../../../tools/executor.js";
 import { ToolRegistry } from "../../../tools/registry.js";
@@ -42,25 +39,29 @@ vi.mock("../../../main/runtime-paths.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../main/runtime-paths.js")>();
   return { ...actual, getRuntimePaths: () => ({ ...actual.getRuntimePaths(), ...(workerHome.dir === undefined ? {} : { mainDir: workerHome.dir }) }) };
 });
-// Every identity question, the one-shot helpers among them and every program started, in order; `before` runs ahead of a question.
+// Record each check before fault injection so a replay would appear twice.
 const log = vi.hoisted(() => ({ entries: [] as Array<{ kind: "question" | "one-shot" | "start"; what: string }>, before: undefined as ((index: number) => void) | undefined }));
-const sessions = vi.hoisted(() => [] as Array<{ handles: { process: number | bigint } }>);
-vi.mock("../../../main/windows-paths/path-facts-job.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../main/windows-paths/path-facts-job.js")>();
-  return { ...actual, startWindowsBootPathFactsProcess: (...args: Parameters<typeof actual.startWindowsBootPathFactsProcess>) => {
-    const started = actual.startWindowsBootPathFactsProcess(...args);
-    if (started !== undefined && args[4] !== "drive") sessions.push(started);
-    return started;
-  } };
-});
-vi.mock("../../../shared/windows-boot-path-facts.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../shared/windows-boot-path-facts.js")>();
-  const readWindowsBootPathFacts: typeof actual.readWindowsBootPathFacts = (...args) => {
-    log.before?.(log.entries.filter(entry => entry.kind === "question").length);
-    log.entries.push({ kind: "question", what: args[1].join(" ") });
-    return actual.readWindowsBootPathFacts(...args);
+function recordCheck(what: string): void {
+  const index = log.entries.filter(entry => entry.kind === "question").length;
+  log.entries.push({ kind: "question", what });
+  log.before?.(index);
+}
+
+vi.mock("../../../shared/windows-home-effect.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../../shared/windows-home-effect.js")>();
+  const acquireWindowsLaunchDirectory: typeof actual.acquireWindowsLaunchDirectory = (...args) => {
+    recordCheck(`launch ${args[0]}`);
+    return actual.acquireWindowsLaunchDirectory(...args);
   };
-  return { ...actual, readWindowsBootPathFacts };
+  return { ...actual, acquireWindowsLaunchDirectory };
+});
+vi.mock("../../../shared/windows-paths/local-facts.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../shared/windows-paths/local-facts.js")>();
+  const readLocalWindowsFacts: typeof actual.readLocalWindowsFacts = (...args) => {
+    recordCheck(args[1].join(" "));
+    return actual.readLocalWindowsFacts(...args);
+  };
+  return { ...actual, readLocalWindowsFacts };
 });
 vi.mock("../../../shared/sync-process.js", async () => (await import("../../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
@@ -70,6 +71,7 @@ vi.mock("node:child_process", async (importOriginal) => {
     return (actual.execFileSync as (file: string, ...args: unknown[]) => unknown)(file, args, ...rest);
   }) as typeof actual.execFileSync;
   const spawn = ((file: string, args: string[], ...rest: unknown[]) => {
+    if (/ave-path-kind\.exe$/iu.test(file) && (args[0] === "--pin" || args[0] === "--dacl")) log.entries.push({ kind: "one-shot", what: args.join(" ") });
     log.entries.push({ kind: "start", what: [file, ...args].join(" ") });
     return (actual.spawn as (file: string, ...args: unknown[]) => unknown)(file, args, ...rest);
   }) as typeof actual.spawn;
@@ -79,20 +81,29 @@ vi.mock("node:child_process", async (importOriginal) => {
 const resources = new PermissionTestResources();
 const SESSION = "approval-path-facts";
 const TIMEOUT = { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
-const FOLDER = "--pin ~/project", PROGRAM = "--pin <git>/sort.exe";
+const FOLDER = "--pin ~/project", HELD = "launch ~/project", PROGRAM = "--pin <git>/sort.exe";
 const SORT = "sort list.txt";
 const times = (count: number, ...what: string[]) => Array.from({ length: count }, () => what).flat();
 const QUESTIONS = {
-  bash: { once: times(6, FOLDER), session: times(10, FOLDER), project: [...times(3, FOLDER, PROGRAM), FOLDER, ...times(8, FOLDER, PROGRAM), ...times(5, FOLDER)] },
-  powershell: { once: times(6, FOLDER) },
+  bash: {
+    once: [FOLDER, HELD, FOLDER, FOLDER, HELD, HELD],
+    session: [HELD, HELD, FOLDER, HELD, HELD, HELD, FOLDER, FOLDER, HELD, HELD],
+    // The project binding is also rechecked before the staged rule is published.
+    project: [
+      ...times(3, HELD, PROGRAM), FOLDER, FOLDER, ...times(3, HELD, PROGRAM),
+      FOLDER, ...times(2, HELD, PROGRAM), ...times(3, FOLDER, HELD, PROGRAM),
+      HELD, FOLDER, FOLDER, HELD, HELD,
+    ],
+  },
+  powershell: { once: [HELD, HELD, FOLDER, HELD, FOLDER, HELD] },
 };
 
-/** Ends the live session helper as a crash would. */
-function killSessionHelper(): void {
-  const ffi: typeof Ffi = createRequire(import.meta.url)("koffi");
-  const terminate = ffi.load("kernel32.dll").func("bool __stdcall TerminateProcess(uintptr_t process, uint32 code)");
-  const session = sessions.at(-1);
-  if (session === undefined || !terminate(session.handles.process, 9)) throw new Error("could not end the session helper");
+function refuseQuestion(index: number): void {
+  log.before = asked => {
+    if (asked !== index) return;
+    log.before = undefined;
+    throw Object.assign(new Error("Native path verification refused"), { status: 4 });
+  };
 }
 
 describe.runIf(process.platform === "win32")("path questions after a person's answer", () => {
@@ -141,7 +152,9 @@ describe.runIf(process.platform === "win32")("path questions after a person's an
     if (entry === undefined) throw new Error("The path-facts worker was not built");
     writeFileSync(join(worker, "windows-boot-path-facts-worker.js"), `import ${JSON.stringify(pathToFileURL(entry).href)};\n`);
     workerHome.dir = worker;
-    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(readFileSync(resolve("resources", "windows-path-kind", process.arch, "ave-path-kind.exe"))));
+    const native = resolve("resources", "windows-path-kind", process.arch);
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(readFileSync(join(native, "ave-path-kind.exe"))));
+    vi.stubGlobal("__AVE_WINDOWS_PATH_FACTS_SHA256__", windowsPeImageDigest(readFileSync(join(native, "ave_path_facts.dll"))));
 
     const shown = deferred<ApprovalRequest>();
     const contents = { id: 101, mainFrame: { url: "file:///application/index.html" }, isDestroyed: () => false,
@@ -163,6 +176,7 @@ describe.runIf(process.platform === "win32")("path questions after a person's an
     /** What the approval dialog sends: the rule to remember, then the answer. It sends none when the rule is refused. */
     const answer = async (choice: "once" | "session" | "project") => {
       log.entries.length = 0;
+      const wait = vi.spyOn(Atomics, "wait");
       let saved: { ok: boolean } | undefined;
       if (choice !== "once") saved = await invoke(PERMISSIONS.userApprovalRecord, { requestId: card.id, args: JSON.stringify(card.args), decision: "allow",
         scope: choice === "session" ? "session" : "persistent", verdictAtApproval: gate.getRequestSnapshot(card.id)?.verdictAtApproval,
@@ -170,6 +184,7 @@ describe.runIf(process.platform === "win32")("path questions after a person's an
       if (saved?.ok !== false) await invoke(PERMISSIONS.approvalRespond, allowOnceCardAnswer(card));
       else gate.disposeAll();
       const [result] = await running;
+      expect(wait).not.toHaveBeenCalled();
       if (result === undefined) throw new Error("The call has no result");
       gate.disposeAll();
       const of = (kind: string) => log.entries.filter(entry => entry.kind === kind).map(entry => entry.what.replaceAll(git, "<git>").replaceAll(root, "~").replaceAll("\\", "/"));
@@ -180,7 +195,7 @@ describe.runIf(process.platform === "win32")("path questions after a person's an
     return { answer, swapFolder, swapProgram };
   }
 
-  it.for(["once", "session", "project"] as const)("asks every question of a Git Bash allow (%s) through the shared helper", TIMEOUT, async (choice, { skip }) => {
+  it.for(["once", "session", "project"] as const)("asks every question of a Git Bash allow (%s) on the native owner", TIMEOUT, async (choice, { skip }) => {
     const { answer } = await openCard(skip, "bash", SORT);
     const { saved, result, questions, oneShots } = await answer(choice);
     expect(saved).toEqual(choice === "once" ? undefined : { ok: true });
@@ -189,7 +204,7 @@ describe.runIf(process.platform === "win32")("path questions after a person's an
     expect(oneShots).toEqual([]);
   });
 
-  it("asks every question of a PowerShell host allow through the shared helper", TIMEOUT, async ({ skip }) => {
+  it("asks every question of a PowerShell host allow on the native owner", TIMEOUT, async ({ skip }) => {
     const { answer } = await openCard(skip, "powershell", "Get-Content list.txt", { executionMode: "host" });
     const { result, questions, oneShots } = await answer("once");
     expect(result.content).toBe("beta\nalpha");
@@ -197,7 +212,7 @@ describe.runIf(process.platform === "win32")("path questions after a person's an
     expect(oneShots).toEqual([]);
   });
 
-  it.for(["once", "session", "project"] as const)("asks every question of a contained PowerShell allow (%s) through the shared helper", TIMEOUT, async (choice, { skip }) => {
+  it.for(["once", "session", "project"] as const)("asks every question of a contained PowerShell allow (%s) on the native owner", TIMEOUT, async (choice, { skip }) => {
     // Nothing listens on the discard port; the container starts and the request fails inside it.
     const { answer } = await openCard(skip, "powershell", "Invoke-WebRequest -Method Post -InFile list.txt http://127.0.0.1:9/");
     const { saved, questions, oneShots } = await answer(choice);
@@ -214,33 +229,36 @@ describe.runIf(process.platform === "win32")("path questions after a person's an
     expect(oneShots).toEqual([]);
   });
 
-  it.for([false, true])("refuses the start once the folder was replaced before the permit is spent (shared helper killed: %s)", TIMEOUT, async (killed, { skip }) => {
+  it("refuses the start once the folder was replaced before the permit is spent", TIMEOUT, async ({ skip }) => {
     const { answer, swapFolder } = await openCard(skip, "bash", SORT);
-    log.before = asked => { if (asked === 4) { log.before = undefined; swapFolder(); if (killed) killSessionHelper(); } };
+    log.before = asked => { if (asked === 4) { log.before = undefined; swapFolder(); } };
     const { result, commandStarted, oneShots } = await answer("once");
     expect(result.is_error).toBe(true);
     expect(commandStarted).toBe(false);
-    expect(oneShots).toEqual(killed ? [FOLDER] : []);
+    expect(oneShots).toEqual([]);
   });
 
-  it("saves and starts with a one-shot answer to the question the shared helper died on", TIMEOUT, async ({ skip }) => {
+  it("refuses a rule without retrying a failed native program check", TIMEOUT, async ({ skip }) => {
     const { answer } = await openCard(skip, "bash", SORT);
-    log.before = asked => { if (asked === 3) { log.before = undefined; killSessionHelper(); } };
-    const { saved, result, questions, oneShots } = await answer("project");
-    expect(saved).toEqual({ ok: true });
-    expect(result.content).toBe("alpha\nbeta");
-    expect(questions).toEqual(QUESTIONS.bash.project);
-    expect(oneShots[0]).toBe(PROGRAM);
+    refuseQuestion(3);
+    const { saved, commandStarted, questions, oneShots } = await answer("project");
+    expect(saved).toMatchObject({ ok: false });
+    expect(commandStarted).toBe(false);
+    expect(questions.slice(0, 4)).toEqual(QUESTIONS.bash.project.slice(0, 4));
+    // Disposing the unanswered card can still inspect the folder and input file.
+    expect(questions.slice(4)).not.toContain(PROGRAM);
+    expect(oneShots).toEqual([]);
   });
 
-  // Last: a closed shared helper stays closed for this file.
-  it("saves and starts with one-shot answers after the shared helper was closed", TIMEOUT, async ({ skip }) => {
+  it.for([3, 4])("refuses the start on failure of folder check %i without replay", TIMEOUT, async (index, { skip }) => {
     const { answer } = await openCard(skip, "bash", SORT);
-    log.before = asked => { if (asked === 3) { log.before = undefined; void stopWindowsRuntimePathFacts(AbortSignal.timeout(TIMEOUT.timeout)); } };
-    const { saved, result, questions, oneShots } = await answer("project");
-    expect(saved).toEqual({ ok: true });
-    expect(result.content).toBe("alpha\nbeta");
-    expect(questions).toEqual(QUESTIONS.bash.project);
-    expect(oneShots).toEqual(QUESTIONS.bash.project.slice(3));
+    refuseQuestion(index);
+    const { result, commandStarted, questions, oneShots } = await answer("once");
+    expect(result.is_error).toBe(true);
+    expect(commandStarted).toBe(false);
+    expect(questions.slice(0, index + 1)).toEqual(QUESTIONS.bash.once.slice(0, index + 1));
+    // A failed path walk can still classify its parent, never the same folder.
+    expect(questions.slice(index + 1).every(question => question === "--pin ~")).toBe(true);
+    expect(oneShots).toEqual([]);
   });
 });

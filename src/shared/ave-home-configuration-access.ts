@@ -1,5 +1,6 @@
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { WindowsConfigurationRename } from "./ave-home-configuration-rename.js";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { acquireWindowsHomeRoot, acquireWindowsPinnedDirectory, strictHomeDacl } from "./windows-home-effect.js";
@@ -16,7 +17,7 @@ import {
   resolveRefusedConfigurationForWrite, revokeWindowsConfigurationRenames, trackWindowsConfigurationRename, verifyAveHomeConfiguration,
 } from "./ave-home.js";
 import { assertBoundAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, writeUtf8FileAtomicWithOwnedRename } from "../lib/atomic-file.js";
-import { retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
+import { isTransientFsLockError, retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { bindAveHomeAuthority } from "./ave-home-authority.js";
 import { isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, pinWindowsBootPaths, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts, type WindowsPathFacts } from "./windows-path-facts.js";
@@ -185,6 +186,58 @@ function regularIdentity(path: string): string | null {
   return `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
 }
 
+/** Capture the exact permissions document under its store lock before reading
+ * it. The owner must still be current after mutation, staging and native preparation. */
+export function bindWindowsPermissionsWrite(target: string) {
+  const entry = getWindowsPathFactsWorkerEntry();
+  const seal = getWindowsConfigurationWriteSeal();
+  if (!entry || seal?.kind !== "sealed") return;
+  const { home, rootIdentity: homeIdentity, sid } = seal;
+  if (target !== join(home, "permissions.json")) throw new AveHomeConfigurationUntrustedError(target, "Invalid permissions destination");
+  const owner = bindOwner();
+  owner();
+  const targetIdentity = regularIdentity(target);
+  return (content: string, approval: () => void) => {
+    const current = () => { owner(); approval(); };
+    current();
+    return withBoundAtomicWrite(target, bindAveHomeAuthority(target, home, owner), () =>
+      writeUtf8FileAtomicWithOwnedRename(target, content, 0o600, (stagePath, expected) =>
+        commitSealedRename({ home, homeIdentity, sid, target, targetIdentity, content, stagePath, expected }, "sealed", entry, current)));
+  };
+}
+
+function commitSealedRename(input: Omit<WindowsConfigurationRename, "claim" | "deadline">,
+  kind: "sealed" | "committed", entry: string, owner: () => void): Promise<void> {
+  const { home, homeIdentity, target, sid } = input;
+  const assertCurrent = () => {
+    owner();
+    const current = getWindowsConfigurationWriteSeal();
+    if (current?.home !== home || current.kind !== kind
+      || (current.kind === "sealed" && (current.rootIdentity !== homeIdentity || current.sid !== sid))) throw new AveHomeConfigurationNotOwnerError();
+  };
+  return retryOnFileLock(async () => {
+    const claim = new Int32Array(new SharedArrayBuffer(4));
+    const release = trackWindowsConfigurationRename(home, claim);
+    try {
+      await withWindowsPathInspection(async () => {
+        const request = guardAtomicWritePhase(target, () =>
+          renameWindowsConfiguration({ ...input, claim, deadline: performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs }));
+        if (!request) throw new Error("Configuration actor unavailable");
+        await request;
+        if (Atomics.load(claim, 0) !== 3) throw new Error("Missing configuration commit");
+      }, { assertCurrent, entry });
+    } catch (cause) {
+      const state = Atomics.compareExchange(claim, 0, 0, 2);
+      if (state === 3) return;
+      if (state === 1) throw Object.assign(new Error("Configuration commit unconfirmed", { cause }), { code: "AVE_RENAME_UNCONFIRMED" });
+      // Only a failed rename itself may request a lock retry. Preserve authority
+      // errors, which callers distinguish from an interrupted transport.
+      if (state === 4 || !isTransientFsLockError(cause)) throw cause;
+      throw new Error("Configuration commit was not admitted", { cause });
+    } finally { release(); }
+  }, SYNC_UI_BLOCKING_ATTEMPTS);
+}
+
 /** The actor supports settings and policy in a protected NTFS directory.
  * Predicate-bearing writes stay in the owner's turn. Once dispatched there is
  * no local fallback, even on transport failure or an ambiguous commit. */
@@ -216,34 +269,9 @@ function writeSealedConfiguration(target: string, content: string, mode: number,
   const write = writeUtf8FileAtomicWithOwnedRename(target, content, mode, async (stagePath, expected) => {
     const directoryClock = boundary.directories[1]?.changeTime;
     if (!directoryClock || !verifyMutationBoundary(directory, affected, "before")) throw new AveHomeConfigurationUntrustedError(home, "Configuration directory changed");
-    const invoke = async () => {
-      const claim = new Int32Array(new SharedArrayBuffer(4));
-      const release = trackWindowsConfigurationRename(home, claim);
-      try {
-        await withWindowsPathInspection(async () => {
-          const request = guardAtomicWritePhase(target, () => {
-            owner();
-            const current = getWindowsConfigurationWriteSeal();
-            if (current?.home !== home || current.kind !== seal.kind
-              || (current.kind === "sealed" && (current.rootIdentity !== homeIdentity || current.sid !== sid))) throw new AveHomeConfigurationNotOwnerError();
-            return renameWindowsConfiguration({ home, homeIdentity, sid, rootClock, configIdentity, directoryClock, committedMarkerIdentity,
-              stagePath, expected, content, target, targetIdentity, claim, deadline: performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs });
-          });
-          if (!request) throw new Error("Configuration actor unavailable");
-          await request;
-          if (Atomics.load(claim, 0) !== 3) throw new Error("Missing configuration commit");
-        }, { assertCurrent: owner, entry });
-      } catch (cause) {
-        const state = Atomics.compareExchange(claim, 0, 0, 2);
-        if (state === 3) return;
-        if (state === 1) throw Object.assign(new Error("Configuration commit unconfirmed", { cause }), { code: "AVE_RENAME_UNCONFIRMED" });
-        if (state === 4) throw cause;
-        // Only a failed rename itself may request a lock retry.
-        throw new Error("Configuration commit was not admitted", { cause });
-      } finally { release(); }
-    };
     try {
-      await retryOnFileLock(invoke, SYNC_UI_BLOCKING_ATTEMPTS);
+      await commitSealedRename({ home, homeIdentity, sid, rootClock, configIdentity, directoryClock, committedMarkerIdentity,
+        stagePath, expected, content, target, targetIdentity }, seal.kind, entry, owner);
     } finally {
       // Never advance a cached permission across an asynchronous effect.
       for (const item of affected) windowsReadCertificates.delete(item.key);

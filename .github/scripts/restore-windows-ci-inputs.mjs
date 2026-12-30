@@ -10,7 +10,7 @@ import {
   windowsGitArchPath, windowsJobRootProbeFixturePath, windowsJobRootProbePath, windowsMxcKernelObjectsProbePath,
   windowsNativeTestFixturePath,
   windowsNotificationCleanupFixturePath, windowsNotificationCleanupPath, windowsOwnerClaimFixturePath,
-  windowsOwnerClaimPath, windowsOwnerFlowProbeFixturePath, windowsPathKindHoldFixturePath,
+  windowsPathFactsPath, windowsOwnerClaimPath, windowsOwnerFlowProbeFixturePath, windowsPathKindHoldFixturePath,
   windowsPathKindPath, windowsPathKindReceiptPath,
   windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
 } from "../../scripts/lib/windows-path-kind-build.mjs";
@@ -31,6 +31,7 @@ const helpers = [
   windowsPathKindReceiptPath(process.arch),
   windowsPathKindHoldFixturePath(process.arch),
   windowsOwnerClaimPath(process.arch),
+  windowsPathFactsPath(process.arch),
   windowsGitArchPath(process.arch),
   windowsNotificationCleanupPath(process.arch),
   windowsNotificationCleanupFixturePath(process.arch),

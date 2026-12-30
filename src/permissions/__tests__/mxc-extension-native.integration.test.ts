@@ -9,7 +9,6 @@ import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPackage } from "@electron/asar";
-import { build } from "esbuild";
 import { buildBrowserCodeSandboxChild } from "../../__tests__/support/browser-code-sandbox-bundle.js";
 import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
@@ -31,6 +30,7 @@ import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
+import * as localFacts from "../../shared/windows-paths/local-facts.js";
 import * as factsJob from "../../main/windows-paths/path-facts-job.js";
 import { isWindowsPathAtOrUnder } from "../../shared/windows-paths/containment.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
@@ -615,30 +615,29 @@ describe.runIf(process.platform === "win32")("native extension container filesys
     }
   });
 
-  it.skipIf(process.platform !== "win32")("observes a replaced directory through a live path facts job", async () => {
+  it.skipIf(process.platform !== "win32")("observes a replaced directory with fresh native facts before each pin use", async () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-path-facts-")));
-    const entry = join(root, "facts-worker.mjs");
+    const entry = import.meta.filename;
     const directory = join(root, "current");
     try {
-      await build({
-        entryPoints: ["src/main/windows-boot-path-facts-worker-main.ts"],
-        outfile: entry, bundle: true, platform: "node", format: "esm", external: ["koffi"],
-        banner: { js: `import { createRequire as loadNative } from "node:module"; const require = loadNative(${JSON.stringify(join(process.cwd(), "package.json"))});` },
-      });
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       mkdirSync(directory);
+      const facts = vi.spyOn(localFacts, "readLocalWindowsFacts");
       const start = vi.spyOn(factsJob, "startWindowsBootPathFactsProcess");
       const scope = createWindowsPinScope(undefined, undefined, entry);
       try {
         const read = scope.run(() => windowsPinnedPaths(pinWindowsFilesystemConfig({ allowRead: [directory] }).allowRead));
         expect(scope.run(() => read[0])).toBe(directory);
+        const observed = () => facts.mock.calls.some(([, args]) => args.includes(directory));
+        expect(observed()).toBe(true);
+        facts.mockClear();
         renameSync(directory, join(root, "previous"));
         mkdirSync(directory);
         expect(() => scope.run(() => read[0])).toThrow("Sandbox stamp target identity changed");
-        expect(start).toHaveBeenCalledOnce();
-        expect(start.mock.results[0]?.value).toBeDefined();
+        expect(observed()).toBe(true);
+        expect(start).not.toHaveBeenCalled();
       } finally {
-        try { await scope.close(); } finally { start.mockRestore(); }
+        try { await scope.close(); } finally { start.mockRestore(); facts.mockRestore(); }
       }
     } finally {
       rmSync(root, { force: true, recursive: true });

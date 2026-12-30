@@ -27,7 +27,10 @@ channel to that helper and its fifth takes the verdict; without both it exits
 125 and starts nothing. It names itself to the helper (`AVH2` and its process
 id), signals the event the helper duplicated into it, and starts the command
 only after the helper has placed the launcher in the helper's kill-on-close
-job, so the command and everything it starts are born inside it. The command
+job, so the command and everything it starts are born inside it. Before
+starting the command the launcher asks the helper to reopen and verify the
+held directory chain (`AVHQ`). For a suspended policy reader this happens
+after the policy acknowledgement, before resuming its thread. The command
 gets a NUL stdin; the launcher's own stdin is the owner's stop request. When
 the root exits or the owner closes stdin, the launcher terminates its own job
 (nested in the hold job), proves it empty and asks the helper to recheck the

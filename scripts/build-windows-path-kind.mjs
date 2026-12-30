@@ -11,7 +11,7 @@ import {
   windowsGitArchPath, windowsJobRootProbeDir, windowsJobRootProbeFixturePath, windowsJobRootProbePath,
   windowsJobRootProbeReceiptPath, windowsMxcKernelObjectsProbePath, windowsNativeTestFixturePath,
   windowsNotificationCleanupFixturePath, windowsNotificationCleanupPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
-  windowsOwnerFlowProbeFixturePath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
+  windowsOwnerFlowProbeFixturePath, windowsPathKindCrateFiles, windowsPathFactsPath, windowsPathKindHoldFixturePath, windowsPathKindPath,
   windowsPathKindReceipt, windowsPathKindReceiptPath, windowsPathKindSourceDigest, windowsPathKindSystemEnvironment,
   windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
   windowsUninstallDialogToolsDir, windowsUninstallDialogToolsReceiptPath,
@@ -109,7 +109,8 @@ export function buildWindowsPathKind({
   const buildDir = mkdtempSync(join(realpathSync(tmpdir()), "ave-path-kind-cargo-"));
   const targetDir = join(buildDir, "target");
   const cargoHome = join(buildDir, "cargo-home");
-  const output = (name) => join(targetDir, identity.target, identity.profile, `${name}.exe`);
+  const filename = name => name === "ave_path_facts" ? "ave_path_facts.dll" : `${name}.exe`;
+  const output = (name) => join(targetDir, identity.target, identity.profile, filename(name));
   try {
     mkdirSync(cargoHome);
     // Cargo runs rustc in the crate directory. Stage only the declared sources there.
@@ -137,7 +138,7 @@ export function buildWindowsPathKind({
       const result = spawnSync(identity.cargo, [
         "build", "-v", "--color", "never", "--locked", "--offline",
         "--release", ...profile, "--target", identity.target, "--target-dir", targetDir,
-        "--manifest-path", join(buildDir, "native/windows-path-kind/Cargo.toml"), "--bin", name, ...features,
+        "--manifest-path", join(buildDir, "native/windows-path-kind/Cargo.toml"), ...(name === "ave_path_facts" ? ["--lib"] : ["--bin", name]), ...features,
       ], { cwd: buildDir, env, encoding: "utf8", windowsHide: true });
       if (result.stderr) process.stderr.write(result.stderr);
       if (result.error) throw result.error;
@@ -148,7 +149,7 @@ export function buildWindowsPathKind({
       const build = { identity, targetDir, invocation: match[1] };
       assertWindowsPathKindInvocation(build, name);
       assertWindowsPathKindLinkInputs(result.stdout, identity, buildDir,
-        join(targetDir, identity.target, identity.profile, "deps", `${name.replaceAll("-", "_")}.exe`));
+        join(targetDir, identity.target, identity.profile, "deps", filename(name.replaceAll("-", "_"))));
       return build;
     };
     if (jobRootProbe) {
@@ -213,6 +214,12 @@ export function buildWindowsPathKind({
     const build = cargo("ave-path-kind");
     const binary = readFileSync(output("ave-path-kind"));
     const receipt = windowsPathKindReceipt(root, arch, build, binary);
+    const factsBuild = cargo("ave_path_facts");
+    const factsBinary = readFileSync(output("ave_path_facts"));
+    const facts = windowsPathKindReceipt(root, arch, factsBuild, factsBinary, "ave_path_facts");
+    receipt.pathFacts = {
+      invocation: facts.invocation, sourceSha256: facts.sourceSha256, binarySha256: facts.binarySha256,
+    };
     const claimBuild = cargo("ave-owner-claim");
     const claimBinary = readFileSync(output("ave-owner-claim"));
     const claimReceipt = windowsPathKindReceipt(root, arch, claimBuild, claimBinary, "ave-owner-claim");
@@ -290,6 +297,8 @@ export function buildWindowsPathKind({
     const evidence = {
       binarySha256: receipt.binarySha256,
       imageSha256: receipt.imageSha256,
+      pathFactsImageSha256: windowsPeImageDigest(factsBinary),
+      pathFactsBinarySha256: facts.binarySha256,
       ownerClaimImageSha256: windowsPeImageDigest(claimBinary),
       ownerClaimBinarySha256: claimReceipt.binarySha256,
       receiptSha256: createHash("sha256").update(receiptText).digest("hex"),
@@ -297,6 +306,7 @@ export function buildWindowsPathKind({
     if (outDir) {
       const helper = join(outDir, "ave-path-kind.exe");
       writeFileSync(helper, binary, { flag: "wx" });
+      writeFileSync(join(outDir, "ave_path_facts.dll"), factsBinary, { flag: "wx" });
       writeFileSync(join(outDir, "ave-owner-claim.exe"), claimBinary, { flag: "wx" });
       if (gitArchBinary) {
         writeFileSync(join(outDir, "ave-git-arch.exe"), gitArchBinary, { flag: "wx" });
@@ -325,7 +335,7 @@ export function buildWindowsPathKind({
     const manifest = join(root, windowsPathKindReceiptPath(arch));
     const holdFixture = join(root, windowsPathKindHoldFixturePath(arch));
     mkdirSync(dirname(exe), { recursive: true });
-    const outputs = [[exe, binary], [join(root, windowsOwnerClaimPath(arch)), claimBinary], [manifest, receiptText]];
+    const outputs = [[exe, binary], [join(root, windowsPathFactsPath(arch)), factsBinary], [join(root, windowsOwnerClaimPath(arch)), claimBinary], [manifest, receiptText]];
     if (gitArchBinary) {
       outputs.push([join(root, windowsGitArchPath(arch)), gitArchBinary]);
       outputs.push([join(root, windowsNotificationCleanupPath(arch)), notificationCleanupBinary]);

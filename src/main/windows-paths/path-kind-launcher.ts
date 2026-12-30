@@ -133,6 +133,16 @@ export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string,
   }
 }
 
+declare const __AVE_WINDOWS_PATH_FACTS_SHA256__: string | null;
+
+/** A bundled host must lock the exact library and every parent until the loader has mapped the verified image. */
+export function withWindowsFactsLibrary<T>(helper: string, load: (path: string) => T): T {
+  const binary = join(dirname(helper), "ave_path_facts.dll");
+  if (typeof __AVE_WINDOWS_PATH_FACTS_SHA256__ === "undefined" && !pinned()) return load(binary);
+  if (typeof __AVE_WINDOWS_PATH_FACTS_SHA256__ !== "string") throw windowsPathKindHelperUnavailable("Missing Windows path library digest");
+  return withPinnedWindowsHelper(binary, __AVE_WINDOWS_PATH_FACTS_SHA256__, load);
+}
+
 export function withWindowsOwnerClaimHelper<T>(launch: (helper: string) => T): T {
   const binary = join(getHostResources().resourcePath, "windows-path-kind", process.arch, "ave-owner-claim.exe");
   if (typeof __AVE_WINDOWS_OWNER_CLAIM_SHA256__ === "undefined") return launch(binary);

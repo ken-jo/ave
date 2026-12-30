@@ -442,7 +442,7 @@ if (isMacAppPackage()) {
   assertGraphicsRuntimeFiles(appOutDir, "win32");
   const helperRoot = resolve(resourcesDir, "windows-path-kind", resolveBetterSqlitePrebuildTarget().split("-")[1]);
   const helpers = readdirSync(helperRoot).sort();
-  if (helpers.join(",") !== "ave-owner-claim.exe,ave-path-kind.exe") {
+  if (helpers.join(",") !== "ave-owner-claim.exe,ave-path-kind.exe,ave_path_facts.dll") {
     fail("unexpected Windows ACL helper resources", helpers);
   }
   for (const notice of ["APACHE-2.0.txt", "MIT.txt", "rust-library-COPYRIGHT.html"]) {

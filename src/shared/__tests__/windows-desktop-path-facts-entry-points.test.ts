@@ -133,7 +133,7 @@ it("keeps desktop path facts borrowing on the audited return paths", () => {
           (isDirectCall(node) ? nativeCalls : unaudited).push(site);
         } else if (file === ROWS && name === "request") {
           (isDirectCall(node) ? rowCalls : unaudited).push(site);
-        } else if (file === BOOT && name === "readDesktop") {
+        } else if (file === BOOT && name === "matchesDesktopImage") {
           desktopReads.push(site);
         } else if (file === BOOT && name === "desktopLease") {
           leaseAccesses.push(site);

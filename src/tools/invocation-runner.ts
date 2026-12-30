@@ -25,7 +25,7 @@ import { isConfinedHostShellExecution, isOrdinaryHostShellPlan, isWindowsContain
 import { isVerifiedGitBashReadPlan } from "../shared/unsandboxed-shell-ask.js";
 import { dispatchReviewerForHeadless, dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { criticalDeleteTargetFor } from "../permissions/sensitive-paths.js";
-import { windowsObligationsApply } from "../permissions/admitted-obligation.js";
+import { windowsObligationsApply, withWindowsShellDirectory } from "../permissions/admitted-obligation.js";
 import { assertWindowsTarget, fileTargetSealFailureKey, observeWindowsTarget, sealReadTargets, sealsHold, TargetIdentityChangedError, type TargetSeal } from "../permissions/target-seal.js";
 import { fileIdentityKey, type FileIdentity } from "../lib/file-identity.js";
 import { hookChainFromDispatch } from "./pipeline/audit-entries.js";
@@ -1734,10 +1734,19 @@ async function runToolInvocationAttempt(
       ...(hostTerminalRoute === undefined ? [] : ["terminal-write"] as const),
     ];
     if (hostShellExecutionPlan !== undefined && hostShellToolName !== undefined && !brokeredHostShellRouteSelected()) {
-      hostShellExecutionPermitBinding = buildHostShellExecutionPermitBinding({
+      const binding = {
         plan: hostShellExecutionPlan, toolName: hostShellToolName, toolUseId: toolUse.id,
         rawInput: finalInput, executionCwd, extraAllowedDirectories: [],
-      });
+      } as const;
+      try {
+        hostShellExecutionPermitBinding = windowsObligationsApply() && hostShellInput
+          ? await withWindowsShellDirectory(resolveHostShellWorkingDirectory(executionCwd, hostShellInput.cwd),
+            () => buildHostShellExecutionPermitBinding(binding), abortSignal)
+          : buildHostShellExecutionPermitBinding(binding);
+      } catch (error) {
+        if (abortSignal?.aborted) return withHostShellExecutionPlan(await returnUserAbort(abortDeps(finalInput)));
+        return await returnExecutionRouteFailure(error);
+      }
       if (hostShellExecutionPermitBinding?.cwdIdentity !== undefined) {
         shellApprovalDirectory = createShellApprovalDirectory(hostShellExecutionPermitBinding);
       }

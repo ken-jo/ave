@@ -167,7 +167,7 @@ fn refuse_profile(home: &Handle, user: &Identity) -> Result<()> {
     Ok(())
 }
 
-struct BootPath<'a> {
+pub(super) struct BootPath<'a> {
     drive: &'a [u16],
     device: Vec<u16>,
     chain: Vec<(Handle, FileId)>,
@@ -192,7 +192,11 @@ impl<'a> BootPath<'a> {
         Ok(())
     }
 
-    fn verify(&self) -> Result<()> {
+    pub(super) fn home(&self) -> &Handle {
+        &self.chain.last().expect("home is pinned").0
+    }
+
+    pub(super) fn verify(&self) -> Result<()> {
         self.volume_verified(&self.chain[0].0)?;
         for (handle, id) in &self.chain {
             let attributes = tag(handle.raw())
@@ -239,13 +243,15 @@ fn repair_root(home: &Handle, user: &[u8], fault: Fault) -> Result<i32> {
     Ok(repair.removed)
 }
 
-pub(super) fn open(
-    path: &[u16],
-    user: &Identity,
-    repair: bool,
-    _fixture: &FixtureContainment,
-    fault: Fault,
-) -> Result<(Handle, Option<i32>)> {
+// A replacement must retain every directory through the final relative rename.
+// FILE_LIST_DIRECTORY participates in share checks, preventing an ancestor move.
+pub(super) fn pin_existing<'a>(path: &'a [u16], user: &Identity) -> Result<BootPath<'a>> {
+    pin(path, user, false, READ_DATA, None)
+}
+
+fn pin<'a>(
+    path: &'a [u16], user: &Identity, repair: bool, access: u32, _fixture: Option<&FixtureContainment>,
+) -> Result<BootPath<'a>> {
     let [65..=90 | 97..=122, 58, 92, names @ ..] = path else {
         return Err("Home must be a local directory below a drive root".into());
     };
@@ -279,16 +285,14 @@ pub(super) fn open(
 
     let creation = Creation::new(&user.sid)?;
     let mut components = names.split(|unit| *unit == 92).peekable();
-    let mut leaf = &[][..];
     while let Some(name) = components.next() {
         let last = components.peek().is_none();
         if last {
             boot.verify()?;
-            leaf = name;
         }
         let parent = &boot.chain.last().expect("volume is pinned").0;
         let mut options = HomeOpen {
-            access: if last { HOME_ACCESS } else { ANCESTOR_ACCESS },
+            access: (if last { HOME_ACCESS } else { ANCESTOR_ACCESS }) | access,
             share: PINNED_SHARE,
             disposition: OPEN,
             directory: true,
@@ -309,11 +313,23 @@ pub(super) fn open(
         }
         let id = identity(&handle)?;
         #[cfg(feature = "fixture")]
-        if boot.chain.len() == _fixture.depth && id != _fixture.id {
+        if _fixture.is_some_and(|fixture| boot.chain.len() == fixture.depth && id != fixture.id) {
             return Err("Fixture containment: scratch directory identity changed".into());
         }
         boot.chain.push((handle, id));
     }
+    Ok(boot)
+}
+
+pub(super) fn open(
+    path: &[u16],
+    user: &Identity,
+    repair: bool,
+    _fixture: &FixtureContainment,
+    fault: Fault,
+) -> Result<(Handle, Option<i32>)> {
+    let mut boot = pin(path, user, repair, 0, Some(_fixture))?;
+    let leaf = path.rsplit(|unit| *unit == 92).next().ok_or("Directory leaf is invalid")?;
     let (home, home_id) = boot.chain.last().expect("home is pinned");
     refuse_profile(home, user)?;
     let (removed, attempted_repair) = if repair {
@@ -330,6 +346,7 @@ pub(super) fn open(
                     directory: true,
                     no_reparse: true,
                 };
+                let creation = Creation::new(&user.sid)?;
                 let writable = creation.relative(&options, parent, leaf, true, "Home repair handle could not be opened")?
                 .ok_or_else(|| Error::classified(Category::ReadBack, "Home repair identity changed"))?;
                 if identity(&writable)? != *home_id {
