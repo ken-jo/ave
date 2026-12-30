@@ -117,7 +117,6 @@ export function shellExecutionEnvironmentPrompt(plan: HostShellExecutionPlan, in
       "<shell-execution-environment>",
       t("shellExecution.noInteractiveApproval"),
       t("shellExecution.headlessShellFloor"),
-      ...(exactRulePassesUnsandboxedShellAsk(plan) ? [t("shellExecution.hostRequestExactRule")] : []),
       t("shellExecution.pipelineStatus"),
       "</shell-execution-environment>",
     ].join("\n");

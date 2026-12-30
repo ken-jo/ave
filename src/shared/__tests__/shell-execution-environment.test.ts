@@ -204,7 +204,7 @@ describe("shell execution environment", () => {
     expect(prompt).not.toContain(t("shellExecution.sandboxUnavailableAsk"));
     expect(prompt).toContain(t("shellExecution.noInteractiveApproval"));
     expect(prompt).toContain(t("shellExecution.headlessShellFloor"));
-    expect(prompt.includes(t("shellExecution.hostRequestExactRule"))).toBe(homePrivacyVerified);
+    expect(prompt).not.toContain(t("shellExecution.hostRequestExactRule"));
     expect(environmentPrompt(fallback, true)).toContain(t("shellExecution.sandboxUnavailableAsk"));
     expect(environmentPrompt(plan(true), false)).not.toContain(t("shellExecution.headlessShellFloor"));
     expect(environmentPrompt(plan(false), false)).not.toContain(t("shellExecution.headlessShellFloor"));
