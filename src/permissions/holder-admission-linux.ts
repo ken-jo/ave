@@ -4,6 +4,7 @@
 import { constants as osConstants } from "node:os";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, posix } from "node:path";
+import { prepareBirthTimeProbe } from "../lib/file-identity.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -48,6 +49,7 @@ export async function captureLinuxHolderRows(input: {
   readonly runtimeRoot: string;
   readonly signal?: AbortSignal;
 }): Promise<LinuxHolderRows> {
+  await prepareBirthTimeProbe();
   const base = posixPolicyLookups(getPolicyHome(), false);
   const { model, mandatory } = await linuxHolderPolicyModel({
     allowRead: input.readRoots, allowWrite: input.writeRoots, floorPierces: input.floorPierces, lookups: base,
@@ -164,7 +166,7 @@ export async function startLinuxContainerHolder(input: {
     const sweptGitRoots = new Set<string>();
     for (const { root, sweep } of heldGitRoots) {
       try {
-        const notice = sweep();
+        const notice = await sweep();
         sweptGitRoots.add(root);
         if (notice !== undefined) deferWatchedReceipt(notice);
       } catch (error) {

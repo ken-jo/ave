@@ -546,13 +546,19 @@ export async function pinWindowsPathForRead(path: string): Promise<WindowsPathFa
   return readPathSnapshot(path, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
 }
 
+/** A read-only boot walk can share the asynchronous worker. Never split a pin snapshot. */
+export async function pinWindowsBootPaths(paths: readonly string[]): Promise<readonly WindowsPathFacts[]> {
+  if (!paths.length) return [];
+  return readSnapshots(paths, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+}
+
 /** Post-protection inventory. A single native response must account for every requested path. */
 export async function readWindowsBootDacls(paths: readonly string[], options?: {
-  access?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
+  parent?: boolean; access?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
 }): Promise<readonly WindowsDaclFacts[]> {
   if (!paths.length) return [];
-  return await readSnapshots(paths, "--dacl", options?.access ? ["--access"] : [],
-    TOOL_TIMEOUT_POLICY.windowsAclRequestMs, options?.onSpawnTiming) as WindowsDaclFacts[];
+  const flags = [...(options?.parent ? ["--parent"] : []), ...(options?.access ? ["--access"] : [])];
+  return await readSnapshots(paths, "--dacl", flags, TOOL_TIMEOUT_POLICY.windowsAclRequestMs, options?.onSpawnTiming) as WindowsDaclFacts[];
 }
 
 function readPathSnapshot(path: string, mode: "--dacl", flags: readonly string[], deadlineMs: number): Promise<WindowsDaclFacts>;
@@ -566,8 +572,11 @@ async function readPathSnapshot(path: string, mode: "--dacl" | "--pin", flags: r
 async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin", flags: readonly string[], deadlineMs: number,
   timing?: (step: string, durationMs: number) => void): Promise<WindowsPathFacts[]> {
   assertWindowsNativeHost();
-  if (paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
-  const args = [mode, ...flags, ...paths];
+  // Parent-only snapshots use the same bounded stdin frame and ordered path echoes as the synchronous walk.
+  const expectedPaths = flags.includes("--parent") && !flags.includes("--content") ? [...paths] : undefined;
+  const input = expectedPaths && encodeParentDaclFrame(expectedPaths);
+  if (!input && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
+  const args = [mode, ...flags, ...(input ? ["--stdin"] : paths)];
   const count = paths.length;
   const until = performance.now() + deadlineMs;
   const deadline = new AbortController();
@@ -578,10 +587,12 @@ async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin",
     const decode = (status: number | null, bytes: Uint8Array) => {
       if (flags.includes("--content") && status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
       if (status !== 0) throw Object.assign(new Error(status === null ? "Windows path facts helper failed" : `Windows path facts helper failed (exit ${status})`), { status });
-      return decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), count, mode, flags);
+      return decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), count, mode, flags, expectedPaths);
     };
     const oneShot = (helper: string) => new Promise<WindowsPathFacts[]>((resolve, reject) => {
-      const child = spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const child = input
+        ? spawn(helper, args, { windowsHide: true, stdio: "pipe" })
+        : spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const chunks: Buffer[] = [];
       let received = 0;
       let settled = false;
@@ -590,6 +601,7 @@ async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin",
         settled = true;
         deadline.signal.removeEventListener("abort", expire);
         if (failed) child.kill();
+        child.stdin?.destroy();
         child.stdout.destroy();
         child.stderr.destroy();
         return true;
@@ -613,13 +625,18 @@ async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin",
           settle(error);
         }
       });
+      if (input) {
+        if (!child.stdin) return settle(new Error("Windows DACL input pipe unavailable"));
+        child.stdin.on("error", settle);
+        try { child.stdin.end(input); } catch (error) { settle(error); }
+      }
     });
     return await withWindowsPathKindHelperAsync(async (helper, identify) => {
       if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
         throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
       }
-      // The framed worker does not support content reads. Keep those on the pinned one-shot path.
-      if (!flags.includes("--content")) {
+      // The reusable worker does not accept content reads or parent descriptors.
+      if (!input && !flags.includes("--content")) {
         const rows = await inspectWindowsBootPaths(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, until, deadline.signal, bytes => decode(0, bytes), identify, timing);
         if (rows !== undefined) return rows;
       }

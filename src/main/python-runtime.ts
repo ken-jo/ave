@@ -255,7 +255,8 @@ export class PythonRuntimeBootstrapper {
         if (!managedPythonMarkerMatches(bootstrapper.readySentinelPath(), marker)) throw new ManagedPythonUnverifiedError();
       };
       assertRuntimeCurrent();
-      prepareManagedPythonBootstrap(image);
+      await prepareManagedPythonBootstrap(image);
+      assertRuntimeCurrent();
       const assertCurrent = () => {
         assertRuntimeCurrent();
         assertManagedPythonBootstrap(image);

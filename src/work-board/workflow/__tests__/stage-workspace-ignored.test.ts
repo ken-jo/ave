@@ -665,9 +665,9 @@ it("preserves the original staged blob and lock through sweep, seal and prepare 
   fx.userGit(root, "add", "--", "a.txt");
   const original = readFileSync(index);
   writeUnder(root, "a.txt", "different worktree output");
-  const replace = atomicFile.replaceStagedFile;
+  const replace = atomicFile.replaceStagedFileAsync;
   const restore = vi.fn(() => { throw Object.assign(new Error("Index is busy"), { code: "EPERM" }); });
-  const replaceSpy = vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation((...args) => {
+  const replaceSpy = vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementation((...args) => {
     if (["restore-index", "previous-index"].includes(basename(args[0]))) return restore();
     if (restore.mock.calls.length > 0) throw new Error("Scratch writes unavailable after failed restore");
     return replace(...args);
@@ -881,9 +881,9 @@ it("leaves the live index untouched when writing the publication intent fails", 
   const index = fx.userGit(root, "rev-parse", "--path-format=absolute", "--git-path", "index");
   const original = readFileSync(index);
   writeUnder(root, "a.txt", "different worktree output");
-  const replace = atomicFile.replaceStagedFile;
+  const replace = atomicFile.replaceStagedFileAsync;
   const writeIntent = vi.fn(() => { throw new Error("Cannot write stage publication intent"); });
-  const interrupt = vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation((...args) => {
+  const interrupt = vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementation((...args) => {
     if (basename(args[1]) === "publication-intent") return writeIntent();
     return replace(...args);
   });
@@ -918,7 +918,7 @@ it("retires a journal and its backup when the saved seal matches", async () => {
       if (name === "publication-intent") return failUnlink();
       return remove(name, id);
     };
-    publishIndex(() => admin.writeFileAtomic("test-seal-record", expectedSeal), expectedSeal);
+    await publishIndex(() => admin.writeFileAtomic("test-seal-record", expectedSeal), expectedSeal);
     return scratch;
   }, publication).finally(() => warn.mockRestore());
 
@@ -952,8 +952,8 @@ it("sweeps an owned lock interrupted after backup creation and before index repl
   const admin = holdDir(fx.userGit(root, "rev-parse", "--absolute-git-dir"));
   const scratch = admin.makeTemp("ave-seal-");
   const token = randomUUID();
-  scratch.writeFileAtomic(token, "");
-  scratch.writeFileAtomic("index-lock.json", JSON.stringify({ token, id: scratch.entryId(token) }));
+  await scratch.writeFileAtomic(token, "");
+  await scratch.writeFileAtomic("index-lock.json", JSON.stringify({ token, id: scratch.entryId(token) }));
   linkSync(join(scratch.path, token), join(admin.path, "index.lock"));
   const index = join(admin.path, "index");
   const original = readFileSync(index);
@@ -975,8 +975,8 @@ it("seals on the first retry after scratch cleanup stops partway", async () => {
   const admin = holdDir(fx.userGit(root, "rev-parse", "--absolute-git-dir"));
   const scratch = admin.makeTemp("ave-seal-");
   const token = randomUUID();
-  scratch.writeFileAtomic(token, "");
-  scratch.writeFileAtomic("index-lock.json", JSON.stringify({ token, id: scratch.entryId(token) }));
+  await scratch.writeFileAtomic(token, "");
+  await scratch.writeFileAtomic("index-lock.json", JSON.stringify({ token, id: scratch.entryId(token) }));
   const lock = join(admin.path, "index.lock");
   linkSync(join(scratch.path, token), lock);
   const remove = admin.remove.bind(admin);

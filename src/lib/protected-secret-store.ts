@@ -7,17 +7,15 @@ import {
 } from "node:crypto";
 import {
   existsSync,
-  linkSync,
   mkdirSync,
   readdirSync,
-  unlinkSync,
   writeFileSync,
   chmodSync,
 } from "node:fs";
 import { join } from "node:path";
 import { platform } from "node:process";
 import { aveHome } from "../shared/ave-home.js";
-import { isMissingPathError, PRIVATE_FILE_MODE, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "./atomic-file.js";
+import { createUtf8FileAtomicIf, isMissingPathError, PRIVATE_FILE_MODE, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "./atomic-file.js";
 import { readStableRegularFileUtf8 } from "./stable-regular-file.js";
 import { renameFileOnceSync } from "./transient-fs-lock-retry.js";
 import { platformHostFor } from "../main/platform-host.js";
@@ -47,17 +45,14 @@ function hardenSecretDirectory(dir: string): void {
 }
 
 /** Atomic secret replacement uses exclusive 0600 staging, fsync, retried rename, and directory fsync; no post-rename chmod. */
-function atomicWriteSecretFile(dir: string, path: string, value: string, admit?: () => void): void {
-  const write = () => {
+function withSecretWrite<T>(dir: string, path: string, admit: (() => void) | undefined, write: () => T): T {
+  const persist = () => {
     hardenSecretDirectory(dir);
-    writeUtf8FileAtomicSync(path, value, PRIVATE_FILE_MODE);
+    return write();
   };
-  if (admit) {
-    admit();
-    withBoundAtomicWrite(path, admit, write);
-  } else {
-    write();
-  }
+  if (!admit) return persist();
+  admit();
+  return withBoundAtomicWrite(path, admit, persist);
 }
 
 function assertSecretReadLimit(maxBytes: number): void {
@@ -109,6 +104,8 @@ export interface SecretStore {
   /** Limit decoded UTF-8 reads to maxBytes; return null only when absent. */
   read(name: string, maxBytes: number): string | null;
   write(name: string, value: string): void;
+  writeAsync?(name: string, value: string, validate?: () => void): Promise<void>;
+  createIfAbsent?(name: string, value: string): Promise<boolean>;
 }
 
 /** Async storage protects the data key. */
@@ -162,7 +159,7 @@ export class SafeStorageSecretStore implements SecretStore {
 
   /**
    * Opening unwraps or mints the store's
-   * data key once; reads and writes then stay synchronous. Pre-envelope `safe:v1:` entries are re-encrypted here.
+   * data key once. Pre-envelope `safe:v1:` entries are re-encrypted here.
    */
   static async open(
     safeStorage: SafeStorageLike,
@@ -265,9 +262,9 @@ export class SafeStorageSecretStore implements SecretStore {
       if (unwrapped.shouldReEncrypt && this.access === "read-write") {
         // The OS key rotated: rewrap the same data key; entries need no change.
         const rewrapped = await this.wrap(unwrapped.value);
-        if (this.readStored(this.keyPath, SAFE_STORAGE_DATA_KEY_FILE_BYTES) === stored) {
-          atomicWriteSecretFile(this.dir, this.keyPath, rewrapped, this.admitWrite);
-        }
+        await withSecretWrite(this.dir, this.keyPath, this.admitWrite, () =>
+          replaceUtf8FileAtomicIf(this.keyPath, rewrapped, () =>
+            this.readStored(this.keyPath, SAFE_STORAGE_DATA_KEY_FILE_BYTES) === stored));
       }
       return;
     }
@@ -290,22 +287,14 @@ export class SafeStorageSecretStore implements SecretStore {
 
   private async publishDataKey({ key, wrapped }: { key: Buffer; wrapped: string }): Promise<void> {
     // Publish with link(2) so a concurrent opener never sees a partial key and exactly one minted key wins.
-    const staging = `${this.keyPath}.staging-${randomBytes(8).toString("hex")}`;
     try {
-      atomicWriteSecretFile(this.dir, staging, wrapped, this.admitWrite);
-      try {
-        this.admitWrite?.();
-        linkSync(staging, this.keyPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const created = await withSecretWrite(this.dir, this.keyPath, this.admitWrite, () =>
+        createUtf8FileAtomicIf(this.keyPath, wrapped, () => true));
+      if (!created) {
         key.fill(0);
-        this.admitWrite?.();
-        unlinkSync(staging);
         await this.loadDataKey();
         return;
       }
-      this.admitWrite?.();
-      unlinkSync(staging);
       this.dataKey = createSecretKey(key);
     } finally {
       key.fill(0);
@@ -342,8 +331,9 @@ export class SafeStorageSecretStore implements SecretStore {
       }
       if (this.access === "existing-read-only") {
         this.legacyValues.set(name, value);
-      } else if (this.readStored(p, MAX_SAFE_STORAGE_FILE_BYTES) === stored) {
-        atomicWriteSecretFile(this.dir, p, this.seal(name, value), this.admitWrite);
+      } else {
+        await withSecretWrite(this.dir, p, this.admitWrite, () =>
+          replaceUtf8FileAtomicIf(p, this.seal(name, value), () => this.readStored(p, MAX_SAFE_STORAGE_FILE_BYTES) === stored));
       }
     }
   }
@@ -472,14 +462,35 @@ export class SafeStorageSecretStore implements SecretStore {
     return value;
   }
 
-  write(name: string, value: string): void {
+  private writablePath(name: string): string {
     if (this.access === "existing-read-only") {
       throw new Error("secret authority store is read-only");
     }
     this.requireOpen();
     const p = this.path(name);
     if (this.unreadablePolicy === "reject") this.read(name);
-    atomicWriteSecretFile(this.dir, p, this.seal(name, value), this.admitWrite);
+    return p;
+  }
+
+  write(name: string, value: string): void {
+    const path = this.writablePath(name);
+    withSecretWrite(this.dir, path, this.admitWrite, () => writeUtf8FileAtomicSync(path, this.seal(name, value), PRIVATE_FILE_MODE));
+  }
+
+  createIfAbsent(name: string, value: string): Promise<boolean> {
+    const path = this.writablePath(name);
+    return withSecretWrite(this.dir, path, this.admitWrite, () =>
+      createUtf8FileAtomicIf(path, this.seal(name, value), () => true));
+  }
+
+  async writeAsync(name: string, value: string, validate?: () => void): Promise<void> {
+    const path = this.writablePath(name);
+    await withSecretWrite(this.dir, path, this.admitWrite, () =>
+      replaceUtf8FileAtomicIf(path, this.seal(name, value), () => {
+        this.admitWrite?.();
+        validate?.();
+        return true;
+      }));
   }
 }
 

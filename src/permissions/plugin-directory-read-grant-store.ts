@@ -95,11 +95,11 @@ async function mutatePluginDirectoryReadGrants(
     assertWorkspaceAuthorityWritable(boundPath);
     try {
       if (authority) {
-        if (!replaceOwnerConfigurationFileIf(boundPath, body, authority.isCurrent, 0o600)) {
+        if (!await replaceOwnerConfigurationFileIf(boundPath, body, authority.isCurrent, 0o600)) {
           throw new ApprovalPersistenceError();
         }
       } else {
-        writeOwnerConfigurationFile(boundPath, body, 0o600);
+        await writeOwnerConfigurationFile(boundPath, body, 0o600);
       }
     } finally {
       if (notify) notifyPluginDirectoryReadGrantsChanged();

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 import { sameFileIdentity } from "../lib/file-identity.js";
-import { bindAveHomeFiles, openReadOnlyFile, retryAveHomeRename, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { bindAveHomeFiles, openReadOnlyFile, replaceAveHomeAuthorityFileIfAsync, retryAveHomeRename } from "../shared/ave-home-authority.js";
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import type { PluginPaths } from "./plugin-paths.js";
 import { readPluginRegistry, validatePluginRegistryEntries } from "./registry.js";
@@ -70,11 +70,12 @@ function journalPath(paths: PluginPaths, transactionId: string): string {
   return resolve(transactionDir(paths, transactionId), JOURNAL_FILE);
 }
 
-async function assertRealDirectory(path: string, expectedCanonicalPath: string, label: string): Promise<void> {
-  const info = await lstat(path);
+async function assertRealDirectory(path: string, expectedCanonicalPath: string, label: string) {
+  const info = await lstat(path, { bigint: true });
   if (!info.isDirectory() || info.isSymbolicLink() || await realpath(path) !== expectedCanonicalPath) {
     throw new Error(`Unsafe removal transaction ${label}`);
   }
+  return info;
 }
 
 async function canonicalPluginsRoot(paths: PluginPaths): Promise<string> {
@@ -125,20 +126,21 @@ async function createOwnedTransactionDirectory(paths: PluginPaths, transactionId
   );
 }
 
-async function assertOwnedTransactionDirectory(paths: PluginPaths, transactionId: string): Promise<void> {
+async function assertOwnedTransactionDirectory(paths: PluginPaths, transactionId: string) {
   const canonicalRoot = await assertOwnedTransactionRoot(paths);
   const txDir = transactionDir(paths, transactionId);
   const stagedDir = resolve(txDir, "staged");
-  await assertRealDirectory(
+  const transaction = await assertRealDirectory(
     txDir,
     resolve(canonicalRoot, TRANSACTION_ROOT, REMOVAL_SUBDIR, transactionId),
     "directory",
   );
-  await assertRealDirectory(
+  const staged = await assertRealDirectory(
     stagedDir,
     resolve(canonicalRoot, TRANSACTION_ROOT, REMOVAL_SUBDIR, transactionId, "staged"),
     "staged directory",
   );
+  return { transaction, staged };
 }
 
 function assertOnlyKeys(value: Record<string, unknown>, expected: readonly string[], label: string): void {
@@ -256,9 +258,18 @@ function assertJournal(paths: PluginPaths, value: unknown, expectedTransactionId
 }
 
 async function persistJournal(paths: PluginPaths, journal: RemovalTransactionJournal): Promise<void> {
-  await assertOwnedTransactionDirectory(paths, journal.transactionId);
+  const owned = await assertOwnedTransactionDirectory(paths, journal.transactionId);
   const checked = assertJournal(paths, journal, journal.transactionId);
-  writeAveHomeAuthorityFile(journalPath(paths, checked.transactionId), `${JSON.stringify(checked, null, 2)}\n`, 0o600);
+  const dir = transactionDir(paths, checked.transactionId);
+  const stillOwned = () => {
+    const tx = lstatSync(dir, { bigint: true });
+    const staged = lstatSync(resolve(dir, "staged"), { bigint: true });
+    return tx.isDirectory() && !tx.isSymbolicLink() && sameFileIdentity(owned.transaction, tx)
+      && staged.isDirectory() && !staged.isSymbolicLink() && sameFileIdentity(owned.staged, staged);
+  };
+  const saved = await replaceAveHomeAuthorityFileIfAsync(journalPath(paths, checked.transactionId),
+    `${JSON.stringify(checked, null, 2)}\n`, stillOwned, 0o600);
+  if (!saved) throw new Error("Removal transaction directory changed before journal publication");
   await assertOwnedTransactionDirectory(paths, journal.transactionId);
 }
 

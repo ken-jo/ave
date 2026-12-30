@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareBirthTimeProbe } from "../../lib/file-identity.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getLocale, loadLocaleMessages, setLocale, t, type Locale } from "../../i18n/index.js";
 import * as restoreRename from "../../lib/transient-fs-lock-retry.js";
@@ -89,7 +90,8 @@ describe("watched protected rows", () => {
   let previousLocale: Locale;
   let tasks: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    if (process.platform === "linux") await prepareBirthTimeProbe();
     vi.mocked(restoreRename.renameFileOnceSync).mockReset();
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     previousLocale = getLocale();

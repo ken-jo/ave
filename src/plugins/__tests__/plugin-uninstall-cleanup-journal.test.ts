@@ -32,7 +32,7 @@ describe("PluginUninstallCleanupJournal", () => {
       successors: { plugins: [{ pluginId: "successor-fixture" }], hostKinds: [] }, consumedBy: [] };
     const journal = new PluginUninstallCleanupJournal(path);
     const input = { pluginId: "retired-fixture", installPluginId: "retired-fixture", secretKeys: [], authPartitions: [], cleanupCache: false, retirement };
-    journal.prepare(input);
+    await journal.prepare(input);
     retirement.config.disabled.push("changed-after-prepare");
     const loaded = new PluginUninstallCleanupJournal(path);
     expect(loaded.find(input.pluginId)?.retirement?.config).toEqual({ disabled: ["mail"] });
@@ -46,10 +46,10 @@ describe("PluginUninstallCleanupJournal", () => {
     expect(() => new PluginUninstallCleanupJournal(path)).toThrow("invalid plugin uninstall cleanup journal record");
   });
 
-  it("persists phase and per-partition progress across process restart", () => {
+  it("persists phase and per-partition progress across process restart", async () => {
     const { path } = fixture();
     const journal = new PluginUninstallCleanupJournal(path);
-    journal.prepare({
+    await journal.prepare({
       pluginId: "sampleportal",
       installPluginId: "sampleportal",
       secretKeys: ["apiKey"],
@@ -59,9 +59,9 @@ describe("PluginUninstallCleanupJournal", () => {
       ],
       cleanupCache: true,
     });
-    journal.beginAttempt("sampleportal");
-    journal.completePhase("sampleportal", "config");
-    journal.completeAuthPartition(
+    await journal.beginAttempt("sampleportal");
+    await journal.completePhase("sampleportal", "config");
+    await journal.completeAuthPartition(
       "sampleportal",
       "persist:plugin-auth:sampleportal:tenant",
     );
@@ -77,18 +77,17 @@ describe("PluginUninstallCleanupJournal", () => {
     });
   });
 
-  it("rejects auth partitions outside the plugin-owned namespace", () => {
+  it("rejects auth partitions outside the plugin-owned namespace", async () => {
     const { path } = fixture();
     const journal = new PluginUninstallCleanupJournal(path);
 
-    expect(() =>
-      journal.prepare({
+    await expect(journal.prepare({
         pluginId: "sampleportal",
         installPluginId: "sampleportal",
         secretKeys: [],
         authPartitions: ["persist:plugin-auth:other-plugin"],
         cleanupCache: false,
-      })).toThrow(/invalid plugin uninstall cleanup plan/);
+      })).rejects.toThrow(/invalid plugin uninstall cleanup plan/);
     expect(journal.list()).toEqual([]);
   });
 
@@ -149,14 +148,14 @@ describe("PluginUninstallCleanupJournal", () => {
   it("stores cleanup keys and phases without secret values or raw failures", async () => {
     const { path } = fixture();
     const journal = new PluginUninstallCleanupJournal(path);
-    journal.prepare({
+    await journal.prepare({
       pluginId: "sampleportal",
       installPluginId: "sampleportal",
       secretKeys: ["checkinToken"],
       authPartitions: ["persist:plugin-auth:sampleportal"],
       cleanupCache: false,
     });
-    journal.beginAttempt("sampleportal");
+    await journal.beginAttempt("sampleportal");
 
     const raw = await readFile(path, "utf8");
     expect(raw).toContain("checkinToken");
@@ -164,11 +163,10 @@ describe("PluginUninstallCleanupJournal", () => {
     expect(raw).not.toContain("EPERM: operator home path");
   });
 
-  it("retains independent cleanup ownership for multiple plugins", () => {
+  it("serializes concurrent cleanups and continues after a duplicate is rejected", async () => {
     const { path } = fixture();
     const journal = new PluginUninstallCleanupJournal(path);
-    for (const pluginId of ["sampleportal", "samplehub"]) {
-      journal.prepare({
+    const prepare = (pluginId: string) => journal.prepare({
         pluginId,
         installPluginId: pluginId,
         secretKeys: [],
@@ -177,7 +175,8 @@ describe("PluginUninstallCleanupJournal", () => {
         ],
         cleanupCache: true,
       });
-    }
+    const results = await Promise.allSettled([prepare("sampleportal"), prepare("sampleportal"), prepare("samplehub")]);
+    expect(results.map(result => result.status)).toEqual(["fulfilled", "rejected", "fulfilled"]);
 
     expect(
       new PluginUninstallCleanupJournal(path)
@@ -187,20 +186,20 @@ describe("PluginUninstallCleanupJournal", () => {
     ).toEqual(["samplehub", "sampleportal"]);
   });
 
-  it("durably merges late auth partitions and reopens tracker cleanup", () => {
+  it("durably merges late auth partitions and reopens tracker cleanup", async () => {
     const { path } = fixture();
     const journal = new PluginUninstallCleanupJournal(path);
-    journal.prepare({
+    await journal.prepare({
       pluginId: "sampleportal",
       installPluginId: "sampleportal",
       secretKeys: [],
       authPartitions: ["persist:plugin-auth:sampleportal"],
       cleanupCache: false,
     });
-    journal.completeAuthPartition("sampleportal", "persist:plugin-auth:sampleportal");
-    journal.completePhase("sampleportal", "auth-tracker");
+    await journal.completeAuthPartition("sampleportal", "persist:plugin-auth:sampleportal");
+    await journal.completePhase("sampleportal", "auth-tracker");
 
-    journal.mergeAuthPartitions("sampleportal", [
+    await journal.mergeAuthPartitions("sampleportal", [
       "persist:plugin-auth:sampleportal:late",
     ]);
     expect(new PluginUninstallCleanupJournal(path).find("sampleportal")).toMatchObject({
@@ -211,16 +210,15 @@ describe("PluginUninstallCleanupJournal", () => {
       completedAuthPartitions: ["persist:plugin-auth:sampleportal"],
       completedPhases: [],
     });
-    expect(() =>
-      journal.mergeAuthPartitions("sampleportal", [
+    await expect(journal.mergeAuthPartitions("sampleportal", [
         "persist:plugin-auth:other-plugin",
-      ])).toThrow(/invalid plugin uninstall auth partition plan/);
+      ])).rejects.toThrow(/invalid plugin uninstall auth partition plan/);
   });
 
-  it("checkpoints registry removal and cache ownership in the durable record", () => {
+  it("checkpoints registry removal and cache ownership in the durable record", async () => {
     const { path } = fixture();
     const journal = new PluginUninstallCleanupJournal(path);
-    journal.prepare({
+    await journal.prepare({
       pluginId: "sampleportal",
       installPluginId: "sampleportal",
       secretKeys: [],
@@ -228,8 +226,8 @@ describe("PluginUninstallCleanupJournal", () => {
       cleanupCache: false,
     });
 
-    journal.markRegistryRemovalCommitted("sampleportal", { cleanupCache: true });
-    journal.markRuntimeRetirementComplete("sampleportal");
+    await journal.markRegistryRemovalCommitted("sampleportal", { cleanupCache: true });
+    await journal.markRuntimeRetirementComplete("sampleportal");
     expect(new PluginUninstallCleanupJournal(path).find("sampleportal")).toMatchObject({
       registryRemovalCommitted: true,
       runtimeRetirementComplete: true,
@@ -238,16 +236,16 @@ describe("PluginUninstallCleanupJournal", () => {
   });
 });
 
-it("holds both canonical and install identities until the durable cleanup is complete", () => {
+it("holds both canonical and install identities until the durable cleanup is complete", async () => {
   const { path } = fixture();
   const journal = new PluginUninstallCleanupJournal(path);
   expect(journal.has("retired-plugin")).toBe(false);
-  journal.prepare({ pluginId: "retired-plugin", installPluginId: "retired-package", secretKeys: [], authPartitions: [], cleanupCache: false });
+  await journal.prepare({ pluginId: "retired-plugin", installPluginId: "retired-package", secretKeys: [], authPartitions: [], cleanupCache: false });
   const reloaded = new PluginUninstallCleanupJournal(path);
   expect(reloaded.has("retired-plugin")).toBe(true);
   expect(reloaded.has("retired-package")).toBe(true);
   expect(reloaded.has("other-plugin")).toBe(false);
-  reloaded.complete("retired-plugin");
+  await reloaded.complete("retired-plugin");
   const completed = new PluginUninstallCleanupJournal(path);
   expect(completed.has("retired-plugin")).toBe(false);
   expect(completed.has("retired-package")).toBe(false);

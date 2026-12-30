@@ -2151,11 +2151,11 @@ export class MarketplaceService implements RetirementEntryLookup {
   }
 
   async updates(signal?: AbortSignal): Promise<PackageUpdateOffer[]> {
-    return this.operation(async () => (await this.offersNow()).map((item) => item.offer), signal);
+    return this.operation(async () => (await this.updateSnapshot()).offers.map((item) => item.offer), signal);
   }
 
   /** Folder digest changes offer an equal-version refresh or a manual lower-version downgrade. */
-  private async offersNow(): Promise<Array<{ offer: PackageUpdateOffer; change: UpdateChange; row: CatalogRow; installed: InstalledRecord & { sourceId: string; version: string } }>> {
+  private async updateSnapshot() {
     const installed = await this.installedAll("selected");
     const bound = new Set(installed.map((item) => item.sourceId).filter((sourceId): sourceId is string => sourceId !== null));
     const { rows } = await this.rows(bound);
@@ -2181,7 +2181,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         installed: record,
       });
     }
-    return offers;
+    return { offers, installed, rows };
   }
 
   private async baselineOf(kind: PackageKind, name: string): Promise<InstalledBaseline | null> {
@@ -2216,9 +2216,8 @@ export class MarketplaceService implements RetirementEntryLookup {
   }
 
   private async updateCandidatesNow(reached: ReadonlySet<string>, only?: PackageKeyView): Promise<UpdateCandidate[]> {
-    const offers = await this.offersNow();
-    const installed = await this.installedAll("selected");
-    const { rows } = await this.rows(new Set(installed.map((item) => item.sourceId).filter((id): id is string => id !== null)));
+    // Offers and required switches must describe the same read. Applying an update takes a fresh snapshot.
+    const { offers, installed, rows } = await this.updateSnapshot();
     const revoked = await this.revokedInstalls(installed);
     const found: Array<{ offer: PackageUpdateOffer; change: UpdateChange; row: CatalogRow; record: InstalledRecord; required: boolean }> = offers.map((item) => ({
       offer: item.offer,

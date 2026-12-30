@@ -16,7 +16,7 @@ import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/s
 import { withFileLock } from "../lib/with-file-lock.js";
 import { SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
-import { syncExistingFile, writeUtf8FileAtomic, writeUtf8FileAtomicSync, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
+import { syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
 import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
 import { type ChatRouteRef, isChatRouteRef } from "../shared/chat-route.js";
@@ -461,7 +461,7 @@ interface DetachedWireTerminalTombstone {
   subAgentTitle?: string;
 }
 
-export function detachProjectBinding<T extends object>(
+function detachProjectBinding<T extends object>(
   metadata: T,
   terminalTombstone?: A2AProjectedTaskState,
 ): T {
@@ -481,7 +481,7 @@ export function detachProjectBinding<T extends object>(
   return next;
 }
 
-export function applyDetachedWireTerminalTombstone<T extends object>(
+function applyDetachedWireTerminalTombstone<T extends object>(
   metadata: T,
   tombstone: DetachedWireTerminalTombstone,
 ): T {
@@ -1158,6 +1158,23 @@ export class SessionRepository {
     }
   }
 
+  // The lock serializes app writers. A delayed rename must not overwrite an
+  // external replacement, even when an earlier file in a detach batch waited.
+  protected replaceSessionFile(
+    path: string,
+    body: string,
+    { version, canCommit }: { version?: string; canCommit?: () => boolean } = {},
+  ): Promise<boolean> {
+    let checkVersion = version !== undefined;
+    return replaceUtf8FileAtomicIf(path, body, () => {
+      const current = fileVersion(path);
+      if (checkVersion && current !== version) throw new Error("Session source changed during replacement");
+      version = current;
+      checkVersion = true;
+      return canCommit?.() ?? true;
+    });
+  }
+
   /** Reconcile only saved result rows. No command output is recovered from the launcher. */
   async recoverBackgroundShell({ sessionId, shellId }: BackgroundShellHandle, recovery: BackgroundShellRecovery): Promise<void> {
     if (!isValidSessionId(sessionId)) throw new TypeError("Invalid background shell session");
@@ -1176,8 +1193,10 @@ export class SessionRepository {
         if (raw === null) return;
         const updated = raw.split("\n").map((line) => recoverBackgroundShellRow(line, shellId, recovery)).join("\n");
         if (updated === raw) return;
-        writeUtf8FileAtomicSync(path, updated);
-        transcriptWriteStates.delete(path);
+        await this.withSearchSourceChange(async () => {
+          await this.replaceSessionFile(path, updated);
+          transcriptWriteStates.delete(path);
+        });
       });
     }
   }
@@ -1450,7 +1469,7 @@ export class SessionRepository {
   }
 
   // Rebuild the complete search projection after detach so retries repair partial metadata/index updates.
-  private repairAllSessionSearchRowsForProjectDetach(): void {
+  protected repairAllSessionSearchRowsForProjectDetach(): void {
     const dbPath = this.searchIndex.getDbPath();
     this.closeSearchIndex();
     try {
@@ -1532,7 +1551,7 @@ export class SessionRepository {
       if (isLargeSessionFile(targetPath)) throw new Error("Cannot replace a large session checkpoint");
       const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
       const lines = prepared.messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
-      this.writeCheckpointSnapshotLocked(targetPath, lines);
+      await this.writeCheckpointSnapshotLocked(targetPath, lines);
       const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
       const owned = this.ownedTranscript(transcript);
       if (owned && owned.size >= LARGE_SESSION_BYTES && this.continuesLargeTranscript(transcript, messages)) {
@@ -1544,7 +1563,7 @@ export class SessionRepository {
     });
   }
 
-  protected writeCheckpointSnapshotLocked(targetPath: string, lines: string): void {
+  protected async writeCheckpointSnapshotLocked(targetPath: string, lines: string): Promise<void> {
     writeFileSync(targetPath, lines, "utf-8");
   }
 
@@ -2118,38 +2137,46 @@ export class SessionRepository {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       this.assertSessionWritable(sessionId);
       this.beforeMetadataWrite(targetPath);
-      const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId);
-      const rootIsDetached = Boolean(
-        guardedProjectKey && this.detachedProjectRoots.has(guardedProjectKey),
-      );
-      const sessionWasDetached = Boolean(
-        guardedProjectKey && sessionTombstones?.has(guardedProjectKey),
-      );
-      const rootGenerationChanged = Boolean(
-        guardedProjectKey
-        && capturedRootGeneration !== this.projectRootGeneration(guardedProjectKey),
-      );
-      const shouldDetachProject = Boolean(
-        guardedProjectKey
-        && (rootIsDetached || sessionWasDetached || rootGenerationChanged),
-      );
-      if (shouldDetachProject && guardedProjectKey) {
-        // Writers arriving during removal remain detached after re-add; generation checks cover the ABA window.
-        if (!sessionWasDetached) {
-          const nextTombstones = sessionTombstones ?? new Set<string>();
-          nextTombstones.add(guardedProjectKey);
-          this.detachedProjectRootsBySession.set(sessionId, nextTombstones);
+      await this.mutateSessionSearchSource(sessionId, async () => {
+        // Detach can start while a locked rename yields, even before this sidecar exists.
+        // If the generation moves, restage once with the original generation and detach.
+        for (;;) {
+          const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId);
+          const rootIsDetached = Boolean(
+            guardedProjectKey && this.detachedProjectRoots.has(guardedProjectKey),
+          );
+          const sessionWasDetached = Boolean(
+            guardedProjectKey && sessionTombstones?.has(guardedProjectKey),
+          );
+          const rootGenerationChanged = Boolean(
+            guardedProjectKey
+            && capturedRootGeneration !== this.projectRootGeneration(guardedProjectKey),
+          );
+          const shouldDetachProject = Boolean(
+            guardedProjectKey
+            && (rootIsDetached || sessionWasDetached || rootGenerationChanged),
+          );
+          if (shouldDetachProject && guardedProjectKey) {
+            // Writers arriving during removal remain detached after re-add; generation checks cover the ABA window.
+            if (!sessionWasDetached) {
+              const nextTombstones = sessionTombstones ?? new Set<string>();
+              nextTombstones.add(guardedProjectKey);
+              this.detachedProjectRootsBySession.set(sessionId, nextTombstones);
+            }
+          }
+          const terminalTombstone = this.detachedWireTerminalTombstones.get(sessionId);
+          if (terminalTombstone) {
+            safe = applyDetachedWireTerminalTombstone(safe, terminalTombstone);
+          } else if (shouldDetachProject) {
+            safe = detachProjectBinding(safe);
+            this.rememberDetachedWireTerminal(sessionId, safe);
+          }
+          const committed = await this.replaceSessionFile(targetPath, JSON.stringify(safe, null, 2), {
+            canCommit: () => shouldDetachProject || !guardedProjectKey
+              || capturedRootGeneration === this.projectRootGeneration(guardedProjectKey),
+          });
+          if (committed) break;
         }
-      }
-      const terminalTombstone = this.detachedWireTerminalTombstones.get(sessionId);
-      if (terminalTombstone) {
-        safe = applyDetachedWireTerminalTombstone(safe, terminalTombstone);
-      } else if (shouldDetachProject) {
-        safe = detachProjectBinding(safe);
-        this.rememberDetachedWireTerminal(sessionId, safe);
-      }
-      this.mutateSessionSearchSource(sessionId, () => {
-        writeUtf8FileAtomicSync(targetPath, JSON.stringify(safe, null, 2));
         this.notePaneSession(sessionId, safe);
       });
     });
@@ -2157,8 +2184,12 @@ export class SessionRepository {
 
   protected beforeMetadataWrite(_path: string): void {}
 
-  protected mutateSessionSearchSource(sessionId: string, write: () => void): void {
-    write();
+  protected withSearchSourceChange(write: () => Promise<void>): Promise<void> {
+    return write();
+  }
+
+  protected async mutateSessionSearchSource(sessionId: string, write: () => Promise<void>): Promise<void> {
+    await write();
     this.indexSessionForSearch(sessionId);
   }
 
@@ -2203,6 +2234,11 @@ export class SessionRepository {
     return count;
   }
 
+  protected readProjectDetachMetadata(targetPath: string): Record<string, unknown> | null {
+    const raw = readUtf8FileIfPresent(targetPath);
+    return raw === null ? null : parseSessionMetadataObject(raw);
+  }
+
   async detachSessionsFromProject(projectRoot: string): Promise<number> {
     const key = projectRootKey(projectRoot);
     if (!key) return 0;
@@ -2212,6 +2248,7 @@ export class SessionRepository {
     type DetachPlan = {
       sessionId: string;
       targetPath: string;
+      version: string;
       normalized: SessionMetadata;
       next: Record<string, unknown>;
     };
@@ -2235,16 +2272,16 @@ export class SessionRepository {
       // Preflight every candidate while all locks are held before rewriting any metadata.
       for (const { sessionId, targetPath } of metadataTargets) {
         try {
-          const raw = readUtf8FileIfPresent(targetPath);
-          if (raw === null) continue;
-          const parsed = parseSessionMetadataObject(raw);
-          if (!sessionMetadataInProject(parsed, projectRoot)) continue;
+          const parsed = this.readProjectDetachMetadata(targetPath);
+          if (parsed === null || !sessionMetadataInProject(parsed, projectRoot)) continue;
           const normalized = normalizeSessionMetadata(parsed);
           const terminalTombstone = this.detachedWireTerminalTombstones.get(sessionId);
           const next = terminalTombstone
             ? applyDetachedWireTerminalTombstone(parsed, terminalTombstone)
             : detachProjectBinding(parsed);
-          plans.push({ sessionId, targetPath, normalized, next });
+          const version = fileVersion(targetPath);
+          if (!version) throw new Error("Session metadata disappeared during preflight");
+          plans.push({ sessionId, targetPath, version, normalized, next });
         } catch (error) {
           // Return stable retryable errors; parser diagnostics may echo private source text.
           const errorName = error instanceof Error ? error.name : "UnknownError";
@@ -2256,21 +2293,23 @@ export class SessionRepository {
         }
       }
 
-      // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
-      for (const { sessionId, targetPath, normalized, next } of plans) {
-        writeUtf8FileAtomicSync(targetPath, JSON.stringify(next, null, 2));
-        const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId)
-          ?? new Set<string>();
-        sessionTombstones.add(key);
-        this.detachedProjectRootsBySession.set(sessionId, sessionTombstones);
-        if (!this.detachedWireTerminalTombstones.has(sessionId)) {
-          this.rememberDetachedWireTerminal(sessionId, {
-            ...normalized,
-            subAgentTaskState: (next as Partial<SessionMetadata>).subAgentTaskState,
-          });
+      await this.withSearchSourceChange(async () => {
+        // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
+        for (const { sessionId, targetPath, version, normalized, next } of plans) {
+          await this.replaceSessionFile(targetPath, JSON.stringify(next, null, 2), { version });
+          const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId)
+            ?? new Set<string>();
+          sessionTombstones.add(key);
+          this.detachedProjectRootsBySession.set(sessionId, sessionTombstones);
+          if (!this.detachedWireTerminalTombstones.has(sessionId)) {
+            this.rememberDetachedWireTerminal(sessionId, {
+              ...normalized,
+              subAgentTaskState: (next as Partial<SessionMetadata>).subAgentTaskState,
+            });
+          }
+          detachedCount += 1;
         }
-        detachedCount += 1;
-      }
+      });
     });
 
     this.repairAllSessionSearchRowsForProjectDetach();

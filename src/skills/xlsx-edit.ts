@@ -416,9 +416,9 @@ export async function editWorkbookFile(path: string, request: unknown, io: Workb
   const journal = openWorkbookEditJournal(path, snapshot.data);
   try {
     const { output, editedCells } = await editPackage(snapshot.data, request, journal);
-    const result = publishWorkbookEdit(path, snapshot, output, editedCells, io);
-    try { journal?.commit(output); }
-    catch { throw new WorkbookJournalCompletionError(); }
-    return result;
+    return await publishWorkbookEdit(path, snapshot, output, editedCells, io, () => {
+      try { journal?.commit(output); }
+      catch { throw new WorkbookJournalCompletionError(); }
+    });
   } finally { journal?.close(); }
 }

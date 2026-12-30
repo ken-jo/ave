@@ -165,7 +165,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
         cpSync(join(source, directory), join(runtime, directory), { recursive: true, errorOnExist: true });
       }
       const image = realpathSync.native(join(runtime, "python", pin.key, "python.exe"));
-      prepareManagedPythonBootstrap(image);
+      await prepareManagedPythonBootstrap(image);
       const launcher = join(runtime, "venv", "Scripts", "python.exe");
       const sitePackages = join(runtime, "venv", "Lib", "site-packages");
       const marker = join(runtime, "venv", ".ready");
@@ -340,7 +340,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
       }
 
       const image = realpathSync.native(join(runtime, "python", pin.key, "python.exe"));
-      prepareManagedPythonBootstrap(image);
+      await prepareManagedPythonBootstrap(image);
       const launcher = join(runtime, "venv", "Scripts", "python.exe");
       const sitePackages = join(runtime, "venv", "Lib", "site-packages");
       const marker = join(runtime, "venv", ".ready");

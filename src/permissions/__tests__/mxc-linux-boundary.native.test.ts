@@ -9,6 +9,7 @@ import { connect, createServer, type Server } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareBirthTimeProbe } from "../../lib/file-identity.js";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { authorizeNativeFixtureGrant, authorizeNativeFixtureRelease } from "../../__tests__/support/mxc-shell-supervisor-native.js";
@@ -876,6 +877,7 @@ ${address6 === undefined ? "print('refused')" : `print(tcp(socket.AF_INET6, ('${
     const proxy = await openInvocationProxyListener({ upstream: () => undefined });
     try {
       const model = buildPolicyModel({ floors: [], launchGrants: [policyGrantRow(work, "rw", "launch-grant", true)], userGrants: [], extensionManifests: [] });
+      await prepareBirthTimeProbe();
       const grants = rankPosixContainerRows(model, "bubblewrap", posixPolicyLookups(work, false));
       const staged = async (commandLine: string, name: string) => {
         const folder = join(scratch, name);

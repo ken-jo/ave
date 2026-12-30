@@ -169,7 +169,11 @@ class WindowsBootPathFactsSession {
   // Only synchronous authorization boundaries can enter here. They cannot yield between the verdict and the guarded effect.
   private exchange(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
     checkDeadlineOnReceipt = false): WindowsBootPathFactsReply {
-    const remaining = this.send(connection, request);
+    return this.waitForReply(connection, request, this.send(connection, request), checkDeadlineOnReceipt);
+  }
+
+  private waitForReply(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
+    remaining: number, checkDeadlineOnReceipt = false): WindowsBootPathFactsReply {
     const wait = Atomics.wait(connection.state, 0, WindowsBootPathFactsState.waiting, remaining);
     return this.receive(connection, request, wait === "timed-out", checkDeadlineOnReceipt);
   }
@@ -225,6 +229,17 @@ class WindowsBootPathFactsSession {
     return { id, frame, maxBytes, deadline };
   }
 
+  private driveRequest(drive: string, deadline: number): WindowsBootPathFactsRequest {
+    const id = ++this.nextId;
+    const frame = Buffer.alloc(6);
+    frame.writeUInt32LE(id);
+    frame.write(drive, 4, "ascii");
+    windowsDriveSessionStats.requests++;
+    return { id, frame, maxBytes: 64 * 1024, deadline };
+  }
+
+  private pendingDrive?: { request: WindowsBootPathFactsRequest; reply?: WindowsBootPathFactsReply };
+
   readDrive(executable: string, drive: string, waitMs: number): WindowsBootPathFactsResult | { kind: "not-ready" } {
     if (this.workerFailed || this.cleanupFailed) return { kind: "startup" };
     const connection = this.connection;
@@ -235,15 +250,55 @@ class WindowsBootPathFactsSession {
     if (state === WindowsBootPathFactsState.starting) return { kind: "not-ready" };
     if (state === WindowsBootPathFactsState.startupFailed) return { kind: "startup" };
     const deadline = performance.now() + waitMs;
-    const id = ++this.nextId;
-    const frame = Buffer.alloc(6);
-    frame.writeUInt32LE(id);
-    frame.write(drive, 4, "ascii");
-    windowsDriveSessionStats.requests++;
-    const reply = this.exchange(connection, { id, frame, maxBytes: 64 * 1024, deadline });
+    // An admission can arrive before a waiting inspection's continuation runs. Drain the
+    // older response into its own slot, then ask afresh within the same admission budget.
+    const pending = this.pendingDrive;
+    if (pending) {
+      const until = Math.min(deadline, pending.request.deadline);
+      pending.reply = state === WindowsBootPathFactsState.replied
+        ? this.receive(connection, pending.request, false)
+        : this.waitForReply(connection, pending.request, until - performance.now());
+      this.pendingDrive = undefined;
+      if (pending.reply.kind !== "facts" && pending.reply.kind !== "native-refusal") return { kind: "framing" };
+    }
+    const reply = this.exchange(connection, this.driveRequest(drive, deadline));
     if ((reply.kind === "facts" || reply.kind === "native-refusal")
       && Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return { kind: "framing" };
     return reply;
+  }
+
+  async inspectDrive(executable: string, drive: string, waitMs: number, signal: AbortSignal): Promise<WindowsBootPathFactsResult> {
+    const turn = this.queue.then(async (): Promise<WindowsBootPathFactsResult> => {
+      signal.throwIfAborted();
+      if (!this.active || this.workerFailed || this.cleanupFailed || this.exhaustedDriveIds) return { kind: "startup" };
+      const startup = TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs;
+      const connection = this.connection ?? this.start(executable, performance.now() + startup);
+      if (!connection) return { kind: "startup" };
+      const { starting, waiting, replied } = WindowsBootPathFactsState;
+      if (Atomics.load(connection.state, 0) === starting) {
+        const ready = Atomics.waitAsync(connection.state, 0, starting, startup);
+        if (ready.async) await raceWithAbort(ready.value, signal);
+      }
+      signal.throwIfAborted();
+      if (connection !== this.connection || Atomics.load(connection.state, 0) !== replied) return { kind: "startup" };
+      const request = this.driveRequest(drive, performance.now() + waitMs);
+      const pending: NonNullable<typeof this.pendingDrive> = { request };
+      this.pendingDrive = pending;
+      try {
+        const remaining = this.send(connection, request);
+        const wait = Atomics.waitAsync(connection.state, 0, waiting, remaining);
+        const result = wait.async ? await raceWithAbort(wait.value, signal) : wait.value;
+        signal.throwIfAborted();
+        if (pending.reply) return pending.reply;
+        if (result === "timed-out") return { kind: "timeout" };
+        if (connection !== this.connection || Atomics.load(connection.state, 0) !== replied) return { kind: "framing" };
+        return this.receive(connection, request, false);
+      } finally {
+        if (this.pendingDrive === pending) this.pendingDrive = undefined;
+      }
+    });
+    this.queue = turn.then(() => {}, () => {});
+    return turn;
   }
 
   get exhaustedDriveIds(): boolean {
@@ -886,31 +941,56 @@ async function stopWindowsDriveSession(signal: AbortSignal): Promise<void> {
   if (driveRetirement) await raceWithAbort(driveRetirement, signal);
 }
 
-export function readWindowsDriveSession(entry: string, executable: string, image: string, drive: string, waitMs: number) {
+function driveTransport(entry: string, executable: string, image: string) {
   if (driveSession && (driveSession.image !== image || driveSession.executable !== executable)) {
     return { kind: "identity-changed" } as const;
   }
-  if (driveSession?.transport.exhaustedDriveIds) {
-    return { kind: "retired" } as const;
-  }
+  if (driveSession?.transport.exhaustedDriveIds) return { kind: "retired" } as const;
   if (!driveSession) {
     if (driveScope?.faults) driveScope.replaced = true;
     driveSession = { image, executable, transport: new WindowsBootPathFactsSession(entry, undefined, false, true) };
   }
-  let result: ReturnType<WindowsBootPathFactsSession["readDrive"]>;
-  try {
-    result = driveSession.transport.readDrive(executable, drive, waitMs);
-  } catch (error) {
-    result = { kind: (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT" ? "timeout" : "framing" };
-  }
+  return driveSession.transport;
+}
+
+function driveFault(error: unknown): WindowsBootPathFactsFailure {
+  return { kind: (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT" ? "timeout" : "framing" };
+}
+
+function completeDriveRequest(result: ReturnType<WindowsBootPathFactsSession["readDrive"]>) {
   if (result.kind === "facts" || result.kind === "native-refusal" || result.kind === "not-ready") {
     clearTimeout(driveIdle);
     driveIdle = setTimeout(retireWindowsDriveSession, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref();
-    return result;
+  } else {
+    driveFaults++;
+    if (driveScope) driveScope.faults++;
   }
-  driveFaults++;
-  if (driveScope) driveScope.faults++;
   return result;
+}
+
+export function readWindowsDriveSession(entry: string, executable: string, image: string, drive: string, waitMs: number) {
+  const transport = driveTransport(entry, executable, image);
+  if ("kind" in transport) return transport;
+  try { return completeDriveRequest(transport.readDrive(executable, drive, waitMs)); }
+  catch (error) { return completeDriveRequest(driveFault(error)); }
+}
+
+export async function inspectWindowsDriveSession(entry: string, executable: string, image: string, drive: string,
+  waitMs: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const transport = driveTransport(entry, executable, image);
+  if ("kind" in transport) {
+    retireWindowsDriveSession();
+    return transport;
+  }
+  clearTimeout(driveIdle);
+  let result: WindowsBootPathFactsResult;
+  try { result = await transport.inspectDrive(executable, drive, waitMs, signal); }
+  catch (error) { result = driveFault(error); }
+  if (driveSession?.transport !== transport) return { kind: "retired" } as const;
+  if (result.kind !== "facts" && result.kind !== "native-refusal") retireWindowsDriveSession();
+  signal.throwIfAborted();
+  return completeDriveRequest(result);
 }
 
 export function recordDiscardedWindowsDriveFault(kind: WindowsBootPathFactsFailure["kind"]): void {

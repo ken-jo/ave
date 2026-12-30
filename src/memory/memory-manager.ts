@@ -6,7 +6,7 @@ import { isValidSessionId } from "../shared/session-id.js";
 import { isMissingPathError, PRIVATE_DIR_MODE } from "../lib/atomic-file.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { AVE_HOME_TRUST_MANIFEST_NAME } from "../shared/windows-home-boundary.js";
-import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
+import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIfAsync, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import {
   assertAveHomeInputWritable,
   AveHomeInputSizeLimitError,
@@ -1765,7 +1765,7 @@ export class MemoryManager implements PromptMemorySource {
     const targetPath = join(this.aveDir, name);
     let didWrite = false;
     await withAveHomeAuthorityLock(targetPath, async () => {
-      didWrite = replaceAveHomeAuthorityFileIf(
+      didWrite = await replaceAveHomeAuthorityFileIfAsync(
         targetPath,
         nextContent,
         () => (readHomeDocIfPresent(targetPath) ?? "") === expectedContent,

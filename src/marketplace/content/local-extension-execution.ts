@@ -150,7 +150,9 @@ export class LocalExtensionExecution {
     }
     await selected.capture.verify();
     signal.throwIfAborted();
-    this.trust.approveLocal(owner, decision.digest);
+    await this.trust.approveLocal(owner, decision.digest, undefined, () => !signal.aborted
+      && this.builds.get(selected.candidate.binding) === selected && selected.candidate.source.isCurrent(workspace));
+    signal.throwIfAborted();
     await this.runStart(selected, workspace, signal, true);
   }
 

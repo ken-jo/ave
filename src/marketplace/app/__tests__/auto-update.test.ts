@@ -739,3 +739,26 @@ describe("a quarantined source (§18.8)", () => {
     expect((await published())[0]!.installedFrom).toBeNull();
   });
 });
+
+describe("candidate evaluation", () => {
+  it("reads installed records and source snapshots once per updateCandidates call without caching across calls", async () => {
+    await edit({ "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    const pluginList = vi.spyOn(harness.installers.plugin, "list");
+    const contentSelected = vi.spyOn(harness.installers.content, "selected");
+    const mcpList = vi.spyOn(harness.installers.mcp, "list");
+    const readSnapshot = vi.spyOn(harness.syncer, "readSnapshot");
+
+    const first = await harness.service.updateCandidates(new Set(["team"]));
+    expect(first).toHaveLength(1);
+    expect(pluginList).toHaveBeenCalledTimes(1);
+    expect(contentSelected).toHaveBeenCalledTimes(1);
+    expect(mcpList).toHaveBeenCalledTimes(1);
+    // One snapshot read per source in rows() (official + team), not repeated for offersNow().
+    expect(readSnapshot).toHaveBeenCalledTimes(2);
+
+    const second = await harness.service.updateCandidates(new Set(["team"]));
+    expect(second).toHaveLength(1);
+    expect(pluginList).toHaveBeenCalledTimes(2);
+    expect(readSnapshot).toHaveBeenCalledTimes(4);
+  });
+});

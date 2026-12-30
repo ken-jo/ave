@@ -164,7 +164,7 @@ export class AgentPluginMcpRuntime {
       const projection = this.active.get(name)?.projections.find(({ owner }) => owner.localId === localId);
       if (!projection?.owner.localExecution) throw new Error("Local MCP server is unavailable");
       const trust = await this.trustStore();
-      trust.revoke(projection);
+      await trust.revoke(projection);
       await this.manager.revokeLocalBundledServer(projection);
     });
   }
@@ -303,7 +303,7 @@ export class AgentPluginMcpRuntime {
     }
     const trust = await this.trustStore();
     // Bind legacy approvals to the exact running generation bytes.
-    for (const projection of projections) trust.recordDigest(projection);
+    for (const projection of projections) await trust.recordDigest(projection);
     const newApprovals = projections.filter((projection) => selected.has(projection.owner.localId) && !trust.isApproved(projection));
     // Reload prepares declaration-bound connections while leaving stored credentials intact.
     const restoreCredentials = stageCredentials
@@ -326,9 +326,9 @@ export class AgentPluginMcpRuntime {
         activationId, credentialDeclarations: nextCredentials, projections, diagnostics: status });
     };
     try {
-      for (const projection of newApprovals) trust.approve(projection);
+      for (const projection of newApprovals) await trust.approve(projection);
       // Carry approval only for identical active-generation server bytes.
-      const carried = this.options.local ? [] : carryApprovals(trust, previous?.projections ?? [], projections);
+      const carried = this.options.local ? [] : await carryApprovals(trust, previous?.projections ?? [], projections);
       for (const { to } of carried) newApprovals.push(to);
       const prepared = await this.manager.prepareBundledGeneration(
         { pluginId, generationId: activationId }, deferConnections ? [] : projections, trust, {
@@ -373,7 +373,7 @@ export class AgentPluginMcpRuntime {
       if (activationId !== previous?.activationId) this.activations.delete(activationId);
       const rollbackErrors: unknown[] = [];
       for (const projection of newApprovals) {
-        try { trust.rollbackApproval(projection); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
+        try { await trust.rollbackApproval(projection); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
       }
       try { await restoreCredentials?.(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
       if (rollbackErrors.length > 0) {

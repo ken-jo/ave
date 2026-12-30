@@ -40,14 +40,18 @@ const WINDOWS_EXTENSION_FINGERPRINT_SECRET = "permissions.windowsExtensionFinger
 const DEFINITION_ID = /^[a-f0-9]{64}$/u;
 const RECEIPT_REVISION = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 
-export function windowsExtensionFingerprintKey(secrets: SecretStore): Buffer {
-  const saved = secrets.read(WINDOWS_EXTENSION_FINGERPRINT_SECRET, 64);
+export async function windowsExtensionFingerprintKey(secrets: SecretStore): Promise<Buffer> {
+  let saved = secrets.read(WINDOWS_EXTENSION_FINGERPRINT_SECRET, 64);
   if (saved === null) {
     const key = randomBytes(32);
-    secrets.write(WINDOWS_EXTENSION_FINGERPRINT_SECRET, key.toString("hex"));
-    return key;
+    if (!secrets.createIfAbsent) {
+      secrets.write(WINDOWS_EXTENSION_FINGERPRINT_SECRET, key.toString("hex"));
+      return key;
+    }
+    if (await secrets.createIfAbsent(WINDOWS_EXTENSION_FINGERPRINT_SECRET, key.toString("hex"))) return key;
+    saved = secrets.read(WINDOWS_EXTENSION_FINGERPRINT_SECRET, 64);
   }
-  if (!DEFINITION_ID.test(saved)) throw new Error("Windows extension trust key is invalid");
+  if (!saved || !DEFINITION_ID.test(saved)) throw new Error("Windows extension trust key is invalid");
   return Buffer.from(saved, "hex");
 }
 

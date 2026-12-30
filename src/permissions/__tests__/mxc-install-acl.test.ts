@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { assertSealedWorkerHomeAncestors } from "../../__tests__/support/sealed-worker-home.js";
-import { readWindowsDacls, type WindowsDacl, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
+import { readWindowsBootDacls, readWindowsDacls, type WindowsDacl, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import { MxcInstallAclWeakError } from "../mxc-extension-errors.js";
 import { assertMxcInstallAcl } from "../mxc-install-acl.js";
 
 vi.mock("../../shared/windows-path-facts.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../shared/windows-path-facts.js")>(),
   readWindowsDacls: vi.fn(),
+  readWindowsBootDacls: vi.fn(),
 }));
 
 const EXE = "C:\\Program Files\\Ave\\Ave.exe";
@@ -58,29 +59,34 @@ describe("sealed worker fixture location", () => {
 });
 
 describe("protected holder installation ACL", () => {
-  beforeEach(() => { read.mockReset(); });
+  const boot = vi.mocked(readWindowsBootDacls);
+  beforeEach(() => { boot.mockReset(); });
 
-  it("accepts trusted inherited writers and reads the resources directory's parent", () => {
-    read.mockReturnValueOnce([facts(EXE, false)]).mockReturnValueOnce([facts(RESOURCES, true)]);
-    expect(() => assertMxcInstallAcl(EXE, RESOURCES)).not.toThrow();
-    expect(read.mock.calls).toEqual([[[EXE], { access: true }], [[RESOURCES], { parent: true, access: true }]]);
+  it("accepts trusted inherited writers and reads the resources directory's parent", async () => {
+    boot.mockResolvedValueOnce([facts(EXE, false), facts(RESOURCES, true)]);
+    await expect(assertMxcInstallAcl(EXE, RESOURCES)).resolves.toBeUndefined();
+    expect(boot.mock.calls).toEqual([[[EXE, RESOURCES], { parent: true, access: true }]]);
   });
 
-  it.each(["executable", "resources", "parent"] as const)("refuses a foreign inherited writer on the %s", (target) => {
+  it.each(["executable", "resources", "parent"] as const)("refuses a foreign inherited writer on the %s", async (target) => {
     const weak = { ...TRUSTED, aces: [...TRUSTED.aces, { type: 0, flags: INHERITED, mask: 0x40000000, sid: USERS }] };
-    read.mockReturnValueOnce([{ ...facts(EXE, false), dacl: target === "executable" ? weak : TRUSTED }])
-      .mockReturnValueOnce([{ ...facts(RESOURCES, true), dacl: target === "resources" ? weak : TRUSTED, parent: target === "parent" ? weak : TRUSTED }]);
-    expect(() => assertMxcInstallAcl(EXE, RESOURCES)).toThrow(MxcInstallAclWeakError);
+    boot.mockResolvedValueOnce([
+      { ...facts(EXE, false), dacl: target === "executable" ? weak : TRUSTED },
+      { ...facts(RESOURCES, true), dacl: target === "resources" ? weak : TRUSTED, parent: target === "parent" ? weak : TRUSTED },
+    ]);
+    await expect(assertMxcInstallAcl(EXE, RESOURCES)).rejects.toThrow(MxcInstallAclWeakError);
   });
 
-  it.each(["executable", "resources", "parent"] as const)("refuses a missing security descriptor on the %s", (target) => {
-    read.mockReturnValueOnce([{ ...facts(EXE, false), dacl: target === "executable" ? null : TRUSTED }])
-      .mockReturnValueOnce([{ ...facts(RESOURCES, true), dacl: target === "resources" ? null : TRUSTED, parent: target === "parent" ? null : TRUSTED }]);
-    expect(() => assertMxcInstallAcl(EXE, RESOURCES)).toThrow(MxcInstallAclWeakError);
+  it.each(["executable", "resources", "parent"] as const)("refuses a missing security descriptor on the %s", async (target) => {
+    boot.mockResolvedValueOnce([
+      { ...facts(EXE, false), dacl: target === "executable" ? null : TRUSTED },
+      { ...facts(RESOURCES, true), dacl: target === "resources" ? null : TRUSTED, parent: target === "parent" ? null : TRUSTED },
+    ]);
+    await expect(assertMxcInstallAcl(EXE, RESOURCES)).rejects.toThrow(MxcInstallAclWeakError);
   });
 
-  it("refuses an unreadable descriptor", () => {
-    read.mockReturnValueOnce([facts(EXE, false)]).mockImplementationOnce(() => { throw new Error("Security descriptor is unreadable"); });
-    expect(() => assertMxcInstallAcl(EXE, RESOURCES)).toThrow("Security descriptor is unreadable");
+  it("refuses an unreadable descriptor", async () => {
+    boot.mockRejectedValueOnce(new Error("Security descriptor is unreadable"));
+    await expect(assertMxcInstallAcl(EXE, RESOURCES)).rejects.toThrow("Security descriptor is unreadable");
   });
 });

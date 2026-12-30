@@ -23,6 +23,7 @@ import {
   readAveHomeTreeDigestSync,
   removeNoFollow,
   evaluateAveHomeTrustAtBoot,
+  evaluateAveHomeTrustAtBootAsync,
   getAveHomeTrustReview,
   isAveHomeTrustPendingAtBoot,
   readAveHomeEntrySync,
@@ -49,6 +50,33 @@ import * as pathFacts from "../windows-path-facts.js";
 const { home, put, boot, manifestKey, manifest } = registerAveHomeTrustFixture();
 
 describe("home content trust manifest", () => {
+  it.runIf(process.platform === "win32")("waits for the complete async inventory before accepting a home", async () => {
+    const dir = home();
+    put(dir, "AGENTS.md", "# instructions");
+    const verdict = boot(dir);
+    const read = vi.spyOn(pathFacts, "readWindowsBootDacls");
+    try {
+      expect(await evaluateAveHomeTrustAtBootAsync(dir)).toEqual(verdict);
+      expect(read.mock.calls.some(([paths]) => paths.includes(join(dir, "AGENTS.md")))).toBe(true);
+    } finally { read.mockRestore(); }
+  });
+
+  it.runIf(process.platform === "win32")("revalidates the directory for writes without reopening an unrelated settings file", () => {
+    const fixture = bootWindowsHomeDriftFixture(home());
+    const path = configurationAccess.aveHomeTrustManifestPath(fixture.home);
+    const bytes = readFileSync(path, "utf8");
+    const config = dirname(path);
+    const [row] = pathFacts.pinWindowsPaths([config]);
+    const pin = vi.spyOn(pathFacts, "pinWindowsPaths");
+    try {
+      configurationAccess.writeAveHomeTrustManifestSync(fixture.home, bytes);
+      if (row && [...row.ancestors, row].every(item => item.fileSystemName === "NTFS")) {
+        expect(pin.mock.calls.some(([paths]) => paths.length === 1 && paths[0] === config)).toBe(false);
+      }
+      expect(readFileSync(path, "utf8")).toBe(bytes);
+    } finally { pin.mockRestore(); fixture.close(); }
+  });
+
   it("keeps boot confinement tied to covered home documents", () => {
     const dir = home();
     put(dir, "agents.custom.md", "# instructions");
@@ -389,7 +417,7 @@ describe("R4 write admission", () => {
 });
 
 describe.runIf(process.platform === "win32")("direct home input admission", () => {
-  it("reopens verified config handles for each stable mutation and still pins every file afterwards", ({ skip }) => {
+  it("reopens verified config handles for each stable mutation and observes every file afterwards", ({ skip }) => {
     const fixture = bootWindowsHomeDriftFixture(home());
     const config = join(fixture.home, "config");
     const settings = join(config, "settings.json");
@@ -407,6 +435,7 @@ describe.runIf(process.platform === "win32")("direct home input admission", () =
         const pins = vi.spyOn(pathFacts, "pinWindowsPaths");
         const open = configurationHandles.openWindowsConfigurationHandles;
         const close = vi.fn();
+        const observed = vi.spyOn(fileIdentity, "windowsHandleMetadata");
         const handles = vi.spyOn(configurationHandles, "openWindowsConfigurationHandles").mockImplementation(entries => {
           const result = open(entries);
           const held = result.handles;
@@ -418,18 +447,18 @@ describe.runIf(process.platform === "win32")("direct home input admission", () =
             // Another test or process can create a sibling in an ancestor of the protected home.
             mkdirSync(join(dirname(fixture.home), `sibling-${value}`));
             observeDirectoryMutation(config, () => {
-              expect(close).toHaveBeenCalledTimes(value);
-              expect(pins).toHaveBeenCalledTimes(value - 1);
+              expect(close).toHaveBeenCalledTimes(2 * value - 1);
+              expect(pins).not.toHaveBeenCalled();
               writeFileSync(target, String(value));
             });
           }
-          expect(handles).toHaveBeenCalledTimes(2);
-          expect(pins).toHaveBeenCalledTimes(2);
-          for (const [paths, options] of pins.mock.calls) {
-            expect(options).toEqual({ batch: true });
-            expect(paths).toHaveLength(9);
-            expect(paths).toEqual(expect.arrayContaining([settings, policy, configurationAccess.aveHomeTrustManifestPath(fixture.home)]));
+          expect(handles).toHaveBeenCalledTimes(4);
+          expect(close).toHaveBeenCalledTimes(4);
+          expect(pins).not.toHaveBeenCalled();
+          for (const path of [settings, policy, configurationAccess.aveHomeTrustManifestPath(fixture.home)]) {
+            expect(observed.mock.calls.filter(([value]) => value === path)).toHaveLength(2);
           }
+          observed.mockRestore();
 
           // A followed handle can still match if the name became a junction to the original object.
           const read = fileIdentity.windowsHandleMetadata;
@@ -449,11 +478,57 @@ describe.runIf(process.platform === "win32")("direct home input admission", () =
             }
           } finally { metadata.mockRestore(); }
         } finally {
+          observed.mockRestore();
           handles.mockRestore();
           pins.mockRestore();
         }
       })).toBe(true);
       expect(readFileSync(settings, "utf8")).toBe("2");
+    } finally { fixture.close(); }
+  });
+
+  it.for([true, false])("refreshes a replaced configuration file and its sibling after rename (handle clock=%s)", (clock, { skip }) => {
+    const fixture = bootWindowsHomeDriftFixture(home());
+    const config = join(fixture.home, "config");
+    const settings = join(config, "settings.json");
+    const policy = join(config, "policy.json");
+    try {
+      const [directory] = pathFacts.pinWindowsPaths([config]);
+      if (!directory || [...directory.ancestors, directory].some(row => row.fileSystemName !== "NTFS")) {
+        skip("Configuration handles require an NTFS chain");
+      }
+      for (const path of [settings, policy]) writeFileSync(path, "{}");
+      const read = (path: string) => configurationAccess.readAveHomeConfigurationFile(path)?.toString();
+      expect(read(settings)).toBe("{}");
+      expect(read(policy)).toBe("{}");
+      const original = lstatSync(settings, { bigint: true });
+      expect(configurationAccess.tryWithAveHomeConfigurationWrite(settings, target => {
+        const observe = fileIdentity.windowsHandleMetadata;
+        const metadata = vi.spyOn(fileIdentity, "windowsHandleMetadata").mockImplementation((path, requested) =>
+          observe(path, path === policy && !clock ? false : requested));
+        const pins = vi.spyOn(pathFacts, "pinWindowsPaths");
+        const dacls = vi.spyOn(pathFacts, "readWindowsDacls");
+        try {
+          observeDirectoryMutation(config, () => {
+            const temporary = join(config, "settings.pending");
+            writeFileSync(temporary, '{"updated":true}');
+            renameSync(temporary, target);
+          });
+          expect(lstatSync(target, { bigint: true }).ino).not.toBe(original.ino);
+          expect(metadata).toHaveBeenCalledWith(policy, true);
+          if (clock) expect(pins).not.toHaveBeenCalled();
+          else expect(pins.mock.calls.some(([paths, options]) => options?.batch && paths.includes(settings) && paths.includes(policy))).toBe(true);
+          pins.mockClear();
+          expect(read(settings)).toBe('{"updated":true}');
+          expect(read(policy)).toBe("{}");
+          expect(pins).not.toHaveBeenCalled();
+          expect(dacls).not.toHaveBeenCalled();
+        } finally {
+          dacls.mockRestore();
+          pins.mockRestore();
+          metadata.mockRestore();
+        }
+      })).toBe(true);
     } finally { fixture.close(); }
   });
 

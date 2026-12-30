@@ -37,7 +37,7 @@ export async function createTailnetPairedSharingRuntime(
   }
   const secretStore = options.secretStore
     ?? await createHostSecretStore(options.encryption);
-  const actorSecret = ensureTailnetPairedShareActorSecret(secretStore);
+  const actorSecret = await ensureTailnetPairedShareActorSecret(secretStore);
   const getOwnerLogin = options.getOwnerLogin ?? readTailnetOwnerLogin;
   const store = createTailnetPairingShareStore({ ...options.storeOptions, getOwnerActorId: () => {
     const login = authorizer.currentOwnerLogin();

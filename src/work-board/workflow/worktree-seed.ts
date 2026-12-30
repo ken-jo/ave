@@ -80,7 +80,7 @@ export type SourceGit = (args: readonly string[], call?: Parameters<GitRun>[2]) 
 export interface RunIgnoreRules { readonly gitDir: string; readonly excludesFile: string; readonly nameRules: GitNameRules }
 
 export async function runIgnoreRulesIn(git: HostGit, scratch: OwnedDir, nameRules: GitNameRules): Promise<RunIgnoreRules> {
-  scratch.writeFileAtomic("excludes", "");
+  await scratch.writeFileAtomic("excludes", "");
   const repo = scratch.make("rules");
   const made = await git.run(repo.path, ["init", "--quiet", "--template="], { isolated: true, exact: true, requiresFloor: true });
   repo.check();
@@ -245,7 +245,7 @@ export async function seedGitWorktree(
     try {
       check();
       scratch = run.makeTemp(IGNORE_PREFIX);
-      scratch.writeFileAtomic("patterns", `${sanitized.join("\n")}\n`);
+      await scratch.writeFileAtomic("patterns", `${sanitized.join("\n")}\n`);
       const patternFile = join(scratch.path, "patterns");
       const ignored = await read(source.path, [...IGNORED_ARGS, "--exclude-standard"]);
       const matched = await read(source.path, [...IGNORED_ARGS, `--exclude-from=${patternFile}`]);

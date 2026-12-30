@@ -16,7 +16,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { aveHome } from "../shared/ave-home.js";
-import { prepareAppSettingsDirectory, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIfAsync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, contentInventoryAccounted, ledgerSettingsNames, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
@@ -2767,7 +2767,7 @@ export class SettingsService {
             if (recovery.source !== "readable") this.damagedCopy = backup;
             log.warn({ backup }, "Backed up settings for recovery");
           }
-          // No yield from admission to the file write below.
+          // A retry must prove that a previously admitted switch is still authorized.
           const admitted = this.applyAdmittedWrites(batch, snapshot);
           let validatedContent = contentWrites.length > 0;
           for (const stage of contentWrites) validatedContent = stage(snapshot) && validatedContent;
@@ -2790,7 +2790,11 @@ export class SettingsService {
             for (const write of batch) write.validateMarketplaceContent?.();
           });
           else {
-            await this.saveSettings(snapshot, recovery, repair, hold);
+            await this.saveSettings(snapshot, recovery, repair, hold, undefined, false, () => {
+              for (const { admission } of admitted) {
+                if (admission.canCommit() !== true) throw new SettingsWriteRefusedError();
+              }
+            });
             publish();
           }
           if (profile) await profile.release();
@@ -2859,7 +2863,7 @@ export class SettingsService {
 
   private async saveSettings(
     settings: AppSettings, recovery: SettingsRecovery | undefined, identities: ReadonlyMap<string, string | null>,
-    hold: SettingsRecovery["absentLedger"], publish?: () => void, validatedContent = false, validateContent?: () => void,
+    hold: SettingsRecovery["absentLedger"], publish?: () => void, validatedContent = false, validatePublication?: () => void,
   ): Promise<void> {
     const repair = new Map(identities);
     if (!recovery || (repair.size === 0 && hasMarketplaceSelectionData(settings.marketplace))) this.assertSavedSettingsReadable();
@@ -2918,7 +2922,7 @@ export class SettingsService {
         const replaced = replaceContentDocumentIf(this.settingsPath, body,
           () => {
             if (source === undefined || !this.settingsRecoverySourceMatches(sourceBytes)) return false;
-            validateContent?.();
+            validatePublication?.();
             return true;
           }, undefined,
           selectionChanges.length === 0 ? undefined : (identity, stagePath, beforeDiscard) => {
@@ -2935,9 +2939,15 @@ export class SettingsService {
         log.warn({ err: error }, "Settings committed. Durability check failed");
         return;
       }
-    } else {
+    } else if (publish) {
+      // Marketplace publication remains in its synchronous ledger transaction.
       writeAveHomeAuthorityFile(this.settingsPath, body);
       committed();
+    } else {
+      await replaceAveHomeAuthorityFileIfAsync(this.settingsPath, body, () => {
+        validatePublication?.();
+        return true;
+      }, undefined, undefined, committed);
     }
     const cleared = repaired.filter((key) => !hasSettingsRepairIntent(marketplaceLedgerPath(), key));
     if (cleared.length) {

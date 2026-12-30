@@ -5,7 +5,7 @@ import type { SecretStore } from "../../lib/protected-secret-store.js";
 import { readStableRegularFileUtf8 } from "../../lib/stable-regular-file.js";
 import { logPermissionEvent } from "../../lib/permission-log.js";
 import { preparePrivateFileDirectory } from "../../main/storage/feature-namespace.js";
-import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { replaceUtf8FileAtomicIf } from "../../lib/atomic-file.js";
 import { withFileLock } from "../../lib/with-file-lock.js";
 import { canonicalJsonEqual, canonicalStringify } from "../../shared/canonical-json.js";
 import {
@@ -106,11 +106,17 @@ interface LoadedJournalState {
   readonly head: InvocationJournalHead;
 }
 
+type JournalWriter = (path: string, content: string, mode: number, validate?: () => void) => void | Promise<void>;
+
+const writeJournal: JournalWriter = async (path, content, mode, validate) => {
+  await replaceUtf8FileAtomicIf(path, content, () => { validate?.(); return true; }, mode);
+};
+
 export interface DurableHostInvocationStartCasStoreOptions {
   filePath: string;
   executionKey: string;
   checkpointStore: SecretStore;
-  writeFileAtomic?: typeof writeUtf8FileAtomicSync;
+  writeFileAtomic?: JournalWriter;
   now?: () => number;
   maxEntries?: number;
   maxBytes?: number;
@@ -532,7 +538,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
   readonly #headSecret: string;
   readonly #genesisMac: string;
   readonly #checkpointStore: SecretStore;
-  readonly #writeFileAtomic: typeof writeUtf8FileAtomicSync;
+  readonly #writeFileAtomic: JournalWriter;
   #tail: Promise<void> = Promise.resolve();
 
   constructor(options: DurableHostInvocationStartCasStoreOptions) {
@@ -568,7 +574,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
       JOURNAL_GENESIS_DOMAIN,
     );
     this.#checkpointStore = options.checkpointStore;
-    this.#writeFileAtomic = options.writeFileAtomic ?? writeUtf8FileAtomicSync;
+    this.#writeFileAtomic = options.writeFileAtomic ?? writeJournal;
   }
 
   async commitStart(input: {
@@ -578,11 +584,16 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
     expectedInvocationVersion: 0;
     now?: number;
   }): Promise<HostInvocationStartCommit | null> {
-    const now = input.now ?? this.#now();
-    validateHostInvocationStartAuthorization({ ...input, now });
+    const started = this.#now();
+    const now = input.now ?? started;
+    // Include time spent waiting for the file lock, rename retries and checkpoints.
+    const validate = () => validateHostInvocationStartAuthorization({
+      ...input, now: now + Math.max(0, this.#now() - started),
+    });
+    validate();
 
     const committed = await this.#withLock(async () => {
-      const state = this.#loadState();
+      const state = await this.#loadState();
       const snapshot = state.envelope.snapshot;
       const digest = input.authorized.invocationDigest;
       if (snapshot.entries[digest] !== undefined) return null;
@@ -606,14 +617,15 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
         terminal: null,
         updatedAt: now,
       };
-      this.#writeSnapshot(state, makeRoomForInvocation({
+      await this.#writeSnapshot(state, makeRoomForInvocation({
         snapshot,
         invocationDigest: digest,
         entry,
         maxEntries: this.#maxEntries,
         maxBytes: this.#maxBytes,
         now,
-      }));
+      }), validate);
+      validate();
       return { lease, startedInvocationAudit };
     });
 
@@ -631,7 +643,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
     }
 
     const committed = await this.#withLock(async () => {
-      const state = this.#loadState();
+      const state = await this.#loadState();
       const snapshot = state.envelope.snapshot;
       const digest = input.lease.invocationDigest;
       const entry = snapshot.entries[digest];
@@ -648,7 +660,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
         terminal: input.terminal,
         updatedAt: Math.max(entry.updatedAt, entry.lease.startedAt, now),
       };
-      this.#writeSnapshot(state, nextRevision(snapshot, {
+      await this.#writeSnapshot(state, nextRevision(snapshot, {
         ...snapshot.entries,
         [digest]: updated,
       }));
@@ -664,7 +676,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
     }
 
     const recovered = await this.#withLock(async () => {
-      const state = this.#loadState();
+      const state = await this.#loadState();
       const snapshot = state.envelope.snapshot;
       let count = 0;
       const entries = { ...snapshot.entries };
@@ -682,7 +694,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
         };
         count += 1;
       }
-      if (count > 0) this.#writeSnapshot(state, nextRevision(snapshot, entries));
+      if (count > 0) await this.#writeSnapshot(state, nextRevision(snapshot, entries));
       return count;
     });
 
@@ -726,7 +738,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
     return parseHead(raw, this.#headSecret);
   }
 
-  #loadState(): LoadedJournalState {
+  async #loadState(): Promise<LoadedJournalState> {
     const envelope = this.#readEnvelope();
     const checkpoint = this.#readCheckpoint();
     const head = this.#readHead();
@@ -767,8 +779,8 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
           !timingSafeEqualHexDigest(envelope.previousMac, head.journalMac)) {
         throw new Error("invocation journal checkpoint is not anchored to its head");
       }
-      this.#persistEnvelope(envelope);
-      const repairedHead = this.#writeHead(checkpoint);
+      await this.#persistEnvelope(envelope);
+      const repairedHead = await this.#writeHead(checkpoint);
       return { envelope, checkpoint, head: repairedHead };
     }
 
@@ -787,15 +799,15 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
     }
     if (revision === head.journalRevision + 1 &&
         timingSafeEqualHexDigest(envelope.previousMac, head.journalMac)) {
-      this.#persistEnvelope(envelope);
-      const repaired = this.#advanceCheckpoint(checkpoint, envelope);
-      const repairedHead = this.#writeHead(repaired);
+      await this.#persistEnvelope(envelope);
+      const repaired = await this.#advanceCheckpoint(checkpoint, envelope);
+      const repairedHead = await this.#writeHead(repaired);
       return { envelope, checkpoint: repaired, head: repairedHead };
     }
     throw new Error("invocation journal is not anchored to its checkpoint");
   }
 
-  #initializeGenesis(): LoadedJournalState {
+  async #initializeGenesis(): Promise<LoadedJournalState> {
     const snapshot = emptySnapshot();
     if (!snapshotFitsByteLimit(snapshot, this.#maxBytes)) {
       throw new Error("invocation journal size limit exceeded");
@@ -805,20 +817,20 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
       snapshot,
       this.#genesisMac,
     );
-    this.#persistEnvelope(envelope);
-    const checkpoint = this.#writeGenesisCheckpoint(envelope);
-    const head = this.#writeHead(checkpoint);
+    await this.#persistEnvelope(envelope);
+    const checkpoint = await this.#writeGenesisCheckpoint(envelope);
+    const head = await this.#writeHead(checkpoint);
     return { envelope, checkpoint, head };
   }
 
-  #persistEnvelope(envelope: InvocationJournalEnvelope): void {
+  async #persistEnvelope(envelope: InvocationJournalEnvelope, validate?: () => void): Promise<void> {
     const content = canonicalStringify(envelope) + "\n";
     if (!snapshotFitsByteLimit(envelope.snapshot, this.#maxBytes) ||
         Buffer.byteLength(content, "utf8") > this.#maxBytes) {
       throw new Error("invocation journal size limit exceeded");
     }
     try {
-      this.#writeFileAtomic(this.#filePath, content, 0o600);
+      await this.#writeFileAtomic(this.#filePath, content, 0o600, validate);
     } catch (error) {
       if (isRecord(error) && error.committed === true) {
         let persisted: InvocationJournalEnvelope | null;
@@ -829,7 +841,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
         }
         if (persisted !== null && canonicalJsonEqual(persisted, envelope)) {
           // The second atomic replace is the durability barrier; propagate failure before checkpoint advancement.
-          this.#writeFileAtomic(this.#filePath, content, 0o600);
+          await this.#writeFileAtomic(this.#filePath, content, 0o600, validate);
           return;
         }
       }
@@ -837,10 +849,11 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
     }
   }
 
-  #writeSnapshot(
+  async #writeSnapshot(
     previous: LoadedJournalState,
     snapshot: InvocationJournalSnapshot,
-  ): void {
+    validate?: () => void,
+  ): Promise<void> {
     validateSnapshot(snapshot);
     if (snapshot.revision !== previous.envelope.snapshot.revision + 1 ||
         previous.checkpoint.journalRevision !==
@@ -858,14 +871,19 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
       snapshot,
       previous.envelope.mac,
     );
-    this.#persistEnvelope(envelope);
-    const checkpoint = this.#advanceCheckpoint(previous.checkpoint, envelope);
-    this.#writeHead(checkpoint);
+    await this.#persistEnvelope(envelope, validate);
+    const checkpoint = await this.#advanceCheckpoint(previous.checkpoint, envelope);
+    await this.#writeHead(checkpoint);
   }
 
-  #writeGenesisCheckpoint(
+  async #writeCheckpoint(name: string, content: string): Promise<void> {
+    if (this.#checkpointStore.writeAsync) return this.#checkpointStore.writeAsync(name, content);
+    this.#checkpointStore.write(name, content);
+  }
+
+  async #writeGenesisCheckpoint(
     envelope: InvocationJournalEnvelope,
-  ): InvocationJournalCheckpoint {
+  ): Promise<InvocationJournalCheckpoint> {
     if (envelope.snapshot.revision !== 0 ||
         Object.keys(envelope.snapshot.entries).length !== 0 ||
         !timingSafeEqualHexDigest(envelope.previousMac, this.#genesisMac)) {
@@ -879,14 +897,14 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
       journalRevision: 0,
       journalMac: envelope.mac,
     });
-    this.#checkpointStore.write(checkpointName("a"), canonicalStringify(checkpoint));
+    await this.#writeCheckpoint(checkpointName("a"), canonicalStringify(checkpoint));
     return checkpoint;
   }
 
-  #advanceCheckpoint(
+  async #advanceCheckpoint(
     previous: InvocationJournalCheckpoint,
     envelope: InvocationJournalEnvelope,
-  ): InvocationJournalCheckpoint {
+  ): Promise<InvocationJournalCheckpoint> {
     const revision = envelope.snapshot.revision;
     const generation = previous.generation + 1;
     if (!Number.isSafeInteger(generation) ||
@@ -905,13 +923,13 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
       journalRevision: revision,
       journalMac: envelope.mac,
     });
-    this.#checkpointStore.write(checkpointName(slot), canonicalStringify(checkpoint));
+    await this.#writeCheckpoint(checkpointName(slot), canonicalStringify(checkpoint));
     return checkpoint;
   }
 
-  #writeHead(
+  async #writeHead(
     checkpoint: InvocationJournalCheckpoint,
-  ): InvocationJournalHead {
+  ): Promise<InvocationJournalHead> {
     const head = sealHead(this.#headSecret, {
       schemaVersion: HEAD_SCHEMA_VERSION,
       kind: HEAD_KIND,
@@ -919,7 +937,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
       journalRevision: checkpoint.journalRevision,
       journalMac: checkpoint.journalMac,
     });
-    this.#checkpointStore.write(HEAD_NAME, canonicalStringify(head));
+    await this.#writeCheckpoint(HEAD_NAME, canonicalStringify(head));
     return head;
   }
 

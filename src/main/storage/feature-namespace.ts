@@ -8,7 +8,7 @@ import { aveHome, AVE_HOME_PROTECTED_DIRECTORIES } from "../../shared/ave-home.j
 import { readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { createLogger } from "../../lib/logger.js";
-import { assertAtomicWritePhase, commitStagedFile, writeFileAtomic, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFileAsync, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
+import { assertAtomicWritePhase, commitStagedFile, writeFileAtomic, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFileAsync, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { renameWindowsFileThrough } from "../../lib/windows-write-through-rename.js";
 import { platformFor } from "../../shared/platform.js";
@@ -211,22 +211,21 @@ export async function writeFileAtomicAtPathIf(
     if (error === ATOMIC_COMMIT_REFUSED) return false;
     throw error;
   }
-  let committed: boolean;
   let identity: AtomicFileIdentity | undefined;
   const notifyCommit = (): void => {
     if (!didCommit) return;
     if (!identity) throw new Error("Committed file identity is unavailable");
-    didCommit(identity);
+    const published = identity;
+    identity = undefined;
+    didCommit(published);
   };
   try {
-    committed = replaceUtf8FileAtomicSyncIf(filePath, body, canCommit, PRIVATE_FILE_MODE,
-      didCommit && (staged => { identity = staged; }));
+    return await replaceUtf8FileAtomicIf(filePath, body, canCommit, PRIVATE_FILE_MODE,
+      didCommit && (staged => { identity = staged; }), didCommit && notifyCommit);
   } catch (error) {
-    if (isCommittedAtomicWriteError(error)) notifyCommit();
+    if (identity && isCommittedAtomicWriteError(error)) notifyCommit();
     throw error;
   }
-  if (committed) notifyCommit();
-  return committed;
 }
 
 /** @authorityBoundary */

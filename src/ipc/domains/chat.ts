@@ -2855,19 +2855,19 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!starredStore) return [];
     return starredStore.list();
   });
-  handleCall(CHANNELS.starred.add, ["entry"], ({ entry }: { entry?: { sessionId?: string; messageIndex: number; role: string; text: string } }) => {
+  handleCall(CHANNELS.starred.add, ["entry"], async ({ entry }: { entry?: { sessionId?: string; messageIndex: number; role: string; text: string } }) => {
     if (!starredStore) return { ok: false, error: "no-starred-store" };
     if (typeof entry?.messageIndex !== "number" || entry.messageIndex < -1) return { ok: false, error: "invalid-index" };
     if (typeof entry?.text !== "string") return { ok: false, error: "invalid-text" };
     const sessionId = entry.sessionId ?? conversationLoop.getSessionId();
-    const record = starredStore.add({ sessionId, messageIndex: entry.messageIndex, role: entry.role, text: entry.text });
+    const record = await starredStore.add({ sessionId, messageIndex: entry.messageIndex, role: entry.role, text: entry.text });
     return { ok: true, entry: record };
   });
-  handleCall(CHANNELS.starred.remove, ["opts"], ({ opts }: { opts?: { id?: string; sessionId?: string; messageIndex?: number } }) => {
+  handleCall(CHANNELS.starred.remove, ["opts"], async ({ opts }: { opts?: { id?: string; sessionId?: string; messageIndex?: number } }) => {
     if (!starredStore) return { ok: false, error: "no-starred-store" };
-    if (opts?.id) return { ok: starredStore.remove(opts.id) };
+    if (opts?.id) return { ok: await starredStore.remove(opts.id) };
     if (opts?.sessionId && typeof opts.messageIndex === "number") {
-      return { ok: starredStore.removeBySessionAndIndex(opts.sessionId, opts.messageIndex) };
+      return { ok: await starredStore.removeBySessionAndIndex(opts.sessionId, opts.messageIndex) };
     }
     return { ok: false, error: "invalid-args" };
   });

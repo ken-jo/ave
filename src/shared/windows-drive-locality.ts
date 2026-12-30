@@ -1,9 +1,11 @@
+import { execFile } from "node:child_process";
+import { raceWithAbort } from "./abortable-deadline.js";
 import {
   isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable,
-  windowsPathKindHelperUnavailable, withWindowsPathKindHelper,
+  windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync,
 } from "../main/windows-paths/path-kind-launcher.js";
 import {
-  readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveSessionEntry,
+  inspectWindowsDriveSession, readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveSessionEntry,
 } from "./windows-boot-path-facts.js";
 import type { WindowsBootPathFactsFailure } from "./windows-paths/protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -87,6 +89,57 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
   }
 }
 
+function isLocalMapping(mapping: string): boolean {
+  return /^\\Device\\(?:HarddiskVolume|CdRom|Floppy)\d+$/iu.test(mapping);
+}
+
+function inspectOneShot(helper: string, drive: string, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    execFile(helper, [drive], { encoding: "buffer", windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs, signal },
+      (error, stdout) => {
+        if (error) {
+          if (error.code === EXIT_NO_MAPPING) resolve(false);
+          else reject(error);
+          return;
+        }
+        try { resolve(isLocalMapping(decodeMapping(stdout, drive, 0))); }
+        catch (failure) { reject(failure); }
+      });
+  });
+}
+
+/** Verified read planning only. A synchronous authorization decision never consumes this result. */
+export async function inspectLocalWindowsDrive(drive: string, caller?: AbortSignal): Promise<boolean> {
+  caller?.throwIfAborted();
+  if (!/^[A-Z]:$/u.test(drive)) return false;
+  if (query !== queryWithHelper) return queryDriveIdentity(drive).local;
+  const timeout = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs);
+  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
+  const inspection = runWindowsNative(() => withWindowsPathKindHelperAsync(async (helper, identify) => {
+    signal.throwIfAborted();
+    const entry = windowsDriveSessionEntry();
+    let image: string | undefined;
+    if (entry) {
+      try { image = identify?.(); }
+      catch { /* An independently verified one-shot can use the locked image. */ }
+    }
+    let fault: WindowsBootPathFactsFailure["kind"] | undefined;
+    if (entry && image) {
+      const result = await inspectWindowsDriveSession(entry, helper, image, drive, WARM_DRIVE_REQUEST_MS, signal);
+      signal.throwIfAborted();
+      if (result.kind === "facts") return isLocalMapping(decodeMapping(result.bytes, drive, 0));
+      if (result.kind === "native-refusal") return false;
+      if (result.kind !== "identity-changed" && result.kind !== "retired" && result.kind !== "not-ready") {
+        fault = result.kind;
+      }
+    }
+    const local = await inspectOneShot(helper, drive, signal);
+    if (fault !== undefined) recordDiscardedWindowsDriveFault(fault);
+    return local;
+  }, signal, undefined, "overlap-idle"));
+  return raceWithAbort(inspection, signal);
+}
+
 function decodeMapping(stdout: Uint8Array, drive: string, status: number | null): string {
   const mapping = decodeWindowsNativeReply(stdout).replace(/\r?\n$/u, "");
   if (status !== 0 || mapping.length === 0 || /[\r\n]/u.test(mapping)) throw new Error(`The Windows drive classifier gave no mapping for ${drive}`);
@@ -118,7 +171,7 @@ export function queryDriveIdentity(drive: string, resourcePath?: string): DriveI
     return { local: false, root: opaque, absent: false, unavailable: error as Error };
   }
   if (mapping === null) return { local: false, root: opaque, absent: true };
-  if (/^\\Device\\(?:HarddiskVolume|CdRom|Floppy)\d+$/iu.test(mapping)) return { local: true };
+  if (isLocalMapping(mapping)) return { local: true };
   const [, unc] = /^\\\?\?\\UNC\\(.+)$/isu.exec(mapping) ?? [];
   if (unc !== undefined) return { local: false, root: `\\\\${unc}`, absent: false };
   // `;Z:0000…` and `;LanmanRedirector` are the redirector's own prefixes; the server and share follow them.

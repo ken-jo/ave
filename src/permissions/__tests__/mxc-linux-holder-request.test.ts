@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareBirthTimeProbe } from "../../lib/file-identity.js";
 
 const floors = vi.hoisted(() => ({ root: "", home: "" }));
 vi.mock("../os-sandbox.js", async (importOriginal) => ({
@@ -29,7 +30,8 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
   // The production shape: one process's root under the shared parent, which is the floor every launch denies.
   let runtimeParent: string;
   let runtimeRoot: string;
-  beforeEach(() => {
+  beforeEach(async () => {
+    await prepareBirthTimeProbe();
     floors.root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-holder-request-")));
     home = join(floors.root, "home");
     floors.home = home;

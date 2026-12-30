@@ -249,7 +249,7 @@ async function startTrustedWindowsExtension<T>(
         },
       );
     }
-    const key = windowsExtensionFingerprintKey(await services.secrets());
+    const key = await windowsExtensionFingerprintKey(await services.secrets());
     const [{ trustedStartCard, prepareWindowsDefinition }] = await Promise.all([
       import("./windows-extension-definition.js"), prepareWindowsExtensionTrustStorage(),
     ]);

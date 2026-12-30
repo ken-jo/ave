@@ -384,9 +384,9 @@ it('returns the graph committed before resolved scope options change', async () 
   const previous = await readFile(path, 'utf8');
 
   note.content = 'Replacement';
-  const replace = atomicFile.replaceUtf8FileAtomicSyncIf;
-  const rename = vi.spyOn(atomicFile, 'replaceUtf8FileAtomicSyncIf').mockImplementationOnce((...args) => {
-    const committed = replace(...args);
+  const replace = atomicFile.replaceUtf8FileAtomicIf;
+  const rename = vi.spyOn(atomicFile, 'replaceUtf8FileAtomicIf').mockImplementationOnce(async (...args) => {
+    const committed = await replace(...args);
     if (committed) projectName = 'project (additional)';
     return committed;
   });

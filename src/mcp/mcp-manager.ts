@@ -2744,7 +2744,13 @@ export class McpManager {
       const identity = bundledAccessIdentity(projection);
       const access = prepareMcpAccess(change.access, identity, identity, "", readMcpAccess(previous ?? null));
       this.admitConfigEffect();
-      trust.setAccess(projection, JSON.stringify(access));
+      await trust.setAccess(projection, JSON.stringify(access), () => {
+        requireLocalOwner(owner);
+        this.admitConfigEffect();
+        return review.current?.() !== false && trust.isApproved(projection) && trust.access(projection) === previous
+          && fingerprint === bundledAccessFingerprint(projection)
+          && this.governance.isRuntimeApprovalAdmitted(projection.approval);
+      });
       await this.disconnectBundledServer(projection.serverId);
       const route = stdioRoute(true, false);
       if (route === "restart" || route === "checking") return { connected: false, pending: route };

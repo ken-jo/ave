@@ -63,7 +63,7 @@ it.each([
         return remove(name, id);
       };
     }, async (_git, _staged, publishIndex) => {
-      publishIndex(() => {
+      await publishIndex(() => {
         if (stop === "before-record") process.exit(42);
         publishedIndexWasLive = readFileSync(join(admin, "index")).equals(replacementBytes);
         throw new Error("The seal record could not be written");

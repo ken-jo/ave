@@ -146,6 +146,25 @@ describe("transcript window", () => {
     expect(tree.top(33)).toBe(33 * 300 + 100.5);
   });
 
+  it("mounts the painted margin at rest and extends only the moving edge without losing the anchor", () => {
+    const tree = new TranscriptHeights();
+    tree.resize(100);
+    for (let i = 0; i < 100; i++) tree.measure(i, 100);
+    const top = tree.top(40);
+    for (const ahead of [300, 150]) {
+      const idle = tree.range(top, 900, 0, 0, undefined, ahead);
+      expect(tree.top(idle.first)).toBeLessThanOrEqual(top - ahead);
+      expect(tree.top(idle.end)).toBeGreaterThanOrEqual(top + 900 + ahead);
+      expect(idle.end - idle.first).toBeLessThanOrEqual(16);
+      const up = tree.range(top, 900, 0, -2, undefined, ahead);
+      const down = tree.range(top, 900, 0, 2, undefined, ahead);
+      expect(up).toMatchObject({ first: 22, end: idle.end });
+      expect(down).toMatchObject({ first: idle.first, end: 68 });
+      expect(tree.range(top, 900, 0, 0, 27, ahead).first).toBe(27);
+      expect(tree.range(top, 900, 0, 0, 72, ahead).end).toBe(73);
+    }
+  });
+
   it("keeps strict schedule ties and skips timestamps inside consumed work", () => {
     const turns = [
       makeTurn(0, [{ kind: "user", text: "start", createdAt: 100 }, { kind: "reasoning", text: "work" },
@@ -870,6 +889,22 @@ describe("transcript window", () => {
         }).filter(({ rect }) => rect.bottom > 0 && rect.top < 640),
       };
     }
+
+    it("releases the extra rows after a flick without replacing or moving the visible rows", () => {
+      const { host, around, scrollTo, settle, visible } = mountRows(rows(600), () => 120);
+      around(300);
+      scrollTo(host.scrollTop + 3200);
+      settle();
+      const moving = host.querySelectorAll("[data-window-turn]").length;
+      const before = visible();
+      expect(before.length).toBeGreaterThan(0);
+      fireEvent(host, new Event("scrollend"));
+      settle();
+      expect(host.querySelectorAll("[data-window-turn]").length).toBeLessThan(moving);
+      const after = visible();
+      expect(after.map(item => item.rect.top)).toEqual(before.map(item => item.rect.top));
+      before.forEach((item, i) => { expect(after[i]?.row).toBe(item.row); });
+    });
 
     it.each(["updated", "replaced"])("keeps the scroll position when the anchored text node is %s", change => {
       const entries = [user("long response")];

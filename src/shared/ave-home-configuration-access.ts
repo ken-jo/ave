@@ -1,3 +1,4 @@
+import { check, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { withWindowsDesktopPathFacts } from "./windows-boot-path-facts.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -5,10 +6,10 @@ import { sameFileIdentity } from "../lib/file-identity.js";
 import { createSerialQueue, type SerialQueue } from "../lib/with-file-lock.js";
 import { withDirectoryMutationObserver } from "../lib/directory-mutation-observer.js";
 import { assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError, configurationHomeForFile, isAveHomeConfigurationAuthorityAbsent, isAveHomeConfigurationRefused, verifyAveHomeConfiguration } from "./ave-home.js";
-import { assertBoundAtomicWrite, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { assertBoundAtomicWrite, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { bindAveHomeAuthority } from "./ave-home-authority.js";
 import { isWindowsHomeRootSafe } from "./windows-home-boundary.js";
-import { admitWindowsReparse, isOwnerOnlyDacl, pinWindowsPaths, readWindowsDacls, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts, type WindowsPathFacts } from "./windows-path-facts.js";
+import { admitWindowsReparse, isOwnerOnlyDacl, pinWindowsBootPaths, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts, type WindowsPathFacts } from "./windows-path-facts.js";
 import { windowsHandleMetadata } from "./verified-file-identity.js";
 import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, type WindowsConfigurationHandles } from "./windows-configuration-handles.js";
 
@@ -60,8 +61,28 @@ function verifyWriteBoundary(home: string, path: string): void {
   const refused = isAveHomeConfigurationRefused(home);
   if (refused && isAveHomeConfigurationAuthorityAbsent(home)) throw new AveHomeConfigurationRefusedWriteError(resolveConfigurationFile(path));
   if (process.platform === "win32") {
-    try { windowsReadBoundary(resolveConfigurationFile(join(home, "settings.json")), { present: false }).handles?.close(); }
-    catch (error) {
+    try {
+      const target = resolveConfigurationFile(join(home, "settings.json"));
+      const config = join(home, AVE_HOME_CONFIGURATION_DIRECTORY);
+      // Writes require a fresh directory proof. The existence or contents of settings.json are irrelevant.
+      if (!refused && dirname(target) === config) {
+        const known = [...windowsReadCertificates.values()].filter(item => item.root === home && item.directory === config);
+        if (verifyMutationBoundary(config, known, "before")) return;
+      }
+      const boundary = runChecksSync(windowsReadBoundary(target, { present: false }));
+      boundary.handles?.close();
+      // A protected boundary already proved this exact config directory exists and is not a link.
+      if (boundary.protectedDirectory && boundary.directory === config && boundary.root === home) {
+        if (!refused && boundary.cacheable) {
+          // A write to a sibling of config can stale every certificate at once. Bind the same
+          // newly verified DACLs to their files only if the names, chain and both clocks still match.
+          const stale = [...windowsReadCertificates.values()].filter(item =>
+            item.root === home && item.directory === config && item.identity !== boundary.identity);
+          if (stale.length) verifyMutationBoundary(config, [boundary, ...stale], "refresh");
+        }
+        return;
+      }
+    } catch (error) {
       if (!refused) assertAveHomeRootWritable(home, path);
       if (error instanceof AveHomeConfigurationUntrustedError) throw error;
       throw new AveHomeConfigurationUntrustedError(home, (error as Error).message);
@@ -83,14 +104,20 @@ function withConfigurationEffects<T>(home: string, path: string, callback: (path
 }
 
 /** Write inside the owning configuration queue and its bound atomic effect. */
-export function writeOwnerConfigurationFile(path: string, content: string, mode: number): void {
-  assertBoundAtomicWrite(path);
-  writeUtf8FileAtomicSync(path, content, mode);
+export async function writeOwnerConfigurationFile(path: string, content: string, mode: number): Promise<void> {
+  await replaceOwnerConfigurationFileIf(path, content, () => true, mode);
 }
 
-export function replaceOwnerConfigurationFileIf(path: string, content: string, current: () => boolean, mode: number): boolean {
+export function replaceOwnerConfigurationFileIf(path: string, content: string, current: () => boolean, mode: number): Promise<boolean> {
   assertBoundAtomicWrite(path);
-  return replaceUtf8FileAtomicSyncIf(path, content, current, mode);
+  let retry = false;
+  return replaceUtf8FileAtomicIf(path, content, () => {
+    assertOwner();
+    // The queue verified the initial boundary. A lock delay allows it to change.
+    if (retry) verifyWriteBoundary(writeHome(path), path);
+    retry = true;
+    return current();
+  }, mode);
 }
 
 export function withAveHomeConfigurationMigration<T>(home: string, callback: () => T): T {
@@ -143,13 +170,13 @@ export function aveHomeTrustManifestPath(home: string): string {
  * The trust manifest's bytes, read on the verified `config/` boundary; undefined when the home is refused, has not committed
  * `config/` (a manifest in an uncommitted `config/` is never adopted, R3), or has no manifest yet.
  */
-export function readAveHomeTrustManifestBytes(home: string): Buffer | undefined {
+export function* readAveHomeTrustManifestBytes(home: string): Checks<Buffer | undefined> {
   const path = aveHomeTrustManifestPath(home);
   try {
     if (isAveHomeConfigurationRefused(home)) return undefined;
     if (aveHomeConfigurationDirectory(home) !== dirname(path)) return undefined;
-    if (!configurationEntryExists(path)) return undefined;
-    return readOpenedFile(path, { present: false });
+    if (!(yield* entryChecks(path))) return undefined;
+    return yield* readOpenedFile(path, { present: false });
   } catch (error) {
     if (error instanceof AveHomeConfigurationUntrustedError) throw error;
     throw new AveHomeConfigurationUntrustedError(path, (error as Error).message);
@@ -169,7 +196,10 @@ export function writeAveHomeTrustManifestSync(home: string, content: string): vo
   let active = true;
   try {
     withDirectoryMutationObserver((directory) => active ? observeOwnerDirectoryMutation(directory) : () => {},
-      () => withConfigurationEffects(home, path, (filePath) => writeOwnerConfigurationFile(filePath, content, 0o600)));
+      () => withConfigurationEffects(home, path, (filePath) => {
+        assertBoundAtomicWrite(filePath);
+        writeUtf8FileAtomicSync(filePath, content, 0o600);
+      }));
   } finally { active = false; }
 }
 
@@ -190,9 +220,21 @@ interface WindowsReadBoundary {
 
 const windowsReadCertificates = new Map<string, WindowsReadBoundary>();
 
+function configurationPins(paths: readonly string[]) {
+  return check(() => withWindowsDesktopPathFacts(() => pinWindowsPaths(paths)), () => pinWindowsBootPaths(paths));
+}
+
+function configurationDacls(paths: readonly string[]) {
+  return check(() => withWindowsDesktopPathFacts(() => readWindowsDacls(paths)), () => readWindowsBootDacls(paths));
+}
+
 function configurationEntryExists(path: string, pinned?: { row?: WindowsPathFacts }): boolean {
+  return runChecksSync(entryChecks(path, pinned));
+}
+
+function* entryChecks(path: string, pinned?: { row?: WindowsPathFacts }): Checks<boolean> {
   if (process.platform === "win32") {
-    const row = withWindowsDesktopPathFacts(() => pinWindowsPaths([path]))[0]!;
+    const row = (yield* configurationPins([path]))[0]!;
     if (!admitWindowsReparse(row, "evidence")) throw new Error("Configuration path is a link or is unverified");
     if (pinned !== undefined) pinned.row = row;
     return row.exists === true;
@@ -282,7 +324,7 @@ function verifiedDacls(rows: readonly WindowsDaclFacts[], verifyHome: boolean, p
  * into userData while boot reads ave-secrets.json there); a directory with no asserted DACL is its object identity alone. Only the DACL at
  * re-capture counts: ChangeTime is no continuity guarantee, so a DACL weakened and restored in between is not detected.
  */
-function windowsBoundaryHolds(boundary: WindowsReadBoundary, rows: readonly WindowsPathFacts[]): boolean {
+function* windowsBoundaryHolds(boundary: WindowsReadBoundary, rows: readonly WindowsPathFacts[]): Checks<boolean> {
   const objects = windowsBoundaryObjects(boundary);
   const sameObjects = (current: readonly WindowsPathFacts[]) =>
     windowsBoundaryObjects({ protectedDirectory: boundary.protectedDirectory, identity: windowsBoundarySnapshot(boundary, current).identity }) === objects;
@@ -290,7 +332,7 @@ function windowsBoundaryHolds(boundary: WindowsReadBoundary, rows: readonly Wind
   const moved = boundary.verifiedDacls.some((dacl, index) => dacl !== null && rows[index]!.changeTime !== boundary.directories[index]!.changeTime);
   if (!moved) return true;
   // The DACL walk holds each component's handle through capture, so its rows name the objects these DACLs belong to.
-  const fresh = withWindowsDesktopPathFacts(() => readWindowsDacls([boundary.root, boundary.directory]));
+  const fresh = yield* configurationDacls([boundary.root, boundary.directory]);
   if (!sameObjects(fresh) || !boundary.verifiedDacls.every((dacl, index) => dacl === null || dacl === windowsDaclDigest(fresh[index]!.dacl))) return false;
   // The same objects with the same DACLs: these facts are the new baseline the certificate's handles compare against.
   boundary.directories = fresh.slice(0, 2);
@@ -325,7 +367,7 @@ function windowsBoundaryObjects(boundary: Pick<WindowsReadBoundary, "identity" |
 function reverifyStaleBoundary(stale: WindowsReadBoundary, directory: string): WindowsReadBoundary {
   windowsReadCertificates.delete(stale.key);
   let fresh: WindowsReadBoundary;
-  try { fresh = windowsReadBoundary(stale.path, { present: false }); }
+  try { fresh = runChecksSync(windowsReadBoundary(stale.path, { present: false })); }
   catch (error) {
     throw new AveHomeConfigurationUntrustedError(directory, `Configuration boundary changed before owner mutation: ${(error as Error).message}`);
   }
@@ -341,11 +383,12 @@ function reverifyStaleBoundary(stale: WindowsReadBoundary, directory: string): W
 // A fresh NTFS handle chain can attest to every agreeing certificate of the direct config child.
 // Only the root and config DACLs are certified. Ancestors bind names to objects, so sibling writes
 // need not invalidate them. Unsupported or inconsistent evidence takes the full native path.
-function matchesMutationBoundary(directory: string, boundaries: readonly WindowsReadBoundary[]): boolean {
+function verifyMutationBoundary(directory: string, boundaries: readonly WindowsReadBoundary[], phase: "before" | "after" | "refresh"): boolean {
   const first = boundaries[0];
   if (!first || join(first.root, AVE_HOME_CONFIGURATION_DIRECTORY) !== directory
       || boundaries.some(item => !item.protectedDirectory || item.root !== first.root || item.directory !== directory
-        || item.identity !== first.identity || item.verifiedDacls.includes(null))) return false;
+        || item.verifiedDacls.includes(null) || item.verifiedDacls.some((acl, i) => acl !== first.verifiedDacls[i])
+        || (phase === "refresh" ? windowsBoundaryObjects(item) !== windowsBoundaryObjects(first) : item.identity !== first.identity))) return false;
   const [root, config] = first.directories;
   if (!root || !config) return false;
   let path = directory;
@@ -354,17 +397,47 @@ function matchesMutationBoundary(directory: string, boundaries: readonly Windows
     return { path, facts, changeTimeRequired: facts === root };
   });
   if (dirname(path) !== path) return false;
-  entries.reverse().push({ path: directory, facts: config, changeTimeRequired: true });
+  entries.reverse().push({ path: directory, facts: config, changeTimeRequired: phase !== "after" });
   const { handles } = openWindowsConfigurationHandles(entries);
   if (!handles) return false;
   try {
     // The retained descriptors can follow a junction. Independently inspect each requested name
     // without following it, including any reparse tag that a directory stat cannot identify.
-    return entries.every(({ path, facts }) => {
+    const namesMatch = () => entries.every(({ path, facts }) => {
       const named = windowsHandleMetadata(path);
       return named !== undefined && (named.attributes & 0x410) === 0x10
         && named.volumeSerial === facts.volumeSerial && named.fileId === facts.fileId;
     });
+    if (!namesMatch()) return false;
+    if (phase === "before") return true;
+    // Only after an owner mutation may the config clock advance. Keep the verified
+    // chain open across every no-follow file observation and prove the directory again at the end.
+    const fd = handles.descriptors.at(-1);
+    if (fd === undefined || config.volumeSerialNumber === null) return false;
+    const clock = fstatSync(fd, { bigint: true }).ctimeNs;
+    if (clock <= 0n) return false;
+    const files: WindowsPathFacts[] = [];
+    for (const { path, file } of boundaries) {
+      if (!file.exists || file.directory || !admitWindowsReparse(file, "evidence")
+          || file.fileSystemName !== "NTFS" || dirname(path) !== directory) return false;
+      const named = windowsHandleMetadata(path, true);
+      if (!named?.changeTime || BigInt(named.changeTime) === 0n || (named.attributes & 0x410) !== 0
+          || !named.ino || named.dev !== BigInt(config.volumeSerialNumber) || named.volumeSerial !== config.volumeSerial) return false;
+      // The chain and regular-file type are unchanged. A replacement needs all fresh object fields.
+      files.push({ ...file, fileId: named.fileId, fileIndex: `0x${named.ino.toString(16).padStart(16, "0")}`,
+        attributes: named.attributes, changeTime: named.changeTime });
+    }
+    if (!handles.matches() || !namesMatch() || fstatSync(fd, { bigint: true }).ctimeNs !== clock) return false;
+    const changeTime = `0x${(clock / 100n + FILETIME_UNIX_EPOCH).toString(16).padStart(16, "0")}`;
+    for (const [index, boundary] of boundaries.entries()) {
+      const file = files[index];
+      if (!file) throw new Error("Incomplete configuration boundary observations");
+      const directories = [root, { ...config, changeTime }];
+      boundary.identity = windowsBoundarySnapshot(boundary, directories).identity;
+      boundary.directories = directories;
+      boundary.file = file;
+    }
+    return true;
   } finally { handles.close(); }
 }
 
@@ -375,7 +448,7 @@ function observeOwnerDirectoryMutation(directory: string): () => void {
   const affected = [...windowsReadCertificates.values()].filter((boundary) =>
     homeKey(boundary.root) === key || (boundary.protectedDirectory && homeKey(boundary.directory) === key));
   if (!affected.length) return () => {};
-  const beforePins = matchesMutationBoundary(directory, affected) ? undefined : mutationPins(affected, "before");
+  const beforePins = verifyMutationBoundary(directory, affected, "before") ? undefined : mutationPins(affected, "before");
   const snapshots = affected.map((certified, index) => {
     const stale = beforePins && windowsBoundarySnapshot(certified, beforePins(index)).identity !== certified.identity;
     const boundary = stale ? reverifyStaleBoundary(certified, directory) : certified;
@@ -383,7 +456,9 @@ function observeOwnerDirectoryMutation(directory: string): () => void {
   });
   return () => {
     try {
-      const afterPins = mutationPins(snapshots.map(({ boundary }) => boundary), "after");
+      const current = snapshots.map(({ boundary }) => boundary);
+      if (!beforePins && verifyMutationBoundary(directory, current, "after")) return;
+      const afterPins = mutationPins(current, "after");
       for (const [index, { boundary, before }] of snapshots.entries()) {
         const rows = afterPins(index);
         const snapshot = windowsBoundarySnapshot(boundary, rows);
@@ -407,7 +482,7 @@ function observeOwnerDirectoryMutation(directory: string): () => void {
   };
 }
 
-function windowsReadBoundary(path: string, seen: { present: boolean }): WindowsReadBoundary {
+function* windowsReadBoundary(path: string, seen: { present: boolean }): Checks<WindowsReadBoundary> {
   const home = configurationHomeForFile(path);
   const protectedDirectory = home !== undefined && homeKey(dirname(path)) === homeKey(join(home, "config"));
   const directory = dirname(path);
@@ -425,7 +500,7 @@ function windowsReadBoundary(path: string, seen: { present: boolean }): WindowsR
     if (handles !== undefined) return { ...cached, handles };
   }
   const paths = [root, directory, path];
-  const rows = withWindowsDesktopPathFacts(() => readWindowsDacls(paths));
+  const rows = yield* configurationDacls(paths);
   const snapshot = windowsBoundarySnapshot({ protectedDirectory }, rows);
   const boundary: WindowsReadBoundary = {
     key, ...snapshot, root, directory, protectedDirectory, path, directories: rows.slice(0, 2), file: rows[2]!,
@@ -441,7 +516,7 @@ function windowsReadBoundary(path: string, seen: { present: boolean }): WindowsR
   if (protectedDirectory && (!directoryFacts!.dacl?.protected || !isOwnerOnlyDacl({
     ownerSid: directoryFacts!.dacl.owner, elevated: directoryFacts!.elevated, rules: windowsOwnerRules(directoryFacts!.dacl),
   }, directoryFacts!.currentUserSid))) throw new Error("Configuration boundary protection is unverified");
-  if (!windowsBoundaryHolds(boundary, withWindowsDesktopPathFacts(() => pinWindowsPaths([root, directory])))) throw new Error("Configuration boundary changed during verification");
+  if (!(yield* windowsBoundaryHolds(boundary, yield* configurationPins([root, directory])))) throw new Error("Configuration boundary changed during verification");
   boundary.file = rows[2]!;
   if (boundary.cacheable) windowsReadCertificates.set(key, boundary);
   return boundary;
@@ -458,11 +533,11 @@ function readConfigurationDescriptor(descriptor: number, size: number): Buffer {
   return bytes.subarray(0, filled);
 }
 
-function readOpenedFile(path: string, seen: { present: boolean }): Buffer | undefined {
+function* readOpenedFile(path: string, seen: { present: boolean }): Checks<Buffer | undefined> {
   let descriptor: number | undefined;
   let boundary: WindowsReadBoundary | undefined;
   try {
-    boundary = process.platform === "win32" ? windowsReadBoundary(path, seen) : undefined;
+    boundary = process.platform === "win32" ? yield* windowsReadBoundary(path, seen) : undefined;
     const before = boundary === undefined ? lstatSync(path, { bigint: true }) : undefined;
     if (boundary !== undefined) {
       if (!admitWindowsReparse(boundary.file, "evidence")) throw new Error("Configuration is not a regular file");
@@ -494,11 +569,11 @@ function readOpenedFile(path: string, seen: { present: boolean }): Buffer | unde
       }
     } else if (boundary !== undefined) {
       const { root, directory } = boundary;
-      const rows = withWindowsDesktopPathFacts(() => pinWindowsPaths([root, directory, path]));
+      const rows = yield* configurationPins([root, directory, path]);
       const current = rows[2]!;
       if (!admitWindowsReparse(current, "evidence") || current.exists !== true || current.directory
         || windowsObjectKey(current) !== windowsObjectKey(boundary.file) || current.changeTime !== boundary.file.changeTime
-        || !windowsBoundaryHolds(boundary, rows)) {
+        || !(yield* windowsBoundaryHolds(boundary, rows))) {
         windowsReadCertificates.delete(boundary.key);
         throw new Error("Configuration boundary changed during read");
       }
@@ -510,7 +585,7 @@ function readOpenedFile(path: string, seen: { present: boolean }): Buffer | unde
       boundary.handles.close();
       boundary.handles = undefined;
       descriptor = undefined;
-      return readOpenedFile(path, seen);
+      return yield* readOpenedFile(path, seen);
     }
     // A boundary check that threw (a reparse row, a failed DACL walk) must not leave its certificate cached.
     if (boundary !== undefined) windowsReadCertificates.delete(boundary.key);
@@ -575,7 +650,7 @@ function readConfigurationBytes(path: string, home: string | undefined, absence?
       if (absence !== undefined) absence.row = undefined;
       const present = hasCertificate || configurationEntryExists(target, absence);
       seen.present ||= present && !hasCertificate;
-      const bytes = present ? readOpenedFile(target, seen) : undefined;
+      const bytes = present ? runChecksSync(readOpenedFile(target, seen)) : undefined;
       if (bytes !== undefined) return bytes;
     }
     if (seen.present || (home !== undefined && aveHomeConfigurationDirectory(home) !== resolve(home))) {

@@ -94,7 +94,7 @@ import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing
 import { getAveAppVersion } from "./shared/app-version.js";
 import { ensureAveHomePrivateAtBoot, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeWriteCheckFailureReporter, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
 import { migrateAveHomeConfigurationAtBoot } from "./shared/ave-home-configuration.js";
-import { evaluateAveHomeTrustAtBoot, finishAveHomeInheritanceScan } from "./shared/ave-home-trust.js";
+import { evaluateAveHomeTrustAtBootAsync, finishAveHomeInheritanceScan } from "./shared/ave-home-trust.js";
 import { isAveHomeConfigurationOwner } from "./shared/ave-home-configuration-access.js";
 import { ensureAveScratchDir, removeAveScratchDirIfEmpty } from "./shared/ave-scratch.js";
 import {
@@ -256,7 +256,7 @@ export async function bootstrap(
   if (homePrivacy.enforcement === "none") setAveHomeConfigurationRefusedAtBoot(homePrivacy.home);
   for (const diagnostic of configurationDiagnostics) log.warn(`boot: ${diagnostic}`);
   // Before any loader or boot-time writer: which home inputs Ave can vouch for this run. A pending verdict forces confinement.
-  const homeTrust = evaluateAveHomeTrustAtBoot(homePrivacy.home, homePrivacy.enforcement === "win32-dacl" ? homePrivacy.staleScan : undefined);
+  const homeTrust = await evaluateAveHomeTrustAtBootAsync(homePrivacy.home, homePrivacy.enforcement === "win32-dacl" ? homePrivacy.staleScan : undefined);
   recordBootPhase("home-trust");
 
   // The application-owned scratch directory the agent may stage work in

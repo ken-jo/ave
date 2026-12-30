@@ -524,8 +524,8 @@ describe('memory graph publication', () => {
     const f = await fixture();
     const registry = new BuildRegistry();
     const host = new MemoryMapHost({ registry, namespace: f.namespace, refreshLocalAdmission: allowLocal, validatedModelPath, runWorker: f.runWorker });
-    const atomicReplace = atomicFile.replaceUtf8FileAtomicSyncIf;
-    const replace = vi.spyOn(atomicFile, 'replaceUtf8FileAtomicSyncIf').mockImplementationOnce((path, body, canCommit, ...options) =>
+    const atomicReplace = atomicFile.replaceUtf8FileAtomicIf;
+    const replace = vi.spyOn(atomicFile, 'replaceUtf8FileAtomicIf').mockImplementationOnce((path, body, canCommit, ...options) =>
       atomicReplace(path, body, () => {
         const allowed = canCommit();
         queueMicrotask(() => registry.stopCurrent('user'));
@@ -584,7 +584,7 @@ describe('memory graph publication', () => {
       return undefined;
     });
     const chmod = vi.spyOn(fs, 'chmod');
-    const stage = vi.spyOn(atomicFile, 'replaceUtf8FileAtomicSyncIf');
+    const stage = vi.spyOn(atomicFile, 'replaceUtf8FileAtomicIf');
     try {
       const building = host.build(() => f.catalog);
       await preparing.promise;

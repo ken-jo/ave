@@ -130,6 +130,8 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
     } catch {
       stopped = true;
       Atomics.compareExchange(state, 0, starting, startupFailed);
+    } finally {
+      Atomics.notify(state, 0);
     }
   }
 

@@ -295,7 +295,7 @@ export async function disableHookTrust(
   if (!active) {
     const quarantined = state.disabled.find((hook) => hook.fileName === fileName);
     if (!quarantined) return { ok: false, error: `hook not found: ${fileName}` };
-    writeHookDisableCause(quarantined.path, "user");
+    await writeHookDisableCause(quarantined.path, "user");
     const trusted = await persistTrustedHooks(
       state.diff.filter((entry) => entry.state === "trusted").map((entry) => entry.hook),
       opts,
@@ -309,7 +309,7 @@ export async function disableHookTrust(
     };
   }
 
-  disableHook(active, disabledDir(opts), "user");
+  await disableHook(active, disabledDir(opts), "user");
   const next = snapshot(opts);
   const trusted = await persistTrustedHooks(
     next.diff.filter((entry) => entry.state === "trusted").map((entry) => entry.hook),

@@ -285,11 +285,12 @@ export function pluginLifecycleServices(deps: IpcDeps) {
         drainPluginInstallLockOperations,
       emitHostEvent,
       // Its MCP sign-ins go the moment the registry stops naming it, whatever is reinstalled under the same id later.
-      onRegistryRemovalCommitted: (removed) => {
-        deps.pluginBundleLifecycle?.mcpTrust?.clearAccess(removed);
+      onRegistryRemovalCommitted: async (removed) => {
+        const revoked = deps.pluginBackgroundEffects?.revoke(removed);
+        await deps.pluginBundleLifecycle?.mcpTrust?.clearAccess(removed);
         void deps.mcpManager.reconcileBundledCredentials("plugin", { removed });
         // A reinstall under the same id, from any source, asks again.
-        deps.pluginBackgroundEffects?.revoke(removed);
+        await revoked;
       },
       log,
     }, retain);
@@ -497,7 +498,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     // A second Allow (another window) saves nothing new and must not restart the plugin again.
     const wasApproved = store.isApproved(subject);
     try {
-      store.approve(subject);
+      await store.approve(subject);
     } catch (error) {
       log.error(`background effect approval failed (${pluginId}): %s`, errMessage(error));
       return { ok: false, error: "background-effects-update-failed" };

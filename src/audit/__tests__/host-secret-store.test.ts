@@ -28,8 +28,8 @@ describe("host authority secret store", () => {
 
   withExternalKey("preserves identity across restart and never regenerates it after wrong-key decryption", async () => {
     const secretStore = await createHostSecretStore(createNodeSecretEncryption(keyFile), directory);
-    const identity = ensureTailnetPairedShareActorSecret(secretStore);
-    expect(ensureTailnetPairedShareActorSecret(
+    const identity = await ensureTailnetPairedShareActorSecret(secretStore);
+    expect(await ensureTailnetPairedShareActorSecret(
       await createHostSecretStore(createNodeSecretEncryption(keyFile), directory),
     )).toBe(identity);
     const files = readdirSync(directory);
@@ -75,10 +75,10 @@ describe("host authority secret store", () => {
         return { shouldReEncrypt: false, result: value.toString("utf8").slice("sealed:".length) };
       },
     };
-    const first = ensureTailnetPairedShareActorSecret(await createHostSecretStore(desktopEncryption, directory));
+    const first = await ensureTailnetPairedShareActorSecret(await createHostSecretStore(desktopEncryption, directory));
     unavailableCiphertext = true;
     // The data key is unwrapped at open, so the unreadable ciphertext surfaces on the next open.
-    expect(ensureTailnetPairedShareActorSecret(await createHostSecretStore(desktopEncryption, directory))).not.toBe(first);
+    expect(await ensureTailnetPairedShareActorSecret(await createHostSecretStore(desktopEncryption, directory))).not.toBe(first);
     expect(readdirSync(directory).some((name) => name.includes("quarantined"))).toBe(true);
   });
 });

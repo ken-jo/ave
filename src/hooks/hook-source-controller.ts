@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { bindAveHomeAuthority, withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, replaceAveHomeAuthorityFileIfAsync, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { parseConfigurationObject } from "../shared/configuration-document.js";
@@ -67,8 +67,8 @@ function trustedSource(source: HookSourceLocation, controller: SourceController)
   const diff = diffAgainstLockfile(discovered.hooks, readLockfile(controller.lockfilePath), source.id === "user" ? undefined : source.id);
   for (const entry of diff) {
     if (entry.state !== "new" && entry.state !== "changed") continue;
-    try { disableHook(entry.hook, source.disabledDir, "system-quarantine"); }
-    catch { /* Refused moves stay skipped and visible for review. */ }
+    // The move happens synchronously. The untrusted hook stays excluded even if recording its cause fails.
+    void disableHook(entry.hook, source.disabledDir, "system-quarantine").catch(() => undefined);
   }
   const trusted = diff.filter((entry) => entry.state === "trusted").map((entry) => entry.hook);
   const validator = (fileName: string, expectedSha256: string) => createHookTrustValidator({
@@ -169,14 +169,20 @@ export async function reviewRuntimeHookTrust(manager: ScriptHookManager, request
   if (request.action === "trust-project") {
     if (source.kind !== "project" || !source.projectRoot) return { ok: false, error: "hook-review-failed" };
     const projectRoot = source.projectRoot;
-    const listed = listHookTrustState(opts);
-    const row = [...listed.active, ...listed.disabled].find((entry) => entry.fileName === request.fileName);
-    if (!row || row.sha256 !== request.expectedSha256) return { ok: false, error: "hook-review-stale" };
-    await withAveHomeAuthorityLock(controller.lockfilePath, async () => {
+    const stillReviewed = () => {
+      if (controllers.get(manager) !== controller || controller.sources.get(request.sourceId) !== source
+        || controller.policy.allowManagedHooksOnly || !currentProjectRoot || projectLocation(currentProjectRoot)?.id !== source.id) return false;
+      const listed = listHookTrustState(opts);
+      const row = [...listed.active, ...listed.disabled].find((entry) => entry.fileName === request.fileName);
+      return row !== undefined && row.sha256 === request.expectedSha256;
+    };
+    if (!stillReviewed()) return { ok: false, error: "hook-review-stale" };
+    const written = await withAveHomeAuthorityLock(controller.lockfilePath, async () => {
       const lockfile = readLockfile(controller.lockfilePath) ?? { schemaVersion: 1 as const, updatedAt: new Date().toISOString(), hooks: [] };
       lockfile.trustedProjects = [...new Set([...(lockfile.trustedProjects ?? []), projectRoot])];
-      writeAveHomeAuthorityFile(controller.lockfilePath, JSON.stringify(lockfile, null, 2), 0o600);
+      return replaceAveHomeAuthorityFileIfAsync(controller.lockfilePath, JSON.stringify(lockfile, null, 2), stillReviewed);
     });
+    if (!written) return { ok: false, error: "hook-review-stale" };
     return listRuntimeHookTrustState(manager, currentProjectRoot);
   }
   if (source.kind === "project" && !isProjectTrusted(source, controller)) return { ok: false, error: "hook-project-untrusted" };

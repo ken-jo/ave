@@ -20,11 +20,16 @@ export async function revocationFeed(
   installed: readonly BoundInstall[],
   revocationsOf: (sourceId: string) => Promise<readonly Revocation[]>,
 ): Promise<RevocationFeed> {
-  const bySource = new Map<string, BoundInstall[]>();
-  for (const item of installed) bySource.set(item.sourceId, [...(bySource.get(item.sourceId) ?? []), item]);
+  const bySource = new Map<string, Set<string>>();
+  for (const { sourceId, kind, name } of installed) {
+    const key = `${kind}:${name}`;
+    const keys = bySource.get(sourceId);
+    if (keys) keys.add(key);
+    else bySource.set(sourceId, new Set([key]));
+  }
   const rules: RevocationRule[] = [];
   const unreadable: RevocationFeed["unreadable"] = [];
-  for (const [sourceId, items] of bySource) {
+  for (const [sourceId, keys] of bySource) {
     let revocations: readonly Revocation[];
     try {
       revocations = await revocationsOf(sourceId);
@@ -33,7 +38,7 @@ export async function revocationFeed(
       continue;
     }
     for (const revocation of revocations) {
-      if (items.some((item) => item.kind === revocation.kind && item.name === revocation.name)) rules.push({ ...revocation, sourceId });
+      if (keys.has(`${revocation.kind}:${revocation.name}`)) rules.push({ ...revocation, sourceId });
     }
   }
   return { rules, unreadable };

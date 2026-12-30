@@ -30,10 +30,13 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     this.store = new PluginContributionTrustStore("hook", path);
   }
 
-  approve(projection: PreparedPluginHookProjection, carriedFrom?: string): void {
+  approve(projection: PreparedPluginHookProjection, carriedFrom?: string, current?: () => boolean): Promise<void> {
     if (!this.definitionCurrent(projection)) throw new Error("Hook definition changed before approval");
-    if (projection.owner.localExecution) this.store.approveLocal(projection.owner, projection.approvalDigest);
-    else this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
+    const local = projection.owner.localExecution;
+    const valid = () => this.definitionCurrent(projection) && (current?.() ?? true)
+      && (!local || (!local.signal.aborted && local.isCurrent(local.workspace)));
+    if (local) return this.store.approveLocal(projection.owner, projection.approvalDigest, undefined, valid);
+    return this.store.approve(projection.owner, projection.approvalDigest, carriedFrom, valid);
   }
 
   isApproved(projection: PreparedPluginHookProjection): boolean {
@@ -46,9 +49,9 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
   }
 
   // Give an approval of this exact generation the digest of its running bytes, when it has none (version-2 migration).
-  recordDigest(projection: PreparedPluginHookProjection): void {
+  async recordDigest(projection: PreparedPluginHookProjection): Promise<void> {
     if (projection.owner.localExecution) this.store.bindLocalGeneration(projection.owner, projection.approvalDigest);
-    else this.store.recordDigest(projection.owner, projection.approvalDigest);
+    else await this.store.recordDigest(projection.owner, projection.approvalDigest);
   }
 
   private matchingRecord(projection: Parameters<typeof this.record>[0]): Readonly<PluginContributionTrustRecord> | undefined {
@@ -63,14 +66,14 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     this.store.reconcileLocalReceipts(keep);
   }
 
-  revoke(projection: PreparedPluginHookProjection): void {
+  async revoke(projection: PreparedPluginHookProjection): Promise<void> {
     if (projection.owner.localExecution) this.store.revokeLocal(projection.owner);
-    else this.store.revoke(projection.owner);
+    else await this.store.revoke(projection.owner);
   }
 
-  rollbackApproval(projection: PreparedPluginHookProjection): void {
+  async rollbackApproval(projection: PreparedPluginHookProjection): Promise<void> {
     if (projection.owner.localExecution) this.forgetLocalGeneration(projection);
-    else this.revoke(projection);
+    else await this.revoke(projection);
   }
 
   private definitionCurrent(projection: PreparedPluginHookProjection): boolean {
@@ -80,7 +83,7 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     } catch {
       // A failed revalidation never preserves a recorded approval.
     }
-    if (!current && !projection.owner.localExecution) this.revoke(projection);
+    if (!current && !projection.owner.localExecution) this.store.revokeInvalidDefinition(projection.owner);
     return current;
   }
 }

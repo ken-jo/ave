@@ -1,7 +1,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { withFileLock } from "./with-file-lock.js";
-import { writeUtf8FileAtomicSync } from "./atomic-file.js";
+import { writeUtf8FileAtomicWithRetry } from "./atomic-file.js";
 
 /** Split LF lines and drop trailing CR, preserving all other bytes. */
 export function parseJsonlLines(raw: string): string[] {
@@ -79,7 +79,7 @@ export class JsonlRecordFile<T> {
   async rewrite(records: readonly T[]): Promise<void> {
     await withFileLock(this.filePath, async () => {
       mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
-      writeUtf8FileAtomicSync(this.filePath, serializeJsonlRecords(records), 0o600);
+      await writeUtf8FileAtomicWithRetry(this.filePath, serializeJsonlRecords(records), 0o600);
     });
   }
 }

@@ -14,14 +14,12 @@ export async function prepareHolderGitCleanup(writeRoots: readonly string[], com
       .filter(store => !initial.isPathExcluded?.(store));
     // An overlapping grant is checked with this one: a command could have replaced either.
     const overlapping = [...initial.roots.keys()].filter(path => pathsOverlap(root, path));
-    const cleanup = await prepareGitControlSweep(restrictSandboxGitControlSnapshot(initial, [root]), commandId);
+    const cleanup = await prepareGitControlSweep(restrictSandboxGitControlSnapshot(initial, [root]), commandId,
+      () => assertWriteRootsUnchanged(initial, overlapping));
     return {
       root,
       requiredRoots: [...initial.roots.keys()].filter(path => path !== root && linkedStores.some(store => pathsOverlap(path, store))),
-      sweep(): string | undefined {
-        assertWriteRootsUnchanged(initial, overlapping);
-        return cleanup();
-      },
+      sweep: cleanup,
     };
   }));
 }
@@ -36,18 +34,19 @@ function assertWriteRootsUnchanged(before: SandboxGitControlSnapshot, roots: Ite
 // Linux cannot deny an absent name without creating a host mountpoint. The policy captured the names that were absent; those that appeared during the invocation are quarantined. Absence is not process provenance: external concurrent writers must coordinate these names. Pre-existing entries and replaced roots survive.
 export async function prepareSandboxBareRepositoryCleanup(
   writeRoots: readonly string[], commandId: string, initial: SandboxGitControlSnapshot,
-): Promise<() => string | undefined> {
-  if (writeRoots.length === 0) return () => undefined;
+): Promise<() => Promise<string | undefined>> {
+  if (writeRoots.length === 0) return async () => undefined;
   return prepareGitControlSweep(restrictSandboxGitControlSnapshot(initial, writeRoots), commandId);
 }
 
-async function prepareGitControlSweep(before: SandboxGitControlSnapshot, commandId: string): Promise<() => string | undefined> {
+async function prepareGitControlSweep(before: SandboxGitControlSnapshot, commandId: string,
+  checkRoots = () => assertWriteRootsUnchanged(before, before.roots.keys())): Promise<() => Promise<string | undefined>> {
   const quarantine = await createSandboxQuarantine(commandId);
-  let swept = false;
-  return () => {
-    if (swept) return quarantine.notice();
-    swept = true;
-    assertWriteRootsUnchanged(before, before.roots.keys());
+  let swept: Promise<string | undefined> | undefined;
+  return () => swept ??= sweep();
+
+  async function sweep(): Promise<string | undefined> {
+    checkRoots();
     const replaced = [...before.markers].filter(([marker, identity]) => identity !== undefined && !sameGitEntry(identity, gitEntryIdentity(marker)))
       .map(([marker]) => marker);
     for (const [store, identity] of before.stores) {
@@ -65,8 +64,12 @@ async function prepareGitControlSweep(before: SandboxGitControlSnapshot, command
         const parentIdentity = before.stores.get(parent) ?? before.roots.get(parent) ?? gitEntryIdentity(parent);
         // A missing parent means the entry went with it (a concurrent writer in a shared root removed the repository); nothing remains to quarantine.
         if (!parentIdentity) continue;
-        if (before.isPathExcluded?.(path, true)) throw new Error("Sandbox Git quarantine would include a protected path");
-        quarantine.move(path, parentIdentity);
+        const check = () => {
+          checkRoots();
+          if (before.isPathExcluded?.(path, true)) throw new Error("Sandbox Git quarantine would include a protected path");
+        };
+        check();
+        await quarantine.move(path, parentIdentity, check);
         moved.push(path);
       }
     } catch (error) {
@@ -75,5 +78,5 @@ async function prepareGitControlSweep(before: SandboxGitControlSnapshot, command
       throw new Error(`${errorMessage(error)}\n${notice}`, { cause: error });
     }
     return quarantine.notice();
-  };
+  }
 }

@@ -15,7 +15,8 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AtomicWriteTicket } from "../lib/atomic-file.js";
 import { AGENTS_DOC_NAME, assertAveHomeAuthorityEffect, assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
 import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
-import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
+import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
+import { readWindowsBootDacls, readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
 import { withAveHomeAuthorityLock } from "./ave-home-authority.js";
 import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "./windows-paths/path-kind-errors.js";
@@ -786,9 +787,9 @@ function currentHash(input: Omit<CoveredInput, "name">, home: string): { hash: s
 const WINDOWS_TRUSTED_OWNERS = new Set(["S-1-5-18", "S-1-5-32-544"]);
 
 /** The Windows owner/ACL overlay: owner or ACE evidence of another principal withdraws an item's trust for this run (R1). */
-function windowsEvidence(home: string, inputs: readonly CoveredInput[], requireCompleteInventory = false): {
+function* windowsEvidence(home: string, inputs: readonly CoveredInput[], requireCompleteInventory = false): Checks<{
   withdrawn: Map<string, AveHomeWithdrawnReason>; clean: boolean; readFailure?: Error;
-} {
+}> {
   if (process.platform !== "win32" || inputs.length === 0) return { withdrawn: new Map(), clean: true };
   const paths: string[] = [];
   const keys: string[] = [];
@@ -830,7 +831,7 @@ function windowsEvidence(home: string, inputs: readonly CoveredInput[], requireC
   }
   const requested = duplicates.size ? paths.filter((_, index) => !duplicates.has(index)) : paths;
   let facts: readonly WindowsDaclFacts[];
-  try { facts = readWindowsDacls(requested, { batch: requireCompleteInventory }); }
+  try { facts = yield* check(() => readWindowsDacls(requested, { batch: requireCompleteInventory }), () => readWindowsBootDacls(requested)); }
   catch {
     return { withdrawn: new Map(), clean: false,
       readFailure: windowsPathKindHelperUnavailable(RESTART, "helper-unavailable") };
@@ -858,7 +859,7 @@ function windowsEvidence(home: string, inputs: readonly CoveredInput[], requireC
     })) continue;
     // Drift invalidates bulk approval. Preserve withdrawals seen in either pass, even if the second read fails.
     try {
-      const retry = readWindowsDacls(paths, { batch: requireCompleteInventory });
+      const retry = yield* check(() => readWindowsDacls(paths, { batch: requireCompleteInventory }), () => readWindowsBootDacls(paths));
       if (retry.length === keys.length) {
         return { ...classifyWindowsHomeEvidence(observed.concat(retry), keys.concat(keys)), clean: false };
       }
@@ -914,7 +915,16 @@ export interface AveHomeTrustVerdict {
  * Evaluate the manifest once per boot, right after the configuration commit and before any loader runs. The lock owner writes
  * the initial state when a committed home has none and collapses `pendingWrite` intents (R5). Registers the write guard.
  */
+export function evaluateAveHomeTrustAtBootAsync(home: string, staleScan?: StaleHomeScan): Promise<AveHomeTrustVerdict> {
+  return runChecksAsync(homeTrustChecks(home, staleScan));
+}
+
+/** Synchronous fixture driver for the same policy. Production boot awaits the inventory. */
 export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeScan): AveHomeTrustVerdict {
+  return runChecksSync(homeTrustChecks(home, staleScan));
+}
+
+function* homeTrustChecks(home: string, staleScan?: StaleHomeScan): Checks<AveHomeTrustVerdict> {
   const root = resolve(home);
   reviewSnapshot = undefined;
   const refusal = isAveHomeConfigurationRefused(root) ? aveHomeRefusalReason(root) : undefined;
@@ -924,7 +934,9 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
     return { pending: true, unavailable: refusal };
   }
   const inputs = listAveHomeCoveredInputs(root);
-  const bytes = readAveHomeTrustManifestBytes(root);
+  // Finish inventory before opening the manifest. Intent reconciliation through publication cannot yield.
+  const evidence = yield* windowsEvidence(root, inputs);
+  const bytes = yield* readAveHomeTrustManifestBytes(root);
   let manifest = bytes === undefined ? undefined : parseManifest(bytes);
   let changed = false;
   if (manifest === undefined) {
@@ -951,7 +963,6 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
     if (manifest.entries[key]!.current === undefined) delete manifest.entries[key];
     changed = true;
   }
-  const evidence = windowsEvidence(root, inputs);
   const staleInheritance = staleScan?.stale;
   active = { home: root, manifest, withdrawn: evidence.withdrawn, accessRepaired: new Set(),
     evidenceClean: evidence.clean && staleInheritance === undefined && staleScan?.stop !== "error",
@@ -1154,7 +1165,7 @@ function reviewRows(trust: ActiveTrust, isDamaged?: AveHomeDamageCheck): AveHome
  * own evidence before the card offers it. Evidence only withdraws (R1): nothing read here makes an item trusted.
  */
 function refreshEvidence(trust: ActiveTrust): void {
-  const evidence = windowsEvidence(trust.home, listAveHomeCoveredInputs(trust.home));
+  const evidence = runChecksSync(windowsEvidence(trust.home, listAveHomeCoveredInputs(trust.home)));
   for (const [key, reason] of evidence.withdrawn) if (!trust.withdrawn.has(key)) trust.withdrawn.set(key, reason);
   if (!evidence.clean) trust.evidenceClean = false;
 }
@@ -1403,7 +1414,7 @@ export async function repairAveHomeTrustItemAccess(snapshotId: string, key: stri
     throw incomplete();
   }
   const input = listAveHomeCoveredInputs(trust.home).find((candidate) => candidate.name === row.key);
-  const after = input === undefined ? undefined : windowsEvidence(trust.home, [input], true);
+  const after = input === undefined ? undefined : runChecksSync(windowsEvidence(trust.home, [input], true));
   if (after?.readFailure) throw after.readFailure;
   if (result.left > 0 || result.unfinished || !after?.clean) throw incomplete();
   trust.accessRepaired.add(foldKey(row.key));

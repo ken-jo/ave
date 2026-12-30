@@ -114,7 +114,7 @@ export function cliCommandStatus(deps: CliCommandDeps): CliCommandStatus {
   return "unusable" in found ? unusableStatus(deps, found) : statusOf(deps, found);
 }
 
-export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
+export async function installCliCommand(deps: CliCommandDeps): Promise<CliCommandResult> {
   const found = target(deps);
   if (!found) return { ok: false, error: "cli-command-unsupported", status: UNSUPPORTED };
   if ("unusable" in found) return { ok: false, error: "unusable-path", status: unusableStatus(deps, found) };
@@ -130,7 +130,8 @@ export function installCliCommand(deps: CliCommandDeps): CliCommandResult {
     }
   }
   if (!found.userPath) return { ok: true, broadcast: false, status: statusOf(deps, found) };
-  const change = addAveToUserPath(found.userPath, deps.expand, deps.pathRecord, createdShimDir);
+  const change = await addAveToUserPath(found.userPath, deps.expand, deps.pathRecord, createdShimDir,
+    () => deps.fs.readText(found.shimPath) === found.shim);
   if (!change.ok) return { ok: false, error: change.error, status: statusOf(deps, found) };
   return { ok: true, broadcast: change.broadcast, status: statusOf(deps, found) };
 }

@@ -9,6 +9,7 @@ import { dirname, join, matchesGlob, parse, resolve, sep } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareBirthTimeProbe } from "../../lib/file-identity.js";
 import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, compactSandboxWriteDenies, findNonRepositoryWriteRoots, isGrantPathWithin, isSandboxGitMetadataEntry, closedGitContainerRows } from "../sandbox-write-policy.js";
 import { buildSeatbeltShellRequest } from "../mxc-macos.js";
 import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
@@ -1627,7 +1628,8 @@ describe("mandatory sandbox control-file writes", () => {
       expect(ranked.readonly.toSorted()).toEqual([`${common}\\modules`, `${store}\\config`]);
     });
 
-    it.runIf(process.platform !== "win32")("mounts a closed container read-only on Linux, its open stores writable and their controls read-only", () => {
+    it.runIf(process.platform !== "win32")("mounts a closed container read-only on Linux, its open stores writable and their controls read-only", async () => {
+      await prepareBirthTimeProbe();
       const common = head(join(root, ".git"));
       const store = head(join(common, "modules", "vendor", "lib"));
       const policy = build("linux", [root]);

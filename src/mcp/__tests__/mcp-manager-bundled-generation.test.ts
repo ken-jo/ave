@@ -13,6 +13,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import * as authority from "../../shared/ave-home-authority.js";
 import {
   dropExtensionStart, getTrustedWindowsRetry, listPendingExtensionStarts, mcpStdioStartKey,
   settlePendingExtensionStarts, TrustedWindowsDesktopRequiredError, trustedWindowsDesktopOwner,
@@ -1039,10 +1040,10 @@ it.each(["plugin", "agent-plugin"] as const)("clears a host-stored %s key throug
   await manager.discardBundledGeneration(missing);
 });
 
-it("binds browser automation access in Settings to its exact bundled projection and retires before reconnect", async () => {
-  const configPath = join(root, "browser-scope-servers.json");
-  const trustPath = join(root, "browser-scope-trust.json");
-  const manager = new McpManager(new McpGovernance(join(root, "browser-scope-policy.json")), new ToolRegistry(), unusedNetworkFetch, configPath, undefined, undefined, {
+async function browserAccessFixture(name: string) {
+  const configPath = join(root, `${name}-servers.json`);
+  const trustPath = join(root, `${name}-trust.json`);
+  const manager = new McpManager(new McpGovernance(join(root, `${name}-policy.json`)), new ToolRegistry(), unusedNetworkFetch, configPath, undefined, undefined, {
     getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {},
   });
   const owner = { pluginId: "browser-kit", generationId: "browser-scope-activation" };
@@ -1052,7 +1053,7 @@ it("binds browser automation access in Settings to its exact bundled projection 
     activationId: owner.generationId, localId: "browser", fingerprint: "b".repeat(64), publisher: "source-a",
   }, declaration, "d".repeat(64));
   const trust = new PluginMcpTrustStore(trustPath);
-  trust.approve(projection);
+  await trust.approve(projection);
   const reconnect = async () => {
     manager.publishBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust));
   };
@@ -1060,6 +1061,41 @@ it("binds browser automation access in Settings to its exact bundled projection 
     list: () => [{ ...declaration, packageName: owner.pluginId, serverName: "browser" }],
     installedPackages: async () => new Set([owner.pluginId]), reconnect,
   });
+  return { manager, owner, declaration, projection, trustPath, trust, reconnect };
+}
+
+it("refuses a bundled access retry if Settings loses its local owner while the trust file is locked", async () => {
+  const { manager, projection, trustPath, trust, reconnect } = await browserAccessFixture("browser-owner");
+  const replace = authority.replaceAveHomeAuthorityFileIfAsync;
+  const writer = vi.spyOn(authority, "replaceAveHomeAuthorityFileIfAsync");
+  try {
+    await reconnect();
+    const review = (await manager.getManagementState()).servers[projection.serverId];
+    const before = readFileSync(trustPath);
+    let focused = true;
+    writer.mockImplementationOnce(async (...args) => {
+      expect(args[0]).toBe(trustPath);
+      expect(args[2]()).toBe(true);
+      await Promise.resolve();
+      focused = false;
+      return replace(...args);
+    });
+    await expect(manager.startServer(projection.serverId, review.fingerprint, {
+      mode: "on", accessRevision: review.accessRevision,
+      access: { sites: ["assets.example.test"], deniedSites: [], folders: [] },
+    }, () => focused)).rejects.toThrow("mcp-owner-required");
+    expect(focused).toBe(false);
+    expect(readFileSync(trustPath)).toEqual(before);
+    expect(trust.access(projection)).toBeUndefined();
+    expect(disconnect).not.toHaveBeenCalled();
+  } finally {
+    writer.mockRestore();
+    await manager.disconnectAll();
+  }
+});
+
+it("binds browser automation access in Settings to its exact bundled projection and retires before reconnect", async () => {
+  const { manager, owner, declaration, projection, trustPath, trust, reconnect } = await browserAccessFixture("browser-scope");
   try {
     await reconnect();
     const review = (await manager.getManagementState()).servers[projection.serverId];

@@ -3,7 +3,7 @@ import { readdir } from "node:fs/promises";
 import { closeSync, constants, fstatSync, lstatSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { bindAveHomeFiles, openNonblockingReadOnlyFileSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { bindAveHomeFiles, openNonblockingReadOnlyFileSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../../shared/ave-home-authority.js";
 import { isMissingPathError, PRIVATE_DIR_MODE } from "../../lib/atomic-file.js";
 import { captureApprovalWorkingDirectory } from "../user-approval-store.js";
 import { captureShellWorkingDirectoryIdentity, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
@@ -264,7 +264,7 @@ export async function updateProjectRulesFile(
       if (authority) {
         await commitApprovalFile(location.filePath, `${JSON.stringify(file, null, 2)}\n`, authority);
       } else {
-        writeAveHomeAuthorityFile(location.filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
+        await writeAveHomeAuthorityFileAsync(location.filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
       }
       return file;
     }, { createTarget: authority === undefined });

@@ -101,7 +101,7 @@ async function retireSealLock(admin: OwnedDir, scratch: OwnedDir): Promise<void>
   await scratch.remove(LOCK_MARKER, receipt.markerId);
 }
 
-function restorePublishedIndex(admin: OwnedDir, scratch: OwnedDir, intent: PublicationIntent, verifyPublished: () => void): void {
+async function restorePublishedIndex(admin: OwnedDir, scratch: OwnedDir, intent: PublicationIntent, verifyPublished: () => void): Promise<void> {
   verifyPublished();
   if (intent.backup === null) {
     if (scratch.entryId(PREVIOUS_INDEX) !== undefined) throw new Error("Unexpected previous stage index");
@@ -130,12 +130,11 @@ function restorePublishedIndex(admin: OwnedDir, scratch: OwnedDir, intent: Publi
   } finally { closeSync(copy.fd); }
   const restored = indexMetadata(scratch, restoreName);
   if (restored?.id !== copy.id || restored.size !== backup.size) throw new Error("The stage index restore copy changed");
-  admin.replaceFileFrom("index", scratch, restoreName, copy.id, verifyPublished);
-  admin.syncFile("index", copy.id);
+  await admin.replaceFileFrom("index", scratch, restoreName, copy.id, verifyPublished, () => admin.syncFile("index", copy.id));
   if (!sameIndex(restored, indexMetadata(admin))) throw new Error("The restored stage index changed");
 }
 
-function resolvePublication(admin: OwnedDir, scratch: OwnedDir, intent: PublicationIntent, publication: StageIndexPublication): void {
+async function resolvePublication(admin: OwnedDir, scratch: OwnedDir, intent: PublicationIntent, publication: StageIndexPublication): Promise<void> {
   const receipt = readLockReceipt(scratch);
   const verifyLock = () => {
     if (receipt === undefined || admin.entryId("index.lock") !== receipt.id) throw new Error("The stage index lock changed");
@@ -161,7 +160,7 @@ function resolvePublication(admin: OwnedDir, scratch: OwnedDir, intent: Publicat
     return;
   }
   const record = publication.readSeal();
-  if (record === null) restorePublishedIndex(admin, scratch, intent, verifyPublished);
+  if (record === null) await restorePublishedIndex(admin, scratch, intent, verifyPublished);
   else if (record !== intent.expectedSeal) throw new Error("The stage seal record changed");
   else verifyPublished();
 }
@@ -190,7 +189,7 @@ export async function recoverPrivateStageIndexes(admin: OwnedDir, publication: S
         if (bytes === undefined || scratch.entryId(PUBLICATION_INTENT) !== intentId) throw new Error("The stage publication intent changed");
         const intent: unknown = JSON.parse(bytes.toString("utf8"));
         if (!isPublicationIntent(intent, publication)) throw new Error("Invalid stage publication intent");
-        resolvePublication(admin, scratch, intent, publication);
+        await resolvePublication(admin, scratch, intent, publication);
         await retirePublication(scratch, intentId);
       }
     } catch {
@@ -207,7 +206,7 @@ export async function recoverPrivateStageIndexes(admin: OwnedDir, publication: S
 export async function withPrivateStageIndex<Staged, Result>(
   admin: OwnedDir, shared: OwnedDir, git: GitOutput,
   stage: (git: GitOutput, scratch: OwnedDir) => Promise<Staged>,
-  finish: (git: GitOutput, staged: Staged, publishIndex: (recordSeal: () => void, expectedSeal: string) => void) => Promise<Result>,
+  finish: (git: GitOutput, staged: Staged, publishIndex: (recordSeal: (beforeReplace: () => void) => Promise<void>, expectedSeal: string) => Promise<void>) => Promise<Result>,
   publication: StageIndexPublication,
 ): Promise<Result> {
   // The index replacement and the exclusive lock link need to be on the registration's volume.
@@ -263,9 +262,9 @@ export async function withPrivateStageIndex<Staged, Result>(
       const format = (await git(["rev-parse", "--show-object-format"])).trim();
       if (format !== "sha1" && format !== "sha256") throw new Error("The stage object format could not be verified");
       scratch.make("refs");
-      scratch.writeFileAtomic("HEAD", "ref: refs/heads/unused\n");
+      await scratch.writeFileAtomic("HEAD", "ref: refs/heads/unused\n");
       // The conversion may inspect racily clean entries. Only the object format comes from repository configuration.
-      if (format === "sha256") scratch.writeFileAtomic("config", "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n");
+      if (format === "sha256") await scratch.writeFileAtomic("config", "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n");
       await git(["update-index", "--no-split-index"], {
         repository: { gitDir: scratch.path, commonDir: scratch.path, objectDirectory: objects.path },
         drivers: STANDALONE_INDEX_CONFIG,
@@ -305,7 +304,7 @@ export async function withPrivateStageIndex<Staged, Result>(
     const token = randomUUID();
     const receipt = scratch.createFile(token);
     closeSync(receipt.fd);
-    scratch.writeFileAtomic(LOCK_MARKER, JSON.stringify({ id: receipt.id, token }));
+    await scratch.writeFileAtomic(LOCK_MARKER, JSON.stringify({ id: receipt.id, token }));
     check();
     if (scratch.entryId(token, "single-link-file") !== receipt.id) throw new Error("The stage index lock receipt changed");
     linkSync(join(scratch.path, token), join(admin.path, "index.lock"));
@@ -334,13 +333,13 @@ export async function withPrivateStageIndex<Staged, Result>(
         drivers: [...call?.drivers ?? [], ...STANDALONE_INDEX_CONFIG],
         canLaunch: () => { checkLock(); return true; } });
     };
-    return await finish(commitGit, staged, (recordSeal, expectedSeal) => {
+    return await finish(commitGit, staged, async (recordSeal, expectedSeal) => {
       const published = indexMetadata(scratch);
       if (published === undefined) {
         // An empty worktree can have no index, even after a successful add.
         verifyIndex();
         if (initial !== undefined) throw new Error("The private stage index disappeared");
-        recordSeal();
+        await recordSeal(verifyIndex);
         return;
       }
       const backupId = copyInitialIndex(PREVIOUS_INDEX);
@@ -351,21 +350,23 @@ export async function withPrivateStageIndex<Staged, Result>(
         runId, stageId, attempt, expectedSeal, before: before ?? null, beforeDigest: initialHash ?? "absent",
         published, backup: backup ?? null,
       };
-      scratch.writeFileAtomic(PUBLICATION_INTENT, JSON.stringify(intent), { durable: true });
+      await scratch.writeFileAtomic(PUBLICATION_INTENT, JSON.stringify(intent), { durable: true });
       admin.syncDirectory();
       preserveScratch = true;
       try {
         intentId = scratch.entryId(PUBLICATION_INTENT, "single-link-file");
         if (intentId === undefined) throw new Error("The stage publication intent disappeared");
-        admin.replaceFileFrom("index", scratch, "index", published.id, () => {
+        await admin.replaceFileFrom("index", scratch, "index", published.id, () => {
           verifyIndex();
           if (!sameIndex(published, indexMetadata(scratch))) throw new Error("The private stage index changed");
-        });
-        admin.syncFile("index", published.id);
+        }, () => admin.syncFile("index", published.id));
         try {
-          recordSeal();
+          await recordSeal(() => {
+            checkLock();
+            if (!sameIndex(published, indexMetadata(admin))) throw new Error("The published stage index changed");
+          });
         } catch (error) {
-          resolvePublication(admin, scratch, intent, publication);
+          await resolvePublication(admin, scratch, intent, publication);
           preserveScratch = false;
           throw error;
         }

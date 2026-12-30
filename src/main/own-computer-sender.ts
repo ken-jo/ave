@@ -1,5 +1,6 @@
 /** The side that hands work over: asks one of the person's computers for a pairing and keeps the key it gets. */
 import { createLogger } from "../lib/logger.js";
+import { createSerialQueue } from "../lib/with-file-lock.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
 import { isRecord } from "../shared/is-record.js";
 import { agreePairing, commitmentHolds, isRaw32Bytes, newPairingKeyPair, newPairingNonce } from "./own-computer-keys.js";
@@ -64,13 +65,17 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
     // Lost keys mean pairing again: each computer then shows as ended and can be removed.
     return {};
   };
-  const setKey = (id: string, key: string | undefined) => {
+  const updateKeys = createSerialQueue();
+  const setKey = (id: string, key: string | undefined, validate?: () => void) => updateKeys(async () => {
     const { [id]: _previous, ...rest } = keys();
-    secrets.write(KEYS_NAME, JSON.stringify(key === undefined ? rest : { ...rest, [id]: key }));
-  };
+    const next = JSON.stringify(key === undefined ? rest : { ...rest, [id]: key });
+    validate?.();
+    if (secrets.writeAsync) await secrets.writeAsync(KEYS_NAME, next, validate);
+    else secrets.write(KEYS_NAME, next);
+  });
   const remove = async (ids: readonly string[]) => {
     for (const id of ids) {
-      setKey(id, undefined);
+      await setKey(id, undefined);
       states.delete(id);
     }
     await records.change({ outgoing: records.current().outgoing.filter((entry) => !ids.includes(entry.id)) });
@@ -115,7 +120,9 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
       withdraw = undefined;
       try {
         await remove(records.current().outgoing.filter((entry) => entry.nodeId === nodeId).map((entry) => entry.id));
-        setKey(pairingId, key);
+        await setKey(pairingId, key, () => {
+          if (!isCurrent()) throw new Error("Pairing is no longer current");
+        });
         states.set(pairingId, "connected");
         await records.change({ outgoing: [...records.current().outgoing, { id: pairingId, nodeId, name: target.name, pairedAt: now() }] });
       } catch (err) {

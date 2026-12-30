@@ -3,9 +3,9 @@ import { resolve as pathResolve } from "node:path";
 import type { RiskVerdict } from "./risk-classifier.js";
 import type { ToolCategory, ToolSource, ToolTrustOrigin } from "../../tools/types.js";
 import { parseJsonlRecords, serializeJsonlRecords } from "../../lib/jsonl-record-file.js";
-import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { withAveHomeAuthorityLock, replaceAveHomeAuthorityFileIfAsync } from "../../shared/ave-home-authority.js";
 import { createLogger } from "../../lib/logger.js";
-import { aveHome, isInRefusedAveHome } from "../../shared/ave-home.js";
+import { aveHome, AveHomeConfigurationRefusedWriteError, isInRefusedAveHome } from "../../shared/ave-home.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 
@@ -272,7 +272,8 @@ export class VerdictCache {
 
   private rewrite(entries: readonly VerdictCacheEntry[]): Promise<void> {
     return withAveHomeAuthorityLock(this.filePath, async () => {
-      writeAveHomeAuthorityFile(this.filePath, serializeJsonlRecords(entries), 0o600);
+      const written = await replaceAveHomeAuthorityFileIfAsync(this.filePath, serializeJsonlRecords(entries), () => !this.unverified());
+      if (!written) throw new AveHomeConfigurationRefusedWriteError(this.filePath);
     });
   }
 

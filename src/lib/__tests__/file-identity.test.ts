@@ -98,21 +98,20 @@ describe("birth times in a folder's identity", () => {
     }
   });
 
-  it("keeps a concurrent synchronous decision when the earlier preflight completes", async () => {
+  it("shares one probe across launches and refuses premature nonzero identities", async () => {
     _forgetBirthTimeProbeForTest();
     let tick = 1n;
     clock.read = () => ({ birthtimeNs: 1n, ctimeNs: tick });
     try {
-      const preparing = prepareBirthTimeProbe();
-      clock.read = () => {
-        tick += 1n;
-        return { birthtimeNs: tick, ctimeNs: tick };
-      };
       const folder = { ctimeNs: 5n, birthtimeNs: 7n };
-      expect(reportedBirthTimeNs(folder)).toBeUndefined();
-      clock.read = () => ({ birthtimeNs: 1n, ctimeNs: 2n });
-      await preparing;
-      expect(reportedBirthTimeNs(folder)).toBeUndefined();
+      expect(() => reportedBirthTimeNs(folder)).toThrow("Prepare host birth times");
+      const launches = Array.from({ length: 64 }, prepareBirthTimeProbe);
+      expect(new Set(launches).size).toBe(1);
+      expect(() => reportedBirthTimeNs(folder)).toThrow("Prepare host birth times");
+      expect(reportedBirthTimeNs({ ...folder, birthtimeNs: 0n })).toBeUndefined();
+      tick = 2n;
+      await Promise.all(launches);
+      expect(reportedBirthTimeNs(folder)).toBe(7n);
     } finally {
       clock.read = undefined;
       _forgetBirthTimeProbeForTest();
@@ -125,50 +124,50 @@ describe("birth times in a folder's identity", () => {
     return {
       stat: () => ({ ctimeNs: ctime, birthtimeNs: birthFollowsChange ? ctime : birth }),
       touch: () => { if (clockMoves) ctime += 4_000_000n; },
-      wait: vi.fn(),
+      wait: vi.fn(async (_ms: number) => {}),
     };
   }
 
-  it("trusts a birth time that stays when the change time moves", () => {
+  it("trusts a birth time that stays when the change time moves", async () => {
     const { stat, touch, wait } = host(false);
-    expect(probeBirthTimes(stat, touch, wait)).toBe(true);
+    expect(await probeBirthTimes(stat, touch, wait)).toBe(true);
     expect(wait).not.toHaveBeenCalled();
   });
 
-  it("refuses a birth time that follows the change time, as libuv reports it without statx", () => {
+  it("refuses a birth time that follows the change time, as libuv reports it without statx", async () => {
     const { stat, touch, wait } = host(true);
-    expect(probeBirthTimes(stat, touch, wait)).toBe(false);
+    expect(await probeBirthTimes(stat, touch, wait)).toBe(false);
     expect(wait).not.toHaveBeenCalled();
   });
 
-  it("still accepts a coarse clock that first moves on the final delayed check", () => {
+  it("still accepts a coarse clock that first moves on the final delayed check", async () => {
     const { stat, touch, wait } = host(false);
-    expect(probeBirthTimes(stat, () => {
+    expect(await probeBirthTimes(stat, () => {
       if (wait.mock.calls.length === 5) touch();
     }, wait)).toBe(true);
     expect(wait.mock.calls).toEqual([[10], [10], [10], [10], [10]]);
   });
 
-  it("refuses when the change time never moved", () => {
+  it("refuses when the change time never moved", async () => {
     const { stat, touch, wait } = host(false, false);
-    expect(probeBirthTimes(stat, touch, wait)).toBe(false);
+    expect(await probeBirthTimes(stat, touch, wait)).toBe(false);
     expect(wait).toHaveBeenCalledTimes(5);
   });
 
   // Review #764 P3-1: a zero is statx answering for a filesystem without birth times (tmpfs before 6.6, /proc), not a
   // host without statx, which reports the change time instead. Other filesystems keep theirs.
-  it("trusts the host's birth times when the probe's own filesystem reports none", () => {
-    expect(probeBirthTimes(() => ({ ctimeNs: 1n, birthtimeNs: 0n }), () => {}, () => {})).toBe(true);
+  it("trusts the host's birth times when the probe's own filesystem reports none", async () => {
+    expect(await probeBirthTimes(() => ({ ctimeNs: 1n, birthtimeNs: 0n }), () => {})).toBe(true);
   });
 
-  it("names a probe that cannot make its file instead of leaking the errno", () => {
+  it("names a probe that cannot make its file instead of leaking the errno", async () => {
     _forgetBirthTimeProbeForTest();
     // os.tmpdir() reads TMPDIR on POSIX and TEMP/TMP on Windows.
     const missing = join(tmpdir(), "nonexistent-ave-probe-folder", "inner");
     for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, missing);
     try {
-      expect(() => reportedBirthTimeNs({ ctimeNs: 5n, birthtimeNs: 7n })).toThrow(BirthTimeProbeError);
-      expect(() => reportedBirthTimeNs({ ctimeNs: 5n, birthtimeNs: 7n })).toThrow("Cannot probe this host's birth times");
+      await expect(prepareBirthTimeProbe()).rejects.toThrow(BirthTimeProbeError);
+      await expect(prepareBirthTimeProbe()).rejects.toThrow("Cannot probe this host's birth times");
     } finally {
       vi.unstubAllEnvs();
       _forgetBirthTimeProbeForTest();
@@ -180,7 +179,8 @@ describe("birth times in a folder's identity", () => {
   });
 
   // On a host with statx (every CI and development host here) the real probe trusts the birth time.
-  it.runIf(process.platform === "linux" || process.platform === "darwin")("keeps a real host's birth time", () => {
+  it.runIf(process.platform === "linux" || process.platform === "darwin")("keeps a real host's birth time", async () => {
+    await prepareBirthTimeProbe();
     expect(reportedBirthTimeNs({ ctimeNs: 5n, birthtimeNs: 7n })).toBe(7n);
   });
 });

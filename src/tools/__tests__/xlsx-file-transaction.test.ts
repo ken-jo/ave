@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as atomicFile from "../../lib/atomic-file.js";
 import { editWorkbookFile } from "../../skills/xlsx-edit.js";
 import { publishWorkbookEdit, readWorkbookSnapshot } from "../../skills/xlsx-file-transaction.js";
 import { parseTableDocument } from "../table-document-reader.js";
@@ -45,10 +46,37 @@ function temporaryNames(parent = directory): string[] {
 }
 
 describe("workbook file transaction", () => {
+  it("preserves a replacement staging file and the original workbook after a lock delay", async () => {
+    const { path, before, output } = await workbook();
+    const original = atomicFile.replaceStagedFileAsync;
+    const rename = vi.fn((source: string) => {
+      queueMicrotask(() => {
+        renameSync(source, join(directory, "retired"));
+        writeFileSync(source, "other writer");
+      });
+      throw Object.assign(new Error("Locked"), { code: "EBUSY" });
+    });
+    const spy = vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementationOnce(
+      (from, to, _runtime, check, commit) => original(from, to, { platform: "win32", rename }, check, commit));
+    const committed = vi.fn();
+    try {
+      await expect(publishWorkbookEdit(path, readWorkbookSnapshot(path), output, 1, {}, committed))
+        .rejects.toThrow("Output staging file changed");
+      expect(rename).toHaveBeenCalledOnce();
+      expect(committed).not.toHaveBeenCalled();
+      expect(readFileSync(path)).toEqual(before);
+      const [temporary] = temporaryNames();
+      if (temporary === undefined) throw new Error("Expected the replacement staging file to remain");
+      expect(readFileSync(join(directory, temporary), "utf8")).toBe("other writer");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("publishes the same validated output and recalculation signal used by the command", async () => {
     const { path, output } = await workbook();
     const snapshot = readWorkbookSnapshot(path);
-    expect(publishWorkbookEdit(path, snapshot, output, 1)).toEqual({ editedCells: 1, needsRecalculation: true, backup: null });
+    expect(await publishWorkbookEdit(path, snapshot, output, 1)).toEqual({ editedCells: 1, needsRecalculation: true, backup: null });
     const document = await parseTableDocument(readFileSync(path), "xlsx", 0);
     expect(document.sheet.rows[0]).toEqual(["Revenue", "84"]);
     expect(document.needsRecalculation).toBe(true);
@@ -62,7 +90,7 @@ describe("workbook file transaction", () => {
     const replacement = join(directory, "replacement.xlsx");
     writeFileSync(replacement, before);
     renameSync(replacement, path);
-    expect(() => publishWorkbookEdit(path, snapshot, output, 1)).toThrow("Workbook changed");
+    await expect(publishWorkbookEdit(path, snapshot, output, 1)).rejects.toThrow("Workbook changed");
     expect(existsSync(`${path}.ave-bak`)).toBe(false);
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(temporaryNames()).toEqual([]);
@@ -73,7 +101,7 @@ describe("workbook file transaction", () => {
     const snapshot = readWorkbookSnapshot(path);
     snapshot.data = Buffer.from(snapshot.data);
     snapshot.data[0] = snapshot.data[0]! ^ 1;
-    expect(() => publishWorkbookEdit(path, snapshot, output, 1)).toThrow("Workbook changed");
+    await expect(publishWorkbookEdit(path, snapshot, output, 1)).rejects.toThrow("Workbook changed");
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(temporaryNames()).toEqual([]);
   });
@@ -83,8 +111,8 @@ describe("workbook file transaction", () => {
     const snapshot = readWorkbookSnapshot(path);
     const other = join(directory, "other.xlsx");
     copyFileSync(path, other);
-    expect(() => publishWorkbookEdit(other, snapshot, output, 1)).toThrow("Workbook changed");
-    expect(() => publishWorkbookEdit(path, { ...snapshot }, output, 1)).toThrow("no bound parent");
+    await expect(publishWorkbookEdit(other, snapshot, output, 1)).rejects.toThrow("Workbook changed");
+    await expect(publishWorkbookEdit(path, { ...snapshot }, output, 1)).rejects.toThrow("no bound parent");
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(readFileSync(other).equals(before)).toBe(true);
   });
@@ -97,7 +125,7 @@ describe("workbook file transaction", () => {
     mkdirSync(directory);
     writeFileSync(path, before);
     try {
-      expect(() => publishWorkbookEdit(path, snapshot, output, 1)).toThrow("Workbook changed");
+      await expect(publishWorkbookEdit(path, snapshot, output, 1)).rejects.toThrow("Workbook changed");
       expect(readFileSync(path).equals(before)).toBe(true);
       expect(temporaryNames()).toEqual([]);
       expect(temporaryNames(moved)).toEqual([]);
@@ -110,7 +138,7 @@ describe("workbook file transaction", () => {
     const backup = `${path}.ave-bak`;
     if (kind === "file") writeFileSync(backup, "incomplete");
     else symlinkSync(join(directory, "absent.xlsx"), backup);
-    expect(() => publishWorkbookEdit(path, snapshot, output, 1)).toThrow();
+    await expect(publishWorkbookEdit(path, snapshot, output, 1)).rejects.toThrow();
     expect(readFileSync(path).equals(before)).toBe(true);
     if (kind === "file") expect(readFileSync(backup, "utf8")).toBe("incomplete");
     else {
@@ -124,10 +152,10 @@ describe("workbook file transaction", () => {
     const { path, before, output } = await workbook(true);
     const snapshot = readWorkbookSnapshot(path);
     let changed = false;
-    expect(() => publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
+    await expect(publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
       if (!changed) { changed = true; writeFileSync(path, output); }
       return writeSync(descriptor, bytes, offset, length);
-    } })).toThrow("Workbook changed");
+    } })).rejects.toThrow("Workbook changed");
     expect(existsSync(`${path}.ave-bak`)).toBe(false);
     expect(readFileSync(path).equals(output)).toBe(true);
     expect(snapshot.data.equals(before)).toBe(true);
@@ -138,10 +166,10 @@ describe("workbook file transaction", () => {
     const { path, before, output } = await workbook(true);
     const snapshot = readWorkbookSnapshot(path);
     let changed = false;
-    expect(() => publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
+    await expect(publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
       if (bytes === output && !changed) { changed = true; writeFileSync(path, "concurrent writer"); }
       return writeSync(descriptor, bytes, offset, length);
-    } })).toThrow("Workbook changed");
+    } })).rejects.toThrow("Workbook changed");
     expect(readFileSync(`${path}.ave-bak`).equals(before)).toBe(true);
     expect(readFileSync(path, "utf8")).toBe("concurrent writer");
     expect(temporaryNames()).toEqual([]);
@@ -150,7 +178,7 @@ describe("workbook file transaction", () => {
   it.skipIf(process.platform !== "win32")("publishes a verified recovery copy without a hard link", async () => {
     const { path, before, output } = await workbook(true);
     const snapshot = readWorkbookSnapshot(path);
-    expect(publishWorkbookEdit(path, snapshot, output, 1)).toEqual({ editedCells: 1, needsRecalculation: true, backup: `${path}.ave-bak` });
+    expect(await publishWorkbookEdit(path, snapshot, output, 1)).toEqual({ editedCells: 1, needsRecalculation: true, backup: `${path}.ave-bak` });
     expect(readFileSync(`${path}.ave-bak`).equals(before)).toBe(true);
     expect(readFileSync(path).equals(output)).toBe(true);
     expect(temporaryNames()).toEqual([]);
@@ -180,7 +208,7 @@ describe("workbook file transaction", () => {
     }) as typeof fstatSync);
     vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
     try {
-      expect(publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
+      expect(await publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
         if (bytes === snapshot.data) expect(existsSync(backup)).toBe(false);
         return writeSync(descriptor, bytes, offset, length);
       } })).toEqual({ editedCells: 1, needsRecalculation: true, backup });
@@ -205,21 +233,21 @@ describe("workbook file transaction", () => {
     }
   });
 
-  it.each(["darwin", "linux"])("removes the output staging name with Unix cleanup on %s", (platform) => {
+  it.each(["darwin", "linux"])("removes the output staging name with Unix cleanup on %s", async (platform) => {
     const path = join(directory, "book.xlsx");
     const before = Buffer.from("original bytes");
     writeFileSync(path, before);
     const snapshot = readWorkbookSnapshot(path);
     vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
     try {
-      expect(() => publishWorkbookEdit(path, snapshot, Buffer.from("validated output"), 1, { write() {
+      await expect(publishWorkbookEdit(path, snapshot, Buffer.from("validated output"), 1, { write() {
         const [temporary] = temporaryNames();
         if (temporary === undefined) throw new Error("Expected an output staging file");
         const staged = join(directory, temporary);
         renameSync(staged, join(directory, "retired-staging"));
         writeFileSync(staged, "rebound staging name");
         throw new Error("Interrupted staging");
-      } })).toThrow("Interrupted staging");
+      } })).rejects.toThrow("Interrupted staging");
       expect(temporaryNames()).toEqual([]);
       expect(readFileSync(path)).toEqual(before);
     } finally {
@@ -229,17 +257,17 @@ describe("workbook file transaction", () => {
 
   it.skipIf(process.platform === "win32")("creates the recovery copy owner-only", async () => {
     const { path, output } = await workbook(true);
-    publishWorkbookEdit(path, readWorkbookSnapshot(path), output, 1);
+    await publishWorkbookEdit(path, readWorkbookSnapshot(path), output, 1);
     expect(statSync(`${path}.ave-bak`).mode & 0o777).toBe(0o600);
   });
 
   it("removes a recovery copy whose write fails", async () => {
     const { path, before, output } = await workbook(true);
     const snapshot = readWorkbookSnapshot(path);
-    expect(() => publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
+    await expect(publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
       if (offset > 0) throw Object.assign(new Error("No space left"), { code: "ENOSPC" });
       return writeSync(descriptor, bytes, offset, length);
-    } })).toThrow("No space left");
+    } })).rejects.toThrow("No space left");
     expect(existsSync(`${path}.ave-bak`)).toBe(false);
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(temporaryNames()).toEqual([]);
@@ -248,9 +276,9 @@ describe("workbook file transaction", () => {
   it("removes a recovery copy that fails verification", async () => {
     const { path, before, output } = await workbook(true);
     const snapshot = readWorkbookSnapshot(path);
-    expect(() => publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
+    await expect(publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
       return writeSync(descriptor, bytes === snapshot.data ? Buffer.alloc(bytes.length) : bytes, offset, length);
-    } })).toThrow("Backup verification failed");
+    } })).rejects.toThrow("Backup verification failed");
     expect(existsSync(`${path}.ave-bak`)).toBe(false);
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(temporaryNames()).toEqual([]);
@@ -265,7 +293,7 @@ describe("workbook file transaction", () => {
     it("gives the recovery copy and the edited workbook the inherited access list", async () => {
       const { path, before, output } = await workbook(true);
       const original = aces(path);
-      publishWorkbookEdit(path, readWorkbookSnapshot(path), output, 1);
+      await publishWorkbookEdit(path, readWorkbookSnapshot(path), output, 1);
       expect(readFileSync(`${path}.ave-bak`).equals(before)).toBe(true);
       expect(aces(`${path}.ave-bak`)).toEqual(original);
       expect(aces(path)).toEqual(original);
@@ -274,7 +302,7 @@ describe("workbook file transaction", () => {
     it("keeps the inherited access list on a small edit", async () => {
       const { path, output } = await workbook();
       const original = aces(path);
-      publishWorkbookEdit(path, readWorkbookSnapshot(path), output, 1);
+      await publishWorkbookEdit(path, readWorkbookSnapshot(path), output, 1);
       expect(readFileSync(path).equals(output)).toBe(true);
       expect(aces(path)).toEqual(original);
       expect(temporaryNames()).toEqual([]);
@@ -284,9 +312,9 @@ describe("workbook file transaction", () => {
   it("removes failed output staging and leaves source unchanged", async () => {
     const { path, before, output } = await workbook();
     const snapshot = readWorkbookSnapshot(path);
-    expect(() => publishWorkbookEdit(path, snapshot, output, 1, { write() {
+    await expect(publishWorkbookEdit(path, snapshot, output, 1, { write() {
       throw Object.assign(new Error("No space left"), { code: "ENOSPC" });
-    } })).toThrow("No space left");
+    } })).rejects.toThrow("No space left");
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(temporaryNames()).toEqual([]);
   });
@@ -294,9 +322,9 @@ describe("workbook file transaction", () => {
   it("refuses a completed but corrupted staged output", async () => {
     const { path, before, output } = await workbook();
     const snapshot = readWorkbookSnapshot(path);
-    expect(() => publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
+    await expect(publishWorkbookEdit(path, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
       return writeSync(descriptor, Buffer.alloc(bytes.length), offset, length);
-    } })).toThrow("Output verification failed");
+    } })).rejects.toThrow("Output verification failed");
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(temporaryNames()).toEqual([]);
   });
@@ -311,10 +339,10 @@ describe("workbook file transaction", () => {
     const snapshot = readWorkbookSnapshot(requested);
     let replaced = false;
     try {
-      expect(() => publishWorkbookEdit(requested, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
+      await expect(publishWorkbookEdit(requested, snapshot, output, 1, { write(descriptor, bytes, offset, length) {
         if (!replaced) { replaced = true; unlinkSync(alias); symlinkSync(other, alias, "junction"); }
         return writeSync(descriptor, bytes, offset, length);
-      } })).toThrow("Workbook changed");
+      } })).rejects.toThrow("Workbook changed");
       expect(existsSync(`${path}.ave-bak`)).toBe(false);
       expect(existsSync(join(other, "book.xlsx.ave-bak"))).toBe(false);
       expect(readFileSync(path).equals(before)).toBe(true);

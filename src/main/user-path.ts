@@ -77,7 +77,7 @@ interface UserPathRecord {
 /** Where the record is kept, outside the registry. `writeText` replaces the whole file atomically. */
 export interface UserPathRecordFile {
   readText(): string | null;
-  writeText(text: string): void;
+  writeText(text: string): void | Promise<void>;
   remove(): void;
 }
 
@@ -139,14 +139,16 @@ export function applyUserPathChange(
 // An old record must never outlive this Add, so Add stops before writing PATH when it cannot clear one. A failed write of the new
 // record leaves none, and Remove then takes out the exact entry. The created-folder note carries over to the next record; an Add
 // that changes no PATH writes no record and drops it, so that folder is kept.
-export function addAveToUserPath(
+export async function addAveToUserPath(
   store: UserPathStore,
   expand: Expand,
   records?: UserPathRecordFile,
   createdShimDirNow = false,
-): UserPathResult {
+  shimStillOwned?: () => boolean,
+): Promise<UserPathResult> {
   const createdShimDir = createdShimDirNow || recordedShimDirCreated(records);
-  if (records && !clearRecord(records)) return { ok: false, error: "path-record-failed" };
+  if (records && !await clearRecord(records)) return { ok: false, error: "path-record-failed" };
+  if (shimStillOwned && !shimStillOwned()) return { ok: false, error: "write-failed" };
   let before = { value: null } as UserPathValue;
   let planned = { kind: "unchanged" } as UserPathPlan;
   const result = applyUserPathChange(store, (current) => {
@@ -161,7 +163,7 @@ export function addAveToUserPath(
       ...(createdShimDir ? { createdShimDir: true } : {}),
     };
     try {
-      records.writeText(JSON.stringify(record));
+      await records.writeText(JSON.stringify(record));
     } catch {
       // The cleared record stays empty.
     }
@@ -169,14 +171,14 @@ export function addAveToUserPath(
   return result;
 }
 
-function clearRecord(records: UserPathRecordFile): boolean {
+async function clearRecord(records: UserPathRecordFile): Promise<boolean> {
   try {
     if (records.readText() === null) return true;
   } catch {
     // Unreadable: overwrite it.
   }
   try {
-    records.writeText("null");
+    await records.writeText("null");
     return true;
   } catch {
     return false;

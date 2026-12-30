@@ -473,7 +473,7 @@ export async function writePermissionSettings(
       additionalDirectories: nextDirs,
       reviewer: nextReviewer,
     });
-    writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
+    await writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
   });
 }
 
@@ -519,7 +519,7 @@ export async function beginPermissionModeChangePersist(
       additionalDirectories: Array.isArray(existingPerm.additionalDirectories) ? (existingPerm.additionalDirectories as string[]) : [],
       reviewer,
     });
-    writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
+    await writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
   });
   return operationId;
 }
@@ -546,7 +546,7 @@ export async function finishPermissionModeChangePersist(
         reviewer: validateReviewerPatch({ ...normalizeReviewerBlock(existingPerm.reviewer), mode: restoreReviewerMode }),
       }),
     });
-    writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
+    await writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
   });
 }
 
@@ -641,20 +641,20 @@ export function notifyPluginDirectoryReadGrantsChanged(): void {
   for (const listener of pluginDirectoryReadGrantListeners) listener();
 }
 
-function persistJudgeSubtree(
+async function persistJudgeSubtree(
   filePath: string,
   document: Record<string, unknown>,
   permissions: Record<string, unknown>,
   subtree: { present: boolean; value?: unknown },
   keepPermissionsContainer: boolean,
-): void {
+): Promise<void> {
   const nextPermissions = { ...permissions };
   if (subtree.present) nextPermissions.judge = subtree.value;
   else delete nextPermissions.judge;
   const nextDocument = { ...document };
   if (keepPermissionsContainer || Object.keys(nextPermissions).length > 0) nextDocument.permissions = nextPermissions;
   else delete nextDocument.permissions;
-  writeOwnerConfigurationFile(filePath, JSON.stringify(nextDocument, null, 2), 0o600);
+  await writeOwnerConfigurationFile(filePath, JSON.stringify(nextDocument, null, 2), 0o600);
 }
 
 // Atomically merge a user patch and retain its exact host-owned rollback state.
@@ -703,7 +703,7 @@ export async function setJudgeSettingsPersist(
       }
     }
     const appliedIdentity = JSON.stringify(applied);
-    persistJudgeSubtree(filePath, document, permissions, { present: true, value: applied }, true);
+    await persistJudgeSubtree(filePath, document, permissions, { present: true, value: applied }, true);
     receipt = {
       settings,
       async rollback() {
@@ -713,7 +713,7 @@ export async function setJudgeSettingsPersist(
           if (!Object.hasOwn(latestPermissions, "judge") || JSON.stringify(latestPermissions.judge) !== appliedIdentity) {
             throw new Error("Judge settings changed before rollback");
           }
-          persistJudgeSubtree(filePath, latest, latestPermissions, previous, permissionsPresent);
+          await persistJudgeSubtree(filePath, latest, latestPermissions, previous, permissionsPresent);
         });
       },
     };
@@ -775,11 +775,11 @@ async function mutateAllowedDirectoriesPersist(
     const body = JSON.stringify(merged, null, 2);
     assertWorkspaceAuthorityWritable(filePath);
     if (authority) {
-      if (!replaceOwnerConfigurationFileIf(filePath, body, authority.isCurrent, 0o600)) {
+      if (!await replaceOwnerConfigurationFileIf(filePath, body, authority.isCurrent, 0o600)) {
         throw new ApprovalPersistenceError();
       }
     } else {
-      writeOwnerConfigurationFile(filePath, body, 0o600);
+      await writeOwnerConfigurationFile(filePath, body, 0o600);
     }
   });
   return result;
@@ -861,59 +861,64 @@ export async function beginWorkspaceRootRemovalPersist(
 ): Promise<BeginWorkspaceRootRemovalResult | null> {
   const filePath = pathOverride ?? permissionSettingsPath();
   let result: BeginWorkspaceRootRemovalResult | null = null;
-  await withPermissionSettingsWrite(filePath, async (filePath) => withLocalityDecision(() => {
-    const existing = readSettingsObjectForUpdate(filePath);
-    const existingPerm = { ...((existing.permissions ?? {}) as Record<string, unknown>) };
-    const current = Array.isArray(existingPerm.additionalDirectories)
-      ? existingPerm.additionalDirectories.filter(
-          (value): value is string => typeof value === "string" && value.length > 0,
-        )
-      : [];
-    const journal = partitionPendingWorkspaceRootRemovals(
-      existingPerm.pendingWorkspaceRootRemovals,
-    );
-    const pending = journal.intents;
-    const targetKey = allowedDirectoryKey(root);
-    const existingIntent = pending.find((intent) =>
-      targetKey === null
-        ? intent.runtimePath === root || intent.storedPath === root
-        : allowedDirectoryKey(intent.runtimePath) === targetKey,
-    );
-    const storedPath = current.find((candidate) =>
-      targetKey === null ? candidate === root : allowedDirectoryKey(candidate) === targetKey,
-    );
-    if (!storedPath) {
-      if (existingIntent) {
-        result = { intent: existingIntent, activeDirectories: [...current], created: false };
+  await withPermissionSettingsWrite(filePath, async (filePath) => {
+    const plan = withLocalityDecision(() => {
+      const existing = readSettingsObjectForUpdate(filePath);
+      const existingPerm = { ...((existing.permissions ?? {}) as Record<string, unknown>) };
+      const current = Array.isArray(existingPerm.additionalDirectories)
+        ? existingPerm.additionalDirectories.filter(
+            (value): value is string => typeof value === "string" && value.length > 0,
+          )
+        : [];
+      const journal = partitionPendingWorkspaceRootRemovals(
+        existingPerm.pendingWorkspaceRootRemovals,
+      );
+      const pending = journal.intents;
+      const targetKey = allowedDirectoryKey(root);
+      const existingIntent = pending.find((intent) =>
+        targetKey === null
+          ? intent.runtimePath === root || intent.storedPath === root
+          : allowedDirectoryKey(intent.runtimePath) === targetKey,
+      );
+      const storedPath = current.find((candidate) =>
+        targetKey === null ? candidate === root : allowedDirectoryKey(candidate) === targetKey,
+      );
+      if (!storedPath) {
+        if (existingIntent) {
+          result = { intent: existingIntent, activeDirectories: [...current], created: false };
+        }
+        return;
       }
-      return;
-    }
 
-    const runtimePath = canonicalizePathForMatch(pathResolve(storedPath));
-    const runtimeKey = allowedDirectoryKey(runtimePath);
-    const intent = existingIntent ?? {
-      operationId: randomUUID(),
-      storedPath,
-      runtimePath,
-      requestedAt: new Date().toISOString(),
-      source,
-    };
-    const activeDirectories = current.filter((candidate) =>
-      runtimeKey === null
-        ? candidate !== storedPath
-        : allowedDirectoryKey(candidate) !== runtimeKey,
-    );
-    const nextPending = existingIntent ? pending : [...pending, intent];
-    const merged = composeSettingsForPersist(existing, existingPerm, {
-      additionalDirectories: activeDirectories,
-      pendingWorkspaceRootRemovals: composePendingWorkspaceRootRemovals(
-        nextPending,
-        journal.malformed,
-      ),
+      const runtimePath = canonicalizePathForMatch(pathResolve(storedPath));
+      const runtimeKey = allowedDirectoryKey(runtimePath);
+      const intent = existingIntent ?? {
+        operationId: randomUUID(),
+        storedPath,
+        runtimePath,
+        requestedAt: new Date().toISOString(),
+        source,
+      };
+      const activeDirectories = current.filter((candidate) =>
+        runtimeKey === null
+          ? candidate !== storedPath
+          : allowedDirectoryKey(candidate) !== runtimeKey,
+      );
+      const nextPending = existingIntent ? pending : [...pending, intent];
+      const merged = composeSettingsForPersist(existing, existingPerm, {
+        additionalDirectories: activeDirectories,
+        pendingWorkspaceRootRemovals: composePendingWorkspaceRootRemovals(
+          nextPending,
+          journal.malformed,
+        ),
+      });
+      return { intent, activeDirectories, existingIntent, runtimeKey, merged };
     });
+    if (!plan) return;
+    const { intent, activeDirectories, existingIntent, runtimeKey, merged } = plan;
     assertWorkspaceAuthorityWritable(filePath);
     try {
-      writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
+      await writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
     } catch (error: unknown) {
       if (!isCommittedAtomicWriteError(error)) throw error;
       const verified = readPermissionSettings(filePath).permissions;
@@ -926,7 +931,7 @@ export async function beginWorkspaceRootRemovalPersist(
       if (!intentCommitted || !rootInactive) throw error;
     }
     result = { intent, activeDirectories, created: !existingIntent };
-  }));
+  });
   if (result !== null) notifyWorkspaceRootRemoved();
   return result;
 }
@@ -938,41 +943,46 @@ export async function completeWorkspaceRootRemovalPersist(
 ): Promise<boolean> {
   const filePath = pathOverride ?? permissionSettingsPath();
   let completed = false;
-  await withPermissionSettingsWrite(filePath, async (filePath) => withLocalityDecision(() => {
-    const existing = readSettingsObjectForUpdate(filePath);
-    const existingPerm = { ...((existing.permissions ?? {}) as Record<string, unknown>) };
-    const journal = partitionPendingWorkspaceRootRemovals(
-      existingPerm.pendingWorkspaceRootRemovals,
-    );
-    const pending = journal.intents;
-    const intent = pending.find((candidate) => candidate.operationId === operationId);
-    if (!intent) return;
-    const intentKey = allowedDirectoryKey(intent.runtimePath);
-    const current = Array.isArray(existingPerm.additionalDirectories)
-      ? existingPerm.additionalDirectories.filter(
-          (value): value is string => typeof value === "string" && value.length > 0,
-        )
-      : [];
-    const activeDirectories = current.filter((candidate) =>
-      intentKey === null
-        ? candidate !== intent.storedPath
-        : allowedDirectoryKey(candidate) !== intentKey,
-    );
-    const merged = {
-      ...existing,
-      permissions: {
-        ...existingPerm,
-        additionalDirectories: activeDirectories,
-        pendingWorkspaceRootRemovals: composePendingWorkspaceRootRemovals(
-          pending.filter((candidate) => candidate.operationId !== operationId),
-          journal.malformed,
-        ),
-        reviewer: isReviewerModeInvalid(existingPerm.reviewer) ? existingPerm.reviewer : normalizeReviewerBlock(existingPerm.reviewer),
-      },
-    };
+  await withPermissionSettingsWrite(filePath, async (filePath) => {
+    const plan = withLocalityDecision(() => {
+      const existing = readSettingsObjectForUpdate(filePath);
+      const existingPerm = { ...((existing.permissions ?? {}) as Record<string, unknown>) };
+      const journal = partitionPendingWorkspaceRootRemovals(
+        existingPerm.pendingWorkspaceRootRemovals,
+      );
+      const pending = journal.intents;
+      const intent = pending.find((candidate) => candidate.operationId === operationId);
+      if (!intent) return;
+      const intentKey = allowedDirectoryKey(intent.runtimePath);
+      const current = Array.isArray(existingPerm.additionalDirectories)
+        ? existingPerm.additionalDirectories.filter(
+            (value): value is string => typeof value === "string" && value.length > 0,
+          )
+        : [];
+      const activeDirectories = current.filter((candidate) =>
+        intentKey === null
+          ? candidate !== intent.storedPath
+          : allowedDirectoryKey(candidate) !== intentKey,
+      );
+      const merged = {
+        ...existing,
+        permissions: {
+          ...existingPerm,
+          additionalDirectories: activeDirectories,
+          pendingWorkspaceRootRemovals: composePendingWorkspaceRootRemovals(
+            pending.filter((candidate) => candidate.operationId !== operationId),
+            journal.malformed,
+          ),
+          reviewer: isReviewerModeInvalid(existingPerm.reviewer) ? existingPerm.reviewer : normalizeReviewerBlock(existingPerm.reviewer),
+        },
+      };
+      return { intentKey, merged };
+    });
+    if (!plan) return;
+    const { intentKey, merged } = plan;
     assertWorkspaceAuthorityWritable(filePath);
     try {
-      writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
+      await writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
     } catch (error: unknown) {
       if (!isCommittedAtomicWriteError(error)) throw error;
       const verified = readPermissionSettings(filePath).permissions;
@@ -985,6 +995,6 @@ export async function completeWorkspaceRootRemovalPersist(
       if (!intentGone || !rootInactive) throw error;
     }
     completed = true;
-  }));
+  });
   return completed;
 }

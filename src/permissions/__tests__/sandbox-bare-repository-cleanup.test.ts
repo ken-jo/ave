@@ -56,8 +56,8 @@ describe("sandbox protected Git quarantine", () => {
       writeFileSync(join(root, name, "payload"), name);
     }
     writeFileSync(join(root, "ordinary"), "kept");
-    const notice = cleanup();
-    expect(cleanup()).toBe(notice);
+    const notice = await cleanup();
+    expect(await cleanup()).toBe(notice);
     for (const name of ["HEAD", "objects", "refs", "config", "hooks"]) expect(existsSync(join(root, name))).toBe(false);
     const entries = quarantinedEntries();
     expect(entries).toHaveLength(5);
@@ -80,7 +80,7 @@ describe("sandbox protected Git quarantine", () => {
     writeFileSync(join(root, "objects", "original"), "kept");
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "preserved");
     mkdirSync(join(root, "hooks"));
-    expect(cleanup()).toBeUndefined();
+    expect(await cleanup()).toBeUndefined();
     expect(readFileSync(join(root, "config"), "utf8")).toBe("source configuration");
     expect(readFileSync(join(root, "objects", "original"), "utf8")).toBe("kept");
     expect(existsSync(join(root, "hooks"))).toBe(true);
@@ -93,7 +93,7 @@ describe("sandbox protected Git quarantine", () => {
     const quarantine = await createSandboxQuarantine("korean-notice");
     const original = join(root, "config");
     writeFileSync(original, "retained");
-    quarantine.move(original);
+    await quarantine.move(original);
     const moved = quarantine.moved[0]!;
     expect(quarantine.notice()).toContain("삭제하지 않고 격리 위치로 옮겼습니다");
     expect(quarantine.notice()).toContain(`${JSON.stringify(original)} -> ${JSON.stringify(moved.quarantined)}`);
@@ -107,7 +107,7 @@ describe("sandbox protected Git quarantine", () => {
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "link-entry");
     symlinkSync(target, join(root, "objects"), "dir");
     const identity = lstatSync(join(root, "objects"));
-    cleanup();
+    await cleanup();
     const [moved] = quarantinedEntries();
     expect(lstatSync(moved!).isSymbolicLink()).toBe(true);
     expect(lstatSync(moved!).ino).toBe(identity.ino);
@@ -119,10 +119,10 @@ describe("sandbox protected Git quarantine", () => {
   it("fails clearly on cross-device rename without deleting or copying the source", async () => {
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "cross-device");
     writeFileSync(join(root, "HEAD"), "retained");
-    vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation(() => {
+    vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementation(() => {
       throw Object.assign(new Error("cross-device rename"), { code: "EXDEV" });
     });
-    expect(cleanup).toThrow(/EXDEV: cross-device rename/);
+    await expect(cleanup()).rejects.toThrow(/EXDEV: cross-device rename/);
     expect(readFileSync(join(root, "HEAD"), "utf8")).toBe("retained");
     expect(quarantinedEntries()).toEqual([]);
     expect(warnings).toHaveBeenCalledWith(expect.stringContaining("EXDEV"));
@@ -135,12 +135,12 @@ describe("sandbox protected Git quarantine", () => {
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "concurrent-removal");
     writeFileSync(join(root, "HEAD"), "moved");
     writeFileSync(join(foreign, "config.worktree"), "new control");
-    const replace = atomicFile.replaceStagedFile;
-    vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation((from, to) => {
+    const replace = atomicFile.replaceStagedFileAsync;
+    vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementation((from, to, ...args) => {
       if (basename(from) !== "HEAD") rmSync(foreign, { recursive: true, force: true });
-      replace(from, to);
+      return replace(from, to, ...args);
     });
-    const notice = cleanup();
+    const notice = await cleanup();
     expect(existsSync(foreign)).toBe(false);
     expect(existsSync(join(root, "HEAD"))).toBe(false);
     expect(notice).toContain(JSON.stringify(join(root, "HEAD")));
@@ -151,23 +151,44 @@ describe("sandbox protected Git quarantine", () => {
   it("still fails when a rename reports ENOENT for an entry that remains", async () => {
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "enoent-present");
     writeFileSync(join(root, "HEAD"), "retained");
-    vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation(() => {
+    vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementation(() => {
       throw Object.assign(new Error("missing destination"), { code: "ENOENT" });
     });
-    expect(cleanup).toThrow(/ENOENT: missing destination/);
+    await expect(cleanup()).rejects.toThrow(/ENOENT: missing destination/);
     expect(readFileSync(join(root, "HEAD"), "utf8")).toBe("retained");
+  });
+
+  it("shares a pending sweep and refuses to overwrite a quarantine destination created during retry", async () => {
+    const cleanup = await prepareSandboxBareRepositoryCleanup([root], "lock-drift");
+    const path = join(root, "HEAD");
+    writeFileSync(path, "retained");
+    const replace = atomicFile.replaceStagedFileAsync;
+    const rename = vi.fn((_from: string, to: string) => {
+      queueMicrotask(() => writeFileSync(to, "other entry"));
+      throw Object.assign(new Error("Locked"), { code: "EBUSY" });
+    });
+    vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementationOnce(
+      (from, to, _runtime, check, commit) => replace(from, to, { platform: "win32", rename }, check, commit));
+    const first = cleanup();
+    expect(cleanup()).toBe(first);
+    await expect(first).rejects.toThrow(/destination already exists/);
+    expect(rename).toHaveBeenCalledOnce();
+    expect(readFileSync(path, "utf8")).toBe("retained");
+    const [entry] = quarantinedEntries();
+    if (entry === undefined) throw new Error("Expected the competing entry to remain");
+    expect(readFileSync(entry, "utf8")).toBe("other entry");
   });
 
   it("retains and reports earlier moves if a later rename fails", async () => {
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "partial-failure");
     writeFileSync(join(root, "HEAD"), "moved");
     mkdirSync(join(root, "objects"));
-    const replace = atomicFile.replaceStagedFile;
-    vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation((from, to) => {
+    const replace = atomicFile.replaceStagedFileAsync;
+    vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementation((from, to, ...args) => {
       if (basename(from) === "objects") throw Object.assign(new Error("denied"), { code: "EACCES" });
-      replace(from, to);
+      return replace(from, to, ...args);
     });
-    expect(cleanup).toThrow(/EACCES: denied/);
+    await expect(cleanup()).rejects.toThrow(/EACCES: denied/);
     const [moved] = quarantinedEntries();
     expect(readFileSync(moved!, "utf8")).toBe("moved");
     expect(existsSync(join(root, "objects"))).toBe(true);
@@ -182,7 +203,7 @@ describe("sandbox protected Git quarantine", () => {
     mkdirSync(outside);
     writeFileSync(join(outside, "config"), "unrelated user entry");
     const previous = `${root}-previous`;
-    const replace = atomicFile.replaceStagedFile;
+    const replace = atomicFile.replaceStagedFileAsync;
     const nativeLinux = process.platform === "linux";
     const directories = new Map<number, string>();
     const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
@@ -197,25 +218,25 @@ describe("sandbox protected Git quarantine", () => {
         directories.set(fd, String(path));
         return fd;
       });
-      vi.spyOn(fs, "lstatSync").mockImplementation(((path: fs.PathLike) => {
+      vi.spyOn(fs, "lstatSync").mockImplementation(((path: fs.PathLike, options?: fs.StatOptions) => {
         const anchor = /^\/proc\/self\/fd\/(\d+)\/(.+)$/.exec(String(path));
-        return stat(anchor ? join(directories.get(Number(anchor[1]))!, anchor[2]!) : path);
+        return stat(anchor ? join(directories.get(Number(anchor[1]))!, anchor[2]!) : path, options);
       }) as typeof fs.lstatSync);
     }
     const close = vi.spyOn(fs, "closeSync");
-    vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation((from, to) => {
+    vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementation((from, to, ...args) => {
       expect(from).toMatch(/^\/proc\/self\/fd\/\d+\/config$/);
       expect(to).toMatch(/^\/proc\/self\/fd\/\d+\/1-config$/);
       renameSync(root, previous);
       symlinkSync(outside, root, "dir");
-      if (nativeLinux) replace(from, to);
+      if (nativeLinux) return replace(from, to, ...args);
       else {
         const target = /^\/proc\/self\/fd\/(\d+)\/(.+)$/.exec(to)!;
-        replace(join(previous, "config"), join(directories.get(Number(target[1]))!, target[2]!));
+        return replace(join(previous, "config"), join(directories.get(Number(target[1]))!, target[2]!), ...args);
       }
     });
     close.mockClear();
-    expect(() => quarantine.move(original)).toThrow(/identity changed/);
+    await expect(quarantine.move(original)).rejects.toThrow(/identity changed/);
     expect(close).toHaveBeenCalledTimes(2);
     expect(readFileSync(join(outside, "config"), "utf8")).toBe("unrelated user entry");
     expect(quarantine.moved).toHaveLength(1);
@@ -241,7 +262,7 @@ describe("sandbox protected Git quarantine", () => {
       }
       return result;
     }) as typeof fs.lstatSync);
-    expect(cleanup).toThrow(/identity changed/);
+    await expect(cleanup()).rejects.toThrow(/identity changed/);
     expect(readFileSync(join(root, "HEAD"), "utf8")).toBe("unrelated HEAD");
     expect(readFileSync(join(root, "config"), "utf8")).toBe("unrelated config");
     expect(readFileSync(join(previous, "HEAD"), "utf8")).toBe("original HEAD");
@@ -254,7 +275,7 @@ describe("sandbox protected Git quarantine", () => {
     const second = await createSandboxQuarantine("same-invocation");
     const path = join(root, "config");
     writeFileSync(path, "retained");
-    first.move(path);
+    await first.move(path);
     expect(first.notice()).toContain(JSON.stringify(path));
     expect(first.moved).toHaveLength(1);
     expect(second.notice()).toBeUndefined();
@@ -269,7 +290,7 @@ describe("sandbox protected Git quarantine", () => {
     const quarantine = await createSandboxQuarantine("control-characters");
     const path = join(root, "config\nextra");
     writeFileSync(path, "retained");
-    quarantine.move(path);
+    await quarantine.move(path);
     expect(quarantine.notice()).toContain(JSON.stringify(path));
     expect(quarantine.notice()).not.toContain("config\nextra");
   });
@@ -293,7 +314,7 @@ describe("sandbox protected Git quarantine", () => {
     symlinkSync(outside, slotPath, "dir");
     const source = join(root, "config");
     writeFileSync(source, "retained");
-    expect(() => quarantine.move(source)).toThrow();
+    await expect(quarantine.move(source)).rejects.toThrow();
     expect(readFileSync(source, "utf8")).toBe("retained");
     expect(readdirSync(outside)).toEqual([]);
   });
@@ -303,7 +324,7 @@ describe("sandbox protected Git quarantine", () => {
     renameSync(root, join(base, "previous"));
     mkdirSync(root);
     writeFileSync(join(root, "HEAD"), "unrelated");
-    expect(cleanup).toThrow("write root identity changed");
+    await expect(cleanup()).rejects.toThrow("write root identity changed");
     expect(readFileSync(join(root, "HEAD"), "utf8")).toBe("unrelated");
   });
 
@@ -313,7 +334,7 @@ describe("sandbox protected Git quarantine", () => {
     writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "existing-repository");
     writeFileSync(join(root, "HEAD"), "ordinary source file");
-    expect(cleanup()).toBeUndefined();
+    expect(await cleanup()).toBeUndefined();
     expect(readFileSync(join(root, "HEAD"), "utf8")).toBe("ordinary source file");
     expect(warnings).not.toHaveBeenCalled();
   });
@@ -329,7 +350,7 @@ describe("sandbox protected Git quarantine", () => {
     const path = join(marker, control);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, "new control");
-    const notice = cleanup();
+    const notice = await cleanup();
     expect(notice).toContain("moved to quarantine");
     expect(existsSync(path)).toBe(false);
     expect(readFileSync(join(marker, "HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
@@ -343,7 +364,7 @@ describe("sandbox protected Git quarantine", () => {
     mkdirSync(join(marker, "hooks"), { recursive: true });
     mkdirSync(nested, { recursive: true });
     writeFileSync(join(marker, "hooks", "pre-commit"), "preserved hook");
-    const notice = cleanup();
+    const notice = await cleanup();
     expect(notice).toContain(JSON.stringify(marker));
     expect(existsSync(marker)).toBe(false);
     expect(existsSync(nested)).toBe(true);
@@ -359,7 +380,7 @@ describe("sandbox protected Git quarantine", () => {
     const marker = join(root, ".git");
     if (kind === "file") writeFileSync(marker, `gitdir: ${outside}\n`);
     else symlinkSync(outside, marker, "dir");
-    expect(cleanup()).toContain(JSON.stringify(marker));
+    expect(await cleanup()).toContain(JSON.stringify(marker));
     expect(existsSync(marker)).toBe(false);
     const [moved] = quarantinedEntries();
     if (kind === "link") expect(lstatSync(moved!).isSymbolicLink()).toBe(true);
@@ -377,7 +398,7 @@ describe("sandbox protected Git quarantine", () => {
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "untrusted-routing");
     writeFileSync(join(marker, "commondir"), outside);
     symlinkSync(outside, join(marker, "hooks"), "dir");
-    cleanup();
+    await cleanup();
     expect(readFileSync(join(outside, "config"), "utf8")).toBe("unrelated config");
     const moved = quarantinedEntries();
     expect(moved).toHaveLength(2);
@@ -391,7 +412,7 @@ describe("sandbox protected Git quarantine", () => {
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], `cyclic-${name}`);
     const path = join(marker, name);
     symlinkSync(name, path, "dir");
-    expect(cleanup()).toContain(JSON.stringify(path));
+    expect(await cleanup()).toContain(JSON.stringify(path));
     const [moved] = quarantinedEntries();
     expect(lstatSync(moved!).isSymbolicLink()).toBe(true);
     expect(readlinkSync(moved!)).toBe(name);
@@ -405,7 +426,7 @@ describe("sandbox protected Git quarantine", () => {
     renameSync(marker, join(root, "previous-metadata"));
     mkdirSync(marker);
     writeFileSync(join(marker, "commondir"), "invalid new routing bytes");
-    expect(cleanup()).toContain(JSON.stringify(marker));
+    expect(await cleanup()).toContain(JSON.stringify(marker));
     expect(existsSync(marker)).toBe(false);
     expect(readFileSync(join(root, "previous-metadata", "HEAD"), "utf8")).toBe("original HEAD");
     expect(readFileSync(join(quarantinedEntries()[0]!, "commondir"), "utf8")).toBe("invalid new routing bytes");
@@ -418,7 +439,7 @@ describe("sandbox protected Git quarantine", () => {
     writeFileSync(join(root, ".git"), `gitdir: ${store}\n`);
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "external-store");
     writeFileSync(join(store, "config.worktree"), "external new control");
-    expect(cleanup()).toBeUndefined();
+    expect(await cleanup()).toBeUndefined();
     expect(readFileSync(join(store, "config.worktree"), "utf8")).toBe("external new control");
   });
 
@@ -432,7 +453,7 @@ describe("sandbox protected Git quarantine", () => {
     writeFileSync(join(root, ".git"), `gitdir: ${store}\n`);
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "writable-common");
     writeFileSync(join(common, "config.worktree"), "new common control");
-    expect(cleanup()).toContain(JSON.stringify(join(common, "config.worktree")));
+    expect(await cleanup()).toContain(JSON.stringify(join(common, "config.worktree")));
     expect(existsSync(join(common, "config.worktree"))).toBe(false);
     expect(readFileSync(quarantinedEntries()[0]!, "utf8")).toBe("new common control");
     expect(readFileSync(join(store, "HEAD"), "utf8")).toBe("external HEAD");
@@ -448,7 +469,7 @@ describe("sandbox protected Git quarantine", () => {
     mkdirSync(join(store, "refs"));
     writeFileSync(join(store, "HEAD"), "new store HEAD");
     writeFileSync(join(store, "config"), "new store configuration");
-    expect(cleanup()).toContain(JSON.stringify(join(marker, container)));
+    expect(await cleanup()).toContain(JSON.stringify(join(marker, container)));
     expect(existsSync(store)).toBe(false);
     const moved = quarantinedEntries().map(path => join(path, "new"))[0];
     expect(readFileSync(join(moved!, "HEAD"), "utf8")).toBe("new store HEAD");
@@ -467,7 +488,7 @@ describe("sandbox protected Git quarantine", () => {
     const path = kind === "metadata" ? join(marker, "config.worktree") : join(root, "config");
     writeFileSync(path, "appeared after policy");
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "actual-policy-baseline", initial);
-    expect(cleanup()).toContain(JSON.stringify(path));
+    expect(await cleanup()).toContain(JSON.stringify(path));
     expect(existsSync(path)).toBe(false);
   });
 
@@ -485,7 +506,7 @@ describe("sandbox protected Git quarantine", () => {
     const withheldControl = join(withheld, ".git", "config.worktree");
     writeFileSync(retainedControl, "retained root new control");
     writeFileSync(withheldControl, "withheld root external control");
-    const notice = cleanup();
+    const notice = await cleanup();
     expect(notice).toContain(JSON.stringify(retainedControl));
     expect(notice).not.toContain(withheldControl);
     expect(existsSync(retainedControl)).toBe(false);
@@ -505,7 +526,7 @@ describe("sandbox protected Git quarantine", () => {
     const blockedControl = join(blocked, ".git", "config.worktree");
     writeFileSync(accessibleControl, "new accessible control");
     writeFileSync(blockedControl, "concurrent external control");
-    const notice = cleanup();
+    const notice = await cleanup();
     expect(notice).toContain(JSON.stringify(accessibleControl));
     expect(notice).not.toContain(blocked);
     expect(existsSync(accessibleControl)).toBe(false);
@@ -521,7 +542,7 @@ describe("sandbox protected Git quarantine", () => {
     mkdirSync(marker);
     writeFileSync(protectedPath, "external protected data");
     writeFileSync(join(marker, "config"), "new config");
-    expect(cleanup).toThrow("quarantine would include a protected path");
+    await expect(cleanup()).rejects.toThrow("quarantine would include a protected path");
     expect(readFileSync(protectedPath, "utf8")).toBe("external protected data");
     expect(readFileSync(join(marker, "config"), "utf8")).toBe("new config");
     expect(quarantinedEntries()).toEqual([]);
@@ -545,7 +566,7 @@ describe("sandbox protected Git quarantine", () => {
     expect(initial.absent).toContain(missing);
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], `missing-${kind}`, initial);
     symlinkSync(actualParent, missing, "dir");
-    expect(cleanup()).toContain(JSON.stringify(missing));
+    expect(await cleanup()).toContain(JSON.stringify(missing));
     const [moved] = quarantinedEntries();
     expect(lstatSync(moved!).isSymbolicLink()).toBe(true);
     expect(readlinkSync(moved!)).toBe(actualParent);

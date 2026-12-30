@@ -22,9 +22,9 @@ const OWNER_ID = "123456789";
 const BOT_FINGERPRINT = "a".repeat(64);
 
 describe("Telegram platform actor secret", () => {
-  it("persists only a random actor secret, never any Telegram plaintext", () => {
+  it("persists only a random actor secret, never any Telegram plaintext", async () => {
     const secrets = new RecordingSecretStore();
-    ensureTelegramPlatformActorSecret(secrets);
+    await ensureTelegramPlatformActorSecret(secrets);
 
     expect([...secrets.values.keys()]).toEqual([TELEGRAM_PLATFORM_ACTOR_SECRET_NAME]);
     const persisted = [...secrets.values.values()].join("\n");
@@ -32,10 +32,10 @@ describe("Telegram platform actor secret", () => {
     expect(persisted).not.toContain(BOT_FINGERPRINT);
   });
 
-  it("rejects a stored actor secret that decrypts to the wrong shape", () => {
+  it("rejects a stored actor secret that decrypts to the wrong shape", async () => {
     const secrets = new MemorySecretStore();
     secrets.write(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, "short");
-    expect(() => ensureTelegramPlatformActorSecret(secrets)).toThrow(
+    await expect(ensureTelegramPlatformActorSecret(secrets)).rejects.toThrow(
       "telegram-platform-runtime-actor-secret-invalid",
     );
   });
@@ -83,14 +83,21 @@ describe("actor key rotation", () => {
   const digesterOver = (secretStore: SecretStore) =>
     createTelegramActorDigester({ encryption: unavailableSecretEncryption, botFingerprint: BOT_FINGERPRINT, secretStore });
 
+  it("returns a single persisted actor identity to concurrent creators", async () => {
+    const { store } = await encryptedSecrets();
+    const identities = await Promise.all(Array.from({ length: 8 }, () => ensureTelegramPlatformActorSecret(store)));
+    expect(new Set(identities).size).toBe(1);
+    expect(store.read(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, 128)).toBe(identities[0]);
+  });
+
   it("mints a fresh secret when the stored one can no longer be decrypted", async () => {
     const secrets = await encryptedSecrets();
-    const first = ensureTelegramPlatformActorSecret(secrets.store);
+    const first = await ensureTelegramPlatformActorSecret(secrets.store);
     // Positive control: while the ciphertext is readable the key is stable, so the change below is the broken decryption and nothing else.
-    expect(ensureTelegramPlatformActorSecret(secrets.store)).toBe(first);
+    expect(await ensureTelegramPlatformActorSecret(secrets.store)).toBe(first);
 
     await secrets.breakDecryption();
-    const second = ensureTelegramPlatformActorSecret(secrets.store);
+    const second = await ensureTelegramPlatformActorSecret(secrets.store);
 
     expect(second).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(second).not.toBe(first);
@@ -118,7 +125,7 @@ describe("actor key rotation", () => {
 
   it("names the key with a digest that is neither the key nor any other derivation of it", async () => {
     const secrets = await encryptedSecrets();
-    const actorSecret = ensureTelegramPlatformActorSecret(secrets.store);
+    const actorSecret = await ensureTelegramPlatformActorSecret(secrets.store);
     const digester = await digesterOver(secrets.store);
 
     expect(digester.actorKeyDigest).toMatch(/^[a-f0-9]{64}$/);

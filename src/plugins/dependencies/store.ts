@@ -15,7 +15,7 @@ import { isDeepStrictEqual } from "node:util";
 import { sha256Hex, SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { KeyedMutex } from "../../marketplace/app/keyed-mutex.js";
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
-import { availableFileSystemBytes, bindAveHomeFiles, openReadOnlyDirectory, streamReadOnlyFile, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { availableFileSystemBytes, bindAveHomeFiles, openReadOnlyDirectory, streamReadOnlyFile, writeAveHomeAuthorityFileAsync } from "../../shared/ave-home-authority.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { MarketplaceArtifactLimits } from "../marketplace-artifact-limits.js";
 import type { PluginDependencyPlatform } from "../public-contract.js";
@@ -222,7 +222,7 @@ export class PluginDependencyStore {
       return;
     }
     await this.ensureDir(dirname(path));
-    writeAveHomeAuthorityFile(path, `${JSON.stringify(receipt, null, 2)}\n`, 0o600);
+    await writeAveHomeAuthorityFileAsync(path, `${JSON.stringify(receipt, null, 2)}\n`, 0o600);
   }
 
   private async updateReceipt(pluginId: string, change: (receipt: DependencyReceipt) => DependencyReceipt): Promise<DependencyReceipt> {

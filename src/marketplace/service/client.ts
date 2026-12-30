@@ -3,7 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isMissingPathError, PRIVATE_DIR_MODE } from "../../lib/atomic-file.js";
-import { bindAveHomeFiles, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { bindAveHomeFiles, writeAveHomeAuthorityFileAsync } from "../../shared/ave-home-authority.js";
 import { removeMarketplacePath } from "../content/removal.js";
 import { isAdminPolicyFileAbsent, readAdminPolicyFile } from "../../lib/admin-policy-file.js";
 import { createMarketplaceLogger } from "../log.js";
@@ -335,6 +335,6 @@ export class ServiceClient {
   private async writeMove(record: MoveRecord): Promise<void> {
     const { statePath } = this.options;
     await bindAveHomeFiles(statePath).mkdir(dirname(statePath), { recursive: true, mode: PRIVATE_DIR_MODE });
-    writeAveHomeAuthorityFile(statePath, `${JSON.stringify(record, null, 2)}\n`);
+    await writeAveHomeAuthorityFileAsync(statePath, `${JSON.stringify(record, null, 2)}\n`);
   }
 }

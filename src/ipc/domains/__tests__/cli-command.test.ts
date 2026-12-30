@@ -1,4 +1,5 @@
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
@@ -59,9 +60,8 @@ function handler(channel: string) {
   return found;
 }
 
-async function register() {
+async function register(deps = fakeDeps()) {
   const { registerCliCommandHandlers } = await import("../cli-command.js");
-  const deps = fakeDeps();
   registerCliCommandHandlers(async () => deps);
   const contents = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame, isDestroyed: () => false });
   testSurface(contents);
@@ -75,6 +75,31 @@ beforeEach(() => {
 });
 
 describe("ave command install IPC", () => {
+  it("holds removal until the pending install publishes its PATH record", async () => {
+    const publishing = deferred<void>();
+    const release = deferred<void>();
+    const remove = vi.fn();
+    const { contents, event } = await register({
+      ...fakeDeps(),
+      pathRecord: {
+        readText: () => null,
+        writeText: () => { publishing.resolve(); return release.promise; },
+        remove,
+      },
+    });
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    const install = handler(CHANNELS.cliCommand.install)(event, { intent: activeIntent });
+    await publishing.promise;
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    const uninstall = handler(CHANNELS.cliCommand.remove)(event, { intent: activeIntent });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(remove).not.toHaveBeenCalled();
+    release.resolve();
+    expect(await install).toMatchObject({ ok: true });
+    expect(await uninstall).toMatchObject({ ok: true });
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
   it("installs and removes on a click in the app window and spends the click", async () => {
     const { contents, event } = await register();
     expect(await handler(CHANNELS.cliCommand.status)(event)).toMatchObject({ state: "not-installed" });

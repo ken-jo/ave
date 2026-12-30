@@ -531,11 +531,17 @@ async function quarantineCreatedRowsNow(context: WatchedSweepContext, holder: sy
         if (!parent.isDirectory() || parent.isSymbolicLink()) throw new Error("Sandbox quarantine parent is not a plain directory");
         const restoreIdentity = source !== undefined
           ? { source: storeFileIdentity(source), parent: storeFileIdentity(parent) } : undefined;
-        return { parent: { dev: Number(parent.dev), ino: Number(parent.ino) }, restoreIdentity };
+        return { parent: { dev: parent.dev, ino: parent.ino }, restoreIdentity };
       });
       if (preflight === undefined || quarantine === undefined) continue;
       const before = quarantine.moved.length;
-      quarantine.move(original, preflight.parent);
+      const slot = quarantine.slot;
+      await quarantine.move(original, preflight.parent, () => withLocalityDecision(() => {
+        const changed = changedAnchor(row);
+        if (changed !== undefined) throw new Error(`the folder ${JSON.stringify(changed)} changed identity`);
+        admitWatchedEntry(original);
+        admitWatchedEntry(slot);
+      }));
       const landed = quarantine.moved[before];
       if (landed !== undefined) {
         row.restored = false;

@@ -1,8 +1,9 @@
+import { createSerialQueue } from "../lib/with-file-lock.js";
 import type { RetiredPluginConfigRecord } from "../shared/alerts-types.js";
 import { normalizeRetiredPluginConfigRecord } from "../data/settings-normalization.js";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { writeUtf8FileAtomicSync, isMissingPathError } from "../lib/atomic-file.js";
+import { isCommittedAtomicWriteError, isMissingPathError, writeUtf8FileAtomicWithRetry } from "../lib/atomic-file.js";
 import { isStringArray } from "../shared/is-record.js";
 
 export interface PluginUninstallCleanupRecord {
@@ -87,7 +88,8 @@ function freezeRecord(
 
 /** Persist cleanup ownership before registry removal so retries need neither the removed manifest nor runtime identity. */
 export class PluginUninstallCleanupJournal {
-  private readonly records = new Map<string, PluginUninstallCleanupRecord>();
+  private readonly enqueue = createSerialQueue();
+  private records = new Map<string, PluginUninstallCleanupRecord>();
 
   constructor(private readonly path: string) {
     try {
@@ -184,149 +186,164 @@ export class PluginUninstallCleanupJournal {
     secretKeys: readonly string[];
     authPartitions: readonly string[];
     cleanupCache: boolean;
-  }): PluginUninstallCleanupRecord {
-    if (this.records.has(input.pluginId)) {
-      throw new Error(
-        `plugin uninstall cleanup is already pending: ${input.pluginId}`,
-      );
-    }
-    if (
-      (input.retirement !== undefined && !normalizeRetiredPluginConfigRecord(input.retirement))
-      || input.secretKeys.length > MAX_VALUES_PER_RECORD
-      || input.authPartitions.length > MAX_VALUES_PER_RECORD
-      || input.authPartitions.some(
-        (partition) => !isOwnedAuthPartition(input.pluginId, partition),
-      )
-    ) {
-      throw new Error(
-        `invalid plugin uninstall cleanup plan: ${input.pluginId}`,
-      );
-    }
-    const record = freezeRecord({
-      ...input,
-      secretKeys: [...new Set(input.secretKeys)],
-      authPartitions: [...new Set(input.authPartitions)],
-      registryRemovalCommitted: false,
-      runtimeRetirementComplete: false,
-      recordedAt: new Date().toISOString(),
-      attempts: 0,
-      completedPhases: [],
-      completedAuthPartitions: [],
+  }): Promise<PluginUninstallCleanupRecord> {
+    return this.enqueue(async () => {
+      if (this.records.has(input.pluginId)) {
+        throw new Error(
+          `plugin uninstall cleanup is already pending: ${input.pluginId}`,
+        );
+      }
+      if (
+        (input.retirement !== undefined && !normalizeRetiredPluginConfigRecord(input.retirement))
+        || input.secretKeys.length > MAX_VALUES_PER_RECORD
+        || input.authPartitions.length > MAX_VALUES_PER_RECORD
+        || input.authPartitions.some(
+          (partition) => !isOwnedAuthPartition(input.pluginId, partition),
+        )
+      ) {
+        throw new Error(
+          `invalid plugin uninstall cleanup plan: ${input.pluginId}`,
+        );
+      }
+      const record = freezeRecord({
+        ...input,
+        secretKeys: [...new Set(input.secretKeys)],
+        authPartitions: [...new Set(input.authPartitions)],
+        registryRemovalCommitted: false,
+        runtimeRetirementComplete: false,
+        recordedAt: new Date().toISOString(),
+        attempts: 0,
+        completedPhases: [],
+        completedAuthPartitions: [],
+      });
+      await this.replaceRecord(record);
+      return freezeRecord(record);
     });
-    this.replaceRecord(record);
-    return freezeRecord(record);
   }
 
-  beginAttempt(pluginId: string): PluginUninstallCleanupRecord {
-    const previous = this.require(pluginId);
-    const next = freezeRecord({
-      ...previous,
-      attempts: previous.attempts + 1,
+  beginAttempt(pluginId: string): Promise<PluginUninstallCleanupRecord> {
+    return this.enqueue(async () => {
+      const previous = this.require(pluginId);
+      const next = freezeRecord({
+        ...previous,
+        attempts: previous.attempts + 1,
+      });
+      await this.replaceRecord(next);
+      return freezeRecord(next);
     });
-    this.replaceRecord(next);
-    return freezeRecord(next);
   }
 
   markRegistryRemovalCommitted(
     pluginId: string,
     options: { cleanupCache?: boolean } = {},
-  ): PluginUninstallCleanupRecord {
-    const previous = this.require(pluginId);
-    const cleanupCache = previous.cleanupCache || options.cleanupCache === true;
-    if (
-      previous.registryRemovalCommitted
-      && cleanupCache === previous.cleanupCache
-    ) {
-      return freezeRecord(previous);
-    }
-    const next = freezeRecord({
-      ...previous,
-      cleanupCache,
-      registryRemovalCommitted: true,
+  ): Promise<PluginUninstallCleanupRecord> {
+    return this.enqueue(async () => {
+      const previous = this.require(pluginId);
+      const cleanupCache = previous.cleanupCache || options.cleanupCache === true;
+      if (
+        previous.registryRemovalCommitted
+        && cleanupCache === previous.cleanupCache
+      ) {
+        return freezeRecord(previous);
+      }
+      const next = freezeRecord({
+        ...previous,
+        cleanupCache,
+        registryRemovalCommitted: true,
+      });
+      await this.replaceRecord(next);
+      return freezeRecord(next);
     });
-    this.replaceRecord(next);
-    return freezeRecord(next);
   }
 
   markRuntimeRetirementComplete(
     pluginId: string,
-  ): PluginUninstallCleanupRecord {
-    const previous = this.require(pluginId);
-    if (previous.runtimeRetirementComplete) return freezeRecord(previous);
-    const next = freezeRecord({
-      ...previous,
-      runtimeRetirementComplete: true,
+  ): Promise<PluginUninstallCleanupRecord> {
+    return this.enqueue(async () => {
+      const previous = this.require(pluginId);
+      if (previous.runtimeRetirementComplete) return freezeRecord(previous);
+      const next = freezeRecord({
+        ...previous,
+        runtimeRetirementComplete: true,
+      });
+      await this.replaceRecord(next);
+      return freezeRecord(next);
     });
-    this.replaceRecord(next);
-    return freezeRecord(next);
   }
 
   mergeAuthPartitions(
     pluginId: string,
     partitions: readonly string[],
-  ): PluginUninstallCleanupRecord {
-    const previous = this.require(pluginId);
-    const merged = [...new Set([...previous.authPartitions, ...partitions])];
-    if (
-      merged.length > MAX_VALUES_PER_RECORD
-      || merged.some((partition) => !isOwnedAuthPartition(pluginId, partition))
-    ) {
-      throw new Error(`invalid plugin uninstall auth partition plan: ${pluginId}`);
-    }
-    if (merged.length === previous.authPartitions.length) {
-      return freezeRecord(previous);
-    }
-    const next = freezeRecord({
-      ...previous,
-      authPartitions: merged,
-      completedPhases: previous.completedPhases.filter(
-        (phase) => phase !== "auth-tracker",
-      ),
+  ): Promise<PluginUninstallCleanupRecord> {
+    return this.enqueue(async () => {
+      const previous = this.require(pluginId);
+      const merged = [...new Set([...previous.authPartitions, ...partitions])];
+      if (
+        merged.length > MAX_VALUES_PER_RECORD
+        || merged.some((partition) => !isOwnedAuthPartition(pluginId, partition))
+      ) {
+        throw new Error(`invalid plugin uninstall auth partition plan: ${pluginId}`);
+      }
+      if (merged.length === previous.authPartitions.length) {
+        return freezeRecord(previous);
+      }
+      const next = freezeRecord({
+        ...previous,
+        authPartitions: merged,
+        completedPhases: previous.completedPhases.filter(
+          (phase) => phase !== "auth-tracker",
+        ),
+      });
+      await this.replaceRecord(next);
+      return freezeRecord(next);
     });
-    this.replaceRecord(next);
-    return freezeRecord(next);
   }
 
   completePhase(
     pluginId: string,
     phase: PluginUninstallCleanupPhase,
-  ): void {
-    const previous = this.require(pluginId);
-    if (previous.completedPhases.includes(phase)) return;
-    const next = freezeRecord({
-      ...previous,
-      completedPhases: [...previous.completedPhases, phase],
+  ): Promise<void> {
+    return this.enqueue(async () => {
+      const previous = this.require(pluginId);
+      if (previous.completedPhases.includes(phase)) return;
+      const next = freezeRecord({
+        ...previous,
+        completedPhases: [...previous.completedPhases, phase],
+      });
+      await this.replaceRecord(next);
     });
-    this.replaceRecord(next);
   }
 
-  completeAuthPartition(pluginId: string, partition: string): void {
-    const previous = this.require(pluginId);
-    if (!previous.authPartitions.includes(partition)) {
-      throw new Error(
-        `auth partition is not owned by uninstall cleanup: ${pluginId}`,
-      );
-    }
-    if (previous.completedAuthPartitions.includes(partition)) return;
-    this.replaceRecord(freezeRecord({
-      ...previous,
-      completedAuthPartitions: [
-        ...previous.completedAuthPartitions,
-        partition,
-      ],
-    }));
+  completeAuthPartition(pluginId: string, partition: string): Promise<void> {
+    return this.enqueue(async () => {
+      const previous = this.require(pluginId);
+      if (!previous.authPartitions.includes(partition)) {
+        throw new Error(
+          `auth partition is not owned by uninstall cleanup: ${pluginId}`,
+        );
+      }
+      if (previous.completedAuthPartitions.includes(partition)) return;
+      await this.replaceRecord(freezeRecord({
+        ...previous,
+        completedAuthPartitions: [
+          ...previous.completedAuthPartitions,
+          partition,
+        ],
+      }));
+    });
   }
 
-  cancel(pluginId: string): void {
-    this.complete(pluginId);
+  cancel(pluginId: string): Promise<void> {
+    return this.complete(pluginId);
   }
 
-  complete(pluginId: string): void {
-    if (!this.records.has(pluginId)) return;
-    const next = new Map(this.records);
-    next.delete(pluginId);
-    this.persist(next);
-    this.records.delete(pluginId);
+  complete(pluginId: string): Promise<void> {
+    return this.enqueue(async () => {
+      if (!this.records.has(pluginId)) return;
+      const next = new Map(this.records);
+      next.delete(pluginId);
+      await this.persist(next);
+    });
   }
 
   private require(pluginId: string): PluginUninstallCleanupRecord {
@@ -337,26 +354,25 @@ export class PluginUninstallCleanupJournal {
     return record;
   }
 
-  private replaceRecord(record: PluginUninstallCleanupRecord): void {
+  private async replaceRecord(record: PluginUninstallCleanupRecord): Promise<void> {
     const next = new Map(this.records);
     next.set(record.pluginId, record);
-    this.persist(next);
-    this.records.set(record.pluginId, record);
+    await this.persist(next);
   }
 
-  private persist(
-    records: ReadonlyMap<string, PluginUninstallCleanupRecord>,
-  ): void {
+  private async persist(records: typeof this.records): Promise<void> {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     const body: JournalFile = {
       version: 4,
       cleanups: [...records.values()],
     };
-    writeUtf8FileAtomicSync(
-      this.path,
-      `${JSON.stringify(body, null, 2)}\n`,
-      0o600,
-    );
+    try {
+      await writeUtf8FileAtomicWithRetry(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
+    } catch (error) {
+      if (isCommittedAtomicWriteError(error)) this.records = records;
+      throw error;
+    }
+    this.records = records;
   }
 }
 
