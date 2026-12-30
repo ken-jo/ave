@@ -2,9 +2,9 @@
 
 export const MAX_AGENT_SPAWNS_PER_ROUND = 10;
 
-export const MAX_TOOL_CALLS_PER_ROUND = 5;
+export const BASE_TOOL_CALLS_PER_ROUND = 5;
 
-export const MAX_FILE_CALLS_PER_ROUND = 32;
+export const MAX_TOOL_CALLS_PER_ROUND = 32;
 
 /** Engine and settings share the configurable round budget bounds. */
 export const SUBAGENT_MAX_ROUNDS_MIN = 1;

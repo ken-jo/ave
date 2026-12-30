@@ -1596,7 +1596,6 @@ export async function queryLoop(
 
       // Cap before persistence so every stored call receives a matching executed result.
       const callLimit = toolRoundLimit(pendingToolCalls, {
-        builtin: name => self.deps.toolRegistry.findByName(name)?.source === "builtin" && toolSchemas.some(tool => tool.name === name),
         usage: subscriptionRuntime ? undefined : stream.usage,
         preflight: runtimeContextBudget.preflight,
       });

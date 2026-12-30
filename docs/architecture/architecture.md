@@ -1632,19 +1632,17 @@ request sends the same bounded head/tail stub with its original size and
 largest results (those over the floor) until the round fits its budget. The
 choice depends only on the results, not on the order they finished, and those
 rows have not been sent, so the request prefix stays append-only. The host admits
-up to five ordinary calls and ten built-in agent spawns in order per round.
-A batch of direct built-in file reads (`read_file`), non-overwriting moves
-(`move_file`), or validated sheet windows (`read_document` with `kind: "sheet"`
-and the same path throughout) can admit up to 32 calls instead. Each batch uses
-one of these operations. The total includes up to five supporting calls, all
-direct built-ins. `session_tasks` calls may come first. Only `read_file` batches
-can also include `list_files` or `glob_files`. Sheet reads run in sequence through
-the existing document parser and approval checks. Page and image requests stay
-under the ordinary limit. Each extra slot requires
-room for a floor-sized result and framing before preflight, based on the
-round's reported input and output. Without usable counts the ordinary limit
-applies. The executor still authorizes each call, bounds parallel reads and
-runs moves in order. A round of results under the floor is not
+an ordered prefix of up to 32 tool calls per round. Built-ins, plugin and MCP
+tools share that budget, including calls resolved through `call_tool`.
+At most ten calls may spawn agents. Admission stops at the first excess call
+so later effects cannot run ahead of an omitted step.
+
+Five ordinary calls and up to ten delegations remain available when token
+counts are missing or headroom is low. To admit a larger batch, the reported
+input and output must leave room before preflight for a floor-sized result
+and framing per call, including delegations. The executor still checks
+arguments, scope and approval per call. Only tools declared safe to run
+together can overlap. Document reads and moves still run in order. A round of results under the floor is not
 stubbed here and can pass the budget, and rounds add up across a turn; the
 compaction check before every request covers both (below). The stub and every
 chunk page fit under the
