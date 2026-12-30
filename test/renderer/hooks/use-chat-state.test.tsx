@@ -183,18 +183,23 @@ describe("useChatState", () => {
     expect(view.editing).toBe(newer);
   });
 
-  it.each(["reasoning_delta", "text_delta"] as const)("publishes 100 %s chunks once at the same deadline", (type) => {
+  it.each(["reasoning_delta", "text_delta"] as const)("batches 100 subsequent %s chunks at the same deadline", (type) => {
     vi.useFakeTimers();
     try {
       const { api, emitChatStream } = makeMockAveApi();
       const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+      const prefix = type === "text_delta" ? "first" : "";
+      if (prefix) {
+        act(() => emitChatStream({ type, streamId: 1, text: prefix }));
+        expect(result.current.entries.at(-1)).toMatchObject({ kind: "assistant", text: prefix });
+      }
       const initial = result.current.entries;
       for (let i = 0; i < 100; i++) act(() => emitChatStream({ type, streamId: 1, text: " x " }));
       act(() => vi.advanceTimersByTime(31));
       expect(result.current.entries).toBe(initial);
       act(() => vi.advanceTimersByTime(1));
       expect(result.current.entries).toEqual([expect.objectContaining({
-        kind: type === "reasoning_delta" ? "reasoning" : "assistant", text: " x ".repeat(100),
+        kind: type === "reasoning_delta" ? "reasoning" : "assistant", text: prefix + " x ".repeat(100),
       })]);
     } finally {
       vi.useRealTimers();
@@ -229,9 +234,10 @@ describe("useChatState", () => {
         emitChatStream({ type: "reasoning_delta", streamId: 1, text: "idea" });
         emitChatStream({ type: "text_delta", streamId: 1, text: "answer" });
       });
-      expect(result.current.entries.map(e => e.kind)).toEqual(["reasoning"]);
+      expect(result.current.entries.map(e => e.kind)).toEqual(["reasoning", "assistant"]);
+      act(() => emitChatStream({ type: "text_delta", streamId: 1, text: " pending" }));
       act(() => emitChatStream({ type: "reasoning_delta", streamId: 1, text: " two" }));
-      expect(result.current.entries.at(-1)).toMatchObject({ kind: "assistant", text: "answer" });
+      expect(result.current.entries.at(-1)).toMatchObject({ kind: "assistant", text: "answer pending" });
       act(() => emitChatStream({ type: "done", streamId: 1 }));
       expect(result.current.entries[0]).toMatchObject({ kind: "reasoning", text: "idea two", streaming: false });
       act(() => {
@@ -272,13 +278,15 @@ describe("useChatState", () => {
       const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
       act(() => {
         emitChatStream({ type: "text_delta", streamId: 1, text: "old text" });
+        emitChatStream({ type: "text_delta", streamId: 1, text: " stale" });
         vi.advanceTimersByTime(31);
         result.current.applyLoadedSession([{ kind: "user", text: "new session" }]);
-        emitChatStream({ type: "text_delta", streamId: 2, text: "new text" });
+        emitChatStream({ type: "text_delta", streamId: 2, text: "new" });
+        emitChatStream({ type: "text_delta", streamId: 2, text: " text" });
         emitChatStream({ type: "done", streamId: 1 });
         vi.advanceTimersByTime(1);
       });
-      expect(result.current.entries).toEqual([{ kind: "user", text: "new session" }]);
+      expect(result.current.entries).toMatchObject([{ kind: "user", text: "new session" }, { kind: "assistant", text: "new" }]);
       act(() => vi.advanceTimersByTime(31));
       expect(result.current.entries.at(-1)).toMatchObject({ kind: "assistant", text: "new text" });
     } finally {

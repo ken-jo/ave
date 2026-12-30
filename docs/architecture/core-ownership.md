@@ -74,7 +74,7 @@ Rust toolchain and the local build. Supply the executable suffix on Windows.
 ```sh
 cargo test --locked --manifest-path native/ave-core/Cargo.toml
 cargo build --locked --manifest-path native/ave-core/Cargo.toml
-node --import tsx scripts/perf/bench-core-stdio.ts native/ave-core/target/debug/ave-core
+node --import tsx scripts/check-core-stdio.ts native/ave-core/target/debug/ave-core
 bun run test:vitest -- src/core-protocol src/main/__tests__/core-stdio-transport.test.ts
 ```
 

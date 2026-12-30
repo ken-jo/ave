@@ -2114,13 +2114,13 @@ jobs:
         working-directory: ave
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- native/ave-core src/core-protocol src/main/core-stdio-transport.ts scripts/perf/bench-core-stdio.ts rust-toolchain.toml .github/workflows/ci.yml; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- native/ave-core src/core-protocol src/main/core-stdio-transport.ts scripts/check-core-stdio.ts rust-toolchain.toml .github/workflows/ci.yml; then
             exit 0
           fi
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ave-core"
           cargo test --locked --manifest-path native/ave-core/Cargo.toml
           cargo build --locked --manifest-path native/ave-core/Cargo.toml
-          node --import tsx scripts/perf/bench-core-stdio.ts "$CARGO_TARGET_DIR/debug/ave-core"
+          node --import tsx scripts/check-core-stdio.ts "$CARGO_TARGET_DIR/debug/ave-core"
       # Publisher verification is proven against the real codesign and a real
       # official Anthropic release, pinned by version and SHA-256. The binary
       # is read as data by the test and never executed.

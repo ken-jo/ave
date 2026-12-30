@@ -1,13 +1,13 @@
-// node --import tsx scripts/perf/bench-core-stdio.ts <local cargo build of ave-core>
+// node --import tsx scripts/check-core-stdio.ts <local cargo build of ave-core>
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { Duplex } from "node:stream";
-import { CoreSession } from "../../src/core-protocol/core-session.js";
-import { StdioTransport } from "../../src/main/core-stdio-transport.js";
-import { CORE_PROTOCOL_VERSION } from "../../src/core-protocol/version.js";
+import { CoreSession } from "../src/core-protocol/core-session.js";
+import { StdioTransport } from "../src/main/core-stdio-transport.js";
+import { CORE_PROTOCOL_VERSION } from "../src/core-protocol/version.js";
 
 const executable = process.argv[2];
 if (!executable) throw new Error("Pass the path of the native/ave-core development build");
