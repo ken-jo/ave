@@ -292,7 +292,7 @@ async function runTurnInSpan(
       return runWithLocalOwner(() => turnExtensionPolicyContext.run(Object.freeze({
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,
-        headless: self.deps.headless, ownerUnattended: options.unattendedAuthority !== undefined,
+        headless: self.deps.headless,
         approvalSurface: self.deps.approvalSurface, remoteControllerAuthority: options.remoteControllerAuthority,
         floor: turnFloor(inherited?.floor, otherPrincipal ? otherPrincipalFloor(lifecycleProvenance.approvalReasonPrefix ?? "This principal requires local approval for the action.", lifecycleProvenance.fromFileReads) : undefined),
         overlayTriggerOrigin: lifecycleProvenance.overlayTriggerOrigin, abortSignal: turnSignal,
@@ -806,7 +806,7 @@ async function runTurnInSpan(
           stageSubAgents: options?.stageSubAgents,
           approvalReasonPrefix: options?.approvalReasonPrefix,
           remoteControllerAuthority: options?.remoteControllerAuthority,
-          unattendedAuthority: options?.unattendedAuthority,
+          ownerUnattended: turnExtensionPolicyContext.getStore()?.ownerUnattended === true,
           inputOrigin,
           a2aCausalContext: options?.a2aCausalContext,
           toolTrustOrigin: helpedFileContent ? "file-content" : reportTrustOrigin,
