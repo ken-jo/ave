@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { deferred } from '../../__tests__/support/deferred.js';
@@ -201,7 +202,59 @@ it('returns session search results on POSIX', async () => {
   expect(await invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'search term')).toEqual(rows);
 });
 
-it.each(['linux', 'win32'] as const)('stops the superseded search and releases only the new reply on %s', async platform => {
+function registerSessionSearch(read: (query: string, signal: AbortSignal) => Promise<Array<{ sessionId: string }>>) {
+  const sessions: WindowsSessionRepository = Object.assign(Object.create(WindowsSessionRepository.prototype), {
+    searchSessionsIncludingHistory: (query: string, _opts: unknown, signal: AbortSignal) => read(query, signal),
+    searchSessionsWithCurrentPolicy: (query: string, _opts: unknown, admit: (check: () => void) => void, signal: AbortSignal) => {
+      admit(() => {});
+      return read(query, signal);
+    },
+  });
+  registerChatHandlers({ ...deps, memoryManager: Object.assign({}, deps.memoryManager, { sessions }) });
+}
+
+it.each(['darwin', 'linux', 'win32'] as const)('keeps searches in the same project independent across windows on %s', async platform => {
+  setProcessPlatform(platform);
+  const started = deferred<AbortSignal>();
+  const first = deferred<Array<{ sessionId: string }>>();
+  registerSessionSearch(async (query, signal) => {
+    if (query === 'second query') return [{ sessionId: 'second' }];
+    started.resolve(signal);
+    return first.promise;
+  });
+  const event = nativeChatFrameEvent();
+  const senderFrame = { url: event.senderFrame?.url };
+  const sender = { ...event.sender, id: event.sender.id + 1, mainFrame: senderFrame };
+  const search = state.handles.get(CHANNELS.memory.sessionsSearch);
+  if (!search) throw new Error('Missing session search handler');
+  const pending = search(event, 'first query');
+  const signal = await started.promise;
+  const second = await search({ sender, senderFrame }, 'second query');
+  first.resolve([{ sessionId: 'first' }]);
+  expect(second).toEqual([{ sessionId: 'second' }]);
+  expect(signal.aborted).toBe(false);
+  await expect(pending).resolves.toEqual([{ sessionId: 'first' }]);
+});
+
+it.each(['darwin', 'linux', 'win32'] as const)('cancels a scan when the same address reloads on %s', async platform => {
+  setProcessPlatform(platform);
+  const contents = new EventEmitter();
+  await installNativeChatWindow({ webContents: contents });
+  const started = deferred<AbortSignal>();
+  const result = deferred<Array<{ sessionId: string }>>();
+  registerSessionSearch(async (_query, signal) => {
+    started.resolve(signal);
+    return result.promise;
+  });
+  const pending = invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'old query');
+  const signal = await started.promise;
+  contents.emit('did-navigate');
+  result.resolve([{ sessionId: 'stale' }]);
+  await expect(pending).resolves.toEqual({ unanswered: 'busy' });
+  expect(signal.aborted).toBe(true);
+});
+
+it.each(['darwin', 'linux', 'win32'] as const)('stops the superseded search and releases only the new reply on %s', async platform => {
   setProcessPlatform(platform);
   const started = deferred<void>();
   const rows = [{ sessionId: 'current' }];
@@ -211,14 +264,7 @@ it.each(['linux', 'win32'] as const)('stops the superseded search and releases o
     await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
     return [{ sessionId: 'stale' }];
   };
-  const sessions: WindowsSessionRepository = Object.assign(Object.create(WindowsSessionRepository.prototype), {
-    searchSessionsIncludingHistory: (query: string, _opts: unknown, signal: AbortSignal) => read(query, signal),
-    searchSessionsWithCurrentPolicy: (query: string, _opts: unknown, admit: (check: () => void) => void, signal: AbortSignal) => {
-      admit(() => {});
-      return read(query, signal);
-    },
-  });
-  registerChatHandlers({ ...deps, memoryManager: Object.assign({}, deps.memoryManager, { sessions }) });
+  registerSessionSearch(read);
   const previous = invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'old query');
   await started.promise;
   expect(await invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'new query')).toEqual(rows);
@@ -292,17 +338,18 @@ it.each(['ready', 'timeout', 'navigated', 'replaced'])('waits for a cold Windows
   }
 });
 
-it('refuses the Windows session search reply when its sender navigates during the search', async () => {
-  setProcessPlatform('win32');
+it.each(['darwin', 'linux', 'win32'] as const)('refuses the session search reply when its sender navigates during the search on %s', async platform => {
+  setProcessPlatform(platform);
   const logs = collectPermissionEvents();
   onTestFinished(logs.restore);
+  const started = deferred<void>();
   const result = deferred<Array<{ sessionId: string }>>();
-  const sessions: WindowsSessionRepository = Object.assign(Object.create(WindowsSessionRepository.prototype), {
-    searchSessionsWithCurrentPolicy: async () => result.promise,
+  registerSessionSearch(async () => {
+    started.resolve();
+    return result.promise;
   });
-  const memoryManager = Object.assign({}, deps.memoryManager, { sessions });
-  registerChatHandlers({ ...deps, memoryManager });
   const pending = invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'search term');
+  await started.promise;
   const frame = nativeChatFrameEvent().senderFrame as unknown as { url: string };
   frame.url = 'https://example.test';
   result.resolve([{ sessionId: 'fixture-session' }]);

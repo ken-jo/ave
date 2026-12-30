@@ -30,7 +30,7 @@ describe("MemoryManager boot index verification", () => {
     try {
       await sessions.saveSession(id, [{ role: "user", content: "recoverable transcript" }]);
       sessions.closeSearchIndex();
-      await SessionSearchIndex.deleteFile(join(aveDir, "search", "index.db"));
+      new SessionSearchIndex(aveDir).discard();
       count.mockReturnValueOnce(-1);
       await sessions.verifyOrRebuildSearchIndex();
       expect(sessions.searchSessions("recoverable")).toHaveLength(1);

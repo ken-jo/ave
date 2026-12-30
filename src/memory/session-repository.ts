@@ -11,7 +11,7 @@ import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
 import { deleteCodeCheckpoints } from "./code-checkpoints.js";
 import { deleteHeldResults } from "./held-results.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
-import { isValidSessionId } from "../shared/session-id.js";
+import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock } from "../lib/with-file-lock.js";
 import { SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
@@ -944,7 +944,10 @@ interface SessionFile {
 
 type MetadataReader = (id: string) => SessionMetadata | null;
 
+const SEARCH_REPAIR_INTENT = ".search-repair.json";
+
 export class SessionRepository {
+  private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
   private readonly writer = Symbol();
   private spawnVersions = new Map<string, { origin: string | undefined; version: string }>();
   protected readonly sessionsDir: string;
@@ -982,6 +985,7 @@ export class SessionRepository {
   constructor(options?: { aveDir?: string }) {
     this.aveDir = resolve(options?.aveDir ?? aveHome());
     this.sessionsDir = sessionStorePath(this.aveDir);
+    this.sessionNamespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
     this.toolOutputArtifacts = new ToolOutputArtifactStore(this.sessionsDir);
     this.searchIndex = new SessionSearchIndex(this.aveDir);
     mkdirSync(this.sessionsDir, { recursive: true });
@@ -1459,42 +1463,55 @@ export class SessionRepository {
     this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages));
   }
 
-  protected *sessionSearchInputs(): Iterable<IndexedSessionInput> {
-    for (const file of this.listSessionJsonlFiles().sort()) {
+  protected hasSearchRepairIntent(): boolean {
+    return lstatSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT), { throwIfNoEntry: false }) !== undefined;
+  }
+
+  protected markSearchRepair(): void {
+    if (!this.hasSearchRepairIntent()) this.sessionNamespace.writeExistingJsonSync(SEARCH_REPAIR_INTENT, true);
+  }
+
+  protected publishSearchRepair(): Promise<boolean> {
+    return this.sessionNamespace.writeExistingJson(SEARCH_REPAIR_INTENT, true);
+  }
+
+  protected clearSearchRepairIntent(): void {
+    try {
+      unlinkSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT));
+    } catch (error) {
+      if (!isMissingPathError(error)) throw error;
+    }
+  }
+
+  // A failed rebuild must not leave a populated prefix that the next boot would trust.
+  protected writeRebuiltSearchRows(files?: readonly string[]): number {
+    return this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs(files));
+  }
+
+  private *sessionSearchInputs(files: readonly string[] = this.listSessionJsonlFiles().sort()): Iterable<IndexedSessionInput> {
+    for (const file of files) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
-      const input = this.sessionSearchInput(sessionId, this.readSessionMetadataForSearch(sessionId));
+      const metadata = this.readSessionMetadataForSearch(sessionId);
+      // A missing sidecar must not turn a child transcript into a primary search hit.
+      if (metadata?.sessionKind !== "subagent" && SESSION_ID_NAMESPACE_KINDS.some(kind => sessionId.startsWith(`${kind}-`))) continue;
+      const input = this.sessionSearchInput(sessionId, metadata);
       if (input) yield input;
     }
   }
 
   // Rebuild the complete search projection after detach so retries repair partial metadata/index updates.
   protected repairAllSessionSearchRowsForProjectDetach(): void {
-    const dbPath = this.searchIndex.getDbPath();
-    this.closeSearchIndex();
+    this.lastProjection = undefined;
     try {
-      for (const suffix of ["", "-wal", "-shm"]) {
-        try {
-          unlinkSync(`${dbPath}${suffix}`);
-        } catch (error) {
-          if (!isMissingPathError(error)) throw error;
-        }
-      }
+      this.markSearchRepair();
+      this.searchIndex.discard();
       if (!this.searchIndex.open()) {
         throw new Error("search index could not be opened after reset");
       }
 
-      let expectedRows = 0;
-      for (const input of this.sessionSearchInputs()) {
-        this.searchIndex.upsertSession(input);
-        expectedRows += 1;
-      }
-      const actualRows = this.searchIndex.rowCount();
-      if (actualRows !== expectedRows) {
-        throw new Error(
-          `search index row count mismatch (expected ${expectedRows}, got ${actualRows})`,
-        );
-      }
+      this.writeRebuiltSearchRows();
+      this.clearSearchRepairIntent();
     } catch (cause) {
       throw Object.assign(
         new Error("workspace session search index repair failed"),
@@ -1509,27 +1526,25 @@ export class SessionRepository {
   async verifyOrRebuildSearchIndex(): Promise<void> {
     this.closeSearchIndex();
     const rows = this.withOpenIndex(index => index.rowCount());
-    // Skip transcript enumeration for healthy populated indexes.
-    if (rows !== undefined && rows > 0) return;
+    // A save after an interrupted rebuild can populate an incomplete index.
+    const pending = this.hasSearchRepairIntent();
+    if (!pending && rows !== undefined && rows > 0) return;
     const sessionFiles = this.listSessionJsonlFiles();
     if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
-    if (rows === 0 && !sessionFiles.length) return;
+    if (!pending && rows === 0 && !sessionFiles.length) return;
     log.info("search index rebuild starting (%d session file(s))", sessionFiles.length);
-    await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
+    this.markSearchRepair();
+    // Keep reset and replacement in one synchronous operation so a save cannot
+    // commit a new session between the directory listing and the bulk delete.
+    this.searchIndex.discard();
     if (!this.searchIndex.open()) {
       log.warn("search index rebuild failed: could not reopen index after reset");
       return;
     }
     try {
-      const UUID_RE = /^[0-9a-f-]{8,}$/i;
-      for (const file of sessionFiles) {
-        const stem = file.replace(".jsonl", "");
-        if (!UUID_RE.test(stem)) continue;
-        // The index starts empty. Skip transcripts that disappeared after enumeration.
-        const input = this.sessionSearchInput(stem, this.readSessionMetadataForSearch(stem));
-        if (input) this.searchIndex.upsertSession(input);
-      }
-      log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
+      const rebuilt = this.writeRebuiltSearchRows(sessionFiles);
+      this.clearSearchRepairIntent();
+      log.info("search index rebuild complete (%d row(s))", rebuilt);
     } finally {
       this.searchIndex.close();
     }

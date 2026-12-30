@@ -1,5 +1,5 @@
 // Namespace-local FTS search with fail-closed queries; JSONL rebuild is the only corruption recovery path.
-import { promises as fsPromises, mkdirSync, chmodSync, unlinkSync } from "node:fs";
+import { mkdirSync, chmodSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { createLogger } from "../lib/logger.js";
@@ -325,33 +325,23 @@ export class SessionSearchIndex {
     this.db = null;
   }
 
-  // Delete corrupt storage so the next open creates a clean database.
-  static async deleteFile(dbPath: string): Promise<void> {
-    for (const suffix of ["", "-wal", "-shm"]) {
-      try {
-        await fsPromises.unlink(`${dbPath}${suffix}`);
-      } catch {
-      }
-    }
-  }
-
-  writeRebuiltSessions(inputs: () => Iterable<IndexedSessionInput>): void {
+  writeRebuiltSessions(inputs: () => Iterable<IndexedSessionInput>): number {
     try {
-      this.replaceRows(inputs());
+      return this.replaceRows(inputs());
     } catch (error) {
       if (!isIndexCorruption(error)) throw error;
       // A damaged shadow table can survive setup and fail only inside the transaction.
       // After rollback, reopen once and replay the transcripts from the beginning.
       this.discard();
       if (!this.open()) throw error;
-      this.replaceRows(inputs());
+      return this.replaceRows(inputs());
     }
   }
 
-  private replaceRows(inputs: Iterable<IndexedSessionInput>): void {
+  private replaceRows(inputs: Iterable<IndexedSessionInput>): number {
     const db = this.db;
     if (!db) throw new Error("search index must be open for rebuild");
-    db.transaction(() => {
+    return db.transaction(() => {
       db.exec("DELETE FROM sessions_fts; DELETE FROM session_search_gaps");
       const insert = db.prepare(INSERT_SESSION_ROW);
       let expectedRows = 0;
@@ -363,6 +353,7 @@ export class SessionSearchIndex {
       if (actualRows !== expectedRows) {
         throw new Error(`search index row count mismatch (expected ${expectedRows}, got ${actualRows})`);
       }
+      return actualRows;
     })();
   }
 
