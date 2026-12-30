@@ -746,7 +746,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_agentModeMap.exploreReasoningHint": "내 컴퓨터·사내 자료에서 관련 항목을 찾아 위치와 핵심만 보고한다. 민감 정보는 본문 노출 없이 위치만 알린다.",
 
   // be_compactBuiltin
-  "be_compactBuiltin.tasks": "이 세션에서 어시스턴트가 수행할 단계만 추적하세요. 사용자 본인의 할 일 등록에는 이 도구를 쓰지 말고 가능한 경우 업무 등록 확장을 사용하세요. 모든 호출은 완료 단계를 포함한 전체 목록을 반환합니다. 목록은 세션에 저장됩니다. add/delete 후에는 최신 목록의 번호(1부터)를 쓰세요. 새 일마다 첫 작업 호출과 같은 메시지에서 그 호출 앞에 create로 전체 계획을 세우고 edit으로 1번을 in_progress로 바꾸세요. 이후에도 상태 변경은 다음 작업 호출과 같은 메시지에 앞서 넣고, 상태만 바꾸는 라운드는 만들지 마세요. 진행 중인 단계가 끝날 때까지 목록을 유지하고 결과를 확인한 뒤에만 complete 하세요. 변경 없는 갱신은 오류입니다.",
+  "be_compactBuiltin.tasks": "명시적으로 요청받은 경우에만 자신의 단계를 추적하세요. 사용자 개인 할 일은 업무 확장을 사용하세요. 변경 시 전체 목록이 반환됩니다. 최신 번호(1부터)를 쓰세요. 상태 변경을 같은 메시지의 작업 호출 앞에 묶고, 확인한 단계만 완료하세요. 변경 없는 갱신은 실패합니다.",
   "be_compactBuiltin.action": "create는 계획 교체, list는 조회, complete는 단계 완료입니다.",
   "be_compactBuiltin.steps": "create/add에 쓸 단계를 순서대로 쉼표로 구분하거나 문자열 JSON 배열로 지정하세요.",
   "be_compactBuiltin.after": "add로 이 번호 뒤에 삽입합니다. 0이면 맨 앞, 생략하면 맨 뒤입니다.",
@@ -759,6 +759,13 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_compactBuiltin.instructions": "작업 또는 재개 시 후속 지시입니다.",
   "be_compactBuiltin.sourceTools": "새 실행에 허용할 도구 이름입니다. 생략 시 프로필의 도구 목록을 쓰고, 목록이 없으면 부모 범위를 따릅니다.",
   "be_compactBuiltin.resumeId": "agent_list 또는 미완료 결과의 ID로 중단된 에이전트를 재개합니다. 기록과 최초 도구 범위가 유지됩니다. 실행 중인 에이전트에는 agent_guide로 지시하세요.",
+  "be_compactBuiltin.skillLoad": "스킬 사용 전에 해당 SKILL.md를 불러와 지침을 따르세요. 첨부 파일은 skill_read로 읽으세요. 이전 결과가 보이면 재사용하고 사라지면 다시 불러오세요. 최초 로드와 내용 변경 후에는 사용자 승인이 필요합니다.",
+  "be_compactBuiltin.skillServer": "호스트가 지정한 MCP 서버 ID입니다. skillName 대신 uri와 함께 쓰세요. 목록 밖 스킬도 지원합니다.",
+  "be_compactBuiltin.skillUri": "MCP SKILL.md URI입니다. 목록에 없으면 skills/get으로 확인하세요.",
+  "be_compactBuiltin.skillName": "스킬의 frontmatter name과 일치하는 파일 또는 디렉터리 이름입니다.",
+  "be_compactBuiltin.skillRead": "이 대화에서 먼저 skill_load로 불러온 스킬의 첨부 목록에서 파일 하나를 읽습니다. skillName, path, content, bytes를 반환합니다.",
+  "be_compactBuiltin.loadedSkill": "skill_load에 사용한 스킬 이름입니다.",
+  "be_compactBuiltin.skillResource": "스킬 루트 기준으로 매니페스트에 명시된 상대 경로입니다.",
 
   // be_agentSpawn
   "be_agentSpawn.toolDescription": "sub-agent 를 띄워 별도의 작은 작업을 실행합니다. 부모 대화 히스토리와 분리된 fresh 컨텍스트, 지정한 sourceTools 만 사용 가능. sub-agent 의 라운드 예산은 호스트가 agent 의 mode 로 자동 배정합니다 (작업에 맞는 agentName 을 고르세요) — 직접 지정하지 않습니다. agentName 을 지정하면 ~/.ave/agents/<name>.md 또는 ~/.ave/agents/<name>/AGENTS.md 프로필을 profile prompt 로 결합합니다. 결과로 요약 텍스트 + tool call 수 반환. sub-agent 가 완료 전에 라운드 예산에 도달하면 결과가 미완료로 표시되고 resumeId 가 함께 반환됩니다. 그 resumeId 로 이 도구를 다시 호출해 같은 sub-agent 를 중단 지점부터 이어가고, 미완료 표시가 사라질 때까지 재개를 반복하세요. 미완료 결과는 답이 아니므로 sub-agent 가 끝난 것처럼 사용자에게 보고하면 안 됩니다. sub-agent 가 끝나면 그 백그라운드 셸은 종료되고 셸 작업 디렉터리도 사라지므로, 나중을 위해 서버나 감시 프로세스를 띄워 두라고 맡기지 마세요. 특정 tool/익스텐션을 직접 호출하라는 요청의 대체 경로로 사용하지 마세요. 요청 대상 도구가 현재 보이면 직접 호출하고, 보이지 않으면 request_plugin 으로 활성화하세요.",
@@ -1565,7 +1572,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_systemPromptBuilder.routineSummaryTagInstruction": "## 루틴 세션 — 결과 요약 태그 강제\n\n이 세션은 사용자가 등록한 **루틴(routine)** 의 자동 실행입니다.\n\n응답을 마치고 **마지막 줄**에 반드시 다음 형식의 요약 태그를 포함하세요:\n\n<summary>한 문장 요약 (60~120자 권장, 사용자가 OverlayCard 에서 즉시 인지할 핵심)</summary>\n\n규칙:\n- 태그는 응답의 **가장 마지막**에 단독 줄로 위치해야 합니다.\n- 태그 안에는 마크다운 없이 **순수 텍스트**만 포함하세요.\n- 전체 응답 본문(분석 결과, 목록 등)을 <summary> 태그로 대체하지 마세요 — 본문은 그대로, 태그는 추가로 붙입니다.\n- 이 태그는 host 의 OverlayCard surface 표시 전용입니다. 사용자가 \"결과 보기\" 클릭 시 전체 응답을 별도 화면에서 봅니다.",
   "be_systemPromptBuilder.choicesAsked": "맥락에서 정할 수 없는 중요한 선택은 ask_user_question으로 물어보세요. 관련 질문은 한 카드에 최대 네 개를 넣고 상황에 맞는 답안을 제시하세요.",
   "be_systemPromptBuilder.choicesUnanswered": "이 실행 중에는 질문에 답할 사람이 없습니다. 맥락에서 정할 수 없는 중요한 선택은 가장 낫다고 판단하는 쪽을 고르고, 무엇을 왜 골랐는지 말하세요.",
-  "be_systemPromptBuilder.toolUseStrategy": "## 도구 사용 전략\n\n### 도구 호출\n서로 의존하지 않는 도구는 한 메시지에서 함께 호출하고, 이전 결과가 필요하면 기다리세요. 충분한 정보가 모이면 도구 호출을 멈추고 답하세요. 대화나 <ave-agents-context>, <ave-memory-index>, <ave-user-memory> 에 답이 있으면 도구를 호출하지 마세요. 실패하면 입력을 고치고 같은 입력의 재시도는 두 번까지 하세요.\n\n특정 확장 도구나 익스텐션 UI/업무보드 직접 조회를 요청받으면 agent_spawn 을 쓰지 마세요. 해당 도구가 현재 보이면 직접 호출하고, 아니면 request_plugin으로 먼저 활성화하세요.\n\n- 일반 바이너리·텍스트 파일 하나 또는 숨김 항목을 포함한 전체 디렉터리 트리를 복사할 때는 copy_path({sourcePath, destinationPath})를 사용하세요. read_file/write_file은 UTF-8 텍스트를 처리하므로 바이너리 데이터를 옮기는 데 사용하지 마세요.\n- tar 또는 gzip으로 압축한 tar의 압축을 해제할 때만 extract_archive({archivePath, destinationPath})를 사용하세요. ZIP 압축 해제와 아카이브 생성에는 내장 대안이 없습니다. 쉘을 통한 재귀 복사와 아카이브 변경 작업은 계속 차단됩니다.\n- 원본 또는 아카이브 경로와 최종적으로 생성할 대상 경로를 유지하세요. destinationPath에는 새 항목 자체의 경로를 지정하며, 도구가 원본 이름을 자동으로 덧붙이지 않습니다. 쉘 명령에서 상위 디렉터리를 대상으로 지정했다면 최종적으로 생성할 하위 경로를 먼저 확인하세요. 두 경로 모두 허용된 루트 안에 있어야 하며 기존 쓰기 승인을 거칩니다. 대상 경로는 존재하지 않아야 하고 상위 디렉터리는 이미 존재해야 합니다. 이 도구는 덮어쓰기와 병합을 지원하지 않습니다. 거부를 피하려고 기존 대상을 삭제하거나 다른 이름을 선택하지 마세요.\n- 심볼릭 링크, 하드 링크 또는 특수 항목이 있으면 작업이 실패합니다. 작업 중에는 대상 일부가 보일 수 있으므로 성공 결과를 받은 뒤에만 완료했다고 알리세요. 실패 후 정리가 끝나지 않았으면 남은 경로와 정리 상태를 알리고, 일부만 성공했다고 보고하지 마세요.\n\n{choices} 여러 단계의 작업은 session_tasks로 관리하세요. 호출 순서는 도구 설명을 따르세요.",
+  "be_systemPromptBuilder.tracking": "여러 단계의 작업은 session_tasks로 관리하세요. 호출 순서는 도구 설명을 따르세요.",
+  "be_systemPromptBuilder.compactTracking": "작업 도구부터 호출하세요. 사용자가 진행 상황을 체크리스트로 추적해 달라고 명시한 경우에만 session_tasks를 쓰세요.",
+  "be_systemPromptBuilder.toolUseStrategy": "## 도구 사용 전략\n\n### 도구 호출\n서로 의존하지 않는 도구는 한 메시지에서 함께 호출하고, 이전 결과가 필요하면 기다리세요. 충분한 정보가 모이면 도구 호출을 멈추고 답하세요. 대화나 <ave-agents-context>, <ave-memory-index>, <ave-user-memory> 에 답이 있으면 도구를 호출하지 마세요. 실패하면 입력을 고치고 같은 입력의 재시도는 두 번까지 하세요.\n\n특정 확장 도구나 익스텐션 UI/업무보드 직접 조회를 요청받으면 agent_spawn 을 쓰지 마세요. 해당 도구가 현재 보이면 직접 호출하고, 아니면 request_plugin으로 먼저 활성화하세요.\n\n- 일반 바이너리·텍스트 파일 하나 또는 숨김 항목을 포함한 전체 디렉터리 트리를 복사할 때는 copy_path({sourcePath, destinationPath})를 사용하세요. read_file/write_file은 UTF-8 텍스트를 처리하므로 바이너리 데이터를 옮기는 데 사용하지 마세요.\n- tar 또는 gzip으로 압축한 tar의 압축을 해제할 때만 extract_archive({archivePath, destinationPath})를 사용하세요. ZIP 압축 해제와 아카이브 생성에는 내장 대안이 없습니다. 쉘을 통한 재귀 복사와 아카이브 변경 작업은 계속 차단됩니다.\n- 원본 또는 아카이브 경로와 최종적으로 생성할 대상 경로를 유지하세요. destinationPath에는 새 항목 자체의 경로를 지정하며, 도구가 원본 이름을 자동으로 덧붙이지 않습니다. 쉘 명령에서 상위 디렉터리를 대상으로 지정했다면 최종적으로 생성할 하위 경로를 먼저 확인하세요. 두 경로 모두 허용된 루트 안에 있어야 하며 기존 쓰기 승인을 거칩니다. 대상 경로는 존재하지 않아야 하고 상위 디렉터리는 이미 존재해야 합니다. 이 도구는 덮어쓰기와 병합을 지원하지 않습니다. 거부를 피하려고 기존 대상을 삭제하거나 다른 이름을 선택하지 마세요.\n- 심볼릭 링크, 하드 링크 또는 특수 항목이 있으면 작업이 실패합니다. 작업 중에는 대상 일부가 보일 수 있으므로 성공 결과를 받은 뒤에만 완료했다고 알리세요. 실패 후 정리가 끝나지 않았으면 남은 경로와 정리 상태를 알리고, 일부만 성공했다고 보고하지 마세요.\n\n{choices} {tracking}",
 
   // be_telegramBridge
   "be_telegramBridge.conversationNotShared": "지금 Ave가 공유 중인 대화가 없어서 이 메시지는 전달되지 않았습니다. 데스크톱에서 공유한 대화를 열거나, 지금 열어 둔 대화를 공유하세요.",

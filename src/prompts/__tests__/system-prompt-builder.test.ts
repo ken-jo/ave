@@ -627,6 +627,24 @@ describe("SystemPromptBuilder — tool-use and output rules (en)", () => {
   const previousLocale = getLocale();
   afterEach(() => setLocale(previousLocale));
 
+  it.each(["en", "ko"] as const)("scopes optional checklist guidance to compact command sessions in %s", (locale) => {
+    setLocale(locale);
+    const builder = makeSystemPromptBuilder();
+    const scope = { activePluginIds: new Set<string>(), includeBuiltins: true, includeMcp: true, includeEgress: true };
+    builder.setToolScope(scope);
+    const initial = builder.build();
+    const standard = t("be_systemPromptBuilder.tracking");
+    const compact = t("be_systemPromptBuilder.compactTracking");
+    expect(initial).toContain(standard);
+    expect(initial).not.toContain(compact);
+    builder.setToolScope({ ...scope, compactTools: true });
+    expect(builder.build()).toBe(initial.replace(standard, compact));
+    expect(builder.getSourceSizeBreakdown(scope).totalChars).toBe(initial.length);
+    expect(builder.build()).toBe(initial.replace(standard, compact));
+    builder.setToolScope(scope);
+    expect(builder.build()).toBe(initial);
+  });
+
   it("names the question tool only where a question can be answered", () => {
     const argv = process.argv;
     setLocale("en");
