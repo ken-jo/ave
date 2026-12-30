@@ -292,7 +292,8 @@ describe("SkillStore — bundled resources (stage-3)", () => {
       const skills = await pending;
       expect(skills.map(skill => skill.name)).toEqual(["guide", "slow", "second", "third", "fourth", "last", "fallback"]);
       expect(skills[0]?.body).toBe("User");
-      const last = skills.find(skill => skill.name === "last")!;
+      const last = skills.find(skill => skill.name === "last");
+      if (!last) throw new Error("missing package skill");
       expect(last.body).toBe("Package");
       expect(last.resources.map(resource => resource.path)).toEqual(["api.md"]);
       expect(realpath).not.toHaveBeenCalledWith(join(dir, "guide", "SKILL.md"));

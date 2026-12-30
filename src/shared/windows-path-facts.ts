@@ -538,7 +538,11 @@ export function readWindowsFileSnapshot(path: string): Promise<WindowsDaclFacts>
 
 /** Preserve existing session ownership, but never block on a standalone process for an async inventory read. */
 export async function pinWindowsPathForRead(path: string): Promise<WindowsPathFacts> {
-  if (hasWindowsPinScope()) return pinWindowsPaths([path])[0]!;
+  if (hasWindowsPinScope()) {
+    const [row] = pinWindowsPaths([path]);
+    if (!row) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+    return row;
+  }
   return readPathSnapshot(path, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
 }
 
