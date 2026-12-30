@@ -1683,7 +1683,7 @@ export async function queryLoop(
       // Both tool-call and terminal assistant commits count against the round budget.
       assistantRoundsRun += 1;
 
-      attemptedToolCalls += pendingToolCalls.length;
+      attemptedToolCalls += pendingToolCallsCapped.length;
       if (pendingToolCalls.length === 0 || stopReason === "end_turn") {
         // Queued guidance takes effect before ending the turn; the cap still reports undelivered entries.
         // Acknowledging one pane steer can admit the next row while this same command is live.
