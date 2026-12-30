@@ -24,7 +24,6 @@ export const MAIN_ENTRY_POINTS = Object.freeze({
   // Windows verified Git proves its installation DACLs in this worker thread, off the main thread.
   "windows-installation-proof-worker": "src/permissions/rules/windows-installation-proof-worker-main.ts",
   "memory-map-child": "src/main/memory-map/inference-child-main.ts",
-  "preview-document-child-main": "src/tools/preview-document-child-main.ts",
   // A full-page capture composes its tiles in this child, which ends with the capture.
   "browser-capture-stitch-child": "src/main/browser/browser-capture-stitch-child-main.ts",
   // Browser code-mode runs caller scripts in this isolated child process, never inside main.

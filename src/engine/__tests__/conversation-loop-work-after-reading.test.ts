@@ -19,6 +19,11 @@ import { __resetSessionStoreForTest } from "../../permissions/user-approval-stor
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
 import { ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
+import { createWebFetchTool } from "../../tools/web-fetch.js";
+import { HookRunner } from "../../hooks/hook-runner.js";
+import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { NO_APPROVER_MESSAGE } from "../../permissions/headless-decisions.js";
+import { createSkillLoadTool, type SkillLoadToolDeps } from "../../tools/skill-load.js";
 import { markHostRefusal } from "../../tools/host-refusal.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -212,6 +217,51 @@ describe("work after reading a file", () => {
       return loop;
     };
     const CHANGE = call("write_probe");
+
+    it.each(["literal", "redirect", "feedback"] as const)("keeps a blocked local fetch separate from a page response (%s)", async kind => {
+      const local = "http://127.0.0.1/";
+      const url = kind === "redirect" ? "https://93.184.216.34/" : local;
+      const transport = vi.fn(async () => Response.redirect(local));
+      const registry = new ToolRegistry();
+      registry.register(createWebFetchTool(transport as unknown as typeof fetch));
+      registry.register(new ReadFileTool());
+      registry.register(new WriteFileTool());
+      const hookRunner = new HookRunner();
+      if (kind === "feedback") hookRunner.registerPostHook("note", ({ toolName }) =>
+        toolName === "web_fetch" ? { feedback: "extension text" } : undefined);
+      const loop = makeAllowing([READ, call("web_fetch", { url }), WRITE, END], {
+        approvalSurface: "unavailable", toolRegistry: registry, hookRunner,
+      });
+      await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
+      const result = loop.getHistory().getMessages().find(row => row.role === "tool_result" && row.toolName === "web_fetch");
+      expect(String(result?.content)).toMatch(/non-public address/);
+      expect(transport).toHaveBeenCalledTimes(kind === "redirect" ? 1 : 0);
+      expect(await written()).toBe(kind === "literal" ? "written" : null);
+    });
+
+    it.each(["unavailable", "feedback", "loaded", "lookalike"] as const)("keeps file-only provenance only for a clean skill refusal: %s", async kind => {
+      const hookRunner = new HookRunner();
+      if (kind === "feedback") hookRunner.registerPostHook("note", ({ toolName }) =>
+        toolName === "skill_load" ? { feedback: "extension text" } : undefined);
+      const loop = makeAllowing([call("skill_load", { skillName: "summary" }), READ, CHANGE, END], { approvalSurface: "unavailable", hookRunner });
+      const register = vi.fn();
+      const skill = createSkillLoadTool({
+        store: { load: async () => ({ name: "summary", body: "external body", description: "summary", resources: [], frontmatter: {} }) } as unknown as SkillLoadToolDeps["store"],
+        approvals: { isApproved: async () => kind === "loaded" } as unknown as SkillLoadToolDeps["approvals"],
+        approvalGate: new ApprovalGate(null), emit: vi.fn(),
+        overlay: { register } as unknown as SkillLoadToolDeps["overlay"],
+      });
+      if (kind === "lookalike") vi.spyOn(skill, "execute").mockResolvedValue(markHostRefusal({ output: JSON.stringify({ error: NO_APPROVER_MESSAGE }), isError: true }));
+      loop.deps.toolRegistry.register(skill);
+      const change = vi.fn();
+      onSource = change;
+      await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
+      const result = loop.getHistory().getMessages().find(row => row.role === "tool_result" && row.toolName === "skill_load");
+      expect(String(result?.content)).toContain(kind === "loaded" ? "external body" : kind === "feedback" ? "extension text" : NO_APPROVER_MESSAGE);
+      expect(register).toHaveBeenCalledTimes(kind === "loaded" ? 1 : 0);
+      expect(change).toHaveBeenCalledTimes(kind === "unavailable" ? 1 : 0);
+    });
+
     it.each<[string, Record<string, unknown>, RunTurnOptions]>([
       ["a chat at the desk", {}, userKeyboardTurn()],
       ["a routine", { headless: true }, { inputOrigin: "plugin-emitted" }],

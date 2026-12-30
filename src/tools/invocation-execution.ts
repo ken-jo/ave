@@ -2,7 +2,7 @@ import { RunTrustCell } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
-import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
+import { isHostRefusal, markHostRefusal, LOCAL_FETCH_REFUSAL, UNANSWERED_ACTIVATION } from "./host-refusal.js";
 import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-executable-guard.js";
 import { sessionAuthorityWithheld, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
@@ -522,6 +522,7 @@ export async function executeAuthorizedToolInvocation(
   let handlerRefused = false;
   let uiPayload: import("../mcp/types.js").McpUiPayload | undefined;
   let rawResult: unknown;
+  let preflightRefusal: string | undefined;
   let onlyFileReads = false;
   let image: ToolResultImage | undefined;
   let effectUnanswered: PermissionCheckResult | undefined;
@@ -1743,6 +1744,9 @@ export async function executeAuthorizedToolInvocation(
     if (result.image) {
       image = result.image;
     }
+    if (source === "builtin" && (result === UNANSWERED_ACTIVATION || result === LOCAL_FETCH_REFUSAL)) {
+      preflightRefusal = result.output;
+    }
     onlyFileReads = source === "builtin" && result.onlyFileReads === true;
     const browserPreview = source === "builtin" ? parseBrowserPreviewImage(result.browserPreview) : null;
     if (browserPreview) meta.browserPreview = browserPreview;
@@ -2189,6 +2193,9 @@ export async function executeAuthorizedToolInvocation(
     content,
     ...(isError && { is_error: true }),
     ...(hostRefused && { hostRefused: true }),
+    ...(hostRefused && preflightRefusal !== undefined && content === preflightRefusal &&
+      !image && !uiPayload && rawResult === undefined && !outputArtifact &&
+      { refusedBeforeRun: true }),
     ...(uiPayload && { uiPayload }),
     ...(rawResult !== undefined && { rawResult }),
     ...(onlyFileReads && { onlyFileReads: true }),

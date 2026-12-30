@@ -4,6 +4,7 @@ import { dirname, posix } from "node:path";
 export const HEADLESS_CHILD_ENTRY_POINTS = Object.freeze({
   "transcript-digest-worker": "src/main/transcript-digest-worker.ts",
   "image-preparation-child": "src/tools/image-preparation-child.ts",
+  "preview-document-child-main": "src/tools/preview-document-child-main.ts",
 });
 
 function assertServerDependency(owner, dependency) {

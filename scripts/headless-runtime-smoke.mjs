@@ -70,6 +70,18 @@ assert.equal(imageResponse.image.bytes, imageBytes.length);
 assert.equal(imageResponse.image.inputBytes, imageSource.length);
 assert.ok(imageBytes.length <= 512);
 const imageLibrary = ownedPath(runtimeRequire.resolve(`@img/sharp-libvips-${process.platform}-${process.arch}/binary`));
+const documentChild = resolve(root, "dist/src/main/preview-document-child-main.js");
+ownedPath(documentChild);
+const csv = Buffer.from("item,count\nfixture,7\n");
+const parsed = execFileSync(process.execPath, [
+  "--disallow-code-generation-from-strings", documentChild, "csv", "0", String(csv.length),
+], { input: csv, encoding: "utf8", timeout: 30_000, maxBuffer: 8192 });
+const [ready, reply, end] = parsed.split("\n");
+assert.equal(ready, "ave-document-ready");
+assert.equal(end, "");
+const documentResponse = JSON.parse(reply);
+assert.equal(documentResponse.ok, true);
+assert.deepEqual(documentResponse.document.sheet.rows, [["item", "count"], ["fixture", "7"]]);
 const bindings = Object.keys(runtimeRequire.cache).filter((file) => file.endsWith(".node")).map(ownedPath);
 assert.ok(bindings.length >= 3, "All artifact native bindings must be loaded");
 const modules = Object.keys(runtimeRequire.cache).map(ownedPath);

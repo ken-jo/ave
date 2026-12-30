@@ -262,6 +262,44 @@ describe("executor broker shell route", () => {
     }));
   });
 
+  it("runs only authorized guest commands when the controller sandbox is unavailable", async () => {
+    setShellSandboxRequestedAtBoot(true);
+    const registry = new ToolRegistry();
+    registry.register(new BashTool());
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("allow");
+    const check = vi.spyOn(manager, "checkDetailed");
+    const executor = new ToolExecutor(registry, undefined, manager);
+    const run = (command: string, id: string, fromFileReads: boolean) => executor.executeAll([
+      { id, name: "bash", input: { command } },
+    ], {
+      sessionId: "guest-without-host-sandbox", executionCwd: root,
+      permissionContext: {
+        trustOrigin: "file-content", approvalSurface: "unavailable", headless: true,
+        otherPrincipal: true, ...(fromFileReads ? { floorFromFileReads: true as const } : {}),
+      },
+    });
+    broker.execute.mockResolvedValueOnce(successfulBrokerResponse("guest completed"));
+    const [allowed] = await run("cat orders.csv", "read-orders", true);
+    expect(allowed?.executionPlan?.fallbackReason).toBe("requested-sandbox-unavailable");
+    expect(allowed?.content).toBe("guest completed");
+    const request = check.mock.calls[0][4];
+    for (const change of [
+      { disposableShellRoute: false },
+      { disposableSubstrate: undefined },
+      { disposableSubstrate: { authority: "workload-broker" as const, id: "9".repeat(64) } },
+      { shellExecution: { runsSandboxed: false } },
+    ]) {
+      expect(manager.checkDetailed("bash", "builtin", "shell", null, { ...request, ...change })).toMatchObject({
+        decision: "deny", pipelineRequest: { floor: { code: "sandbox-unavailable" } },
+      });
+    }
+    expect((await run("rm -rf /", "guest-root", true))[0]?.is_error).toBe(true);
+    expect((await run("cat orders.csv", "external-content", false))[0]?.is_error).toBe(true);
+    expect(broker.execute).toHaveBeenCalledOnce();
+    expect(localSpawn).not.toHaveBeenCalled();
+  });
+
   it("grades a routine-lane guest request against the disposable substrate, not the host shell plan", async () => {
     const registry = new ToolRegistry();
     registry.register(new BashTool());

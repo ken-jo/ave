@@ -11,6 +11,21 @@ function fetchTool(response: Response) {
 }
 
 describe("web response content", () => {
+  it("cancels a pending destination check before refusing a local address", async () => {
+    const abort = new AbortController();
+    const transport = vi.fn();
+    const authorizeNetworkTarget = vi.fn(() => new Promise<void>(() => {}));
+    const pending = createWebFetchTool(transport as unknown as typeof fetch).execute(
+      { url: "http://127.0.0.1/" }, { ...context, abortSignal: abort.signal, authorizeNetworkTarget },
+    );
+    await vi.waitFor(() => expect(authorizeNetworkTarget).toHaveBeenCalledOnce());
+    abort.abort(new Error("destination check stopped"));
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("destination check stopped");
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["application/json", '{\n  "label": "a  <marker> b &lt; c"\n}\n'],
     ["text/plain", ">first\r\nAC GT\r\n>second\r\nTG CA\r\n"],

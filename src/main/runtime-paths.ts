@@ -26,11 +26,12 @@ export function resolveRuntimePathsFromModuleUrl(
   let candidate = moduleDir;
 
   for (;;) {
-    // These two files are emitted together in the only authoritative runtime asset directory. Checking both avoids accepting an unrelated `src/` ancestor in a source checkout.
+    // Standalone packages may omit the desktop entry and preload. A manifest alone proves no runtime root.
+    const desktopEntry = exists(join(candidate, "main", "main.js"));
     if (
-      exists(join(candidate, "main", "main.js")) &&
-      (exists(join(candidate, PRELOAD_BUNDLES.preload.file)) ||
-        exists(join(candidate, "main", "headless-manifest.json")))
+      (desktopEntry && exists(join(candidate, PRELOAD_BUNDLES.preload.file))) ||
+      (exists(join(candidate, "main", "headless-manifest.json")) &&
+        (desktopEntry || exists(join(candidate, "main", "headless.js"))))
     ) {
       const distSrcDir = candidate;
       const distRoot = resolve(distSrcDir, "..");

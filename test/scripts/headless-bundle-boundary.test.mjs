@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertHeadlessBundleBoundary } from "../../scripts/lib/headless-bundle-boundary.mjs";
+import { assertHeadlessBundleBoundary, HEADLESS_CHILD_ENTRY_POINTS } from "../../scripts/lib/headless-bundle-boundary.mjs";
 
 function graph() {
   return {
@@ -46,4 +46,17 @@ test("inventories the separate decoder entry and its external dependency", () =>
 
 test("rejects a missing owned child entry instead of omitting it from the artifact", () => {
   assert.throws(() => assertHeadlessBundleBoundary(graph(), "src/headless.ts", ["src/tools/image-preparation-child.ts"]), /headless-child-entry-missing/);
+});
+
+test("includes the document parser and its lazy page reader in the server inventory", () => {
+  const input = graph();
+  const parser = "src/tools/preview-document-child-main.ts";
+  assert.equal(HEADLESS_CHILD_ENTRY_POINTS["preview-document-child-main"], parser);
+  input.inputs[parser] = { imports: [{ path: "src/tools/page-document-reader.ts", kind: "dynamic-import" }] };
+  input.inputs["src/tools/page-document-reader.ts"] = { imports: [] };
+  input.outputs["dist/preview-document-child-main.js"] = { entryPoint: parser, bytes: 40, imports: [{ path: "./chunks/page.js", kind: "dynamic-import" }] };
+  input.outputs["dist/chunks/page.js"] = { bytes: 10, imports: [] };
+  const result = assertHeadlessBundleBoundary(input, "src/headless.ts", [parser]);
+  assert.ok(result.files.some(file => file.path === "preview-document-child-main.js"));
+  assert.ok(result.files.some(file => file.path === "chunks/page.js"));
 });

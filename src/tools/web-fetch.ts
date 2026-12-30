@@ -1,5 +1,6 @@
 import { createDynamicTool, type Tool } from "./base.js";
-import { fetchPublicHttpResponse } from "../core/network-guard.js";
+import { classifyAddress, fetchPublicHttpResponse, NetworkGuardError } from "../core/network-guard.js";
+import { LOCAL_FETCH_REFUSAL } from "./host-refusal.js";
 import { t } from "../i18n/index.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../shared/tool-output-artifact.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -231,12 +232,24 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
       const args = (rawInput ?? {}) as Record<string, unknown>;
       const url = args.url as string;
       const allowPrivateNetwork = webFetchPrivateNetworkPolicy(rawInput);
+      let firstHop = true;
+      let localRefusal: NetworkGuardError | undefined;
       try {
         context.abortSignal?.throwIfAborted();
         // SSRF guard: route through NetworkGuard so private / loopback / link-local / metadata endpoints are
         // rejected per hop (incl. redirect chain) and bad schemes / embedded credentials are refused up front.
         const response = await fetchPublicHttpResponse(url, {
-          authorizeTarget: context.authorizeNetworkTarget,
+          authorizeTarget: async (target, signal) => {
+            await context.authorizeNetworkTarget?.(target, signal);
+            signal.throwIfAborted();
+            // Only an initial literal local address is refused before lookup or transport.
+            // A redirect already came from another principal, even if its destination is blocked.
+            if (firstHop && classifyAddress(target.hostname) === "this-computer") {
+              localRefusal = new NetworkGuardError("Local address blocked");
+              throw localRefusal;
+            }
+            firstHop = false;
+          },
           allowPrivateNetworks: allowPrivateNetwork,
           fetchImpl: singleHopFetch,
           signal: context.abortSignal,
@@ -289,6 +302,7 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
           isError: false,
         };
       } catch (error) {
+        if (localRefusal !== undefined && error === localRefusal) return LOCAL_FETCH_REFUSAL;
         return {
           output: JSON.stringify({
             url,
