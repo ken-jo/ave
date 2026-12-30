@@ -174,7 +174,7 @@ export function sameGitEntry(left: GitControlEntryIdentity | undefined, right: G
   return left !== undefined && right !== undefined && left.dev === right.dev && left.ino === right.ino && left.kind === right.kind;
 }
 // Canonical snapshots use forward slashes, independent of the native separator. Both inputs arrive case-folded.
-function isCanonicalPathWithin(root: string, path: string): boolean {
+export function isCanonicalPathWithin(root: string, path: string): boolean {
   return path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`);
 }
 

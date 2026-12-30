@@ -51,7 +51,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { t } from "../i18n/index.js";
 import { hostDirectoryFloorPierces } from "../plugins/sandbox-authority.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
-import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, closedGitContainerRows, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isGrantPathWithin } from "./sandbox-write-policy.js";
+import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, closedGitContainerRows, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isCanonicalPathWithin, isGrantPathWithin } from "./sandbox-write-policy.js";
 export { isGrantPathWithin } from "./sandbox-write-policy.js";
 import { closeAllEgressRelayConnections, closeEgressRelayConnections, egressRelayViolationLines, startEgressRelayService, stopEgressRelayService, subscribeEgressRelayViolations } from "./egress-relay/relay.js";
 import { noteSandboxUnixSocketPolicy } from "./egress-identity.js";
@@ -1575,22 +1575,25 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
   }
   const retain = (entry: FilesystemPathEntry): boolean =>
     retainedByOrigin.has(admissionKey(typeof entry === "string" ? entry : entry.path));
-  // Reuse identities only within this deny decision; the next rebuild observes filesystem changes again.
-  const canonicalPaths = new Map<string, string>();
-  const canonicalize = (path: string): string => {
-    if (admissions?.has(admissionKey(path))) return toForwardSlashes(path);
-    const known = canonicalPaths.get(path);
+  // Reuse folded canonical identities only within this deny decision; the next rebuild observes filesystem changes again.
+  const foldedCanonicalPaths = new Map<string, string>();
+  const foldedCanonical = (path: string): string => {
+    const known = foldedCanonicalPaths.get(path);
     if (known !== undefined) return known;
-    const canonical = canonicalizePathForMatch(path);
-    canonicalPaths.set(path, canonical);
-    return canonical;
+    const canonical = admissions?.has(admissionKey(path))
+      ? toForwardSlashes(path)
+      : canonicalizePathForMatch(path);
+    const folded = caseFoldForMatch(canonical);
+    foldedCanonicalPaths.set(path, folded);
+    return folded;
   };
-  const grantWithin = (root: string, path: string): boolean => isGrantPathWithin(root, path, canonicalize);
+  const grantWithin = (root: string, path: string): boolean =>
+    withLocalityDecision(() => isCanonicalPathWithin(foldedCanonical(root), foldedCanonical(path)));
   let machineRoots: readonly string[] | undefined;
   try {
     const roots = windowsMachineRoots();
     if (!roots.some(root => /[\0*?[\]%]|~\d+(?:\.|[\\/]|$)/.test(stripExtendedPathPrefix(root)))) {
-      machineRoots = roots.map(root => caseFoldForMatch(canonicalize(root)).replace(/\/+$/, ""));
+      machineRoots = roots.map(root => foldedCanonical(root).replace(/\/+$/, ""));
     }
   } catch {
     // An unproven machine-root identity must never remove a deny.
@@ -1618,12 +1621,16 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
         retainedMachineRows.add(entry);
         return true;
       }
-      const identity = caseFoldForMatch(canonicalize(path));
-      const containingRoots = machineRoots.filter(root => identity === root || identity.startsWith(`${root}/`));
+      const identity = foldedCanonical(path);
+      const containingRoots = machineRoots.filter(root => isCanonicalPathWithin(root, identity));
       if (containingRoots.length === 0) return true;
       const retained = kind === "read" || /[\0*?[\]%]|~\d+(?:\.|[\\/]|$)/.test(stripExtendedPathPrefix(path))
         || !containingRoots.some((root) =>
-          !expandedGrants.some((grant) => (grantWithin(grant, path) || grantWithin(path, grant)) && !grantWithin(grant, root)));
+          !expandedGrants.some((grant) => {
+            const foldedGrant = foldedCanonical(grant);
+            return (isCanonicalPathWithin(foldedGrant, identity) || isCanonicalPathWithin(identity, foldedGrant))
+              && !isCanonicalPathWithin(foldedGrant, root);
+          }));
       if (retained) retainedMachineRows.add(entry);
       return retained;
     } catch {
@@ -1647,22 +1654,20 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
       ...writePersistenceDirectories(homes),
     ].map(path => caseFoldForMatch(path.replaceAll("\\", "/"))),
   );
-  return paths
-    .filter((original) => {
-      if (retain(original)) return true;
-      const path = expandedPaths.get(original) ?? original;
-      try {
-        // Use admission's canonical identity, including links and native aliases. Patterns and unresolved short names cannot prove disjointness.
-        if ([path].some((candidate) => /[\0*?[\]%]|~\d+(?:\.|[\\/]|$)/
-          .test(candidate.replace(/^\\\\\?\\/, "")))) return true;
-        return profile === undefined || !grantWithin(profile, path)
-          || expandedGrants.some((grant) => grantWithin(grant, path) || grantWithin(path, grant))
-          || kind === "read";
-      } catch {
-        // An unproven identity must never remove a deny.
-        return true;
-      }
-    })
+  const profileFilteredPaths = kind === "read" || profile === undefined ? paths : paths.filter((original) => {
+    if (retain(original)) return true;
+    const path = expandedPaths.get(original) ?? original;
+    try {
+      // Use admission's canonical identity, including links and native aliases. Patterns and unresolved short names cannot prove disjointness.
+      if (/[\0*?[\]%]|~\d+(?:\.|[\\/]|$)/.test(path.replace(/^\\\\\?\\/, ""))) return true;
+      return !grantWithin(profile, path)
+        || expandedGrants.some(grant => grantWithin(grant, path) || grantWithin(path, grant));
+    } catch {
+      // An unproven identity must never remove a deny.
+      return true;
+    }
+  });
+  return profileFilteredPaths
     .filter(path => retain(path) || (retainedMachineRows.has(path) && !expandedPaths.has(path)) || keepTarget(path, expandedPaths.get(path) as string))
     .map((path): T | string => (!/[\\/]$/.test(path) && directories.has(caseFoldForMatch(path.replaceAll("\\", "/"))) ? `${path}\\` : path))
     .concat(literals)
