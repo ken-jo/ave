@@ -111,7 +111,17 @@ function environmentFacts(plan: ShellEnvironmentPlan, location: string): readonl
 }
 
 /** Describe the default route; the final per-call plan remains authoritative. */
-export function shellExecutionEnvironmentPrompt(plan: ShellEnvironmentPlan, interactive: boolean, hostPlan: HostShellExecutionPlan): string {
+export function shellExecutionEnvironmentPrompt(plan: HostShellExecutionPlan, interactive: boolean, hostPlan: HostShellExecutionPlan): string {
+  if (!interactive && requiresUnsandboxedShellAsk(plan) && plan.fallbackReason !== "git-bash-host") {
+    return [
+      "<shell-execution-environment>",
+      t("shellExecution.noInteractiveApproval"),
+      t("shellExecution.headlessShellFloor"),
+      ...(exactRulePassesUnsandboxedShellAsk(plan) ? [t("shellExecution.hostRequestExactRule")] : []),
+      t("shellExecution.pipelineStatus"),
+      "</shell-execution-environment>",
+    ].join("\n");
+  }
   const confines = plan.capability.confines;
   const confinement = confines === undefined
     ? t("shellExecution.confinementUnspecified")

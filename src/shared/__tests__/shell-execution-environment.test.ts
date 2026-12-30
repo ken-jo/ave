@@ -195,6 +195,22 @@ describe("shell execution environment", () => {
     expect(prompt).toContain(t("shellExecution.pipelineStatus"));
   });
 
+  it.each([false, true])("keeps unattended shell guidance aligned with verified home privacy (%s)", (homePrivacyVerified) => {
+    const fallback = buildHostShellExecutionPlan({
+      platform: "darwin", requestedSandbox: true, homePrivacyVerified,
+      activeCapability: { reason: "Fixture sandbox unavailable", kind: "none", confidence: "verified", platform: "darwin" },
+    });
+    const prompt = environmentPrompt(fallback, false);
+    expect(prompt).not.toContain(t("shellExecution.sandboxUnavailableAsk"));
+    expect(prompt).toContain(t("shellExecution.noInteractiveApproval"));
+    expect(prompt).toContain(t("shellExecution.headlessShellFloor"));
+    expect(prompt.includes(t("shellExecution.hostRequestExactRule"))).toBe(homePrivacyVerified);
+    expect(environmentPrompt(fallback, true)).toContain(t("shellExecution.sandboxUnavailableAsk"));
+    expect(environmentPrompt(plan(true), false)).not.toContain(t("shellExecution.headlessShellFloor"));
+    expect(environmentPrompt(plan(false), false)).not.toContain(t("shellExecution.headlessShellFloor"));
+    expect(environmentPrompt(helperUnavailablePlan(), false)).toContain(t("shellExecution.homePrivacyHelperUnavailable"));
+  });
+
   it("does not project arbitrary host environment values", () => {
     const projected = environmentPrompt({
       ...plan(false),

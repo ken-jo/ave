@@ -1,6 +1,7 @@
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n/runtime.js";
 import { makeSystemPromptBuilder } from "./test-helpers.js";
 import { verifyAveScratchDir } from "../../shared/ave-scratch.js";
 
@@ -66,6 +67,8 @@ describe("Operational session paths in the model context", () => {
     try {
       const prompt = makeSystemPromptBuilder().build();
       expect(prompt).not.toContain("ave-scratch-verified");
+      expect(prompt).not.toContain(t("shellExecution.defaultRoute"));
+      expect(prompt).toContain(t("shellExecution.pipelineStatus"));
       expect(prompt).toContain("run in a separate workload");
     } finally { workload.brokered = false; }
   });
