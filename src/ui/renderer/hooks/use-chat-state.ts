@@ -329,9 +329,16 @@ export function useChatState(
         streamRef.current = text;
         setEntries((p) => replaceStreamingAssistantText(p, text));
       } else if ((ev.type === "text_delta" || ev.type === "reasoning_delta") && ev.text) {
+        // Show the first text of each round immediately. Coalesce later appends as before.
+        if (ev.type === "text_delta" && !streamRef.current) {
+          const text = ev.text;
+          streamRef.current = text;
+          setEntries((entries) => upsertStreamingAssistant(entries, text));
+          return;
+        }
         if (ev.type === "text_delta") streamRef.current += ev.text;
         else thoughtRef.current += ev.text;
-        // Bound the publish delay from the first chunk. Reasoning duration follows arrivals, not timer ticks.
+        // Reasoning duration follows arrivals, not timer ticks.
         const now = Date.now();
         pendingDelta.current ??= { type: ev.type, timer: setTimeout(flushStreamingText, 32), createdAt: now, lastDeltaAt: now };
         pendingDelta.current.lastDeltaAt = now;
