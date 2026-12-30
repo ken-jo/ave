@@ -10,6 +10,7 @@ const CONFIG = "src/shared/ave-home-configuration-access.ts";
 const TRANSPORT = "readWindowsDesktopPathFacts";
 const BOUNDARY = "withWindowsDesktopPathFacts";
 const ROW_APIS = ["pinWindowsPaths", "readWindowsDacls"];
+const CONFIG_CHECKS = ["configurationPins", "configurationDacls"];
 const ENTRY_POINTS = [TRANSPORT, BOUNDARY, ...ROW_APIS];
 const AUDIT = "Audit the new path against the return-boundary check.";
 
@@ -104,12 +105,20 @@ it("keeps desktop path facts borrowing on the audited return paths", () => {
       if (ts.isIdentifier(node) && !ts.isImportSpecifier(node.parent)) {
         const name = node.text;
         const site = `${file}:${enclosingFunction(node)}`;
+        const configurationCheck = file === CONFIG && CONFIG_CHECKS.includes(name);
         if (isDeclarationName(node)) {
-          if (["requestNative", "request", "WindowsBootPathFactsSession"].includes(name) && (file === BOOT || file === ROWS)
+          const privateTransport = (file === BOOT || file === ROWS)
+            && ["requestNative", "request", "WindowsBootPathFactsSession"].includes(name);
+          if ((privateTransport || configurationCheck)
             && ts.canHaveModifiers(node.parent)
             && ts.getModifiers(node.parent)?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)) {
             unaudited.push(`${file}: exported ${name}`);
           }
+        } else if (configurationCheck) {
+          // The sync branch borrows the desktop lease. Keep its original callers visible through the shared checks.
+          const step = node.parent.parent;
+          if (isDirectCall(node) && ts.isYieldExpression(step) && step.asteriskToken) borrowingCalls.push(`${site} -> ${name}`);
+          else unaudited.push(`${site}: ${name}`);
         } else if (name === TRANSPORT) {
           (isDirectCall(node) ? transportCalls : unaudited).push(site);
         } else if (name === BOUNDARY) {
@@ -147,11 +156,13 @@ it("keeps desktop path facts borrowing on the audited return paths", () => {
   ].map(name => `${BOOT}:${name}`));
   expect(borrowingCalls.sort(), AUDIT).toEqual([
     `${HOME}:assertAveHomeRootWritable -> readWindowsDacls`,
-    `${CONFIG}:configurationEntryExists -> pinWindowsPaths`,
-    `${CONFIG}:windowsBoundaryHolds -> readWindowsDacls`,
+    `${CONFIG}:configurationPins -> pinWindowsPaths`,
+    `${CONFIG}:configurationDacls -> readWindowsDacls`,
+    `${CONFIG}:entryChecks -> configurationPins`,
+    `${CONFIG}:windowsBoundaryHolds -> configurationDacls`,
     `${CONFIG}:mutationPins -> pinWindowsPaths(batch)`,
-    `${CONFIG}:windowsReadBoundary -> readWindowsDacls`,
-    `${CONFIG}:windowsReadBoundary -> pinWindowsPaths`,
-    `${CONFIG}:readOpenedFile -> pinWindowsPaths`,
+    `${CONFIG}:windowsReadBoundary -> configurationDacls`,
+    `${CONFIG}:windowsReadBoundary -> configurationPins`,
+    `${CONFIG}:readOpenedFile -> configurationPins`,
   ].sort());
 });

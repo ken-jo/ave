@@ -31,9 +31,12 @@ it("links descendants of a remotely started stage after the provisional launch c
       authority, remoteProvisional, onTemplateStarted: accepted.resolve,
     });
     const [stage] = await h.untilLive(1, itemId);
+    // The rename starts the child before the board publishes its in-memory snapshot.
+    // onTemplateStarted signals that readers can observe the committed launch.
+    const acceptedId = await accepted.promise;
     const item = await h.item(itemId);
     expect(item.remoteProvisional).toBeUndefined();
-    expect(await accepted.promise).toBe(item.runId);
+    expect(acceptedId).toBe(item.runId);
     expect(stage.input.stageSubAgents).toMatchObject({ runKey: `work-board:${itemId}#${item.runId}`, stageName: "Stage a" });
     const link = stage.callbacks?.onStageSubAgentLinked;
     if (!link) throw new Error("No sub-agent link for the opted-in stage");
