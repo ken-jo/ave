@@ -7,7 +7,7 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { inspectLargeTranscript, regularTranscript } from "../../../memory/large-session-resume.js";
 import { scheduleRunKey, type ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { minimumTokens } from "../../../shared/token-estimate.js";
-import { estimateTokens } from "../../auto-compact.js";
+import { estimateMessageTokensForWire, estimateTokens } from "../../auto-compact.js";
 import { streamBackgroundCall } from "../../background-usage.js";
 import type { ConversationLoop } from "../../conversation-loop.js";
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type StreamTurnParams } from "../../llm/types.js";
@@ -65,30 +65,50 @@ function resume(self: ConversationLoop, rows: GenericMessage[], signal?: AbortSi
 }
 
 describe("first send after opening a large session without a summary", () => {
+  function assertSameEstimate(measure: ReturnType<typeof resumeTokenCounter>, content: string) {
+    const rows: GenericMessage[] = [
+      { role: "tool_result", toolUseId: "tool", toolName: "read", content, isError: true },
+      { role: "assistant", content, toolCalls: [{ id: "a", name: "도구", input: { path: "🌆" } }] },
+    ];
+    for (const row of rows) {
+      expect(estimateMessageTokensForWire(row, undefined, measure)).toBe(estimateMessageTokensForWire(row));
+    }
+  }
+
   it("measures serialized windows exactly at every UTF-16 boundary and rounds once per row", () => {
-    const count = resumeTokenCounter();
+    const measure = resumeTokenCounter();
     const allUnits = Array.from({ length: 65536 }, (_, code) => String.fromCharCode(code)).join("");
     for (const text of [
       allUnits, `${"한".repeat(32767)}🌆${"あ!9".repeat(11000)}`,
       "a".repeat(32769), "남".repeat(2047), "?!".repeat(1024), "a".repeat(2049), "",
-    ]) expect(count(text)).toBe(estimateTokens(text));
+    ]) assertSameEstimate(measure, text);
     for (let extra = 0; extra < 4; extra++) {
       const input = JSON.stringify({ content: `${allUnits}${"안녕하세요\n🌆".repeat(20000)}${"!".repeat(extra)}` });
-      expect(count(input)).toBe(estimateTokens(input));
+      assertSameEstimate(measure, input);
     }
   });
 
   it("keeps every Latin-1 pair exact across scratch tails and switches back to wide rows", () => {
-    const count = resumeTokenCounter();
+    const measure = resumeTokenCounter();
     const pairs = Array.from({ length: 65536 }, (_, i) => String.fromCharCode(i & 255, i >>> 8)).join("");
     for (const extra of ["", "A", "1!", "é7!", "aĀ", "한", "🌆", "\ud800"]) {
       const text = pairs + extra;
-      expect(count(text)).toBe(estimateTokens(text));
+      assertSameEstimate(measure, text);
       for (let n = 65528; n <= 65543; n++) {
         const slice = pairs.slice(0, n) + extra;
-        expect(count(slice)).toBe(estimateTokens(slice));
+        assertSameEstimate(measure, slice);
       }
     }
+  });
+
+  it("counts the projected tool stub even when the stored output spans several windows", () => {
+    const measure = resumeTokenCounter();
+    const row: GenericMessage = {
+      role: "tool_result", toolUseId: "read-1", toolName: "read", content: "large".repeat(32000),
+      meta: { compactedAt: new Date().toISOString() },
+    };
+    expect(estimateMessageTokensForWire(row, undefined, measure)).toBe(estimateMessageTokensForWire(row));
+    expect(estimateMessageTokensForWire(row, undefined, measure)).toBeLessThan(1000);
   });
 
   it("only prunes by a lower bound across all UTF-16 units", () => {

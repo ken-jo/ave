@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
-import { queryDriveIdentity, setWindowsDriveQueryForTest } from "../windows-drive-locality.js";
+import { inspectWindowsDriveIdentity, queryDriveIdentity, setWindowsDriveQueryForTest } from "../windows-drive-locality.js";
 
 // The shared setup answers every drive as local; this file checks the classifier itself.
 vi.unmock("../windows-drive-locality.js");
@@ -75,6 +75,24 @@ describe.runIf(process.platform === "win32")("queryDriveIdentity through the shi
   it("finds the system drive local", () => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     expect(queryDriveIdentity(process.env.SystemDrive ?? "C:")).toEqual({ local: true });
+  });
+
+  it("matches a fresh shipped-helper observation for local and potentially unmapped drives", async () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    for (const drive of new Set([process.env.SystemDrive?.toUpperCase() ?? "C:", "D:", "Q:", "Z:"])) {
+      const independent = await inspectWindowsDriveIdentity(drive);
+      expect(queryDriveIdentity(drive)).toEqual(independent);
+    }
+  });
+
+  it("refuses the immediate query when the installed classifier does not match the bundle", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "incorrect-image");
+    try {
+      expect(queryDriveIdentity(process.env.SystemDrive ?? "C:")).toMatchObject({
+        local: false, absent: false, unavailable: expect.any(Error),
+      });
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("keeps every drive opaque when the helper is missing", () => {

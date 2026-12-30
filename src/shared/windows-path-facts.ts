@@ -551,9 +551,9 @@ export async function pinWindowsPathForRead(path: string): Promise<WindowsPathFa
 }
 
 /** Keep one snapshot unless the caller explicitly permits independent batches. */
-export async function pinWindowsBootPaths(paths: readonly string[], options?: { batch?: boolean }): Promise<readonly WindowsPathFacts[]> {
+export async function pinWindowsBootPaths(paths: readonly string[], options?: { batch?: boolean; signal?: AbortSignal }): Promise<readonly WindowsPathFacts[]> {
   if (!paths.length) return [];
-  return readSnapshots(paths, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs, undefined, options?.batch);
+  return readSnapshots(paths, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs, undefined, options?.batch, options?.signal);
 }
 
 /** Post-protection inventory. A single native response must account for every requested path. */

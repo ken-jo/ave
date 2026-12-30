@@ -27,16 +27,17 @@ function bind() {
   const drive = kernel.func("uint32_t __stdcall GetDriveTypeW(str16)");
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
   const read = createHeldDaclReader(ffi, kernel, security, "home");
+  let readLaunchDacl: ReturnType<typeof createHeldDaclReader> | undefined;
 
   function matches(handle: Handle, path: string): boolean {
     const tag = Buffer.alloc(8);
-    if (!query(handle, 9, tag, tag.length) || (tag.readUInt32LE() & 0x410) !== 0x10) return false;
+    if (!query(handle, 9, tag, tag.length) || (tag.readUInt32LE() & 0x410) !== 0x10 || tag.readUInt32LE(4) !== 0) return false;
     const canonical = Buffer.alloc((path.length + 1) * 2);
     const length = name(handle, canonical, canonical.length / 2, 0);
     return length === path.length && canonical.toString("utf16le", 0, length * 2) === path;
   }
 
-  return (home: string, rootIdentity: string, sid: string) => {
+  function hold(home: string, rootIdentity: string, mode: "home" | "profile" | "launch") {
     const root = home.slice(0, 3);
     if (drive(root) !== 3) return undefined;
     const chain: { handle: Handle; path: string }[] = [];
@@ -51,12 +52,14 @@ function bind() {
     let retained = false;
     try {
       let path = win32.toNamespacedPath(root);
-      const parts = home.slice(3).split("\\");
+      const parts = home.length === 3 ? [] : home.slice(3).split("\\");
       for (let index = -1; index < parts.length; index++) {
         if (index >= 0) path = win32.join(path, parts[index]);
         // FILE_LIST_DIRECTORY participates in share checks. Attributes alone allow rename.
-        // READ_CONTROL only on the home. Share reads and child writes, never deletion.
-        const handle: Handle = open(path, index === parts.length - 1 ? 0x20081 : 0x81, 3, null, 3, 0x02200000, 0);
+        // The launch DACL walk requires READ_CONTROL and read-only sharing on every component.
+        // The home requires READ_CONTROL just on the leaf and permits child writes.
+        const access = mode === "launch" || (mode === "home" && index === parts.length - 1) ? 0x20081 : 0x81;
+        const handle: Handle = open(path, access, mode === "launch" ? 1 : 3, null, 3, 0x02200000, 0);
         if (BigInt(handle) === -1n) return undefined;
         chain.push({ handle, path });
         if (!matches(handle, path)) return undefined;
@@ -67,25 +70,65 @@ function bind() {
       const identity = "0x" + id.readBigUInt64LE().toString(16).padStart(16, "0")
         + ":0x" + Buffer.from(id.subarray(8)).reverse().toString("hex");
       if (identity !== rootIdentity) return undefined;
-      const descriptor = read(held.handle);
-      if (!descriptor || !strictHomeDacl(descriptor, sid)) return undefined;
-      if (!chain.every(entry => matches(entry.handle, entry.path))) return undefined;
       retained = true;
-      return { close: release, dacl: descriptor };
+      return { handle: held.handle, close: release,
+        matches: () => chain.length > 0 && chain.every(entry => matches(entry.handle, entry.path)) };
     } finally {
       if (!retained) release();
     }
+  }
+  return {
+    home(path: string, identity: string, sid: string) {
+      const chain = hold(path, identity, "home");
+      if (!chain) return undefined;
+      let retained = false;
+      try {
+        const dacl = read(chain.handle);
+        if (!dacl || !strictHomeDacl(dacl, sid) || !chain.matches()) return undefined;
+        retained = true;
+        return { close: chain.close, dacl };
+      } finally { if (!retained) chain.close(); }
+    },
+    directory(path: string, identity: string, mode: "profile" | "launch") {
+      const chain = hold(path, identity, mode);
+      if (!chain) return undefined;
+      let retained = false;
+      try {
+        if (mode === "launch") {
+          readLaunchDacl ??= createHeldDaclReader(ffi, kernel, security, "image");
+          if (!readLaunchDacl(chain.handle)) return undefined;
+        }
+        if (!chain.matches()) return undefined;
+        retained = true;
+        return { close: chain.close, matches: chain.matches };
+      } finally { if (!retained) chain.close(); }
+    },
   };
 }
 
 let acquire: ReturnType<typeof bind> | undefined;
 
+function forDirectory(home: string, allowRoot = false) {
+  if (!isWindowsNativeHost() || !/^[a-z]:\\/iu.test(home) || win32.normalize(home) !== home
+    || (!(allowRoot && home.length === 3) && home.slice(3).split("\\").some(part => !part || /[<>:"/|?*]|[. ]$/u.test(part)
+      || [...part].some(character => character < " ")))) return undefined;
+  acquire ??= bind();
+  return acquire;
+}
+
+/** Retain the exact directory and its no-follow spelling. This certifies
+ * identity only. The caller owns permission checks for the actual effect. */
+export function acquireWindowsPinnedDirectory(path: string, identity: string) {
+  return forDirectory(path)?.directory(path, identity, "profile");
+}
+
+/** Cwd admission also requires a readable security descriptor from this exact object. */
+export function acquireWindowsLaunchDirectory(path: string, identity: string) {
+  return forDirectory(path, true)?.directory(path, identity, "launch");
+}
+
 /** The caller supplies the identity and account sealed at boot. Only ABI bindings
  * survive the effect. Unsupported paths must go through the full helper. */
 export function acquireWindowsHomeRoot(home: string, rootIdentity: string, sid: string) {
-  if (!isWindowsNativeHost() || !/^[a-z]:\\/iu.test(home) || win32.normalize(home) !== home
-    || home.slice(3).split("\\").some(part => !part || /[<>:"/|?*]|[. ]$/u.test(part)
-      || [...part].some(character => character < " "))) return undefined;
-  acquire ??= bind();
-  return acquire(home, rootIdentity, sid);
+  return forDirectory(home)?.home(home, rootIdentity, sid);
 }

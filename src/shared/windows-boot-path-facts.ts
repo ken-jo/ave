@@ -254,22 +254,6 @@ class WindowsBootPathFactsSession {
     return { id, frame, maxBytes: 64 * 1024, deadline };
   }
 
-  readDrive(executable: string, drive: string, waitMs: number): WindowsBootPathFactsResult | { kind: "not-ready" } {
-    if (this.workerFailed || this.cleanupFailed) return { kind: "startup" };
-    const connection = this.connection;
-    if (!connection) {
-      return { kind: this.start(executable, performance.now() + waitMs) ? "not-ready" : "startup" };
-    }
-    const state = Atomics.load(connection.state, 0);
-    if (state === WindowsBootPathFactsState.starting) return { kind: "not-ready" };
-    if (state === WindowsBootPathFactsState.startupFailed) return { kind: "startup" };
-    const deadline = performance.now() + waitMs;
-    const reply = this.exchange(connection, this.driveRequest(drive, deadline));
-    if ((reply.kind === "facts" || reply.kind === "native-refusal")
-      && Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return { kind: "framing" };
-    return reply;
-  }
-
   private driveInspections = 0;
 
   get idleDrive(): boolean {
@@ -1016,7 +1000,7 @@ export function windowsPathInspectionSignal(): AbortSignal | undefined {
 
 export function windowsDriveInspectionEntry(): string | undefined {
   const inspection = inspections.getStore();
-  if (!inspection) return windowsDriveSessionEntry(true);
+  if (!inspection) return windowsDriveSessionEntry();
   return drives.canInspect() ? inspection.entry : undefined;
 }
 
@@ -1148,7 +1132,7 @@ const drives = createDriveSessions({
   onIdle: expire => inspections.exit(() => setTimeout(expire, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref()),
 });
 
-export const { createWindowsDriveOperation, windowsDriveSessionEntry, retireWindowsDriveSession, readWindowsDriveSession } = drives;
+export const { createWindowsDriveOperation, windowsDriveSessionEntry } = drives;
 export { windowsDriveSessionStats, recordDiscardedWindowsDriveFault } from "./windows-paths/drive-sessions.js";
 
 export async function inspectWindowsDriveSession(entry: string, executable: string, image: string, drive: string,

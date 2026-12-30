@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -49,6 +49,7 @@ import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import * as windowsHomeEffect from "../../shared/windows-home-effect.js";
+import * as launchAccount from "../windows-launch-account.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
@@ -158,16 +159,20 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => {
     },
     readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => {
       if (!runtime.realDacls) return [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }];
-      const rows = actual.readWindowsDacls(...args);
-      const [paths, options] = args;
-      const [path] = paths;
-      // Vary the desktop token independently of the runner while keeping native package DACL checks.
-      const account = runtime.launchAccount;
-      if (account && options === undefined && paths.length === 1 && path !== undefined
-        && actual.windowsPathKey(path) === actual.windowsPathKey(account.cwd)) {
-        return rows.map((row) => ({ ...row, elevated: account.elevated }));
-      }
-      return rows;
+      return actual.readWindowsDacls(...args);
+    },
+  };
+});
+vi.mock("../windows-launch-account.js", async original => {
+  const actual = await original<typeof import("../windows-launch-account.js")>();
+  return {
+    readWindowsLaunchAccount: (cwd: Parameters<typeof actual.readWindowsLaunchAccount>[0]) => {
+      if (!runtime.realDacls) return { currentUserSid: "S-1-5-21-1000", elevated: false };
+      const account = actual.readWindowsLaunchAccount(cwd);
+      // Vary the desktop token independently of the runner, retaining native cwd checks.
+      const simulated = runtime.launchAccount;
+      return account && simulated && windowsPathFacts.windowsPathKey(cwd.path) === windowsPathFacts.windowsPathKey(simulated.cwd)
+        ? { ...account, elevated: simulated.elevated } : account;
     },
   };
 });
@@ -210,15 +215,25 @@ vi.mock("../windows-confinement-evidence.js", async original => {
     return runtime.realEvidence ? actual.WINDOWS_BACKEND_EVIDENCE : { account: runtime.account, container: runtime.container };
   } };
 });
-vi.mock("../admitted-obligation.js", async original => ({
-  ...await original<typeof import("../admitted-obligation.js")>(),
-  admitWindowsLookupPaths: (paths: string[]) => new Map(paths.filter(path => path !== runtime.bootstrap?.path).map(path => [
-    path, { target: runtime.imageAlias?.path === path ? runtime.imageAlias.target : path,
-      kind: /\.[cm]?[jt]s$/iu.test(path) && !existsSync(path) ? "missing" : /\.(exe|asar|[cm]?[jt]s)$/iu.test(path) ? "file" : "dir", identity: {
-      volumeSerial: "fixture", fileId: runtime.projectIdentity?.root === path ? runtime.projectIdentity.fileId : path,
-    } },
-  ])),
-}));
+vi.mock("../admitted-obligation.js", async original => {
+  const actual = await original<typeof import("../admitted-obligation.js")>();
+  return {
+    ...actual,
+    admitWindowsLookupPaths: (paths: string[]) => new Map(paths.filter(path => path !== runtime.bootstrap?.path).map(path => {
+      const account = runtime.launchAccount;
+      if (runtime.realDacls && account && windowsPathFacts.windowsPathKey(path) === windowsPathFacts.windowsPathKey(account.cwd)) {
+        const observed = actual.admitWindowsLookupPaths([path], "mxc-launch", "fresh").get(path);
+        if (!observed?.identity) throw new Error("Missing native cwd identity");
+        return [path, { target: observed.target, kind: observed.kind, identity: observed.identity }];
+      }
+      return [path, {
+        target: runtime.imageAlias?.path === path ? runtime.imageAlias.target : path,
+        kind: /\.[cm]?[jt]s$/iu.test(path) && !existsSync(path) ? "missing" : /\.(exe|asar|[cm]?[jt]s)$/iu.test(path) ? "file" : "dir",
+        identity: { volumeSerial: "fixture", fileId: runtime.projectIdentity?.root === path ? runtime.projectIdentity.fileId : path },
+      }];
+    })),
+  };
+});
 type MockMxcSpec = Pick<MxcBundledHolderInput, "windowsAttempt" | "command" | "args" | "baseEnv" | "cwd" | "assertStillValid" | "assertDefinitionCurrent">;
 type MockExit = "verified" | "unconfirmed" | "not-created";
 
@@ -433,11 +448,37 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }
   });
 
-  it("measures the account asynchronously for review and rejects a different live owner at creation", async () => {
+  it("reads the same live Windows token as review and rejects a replaced cwd without leaking handles", async () => {
+    runtime.realDacls = true;
+    const target = join(cwd, "current");
+    mkdirSync(target);
+    const path = realpathSync.native(target);
+    const [observed] = await windowsPathFacts.readWindowsBootDacls([path], { signal: signal.signal });
+    if (!observed?.fileId || !observed.volumeSerial) throw new Error("Missing Windows identity");
+    const identity = { path, fileId: observed.fileId, volumeSerial: observed.volumeSerial };
+    const sync = vi.spyOn(windowsPathFacts, "readWindowsDacls");
+    try {
+      expect(launchAccount.readWindowsLaunchAccount(identity)).toEqual({
+        currentUserSid: observed.currentUserSid, elevated: observed.elevated,
+      });
+      renameSync(path, `${path}-old`);
+      mkdirSync(path);
+      expect(launchAccount.readWindowsLaunchAccount(identity)).toBeUndefined();
+      renameSync(path, `${path}-new`);
+      expect(sync).not.toHaveBeenCalled();
+    } finally {
+      sync.mockRestore();
+    }
+  });
+
+  it.each([
+    { currentUserSid: "S-1-5-21-2000", elevated: false },
+    { currentUserSid: "S-1-5-21-1000", elevated: true },
+    undefined,
+  ])("checks the live owner again at creation and refuses changed or unverified accounts (%j)", async account => {
     const review = vi.spyOn(windowsPathFacts, "readWindowsBootDacls");
-    const original = windowsPathFacts.readWindowsDacls;
-    const live = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((...args) =>
-      original(...args).map(row => ({ ...row, currentUserSid: "S-1-5-21-2000" })));
+    const sync = vi.spyOn(windowsPathFacts, "readWindowsDacls");
+    const live = vi.spyOn(launchAccount, "readWindowsLaunchAccount").mockReturnValue(account);
     const create = vi.fn();
     answer("yes", () => {
       expect(review).toHaveBeenCalledOnce();
@@ -451,9 +492,11 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     try {
       await expect(begin()).rejects.toThrow();
       expect(live).toHaveBeenCalled();
+      expect(sync).not.toHaveBeenCalled();
       expect(create).not.toHaveBeenCalled();
     } finally {
       live.mockRestore();
+      sync.mockRestore();
       review.mockRestore();
     }
   });

@@ -291,6 +291,10 @@ vi.mock("../../shared/windows-path-facts.js", async original => {
   return { ...actual, pinWindowsPaths, readWindowsDacls, readWindowsBootDacls: async () => readWindowsDacls() };
 });
 
+vi.mock("../windows-launch-account.js", () => ({
+  readWindowsLaunchAccount: () => ({ currentUserSid: "S-1-5-21-1000", elevated: false }),
+}));
+
 import { liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
 import { __resetWindowsSandboxSubstrateForTest, getExtensionBackendPlan, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
 import { MxcRuntimeRootError } from "../mxc-runtime-floor.js";
