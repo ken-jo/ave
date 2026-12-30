@@ -75,9 +75,12 @@ describe("FolderView", () => {
     const resolve = vi.spyOn(folderModel, "folderFileKind");
     try {
       await openView();
-      fireEvent.keyDown(row(`${ROOT}/data`), { key: "ArrowRight" });
+      // Listing the child column and focusing its first row happen in separate React effects.
+      await act(async () => {
+        fireEvent.keyDown(row(`${ROOT}/data`), { key: "ArrowRight" });
+      });
       const first = `${ROOT}/data/settlement.sqlite`;
-      await waitFor(() => expect(document.activeElement).toBe(row(first)));
+      expect(document.activeElement).toBe(row(first));
       expect(resolve).toHaveBeenCalledWith("big.log");
       resolve.mockClear();
       fireEvent.keyDown(row(first), { key: "ArrowDown" });
