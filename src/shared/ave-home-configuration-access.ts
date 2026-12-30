@@ -1,7 +1,7 @@
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
-import { strictHomeDacl } from "./windows-home-effect.js";
+import { acquireWindowsHomeRoot, strictHomeDacl } from "./windows-home-effect.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -9,10 +9,10 @@ import { readConfigurationDescriptor } from "./windows-paths/configuration-read.
 import { createSerialQueue, type SerialQueue } from "../lib/with-file-lock.js";
 import { withDirectoryMutationObserver } from "../lib/directory-mutation-observer.js";
 import {
-  assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_TRUST_MANIFEST,
+  assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, aveHomeRefusalReason, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_TRUST_MANIFEST,
   AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError, configurationHomeForFile,
   getWindowsConfigurationWriteSeal, isAveHomeConfigurationAuthorityAbsent, isAveHomeConfigurationRefused,
-  revokeWindowsConfigurationRenames, trackWindowsConfigurationRename, verifyAveHomeConfiguration,
+  resolveRefusedConfigurationForWrite, revokeWindowsConfigurationRenames, trackWindowsConfigurationRename, verifyAveHomeConfiguration,
 } from "./ave-home.js";
 import { assertBoundAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, writeUtf8FileAtomicWithOwnedRename } from "../lib/atomic-file.js";
 import { retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
@@ -78,15 +78,18 @@ function verifyWriteBoundary(home: string, path: string, inspect?: (target: stri
   // A refused home's unverified root reads as absent, so a write there would rewrite the user's file from nothing: refuse it.
   // A write into its committed `config/` still verifies that directory's own DACL.
   const refused = isAveHomeConfigurationRefused(home);
-  if (refused && isAveHomeConfigurationAuthorityAbsent(home)) throw new AveHomeConfigurationRefusedWriteError(resolveConfigurationFile(path));
+  if (refused && (aveHomeRefusalReason(home) === "recovery" || isAveHomeConfigurationAuthorityAbsent(home))) {
+    throw new AveHomeConfigurationRefusedWriteError(path, undefined, aveHomeRefusalReason(home));
+  }
   if (process.platform === "win32") {
     try {
       const target = resolveConfigurationFile(join(home, "settings.json"));
       const config = join(home, AVE_HOME_CONFIGURATION_DIRECTORY);
       // Writes require a fresh directory proof. The existence or contents of settings.json are irrelevant.
-      if (!refused && dirname(target) === config) {
+      if (dirname(target) === config) {
+        if (refused && inspect) return inspect(target);
         const known = [...windowsReadCertificates.values()].filter(item => item.root === home && item.directory === config);
-        if (verifyMutationBoundary(config, known, "before")) return;
+        if (!refused && verifyMutationBoundary(config, known, "before")) return;
         if (inspect) return inspect(target);
       }
       const boundary = runChecksSync(windowsReadBoundary(target, { present: false }));
@@ -118,6 +121,7 @@ function verifyWriteBoundary(home: string, path: string, inspect?: (target: stri
  * the certificate cache or admit an effect. Reopen the named chain on the owner
  * and use the normal mutation checks again around each filesystem operation. */
 async function inspectWriteBoundary(home: string, path: string, target: string, current: () => void): Promise<void> {
+  const refused = isAveHomeConfigurationRefused(home);
   let boundary: WindowsReadBoundary;
   try {
     boundary = await withWindowsPathInspection(
@@ -126,14 +130,14 @@ async function inspectWriteBoundary(home: string, path: string, target: string, 
     );
   } catch (error) {
     current();
-    assertAveHomeRootWritable(home, path);
+    if (!refused) assertAveHomeRootWritable(home, path);
     if (error instanceof AveHomeConfigurationUntrustedError) throw error;
     throw new AveHomeConfigurationUntrustedError(home, (error as Error).message);
   }
   boundary.handles?.close();
   current();
   const directory = dirname(target);
-  if (isAveHomeConfigurationRefused(home) || writeHome(path) !== home
+  if (isAveHomeConfigurationRefused(home) !== refused || writeHome(path) !== home
     || resolveConfigurationFile(join(home, "settings.json")) !== target
     || !boundary.protectedDirectory || boundary.directory !== directory || boundary.root !== home) {
     throw new AveHomeConfigurationUntrustedError(home, "Configuration boundary changed during inspection");
@@ -161,6 +165,7 @@ function withConfigurationEffects<T>(home: string, path: string, callback: (path
 
 /** Write inside the owning configuration queue and its bound atomic effect. */
 export async function writeOwnerConfigurationFile(path: string, content: string, mode: number): Promise<void> {
+  assertBoundAtomicWrite(path);
   const entry = process.platform === "win32" && (process.arch === "x64" || process.arch === "arm64") && getWindowsPathFactsWorkerEntry();
   if (entry) {
     const delegated = writeSealedConfiguration(path, content, mode, entry);
@@ -169,28 +174,44 @@ export async function writeOwnerConfigurationFile(path: string, content: string,
   await replaceOwnerConfigurationFileIf(path, content, () => true, mode);
 }
 
-/** The actor supports existing documents in a sealed, private NTFS directory.
+function regularIdentity(path: string): string | null {
+  const file = windowsHandleMetadata(path, true);
+  if (!file && !lstatSync(path, { throwIfNoEntry: false })) return null;
+  if (!file?.changeTime || file.nlink !== 1n || (file.attributes & 0x410) !== 0) {
+    throw new AveHomeConfigurationUntrustedError(path, "Unverified configuration document");
+  }
+  return `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
+}
+
+/** The actor supports settings and policy in a protected NTFS directory.
  * Predicate-bearing writes stay in the owner's turn. Once dispatched there is
  * no local fallback, even on transport failure or an ambiguous commit. */
 function writeSealedConfiguration(target: string, content: string, mode: number, entry: string): Promise<void> | undefined {
   const seal = getWindowsConfigurationWriteSeal();
   if (!seal || !["settings.json", "policy.json"].includes(basename(target))) return;
-  const { home, rootIdentity: homeIdentity, sid } = seal;
+  const { home } = seal;
   const directory = join(home, AVE_HOME_CONFIGURATION_DIRECTORY);
   if (target !== join(directory, basename(target))) return;
   const affected = [...windowsReadCertificates.values()].filter(item => item.root === home && item.directory === directory);
   const [boundary] = affected;
-  if (!boundary || boundary.privateSid !== sid) return;
+  if (!boundary?.privateSid) return;
+  const sid = boundary.privateSid;
   const [root, config] = boundary.directories;
   if (!root || !config || root.fileSystemName !== "NTFS" || config.fileSystemName !== "NTFS"
-    || windowsObjectKey(root) !== homeIdentity || !root.changeTime) return;
+    || !root.changeTime) return;
+  const homeIdentity = windowsObjectKey(root);
+  if (seal.kind === "sealed" && (seal.rootIdentity !== homeIdentity || seal.sid !== sid)) throw new AveHomeConfigurationNotOwnerError();
   const configIdentity = windowsObjectKey(config);
   const rootClock = root.changeTime;
-  const file = windowsHandleMetadata(target, true);
-  if (!file?.changeTime || file.nlink !== 1n || (file.attributes & 0x410) !== 0) return;
-  const targetIdentity = `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
+  const targetIdentity = regularIdentity(target);
+  const committedMarkerIdentity = seal.kind === "committed" ? regularIdentity(join(directory, AVE_HOME_CONFIGURATION_MARKER)) : undefined;
+  if (committedMarkerIdentity === null) throw new AveHomeConfigurationUntrustedError(home, "Missing configuration marker");
+  // A refused home cannot protect the stage. Hold the independently verified
+  // directory, including every ancestor, from creation through worker exit.
+  const held = seal.kind === "committed" ? acquireWindowsHomeRoot(directory, configIdentity, sid) : undefined;
+  if (seal.kind === "committed" && !held) throw new AveHomeConfigurationUntrustedError(home, "Configuration directory changed");
   const owner = bindOwner();
-  return writeUtf8FileAtomicWithOwnedRename(target, content, mode, async (stagePath, expected) => {
+  const write = writeUtf8FileAtomicWithOwnedRename(target, content, mode, async (stagePath, expected) => {
     const directoryClock = boundary.directories[1]?.changeTime;
     if (!directoryClock || !verifyMutationBoundary(directory, affected, "before")) throw new AveHomeConfigurationUntrustedError(home, "Configuration directory changed");
     const invoke = async () => {
@@ -201,8 +222,9 @@ function writeSealedConfiguration(target: string, content: string, mode: number,
           const request = guardAtomicWritePhase(target, () => {
             owner();
             const current = getWindowsConfigurationWriteSeal();
-            if (current?.home !== home || current.rootIdentity !== homeIdentity || current.sid !== sid) throw new AveHomeConfigurationNotOwnerError();
-            return renameWindowsConfiguration({ home, homeIdentity, sid, rootClock, configIdentity, directoryClock,
+            if (current?.home !== home || current.kind !== seal.kind
+              || (current.kind === "sealed" && (current.rootIdentity !== homeIdentity || current.sid !== sid))) throw new AveHomeConfigurationNotOwnerError();
+            return renameWindowsConfiguration({ home, homeIdentity, sid, rootClock, configIdentity, directoryClock, committedMarkerIdentity,
               stagePath, expected, content, target, targetIdentity, claim, deadline: performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs });
           });
           if (!request) throw new Error("Configuration actor unavailable");
@@ -224,6 +246,16 @@ function writeSealedConfiguration(target: string, content: string, mode: number,
       // Never advance a cached permission across an asynchronous effect.
       for (const item of affected) windowsReadCertificates.delete(item.key);
     }
+  });
+  if (!held) return write;
+  return write.then(() => {
+    try { held.close(); }
+    catch (cause) {
+      throw Object.assign(new Error("Committed configuration handle cleanup failed", { cause }), { committed: true });
+    }
+  }, error => {
+    try { held.close(); } catch { /* Preserve the original failure or unknown commit outcome. */ }
+    throw error;
   });
 }
 
@@ -248,7 +280,7 @@ export function withAveHomeConfigurationMigration<T>(home: string, callback: () 
   return callback();
 }
 
-export function withAveHomeConfigurationMigrationAsync<T>(home: string, callback: () => Promise<T>): Promise<T> {
+export function withAveHomeConfigurationMigrationAsync<T>(home: string, callback: (owner: () => void) => Promise<T>): Promise<T> {
   return withAveHomeConfigurationMigration(home, () => queueConfigurationMutation(home, callback));
 }
 
@@ -268,16 +300,19 @@ export function tryWithAveHomeConfigurationWrite(path: string, callback: (path: 
 export async function withAveHomeConfigurationWrite<T>(path: string, callback: (path: string) => Promise<T>): Promise<T> {
   const home = writeHome(path);
   return queueConfigurationMutation(home, async owner => {
-    const refused = isAveHomeConfigurationRefused(home);
-    const inspection = verifyWriteBoundary(home, path, target => inspectWriteBoundary(home, path, target, owner));
-    if (inspection) await inspection;
+    const refusal = aveHomeRefusalReason(home);
     let active = true;
     const current = () => {
       if (!active) throw new AveHomeConfigurationNotOwnerError();
       owner();
-      if (isAveHomeConfigurationRefused(home) !== refused) throw new AveHomeConfigurationRefusedWriteError(path);
+      if (aveHomeRefusalReason(home) !== refusal) throw new AveHomeConfigurationRefusedWriteError(path);
     };
     try {
+      if (refusal === "permissions" && process.platform === "win32") await resolveRefusedConfigurationForWrite(home, current);
+      current();
+      const inspection = verifyWriteBoundary(home, path, target => inspectWriteBoundary(home, path, target, current));
+      if (inspection) await inspection;
+      current();
       return await withDirectoryMutationObserver((directory) => active ? observeOwnerDirectoryMutation(directory) : () => {},
         () => withConfigurationEffects(home, path, callback, current));
     } finally {
@@ -583,7 +618,8 @@ function verifyMutationBoundary(directory: string, boundaries: readonly WindowsR
   const first = boundaries[0];
   if (!first || join(first.root, AVE_HOME_CONFIGURATION_DIRECTORY) !== directory
       || boundaries.some(item => !item.protectedDirectory || item.root !== first.root || item.directory !== directory
-        || item.verifiedDacls.includes(null) || item.verifiedDacls.some((acl, i) => acl !== first.verifiedDacls[i])
+        || item.verifiedDacls[1] === null || (item.verifiedDacls[0] === null && !isAveHomeConfigurationRefused(item.root))
+        || item.verifiedDacls.some((acl, i) => acl !== first.verifiedDacls[i])
         || (phase === "refresh" ? windowsBoundaryObjects(item) !== windowsBoundaryObjects(first) : item.identity !== first.identity))) return false;
   const [root, config] = first.directories;
   if (!root || !config) return false;
@@ -614,6 +650,10 @@ function verifyMutationBoundary(directory: string, boundaries: readonly WindowsR
     if (clock <= 0n) return false;
     const files: WindowsPathFacts[] = [];
     for (const { path, file } of boundaries) {
+      if (file.exists === false && dirname(path) === directory && !lstatSync(path, { throwIfNoEntry: false })) {
+        files.push(file);
+        continue;
+      }
       if (!file.exists || file.directory || !admitWindowsReparse(file, "evidence")
           || file.fileSystemName !== "NTFS" || dirname(path) !== directory) return false;
       const named = windowsHandleMetadata(path, true);
@@ -700,8 +740,8 @@ function* windowsReadBoundary(path: string, seen: { present: boolean }, publish 
   const rows = yield* configurationDacls(paths);
   const snapshot = windowsBoundarySnapshot({ protectedDirectory }, rows);
   const boundary: WindowsReadBoundary = {
-    privateSid: verifyHome && protectedDirectory && rows.slice(0, 2).every(row =>
-      row.dacl?.protected && strictHomeDacl(row.dacl, row.currentUserSid)) ? rows[0]?.currentUserSid : undefined,
+    privateSid: protectedDirectory && rows.slice(verifyHome ? 0 : 1, 2).every(row =>
+      row.dacl?.protected && strictHomeDacl(row.dacl, row.currentUserSid)) ? rows[1]?.currentUserSid : undefined,
     key, ...snapshot, root, directory, protectedDirectory, path, directories: rows.slice(0, 2), file: rows[2]!,
     verifiedDacls: verifiedDacls(rows, verifyHome, protectedDirectory),
   };

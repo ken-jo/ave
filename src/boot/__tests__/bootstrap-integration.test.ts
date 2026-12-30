@@ -622,7 +622,7 @@ vi.mock("../../permissions/permission-settings-store.js", async () => {
       h.rec("readPermissionSettings");
       return { permissions: { additionalDirectories: [] } };
     }),
-    readJudgeSettings: vi.fn(() => normalizeJudgeSettings(undefined)),
+    inspectReviewerSettings: vi.fn(async () => ({ ...normalizeJudgeSettings(undefined), blockReads: false })),
   };
 });
 vi.mock("../../permissions/user-approval-store.js", () => ({

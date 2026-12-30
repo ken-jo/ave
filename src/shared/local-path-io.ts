@@ -1,7 +1,7 @@
 import { accessSync, type BigIntStats, constants, type Dir, type Dirent, existsSync, lstatSync, opendirSync, openSync, readdirSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
 import { resolve, sep, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { type DriveIdentity, inspectLocalWindowsDrive, queryDriveIdentity } from "./windows-drive-locality.js";
+import { type DriveIdentity, type DriveOperation, inspectLocalWindowsDrive, inspectWindowsDriveIdentity, queryDriveIdentity } from "./windows-drive-locality.js";
 import { windowsPathKindHelperTimeoutIn } from "./windows-paths/path-kind-errors.js";
 import { classifyWindowsSpelling, normalizeWindowsPathSpelling, windowsVolumeRoot } from "./windows-paths/spelling.js";
 
@@ -585,6 +585,35 @@ export function routeLocality(path: string): "local" | "refused" | "incomplete" 
     const { code, incomplete } = error as { code?: unknown; incomplete?: unknown };
     return code === "ENETWORKSHAREPATH" && incomplete !== true ? "refused" : "incomplete";
   }
+}
+
+/** Inspect only the listing's lexical drive asynchronously. Judge the whole batch
+ * in one fresh decision (including policy roots and any link targets), close that
+ * decision and dispatch the IO in the same turn. No verdict crosses an await. */
+export async function dispatchFileListing<T, U>(
+  path: string, signal: AbortSignal | undefined, withDrive: DriveOperation, judge: () => T, dispatch: (result: T) => U | Promise<U>,
+): Promise<U> {
+  signal?.throwIfAborted();
+  const spelling = process.platform === "win32" && sep === "\\" ? classifyWindowsSpelling(path) : undefined;
+  let decision: Decision | undefined;
+  if (spelling?.kind === "local-drive" && spelling.drive) {
+    const { drive } = spelling;
+    let identity: DriveIdentity;
+    try {
+      identity = await inspectWindowsDriveIdentity(drive, signal, withDrive);
+      if (!identity.local && identity.unavailable) throw identity.unavailable;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (typeof error === "object" && error !== null) driveQueryFailures.set(error, drive);
+      throw error;
+    }
+    signal?.throwIfAborted();
+    decision = new Decision();
+    decision.drives.set(drive, identity);
+  }
+  const result = withDrive(() => withLocalityDecision(judge, decision));
+  signal?.throwIfAborted();
+  return dispatch(result);
 }
 
 /** Inspect one read-only root. The asynchronous mapping check belongs to the

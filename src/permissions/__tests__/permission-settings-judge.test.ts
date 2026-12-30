@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useTempDirFile } from "../../__tests__/test-helpers.js";
 import { judgeModelCatalogFrom } from "../judge/judge-model-catalog.js";
-import { readJudgeSettings, readJudgeStoredModels, readPermissionSettings, setJudgeSettingsPersist } from "../permission-settings-store.js";
+import { inspectReviewerSettings, readJudgeSettings, readJudgeStoredModels, readPermissionSettings, setJudgeSettingsPersist } from "../permission-settings-store.js";
 
 const fixture = useTempDirFile("ave-judge-settings-", "settings.json");
 const readFailure = vi.hoisted(() => ({ path: undefined as string | undefined }));
@@ -31,6 +31,25 @@ vi.mock("node:fs", async (importOriginal) => {
 afterEach(() => { readFailure.path = undefined; });
 
 describe("judge settings persistence", () => {
+  it("installs the read fence and judge from the same fresh revision", async () => {
+    const { path } = fixture();
+    expect(await inspectReviewerSettings(path)).toEqual({ ...readJudgeSettings(path), blockReads: false });
+    const judge = { chain: [{ provider: "builtin-llm", id: "review" }] };
+    writeFileSync(path, JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true, judge } }));
+    expect(await inspectReviewerSettings(path)).toEqual({ ...readJudgeSettings(path), blockReads: true });
+    writeFileSync(path, JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: "true" } }));
+    expect(await inspectReviewerSettings(path)).toEqual({ ...readJudgeSettings(path), blockReads: false });
+  });
+
+  it.each(["", "{", '{"permissions":[]}'])("preserves unreadable reviewer input %j", async (raw) => {
+    const { path } = fixture();
+    writeFileSync(path, raw);
+    const inspected = await inspectReviewerSettings(path);
+    expect(inspected.unreadable).toBe(true);
+    expect(inspected).toEqual({ ...readJudgeSettings(path), blockReads: false });
+    expect(readFileSync(path, "utf8")).toBe(raw);
+  });
+
   it("starts disabled and defaults a configured chain to shadow", async () => {
     const { path } = fixture();
     expect(readJudgeSettings(path).settings.chain).toEqual([]);

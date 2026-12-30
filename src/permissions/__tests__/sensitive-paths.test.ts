@@ -84,6 +84,24 @@ it.skipIf(process.platform === "win32")("keeps session root, search anchors and 
   }
 });
 
+it.runIf(process.platform === "win32")("refreshes missing ancestors and junctions on each protected-read decision", () => {
+  const root = realpathSync(resources.makeTmpDir("floor-refresh-"));
+  const alias = join(root, "alias");
+  const first = join(root, "first");
+  const second = join(root, "second");
+  mkdirSync(first);
+  mkdirSync(second);
+  const denied = join(alias, "private");
+  const match = protectedReadDenyMatcher([join(alias, "other"), denied]);
+  expect(match(join(first, "private"))).toBeUndefined();
+  symlinkSync(first, alias, "junction");
+  expect(match(join(first, "private"))).toBe(denied);
+  unlinkSync(alias);
+  symlinkSync(second, alias, "junction");
+  expect(match(join(second, "private"))).toBe(denied);
+  expect(match(join(first, "private"))).toBeUndefined();
+});
+
 it.skipIf(process.platform === "win32")("keeps compiled protected-read aliases for the matcher's lifetime", () => {
   const root = realpathSync(resources.makeTmpDir("read-deny-matcher-"));
   const first = join(root, "first");

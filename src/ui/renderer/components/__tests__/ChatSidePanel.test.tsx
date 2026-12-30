@@ -944,6 +944,9 @@ describe("ChatSidePanel", () => {
     );
 
     fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("preview")));
+    // The card loads the real bridge before requesting a proxy session. Wait for that
+    // same module after opening the tab so cold SDK transformation has its own boundary.
+    await import("../mcp-app-bridge.js");
     await waitFor(() => {
       // The optional third value is an immutable loopback generation, not CSP.
       // Main derives CSP from the resource's own _meta.ui.csp that it just fetched.

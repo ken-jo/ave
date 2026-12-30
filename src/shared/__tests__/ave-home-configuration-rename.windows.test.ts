@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,11 +7,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { useTempPaths as registerTempPaths } from "../../__tests__/test-helpers.js";
-import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot } from "../ave-home.js";
-import { migrateAveHomeConfiguration } from "../ave-home-configuration.js";
+import { _resetAveHomePrivacyForTest, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_TRUST_MANIFEST, ensureAveHomePrivate, isAveHomeConfigurationRefused, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary } from "../ave-home.js";
+import { migrateAveHomeConfiguration, migrateAveHomeConfigurationAtBoot } from "../ave-home-configuration.js";
 import { setAveHomeConfigurationOwner, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../ave-home-configuration-access.js";
 import { commitConfigurationRename, type WindowsConfigurationRename } from "../ave-home-configuration-rename.js";
 import * as transport from "../windows-boot-path-facts.js";
+import * as facts from "../windows-path-facts.js";
 
 registerConfigurationOwner();
 const homes = registerTempPaths("ave-config-rename-", ".ave");
@@ -29,7 +31,7 @@ function fixture() {
   const save = () => withAveHomeConfigurationWrite(join(home, "settings.json"), path => writeOwnerConfigurationFile(path, "changed", 0o600));
   vi.spyOn(transport, "getWindowsPathFactsWorkerEntry").mockReturnValue("test-worker");
   const dispatch = vi.spyOn(transport, "renameWindowsConfiguration").mockImplementation(async input => commitConfigurationRename(input));
-  return { home, target, before, save, dispatch };
+  return { home, target, before, save, dispatch, privacy };
 }
 
 afterEach(() => {
@@ -39,8 +41,10 @@ afterEach(() => {
 });
 
 describe.runIf(process.platform === "win32")("sealed configuration commits", () => {
-  it("checks and commits in the real path worker without a main-thread wait", async () => {
+  it.each(["replace", "create", "committed", "committed-create"])("checks and commits %s in the real path worker without a main-thread wait", async kind => {
     const { home, save, dispatch, target } = fixture();
+    if (kind.endsWith("create")) renameSync(target, `${target}.preserved`);
+    if (kind.startsWith("committed")) setAveHomeConfigurationRefusedAtBoot(home);
     dispatch.mockRestore();
     const worker = join(dirname(home), "rename-worker.mjs");
     const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api"));
@@ -52,8 +56,112 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
     const wait = vi.spyOn(Atomics, "wait");
     await save();
     expect(invoke).toHaveBeenCalledTimes(1);
+    const [request] = invoke.mock.calls[0] ?? [];
+    expect(request?.targetIdentity === null).toBe(kind.endsWith("create"));
+    expect(request?.committedMarkerIdentity !== undefined).toBe(kind.startsWith("committed"));
     expect(wait).not.toHaveBeenCalled();
     expect(readFileSync(target, "utf8")).toBe("changed");
+  });
+
+  describe.each(["create", "committed"])("%s", kind => {
+    it("refuses a new owner while the inventory is in flight", async () => {
+      const { target, save, home, before, dispatch } = fixture();
+      if (kind === "create") renameSync(target, `${target}.preserved`);
+      else setAveHomeConfigurationRefusedAtBoot(home);
+      const read = facts.readWindowsBootDacls;
+      const inspect = vi.spyOn(facts, "readWindowsBootDacls").mockImplementationOnce(async (...args) => {
+        const rows = await read(...args);
+        setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+        return rows;
+      });
+      await expect(save()).rejects.toThrow();
+      expect(inspect).toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      if (kind === "create") expect(existsSync(target)).toBe(false);
+      else expect(readFileSync(target, "utf8")).toBe(before);
+    });
+
+    it.each(["owner", "ACL"])("refuses a change in %s after staging", async change => {
+      const { target, save, home, before, dispatch } = fixture();
+      if (kind === "create") renameSync(target, `${target}.preserved`);
+      else setAveHomeConfigurationRefusedAtBoot(home);
+      let changed = false;
+      dispatch.mockImplementation(async request => {
+        if (change === "owner") setAveHomeConfigurationOwner(undefined);
+        else execFileSync(win32SystemBinary("icacls"), [dirname(target), "/grant", "*S-1-1-0:R", "/q"], { windowsHide: true, stdio: "pipe" });
+        changed = true;
+        commitConfigurationRename(request);
+      });
+      await expect(save()).rejects.toThrow();
+      expect(changed).toBe(true);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      if (kind === "create") expect(existsSync(target)).toBe(false);
+      else expect(readFileSync(target, "utf8")).toBe(before);
+    });
+  });
+
+  it("will not overwrite another writer's creation", async () => {
+    const { target, save, dispatch } = fixture();
+    renameSync(target, `${target}.preserved`);
+    dispatch.mockImplementation(async input => {
+      writeFileSync(target, "concurrent");
+      commitConfigurationRename(input);
+    });
+    await expect(save()).rejects.toThrow();
+    expect(dispatch.mock.calls[0]?.[0].targetIdentity).toBeNull();
+    expect(readFileSync(target, "utf8")).toBe("concurrent");
+  });
+
+  it("rechecks the marker on a committed-only home before consuming the stage", async () => {
+    const { target, before, save, dispatch, home } = fixture();
+    setAveHomeConfigurationRefusedAtBoot(home);
+    dispatch.mockImplementation(async input => {
+      writeFileSync(join(home, "config", AVE_HOME_CONFIGURATION_MARKER), "changed");
+      commitConfigurationRename(input);
+    });
+    await expect(save()).rejects.toThrow();
+    expect(dispatch.mock.calls[0]?.[0].committedMarkerIdentity).toBeTruthy();
+    expect(readFileSync(target, "utf8")).toBe(before);
+  });
+
+  it("creates and recovers through the native migration owner without a synchronous wait", async () => {
+    const home = homes();
+    setFixtureOwner(dirname(home));
+    vi.stubEnv("AVE_HOME", home);
+    const privacy = ensureAveHomePrivate(home);
+    const marker = join(home, "config", AVE_HOME_CONFIGURATION_MARKER);
+    const wait = vi.spyOn(Atomics, "wait");
+    await migrateAveHomeConfigurationAtBoot(privacy);
+    expect(readFileSync(marker, "utf8")).toBe(AVE_HOME_CONFIGURATION_MARKER_CONTENT);
+    writeFileSync(marker, "");
+    await migrateAveHomeConfigurationAtBoot(privacy);
+    expect(readFileSync(marker, "utf8")).toBe(AVE_HOME_CONFIGURATION_MARKER_CONTENT);
+    expect(isAveHomeConfigurationRefused(home)).toBe(false);
+    expect(wait).not.toHaveBeenCalled();
+  });
+
+  it("finds a moved owner-only configuration beyond the first batch without reading unrelated files", async () => {
+    const { home } = fixture();
+    for (let n = 0; n < 70; n++) mkdirSync(join(home, `folder-${n}`));
+    renameSync(join(home, "config"), join(home, "z-moved"));
+    // As on the next real boot, provision a fresh protected directory first.
+    const privacy = ensureAveHomePrivate(home);
+    expect(privacy.enforcement).toBe("win32-dacl");
+    setAveHomePrivacyAtBoot(privacy);
+    await migrateAveHomeConfigurationAtBoot(privacy);
+    const manifest = JSON.parse(readFileSync(join(home, "config", AVE_HOME_TRUST_MANIFEST), "utf8"));
+    expect(manifest.oneByOne).toBe(true);
+  });
+
+  it("preserves uncommitted user content and blocks writes after migration conflicts", async () => {
+    const { target, save, dispatch, home, privacy } = fixture();
+    writeFileSync(join(home, "config", AVE_HOME_CONFIGURATION_MARKER), "");
+    writeFileSync(target, '{"user":true}');
+    await migrateAveHomeConfigurationAtBoot(privacy);
+    expect(isAveHomeConfigurationRefused(home)).toBe(true);
+    await expect(save()).rejects.toThrow();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(readFileSync(target, "utf8")).toBe('{"user":true}');
   });
 
   it("commits the verified descriptor only once", async () => {

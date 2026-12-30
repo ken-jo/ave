@@ -470,10 +470,7 @@ export function buildInternalApiSurface() {
     ipcRenderer.invoke(CHANNELS.memory.indexUpdateIfUnchanged, expectedContent, nextContent) as Promise<boolean>,
   memoryUpdateIndexSections: async (sections: { urgentMemory?: string; references?: string }) =>
     ipcRenderer.invoke(CHANNELS.memory.indexSectionsUpdate, sections),
-  memoryListSessions: async (opts?: MemoryProjectOptions, intent?: "search") =>
-    intent === "search"
-      ? ipcRenderer.invoke(CHANNELS.memory.sessionsList, opts, intent)
-      : invokeWithOptionalMemoryOptions(CHANNELS.memory.sessionsList, opts),
+  memoryListSessions: async (opts?: MemoryProjectOptions) => invokeWithOptionalMemoryOptions(CHANNELS.memory.sessionsList, opts),
   memorySearchSessions: async (query: string, opts?: MemoryProjectOptions, intent?: "join") =>
     intent === "join"
       ? ipcRenderer.invoke(CHANNELS.memory.sessionsSearch, query, opts, intent)

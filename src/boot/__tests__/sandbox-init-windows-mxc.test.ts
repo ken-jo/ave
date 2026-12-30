@@ -151,6 +151,7 @@ import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createMemoryMapRuntime } from "../../ipc/domains/memory-map-runtime-win32.js";
+import { createWindowsSessionSearchReader } from "../../ipc/domains/sessions-search-win32.js";
 import { rendererSettingsSnapshot } from "../../ipc/domains/settings.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import { assertLocalEmbeddingRuntime } from "../../main/memory-map/local-runtime-win32.js";
@@ -159,7 +160,7 @@ import { WindowsSessionRepository } from "../../memory/session-repository-win32.
 import { SessionSearchIndex } from "../../memory/session-search-index.js";
 import { detectMxcPrerequisites, pinnedWxcExecSha256 } from "../../permissions/mxc-windows.js";
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from "../../permissions/windows-background-features.js";
-import { invalidateWindowsBackendEvidence, joinWindowsBootProbe, WINDOWS_BACKEND_EVIDENCE } from "../../permissions/windows-confinement-evidence.js";
+import { invalidateWindowsBackendEvidence, joinWindowsBootProbe } from "../../permissions/windows-confinement-evidence.js";
 import { decidePermission } from "../../permissions/decision-pipeline.js";
 import { requiresUnsandboxedShellAsk } from "../../permissions/host-shell-execution-plan.js";
 import { ObligationRefusedError, setWindowsDenyUnenforceableAtBoot, windowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
@@ -444,30 +445,28 @@ it.each([
   }
 });
 
-it.each(["pending", "settled", "revoked", "failed", "unused failure"] as const)(
-  "a search may claim only an unfinished catalog start from the same route (%s)", async phase => {
+it.each(["pending", "settled", "revoked", "failed", "settled failure"] as const)(
+  "two real admissions share only an unfinished start from the same route (%s)", async phase => {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
-    const owner = WINDOWS_BACKEND_EVIDENCE.container;
     const existing = await refreshWindowsBackgroundAdmission();
     expect(existing.isBackendOperational("container")).toBe(true);
     const answer = deferred<object>();
     h.startProbe.mockClear().mockReturnValueOnce(answer.promise).mockResolvedValue(MXC_OK);
-    owner.prepare();
-    owner.prepare();
+    const first = refreshWindowsBackgroundAdmission();
     await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
-    expect(existing.isBackendOperational("container")).toBe(true);
-    if (phase === "settled" || phase === "unused failure") {
+    expect(existing.isBackendOperational("container")).toBe(false);
+    if (phase === "settled" || phase === "settled failure") {
       answer.resolve(phase === "settled" ? MXC_OK : { state: "unavailable", reason: "powershell-start-failed" });
-      await afterQueuedCallbacks();
-      expect(existing.isBackendOperational("container")).toBe(phase === "settled");
+      expect((await first).isBackendOperational("container")).toBe(phase === "settled");
     }
     if (phase === "revoked") invalidateWindowsBackendEvidence();
     const pending = refreshWindowsBackgroundAdmission();
     answer.resolve(phase === "failed" ? { state: "unavailable", reason: "powershell-start-failed" } : MXC_OK);
     expect((await pending).isBackendOperational("container")).toBe(phase !== "failed");
+    expect((await first).isBackendOperational("container")).toBe(phase === "pending");
     expect(h.startProbe).toHaveBeenCalledTimes(phase === "pending" || phase === "failed" ? 1 : 2);
     h.startProbe.mockClear();
     expect((await refreshWindowsBackgroundAdmission()).isBackendOperational("container")).toBe(true);
@@ -1518,6 +1517,38 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       }
     },
   );
+
+  it("lets a replacement search join the pending boot start without admitting a later edit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-boot-edit-"));
+    const sessions = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => false) });
+    const launch = deferred<typeof MXC_OK>();
+    try {
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      h.startProbe.mockReturnValueOnce(launch.promise);
+      await initSandboxGate(harness.context(true, false));
+      await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
+      const read = createWindowsSessionSearchReader(sessions, () => ({ ok: true, options: {} }));
+      const original = new AbortController();
+      const first = read({ query: "before", signal: original.signal, checkSender: () => ({ unanswered: "busy" }) });
+      original.abort();
+      const request = { query: "edited", signal: new AbortController().signal, checkSender: () => undefined };
+      const next = read({ ...request, intent: "join" });
+      launch.resolve(MXC_OK);
+      expect(await first).toEqual({ unanswered: "busy" });
+      const reply = await next;
+      expect(typeof reply === "function" ? reply() : reply).toEqual([]);
+      expect(await read({ ...request, intent: "join" })).toEqual({ deferred: true });
+      expect(h.startProbe).toHaveBeenCalledOnce();
+      const later = await read(request);
+      expect(typeof later === "function" ? later() : later).toEqual([]);
+      expect(h.startProbe).toHaveBeenCalledTimes(2);
+    } finally {
+      launch.resolve(MXC_OK);
+      sessions.closeSearchIndex();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it.each(["joined", "late", "concurrent", "expired", "invalidated", "relay changed"] as const)(
     "uses the complete pending boot check only on the waiting search turn (%s)", async scenario => {

@@ -100,10 +100,10 @@ export class WindowsSessionRepository extends SessionRepository {
   /** Says why the index could not be read, so that a refused search is never shown as one without matches. */
   searchSessionsWithCurrentPolicy(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
     onAdmission?: (assertLive: () => void) => void, signal?: AbortSignal, bootQuery?: symbol): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
-    // Neither case reads an index. Avoid starting a container for an empty
-    // result, but still recheck cancellation after a valid query waits.
+    // A write gives the admission batch no stable revision. A native start
+    // cannot make that batch readable, even if the write finishes meanwhile.
     if ([...query.trim()].length < 2) return Promise.resolve([]);
-    if (signal?.aborted) return Promise.resolve({ unanswered: "busy" });
+    if (signal?.aborted || this.searchSourceWrites > 0) return Promise.resolve({ unanswered: "busy" });
     return this.answerFromSearchIndex<SessionSearchEntry[] | SessionSearchUnanswered>((admit, readPolicy) => {
       if (signal?.aborted) return { unanswered: "busy" };
       const revision = this.searchSourceRevision;

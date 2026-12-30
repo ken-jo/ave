@@ -48,8 +48,8 @@ describe("judge configured provider wiring", () => {
       const actual = await importOriginal<typeof import("../../../permissions/permission-settings-store.js")>();
       return {
         ...actual,
-        readJudgeSettings: (_path: string | undefined, catalog: Parameters<typeof actual.readJudgeSettings>[1]) =>
-          actual.readJudgeSettings(settingsPath, catalog),
+        inspectReviewerSettings: (_path: string | undefined, catalog: Parameters<typeof actual.inspectReviewerSettings>[1]) =>
+          actual.inspectReviewerSettings(settingsPath, catalog),
       };
     });
     try {
@@ -212,8 +212,8 @@ describe("judge configured provider wiring", () => {
       const actual = await importOriginal<typeof import("../../../permissions/permission-settings-store.js")>();
       return {
         ...actual,
-        readJudgeSettings: (_path: string | undefined, catalog: Parameters<typeof actual.readJudgeSettings>[1]) =>
-          actual.readJudgeSettings(settingsPath, catalog),
+        inspectReviewerSettings: (_path: string | undefined, catalog: Parameters<typeof actual.inspectReviewerSettings>[1]) =>
+          actual.inspectReviewerSettings(settingsPath, catalog),
       };
     });
     try {

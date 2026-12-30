@@ -812,7 +812,7 @@ export type AvePreloadApi = {
   memoryGetIndex: (opts?: ProjectQueryOptions) => Promise<string>;
   memoryUpdateIndexIfUnchanged: (expectedContent: string, nextContent: string) => Promise<boolean>;
   memoryUpdateIndexSections: (sections: { urgentMemory?: string; references?: string }) => Promise<unknown>;
-  memoryListSessions: (opts?: ProjectQueryOptions, intent?: "search") => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }>>;
+  memoryListSessions: (opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }>>;
   memorySearchSessions: (q: string, opts?: ProjectQueryOptions, intent?: "join") => Promise<
     Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }> | SessionSearchUnanswered | { deferred: true }
   >;

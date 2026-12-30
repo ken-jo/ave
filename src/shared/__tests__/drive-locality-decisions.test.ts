@@ -12,9 +12,10 @@ import { LlmRiskClassifier, RuleBasedRiskClassifier, type LlmReviewerProvider } 
 import { derivePluginChildEnvelope } from "../../plugins/isolation/out-of-process-plugin.js";
 import { createPathCanonicalizer, createSensitivePathCheck } from "../../permissions/sensitive-paths.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../../tools/file-access-policy.js";
-import { admitLocalPath, localDriveExists, localFs, withInspectedLocalRoute, withLocalityDecision } from "../local-path-io.js";
+import { admitLocalPath, dispatchFileListing, localDriveExists, localFs, withInspectedLocalRoute, withLocalityDecision } from "../local-path-io.js";
 import { resolveShellFilesystemPath, verifyLocalFilesystemChain } from "../shell-filesystem-path.js";
 import { modelShellPath } from "../shell-native-path.js";
+import { createWindowsDriveOperation } from "../windows-boot-path-facts.js";
 import { setWindowsDriveQueryForTest } from "../windows-drive-locality.js";
 
 // The shared setup answers every drive as local; these checks read synthetic drive mappings.
@@ -83,6 +84,39 @@ describe.runIf(process.platform === "win32")("drive locality is proven in each d
   });
 
   afterAll(() => setWindowsDriveQueryForTest());
+
+  it("dispatches only a complete judgment and closes it before IO", async () => {
+    const drive = root.slice(0, 2).toUpperCase();
+    const judge = () => {
+      admitLocalPath(root);
+      return localDriveExists(drive);
+    };
+    const result = await dispatchFileListing(root, undefined, createWindowsDriveOperation(), judge, local => {
+      expect(local).toBe(true);
+      expect(queries).toEqual([drive]);
+      mappings.set(drive, SHARE);
+      expect(() => admitLocalPath(root)).toThrow(networkError);
+      return "done";
+    });
+    expect(result).toBe("done");
+    expect(queries).toEqual([drive, drive]);
+    const dispatch = vi.fn();
+    await expect(dispatchFileListing(root, undefined, createWindowsDriveOperation(), judge, dispatch)).rejects.toThrow(networkError);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("does not dispatch a listing after cancellation or failure of its drive probe", async () => {
+    const controller = new AbortController();
+    const judge = vi.fn();
+    const dispatch = vi.fn();
+    const pending = dispatchFileListing(root, controller.signal, createWindowsDriveOperation(), judge, dispatch);
+    controller.abort(new Error("listing cancelled"));
+    await expect(pending).rejects.toThrow("listing cancelled");
+    setWindowsDriveQueryForTest(() => { throw windowsPathKindHelperUnavailable("classifier failed"); });
+    await expect(dispatchFileListing(root, undefined, createWindowsDriveOperation(), judge, dispatch)).rejects.toThrow("classifier failed");
+    expect(judge).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 
   it("uses a fresh mapping for each asynchronous root and inspects once in that walk", async () => {
     const drive = root.slice(0, 2).toUpperCase();

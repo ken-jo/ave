@@ -287,7 +287,8 @@ vi.mock("../../shared/windows-path-facts.js", async original => {
     }
     return { ...facts(path), ancestors };
   });
-  return { ...actual, pinWindowsPaths, readWindowsDacls: () => [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }] };
+  const readWindowsDacls = () => [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }];
+  return { ...actual, pinWindowsPaths, readWindowsDacls, readWindowsBootDacls: async () => readWindowsDacls() };
 });
 
 import { liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
