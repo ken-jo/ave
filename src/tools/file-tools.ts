@@ -2412,10 +2412,10 @@ async function walk(
   dirents.sort((a, b) => a.name.localeCompare(b.name));
   const policy = createFilePathPolicy("read");
   // One locality decision per chunk shares the resolved policy anchors; a decision per entry re-resolved them every time.
-  const judge = (paths: readonly string[]) => {
+  const judge = (paths: readonly string[]) => withLocalityDecision(() => {
     const secretRoot = opts.secretRoot ?? policy.sensitive(root) !== null;
     return paths.map(path => policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || opts.skip(path));
-  };
+  });
   const enters = (dirent: Dirent) => dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name);
   let start = 0;
   while (start < dirents.length) {

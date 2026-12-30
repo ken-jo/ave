@@ -1924,7 +1924,7 @@ export function buildSandboxConfig(
   trustedSettings: TrustedSandboxSettings,
 ): SandboxRuntimeConfig {
   const watches: SandboxWatchPublication[] = [];
-  const config = withLocalityDecision(() => inAveHomeBoundarySnapshot(undefined, () => {
+  const config = inAveHomeBoundarySnapshot(undefined, () => withLocalityDecision(() => {
     assertWindowsPolicyBudget(trustedSettings, true);
     trustedSettings = admitFilesystemPolicy(trustedSettings);
     const network = withTailnetPortDenies({
