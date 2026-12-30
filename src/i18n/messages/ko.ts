@@ -1087,6 +1087,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_executor.denialSensitivePathPermanent": "이 경로는 모든 세션에서 보호되며 어떤 승인으로도 읽을 수 없습니다. 사용자에게 승인을 요청하지 말고, 허용된 디렉토리에 사용자가 복사해 둔 사본을 사용하세요.",
   "be_executor.metaToolAskOverrideReason": "meta tool decisionOverride='ask' — 사용자 컨펌 필요",
   "be_executor.headlessHostRuleRequired": "승인할 사람이 없고 일치하는 저장된 허용 규칙도 없어 호스트 명령을 건너뛰었습니다. 다시 시도하지 마세요. 승인할 수 있는 세션에서 실행하거나 적용할 허용 규칙을 저장하세요.",
+  "be_executor.unansweredUnprovenShell": "실행 전에 명령의 영향을 확인할 수 없고 승인할 사람이 없어 실행하지 않았습니다. 재시도하지 마세요. 사람이 있는 세션에서 확인하거나 승인된 일회용 작업 환경을 사용하세요.",
   "be_executor.headlessShellNoApprover": "이 셸 요청을 승인할 사람이 없습니다. 다시 시도하지 마세요. 승인할 수 있는 세션에서 실행하거나, 허용 가능한 명령이면 일치하는 프로젝트 허용 규칙을 저장하세요.",
   "be_executor.headlessEditNoApprover": "이 파일 편집을 승인할 사람이 없습니다. 다시 시도하지 마세요. 허용 가능한 프로젝트 경로라면 일치하는 편집 규칙을 저장하거나, 승인할 수 있는 세션에서 프로젝트에 영구 승인을 부여하세요.",
   "be_executor.headlessExplicitAsk": "이 요청은 사람이 승인해야 합니다. 승인할 수 있는 세션에서 실행하세요.",

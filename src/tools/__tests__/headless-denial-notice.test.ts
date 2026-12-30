@@ -17,6 +17,23 @@ describe("what a refusal without an approver says", () => {
     expect(text).toContain("The turn goes on");
   });
 
+  it("explains an unverified contained command without obscuring stricter reasons", () => {
+    const shell = { sandboxed: true, headlessExecution: true, readOnlyProven: false, unproven: true, destructive: false } as const;
+    const request: PermissionDecisionRequest = {
+      tool: { name: "bash", source: "builtin", kind: "shell" },
+      mode: "allow", headless: true,
+      shell,
+    };
+    const notice = (changes: Partial<PermissionDecisionRequest>) =>
+      unansweredNotice("bash", "builtin", { pipelineRequest: { ...request, ...changes } }, undefined);
+    expect(notice({})).toBe(t("be_executor.unansweredUnprovenShell"));
+    expect(notice({ floor: { code: "project-escape", reason: "outside" } })).toContain(t("be_executor.unanswered.project-escape", { reason: "outside" }));
+    for (const override of [
+      { rules: { ask: "rule" } }, { headless: false }, { shell: { ...shell, headlessTargetBlocked: true as const } },
+      { tool: { ...request.tool, source: "plugin" as const } },
+    ]) expect(notice(override)).not.toBe(t("be_executor.unansweredUnprovenShell"));
+  });
+
   it("names the missing isolation tool to the person, and what can be installed or switched", () => {
     const plan = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
       platform: "linux", requestedSandbox: true,

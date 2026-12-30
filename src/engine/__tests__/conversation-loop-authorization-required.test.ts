@@ -350,7 +350,13 @@ describe("Unattended helper restrictions", () => {
       await loop.runTurn("compute", {}, undefined, kind === "main"
         ? { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() }
         : { inputOrigin: "llm-tool-arg", spawnDepth: 1 });
-      return check.mock.results.at(-1)?.value?.reasonCode;
+      const decision = check.mock.results.at(-1)?.value;
+      if (decision?.reasonCode === "no-approver") {
+        const result = loop.getHistory().getMessages().find(row => row.role === "tool_result" && row.toolName === "bash");
+        expect(result?.content).toContain("cannot verify the effects");
+        expect(result?.content).not.toContain("saved rule");
+      }
+      return decision?.reasonCode;
     };
     const child = (ownerUnattended: boolean) => turnExtensionPolicyContext.run(
       { allowExternalHooks: true, ownerUnattended, approvalSurface: "unavailable" },
