@@ -13,8 +13,9 @@ import * as nativeHost from "../windows-native-host.js";
 import { pinWindowsBootPaths, pinWindowsPathForRead, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
+import * as rename from "../ave-home-configuration-rename.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-paths/path-facts-worker.js";
-import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, inspectWindowsBootPaths, readWindowsInspectionConfiguration, stopWindowsRuntimePathFacts, withWindowsPathInspection, withWindowsRuntimePathFacts } from "../windows-boot-path-facts.js";
+import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, inspectWindowsBootPaths, readWindowsInspectionConfiguration, renameWindowsConfiguration, stopWindowsRuntimePathFacts, withWindowsPathInspection, withWindowsRuntimePathFacts } from "../windows-boot-path-facts.js";
 import type { WindowsBootPathFactsWorkerData, WindowsConfigurationReadRequest } from "../windows-paths/protocol.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
@@ -154,7 +155,7 @@ class BootWorker extends EventEmitter {
   constructor(_entry: string, { workerData }: { workerData: WindowsBootPathFactsWorkerData }) {
     super();
     workers.push(this);
-    const port = workerData.port as unknown as BootPort;
+    const port = ("operation" in workerData ? workerData.reply : workerData.port) as unknown as BootPort;
     this.port = port;
     port.on("close", () => {
       this.retired = true;
@@ -164,7 +165,10 @@ class BootWorker extends EventEmitter {
       serveWindowsBootPathFacts(workerData);
       for (const { message } of port.messages.splice(0)) port.emit("message", message);
     };
-    if (!delayWorkerStart) this.start();
+    if (!delayWorkerStart) {
+      if ("operation" in workerData) queueMicrotask(this.start);
+      else this.start();
+    }
   }
 
   ref() {}
@@ -388,6 +392,96 @@ describe("Windows path facts transport", () => {
         const stat = statSync(path, { bigint: true });
         return { fileIndex: String(stat.ino), volumeSerialNumber: String(stat.dev), changeTime: String(stat.ctimeNs / 100n + 116444736000000000n) };
       };
+
+      function renameFixture(): rename.WindowsConfigurationRename {
+        return {
+          home: "unused", homeIdentity: "1", configIdentity: "2", targetIdentity: "3", rootClock: "4", directoryClock: "5",
+          sid: "6", stagePath: "stage", target: "target", content: "{}", expected: { dev: 1n, ino: 2n, birthtimeNs: 3n },
+          claim: new Int32Array(new SharedArrayBuffer(4)), deadline: performance.now() + 5000,
+        };
+      }
+
+      it("dispatches one rename only on an owned inspection after preflight", async ({ onTestFinished }) => {
+        const input = renameFixture();
+        const commit = vi.spyOn(rename, "commitConfigurationRename").mockImplementation(({ claim }) => {
+          expect(Atomics.compareExchange(claim, 0, 0, 1)).toBe(0);
+          Atomics.store(claim, 0, 3);
+        });
+        const sync = vi.spyOn(Atomics, "wait");
+        onTestFinished(() => { commit.mockRestore(); sync.mockRestore(); });
+        delayWorkerStart = false;
+        startChild(new BootChild());
+        expect(renameWindowsConfiguration(input)).toBeUndefined();
+        await withWindowsPathInspection(async () => {
+          await pinWindowsPathForRead(path);
+          await withWindowsPathInspection(async () => {
+            expect(renameWindowsConfiguration(input)).toBeUndefined();
+          }, { reuseInventory: true });
+          await expect(renameWindowsConfiguration(input)).resolves.toBeUndefined();
+          await expect(renameWindowsConfiguration(input)).rejects.toThrow();
+        }, { entry: import.meta.filename });
+        expect(commit).toHaveBeenCalledOnce();
+        expect(sync).not.toHaveBeenCalled();
+      });
+
+      it("joins a one-shot rename worker without starting a helper or a second inventory", async ({ onTestFinished }) => {
+        const commit = vi.spyOn(rename, "commitConfigurationRename").mockImplementation(({ claim }) => {
+          expect(Atomics.compareExchange(claim, 0, 0, 1)).toBe(0);
+          Atomics.store(claim, 0, 3);
+        });
+        onTestFinished(() => { commit.mockRestore(); });
+        delayWorkerStart = false;
+        await withWindowsPathInspection(async () => {
+          await expect(renameWindowsConfiguration(renameFixture())).resolves.toBeUndefined();
+          expect(workers[0].retired).toBe(true);
+        }, { entry: import.meta.filename });
+        expect(commit).toHaveBeenCalledOnce();
+        expect(startProcess).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+      });
+
+      it("rejects a stale or non-shared rename claim before starting a worker", async () => {
+        await withWindowsPathInspection(async () => {
+          const input = renameFixture();
+          await expect(renameWindowsConfiguration({ ...input, deadline: performance.now() - 1 })).rejects.toMatchObject({ code: "ETIMEDOUT" });
+          expect(Atomics.load(input.claim, 0)).toBe(2);
+          await expect(renameWindowsConfiguration({ ...renameFixture(), claim: new Int32Array(1) })).rejects.toThrow();
+          expect(workers).toHaveLength(0);
+        }, { entry: import.meta.filename });
+      });
+
+      it.each([0, 1, 3, 4])("settles an interrupted rename only from its published state %s", async state => {
+        const input = renameFixture();
+        const controller = new AbortController();
+        delayWorkerStart = false;
+        startChild(new BootChild());
+        await expect(withWindowsPathInspection(async () => {
+          await pinWindowsPathForRead(path);
+          const transport = workers[0].port.peer;
+          if (!transport) throw new Error("Missing inspection transport");
+          let reply: BootPort | undefined;
+          const sent = vi.spyOn(transport, "postMessage").mockImplementationOnce(command => {
+            reply = (command as { reply: BootPort }).reply;
+          });
+          const result = renameWindowsConfiguration(input);
+          if (!result || !reply?.peer) throw new Error("Missing rename request");
+          expect(sent).toHaveBeenCalledOnce();
+          if (state) Atomics.store(input.claim, 0, 1);
+          controller.abort(new Error("stop rename"));
+          if (!state) {
+            await expect(result).rejects.toThrow("stop rename");
+            expect(Atomics.load(input.claim, 0)).toBe(2);
+          } else {
+            await tick();
+            expect(reply.peer.closed).toBe(false);
+            Atomics.store(input.claim, 0, state);
+            if (state === 4) reply.postMessage({ error: "sharing violation", code: "EBUSY" });
+            else reply.peer.close();
+            if (state === 3) await expect(result).resolves.toBeUndefined();
+            else await expect(result).rejects.toMatchObject({ code: state === 1 ? "AVE_RENAME_UNCONFIRMED" : "EBUSY" });
+          }
+        }, { entry: import.meta.filename, signal: controller.signal })).rejects.toThrow("stop rename");
+      });
 
       it("keeps the verified file open through the final pin without consuming framed replies", async () => {
         const file = fixture();
@@ -2733,10 +2827,31 @@ describe("Windows drive session", () => {
     }
   });
 
-  it("drains a buffered inspection reply before synchronous admission asks a different drive", async () => {
+  it("hands off only a finished inspection and asks again on the first synchronous admission", async () => {
+    const facts = await setup();
+    const child = driveChild((reply, child) => {
+      if (child.write.mock.calls.length === 1) reply.write("X", 9, "ascii");
+      child.chunks.push(reply);
+    });
+    try {
+      expect(await facts.inspectLocalWindowsDrive("C:")).toBe(false);
+      expect(facts.queryDriveIdentity("C:")).toEqual({ local: true });
+      expect(child.write).toHaveBeenCalledTimes(2);
+      expect(startProcess).toHaveBeenCalledOnce();
+      expect(spawnDrive).not.toHaveBeenCalled();
+    } finally {
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      vi.unstubAllGlobals();
+    }
+    expect(child.closed).toBe(true);
+  });
+
+  it("keeps an admission ready while an unrelated drive inspection has not resumed", async () => {
     const facts = await setup();
     let resume = () => {};
     const delayed = new Promise<"ok">(resolve => { resume = () => resolve("ok"); });
+    const admission = driveChild();
+    primeDrive(facts.createWindowsDriveOperation(), facts.queryDriveIdentity);
     const wait = vi.spyOn(Atomics, "waitAsync").mockReturnValueOnce({ async: true, value: delayed });
     const child = driveChild((reply, child) => {
       if (child.write.mock.calls.length === 1) reply.write("X", 9, "ascii"); // Opaque mapping.
@@ -2749,8 +2864,9 @@ describe("Windows drive session", () => {
       expect(facts.queryDriveIdentity("C:")).toEqual({ local: true });
       resume();
       expect(await pending).toBe(false);
-      expect(child.write).toHaveBeenCalledTimes(2);
-      expect(startProcess).toHaveBeenCalledOnce();
+      expect(child.write).toHaveBeenCalledOnce();
+      expect(admission.write).toHaveBeenCalledOnce();
+      expect(startProcess).toHaveBeenCalledTimes(2);
       expect(spawnDrive).not.toHaveBeenCalled();
     } finally {
       resume();

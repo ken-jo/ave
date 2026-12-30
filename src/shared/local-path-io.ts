@@ -587,6 +587,21 @@ export function routeLocality(path: string): "local" | "refused" | "incomplete" 
   }
 }
 
+/** Inspect one read-only root. The asynchronous mapping check belongs to the
+ * lexical drive only. Links to other volumes still require their own live
+ * admission in this walk. No verdict survives dispatch or a second await. */
+export async function withInspectedLocalRoute<T>(path: string, inspect: () => T): Promise<T> {
+  if (process.platform !== "win32") return inspect();
+  const drive = refuseSpelling(path);
+  if (!drive || !await inspectLocalWindowsDrive(drive)) throw refused(path);
+  const decision = new Decision();
+  decision.drives.set(drive, { local: true });
+  return withLocalityDecision(() => {
+    admitLocalRoute(path);
+    return inspect();
+  }, decision);
+}
+
 /**
  * Read-only preflight for paths whose consumer rejects links. A drive check belongs to a
  * single synchronous walk of that drive. Never carry a decision across the next await or

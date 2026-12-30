@@ -1,11 +1,14 @@
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentPluginComponents } from "../../marketplace/catalog/types.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { simulateWindowsRoutes } from "../../__tests__/support/simulated-mcp-routes.js";
 import * as pathFacts from "../../shared/windows-path-facts.js";
+import * as drives from "../../shared/windows-drive-locality.js";
+import { verifyLocalFilesystemChain } from "../../shared/shell-filesystem-path.js";
 import { validatePortableStdioEnvironment } from "../portable-stdio.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
 import { discoverPortableMcp, parsePortableMcp, projectPortableMcp } from "../portable-mcp.js";
@@ -46,9 +49,9 @@ describe("agent plugin MCP runtime resolution", () => {
     ["./server/run", ["${PLUGIN_ROOT}/config.json"]],
     ["node", ["${PLUGIN_ROOT}/server.js"]],
     ["bun", ["./server/run"]],
-  ])("resolves a pinned %s launcher without treating its package literal as a path", (command, args) => {
+  ])("resolves a pinned %s launcher without treating its package literal as a path", async (command, args) => {
     const item = fixture(command, args);
-    const projection = resolveRuntimeMcp(item.staticServers, item.activation).projections[0]!;
+    const projection = (await resolveRuntimeMcp(item.staticServers, item.activation)).projections[0]!;
     expect(projection.owner.pluginId).toBe("agent-plugin/kit");
     expect(projection.approval.bundled).toMatchObject({ package: "agent-plugin/kit", server: "local" });
     expect(projection.approval.maxTools).toBe(2_048);
@@ -64,10 +67,10 @@ describe("agent plugin MCP runtime resolution", () => {
     if (command === "npx" && args.includes(`\${PLUGIN_DATA}/db`)) expect(projection.config.args?.at(-1)).toBe(`${realpathSync(item.dataDir)}/db`);
   });
 
-  it("keeps the static projection free of roots, activation ids and secrets", () => {
+  it("keeps the static projection free of roots, activation ids and secrets", async () => {
     const item = fixture("node", [`\${PLUGIN_ROOT}/server/run`], `\${PLUGIN_DATA}`);
     const snapshot = JSON.stringify(item.staticServers);
-    const projection = resolveRuntimeMcp(item.staticServers, item.activation).projections[0]!;
+    const projection = (await resolveRuntimeMcp(item.staticServers, item.activation)).projections[0]!;
     expect(JSON.stringify(item.staticServers)).toBe(snapshot);
     expect(snapshot).not.toContain(item.generationRoot);
     expect(snapshot).not.toContain(item.dataDir);
@@ -75,14 +78,14 @@ describe("agent plugin MCP runtime resolution", () => {
     expect(projection.config.transport === "stdio" && projection.config.cwd).toBe(realpathSync(item.dataDir));
   });
 
-  it("binds approval to the prepared launch and refuses an activation without digest evidence", () => {
+  it("binds approval to the prepared launch and refuses an activation without digest evidence", async () => {
     const item = fixture("node", ["./server/run"]);
-    const [projection] = resolveRuntimeMcp(item.staticServers, item.activation).projections;
+    const [projection] = (await resolveRuntimeMcp(item.staticServers, item.activation)).projections;
     expect(projection?.declarationApprovalDigest).toBe("c".repeat(64));
     expect(projection?.approvalDigest).toMatch(/^[a-f0-9]{64}$/u);
     expect(projection?.approvalDigest).not.toBe(projection?.declarationApprovalDigest);
-    expect(resolveRuntimeMcp(item.staticServers, { ...item.activation, approvalDigests: { local: null } }).projections[0]!.approvalDigest).toBeNull();
-    expect(() => resolveRuntimeMcp(item.staticServers, { ...item.activation, approvalDigests: {} })).toThrow(/has no approval digest/u);
+    expect((await resolveRuntimeMcp(item.staticServers, { ...item.activation, approvalDigests: { local: null } })).projections[0]!.approvalDigest).toBeNull();
+    await expect(resolveRuntimeMcp(item.staticServers, { ...item.activation, approvalDigests: {} })).rejects.toThrow(/has no approval digest/u);
   });
 
   describe("PLUGIN_DATA expansion and working directory containment", () => {
@@ -93,11 +96,11 @@ describe("agent plugin MCP runtime resolution", () => {
       return item;
     }
 
-    it.runIf(process.platform !== "win32")("leaves paths in argv and environment for the child to interpret", () => {
+    it.runIf(process.platform !== "win32")("leaves paths in argv and environment for the child to interpret", async () => {
       const item = withDataLink({ CONFIG: `\${PLUGIN_DATA}/link/cfg`, MISSING: `\${PLUGIN_DATA}/gone` }, ["./server/run", `\${PLUGIN_DATA}/link/cfg`]);
       symlinkSync(join(item.dataDir, "missing-target"), join(item.dataDir, "gone"));
       const dataRoot = realpathSync(item.dataDir);
-      const { projections, diagnostics } = resolveRuntimeMcp(item.staticServers, item.activation);
+      const { projections, diagnostics } = await resolveRuntimeMcp(item.staticServers, item.activation);
       expect(diagnostics).toEqual([]);
       expect(projections[0]?.config).toMatchObject({
         args: [join(realpathSync(item.generationRoot), "server", "run"), `${dataRoot}/link/cfg`],
@@ -105,9 +108,9 @@ describe("agent plugin MCP runtime resolution", () => {
       });
     });
 
-    it.runIf(process.platform !== "win32")("still resolves an env value whose PLUGIN_DATA path has no link, existing or not", () => {
+    it.runIf(process.platform !== "win32")("still resolves an env value whose PLUGIN_DATA path has no link, existing or not", async () => {
       const item = withDataLink({ CONFIG: "${PLUGIN_DATA}/real/cfg", ROOT_DATA: "${PLUGIN_DATA}" });
-      const projection = resolveRuntimeMcp(item.staticServers, item.activation).projections[0]!;
+      const projection = (await resolveRuntimeMcp(item.staticServers, item.activation)).projections[0]!;
       expect(projection.config.transport).toBe("stdio");
       if (projection.config.transport !== "stdio") return;
       expect(projection.config.env).toMatchObject({
@@ -116,25 +119,25 @@ describe("agent plugin MCP runtime resolution", () => {
       });
     });
 
-    it.runIf(process.platform !== "win32")("refuses a cwd that passes through a symlink under PLUGIN_DATA", () => {
+    it.runIf(process.platform !== "win32")("refuses a cwd that passes through a symlink under PLUGIN_DATA", async () => {
       const item = fixture("node", [`\${PLUGIN_ROOT}/server/run`], `\${PLUGIN_DATA}/link`);
       mkdirSync(join(item.dataDir, "real"));
       symlinkSync(join(item.dataDir, "real"), join(item.dataDir, "link"), "dir");
-      expect(resolveRuntimeMcp(item.staticServers, item.activation).diagnostics)
+      expect((await resolveRuntimeMcp(item.staticServers, item.activation)).diagnostics)
         .toMatchObject([{ reason: "working-directory" }]);
     });
 
-    it.runIf(process.platform !== "win32")("refuses a cwd that names a dangling symlink under PLUGIN_DATA", () => {
+    it.runIf(process.platform !== "win32")("refuses a cwd that names a dangling symlink under PLUGIN_DATA", async () => {
       const item = fixture("node", [`\${PLUGIN_ROOT}/server/run`], `\${PLUGIN_DATA}/gone`);
       symlinkSync(join(item.dataDir, "missing-target"), join(item.dataDir, "gone"));
-      expect(resolveRuntimeMcp(item.staticServers, item.activation).diagnostics)
+      expect((await resolveRuntimeMcp(item.staticServers, item.activation)).diagnostics)
         .toMatchObject([{ reason: "working-directory" }]);
     });
 
-    it("still accepts a plain directory under PLUGIN_DATA as cwd", () => {
+    it("still accepts a plain directory under PLUGIN_DATA as cwd", async () => {
       const item = fixture("node", [`\${PLUGIN_ROOT}/server/run`], `\${PLUGIN_DATA}/work`);
       mkdirSync(join(item.dataDir, "work"));
-      const projection = resolveRuntimeMcp(item.staticServers, item.activation).projections[0]!;
+      const projection = (await resolveRuntimeMcp(item.staticServers, item.activation)).projections[0]!;
       expect(projection.config.transport === "stdio" && projection.config.cwd).toBe(join(realpathSync(item.dataDir), "work"));
     });
 
@@ -144,18 +147,18 @@ describe("agent plugin MCP runtime resolution", () => {
       ["env, subpath", undefined, { CONFIG: "${PLUGIN_DATA}/cfg" }],
       ["cwd, bare", "${PLUGIN_DATA}", undefined],
       ["cwd, subpath", "${PLUGIN_DATA}/work", undefined],
-    ] as const)("refuses a symlinked PLUGIN_DATA root (%s)", (_case, cwd, env) => {
+    ] as const)("refuses a symlinked PLUGIN_DATA root (%s)", async (_case, cwd, env) => {
       const item = fixture("node", ["./server/run"], cwd, env ? { ...env } : undefined);
       mkdirSync(join(item.dataDir, "work"));
       const linkedRoot = `${item.dataDir}-link`;
       symlinkSync(item.dataDir, linkedRoot, "dir");
-      expect(() => resolveRuntimeMcp(item.staticServers, { ...item.activation, dataDir: linkedRoot })).toThrow(/the plugin data root .* is a symlink/u);
+      await expect(resolveRuntimeMcp(item.staticServers, { ...item.activation, dataDir: linkedRoot })).rejects.toThrow(/the plugin data root .* is a symlink/u);
     });
 
-    it("still resolves bare and subpath PLUGIN_DATA env and cwd against a plain root", () => {
+    it("still resolves bare and subpath PLUGIN_DATA env and cwd against a plain root", async () => {
       const item = fixture("node", [`\${PLUGIN_ROOT}/server/run`], `\${PLUGIN_DATA}/work`, { BARE: `\${PLUGIN_DATA}`, SUB: `\${PLUGIN_DATA}/cfg` });
       mkdirSync(join(item.dataDir, "work"));
-      const projection = resolveRuntimeMcp(item.staticServers, item.activation).projections[0]!;
+      const projection = (await resolveRuntimeMcp(item.staticServers, item.activation)).projections[0]!;
       expect(projection.config.transport).toBe("stdio");
       if (projection.config.transport !== "stdio") return;
       const dataRoot = realpathSync(item.dataDir);
@@ -166,11 +169,11 @@ describe("agent plugin MCP runtime resolution", () => {
   });
 });
 
-it.each(["./missing", "./server/run"])("isolates a missing or non-directory cwd %s", cwd => {
+it.each(["./missing", "./server/run"])("isolates a missing or non-directory cwd %s", async cwd => {
   const item = fixture("./server/run");
   const healthy = item.staticServers.local;
   if (!healthy) throw new Error("Missing fixture server");
-  const result = resolveRuntimeMcp({
+  const result = await resolveRuntimeMcp({
     "a-refused": { ...healthy, cwd }, local: healthy,
   } as AgentPluginComponents["mcpServers"], {
     ...item.activation, diagnosticSubjects: new Map([["a-refused", "mcp.json#a-refused"], ["local", "mcp.json#local"]]),
@@ -181,17 +184,17 @@ it.each(["./missing", "./server/run"])("isolates a missing or non-directory cwd 
   expect(result.projections.map(({ owner }) => owner.localId)).toEqual(["local"]);
 });
 
-it.runIf(process.platform !== "win32")("refuses a package executable without its execute bit", () => {
+it.runIf(process.platform !== "win32")("refuses a package executable without its execute bit", async () => {
   const item = fixture("./server/run");
-  expect(resolveRuntimeMcp(item.staticServers, item.activation).projections).toHaveLength(1);
+  expect((await resolveRuntimeMcp(item.staticServers, item.activation)).projections).toHaveLength(1);
   rmSync(join(item.generationRoot, "server", "run"));
   writeFileSync(join(item.generationRoot, "server", "run"), "server payload", { mode: 0o644 });
-  const result = resolveRuntimeMcp(item.staticServers, item.activation);
+  const result = await resolveRuntimeMcp(item.staticServers, item.activation);
   expect(result.projections).toEqual([]);
   expect(result.diagnostics).toMatchObject([{ reason: "package-executable" }]);
 });
 
-it("refuses HTTP URL controls at discovery and prepares the healthy sibling", () => {
+it("refuses HTTP URL controls at discovery and prepares the healthy sibling", async () => {
   const discovery = discoverPortableMcp(JSON.stringify({ $schema: SCHEMA, mcpServers: {
     refused: { type: "streamable-http", url: "https://example.test/refused\n" },
     healthy: { type: "streamable-http", url: "https://example.test/healthy" },
@@ -201,14 +204,14 @@ it("refuses HTTP URL controls at discovery and prepares the healthy sibling", ()
   const item = fixture("./server/run");
   const servers = Object.fromEntries(Object.entries(discovery.projected)
     .map(([name, server]) => [name, { ...server, digest: "a".repeat(64) }]));
-  const { projections, diagnostics } = resolveRuntimeMcp(servers, {
+  const { projections, diagnostics } = await resolveRuntimeMcp(servers, {
     ...item.activation, diagnosticSubjects: discovery.subjects, approvalDigests: { healthy: null },
   });
   expect(diagnostics).toEqual([]);
   expect(projections.map(({ config }) => config)).toMatchObject([{ transport: "http", url: "https://example.test/healthy" }]);
 });
 
-it("expands exact placeholders once while preserving opaque argument boundaries and a physical working directory", () => {
+it("expands exact placeholders once while preserving opaque argument boundaries and a physical working directory", async () => {
   const item = fixture("node", ["./run", "./value", "../value", `--option=\${PLUGIN_ROOT}:\${PLUGIN_DATA}:\${PLUGIN_ROOT}`, `\${UNKNOWN}`, ""],
     "./server/./", { CONFIG: `pre:\${PLUGIN_ROOT}:\${PLUGIN_DATA}:\${UNKNOWN}`, LITERAL: "./config.json" });
   const generationRoot = join(item.generationRoot, `\${PLUGIN_DATA}`);
@@ -216,7 +219,7 @@ it("expands exact placeholders once while preserving opaque argument boundaries 
   writeFileSync(join(generationRoot, "server", "run"), "server payload");
   const packageRoot = realpathSync(generationRoot);
   const dataRoot = realpathSync(item.dataDir);
-  const { projections, diagnostics } = resolveRuntimeMcp(item.staticServers, { ...item.activation, generationRoot });
+  const { projections, diagnostics } = await resolveRuntimeMcp(item.staticServers, { ...item.activation, generationRoot });
   expect(diagnostics).toEqual([]);
   expect(projections[0]?.config).toMatchObject({
     command: "node", cwd: join(packageRoot, "server"),
@@ -225,43 +228,99 @@ it("expands exact placeholders once while preserving opaque argument boundaries 
   });
 });
 
-it.runIf(process.platform !== "win32")("refuses an escaping directory even when dot segments would hide it", () => {
+it.runIf(process.platform !== "win32")("refuses an escaping directory even when dot segments would hide it", async () => {
   const item = fixture("./server/run", [], "./server/out/../");
   symlinkSync(item.dataDir, join(item.generationRoot, "server", "out"), "dir");
-  expect(resolveRuntimeMcp(item.staticServers, item.activation).diagnostics).toMatchObject([{ reason: "working-directory" }]);
+  expect((await resolveRuntimeMcp(item.staticServers, item.activation)).diagnostics).toMatchObject([{ reason: "working-directory" }]);
 });
 
-it("admits dot segments whose lexical and physical walks stay within the selected root", () => {
+it("admits dot segments whose lexical and physical walks stay within the selected root", async () => {
   const item = fixture("./server/run", [], "./server/..");
-  expect(resolveRuntimeMcp(item.staticServers, item.activation).projections[0]?.config)
+  expect((await resolveRuntimeMcp(item.staticServers, item.activation)).projections[0]?.config)
     .toMatchObject({ cwd: realpathSync(item.generationRoot) });
 });
 
-it.runIf(process.platform !== "win32")("substitutes an embedded cwd token before walking its directory", () => {
+it.runIf(process.platform !== "win32")("substitutes an embedded cwd token before walking its directory", async () => {
   const item = fixture("./server/run", [], `./prefix\${PLUGIN_DATA}/..`);
   const dataRoot = realpathSync(item.dataDir);
   const generationRoot = realpathSync(item.generationRoot);
   const expanded = join(generationRoot, `prefix${dataRoot}`);
   mkdirSync(expanded, { recursive: true });
-  expect(resolveRuntimeMcp(item.staticServers, item.activation).projections[0]?.config)
+  expect((await resolveRuntimeMcp(item.staticServers, item.activation)).projections[0]?.config)
     .toMatchObject({ cwd: join(expanded, "..") });
 });
 
-it("requires an absolute package anchor for interpreter code when cwd is writable data", () => {
+it("requires an absolute package anchor for interpreter code when cwd is writable data", async () => {
   const item = fixture("node", ["./server/run"], `\${PLUGIN_DATA}`);
   mkdirSync(join(item.dataDir, "server"));
   writeFileSync(join(item.dataDir, "server", "run"), "mutable operand");
-  expect(resolveRuntimeMcp(item.staticServers, item.activation).diagnostics).toMatchObject([{ reason: "launch-path" }]);
+  expect((await resolveRuntimeMcp(item.staticServers, item.activation)).diagnostics).toMatchObject([{ reason: "launch-path" }]);
 });
 
-it("refuses an interpreter operand whose bytes differ from the captured cwd-relative file", () => {
+it("refuses an interpreter operand whose bytes differ from the captured cwd-relative file", async () => {
   const item = fixture("node", ["./run"], "./server");
-  expect(resolveRuntimeMcp(item.staticServers, item.activation).projections).toHaveLength(1);
+  expect((await resolveRuntimeMcp(item.staticServers, item.activation)).projections).toHaveLength(1);
   writeFileSync(join(item.generationRoot, "server", "run"), "changed");
-  expect(resolveRuntimeMcp(item.staticServers, item.activation).diagnostics).toMatchObject([{ reason: "launch-path" }]);
+  expect((await resolveRuntimeMcp(item.staticServers, item.activation)).diagnostics).toMatchObject([{ reason: "launch-path" }]);
 });
 
-it("keeps Windows environment equality separate from POSIX and refuses backend-owned names", () => {
+it.runIf(process.platform === "win32")("admits a local generation junction asynchronously and checks live dispatch ownership", async () => {
+  const item = fixture("npx", ["example-server@1.2.3"]);
+  const alias = join(item.generationRoot, "..", "generation-link");
+  symlinkSync(item.generationRoot, alias, "junction");
+  expect(() => verifyLocalFilesystemChain(alias)).not.toThrow();
+  const syncDrive = vi.spyOn(drives, "queryDriveIdentity");
+  const syncPin = vi.spyOn(pathFacts, "pinWindowsPaths");
+  try {
+    const [projection] = (await resolveRuntimeMcp(item.staticServers, { ...item.activation, generationRoot: alias })).projections;
+    expect(projection?.assertLaunchCurrent).toBeTypeOf("function");
+    expect(syncDrive).not.toHaveBeenCalled();
+    expect(syncPin).not.toHaveBeenCalled();
+    projection?.assertLaunchCurrent?.();
+    expect(syncDrive).toHaveBeenCalled();
+    expect(syncPin).toHaveBeenCalledTimes(1);
+  } finally {
+    syncDrive.mockRestore();
+    syncPin.mockRestore();
+    unlinkSync(alias);
+  }
+});
+
+it.runIf(process.platform === "win32")("rejects the same mapped network root without retrying synchronous drive admission", async () => {
+  const item = fixture("npx", ["example-server@1.2.3"]);
+  const syncDrive = vi.spyOn(drives, "queryDriveIdentity").mockReturnValue({ local: false, absent: false, root: "network" });
+  const asyncDrive = vi.spyOn(drives, "inspectLocalWindowsDrive").mockResolvedValue(false);
+  try {
+    expect(() => verifyLocalFilesystemChain(item.dataDir)).toThrow();
+    syncDrive.mockClear();
+    await expect(resolveRuntimeMcp(item.staticServers, item.activation)).rejects.toMatchObject({ code: "ENETWORKSHAREPATH" });
+    expect(asyncDrive).toHaveBeenCalledTimes(1);
+    expect(syncDrive).not.toHaveBeenCalled();
+  } finally {
+    syncDrive.mockRestore();
+    asyncDrive.mockRestore();
+  }
+});
+
+it.runIf(process.platform === "win32")("rejects an exchanged data directory between the initial pin and launch preparation", async () => {
+  const item = fixture("npx", ["example-server@1.2.3"]);
+  const pin = pathFacts.pinWindowsBootPaths;
+  const initial = vi.spyOn(pathFacts, "pinWindowsBootPaths").mockImplementationOnce(async (paths, options) => {
+    const rows = await pin(paths, options);
+    renameSync(item.dataDir, `${item.dataDir}-original`);
+    mkdirSync(item.dataDir);
+    return rows;
+  });
+  try {
+    const result = await resolveRuntimeMcp(item.staticServers, item.activation);
+    expect(result.projections).toEqual([]);
+    expect(result.diagnostics).toMatchObject([{ reason: "working-directory" }]);
+  } finally {
+    initial.mockRestore();
+  }
+});
+
+it("keeps Windows environment equality separate from POSIX and refuses backend-owned names", async () => {
   const env = { Mode: "a", MODE: "b" };
   expect(() => validatePortableStdioEnvironment(env, undefined, "linux")).not.toThrow();
   expect(() => validatePortableStdioEnvironment(env, undefined, "win32")).toThrow(/duplicate/u);
@@ -271,22 +330,25 @@ it("keeps Windows environment equality separate from POSIX and refuses backend-o
   }
   const item = fixture("npx", ["example-server@1.2.3"], undefined, env);
   const platform = process.platform;
+  const restoreRoutes = simulateWindowsRoutes();
   try {
     setProcessPlatform("win32");
-    expect(resolveRuntimeMcp(item.staticServers, item.activation).diagnostics).toMatchObject([{ reason: "launch-path" }]);
+    expect((await resolveRuntimeMcp(item.staticServers, item.activation)).diagnostics).toMatchObject([{ reason: "launch-path" }]);
   } finally {
     setProcessPlatform(platform);
+    restoreRoutes?.();
   }
 });
 
-it("rechecks native Windows path-kind evidence for the selected working directory", () => {
+it("rechecks native Windows path-kind evidence for the selected working directory", async () => {
   const item = fixture("npx", ["example-server@1.2.3"]);
   const packageRootKey = pathFacts.windowsPathKey(realpathSync(item.generationRoot));
   const platform = process.platform;
   const pin = pathFacts.pinWindowsPaths;
+  const restoreRoutes = simulateWindowsRoutes();
   try {
     setProcessPlatform("win32");
-    const [projection] = resolveRuntimeMcp(item.staticServers, item.activation).projections;
+    const [projection] = (await resolveRuntimeMcp(item.staticServers, item.activation)).projections;
     expect(projection?.assertLaunchCurrent).toBeTypeOf("function");
     let reparseTag: number | undefined;
     const pinMock = vi.spyOn(pathFacts, "pinWindowsPaths").mockImplementation((paths, options) =>
@@ -305,5 +367,6 @@ it("rechecks native Windows path-kind evidence for the selected working director
     }
   } finally {
     setProcessPlatform(platform);
+    restoreRoutes?.();
   }
 });

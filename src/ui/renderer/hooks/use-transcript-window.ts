@@ -1,6 +1,6 @@
 import type { Direction } from "../state/history-window.js";
 import type { TranscriptView } from "../state/transcript-view.js";
-import { bindTranscriptSelection, TranscriptSelection, WHOLE_TURNS } from "../state/transcript-selection.js";
+import { bindTranscriptSelection, TranscriptSelection } from "../state/transcript-selection.js";
 import type { Transfer, TransferResult } from "../../../shared/transcript-blocks.js";
 import { type RefObject, useLayoutEffect, useMemo, useReducer } from "react";
 import { flushSync } from "react-dom";
@@ -14,6 +14,7 @@ import type { TranscriptTurn } from "./use-transcript-turns.js";
 export interface WindowOptions {
   viewport: RefObject<HTMLElement | null>;
   hidden: boolean;
+  paged?: boolean;
   transfer?: Transfer;
   overlayHost?: HTMLElement | null;
 }
@@ -125,7 +126,7 @@ function rangeOf(state: ReturnType<typeof windowState>, count: number) {
   // unmeasured row that may itself be several viewports tall.
   const margin = state.target !== undefined || state.lead ? state.height : state.ahead;
   const range = state.heights.range(state.pinned ? state.heights.top(count) : state.top, state.height, state.origin, state.lead, keep, margin);
-  const span = count <= WHOLE_TURNS ? { first: 0, last: count } : state.span;
+  const span = state.selection.whole(count) ? { first: 0, last: count } : state.span;
   if (!span) return { ...range, held: false };
   const first = Math.min(range.first, span.first);
   const end = Math.min(count, Math.max(range.end, span.last + 1));
@@ -189,6 +190,7 @@ export function useTranscriptWindow(
       state.page = undefined;
     }
     state.turns = turns;
+    state.selection.paged = !!options?.paged;
     state.copy = copy;
     if (state.anchor && previousTop !== undefined && !state.pinned) {
       state.top += state.heights.top(state.anchor.index) - previousTop;
@@ -209,7 +211,7 @@ export function useTranscriptWindow(
     }, state.selection, index => windowNavigation(root)?.around(index), (first, last) => {
       if (first === state.span?.first && last === state.span?.last) return;
       state.span = first === undefined || last === undefined ? undefined : { first, last };
-      if (state.turns.length > WHOLE_TURNS) flushSync(redraw);
+      if (!state.selection.whole(state.turns.length)) flushSync(redraw);
     }, part => state.copy(part));
   }, [state, element, enabled, scope, transfer, hidden]);
 

@@ -7,7 +7,8 @@ import { getRuntimePaths } from "../main/runtime-paths.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
 import { toUSVString } from "node:util";
-import { isUint8Array } from "node:util/types";
+import type { WindowsConfigurationRename } from "./ave-home-configuration-rename.js";
+import { isInt32Array, isSharedArrayBuffer, isUint8Array } from "node:util/types";
 import { isWindowsHelperReplyOverflow, isWindowsPathKindHelperUnavailable, WindowsHelperReplyOverflowError, windowsPathKindHelperUnavailable } from "./windows-paths/path-kind-errors.js";
 import { raceWithAbort } from "./abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -110,7 +111,10 @@ class WindowsBootPathFactsSession {
     if (this.drive || this.assertInspection) this.releasePending = new Promise(resolve => { connection.onRelease = resolve; });
     let worker: Worker;
     try {
-      const workerData: WindowsBootPathFactsWorkerData = { port: port2, handles: child.handles, state, runtime: this.runtime, ...(this.drive ? { drive: true } : {}) };
+      const workerData: WindowsBootPathFactsWorkerData = {
+        port: port2, handles: child.handles, state, runtime: this.runtime,
+        ...(this.drive ? { drive: true } : {}), ...(this.assertInspection ? { inspection: true } : {}),
+      };
       worker = new Worker(this.entry, { workerData, transferList: [port2] });
     } catch {
       port2.close();
@@ -176,11 +180,7 @@ class WindowsBootPathFactsSession {
   // Only synchronous authorization boundaries can enter here. They cannot yield between the verdict and the guarded effect.
   private exchange(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
     checkDeadlineOnReceipt = false): WindowsBootPathFactsReply {
-    return this.waitForReply(connection, request, this.send(connection, request), checkDeadlineOnReceipt);
-  }
-
-  private waitForReply(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
-    remaining: number, checkDeadlineOnReceipt = false): WindowsBootPathFactsReply {
+    const remaining = this.send(connection, request);
     const wait = Atomics.wait(connection.state, 0, WindowsBootPathFactsState.waiting, remaining);
     return this.receive(connection, request, wait === "timed-out", checkDeadlineOnReceipt);
   }
@@ -254,8 +254,6 @@ class WindowsBootPathFactsSession {
     return { id, frame, maxBytes: 64 * 1024, deadline };
   }
 
-  private pendingDrive?: { request: WindowsBootPathFactsRequest; reply?: WindowsBootPathFactsReply };
-
   readDrive(executable: string, drive: string, waitMs: number): WindowsBootPathFactsResult | { kind: "not-ready" } {
     if (this.workerFailed || this.cleanupFailed) return { kind: "startup" };
     const connection = this.connection;
@@ -266,17 +264,6 @@ class WindowsBootPathFactsSession {
     if (state === WindowsBootPathFactsState.starting) return { kind: "not-ready" };
     if (state === WindowsBootPathFactsState.startupFailed) return { kind: "startup" };
     const deadline = performance.now() + waitMs;
-    // An admission can arrive before a waiting inspection's continuation runs. Drain the
-    // older response into its own slot, then ask afresh within the same admission budget.
-    const pending = this.pendingDrive;
-    if (pending) {
-      const until = Math.min(deadline, pending.request.deadline);
-      pending.reply = state === WindowsBootPathFactsState.replied
-        ? this.receive(connection, pending.request, false)
-        : this.waitForReply(connection, pending.request, until - performance.now());
-      this.pendingDrive = undefined;
-      if (pending.reply.kind !== "facts" && pending.reply.kind !== "native-refusal") return { kind: "framing" };
-    }
     const reply = this.exchange(connection, this.driveRequest(drive, deadline));
     if ((reply.kind === "facts" || reply.kind === "native-refusal")
       && Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return { kind: "framing" };
@@ -310,20 +297,13 @@ class WindowsBootPathFactsSession {
       if (connection !== this.connection || Atomics.load(connection.state, 0) !== replied) return { kind: "startup" };
       assertCurrent?.();
       const request = this.driveRequest(drive, performance.now() + waitMs);
-      const pending: NonNullable<typeof this.pendingDrive> = { request };
-      this.pendingDrive = pending;
-      try {
-        const remaining = this.send(connection, request);
-        const wait = Atomics.waitAsync(connection.state, 0, waiting, remaining);
-        const result = wait.async ? await raceWithAbort(wait.value, signal) : wait.value;
-        signal.throwIfAborted();
-        if (pending.reply) return pending.reply;
-        if (result === "timed-out") return { kind: "timeout" };
-        if (connection !== this.connection || Atomics.load(connection.state, 0) !== replied) return { kind: "framing" };
-        return this.receive(connection, request, false);
-      } finally {
-        if (this.pendingDrive === pending) this.pendingDrive = undefined;
-      }
+      const remaining = this.send(connection, request);
+      const wait = Atomics.waitAsync(connection.state, 0, waiting, remaining);
+      const result = wait.async ? await raceWithAbort(wait.value, signal) : wait.value;
+      signal.throwIfAborted();
+      if (result === "timed-out") return { kind: "timeout" };
+      if (connection !== this.connection || Atomics.load(connection.state, 0) !== replied) return { kind: "framing" };
+      return this.receive(connection, request, false);
     });
     this.queue = turn.then(() => {}, () => {});
     try { return await turn; }
@@ -863,12 +843,27 @@ class PathInspection {
     return this.drive.inspectDrive(executable, image, drive, waitMs, signal);
   }
 
+  private pendingRename?: Promise<void>;
+
+  sendConfigurationRename(input: WindowsConfigurationRename): Promise<void> | undefined {
+    this.assertCurrent();
+    if (this.inventory || !this.entry) return undefined;
+    const transport = this.facts?.configurationTransport() ?? this.entry;
+    if (this.pendingRename) throw requestFailure({ kind: "framing" });
+    this.pendingRename = requestConfigurationRename(transport, input, this.signal).finally(() => {
+      this.pendingRename = undefined;
+    });
+    return this.pendingRename;
+  }
+
   close(reuseDrive = false): Promise<void> {
     if (this.retirement) return this.retirement;
     const reusable = reuseDrive && !this.signal.aborted;
     this.controller.abort();
     const deadline = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
-    this.retirement = Promise.allSettled([this.facts?.close(deadline), this.drive?.release(reusable, deadline)]).then(results => {
+    const closeFacts = () => this.facts?.close(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
+    const retiring = this.pendingRename ? this.pendingRename.then(closeFacts, closeFacts) : closeFacts();
+    this.retirement = Promise.allSettled([retiring, this.drive?.release(reusable, deadline)]).then(results => {
       for (const result of results) if (result.status === "rejected") throw result.reason;
     });
     return this.retirement;
@@ -954,6 +949,65 @@ function requestConfigurationRead(transport: MessagePort, path: string, expected
   });
 }
 
+/** Never submit a write to an ambient worker. Undefined always means no command was sent. */
+export function renameWindowsConfiguration(input: WindowsConfigurationRename): Promise<void> | undefined {
+  return inspections.getStore()?.sendConfigurationRename(input);
+}
+
+function requestConfigurationRename(transport: MessagePort | string, input: WindowsConfigurationRename, signal: AbortSignal): Promise<void> {
+  let joined: Promise<void> | undefined;
+  const result = new Promise<void>((resolve, reject) => {
+    const { claim, deadline } = input;
+    if (!isInt32Array(claim) || !isSharedArrayBuffer(claim.buffer) || claim.length !== 1 || Atomics.load(claim, 0) !== 0
+      || !Number.isFinite(deadline)) throw requestFailure({ kind: "framing" });
+    const { port1, port2 } = new MessageChannel();
+    const abort = () => cancel(signal.reason);
+    const timeout = setTimeout(() => cancel(requestFailure({ kind: "timeout" })), Math.max(0, deadline - performance.now()));
+    let settled = false;
+    // Only cancellation before the worker claims the rename can conclude a request early.
+    function cancel(error: unknown) {
+      if (Atomics.compareExchange(claim, 0, 0, 2) === 0 || Atomics.load(claim, 0) === 2) finish(error);
+    }
+    function finish(error?: unknown) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+      port1.close();
+      // The result is published before the reply. A lost notification must never cause replay.
+      const state = Atomics.compareExchange(claim, 0, 0, 2);
+      if (state === 3) resolve();
+      else if (state === 1) reject(Object.assign(new Error("Configuration rename outcome is unknown"), { code: "AVE_RENAME_UNCONFIRMED" }));
+      else reject(error ?? requestFailure({ kind: "framing" }));
+    }
+    port1.once("close", () => finish());
+    port1.once("messageerror", () => finish());
+    port1.once("message", value => {
+      if (typeof value?.error === "string") finish(Object.assign(new Error(value.error), { code: value.code }));
+      else finish();
+    });
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      signal.throwIfAborted();
+      if (performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
+      const command = { operation: "rename-configuration", input, reply: port2 } satisfies WindowsBootPathFactsCommand;
+      if (typeof transport === "string") {
+        // Hot writes need no second inventory or path-kind child. The worker closes the
+        // reply port and exits after releasing its native handles, including on cancellation.
+        const worker = new Worker(transport, { workerData: command, transferList: [port2] });
+        worker.once("error", finish);
+        joined = new Promise(done => worker.once("exit", () => done()));
+      } else {
+        transport.postMessage(command, [port2]);
+      }
+    } catch (error) {
+      finish(error);
+      port2.close();
+    }
+  });
+  return joined ? result.finally(() => joined) : result;
+}
+
 export function windowsPathInspectionSignal(): AbortSignal | undefined {
   const inspection = inspections.getStore();
   inspection?.assertCurrent();
@@ -962,7 +1016,7 @@ export function windowsPathInspectionSignal(): AbortSignal | undefined {
 
 export function windowsDriveInspectionEntry(): string | undefined {
   const inspection = inspections.getStore();
-  if (!inspection) return windowsDriveSessionEntry();
+  if (!inspection) return windowsDriveSessionEntry(true);
   return drives.canInspect() ? inspection.entry : undefined;
 }
 

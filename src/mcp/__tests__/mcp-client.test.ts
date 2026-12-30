@@ -849,9 +849,9 @@ describe("StdioTransport — regression", () => {
     mkdirSync(join(ancestor, "work"), { recursive: true });
     mkdirSync(selectedRoot === "data" ? packageRoot : dataRoot);
     mkdirSync(join(root, "work"));
-    const { cwd, assertCurrent } = preparePortableStdioCwd(
+    const { cwd, assertCurrent } = await preparePortableStdioCwd(
       selectedRoot === "data" ? `\${PLUGIN_DATA}/ancestor/work` : "./ancestor/work",
-      packageRoot, dataRoot, portableDirectoryIdentity(dataRoot),
+      packageRoot, dataRoot, await portableDirectoryIdentity(dataRoot),
     );
     const command = "ave-mcp-fs";
     const resolve = vi.spyOn(hostPrograms, "resolveHostProgram").mockImplementationOnce(() => {
@@ -890,7 +890,10 @@ describe("StdioTransport — regression", () => {
       '  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\\n");',
       '});',
     ].join("\n"));
-    const { projections } = resolveRuntimeMcp({
+    const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    // Include the asynchronous Windows directory inspection before the server and group watcher.
+    spawnMock.mockImplementation((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
+    const { projections } = await resolveRuntimeMcp({
       notes: { digest: "a".repeat(64), transport: "stdio", command: "node", cwd: `\${PLUGIN_ROOT}`, auth: "api-key", apiKeyEnv: "TOKEN",
         args: ["./server.cjs", "./literal", `--value=\${PLUGIN_DATA}`, "", `\${UNKNOWN}`],
         env: { CONFIG: `root=\${PLUGIN_ROOT}` } },
@@ -901,9 +904,6 @@ describe("StdioTransport — regression", () => {
     });
     const projection = projections[0];
     if (!projection) throw new Error("Missing portable stdio projection");
-    const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    // The server and the watcher that ends its group with the app.
-    spawnMock.mockImplementation((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
     const client = new McpClient({ ...projection.config, apiKey: "fixture-token" },
       governanceWithPolicy(buildPolicy([projection.approval])), new ToolRegistry(), stubbedGlobalNetworkFetch,
       undefined, undefined, undefined, projection.assertLaunchCurrent);

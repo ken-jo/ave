@@ -12,7 +12,7 @@ import { LlmRiskClassifier, RuleBasedRiskClassifier, type LlmReviewerProvider } 
 import { derivePluginChildEnvelope } from "../../plugins/isolation/out-of-process-plugin.js";
 import { createPathCanonicalizer, createSensitivePathCheck } from "../../permissions/sensitive-paths.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../../tools/file-access-policy.js";
-import { admitLocalPath, localDriveExists, localFs, withLocalityDecision } from "../local-path-io.js";
+import { admitLocalPath, localDriveExists, localFs, withInspectedLocalRoute, withLocalityDecision } from "../local-path-io.js";
 import { resolveShellFilesystemPath, verifyLocalFilesystemChain } from "../shell-filesystem-path.js";
 import { modelShellPath } from "../shell-native-path.js";
 import { setWindowsDriveQueryForTest } from "../windows-drive-locality.js";
@@ -83,6 +83,32 @@ describe.runIf(process.platform === "win32")("drive locality is proven in each d
   });
 
   afterAll(() => setWindowsDriveQueryForTest());
+
+  it("uses a fresh mapping for each asynchronous root and inspects once in that walk", async () => {
+    const drive = root.slice(0, 2).toUpperCase();
+    const read = vi.fn(() => localDriveExists(drive));
+    await expect(withInspectedLocalRoute(root, read)).resolves.toBe(true);
+    expect(queries).toEqual([drive]);
+    mappings.set(drive, SHARE);
+    probes.calls.length = 0;
+    await expect(withInspectedLocalRoute(root, read)).rejects.toThrow(networkError);
+    expect(touched(drive)).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not extend an asynchronous root observation to a linked remote drive", async () => {
+    const link = join(root, "remote");
+    probes.links.set(link.replaceAll("\\", "/").toLowerCase(), "N:\\data");
+    mappings.set("N:", SHARE);
+    const read = vi.fn();
+    await expect(withInspectedLocalRoute(link, read)).rejects.toThrow(networkError);
+    expect(touched("N:")).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("does not let an inspection keep the decision across an await", async () => {
+    await expect(withInspectedLocalRoute(root, () => Promise.resolve(1))).rejects.toThrow("cannot span an await");
+  });
 
   it("keeps a substitute over a share-pointing link opaque, so its root is never opened", () => {
     probes.links.set(join(root, "market").replaceAll("\\", "/").toLowerCase(), String.raw`\\files.example\share`);

@@ -178,6 +178,31 @@ it("stops a reverse scan at the preceding delimiter of a full page", () => {
   expect(bytes).toBeLessThanOrEqual(block.length + line.length);
 });
 
+it("reuses only cleared history scratch space after normal and failed reads", () => {
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  const block = (content: string) => `${JSON.stringify({ role: "user", content }).padEnd(16 * 1024 - 1)}\n`.repeat(16);
+  const first = block("earlier");
+  const end = first.length * 2;
+  writeFileSync(path, first + block("later") + first);
+  const source = historyRevision(ID, regularTranscript(path));
+  const read = (offset: number, stamp: Parameters<typeof readSessionHistoryPage>[3]) =>
+    readSessionHistoryPage(path, ID, historyCursor(source, offset), stamp, { source, copy: source, end });
+  vi.mocked(readSync).mockClear();
+  let nested = false;
+  const page = read(end, (_id, _offset, row) => {
+    if (!nested) {
+      nested = true;
+      expect(read(first.length, (_id, _offset, item) => item)?.messages[0]).toEqual({ role: "user", content: "earlier" });
+    }
+    return row;
+  });
+  expect(page?.messages).toEqual(Array(16).fill({ role: "user", content: "later" }));
+  expect(() => read(end, () => { throw new Error("stamp failed"); })).toThrow("stamp failed");
+  const chunks = new Set(vi.mocked(readSync).mock.calls.map(([, data]) => data.buffer));
+  expect(chunks.size).toBe(2);
+  for (const chunk of chunks) expect(Buffer.from(chunk).some(byte => byte !== 0)).toBe(false);
+});
+
 it("rejects a history source that changes while stamping the page", () => {
   const path = join(dir, "sessions", `${ID}.jsonl`);
   const first = `${JSON.stringify(ROWS[0])}\n`;

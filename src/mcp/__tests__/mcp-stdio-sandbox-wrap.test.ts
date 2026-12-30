@@ -474,7 +474,7 @@ describe("StdioTransport launch admission", () => {
     mkdirSync(join(ancestor, "work"), { recursive: true });
     mkdirSync(join(root, "work"));
     mkdirSync(dataRoot);
-    const { cwd, assertCurrent } = preparePortableStdioCwd("./ancestor/work", packageRoot, dataRoot, portableDirectoryIdentity(dataRoot));
+    const { cwd, assertCurrent } = await preparePortableStdioCwd("./ancestor/work", packageRoot, dataRoot, await portableDirectoryIdentity(dataRoot));
     const command = "ave-mcp-fs";
     const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockImplementationOnce(() => {
       renameSync(ancestor, `${ancestor}-previous`);

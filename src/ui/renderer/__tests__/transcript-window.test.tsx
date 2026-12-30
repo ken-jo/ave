@@ -852,7 +852,7 @@ describe("transcript window", () => {
     const user = (id: string): ChatEntry => ({ kind: "user", text: id, messageId: id });
     const rows = (count: number) => Array.from({ length: count }, (_, i) => user(String(i)));
 
-    function mountRows(entries: ChatEntry[], heightOf: (id: string) => number, transfer?: Transfer) {
+    function mountRows(entries: ChatEntry[], heightOf: (id: string) => number, transfer?: Transfer, paged = false) {
       const host = document.createElement("div");
       document.body.append(host);
       const layout = layOut(host, row => row.dataset.testid === "session-resume-divider" ? 32
@@ -864,7 +864,7 @@ describe("transcript window", () => {
       const draw = (next: ChatEntry[]) => {
         shown = next.map(entry => "text" in entry ? entry.text : "");
         return <TooltipProvider><TranscriptRenderer entries={next} currentSessionId="s" streaming={false} onPreviewTarget={() => {}}
-          windowing={{ viewport, hidden: false, transfer }} /></TooltipProvider>;
+          windowing={{ viewport, hidden: false, transfer, paged }} /></TooltipProvider>;
       };
       const mounted = render(draw(entries), { container: host });
       onTestFinished(() => {
@@ -1209,14 +1209,14 @@ describe("transcript window", () => {
     });
 
     /** A long conversation between two lines of the page, with the browser's copy command. The event of a script would not count. */
-    function selectable(at: number, mountedRows = rows(600), transfer?: Transfer) {
+    function selectable(at: number, mountedRows = rows(600), transfer?: Transfer, paged = false) {
       const listen = vi.spyOn(document, "addEventListener");
       const before = document.createElement("p");
       const after = document.createElement("p");
       before.textContent = "before";
       after.textContent = "after";
       document.body.append(before);
-      const page = mountRows(mountedRows, () => 120, transfer);
+      const page = mountRows(mountedRows, () => 120, transfer, paged);
       document.body.append(after);
       const selection = document.getSelection() as Selection;
       // What the browser gives: the text that is not hidden.
@@ -1264,6 +1264,36 @@ describe("transcript window", () => {
         },
         settled: () => { act(() => { vi.runAllTimers(); }); page.settle(); } };
     }
+
+    it("windows the first page before paint and keeps the reader anchored on prepend and jump to latest", () => {
+      const entries = rows(32).flatMap((prompt, i): ChatEntry[] => [prompt, { kind: "assistant", text: `answer ${i}` }]);
+      const { host, visible, settle, scrollTo, show } = mountRows(entries.slice(32), () => 150, undefined, true);
+      const mounted = () => host.querySelectorAll("[data-window-turn]").length;
+      expect(mounted()).toBeLessThan(16);
+      settle();
+      expect(visible().at(-1)?.id).toBe("answer 31");
+      scrollTo(0);
+      settle();
+      const placed = () => visible().map(({ id, rect }) => [id, rect.top]);
+      const before = placed();
+      expect(before[0][0]).toBe("16");
+      expect(windowNavigation(host)?.preparePage?.(true, "earlier")).toBe(true);
+      show(entries);
+      expect(placed()).toEqual(before);
+      act(() => windowNavigation(host)?.latest());
+      settle();
+      expect(visible().at(-1)?.id).toBe("answer 31");
+      expect(mounted()).toBeLessThan(16);
+    });
+
+    it("copies every loaded turn of a small paged slice without mounting its hidden rows", () => {
+      const { mounted, everything, copy } = selectable(16, rows(17), undefined, true);
+      const few = mounted();
+      expect(few).toBeLessThan(17);
+      everything();
+      expect(copy()).toBe(["before", ...Array.from({ length: 17 }, (_, i) => String(i)), "after"].join("\n\n"));
+      expect(mounted()).toBe(few);
+    });
 
     it("copies everything selected from the conversation, with a turn that came later and the text around it, and mounts no rows", () => {
       const { show, mounted, everything, copy, send, host } = selectable(300);

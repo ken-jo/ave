@@ -652,7 +652,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     return { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation, assertWindowsPolicy };
   });
   const dataDirectory = spec.dataOnlyDirectory;
-  const dataIdentity = dataDirectory === undefined ? undefined : admitWindowsDataDirectory(dataDirectory);
+  const dataIdentity = dataDirectory === undefined ? undefined : await admitWindowsDataDirectory(dataDirectory, spec.signal);
   // Open the pin scope only once preflight reaches filesystem composition. The
   // same scope is handed to the supervisor checks and retired before publication.
   const boundary = {

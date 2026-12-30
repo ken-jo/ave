@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import type { BrowserSessionActor, BrowserTabsApi, SessionTabBindingsState } from "../../../shared/browser-surface.js";
 import { useBrowserControlState } from "../preview/agent-browser-bridge.js";
 import { guestFaviconSource } from "../preview/favicon-source.js";
@@ -49,51 +49,75 @@ function indexBindings(state: SessionTabBindingsState | null) {
 }
 
 const noSurfaces: SidebarSurface[] = [];
+const unbound: readonly string[] = [];
+
+function sameSurface(a: SidebarSurface, b: SidebarSurface) {
+  return a.tabId === b.tabId && a.kind === b.kind && a.ordinal === b.ordinal
+    && a.url === b.url && a.cwd === b.cwd && a.projectRoot === b.projectRoot && a.folder === b.folder
+    && a.agentRequestId === b.agentRequestId && a.title === b.title && a.faviconDataUrl === b.faviconDataUrl
+    && a.sessionId === b.sessionId && a.panelOwner === b.panelOwner
+    && a.creator?.sessionId === b.creator?.sessionId && a.creator?.directParentSessionId === b.creator?.directParentSessionId
+    && (a.boundSessionIds === b.boundSessionIds || (a.boundSessionIds.length === b.boundSessionIds.length
+      && a.boundSessionIds.every((id, i) => id === b.boundSessionIds[i])));
+}
 
 /** Read the existing surface stores, guest metadata and main-owned session bindings. */
 export function useSidebarItems(mainSurfaces: readonly MainSurface[], chatGroupIds: readonly string[], browserTabs: BrowserTabsApi | undefined, sessionIds: Pick<ReadonlySet<string>, "has">): { surfaces: SidebarSurface[]; bindingsLoaded: boolean } {
   const [, refresh] = useReducer((revision: number) => revision + 1, 0);
   const bindings = useSessionTabBindings(browserTabs);
-  useEffect(() => {
-    const unsubscribeLayout = subscribeMainLayoutChange(refresh);
-    const unsubscribeLocations = subscribeWebSurfaceLocations(refresh);
-    const unsubscribeSurfaces = subscribeWebSurfaces(refresh);
-    const unsubscribePanels = subscribeParkedPanels(refresh);
-    return () => { unsubscribeLayout(); unsubscribeLocations(); unsubscribeSurfaces(); unsubscribePanels(); };
-  }, []);
   const control = useBrowserControlState();
   const browsers = useMemo(() => new Map(control.tabs.map((tab) => [tab.rendererTabId, tab])), [control.tabs]);
   const index = useMemo(() => indexBindings(bindings), [bindings]);
-  const surfaces = new Map<string, SidebarSurface>();
-  // Folder views have no project-tree row: the rail's folder launcher opens one, and a pane shows it.
-  // Side tabs are listed with the conversation whose panel holds them: the one a pane shows, or a parked panel's.
-  const panelTabs: { surface: SavedSurface; owner: string | null }[] = [
-    ...chatGroupIds.flatMap((id) => {
+  const previous = useRef(noSurfaces);
+  function read() {
+    const surfaces = new Map<string, SidebarSurface>();
+    const add = (surface: ToolMainSurface | SavedSurface, owner?: string | null) => {
+      const browser = surface.kind === "browser" ? browsers.get(surface.tabId) : undefined;
+      const boundSessionIds = (surface.kind === "browser" ? index.browser : index.terminal).get(surface.tabId) ?? unbound;
+      const creator = index.creators.get(surface.tabId) ?? browser?.owner;
+      const panelOwner = owner || surfaces.get(surface.tabId)?.panelOwner;
+      const sessionId = sidebarBoundSessionId(browser?.owner, boundSessionIds, sessionIds) ?? panelOwner;
+      const url = surface.kind === "browser" ? webSurfaceLocation(surface.tabId) ?? browser?.url ?? surface.url : surface.url;
+      surfaces.set(surface.tabId, {
+        ...surface,
+        boundSessionIds,
+        url,
+        ...(browser ? { title: browser.title } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(creator ? { creator } : {}),
+        ...(panelOwner ? { panelOwner } : {}),
+        faviconDataUrl: guestFaviconSource(webSurfaceFavicon(surface.tabId)),
+      });
+    };
+    for (const surface of mainSurfaces) if (isToolMainSurface(surface)) add(surface);
+    for (const id of chatGroupIds) {
       const sink = getSideTabsSink(id);
-      const owner = sink?.owner() ?? null;
-      return (sink?.snapshot() ?? []).map((surface) => ({ surface, owner }));
-    }),
-    ...[...parkedPanels()].flatMap(([owner, panel]) => panel.tabs.map((surface) => ({ surface, owner }))),
-  ];
-  const panelOwnerOf = new Map(panelTabs.flatMap(({ surface, owner }) => owner ? [[surface.tabId, owner] as const] : []));
-  const existing = [...mainSurfaces.filter(isToolMainSurface), ...panelTabs.map(({ surface }) => surface)];
-  for (const surface of existing) {
-    const browser = surface.kind === "browser" ? browsers.get(surface.tabId) : undefined;
-    const boundSessionIds = (surface.kind === "browser" ? index.browser : index.terminal).get(surface.tabId) ?? [];
-    const creator = index.creators.get(surface.tabId) ?? browser?.owner;
-    const panelOwner = panelOwnerOf.get(surface.tabId);
-    const sessionId = sidebarBoundSessionId(browser?.owner, boundSessionIds, sessionIds) ?? panelOwner;
-    const url = surface.kind === "browser" ? webSurfaceLocation(surface.tabId) ?? browser?.url ?? surface.url : surface.url;
-    surfaces.set(surface.tabId, {
-      ...surface,
-      boundSessionIds,
-      url,
-      ...(browser ? { title: browser.title } : {}),
-      ...(sessionId ? { sessionId } : {}),
-      ...(creator ? { creator } : {}),
-      ...(panelOwner ? { panelOwner } : {}),
-      faviconDataUrl: guestFaviconSource(webSurfaceFavicon(surface.tabId)),
-    });
+      if (!sink) continue;
+      const owner = sink.owner();
+      for (const tab of sink.snapshot()) add(tab, owner);
+    }
+    for (const [owner, panel] of parkedPanels()) for (const tab of panel.tabs) add(tab, owner);
+    if (!surfaces.size) return noSurfaces;
+
+    const prior = previous.current;
+    // Keep unchanged rows even when another tab moves between panels.
+    for (const row of prior) {
+      const candidate = surfaces.get(row.tabId);
+      if (candidate && sameSurface(row, candidate)) surfaces.set(row.tabId, row);
+    }
+    const next = [...surfaces.values()];
+    return next.length === prior.length && prior.every((row, i) => next[i] === row) ? prior : next;
   }
-  return { surfaces: surfaces.size ? [...surfaces.values()] : noSurfaces, bindingsLoaded: bindings !== null };
+  const surfaces = read();
+  useLayoutEffect(() => { previous.current = surfaces; }, [surfaces]);
+  // Layout and guest events also cover selection, webview nodes and titles
+  // that never appear in the sidebar. Refresh only on a visible change.
+  const sync = useEffectEvent(() => { if (read() !== surfaces) refresh(); });
+  useEffect(() => {
+    const subscriptions = [subscribeMainLayoutChange(sync), subscribeWebSurfaceLocations(sync),
+      subscribeWebSurfaces(sync), subscribeParkedPanels(sync)];
+    sync();
+    return () => { for (const unsubscribe of subscriptions) unsubscribe(); };
+  }, []);
+  return { surfaces, bindingsLoaded: bindings !== null };
 }

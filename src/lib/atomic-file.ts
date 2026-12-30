@@ -426,6 +426,17 @@ export async function createUtf8FileAtomicIf(filePath: string, content: string, 
   ));
 }
 
+type OwnedRename = (stage: string, expected: AtomicFileIdentity) => Promise<void>;
+
+/** Keep staging, fsync and guarded discard under the same atomic ticket. The owner
+ * must validate the descriptor and bytes itself before committing it. */
+export async function writeUtf8FileAtomicWithOwnedRename(path: string, content: string, mode: number, rename: OwnedRename): Promise<void> {
+  assertBoundAtomicWrite(path);
+  await guardAtomicWriteAsync(path, content, () => finishAsync(
+    stageUtf8File(path, content, mode, DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME, 1, undefined, undefined, undefined, false, rename),
+  ));
+}
+
 function* stageUtf8File(
   filePath: string,
   content: string,
@@ -436,6 +447,7 @@ function* stageUtf8File(
   onStaged?: OnAtomicFileStagedAsync,
   onCommitted?: () => void,
   createOnly = false,
+  ownedRename?: OwnedRename,
 ): WriteSteps<boolean> {
   const parentDir = dirname(filePath);
   guardAtomicWritePhase(filePath, () => mkdirSync(parentDir, { recursive: true, mode: 0o700 }));
@@ -457,7 +469,7 @@ function* stageUtf8File(
     const stagedFd = fd;
     guardAtomicWritePhase(filePath, () => writeFileSync(stagedFd, content, { encoding: "utf8" }));
     fsyncSync(fd);
-    stageIdentity = createOnly || onStaged || directorySyncRuntime.platform === "win32"
+    stageIdentity = createOnly || onStaged || ownedRename || directorySyncRuntime.platform === "win32"
       ? fstatSync(fd, { bigint: true }) : undefined;
     if (onStaged && stageIdentity) {
       const { dev, ino, birthtimeNs } = stageIdentity;
@@ -484,7 +496,19 @@ function* stageUtf8File(
       retry = true;
       if (precondition && !precondition()) throw ATOMIC_WRITE_REFUSED;
     };
-    if (createOnly && stageIdentity) {
+    if (ownedRename) {
+      if (!stageIdentity) throw new Error("Missing atomic staging identity");
+      const { dev, ino, birthtimeNs } = stageIdentity;
+      suspended = true;
+      try {
+        yield ownedRename(tempPath, { dev, ino, birthtimeNs });
+      } catch (error) {
+        // A dead actor may have crossed the commit boundary. Never discard a
+        // possibly consumed or still in-flight file and never replay this request.
+        if ((error as NodeJS.ErrnoException)?.code === "AVE_RENAME_UNCONFIRMED") ownsStage = false;
+        throw error;
+      }
+    } else if (createOnly && stageIdentity) {
       observeDirectoryMutation(parentDir, () => guardAtomicWritePhase(filePath, () => {
         validate();
         try {
