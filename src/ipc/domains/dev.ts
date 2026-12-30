@@ -56,12 +56,13 @@ export function registerDevHandlers(deps: IpcDeps): void {
     } as const;
   });
 
-  // The renderer -> main IPC round-trip bench (core-split design §7.1 M3). Registered only under the E2E runtime, so
-  // a normal or packaged run has no handler at all. The sender check stays: every real handler pays it.
+  // M3 compares the same empty reply with and without the app/invoke round trip.
+  // Both paths admit the host sender and exist only in the E2E runtime.
   if (isE2eTestRuntime()) {
     ipcMain.handle(CHANNELS.dev.perfNoop, (e) => {
       if (!admitHostRendererSender(e, CHANNELS.dev.perfNoop)) return UNAUTHORIZED_FRAME;
       return { ok: true } as const;
     });
+    handleCall(CHANNELS.dev.perfCoreNoop, [], () => ({ ok: true } as const));
   }
 }
