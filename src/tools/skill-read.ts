@@ -2,6 +2,7 @@
 // Read frozen verified plugin bytes or realpath-contained user files, refuse flat-skill sibling access, and reject generation drift.
 import { t } from "../i18n/index.js";
 import { createDynamicTool, toolErrorResult, toolSessionId, type Tool } from "./base.js";
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import type { SkillStore } from "../main/skill-store.js";
 import { SKILL_SELECTOR_ALLOWLIST } from "../main/skill-store.js";
 import type { SkillOverlay } from "../main/skill-overlay.js";
@@ -26,6 +27,7 @@ export interface SkillReadToolDeps {
 export function createSkillReadTool(deps: SkillReadToolDeps): Tool {
   return createDynamicTool({
     name: "skill_read",
+    onDemand: onDemandBuiltins.skill_read(),
     // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
     externalContentResult: true,
     description: t("be_skillRead.toolDescription"),

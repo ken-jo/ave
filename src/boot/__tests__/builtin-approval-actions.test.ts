@@ -6,6 +6,7 @@ import { makeSubagentLoopDeps, patchLoopProvider } from "../../engine/__tests__/
 import { workBoardOriginSessionId } from "../../shared/work-board-types.js";
 import { makeBasicConversationLoopDeps, said, toolRound } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { definitionStart } from "../../prompts/tool-groups.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { isUnattendedReadTool } from "../../tools/base.js";
 import { lintToolInputSchema } from "../../plugins/tool-schema-lint.js";
@@ -197,13 +198,14 @@ it("exposes exactly the scheduled read-only stage tools from the boot registry",
 
 describe("builtins on demand", () => {
   const HELD = [
-    "agent_guide", "agent_interrupt", "agent_list", "agent_status", "bash_kill", "browser_execute", "browser_search", "extract_archive", "mcp_resource_list",
-    "mcp_resource_read", "memory_delete", "memory_read", "multi_edit", "open_document", "plugin_studio_draft", "plugin_studio_read", "plugin_studio_validate",
+    "agent_guide", "agent_interrupt", "agent_list", "agent_status", "bash_kill", "bash_output", "browser_execute", "browser_search",
+    "copy_path", "delete_file", "extract_archive", "mcp_resource_list", "mcp_resource_read", "memory_delete", "memory_read", "memory_search",
+    "memory_write", "multi_edit", "open_document", "plugin_studio_draft", "plugin_studio_read", "plugin_studio_validate",
     ...(process.platform === "win32" ? [] : ["powershell"]), "render_html", "request_plugin", "routine_schedule",
-    "session_goal", "skill_list", "terminal_read", "workflow_template_propose",
+    "session_goal", "skill_list", "skill_read", "terminal_read", "web_search", "workflow_template_propose",
   ];
 
-  it("holds back exactly the rare tools, each with a line and search words in both languages", async () => {
+  it("holds back exactly the catalog tools, each with a line and search words in both languages", async () => {
     const held = (await registeredBuiltins()).listAll().filter((tool) => tool.onDemand !== undefined);
     expect(held.map((tool) => tool.name).sort()).toEqual(HELD);
     for (const { name, onDemand } of held) {
@@ -229,19 +231,26 @@ describe("builtins on demand", () => {
     // The conversation loop also removes view_image on text-only routes.
     expect(registry.findByName("view_image")?.requiresImageInput).toBe(true);
     expect(first.map(({ name }) => name).sort()).toEqual([
-      "agent_spawn", "apply_patch", "ask_user_question", "bash", "bash_output", "call_tool", "copy_path", "delete_file",
-      "edit_file", "glob_files", "grep_files", "list_files", "memory_search", "memory_write", "move_file",
+      "agent_spawn", "apply_patch", "ask_user_question", "bash", "call_tool", "edit_file", "glob_files", "grep_files", "list_files", "move_file",
       ...(process.platform === "win32" ? ["powershell"] : []), "read_document", "read_file", "read_tool_result_chunk",
-      "session_tasks", "skill_load", "skill_read", "tool_search", "view_image", "web_fetch", "web_search", "write_file",
+      "session_tasks", "skill_load", "tool_search", "view_image", "web_fetch", "write_file",
     ]);
-    expect(first.find(({ name }) => name === "bash_output")?.description).toContain("bash_kill");
-    expect(first.find(({ name }) => name === "memory_search")?.description).toContain("memory_read");
-    const moved = ["bash_kill", "memory_read", "multi_edit", "request_plugin", "routine_schedule", "skill_list"];
-    const offered = registry.getToolCatalogForScope(scope);
-    for (const name of moved) expect(offered.some((entry) => entry.name === name), name).toBe(true);
-    for (const explicit of [{ holdBuiltins: false }, { loadedToolNames: new Set(moved) }]) {
-      const names = registry.getToolSchemasForScope({ ...scope, ...explicit }).map((entry) => entry.name);
-      expect(names).toEqual(expect.arrayContaining(moved));
+    const direct = registry.getToolSchemasForScope({ ...scope, holdBuiltins: false });
+    expect(direct.find(({ name }) => name === "bash_output")?.description).toContain("bash_kill");
+    expect(direct.find(({ name }) => name === "memory_search")?.description).toContain("memory_read");
+    const held = registry.getToolCatalogForScope(scope).map(({ name }) => name);
+    expect([...held].sort()).toEqual(HELD);
+    expect(held).toEqual(direct.filter(({ name }) => HELD.includes(name)).map(({ name }) => name));
+    expect(first).toEqual(direct.filter(({ name }) => !HELD.includes(name)));
+    expect(registry.getToolSchemasForScope({ ...scope, loadedToolNames: new Set(HELD) })).toEqual(direct);
+    for (const name of held) {
+      expect(registry.getHeldBackDefinition(name, scope), name).toEqual(direct.find((entry) => entry.name === name));
+    }
+    const local = { ...scope, includeEgress: false };
+    for (const name of ["web_search", "web_fetch"]) {
+      expect(registry.getToolSchemasForScope(local).map((entry) => entry.name)).not.toContain(name);
+      expect(registry.getToolCatalogForScope(local).map((entry) => entry.name)).not.toContain(name);
+      expect(registry.getHeldBackDefinition(name, local)).toBeUndefined();
     }
   });
 
@@ -250,6 +259,9 @@ describe("builtins on demand", () => {
     for (const name of HELD) expect(matchCatalog(name, catalog).map((entry) => entry.name)).toEqual([name]);
     for (const [words, name] of [
       ["차트로 그려서 보여줘", "render_html"], ["draw a chart", "render_html"], ["압축파일 풀어줘", "extract_archive"], ["unpacking an archive", "extract_archive"],
+      ["background command logs", "bash_output"], ["폴더 전체 복사", "copy_path"], ["파일 삭제", "delete_file"],
+      ["저장한 기억 검색", "memory_search"], ["remember my preference", "memory_write"], ["스킬 첨부 파일", "skill_read"],
+      ["최신 뉴스 검색", "web_search"],
       ["그 얘기는 잊어줘", "memory_delete"], ["reusable process", "workflow_template_propose"], ["확장 하나 만들어줘", "plugin_studio_draft"],
     ] as const) expect(matchCatalog(words, catalog)[0]?.name, words).toBe(name);
     for (const [words, name] of [
@@ -281,7 +293,9 @@ describe("builtins on demand", () => {
       patchLoopProvider({ vendor: "openai", async *streamTurn() { yield* rounds.shift() ?? []; } });
       const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registry }));
       await loop.runTurn("go", {}, undefined, userKeyboardTurn());
-      return loop.getHistory().getMessages().flatMap((row) => row.role === "tool_result" && row.toolUseId !== "look" ? [[row.isError === true, row.content]] : []);
+      const rows = loop.getHistory().getMessages();
+      expect(rows.some((row) => row.role === "tool_result" && row.toolUseId === "look" && !row.isError && row.content.includes(definitionStart(name))), name).toBe(true);
+      return rows.flatMap((row) => row.role === "tool_result" && row.toolUseId !== "look" ? [[row.isError === true, row.content]] : []);
     };
     for (const name of HELD) {
       const schema = registry.findByName(name)?.toJsonSchema() as { properties?: Record<string, { type?: string }>; required?: string[] };

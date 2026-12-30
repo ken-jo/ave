@@ -1,4 +1,5 @@
 import { createDynamicTool, type Tool, type ToolExecutionContext } from "./base.js";
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import type { MemoryManager, MemoryOriginV1 } from "../memory/memory-manager.js";
 import { t } from "../i18n/index.js";
 import { modelBoundCredentialKind } from "../shared/dlp.js";
@@ -69,6 +70,7 @@ export interface MemoryWriteToolDeps {
 export function createMemoryWriteTool(deps: MemoryWriteToolDeps): Tool {
   return createDynamicTool({
     name: "memory_write",
+    onDemand: onDemandBuiltins.memory_write(),
     description:
       "Save a durable fact to Ave's long-term memory. It is saved immediately and used in future prompts; " +
       "the user sees a notice and can undo it. It is scoped to the current project unless `scope` is \"global\", " +

@@ -4137,6 +4137,7 @@ export function createBashOutputTool(
 ): Tool {
   const tool = createDynamicTool({
     name: "bash_output",
+    onDemand: onDemandBuiltins.bash_output(),
     description:
       "Read output produced since your last check from a background shell started by `bash` " +
       "with run_in_background: true. Returns the new output plus the shell's status " +

@@ -106,6 +106,7 @@ function findVisible(store: MemoryRecallStore, id: string, ctx: ToolExecutionCon
 function createMemorySearchTool(deps: MemoryRecallToolDeps): Tool {
   return createDynamicTool({
     name: "memory_search",
+    onDemand: onDemandBuiltins.memory_search(),
     resultReadAsJson: true,
     description:
       "Search Ave's long-term memory for the current project (project memories plus global ones). " +

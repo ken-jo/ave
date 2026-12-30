@@ -1,4 +1,5 @@
 import { createDynamicTool, type Tool } from "./base.js";
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import type { SettingsService } from "../data/settings-store.js";
 import { t } from "../i18n/index.js";
 
@@ -60,6 +61,7 @@ export function createWebSearchTool(
 ): Tool {
   return createDynamicTool({
     name: "web_search",
+    onDemand: onDemandBuiltins.web_search(),
     resultReadAsJson: true,
     unattendedEffect: "unknown",
     description: t("be_tools.webSearchDescription"),

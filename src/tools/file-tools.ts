@@ -1847,6 +1847,7 @@ export class MoveFileTool extends FileTool<typeof MoveFileInputSchema> {
 
 export class CopyPathTool extends FileTool<typeof CopyPathInputSchema> {
   readonly name = "copy_path";
+  readonly onDemand = onDemandBuiltins.copy_path();
   readonly unattendedEffect = "safe";
   readonly description =
     "Copy a regular binary/text file or a complete directory tree to a new destination within admitted workspace roots. The destination parent must exist; existing destinations, links and special entries are rejected. Uses owner-only POSIX mode bits where supported and preserves the source owner's executable bit; does not copy ACLs. The destination may be visible during work; success means the complete copy finished.";
@@ -2015,6 +2016,7 @@ function fileTransferExecutionResult(result: TransferResult): ToolExecutionResul
 
 export class DeleteFileTool extends FileTool<typeof DeleteFileInputSchema> {
   readonly name = "delete_file";
+  readonly onDemand = onDemandBuiltins.delete_file();
   readonly unattendedEffect = "safe";
   readonly description = "Delete a regular file from the workspace.";
   readonly inputSchema = DeleteFileInputSchema;
