@@ -17,7 +17,6 @@ export const MAIN_BUNDLE_ROOT_FILES = Object.freeze([
   // process executes it (`spawnConfinedPluginChild` runs it directly; a module
   // buried inside main.js has no path to be run from). See build-main-esbuild.
   "plugin-child-main.js",
-  "preview-document-child-main.js",
   "memory-map-child.js",
   "transcript-index-worker.js",
   "memory-map-worker.js",
