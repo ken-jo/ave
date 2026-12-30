@@ -2,7 +2,9 @@
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, it, vi } from "vitest";
+import * as pathFacts from "../../shared/windows-boot-path-facts.js";
+import * as localFacts from "../../shared/windows-paths/local-facts.js";
 import { localDrive } from "../../__tests__/support/windows-drive-locality.js";
 import { takeWindowsHelperLaunches } from "../../__tests__/support/windows-helper-spawns.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -69,6 +71,33 @@ describe.runIf(process.platform === "win32")("pin facts within one decision", ()
     });
     expect(changed?.identity).not.toEqual(before?.identity);
     expect(changed?.identity).toEqual(read()?.identity);
+  });
+
+  it("rewalks stale parent metadata before shell approval without a second process", async () => {
+    const cwd = join(root, "parent-change");
+    mkdirSync(cwd);
+    const entry = inject("windowsPathFactsWorkerEntry");
+    expect(entry).toBeDefined();
+    const scope = pathFacts.withWindowsRuntimePathFacts;
+    const runtime = vi.spyOn(pathFacts, "withWindowsRuntimePathFacts").mockImplementation(check => scope(check, entry));
+    const facts = vi.spyOn(localFacts, "readLocalWindowsFacts");
+    try {
+      const lookup = () => admitWindowsLookupPaths([cwd], "pm-cwd-identity").get(cwd);
+      const expected = lookup()?.identity;
+      expect(expected).toBeTruthy();
+      const current = await withWindowsShellDirectory(cwd, () => {
+        writeFileSync(join(root, "new-sibling"), "");
+        pins();
+        facts.mockClear();
+        return lookup();
+      });
+      expect(current?.identity).toEqual(expected);
+      expect(facts.mock.calls.some(([, args]) => args.includes(cwd))).toBe(true);
+      expect(pins()).toBe(0);
+    } finally {
+      facts.mockRestore();
+      runtime.mockRestore();
+    }
   });
 
   it("does not bind a shell directory for an aborted request", async () => {
