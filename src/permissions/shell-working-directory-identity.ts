@@ -2,7 +2,10 @@ import type { TerminalTypeTarget } from "../core-protocol/messages.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { win32 } from "node:path";
-import { admitLocalPath, decisionMemo, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalPath, admitLocalRoute, decisionMemo, rethrowLocalityFailure, withLiveLookups, withLocalityDecision } from "../shared/local-path-io.js";
+import { checkWindowsPinDirectory } from "../shared/windows-boot-path-facts.js";
+import { acquireWindowsLaunchDirectory } from "../shared/windows-home-effect.js";
+import { isPlainWindowsStampPath } from "../shared/windows-paths/spelling.js";
 import { capturePosixDirectoryIdentity, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./directory-identity.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { inspectShellExecution, ShellExecutionError, type ShellExecutionFacts } from "../shared/shell-execution.js";
@@ -80,6 +83,25 @@ export function matchesShellWorkingDirectoryIdentity(
   cwd: string,
   expected: ShellWorkingDirectoryIdentity,
 ): boolean {
+  // The initial admission owns the expected object. Reopen the exact spelling from
+  // the drive root on the process owner. Aliases still need full lookup admission.
+  if (process.platform === "win32" && cwd === expected.realpath && isPlainWindowsStampPath(cwd)) {
+    try {
+      const current = checkWindowsPinDirectory(() => withLiveLookups(() => {
+        const route = admitLocalRoute(cwd);
+        if (route.followedLink || route.physical !== cwd) return undefined;
+        const key = `0x${expected.dev.toString(16).padStart(16, "0")}:0x${expected.ino.toString(16).padStart(32, "0")}`;
+        const directory = acquireWindowsLaunchDirectory(cwd, key);
+        if (!directory) return undefined;
+        try { return directory.matches(); }
+        finally { directory.close(); }
+      }));
+      if (current !== undefined) return current;
+    } catch (error) {
+      rethrowLocalityFailure(error);
+      return false;
+    }
+  }
   const actual = captureShellWorkingDirectoryIdentity(cwd);
   return actual !== undefined && sameShellWorkingDirectoryIdentity(actual, expected);
 }
