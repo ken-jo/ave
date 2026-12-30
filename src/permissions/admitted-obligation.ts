@@ -5,6 +5,7 @@ import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, decisionMemo, type LocalFilesystemFacts, localFs, withLiveLookups, withLocalityDecision } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-paths/path-kind-launcher.js";
 import { admitWindowsReparse, isWindowsPathFactsPathFailure, pinWindowsBootPaths, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { verifyBootPins } from "./windows-boot-pins.js";
 import { WINDOWS_COMMAND_LINE_LIMIT } from "../shared/windows-command-line.js";
 import { classifyWindowsSpelling, isPlainWindowsStampPath } from "../shared/windows-paths/spelling.js";
@@ -399,7 +400,9 @@ export { prepareObligationInventory as prepareSandboxDenies };
 export async function withWindowsShellDirectory<T>(cwd: string, read: () => T, signal?: AbortSignal): Promise<T> {
   if (!windowsObligationsApply()) return read();
   const commit = await prepareObligationInventory([lookupRequest([cwd], "pm-cwd-identity")], signal);
-  return commit(read);
+  // A parent can change while the inventory is in flight. Rewalk any rejected
+  // observation on the verified local reader before consuming the directory.
+  return withWindowsRuntimePathFacts(() => commit(read));
 }
 
 /**
