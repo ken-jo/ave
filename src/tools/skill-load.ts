@@ -8,10 +8,11 @@ import { SKILL_SELECTOR_ALLOWLIST, skillApprovalMaterial } from "../main/skill-s
 import { parsePluginSkillSelector } from "../shared/plugin-skill-selector.js";
 import { renderSkillReadResult, type SkillOverlay } from "../main/skill-overlay.js";
 import type { SkillApprovalsStore } from "../main/skill-approvals-store.js";
-import { admitApprovalAnswer, hostApprovalDenialReason, type AnsweredRecord, type ApprovalPort } from "../permissions/approval-gate.js";
+import { admitApprovalAnswer, hostApprovalDenialReason, isHostApprovalRejectedDecision, type AnsweredRecord, type ApprovalPort } from "../permissions/approval-gate.js";
 import { ApprovalPersistenceError } from "../permissions/approval-persistence-guard.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession, remoteControllerOriginOf } from "../shared/chat-origin.js";
-import { markHostRefusal } from "./host-refusal.js";
+import { NO_APPROVER_MESSAGE } from "../permissions/headless-decisions.js";
+import { markHostRefusal, UNANSWERED_ACTIVATION } from "./host-refusal.js";
 import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { mcpSkillSelector, parseMcpSkillSelector } from "../shared/mcp-skill-selector.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -196,6 +197,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
         if (admitted?.decision !== "allow" || (skill.mcpOwner && admitted.choice !== "allow-once")) {
           const reason = hostApprovalDenialReason(decision)
             ?? (admitted?.decision === "deny" ? "user denied skill load" : "approval rejected by host");
+          if (isHostApprovalRejectedDecision(decision) && reason === NO_APPROVER_MESSAGE) return UNANSWERED_ACTIVATION;
           return markHostRefusal({ output: JSON.stringify({ error: `${reason}: ${skill.name}` }), isError: true });
         }
         if (!invocationCurrent()) return interrupted();
