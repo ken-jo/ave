@@ -26,7 +26,7 @@ describe("core NDJSON transport", () => {
     const bytes = Buffer.from(text);
     for (const byte of bytes) source.write(Buffer.from([byte]));
     expect(receive).not.toHaveBeenCalled();
-    source.write("\n" + text + "\n");
+    source.write(`\n${text}\n`);
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(receive).toHaveBeenCalledTimes(2);
     expect(receive).toHaveBeenNthCalledWith(1, { kind: "notification", frame });
@@ -36,8 +36,8 @@ describe("core NDJSON transport", () => {
   it("writes exactly one LF and refuses a second frame injected into a string", () => {
     const { transport, sink } = pair();
     transport.send(text);
-    expect(sink.read().toString()).toBe(text + "\n");
-    expect(() => transport.send(text + "\n" + text)).toThrow(/frame-malformed/);
+    expect(sink.read().toString()).toBe(`${text}\n`);
+    expect(() => transport.send(`${text}\n${text}`)).toThrow(/frame-malformed/);
     expect(sink.readableLength).toBe(0);
     transport.close({ code: "closed", message: "done" });
   });
@@ -45,7 +45,7 @@ describe("core NDJSON transport", () => {
   it.each([
     ["empty frame", Buffer.from("\n")],
     ["broken UTF-8", Buffer.from([0xff, 10])],
-    ["carriage return", Buffer.from(text + "\r\n")],
+    ["carriage return", Buffer.from(`${text}\r\n`)],
     ["wrong direction", Buffer.from('{"jsonrpc":"2.0","method":"initialized","params":{}}\n')],
     ["truncated", Buffer.from(text)],
   ] as const)("closes once on %s", async (reason, bytes) => {

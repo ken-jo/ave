@@ -618,12 +618,12 @@ export class PythonRuntimeBootstrapper {
       let stderrBytes = 0;
       let stderrChunks = 0;
 
-      proc.stdout!.on("data", (chunk: Buffer) => {
+      proc.stdout?.on("data", (chunk: Buffer) => {
         const text = chunk.toString();
         stdout += text;
       });
 
-      proc.stderr!.on("data", (chunk: Buffer) => {
+      proc.stderr?.on("data", (chunk: Buffer) => {
         const text = chunk.toString();
         stderr = appendTail(stderr, text, UV_STDERR_TAIL_LIMIT_CHARS);
         stderrBytes += chunk.byteLength;
@@ -671,8 +671,8 @@ export class PythonRuntimeBootstrapper {
       let stdout = "";
       let stderr = "";
 
-      proc.stdout!.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
-      proc.stderr!.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+      proc.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+      proc.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
 
       proc.on("error", (err: NodeJS.ErrnoException) => {
         if (err.code === "ENOENT") {

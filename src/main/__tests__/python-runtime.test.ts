@@ -453,8 +453,8 @@ describe("PythonRuntimeBootstrapper", () => {
     const uvCall = mockedSpawn.mock.calls.find(
       ([, args]) => (args as string[]).includes("venv"),
     );
-    expect(uvCall).toBeDefined();
-    const uvEnv = (uvCall![2] as SpawnOptionsWithoutStdio).env!;
+    if (!uvCall) throw new Error("Missing uv process");
+    const uvEnv = (uvCall[2] as SpawnOptionsWithoutStdio).env!;
     expect(uvEnv.HTTP_PROXY).toBe("http://proxy.example.com:8080");
     expect(uvEnv.HTTPS_PROXY).toBe("http://proxy.example.com:8080");
     expect(uvEnv.NO_PROXY?.split(",")).toEqual(expect.arrayContaining(["astral.sh", "releases.astral.sh"]));
@@ -466,14 +466,14 @@ describe("PythonRuntimeBootstrapper", () => {
     const verifyCall = mockedSpawn.mock.calls.find(
       ([, args]) => (args as string[]).some((arg) => arg === "-c"),
     );
-    expect(verifyCall).toBeDefined();
-    const verifyEnv = (verifyCall![2] as SpawnOptionsWithoutStdio).env!;
+    if (!verifyCall) throw new Error("Missing Python verification");
+    const verifyEnv = (verifyCall[2] as SpawnOptionsWithoutStdio).env!;
     expect(verifyEnv.HTTP_PROXY).toBeUndefined();
     expect(verifyEnv.HTTPS_PROXY).toBeUndefined();
     expect(verifyEnv.UV_SYSTEM_CERTS).toBeUndefined();
     expect(verifyEnv.UV_CACHE_DIR).toBeUndefined();
     expect(verifyEnv.UV_LINK_MODE).toBeUndefined();
-    for (const spawnOptions of [uvCall![2], verifyCall![2]]) {
+    for (const spawnOptions of [uvCall[2], verifyCall[2]]) {
       expect(spawnOptions).toMatchObject({ windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       expect(spawnOptions?.detached).not.toBe(true);
     }

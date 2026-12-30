@@ -86,7 +86,7 @@ export class StdioTransport implements CoreTransport {
       this.close(lost);
       throw new CoreProtocolError("peer-lost", "Core output queue full");
     }
-    this.output.write(frame + "\n", "utf8");
+    this.output.write(`${frame}\n`, "utf8");
   }
 
   close(reason: CoreCloseReason): void {
