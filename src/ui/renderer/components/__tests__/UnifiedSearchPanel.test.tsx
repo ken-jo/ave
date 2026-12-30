@@ -105,7 +105,7 @@ describe("UnifiedSearchPanel", () => {
     expect(screen.getByText("핀")).toBeTruthy();
     expect(screen.queryByLabelText("날짜 선택")).toBeNull();
 
-    // Loading the memory catalog restarts the typing delay, so let it finish before the delay runs out.
+    // Conversation results can precede the debounced memory search.
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     expect(screen.getByText("루틴")).toBeTruthy();
@@ -295,6 +295,94 @@ describe("UnifiedSearchPanel", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("publishes the first conversation before the notes debounce and appends late notes below the focused result", async () => {
+    vi.useFakeTimers();
+    const props = defaultProps();
+    const index = deferred<string>();
+    vi.mocked(props.api.memoryGetIndex).mockResolvedValueOnce("").mockReturnValueOnce(index.promise);
+    vi.mocked(props.api.memorySearchSessions).mockResolvedValue([
+      { sessionId: "early", matchedMessage: "빠른 대화", timestamp: "2026-05-11T00:00:00.000Z" },
+    ]);
+    render(<UnifiedSearchPanel {...props} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(props.api.memorySearchEntries).not.toHaveBeenCalled();
+    const first = screen.getByText("빠른 대화").closest("button");
+    if (!first) throw new Error("Missing conversation result");
+    first.focus();
+    const results = within(screen.getByTestId("unified-search-results"));
+    const before = results.getAllByRole("button");
+    expect(screen.queryByText("검색 메모리")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(props.api.memorySearchEntries).toHaveBeenCalledOnce();
+    expect(screen.queryByText("검색 메모리")).toBeNull();
+    await act(async () => { index.resolve(""); });
+    expect(document.activeElement).toBe(first);
+    expect(results.getAllByRole("button")).toEqual([...before, screen.getByText("검색 메모리").closest("button")]);
+    expect(props.api.memorySearchSessions).toHaveBeenCalledOnce();
+  });
+
+  it("waits for IME commit and cancels pending work when closed", async () => {
+    vi.useFakeTimers();
+    const props = defaultProps({ query: "" });
+    const { rerender } = render(<UnifiedSearchPanel {...props} />);
+    const input = screen.getByTestId("unified-search-input");
+    fireEvent.compositionStart(input);
+    rerender(<UnifiedSearchPanel {...props} query="한ㄱ" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(props.api.memorySearchSessions).not.toHaveBeenCalled();
+    expect(props.api.memorySearchEntries).not.toHaveBeenCalled();
+    rerender(<UnifiedSearchPanel {...props} query="한국" />);
+    fireEvent.compositionEnd(input);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(props.api.memorySearchSessions).toHaveBeenCalledExactlyOnceWith("한국");
+    rerender(<UnifiedSearchPanel {...props} query="한국어" />);
+    rerender(<UnifiedSearchPanel {...props} query="한국어" open={false} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(props.api.memorySearchSessions).toHaveBeenCalledOnce();
+    expect(props.api.memorySearchEntries).not.toHaveBeenCalled();
+  });
+
+  it("withdraws old previews on a project change and ignores an obsolete reply after undo", async () => {
+    vi.useFakeTimers();
+    const props = defaultProps();
+    const late = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    const result = (matchedMessage: string) => [{ sessionId: "same", matchedMessage, timestamp: "2026-05-11T00:00:00.000Z" }];
+    vi.mocked(props.api.memorySearchSessions).mockResolvedValueOnce(result("처음 대화"))
+      .mockReturnValueOnce(late.promise).mockResolvedValueOnce(result("새로운 대화"));
+    const { rerender } = render(<UnifiedSearchPanel {...props} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(screen.getByText("처음 대화")).toBeTruthy();
+    const project = { projectRoot: "/other", projectName: "other" };
+    rerender(<UnifiedSearchPanel {...props} project={project} />);
+    expect(screen.queryByText("처음 대화")).toBeNull();
+    expect(screen.queryByText("검색 메모리")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(props.api.memorySearchSessions).toHaveBeenLastCalledWith(props.query, { ...project, includeUnscoped: false });
+    rerender(<UnifiedSearchPanel {...props} project={project} query="다른 검색" />);
+    rerender(<UnifiedSearchPanel {...props} project={project} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => { late.resolve(result("잘못된 대화")); });
+    expect(screen.getByText("새로운 대화")).toBeTruthy();
+    expect(screen.queryByText("잘못된 대화")).toBeNull();
+  });
+
+  it("removes the old catalog while the next project's empty search opens", async () => {
+    const props = defaultProps({ query: "" });
+    const { rerender } = render(<UnifiedSearchPanel {...props} />);
+    expect(await screen.findByText("대화 본문 검색")).toBeTruthy();
+    expect(screen.getByText("검색 메모리")).toBeTruthy();
+    const next = deferred<Awaited<ReturnType<AveApi["memoryListSessions"]>>>();
+    vi.mocked(props.api.memoryListSessions).mockReturnValue(next.promise);
+    rerender(<UnifiedSearchPanel {...props} project={{ projectRoot: "/next", projectName: "next" }} />);
+    expect(screen.queryByText("대화 본문 검색")).toBeNull();
+    expect(screen.queryByText("검색 메모리")).toBeNull();
+    rerender(<UnifiedSearchPanel {...props} />);
+    expect(screen.queryByText("대화 본문 검색")).toBeNull();
+    expect(screen.queryByText("검색 메모리")).toBeNull();
+    await act(async () => { next.resolve([]); });
+    expect(screen.queryByText("대화 본문 검색")).toBeNull();
   });
 
   it("adds late conversations below everything else, keeping the focused result and its place", async () => {

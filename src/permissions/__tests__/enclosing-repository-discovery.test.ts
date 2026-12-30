@@ -1,4 +1,4 @@
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,14 +11,17 @@ vi.mock("../../shared/verified-executable.js", () => ({
   resolveVerifiedExecutable: () => ({ executable: "git" }),
 }));
 vi.mock("../../shared/host-git-probe.js", () => ({ runGitProbeAsync: vi.fn() }));
-vi.mock("../../shared/windows-path-facts.js", async original => ({
-  ...await original<typeof import("../../shared/windows-path-facts.js")>(),
-  readWindowsDacls: (paths: string[]) => paths.map(path => ({
-    exists: true, canonical: path, attributes: 0, reparseTag: 0, ancestors: [],
-    volumeSerial: "1", fileId: statSync(path, { bigint: true }).ino.toString(),
+vi.mock("../../shared/windows-path-facts.js", async original => {
+  const { windowsHandleMetadata } = await import("../../shared/verified-file-identity.js");
+  const owned = (paths: string[]) => paths.map(path => ({
+    exists: true, canonical: path, ...windowsHandleMetadata(path, true), reparseTag: 0, ancestors: [],
     currentUserSid: "owner", dacl: { owner: "owner" },
-  })),
-}));
+  }));
+  return {
+    ...await original<typeof import("../../shared/windows-path-facts.js")>(),
+    readWindowsDacls: owned, readWindowsBootDacls: async (paths: string[]) => owned(paths),
+  };
+});
 
 it.runIf(process.platform === "win32").each(["foreign", "linked", "wrong linked backlink", "submodule", "wrong submodule backlink"] as const)(
   "checks metadata association for a %s gitfile", async mode => {
@@ -113,6 +116,18 @@ describe.runIf(process.platform === "win32")("an ordinary repository above the p
   });
 
   const discover = (signal?: AbortSignal, cwd = project) => discoverEnclosingRepository(project, cwd, signal, reason => refusals.push(reason));
+
+  it.each(["cancel", "setting", "layout", "owner clock"])("rejects a change in %s while reading owners before any Git probe", async kind => {
+    const controller = new AbortController();
+    const pending = discover(controller.signal);
+    if (kind === "cancel") controller.abort();
+    if (kind === "setting") configureEnclosingRepository(() => false);
+    if (kind === "layout") mkdirSync(join(project, ".git"));
+    if (kind === "owner clock") writeFileSync(join(gitdir, "new-entry"), "changed");
+    expect(await pending).toBeUndefined();
+    expect(runGitProbeAsync).not.toHaveBeenCalled();
+    expect(refusals).toHaveLength(1);
+  });
 
   it("grants it, and withdraws the grant when its configuration changes before launch", async () => {
     const grant = await discover();

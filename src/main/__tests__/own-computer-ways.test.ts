@@ -76,7 +76,7 @@ const hostOf = (computerName: string, start?: OwnComputerTunnelHost["start"]): O
 /** Takes one job at a time, which runs until the test ends. */
 async function createOffice() {
   const kept = new Map<string, string>();
-  const secrets: SecretStore = { read: (key) => kept.get(key) ?? null, write: (key, value) => { kept.set(key, value); } };
+  const secrets: SecretStore = { read: (key) => kept.get(key) ?? null, write: async (key, value, validate, committed) => { validate?.(); kept.set(key, value); committed?.(); } };
   const tunnel = createOwnComputerTunnel({ host: hostOf("office"), secrets: async () => secrets, folders: () => [FOLDER], changed: () => undefined });
   const taken: OwnComputerJob[] = [];
   const jobs = {
@@ -112,7 +112,7 @@ async function createLaptop(tunnelHost = hostOf("laptop", async () => ({ publicB
     "given-work.json": { version: 1, workers: [{ computerId: desk, name: "office", folders: [{ id: FOLDER.id, name: FOLDER.name }] }], jobs: [] },
   };
   for (const [name, content] of Object.entries(files)) writeFileSync(join(folder, name), JSON.stringify(content));
-  (await createHostSecretStore(encryption)).write("own-computer-keys-v1", JSON.stringify({ [desk]: Buffer.alloc(32, 7).toString("base64url") }));
+  await (await createHostSecretStore(encryption)).write("own-computer-keys-v1", JSON.stringify({ [desk]: Buffer.alloc(32, 7).toString("base64url") }));
   const authorizer = { currentOwnerLogin: () => null, actorIdFor: () => "", probeOwnerIdentity: async () => null, subscribe: () => () => undefined };
   const computers = await createOwnComputers({
     authorizer: authorizer as unknown as NonNullable<Parameters<typeof createOwnComputers>[0]["authorizer"]>,
@@ -174,7 +174,7 @@ describe("one computer over both ways", () => {
 
   it.each(["answers", "had cut this computer off before"])("loses its ngrok entry when this side gives the permission up and the other %s", async (then) => {
     const { office, laptop, overNgrok } = await connected();
-    if (then !== "answers") expect(office.tunnel.cut(office.tunnel.state().incoming[0]?.id ?? "")).toBe(true);
+    if (then !== "answers") expect(await office.tunnel.cut(office.tunnel.state().incoming[0]?.id ?? "")).toBe(true);
     await expect(laptop.given.leave(overNgrok)).resolves.toBe(true);
     const { outgoing, workers } = await laptop.snapshot();
     expect(outgoing.map(({ id }) => id)).toEqual([laptop.desk]);
@@ -322,7 +322,7 @@ describe("one computer over both ways", () => {
       const { office, laptop, overNgrok, give } = await connected();
       const [before] = office.tunnel.state().incoming;
       assert(before);
-      expect(office.tunnel.noticed(before.id)).toBe(true);
+      expect(await office.tunnel.noticed(before.id)).toBe(true);
       await office.tunnel.close();
       await give(overNgrok);
       await give(overNgrok);
@@ -363,7 +363,7 @@ describe("one computer over both ways", () => {
       const kept = new Map<string, string>();
       const stranger = createOwnComputerTunnel({
         host: hostOf("laptop", () => Promise.reject(new Error("not opened"))), folders: () => [], changed: () => undefined,
-        secrets: async () => ({ read: (name) => kept.get(name) ?? null, write: (name, value) => { kept.set(name, value); } }),
+        secrets: async () => ({ read: (name) => kept.get(name) ?? null, write: async (name, value, validate, committed) => { validate?.(); kept.set(name, value); committed?.(); } }),
         post: overTunnel,
       });
       await expect(stranger.connect(renewalOf(office))).resolves.toBe("refused");

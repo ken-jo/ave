@@ -28,6 +28,7 @@ import {
   writeFileAtomic,
   writeUtf8FileAtomic,
   writeUtf8FileAtomicSync,
+  writeUtf8FileAtomicWithRetry,
 } from "../atomic-file.js";
 import {
   BACKGROUND_ATTEMPTS,
@@ -115,6 +116,68 @@ it.runIf(process.platform === "win32")("keeps a different file substituted for t
   expect(committed).toMatchObject({ code: "ATOMIC_FILE_STAGE_CLEANUP_FAILED" });
   expect(readFileSync(target, "utf8")).toBe("Published bytes");
   expect(readFileSync(stagePath, "utf8")).toBe("Other writer's file");
+});
+
+describe("asynchronous write evidence", () => {
+  afterEach(() => setAtomicWriteGuard(undefined));
+
+  it.each([true, false])("settles the ticket after staged evidence and publication (%s)", async (allowed) => {
+    const path = join(dir, "guarded.txt");
+    writeFileSync(path, "old");
+    const events: string[] = [];
+    const delayed = async (name: string) => {
+      await Promise.resolve();
+      events.push(name);
+    };
+    setAtomicWriteGuard(() => { throw new Error("sync guard unexpectedly selected"); }, undefined, async () => {
+      await delayed("intent");
+      return { committed: () => delayed("committed"), failed: () => delayed("failed") };
+    });
+    const pending = replaceUtf8FileAtomicIf(path, "new", () => {
+      events.push("check");
+      return allowed;
+    }, undefined, async (_identity, stage, beforeDiscard) => {
+      expect(readFileSync(stage, "utf8")).toBe("new");
+      beforeDiscard(() => delayed("discard"));
+      await delayed("evidence");
+    }, () => { events.push("publish"); });
+    expect(events).toEqual([]);
+    expect(readdirSync(dir)).toEqual(["guarded.txt"]);
+    await expect(pending).resolves.toBe(allowed);
+    expect(events).toEqual(["intent", "evidence", "check", ...(allowed ? ["publish", "committed"] : ["discard", "failed"])]);
+    expect(readFileSync(path, "utf8")).toBe(allowed ? "new" : "old");
+    expect(readdirSync(dir)).toEqual(["guarded.txt"]);
+  });
+
+  it("withdraws staged evidence without removing a substituted candidate after an asynchronous hook", async () => {
+    const path = join(dir, "guarded.txt");
+    writeFileSync(path, "old");
+    const discard = vi.fn(async () => {});
+    let staged = "";
+    await expect(replaceUtf8FileAtomicIf(path, "new", () => true, undefined, async (_identity, stage, beforeDiscard) => {
+      staged = stage;
+      beforeDiscard(discard);
+      await Promise.resolve();
+      renameSync(stage, join(dir, "other.txt"));
+      writeFileSync(stage, "new");
+    })).rejects.toThrow("stage changed");
+    expect(discard).toHaveBeenCalledOnce();
+    expect(readFileSync(path, "utf8")).toBe("old");
+    expect(readFileSync(staged, "utf8")).toBe("new");
+  });
+
+  it("leaves the original and stage intact when evidence rollback fails", async () => {
+    const path = join(dir, "guarded.txt");
+    writeFileSync(path, "old");
+    const error = Object.assign(new Error("cannot withdraw evidence"), { code: "ENOENT" });
+    let staged = "";
+    await expect(replaceUtf8FileAtomicIf(path, "new", () => false, undefined, (_identity, stage, beforeDiscard) => {
+      staged = stage;
+      beforeDiscard(() => Promise.reject(error));
+    })).rejects.toBe(error);
+    expect(readFileSync(path, "utf8")).toBe("old");
+    expect(readFileSync(staged, "utf8")).toBe("new");
+  });
 });
 
 describe.runIf(process.platform === "win32")("cooperative guarded writes", () => {
@@ -224,10 +287,6 @@ it("refuses a guarded atomic write when authority expires between replacement at
   attempt.mockImplementationOnce(() => {
     throw Object.assign(new Error("Locked"), { code: "EACCES" });
   });
-  const wait = vi.spyOn(Atomics, "wait").mockImplementationOnce(() => {
-    current = false;
-    return "timed-out";
-  });
   vi.doMock("node:process", async original => ({
     ...await original<typeof import("node:process")>(),
     platform: "win32",
@@ -235,16 +294,16 @@ it("refuses a guarded atomic write when authority expires between replacement at
   vi.resetModules();
   staging.beforeRename = attempt;
   try {
-    const { replaceUtf8FileAtomicSyncIf: guardedReplace } = await import("../atomic-file.js");
-    expect(guardedReplace(target, "new", () => current)).toBe(false);
-    expect(wait).toHaveBeenCalledOnce();
+    const { replaceUtf8FileAtomicIf: guardedReplace } = await import("../atomic-file.js");
+    const pending = guardedReplace(target, "new", () => current);
+    current = false;
+    await expect(pending).resolves.toBe(false);
     expect(attempt).toHaveBeenCalledOnce();
     expect(readFileSync(target, "utf8")).toBe("old");
     expect(readdirSync(dir)).toEqual(["guarded.txt"]);
   } finally {
     vi.doUnmock("node:process");
     vi.resetModules();
-    wait.mockRestore();
   }
 });
 
@@ -391,7 +450,7 @@ describe("replaceStagedFile", () => {
     expect(readFileSync(target, "utf8")).toBe("old");
   });
 
-  it("revalidates authority before every replacement attempt after transient contention", () => {
+  it("revalidates authority before every replacement attempt after transient contention", async () => {
     const source = join(dir, "staged.tmp");
     const target = join(dir, "document.txt");
     writeFileSync(source, "new");
@@ -399,7 +458,7 @@ describe("replaceStagedFile", () => {
     const events: string[] = [];
     let attempts = 0;
 
-    replaceStagedFile(source, target, {
+    await replaceStagedFileAsync(source, target, {
       platform: "win32",
       rename(from, to) {
         attempts += 1;
@@ -407,14 +466,14 @@ describe("replaceStagedFile", () => {
         if (attempts < 3) throw Object.assign(new Error("Locked"), { code: "EACCES" });
         renameSync(from, to);
       },
-      wait: () => { events.push("wait"); },
+
     }, () => { events.push("guard"); });
 
-    expect(events).toEqual(["guard", "rename", "wait", "guard", "rename", "wait", "guard", "rename"]);
+    expect(events).toEqual(["guard", "rename", "guard", "rename", "guard", "rename"]);
     expect(readFileSync(target, "utf8")).toBe("new");
   });
 
-  it("aborts an authority failure after a retry delay even when its error resembles a file lock", () => {
+  it("aborts an authority failure after a retry delay even when its error resembles a file lock", async () => {
     const source = join(dir, "staged.tmp");
     const target = join(dir, "document.txt");
     writeFileSync(source, "new");
@@ -422,15 +481,14 @@ describe("replaceStagedFile", () => {
     let authorized = true;
     const denied = Object.assign(new Error("Authority expired"), { code: "EACCES" });
     const rename = vi.fn(() => { throw Object.assign(new Error("Locked"), { code: "EACCES" }); });
-    const wait = vi.fn(() => { authorized = false; });
+
     const beforeRename = vi.fn(() => { if (!authorized) throw denied; });
 
-    expect(() => replaceStagedFile(source, target, {
-      platform: "win32", rename, wait,
-    }, beforeRename)).toThrow(denied);
+    const pending = replaceStagedFileAsync(source, target, { platform: "win32", rename }, beforeRename);
+    authorized = false;
+    await expect(pending).rejects.toBe(denied);
     expect(beforeRename).toHaveBeenCalledTimes(2);
     expect(rename).toHaveBeenCalledTimes(1);
-    expect(wait).toHaveBeenCalledTimes(1);
     expect(readFileSync(source, "utf8")).toBe("new");
     expect(readFileSync(target, "utf8")).toBe("old");
   });
@@ -585,38 +643,20 @@ describe("writeUtf8FileAtomicSync", () => {
     expect(isCommittedAtomicWriteError(new Error("x"))).toBe(false);
   });
 
-  it("retries transient Windows replacement failures and commits whole bytes", () => {
+  it.runIf(process.platform === "win32")("retries transient Windows replacement failures and commits whole bytes", async () => {
     const target = join(dir, "windows.json");
     writeFileSync(target, "old", "utf8");
     let attempts = 0;
-    const waits: number[] = [];
-    const writeWithRuntime = writeUtf8FileAtomicSync as unknown as (
-      path: string,
-      content: string,
-      mode: number | undefined,
-      runtime: { platform: NodeJS.Platform; open(path: string): number; fsync(fd: number): void; close(fd: number): void; rename(from: string, to: string): void; wait(ms: number): void },
-    ) => void;
-
-    writeWithRuntime(target, "new", undefined, {
-      platform: "win32",
-      open: () => 0,
-      fsync: () => undefined,
-      close: () => undefined,
-      rename: (from, to) => {
-        attempts += 1;
-        if (attempts < 3) throw Object.assign(new Error("transient"), { code: "EACCES" });
-        renameSync(from, to);
-      },
-      wait: (ms) => waits.push(ms),
-    });
-
+    staging.beforeRename = () => {
+      if (++attempts < 3) throw Object.assign(new Error("transient"), { code: "EACCES" });
+    };
+    await writeUtf8FileAtomicWithRetry(target, "new");
     expect(attempts).toBe(3);
-    expect(waits).toEqual([transientFsLockDelayMs(1), transientFsLockDelayMs(2)]);
     expect(readFileSync(target, "utf8")).toBe("new");
     expect(readdirSync(dir)).toEqual(["windows.json"]);
   });
 
-  it.each(["EPERM", "EACCES"])("preserves the Windows target after persistent %s", (code) => {
+  it.each(["EPERM", "EACCES"])("fails a terminal sync write immediately on %s and preserves the Windows target", (code) => {
     const target = join(dir, "windows.json");
     writeFileSync(target, "old", "utf8");
     let attempts = 0;
@@ -624,7 +664,7 @@ describe("writeUtf8FileAtomicSync", () => {
       path: string,
       content: string,
       mode: number | undefined,
-      runtime: { platform: NodeJS.Platform; open(path: string): number; fsync(fd: number): void; close(fd: number): void; rename(from: string, to: string): void; wait(ms: number): void },
+      runtime: { platform: NodeJS.Platform; open(path: string): number; fsync(fd: number): void; close(fd: number): void; rename(from: string, to: string): void },
     ) => void;
 
     expect(() => writeWithRuntime(target, "new", undefined, {
@@ -636,36 +676,32 @@ describe("writeUtf8FileAtomicSync", () => {
         attempts += 1;
         throw Object.assign(new Error("persistent"), { code });
       },
-      wait: () => undefined,
     })).toThrow("persistent");
-    expect(attempts).toBe(SYNC_UI_BLOCKING_ATTEMPTS);
+    expect(attempts).toBe(1);
     expect(readFileSync(target, "utf8")).toBe("old");
     expect(readdirSync(dir)).toEqual(["windows.json"]);
   });
 
-  it("takes its curve and budget from the shared policy, and so does the async ladder", async () => {
-    // Sync and async retries must use the same curve with separate budgets; only synchronous waits block the UI.
-    const target = join(dir, "windows.json");
-    writeFileSync(target, "old", "utf8");
-    const syncWaits: number[] = [];
-    const writeWithRuntime = writeUtf8FileAtomicSync as unknown as (
-      path: string,
-      content: string,
-      mode: number | undefined,
-      runtime: { platform: NodeJS.Platform; open(path: string): number; fsync(fd: number): void; close(fd: number): void; rename(from: string, to: string): void; wait(ms: number): void },
-    ) => void;
-
-    expect(() => writeWithRuntime(target, "new", undefined, {
-      platform: "win32",
-      open: () => 0,
-      fsync: () => undefined,
-      close: () => undefined,
-      rename: () => {
-        throw Object.assign(new Error("locked"), { code: "EBUSY" });
-      },
-      wait: (ms) => syncWaits.push(ms),
-    })).toThrow("locked");
-
+  it("keeps the interactive and background retry curves while yielding between attempts", async () => {
+    const interactiveWaits: number[] = [];
+    vi.useFakeTimers();
+    try {
+      let previous = Date.now();
+      const pending = replaceStagedFileAsync("stage", "destination", {
+        platform: "win32",
+        rename: () => {
+          const now = Date.now();
+          if (now !== previous) interactiveWaits.push(now - previous);
+          previous = now;
+          throw Object.assign(new Error("locked"), { code: "EBUSY" });
+        },
+      });
+      const failed = expect(pending).rejects.toThrow("locked");
+      await vi.runAllTimersAsync();
+      await failed;
+    } finally {
+      vi.useRealTimers();
+    }
     const asyncWaits: number[] = [];
     await expect(
       retryOnTransientFsLock(
@@ -679,17 +715,17 @@ describe("writeUtf8FileAtomicSync", () => {
     const curveOver = (attempts: number) =>
       Array.from({ length: attempts - 1 }, (_, i) => transientFsLockDelayMs(i + 1));
 
-    expect(syncWaits).toEqual(curveOver(SYNC_UI_BLOCKING_ATTEMPTS));
+    expect(interactiveWaits).toEqual(curveOver(SYNC_UI_BLOCKING_ATTEMPTS));
     expect(asyncWaits).toEqual(curveOver(BACKGROUND_ATTEMPTS));
 
-    const syncTotal = syncWaits.reduce((sum, ms) => sum + ms, 0);
+    const syncTotal = interactiveWaits.reduce((sum, ms) => sum + ms, 0);
     const asyncTotal = asyncWaits.reduce((sum, ms) => sum + ms, 0);
     expect(syncTotal).toBe(SYNC_UI_BLOCKING_BUDGET_MS);
     expect(asyncTotal).toBe(BACKGROUND_BUDGET_MS);
 
     // Settings lock contention can outlive lock release; a failed replacement must not silently discard granted permissions.
     expect(syncTotal).toBeGreaterThanOrEqual(1000);
-    // Keep synchronous retries well below the OS unresponsive-window threshold.
+    // Preserve the bounded time users already wait for a locked file.
     expect(syncTotal).toBeLessThanOrEqual(1200);
     expect(syncTotal).toBeLessThan(asyncTotal);
   });

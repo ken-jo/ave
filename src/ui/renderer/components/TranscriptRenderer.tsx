@@ -209,7 +209,15 @@ interface TurnTools {
 
 // A later turn can attach a review to an earlier call or navigate a page opened there.
 function sameTurnTools(turn: TranscriptTurn, before: TurnTools, after: TurnTools) {
-  return before === after || turn.entries.every(entry => {
+  if (before === after) return true;
+  if (
+    before.reviews.size === 0 && after.reviews.size === 0
+    && before.attached.size === 0 && after.attached.size === 0
+    && before.pageTrail.size === 0 && after.pageTrail.size === 0
+  ) {
+    return true;
+  }
+  return turn.entries.every(entry => {
     if (entry.kind === "permission_review") {
       return before.attached.has(entry) === after.attached.has(entry);
     }
@@ -421,20 +429,22 @@ function useTranscriptState({
       groups.set(entry.groupId, entry);
       byCall.set(entry.toolUseId, groups);
     }
-    for (const group of toolEntries) {
-      if (group.kind !== "tool_group") continue;
-      for (const { toolUseId, sourceGroupId } of group.tools) {
-        const candidates = byCall.get(toolUseId);
-        if (!candidates) continue;
-        // A replay without a verified source needs a unique call across all turns.
-        const address = sourceGroupId ?? (group.groupIds.length > 1 ? undefined : group.groupId);
-        const exact = address ? candidates.get(address) : undefined;
-        const review = exact ?? (callCounts.get(toolUseId) === 1 ? candidates.get("") : undefined);
-        if (!review) continue;
-        attached.add(review);
-        const calls = reviews.get(group) ?? new Map<string, PermissionReviewEntry>();
-        calls.set(toolUseId, review);
-        reviews.set(group, calls);
+    if (byCall.size > 0) {
+      for (const group of toolEntries) {
+        if (group.kind !== "tool_group") continue;
+        for (const { toolUseId, sourceGroupId } of group.tools) {
+          const candidates = byCall.get(toolUseId);
+          if (!candidates) continue;
+          // A replay without a verified source needs a unique call across all turns.
+          const address = sourceGroupId ?? (group.groupIds.length > 1 ? undefined : group.groupId);
+          const exact = address ? candidates.get(address) : undefined;
+          const review = exact ?? (callCounts.get(toolUseId) === 1 ? candidates.get("") : undefined);
+          if (!review) continue;
+          attached.add(review);
+          const calls = reviews.get(group) ?? new Map<string, PermissionReviewEntry>();
+          calls.set(toolUseId, review);
+          reviews.set(group, calls);
+        }
       }
     }
     return { reviews, attached, callCounts, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
@@ -442,7 +452,10 @@ function useTranscriptState({
   const sandboxModesByToolUseId = useMemo(() => toolSandboxModes(terminalObservation.commands), [terminalObservation.commands]);
 
   // Retry is unavailable while streaming, so steering cannot affect a live row.
-  const hasSteering = !streaming && entries.some(entry => entry.kind === "user" && entry.steering);
+  const hasSteering = useMemo(
+    () => !streaming && entries.some(entry => entry.kind === "user" && entry.steering),
+    [entries, streaming],
+  );
   const hasAfterUserMessage = !!renderAfterUserMessage;
   // Cached row handlers must only close over the row and these display bindings.
   // Capturing this render scope would retain entire replaced transcript windows.
@@ -503,6 +516,7 @@ function renderTurn({
   // and a filtered group can disappear without reparenting any surviving row.
   const rendered: React.ReactElement[] = [];
   const pushTerminalCommands = (groups: ChatEntry[], key: string): void => {
+    if (terminalObservation.commands.length === 0) return;
     const toolIds = new Set(groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []) : []));
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
     if (commands.length > 0) rendered.push(<TerminalObservationCommands view={view} key={key} observation={terminalObservation} commands={commands} />);
@@ -984,36 +998,28 @@ function renderTurn({
         // this group renders. In particular, a permission review attached to a
         // tool row must not be counted once here and again inside that tool.
         const fallbackStepCount = groupEntries.length;
-        const turnEntries = activeEntries.slice(1);
-        const transcriptSummary = turnEntries.find(
-          (candidate): candidate is Extract<ChatEntry, { kind: "turn_summary" }> =>
-            candidate.kind === "turn_summary",
-        );
         // The map is the normal main/side surface path. Falling back to the carried entry keeps direct read-only transcript
         // consumers from mistaking an incomplete summary for a completed turn.
-        const groupSummary = summary ?? transcriptSummary;
         // A summary carries usage totals, but an error/interrupt can still settle the renderer after it. Do not turn that terminal
         // state into a successful-looking completion label.
-        const hasTerminalFailure = turnEntries.some(
-          (candidate) =>
-            candidate.kind === "assistant" &&
-            (
+        let transcriptSummary: Extract<ChatEntry, { kind: "turn_summary" }> | undefined;
+        let hasTerminalFailure = false;
+        let hasCleanFinalResponse = false;
+        for (let k = 1; k < activeEntries.length; k++) {
+          const candidate = activeEntries[k];
+          if (!candidate) continue;
+          if (summary === undefined && transcriptSummary === undefined && candidate.kind === "turn_summary") {
+            transcriptSummary = candidate;
+          } else if (candidate.kind === "assistant") {
+            const isTerminal =
               candidate.terminalError === true ||
               candidate.systemNotice !== undefined ||
-              candidate.interrupted === true
-            ),
-        );
-        const hasCleanFinalResponse = turnEntries.some(
-          (candidate, offset) => {
-            return (
-              candidate.kind === "assistant" &&
-              entryClassMap.get(1 + offset) === "final" &&
-              candidate.terminalError !== true &&
-              candidate.systemNotice === undefined &&
-              candidate.interrupted !== true
-            );
-          },
-        );
+              candidate.interrupted === true;
+            if (isTerminal) hasTerminalFailure = true;
+            else if (entryClassMap.get(k) === "final") hasCleanFinalResponse = true;
+          }
+        }
+        const groupSummary = summary ?? transcriptSummary;
         const groupHasCurrentSearchMatch =
           currentMatch !== undefined && groupEntries.some((groupEntry) => groupEntry.idx === currentMatch);
         const groupSearchRevision = groupEntries

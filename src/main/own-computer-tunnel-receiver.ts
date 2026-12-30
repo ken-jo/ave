@@ -39,8 +39,8 @@ export interface TunnelReceiver {
   newKey(folderIds: readonly string[] | null): string | null;
   key(): { readonly text: string; readonly expiresAt: number; readonly isRenewal: boolean } | null;
   dropKey(): void;
-  pair(message: Buffer): Buffer | null;
-  startSession(message: Buffer): Buffer | null;
+  pair(message: Buffer): Promise<Buffer | null>;
+  startSession(message: Buffer): Promise<Buffer | null>;
   request(message: Buffer): Promise<Buffer | null>;
   /** What a computer may use now, for work that outlives its request; null once that ended. */
   peer(id: string): PairedPeer | null;
@@ -48,8 +48,8 @@ export interface TunnelReceiver {
   peers(): readonly IncomingTunnelPeer[];
   /** Those of them that know only another address than the one of now. */
   moved(): readonly IncomingTunnelPeer[];
-  noticed(id: string): boolean;
-  cut(id: string, reason: "here" | "there" | "expired"): boolean;
+  noticed(id: string): Promise<boolean>;
+  cut(id: string, reason: "here" | "there" | "expired"): false | Promise<true>;
   /** Ends the key and every session; the pairings stay. */
   close(): void;
 }
@@ -85,17 +85,18 @@ export function createTunnelReceiver({ store, origin, folders, computerName, ans
     if (!peer) return false;
     endSessions(id);
     try {
-      store.remove(id);
+      return store.remove(id).then(() => true as const);
     } finally {
       log.info({ computer: peer.name, reason }, "own computer cut off from the tunnel");
       changed();
     }
-    return true;
   };
+  const expired = (peer: IncomingTunnelPeer) => now() - peer.lastUsedAt >= OWN_COMPUTER_UNUSED_LIMIT_MS;
   const current = (matches: (peer: IncomingTunnelPeer) => boolean): IncomingTunnelPeer | undefined => {
     const peer = incoming().find(matches);
-    if (peer === undefined || now() - peer.lastUsedAt < OWN_COMPUTER_UNUSED_LIMIT_MS) return peer;
-    cut(peer.id, "expired");
+    if (peer === undefined || !expired(peer)) return peer;
+    const removal = cut(peer.id, "expired");
+    if (removal) void removal.catch((err) => log.error({ err }, "expired computer removal was not saved"));
     return undefined;
   };
   /** The projects in Ave now: none while their list cannot be read. */
@@ -122,8 +123,10 @@ export function createTunnelReceiver({ store, origin, folders, computerName, ans
     const address = origin() ?? peer.origin;
     if (at - peer.lastUsedAt < LAST_USE_SAVE_MS && address === peer.origin) return;
     const wasMoved = isMoved(peer);
-    store.change({ incoming: incoming().map((entry) => entry.id === peer.id ? { ...entry, lastUsedAt: at, origin: address } : entry) });
-    if (wasMoved) changed();
+    const since = opening;
+    return store.change(({ incoming }) => ({
+      incoming: incoming.map((entry) => entry === peer ? { ...entry, lastUsedAt: at, origin: address } : entry),
+    }), () => opening === since && incoming().includes(peer) && !expired(peer)).then(() => { if (wasMoved) changed(); });
   };
 
   return {
@@ -146,7 +149,7 @@ export function createTunnelReceiver({ store, origin, folders, computerName, ans
       changed();
     },
 
-    pair(message) {
+    async pair(message) {
       const key = liveKey();
       if (key === null) return null;
       const attempt = refusedAsNull(() => answerTunnelPairing(key.psk, message));
@@ -174,7 +177,10 @@ export function createTunnelReceiver({ store, origin, folders, computerName, ans
       };
       try {
         const reply = attempt.answer({ publicKey: own, name: computerName, id: peer.id });
-        store.change({ incoming: [...incoming().filter((entry) => entry.publicKey !== publicKey), peer] });
+        const since = opening;
+        await store.change(({ incoming }) => ({ incoming: [...incoming.filter((entry) => entry.publicKey !== publicKey), peer] }),
+          () => opening === since && now() < key.expiresAt && (origin() ?? undefined) === peer.origin
+            && incoming().find((entry) => entry.publicKey === publicKey) === before);
         endSessions(peer.id);
         log.info({ computer: name }, "own computer paired through the tunnel");
         return reply;
@@ -186,10 +192,14 @@ export function createTunnelReceiver({ store, origin, folders, computerName, ans
       }
     },
 
-    startSession(message) {
+    async startSession(message) {
       const attempt = refusedAsNull(() => answerTunnelSession(store.identity(), message));
-      const peer = attempt && current(({ publicKey }) => publicKey === attempt.peerKey);
+      const peer = attempt && incoming().find(({ publicKey }) => publicKey === attempt.peerKey);
       if (!peer) return null;
+      if (expired(peer)) {
+        await cut(peer.id, "expired");
+        return null;
+      }
       const accepted = refusedAsNull(() => attempt.accept());
       if (accepted === null) return null;
       // Two at most for each computer: the one in use, and the newest start that proved nothing yet.
@@ -201,7 +211,7 @@ export function createTunnelReceiver({ store, origin, folders, computerName, ans
     async request(message) {
       const id = tunnelSessionIdOf(message);
       const live = id === null ? undefined : sessions.get(id);
-      if (live === undefined || live.expiresAt <= now()) return null;
+      if (id === null || live === undefined || live.expiresAt <= now()) return null;
       const opened = refusedAsNull(() => live.session.open(message));
       if (opened === null) return null;
       const { peerId } = live;
@@ -211,14 +221,16 @@ export function createTunnelReceiver({ store, origin, folders, computerName, ans
         live.isProven = true;
         endSessions(peerId, (other) => other !== live && other.isProven);
       }
-      refusedAsNull(() => used(peer));
-
       const from = permitted(peer);
       const { request } = opened;
       if (request.path === "/peers/leave") {
         const reply = opened.answer({ status: 200, body: {} });
-        refusedAsNull(() => cut(peerId, "there"));
-        return reply;
+        return await cut(peerId, "there") ? reply : null;
+      }
+      const saving = used(peer);
+      if (saving) {
+        await saving.catch((err) => log.warn({ err }, "last use of own computer was not saved"));
+        if (sessions.get(id) !== live || live.expiresAt <= now() || !from.isCurrent()) return null;
       }
       if (request.path === "/peers/self") return opened.answer({ status: 200, body: { folders: from.folders.map(({ id: folderId, name }) => ({ id: folderId, name })) } });
       const count = running.get(peerId) ?? 0;
@@ -244,9 +256,11 @@ export function createTunnelReceiver({ store, origin, folders, computerName, ans
     },
     peers: () => incoming().filter(({ lastUsedAt }) => now() - lastUsedAt < OWN_COMPUTER_UNUSED_LIMIT_MS),
     moved: () => incoming().filter((peer) => now() - peer.lastUsedAt < OWN_COMPUTER_UNUSED_LIMIT_MS && isMoved(peer)),
-    noticed(id) {
-      if (!incoming().some((peer) => peer.id === id)) return false;
-      store.change({ incoming: incoming().map((peer) => peer.id === id ? { ...peer, noticed: true } : peer) });
+    async noticed(id) {
+      const seen = incoming().find((peer) => peer.id === id);
+      if (!seen) return false;
+      await store.change(({ incoming }) => ({ incoming: incoming.map((peer) => peer === seen ? { ...peer, noticed: true } : peer) }),
+        () => incoming().includes(seen));
       changed();
       return true;
     },

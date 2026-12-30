@@ -3,6 +3,7 @@ import { isPendingAgentsMdEdit, type AgentsMdEditorDocument, type AgentsMdRefres
 import { computeLineChanges, MAX_LINE_DIFF_LINES, splitLinesKeepingEnds } from "./line-diff.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
+import { RENAME_FILE_LOCK_CODES } from "../lib/file-lock-codes.js";
 import { FileLockReleaseError } from "../lib/with-file-lock.js";
 import { createAveHomeAuthorityFileIf, replaceAveHomeAuthorityFileIf, replaceAveHomeAuthorityFileIfAsync, withAveHomeAuthorityLock } from "./ave-home-authority.js";
 import { AVE_HOME_INPUT_MAX_BYTES, AveHomeInputSizeLimitError, readAveHomeInputSync } from "./ave-home-trust.js";
@@ -88,6 +89,9 @@ export function publishAgentsMdSnapshot(path: string, snapshot: AgentsMdSnapshot
     return guard.current() && replaceAveHomeAuthorityFileIf(path, next, guard.current) ? "written" : guard.refusal;
   } catch (error) {
     if (isCommittedAtomicWriteError(error)) return "durability-warning";
+    // The scoped one-use approval cannot cross an await. Let the owning review
+    // re-open the snapshot and reauthorize the entire operation on contention.
+    if (process.platform === "win32" && RENAME_FILE_LOCK_CODES.has((error as NodeJS.ErrnoException)?.code ?? "")) throw error;
     return "blocked";
   }
 }

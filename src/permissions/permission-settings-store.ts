@@ -7,7 +7,7 @@ import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { createLogger } from "../lib/logger.js";
 import { assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, AveHomeConfigurationUntrustedError, configurationHomeForFile, isAveHomeConfigurationAuthorityAbsent } from "../shared/ave-home.js";
 import { parseConfigurationObject } from "../shared/configuration-document.js";
-import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, replaceOwnerConfigurationFileIf, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
+import { inspectAveHomeConfigurationFile, readAveHomeConfigurationFile, readAveHomeRestrictionSource, replaceOwnerConfigurationFileIf, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { migrateStoredExecutionMode, type ExecutionMode } from "../shared/permission-mode.js";
@@ -152,11 +152,28 @@ export function permissionSettingsPath(home = aveHome()): string {
 }
 
 // Unreadable settings and invalid reviewer modes expose faults without rewriting the file.
+export async function inspectPermissionSettings(pathOverride?: string): Promise<PermissionSettingsFile> {
+  const path = pathOverride ?? permissionSettingsPath();
+  let bytes: Buffer | undefined;
+  try {
+    bytes = await inspectAveHomeConfigurationFile(path);
+  } catch (error) {
+    if (error instanceof AveHomeConfigurationUntrustedError) throw error;
+    return parsePermissionSettings(path, () => { throw error; });
+  }
+  return parsePermissionSettings(path, () => bytes);
+}
+
 export function readPermissionSettings(pathOverride?: string): PermissionSettingsFile {
-  const filePath = resolveConfigurationFile(pathOverride ?? permissionSettingsPath());
+  const path = pathOverride ?? permissionSettingsPath();
+  return parsePermissionSettings(path, () => readAveHomeConfigurationFile(path));
+}
+
+function parsePermissionSettings(pathOverride: string, read: () => Buffer | undefined): PermissionSettingsFile {
+  const filePath = resolveConfigurationFile(pathOverride);
   let parsed: Record<string, unknown>;
   try {
-    const bytes = readAveHomeConfigurationFile(pathOverride ?? permissionSettingsPath());
+    const bytes = read();
     if (bytes === undefined) return withRestrictionOverlay(structuredClone(DEFAULT_FILE), filePath);
     parsed = parseConfigurationObject(bytes.toString("utf8"), true);
     assertPermissionContainer(parsed);

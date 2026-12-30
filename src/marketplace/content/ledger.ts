@@ -31,7 +31,7 @@ import { treeDigest } from "../resolve/tree-digest.js";
 import { checkContentFiles, CONTENT_KINDS, CONTENT_RULES, type ContentKind } from "./rules.js";
 import { parseContent } from "./kinds.js";
 import { digestOf, readInstalledFiles } from "./installed-files.js";
-import { proveRemoval, removeContent, replaceContentDocumentIf } from "./removal.js";
+import { proveRemoval, removeContent, replaceContentDocumentIf, replaceContentDocumentSyncIf } from "./removal.js";
 import { parseConsentFingerprint, assertRetiredThemeConsent, type ConsentFingerprint } from "../updates/consent-record.js";
 import { resolvePackageLifecycle, type PackageLifecycle, type RepairTarget } from "./package-lifecycle.js";
 import { isRecord } from "../../shared/is-record.js";
@@ -416,16 +416,17 @@ function settingsStageStillPresent(settingsPath: string, stage: SettingsSelectio
 
 /** Write the receipt before the settings rename. The rename consumes the exact stage and fences legacy fallback
  * at the same instant it selects the revision. A refused write must withdraw its receipt before discarding that stage. */
-export function recordLegacySettingsSupersession(
+export async function recordLegacySettingsSupersession(
   ledgerPath: string,
   settingsPath: string,
   selectionChanges: MarketplaceSettings["contentSelections"],
   stageIdentity: AtomicFileIdentity,
   stagePath: string,
-  beforeDiscard: (discardEvidence: () => void) => void,
-): void {
-  const input = readAveHomeInputSync(ledgerPath, { requireRegularFile: true });
-  if (input.status === "absent") return;
+  beforeDiscard: (discardEvidence: () => Promise<void>) => void,
+): Promise<() => boolean> {
+  const read = () => readAveHomeInputSync(ledgerPath, { requireRegularFile: true });
+  const input = read();
+  if (input.status === "absent") return () => read().status === "absent";
   if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "pending");
   const original = input.bytes.toString("utf8");
   const { entries, settingsRevisions = [], legacySettings, legacySettingsSupersessions } = parse(original, ledgerPath);
@@ -441,29 +442,34 @@ export function recordLegacySettingsSupersession(
     next[key] = { installId, file: basename(stagePath), identity: fileIdentity(stageIdentity) };
     changed = true;
   }
-  if (!changed) return;
+  const matches = (expected: Buffer) => {
+    const current = read();
+    return current.status === "trusted" && current.bytes.equals(expected);
+  };
+  if (!changed) return () => matches(input.bytes);
   const body = `${JSON.stringify({ ...JSON.parse(original), legacySettingsSupersessions: next }, null, 2)}\n`;
-  beforeDiscard(() => {
-    const current = readAveHomeInputSync(ledgerPath, { requireRegularFile: true });
-    if (current.status === "trusted") {
-      const text = current.bytes.toString("utf8");
-      if (text === original) return;
-      if (text === body) {
-        const restored = replaceContentDocumentIf(ledgerPath, original, () => {
-          const current = readAveHomeInputSync(ledgerPath, { requireRegularFile: true });
-          return current.status === "trusted" && current.bytes.toString("utf8") === body;
-        });
-        if (!restored) throw new Error("Settings receipt changed before discard");
-        return;
-      }
+  const replaceReceipt = async (text: string, current: () => boolean) => {
+    try {
+      return await replaceContentDocumentIf(ledgerPath, text, current);
+    } catch (error) {
+      // The ledger can commit while its enclosing settings rename is still pending.
+      // Never report a nested durability error as a committed settings write.
+      if (!isCommittedAtomicWriteError(error)) throw error;
+      throw new Error("Settings receipt durability check failed", { cause: error });
     }
-    throw new Error("Settings receipt changed before discard");
+  };
+  const receipt = Buffer.from(body);
+  const receiptCurrent = () => matches(receipt);
+  beforeDiscard(async () => {
+    if (matches(input.bytes)) return;
+    if (!receiptCurrent() || !await replaceReceipt(original, receiptCurrent)) {
+      throw new Error("Settings receipt changed before discard");
+    }
   });
-  const published = replaceContentDocumentIf(ledgerPath, body, () => {
-    const current = readAveHomeInputSync(ledgerPath, { requireRegularFile: true });
-    return current.status === "trusted" && current.bytes.toString("utf8") === original;
-  });
-  if (!published) throw new Error("Settings receipt changed before publication");
+  if (!await replaceReceipt(body, () => matches(input.bytes))) {
+    throw new Error("Settings receipt changed before publication");
+  }
+  return receiptCurrent;
 }
 
 /** Return the package keys without exact selection evidence, or null when the entire ledger view is unavailable. */
@@ -589,7 +595,7 @@ export function settingsSelectionsResolve(
       // Preserve every original ledger field, including entries migrated by ContentLedger.open.
       const original = input.status === "trusted" ? parseStrictJson(input.bytes.toString("utf8")) as object : file;
       let stagedFile: string | undefined;
-      const replaced = replaceContentDocumentIf(path, `${JSON.stringify({ ...original, legacySettings: unrecorded }, null, 2)}\n`, () => {
+      const replaced = replaceContentDocumentSyncIf(path, `${JSON.stringify({ ...original, legacySettings: unrecorded }, null, 2)}\n`, () => {
         const current = readAveHomeInputSync(path, { requireRegularFile: true });
         const same = input.status === "absent" ? current.status === "absent"
           : current.status === "trusted" && input.bytes.equals(current.bytes);
@@ -622,30 +628,46 @@ function readRecoveryIdentities(path: string) {
   throw new Error("Invalid recovery identities");
 }
 
-/** Read or update the protected management identities. A failed read or update returns undefined. */
-export function updateRecoveryIdentities(
-  ledgerPath: string, change?: { add: Iterable<string> } | { clear: Iterable<string> },
-): ReadonlySet<string> | undefined {
+type RecoveryChange = { add: Iterable<string> } | { clear: Iterable<string> };
+
+function prepareRecoveryIdentities(ledgerPath: string, change?: RecoveryChange) {
   const path = join(dirname(ledgerPath), HOST_PACKAGE_RECORDS.recoveryIdentities);
+  const { bytes, keys } = readRecoveryIdentities(path);
+  if (!change) return { keys };
+  const previous = [...keys].sort();
+  if ("add" in change) {
+    for (const key of change.add) if (isSettingsContentKey(key)) keys.add(key);
+  } else {
+    for (const key of change.clear) keys.delete(key);
+  }
+  const sorted = [...keys].sort();
+  if (isDeepStrictEqual(previous, sorted)) return { keys };
+  const body = JSON.stringify({ version: 1, keys: sorted });
+  if (Buffer.byteLength(body) > AVE_HOME_INPUT_MAX_BYTES) throw new Error("Recovery identities exceed the size limit");
+  const current = () => {
+    const input = readAveHomeInputSync(path, { requireRegularFile: true });
+    return bytes === undefined ? input.status === "absent" && !lstatSync(path, { throwIfNoEntry: false })
+      : input.status === "trusted" && input.bytes.equals(bytes);
+  };
+  return { keys, write: { path, body, current } };
+}
+
+/** Startup reads and synchronous repair proofs must return only durable identities. */
+export function updateRecoveryIdentities(ledgerPath: string, change?: RecoveryChange): ReadonlySet<string> | undefined {
   try {
-    const { bytes, keys } = readRecoveryIdentities(path);
-    if (!change) return keys;
-    const previous = [...keys].sort();
-    if ("add" in change) {
-      for (const key of change.add) if (isSettingsContentKey(key)) keys.add(key);
-    } else {
-      for (const key of change.clear) keys.delete(key);
-    }
-    const sorted = [...keys].sort();
-    if (isDeepStrictEqual(previous, sorted)) return keys;
-    const body = JSON.stringify({ version: 1, keys: sorted });
-    if (Buffer.byteLength(body) > AVE_HOME_INPUT_MAX_BYTES) throw new Error("Recovery identities exceed the size limit");
-    const replaced = replaceContentDocumentIf(path, body, () => {
-      const current = readAveHomeInputSync(path, { requireRegularFile: true });
-      return bytes === undefined ? current.status === "absent" && !lstatSync(path, { throwIfNoEntry: false })
-        : current.status === "trusted" && current.bytes.equals(bytes);
-    });
-    if (replaced) return keys;
+    const { keys, write } = prepareRecoveryIdentities(ledgerPath, change);
+    if (!write || replaceContentDocumentSyncIf(write.path, write.body, write.current)) return keys;
+    throw new Error("Recovery identities changed during publication");
+  } catch (error) {
+    log.warn({ err: error }, "Recovery identities unavailable");
+  }
+}
+
+export async function clearRepairedIdentities(ledgerPath: string, cleared: readonly string[]): Promise<ReadonlySet<string> | undefined> {
+  try {
+    const { keys, write } = prepareRecoveryIdentities(ledgerPath, { clear: cleared });
+    if (!write || await replaceContentDocumentIf(write.path, write.body,
+      () => write.current() && cleared.every(key => !hasSettingsRepairIntent(ledgerPath, key)))) return keys;
     throw new Error("Recovery identities changed during publication");
   } catch (error) {
     log.warn({ err: error }, "Recovery identities unavailable");

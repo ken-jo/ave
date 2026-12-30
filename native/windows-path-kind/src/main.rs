@@ -10,6 +10,7 @@ mod facts;
 mod faults;
 mod hold;
 mod home;
+mod network;
 mod pin;
 mod policy;
 mod security;
@@ -39,6 +40,7 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
                 2
             }
         }
+        Ok("--mxc-host-network") if rest.is_empty() => network::run(),
         Ok("--corp-ca-v1") if rest.is_empty() => corp_ca::run(),
         Ok("--documents-directory") if rest.is_empty() => print_documents(),
         Ok("--pin") => facts::run(rest, false),

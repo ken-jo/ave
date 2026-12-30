@@ -7,16 +7,16 @@ import { isDeepStrictEqual } from "node:util";
 import { renameDirectoryOnce } from "../../lib/transient-fs-lock-retry.js";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
-import { bindAveHomeFiles, replaceAveHomeAuthorityFileIf, retryAveHomeRename } from "../../shared/ave-home-authority.js";
+import { bindAveHomeFiles, replaceAveHomeAuthorityFileIf, replaceAveHomeAuthorityFileIfAsync, retryAveHomeRename } from "../../shared/ave-home-authority.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 
 type CheckAbsence = () => boolean | Promise<boolean>;
 type ValidateWrite = NonNullable<Parameters<typeof writeAuthorityFileAtomicAtPath>[2]>;
 
-type Replacement = Parameters<typeof replaceAveHomeAuthorityFileIf>;
-
-type SynchronousReplacement = { kind: "replace-synchronous"; arguments: Replacement };
+type GuardedReplacement =
+  | { kind: "replace-synchronous"; arguments: Parameters<typeof replaceAveHomeAuthorityFileIf> }
+  | { kind: "replace-guarded"; arguments: Parameters<typeof replaceAveHomeAuthorityFileIfAsync> };
 
 type Removal =
   | { kind: "tree" | "empty-directory" | "scratch"; path: string }
@@ -46,8 +46,13 @@ function consumeProof(proof: ContentAbsenceProof): unknown {
   return effect();
 }
 
-/** Synchronous settings publication joins the caller's selector transaction. */
-export function replaceContentDocumentIf(...args: Replacement): boolean {
+export async function replaceContentDocumentIf(...args: Parameters<typeof replaceAveHomeAuthorityFileIfAsync>): Promise<boolean> {
+  const proof = proveRemoval({ kind: "replace-guarded", arguments: args });
+  return proof !== undefined && await consumeProof(proof) === true;
+}
+
+/** Startup selection reads must seal recovery evidence before exposing their result. */
+export function replaceContentDocumentSyncIf(...args: Parameters<typeof replaceAveHomeAuthorityFileIf>): boolean {
   const proof = proveRemoval({ kind: "replace-synchronous", arguments: args });
   return proof !== undefined && consumeProof(proof) === true;
 }
@@ -89,14 +94,20 @@ function isMarketplaceScratch(path: string): boolean {
 
 /** The caller supplies the current reachability check for its owning authority. */
 export function proveRemoval(target: Removal, check: CheckAbsence): Promise<ContentAbsenceProof | undefined>;
-export function proveRemoval(target: SynchronousReplacement): ContentAbsenceProof | undefined;
-export function proveRemoval(target: Removal | SynchronousReplacement, check?: CheckAbsence): ContentAbsenceProof | undefined | Promise<ContentAbsenceProof | undefined> {
-  if (target.kind === "replace-synchronous") {
+export function proveRemoval(target: GuardedReplacement): ContentAbsenceProof | undefined;
+export function proveRemoval(target: Removal | GuardedReplacement, check?: CheckAbsence): ContentAbsenceProof | undefined | Promise<ContentAbsenceProof | undefined> {
+  if (target.kind === "replace-synchronous" || target.kind === "replace-guarded") {
     const [path, , current] = target.arguments;
     const before = identity(path);
-    const args: Replacement = [...target.arguments];
-    args[2] = () => isDeepStrictEqual(before, identity(path)) && current();
-    return mintProof(() => replaceAveHomeAuthorityFileIf(...args));
+    const valid = () => isDeepStrictEqual(before, identity(path)) && current();
+    if (target.kind === "replace-synchronous") {
+      const args: typeof target.arguments = [...target.arguments];
+      args[2] = valid;
+      return mintProof(() => replaceAveHomeAuthorityFileIf(...args));
+    }
+    const args: typeof target.arguments = [...target.arguments];
+    args[2] = valid;
+    return mintProof(() => replaceAveHomeAuthorityFileIfAsync(...args));
   }
   if (!check) throw new Error("Content removal requires an absence check");
   return proveAsyncRemoval(target, check);

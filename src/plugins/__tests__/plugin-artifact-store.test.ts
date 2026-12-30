@@ -107,14 +107,14 @@ describe("Local capture stages", () => {
       const assertSource = vi.fn();
       expect(() => assertRetainedLocalCapture({ ...retained })).toThrow("was not retained");
       expect(() => trust.bindLocalExtensionStart(owner, retained, revoked.signal, assertSource)).toThrow("consent is no longer valid");
-      trust.approveLocal(owner, retained.receipt.artifactSha256);
+      await trust.approveLocal(owner, retained.receipt.artifactSha256);
       const binding = trust.bindLocalExtensionStart(owner, retained, revoked.signal, assertSource);
       expect(() => assertLocalExtensionStart({ ...binding })).toThrow("no bound consent");
       expect(() => assertLocalExtensionStart(binding)).not.toThrow();
       expect(assertSource).toHaveBeenCalled();
-      trust.reconcileLocalReceipts(() => false);
+      await trust.reconcileLocalReceipts(() => false);
       expect(() => assertLocalExtensionStart(binding)).toThrow("consent is no longer valid");
-      trust.approveLocal(owner, retained.receipt.artifactSha256);
+      await trust.approveLocal(owner, retained.receipt.artifactSha256);
       revoked.abort(new Error("source was revoked"));
       expect(() => assertLocalExtensionStart(binding)).toThrow("source was revoked");
       await retained.release();

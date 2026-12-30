@@ -99,7 +99,7 @@ describe("TailnetPairedShareAuthorizer", () => {
 
   it("rejects a corrupted persisted actor secret rather than silently rotating it", async () => {
     const secrets = new MemorySecretStore();
-    secrets.write(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, "short");
+    await secrets.write(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, "short");
     await expect(ensureTailnetPairedShareActorSecret(secrets))
       .rejects.toThrow("tailnet-paired-share-actor-secret-invalid");
   });

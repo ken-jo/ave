@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { verifiedFileIdentity } from "../../shared/verified-file-identity.js";
+import { withWindowsPathInspection } from "../../shared/windows-boot-path-facts.js";
 import { inspectLocalWindowsDrive } from "../../shared/windows-drive-locality.js";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../../shared/windows-drive-type.js";
 import { createPermissionPathEvidence } from "../sensitive-paths.js";
@@ -160,6 +161,12 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
   const budget = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.verifiedReadInspectionMs);
   const signal = callerSignal ? AbortSignal.any([callerSignal, budget]) : budget;
   try {
+    return await withWindowsPathInspection(inspect, { signal });
+  } catch {
+    return undefined;
+  }
+
+  async function inspect(): Promise<VerifiedReadInputs | undefined> {
     const filesystem = await localFilesystem(signal);
     if (filesystem === undefined) return undefined;
     const { mountPoints } = filesystem;
@@ -314,7 +321,5 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     signal.throwIfAborted();
     const fingerprint = createHash("sha256").update(JSON.stringify([...signatures].sort())).digest("hex");
     return { cwd: identity, fingerprint, ...(admittedEntries === undefined ? {} : { admittedEntries }) };
-  } catch {
-    return undefined;
   }
 }

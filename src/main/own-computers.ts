@@ -220,7 +220,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
       if (last !== "running" && times > TUNNEL_MANY_TIMES) return TUNNEL_ASK_SELDOM_MS;
       return (last === "unreached" ? TUNNEL_FIRST_TRIES_MS[times - 1] : undefined) ?? TUNNEL_ASK_AGAIN_MS[last];
     },
-    left: (id) => { if (overTunnel(id)) tunnel?.cut(id); },
+    left: async (id) => { if (overTunnel(id)) await tunnel?.cut(id); },
     keepConversation, changed,
   });
   records.subscribe(given.refresh);
@@ -294,7 +294,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
       void given.check().catch((err: unknown) => log.warn({ err }, "own computers could not be asked"));
       return { ok: true };
     },
-    cut: async (id) => tunnel?.cut(id) || tailscale !== undefined && (await tailscale.receiver.cut(id, "here") || await tailscale.sender.cut(id)),
+    cut: async (id) => await tunnel?.cut(id) || tailscale !== undefined && (await tailscale.receiver.cut(id, "here") || await tailscale.sender.cut(id)),
     close() {
       jobs.close();
       given.dispose();

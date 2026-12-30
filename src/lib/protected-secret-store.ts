@@ -15,7 +15,8 @@ import {
 import { join } from "node:path";
 import { platform } from "node:process";
 import { aveHome } from "../shared/ave-home.js";
-import { createUtf8FileAtomicIf, isMissingPathError, PRIVATE_FILE_MODE, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "./atomic-file.js";
+import { createUtf8FileAtomicIf, isMissingPathError, PRIVATE_FILE_MODE, replaceUtf8FileAtomicIf, withBoundAtomicWrite } from "./atomic-file.js";
+import { withInProcessFileQueue } from "./with-file-lock.js";
 import { readStableRegularFileUtf8 } from "./stable-regular-file.js";
 import { renameFileOnceSync } from "./transient-fs-lock-retry.js";
 import { platformHostFor } from "../main/platform-host.js";
@@ -103,8 +104,8 @@ function safeStorageFileLimit(maxValueBytes: number): number {
 export interface SecretStore {
   /** Limit decoded UTF-8 reads to maxBytes; return null only when absent. */
   read(name: string, maxBytes: number): string | null;
-  write(name: string, value: string): void;
-  writeAsync?(name: string, value: string, validate?: () => void): Promise<void>;
+  /** Validate immediately before each publish attempt. Notify the owner as soon as rename commits, even if the final flush fails. */
+  write(name: string, value: string, validate?: () => void, committed?: () => void): Promise<void>;
   createIfAbsent?(name: string, value: string): Promise<boolean>;
 }
 
@@ -462,35 +463,36 @@ export class SafeStorageSecretStore implements SecretStore {
     return value;
   }
 
-  private writablePath(name: string): string {
+  private assertWritable(name: string): void {
     if (this.access === "existing-read-only") {
       throw new Error("secret authority store is read-only");
     }
     this.requireOpen();
-    const p = this.path(name);
     if (this.unreadablePolicy === "reject") this.read(name);
-    return p;
-  }
-
-  write(name: string, value: string): void {
-    const path = this.writablePath(name);
-    withSecretWrite(this.dir, path, this.admitWrite, () => writeUtf8FileAtomicSync(path, this.seal(name, value), PRIVATE_FILE_MODE));
   }
 
   createIfAbsent(name: string, value: string): Promise<boolean> {
-    const path = this.writablePath(name);
-    return withSecretWrite(this.dir, path, this.admitWrite, () =>
-      createUtf8FileAtomicIf(path, this.seal(name, value), () => true));
+    const path = this.path(name);
+    return withInProcessFileQueue(path, () => {
+      this.assertWritable(name);
+      return withSecretWrite(this.dir, path, this.admitWrite, () =>
+        createUtf8FileAtomicIf(path, this.seal(name, value), () => true));
+    });
   }
 
-  async writeAsync(name: string, value: string, validate?: () => void): Promise<void> {
-    const path = this.writablePath(name);
-    await withSecretWrite(this.dir, path, this.admitWrite, () =>
-      replaceUtf8FileAtomicIf(path, this.seal(name, value), () => {
-        this.admitWrite?.();
-        validate?.();
-        return true;
-      }));
+  async write(name: string, value: string, validate?: () => void, committed?: () => void): Promise<void> {
+    const path = this.path(name);
+    await withInProcessFileQueue(path, async () => {
+      this.assertWritable(name);
+      const before = this.readStored(path, MAX_SAFE_STORAGE_FILE_BYTES);
+      await withSecretWrite(this.dir, path, this.admitWrite, () =>
+        replaceUtf8FileAtomicIf(path, this.seal(name, value), () => {
+          this.admitWrite?.();
+          if (this.readStored(path, MAX_SAFE_STORAGE_FILE_BYTES) !== before) throw new Error("Secret changed during write");
+          validate?.();
+          return true;
+        }, PRIVATE_FILE_MODE, undefined, committed));
+    });
   }
 }
 
@@ -506,7 +508,9 @@ export class MemorySecretStore implements SecretStore {
     assertSecretValueWithinLimit(value, maxBytes);
     return value;
   }
-  write(name: string, value: string): void {
+  async write(name: string, value: string, validate?: () => void, committed?: () => void): Promise<void> {
+    validate?.();
     this.map.set(name, value);
+    committed?.();
   }
 }

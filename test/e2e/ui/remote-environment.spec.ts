@@ -39,7 +39,7 @@ function createLaptop(officePort: number) {
     records,
     sender: createOwnComputerSender({
       records, computers: async () => ({ self: at("laptop"), others: [at("office")] }) as never,
-      secrets: { read: (key) => saved.get(key) ?? null, write: (key, value) => { saved.set(key, value); } },
+      secrets: { read: (key) => saved.get(key) ?? null, write: async (key, value, validate, committed) => { validate?.(); saved.set(key, value); committed?.(); } },
       send: async (_origin, path, body, key) => {
         const response = await fetch(`http://127.0.0.1:${officePort}/tailnet/v4/peers/${path}`, {
           method: "POST", body: JSON.stringify(body),

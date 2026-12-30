@@ -7,7 +7,7 @@ import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-paths/path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
 import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, isWindowsDaclAccessFlag } from "./windows-paths/protocol.js";
-import { hasWindowsPinScope, inspectWindowsBootPaths, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
+import { hasWindowsPinScope, inspectWindowsBootPaths, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome, windowsPathInspectionSignal } from "./windows-boot-path-facts.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { isWindowsHelperReplyOverflow } from "./windows-paths/path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -167,12 +167,7 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
       };
       return batches.flatMap(({ operands, positions }) => {
         const rows = read(operands);
-        if (!positions || positions.length === rows.length) return rows;
-        return positions.map(index => {
-          const row = rows[index];
-          if (!row) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
-          return row;
-        });
+        return expandBatch(rows, positions);
       });
     });
   } catch (error) {
@@ -182,6 +177,15 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
     }
     throw error;
   }
+}
+
+function expandBatch(rows: WindowsPathFacts[], positions?: readonly number[]): WindowsPathFacts[] {
+  if (!positions || positions.length === rows.length) return rows;
+  return positions.map(index => {
+    const row = rows[index];
+    if (!row) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+    return row;
+  });
 }
 
 function observeDesktopHome(seal: { home: string; rootIdentity: string }, paths: readonly string[], rows: readonly WindowsPathFacts[]): void {
@@ -538,7 +542,7 @@ export function readWindowsFileSnapshot(path: string): Promise<WindowsDaclFacts>
 
 /** Preserve existing session ownership, but never block on a standalone process for an async inventory read. */
 export async function pinWindowsPathForRead(path: string): Promise<WindowsPathFacts> {
-  if (hasWindowsPinScope()) {
+  if (!windowsPathInspectionSignal() && hasWindowsPinScope()) {
     const [row] = pinWindowsPaths([path]);
     if (!row) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
     return row;
@@ -546,19 +550,20 @@ export async function pinWindowsPathForRead(path: string): Promise<WindowsPathFa
   return readPathSnapshot(path, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
 }
 
-/** A read-only boot walk can share the asynchronous worker. Never split a pin snapshot. */
-export async function pinWindowsBootPaths(paths: readonly string[]): Promise<readonly WindowsPathFacts[]> {
+/** Keep one snapshot unless the caller explicitly permits independent batches. */
+export async function pinWindowsBootPaths(paths: readonly string[], options?: { batch?: boolean }): Promise<readonly WindowsPathFacts[]> {
   if (!paths.length) return [];
-  return readSnapshots(paths, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+  return readSnapshots(paths, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs, undefined, options?.batch);
 }
 
 /** Post-protection inventory. A single native response must account for every requested path. */
 export async function readWindowsBootDacls(paths: readonly string[], options?: {
-  parent?: boolean; access?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
+  parent?: boolean; access?: boolean | "sid-only"; batch?: boolean; signal?: AbortSignal; onSpawnTiming?: (step: string, durationMs: number) => void;
 }): Promise<readonly WindowsDaclFacts[]> {
   if (!paths.length) return [];
-  const flags = [...(options?.parent ? ["--parent"] : []), ...(options?.access ? ["--access"] : [])];
-  return await readSnapshots(paths, "--dacl", flags, TOOL_TIMEOUT_POLICY.windowsAclRequestMs, options?.onSpawnTiming) as WindowsDaclFacts[];
+  const flags = [...(options?.parent ? ["--parent"] : []),
+    ...(options?.access ? [options.access === "sid-only" ? "--access-no-account" : "--access"] : [])];
+  return await readSnapshots(paths, "--dacl", flags, TOOL_TIMEOUT_POLICY.windowsAclRequestMs, options?.onSpawnTiming, options?.batch, options?.signal) as WindowsDaclFacts[];
 }
 
 function readPathSnapshot(path: string, mode: "--dacl", flags: readonly string[], deadlineMs: number): Promise<WindowsDaclFacts>;
@@ -570,26 +575,27 @@ async function readPathSnapshot(path: string, mode: "--dacl" | "--pin", flags: r
 }
 
 async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin", flags: readonly string[], deadlineMs: number,
-  timing?: (step: string, durationMs: number) => void): Promise<WindowsPathFacts[]> {
+  timing?: (step: string, durationMs: number) => void, batch = false, caller?: AbortSignal): Promise<WindowsPathFacts[]> {
   assertWindowsNativeHost();
+  const inspection = windowsPathInspectionSignal();
   // Parent-only snapshots use the same bounded stdin frame and ordered path echoes as the synchronous walk.
   const expectedPaths = flags.includes("--parent") && !flags.includes("--content") ? [...paths] : undefined;
   const input = expectedPaths && encodeParentDaclFrame(expectedPaths);
   if (!input && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
-  const args = [mode, ...flags, ...(input ? ["--stdin"] : paths)];
-  const count = paths.length;
+  const requested = expectedPaths ?? [...paths];
   const until = performance.now() + deadlineMs;
   const deadline = new AbortController();
   const expireSnapshot = () => deadline.abort(windowsPathKindHelperUnavailable(
     `Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT"));
   const timer = setTimeout(expireSnapshot, deadlineMs);
+  const signal = AbortSignal.any([deadline.signal, ...(inspection ? [inspection] : []), ...(caller ? [caller] : [])]);
   try {
-    const decode = (status: number | null, bytes: Uint8Array) => {
+    const decode = (count: number, status: number | null, bytes: Uint8Array) => {
       if (flags.includes("--content") && status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
       if (status !== 0) throw Object.assign(new Error(status === null ? "Windows path facts helper failed" : `Windows path facts helper failed (exit ${status})`), { status });
       return decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), count, mode, flags, expectedPaths);
     };
-    const oneShot = (helper: string) => new Promise<WindowsPathFacts[]>((resolve, reject) => {
+    const oneShot = (helper: string, args: string[], count: number) => new Promise<WindowsPathFacts[]>((resolve, reject) => {
       const child = input
         ? spawn(helper, args, { windowsHide: true, stdio: "pipe" })
         : spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -599,7 +605,7 @@ async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin",
       const finish = (failed: boolean): boolean => {
         if (settled) return false;
         settled = true;
-        deadline.signal.removeEventListener("abort", expire);
+        signal.removeEventListener("abort", expire);
         if (failed) child.kill();
         child.stdin?.destroy();
         child.stdout.destroy();
@@ -607,8 +613,8 @@ async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin",
         return true;
       };
       const settle = (error: unknown): void => { if (finish(true)) reject(error); };
-      const expire = () => settle(deadline.signal.reason);
-      deadline.signal.addEventListener("abort", expire, { once: true });
+      const expire = () => settle(signal.reason);
+      signal.addEventListener("abort", expire, { once: true });
       const events: NodeJS.EventEmitter = child;
       events.on("error", (error: Error) => settle(error));
       child.stdout.on("data", (chunk: Buffer) => {
@@ -619,7 +625,7 @@ async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin",
       events.once("close", (status: number | null) => {
         if (settled) return;
         try {
-          const row = decode(status, Buffer.concat(chunks, received));
+          const row = decode(count, status, Buffer.concat(chunks, received));
           if (finish(false)) resolve(row);
         } catch (error) {
           settle(error);
@@ -631,19 +637,44 @@ async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin",
         try { child.stdin.end(input); } catch (error) { settle(error); }
       }
     });
-    return await withWindowsPathKindHelperAsync(async (helper, identify) => {
-      if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
-        throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
-      }
-      // The reusable worker does not accept content reads or parent descriptors.
-      if (!input && !flags.includes("--content")) {
-        const rows = await inspectWindowsBootPaths(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, until, deadline.signal, bytes => decode(0, bytes), identify, timing);
-        if (rows !== undefined) return rows;
-      }
+    const assertCurrent = () => {
       if (performance.now() >= until) expireSnapshot();
-      deadline.signal.throwIfAborted();
-      return oneShot(helper);
-    }, deadline.signal);
+      signal.throwIfAborted();
+      windowsPathInspectionSignal();
+    };
+    const result = await withWindowsPathKindHelperAsync(async (helper, identify) => {
+      let reusable = !input && !flags.includes("--content");
+      const read = async (operands: readonly string[]): Promise<WindowsPathFacts[]> => {
+        assertCurrent();
+        const args = [mode, ...flags, ...(input ? ["--stdin"] : operands)];
+        if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
+          throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
+        }
+        try {
+          if (reusable) {
+            const rows = await inspectWindowsBootPaths(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, until, signal,
+              bytes => decode(operands.length, 0, bytes), identify, timing);
+            if (rows !== undefined) return rows;
+          }
+          assertCurrent();
+          return await oneShot(helper, args, operands.length);
+        } catch (error) {
+          if (!batch || mode !== "--pin" || operands.length < 2 || !isWindowsHelperReplyOverflow(error, MAX_PATH_FACTS_OUTPUT_BYTES)) throw error;
+          // An overflowing worker was retired. Reobserve both halves under the original image lock and deadline.
+          reusable = false;
+          const middle = Math.floor(operands.length / 2);
+          return (await read(operands.slice(0, middle))).concat(await read(operands.slice(middle)));
+        }
+      };
+      if (!batch || input) return read(requested);
+      const rows: WindowsPathFacts[] = [];
+      for (const { operands, positions } of windowsPathBatches(helper, mode, flags, requested)) {
+        rows.push(...expandBatch(await read(operands), positions));
+      }
+      return rows;
+    }, signal);
+    assertCurrent();
+    return result;
   } catch (error) {
     const code = helperLaunchFailureCode(error);
     if (code !== undefined) throw windowsPathKindHelperUnavailable(`Windows path facts helper could not start (${code})`, code);

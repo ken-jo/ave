@@ -28,7 +28,7 @@ export interface TunnelSender {
   state(id: string): PeerState;
   /** It answered, but that is a while ago and says little about now. */
   isOld(id: string): boolean;
-  cut(id: string): boolean;
+  cut(id: string): Promise<boolean>;
 }
 
 export function createTunnelSender({ store, post, computerName, changed, paired, now = Date.now }: {
@@ -143,7 +143,8 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
       const before = store.current().outgoing.find(({ publicKey }) => publicKey === found.publicKey);
       const peer: OutgoingTunnelPeer = { ...found, name: before?.name ?? found.name, origin: target.origin, pairedAt: now() };
       try {
-        store.change({ outgoing: [...store.current().outgoing.filter(({ publicKey }) => publicKey !== peer.publicKey), peer] });
+        await store.change(({ outgoing }) => ({ outgoing: [...outgoing.filter(({ publicKey }) => publicKey !== peer.publicKey), peer] }),
+          () => store.current().outgoing.find(({ publicKey }) => publicKey === peer.publicKey) === before);
       } catch (err) {
         log.error({ err }, "own computer pairing through the tunnel was not saved");
         leave(peer);
@@ -160,12 +161,12 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
     send,
     state: (id) => states.get(id) ?? "offline",
     isOld,
-    cut(id) {
+    async cut(id) {
       const peer = outgoing(id);
       if (peer === undefined) return false;
       states.delete(id);
       try {
-        store.remove(id);
+        await store.remove(id);
       } finally {
         log.info({ computer: peer.name }, "own computer cut off from here");
         // The other computer forgets this one too if it can be reached.

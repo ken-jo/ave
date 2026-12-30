@@ -1,6 +1,6 @@
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { useConfigurationOwner as installConfigurationOwnerFixture } from "../../__tests__/support/configuration-owner.js";
 
-useConfigurationOwner();
+installConfigurationOwnerFixture();
 
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
@@ -10,6 +10,8 @@ import {
   dispatchPermissionSlash,
   dispatchPermissionDirCommand,
   dispatchPermissionHooksCommand,
+  dispatchPermissionReviewerCommand,
+  dispatchPermissionReviewerCommandWithRewire,
 } from "../permission-slash.js";
 import {
   readPermissionSettings,
@@ -106,6 +108,33 @@ describe("parsePermissionDirCommand", () => {
     const r = parsePermissionDirCommand('allow "/foo');
     expect(r).toMatchObject({ ok: false });
   });
+});
+
+it("inspects display commands asynchronously and reads rollback state at the synchronous boundary", async () => {
+  const store = await import("../permission-settings-store.js");
+  const settings = normalizePermissionSettings({ permissions: {} }, SETTINGS_PATH);
+  const inspect = vi.spyOn(store, "inspectPermissionSettings").mockResolvedValue(settings);
+  const read = vi.spyOn(store, "readPermissionSettings").mockReturnValue(settings);
+  const show = { verb: "show", value: "" } as const;
+  const rewire = vi.fn(async () => {});
+  try {
+    const listed = await dispatchPermissionDirCommand(
+      { verb: "list", path: "", session: false, acknowledgeWarnings: false }, SETTINGS_PATH,
+    );
+    expect(listed).toMatchObject({ ok: true, verb: "list", userAdditions: [] });
+    const displayed = await dispatchPermissionReviewerCommandWithRewire(show, rewire, SETTINGS_PATH);
+    expect(displayed).toMatchObject({ ok: true, verb: "show", settings: settings.permissions.reviewer });
+    expect(inspect.mock.calls).toEqual([[SETTINGS_PATH], [SETTINGS_PATH]]);
+    expect(read).not.toHaveBeenCalled();
+    expect(rewire).not.toHaveBeenCalled();
+
+    expect(await dispatchPermissionReviewerCommand(show, SETTINGS_PATH)).toEqual(displayed);
+    expect(read).toHaveBeenCalledExactlyOnceWith(SETTINGS_PATH);
+    expect(inspect).toHaveBeenCalledTimes(2);
+  } finally {
+    inspect.mockRestore();
+    read.mockRestore();
+  }
 });
 
 describe("dispatchPermissionDirCommand — allow", () => {

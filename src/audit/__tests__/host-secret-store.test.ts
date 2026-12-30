@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { createNodeSecretEncryption } from "../../data/node-secret-encryption.js";
 import { ensureTailnetPairedShareActorSecret } from "../../main/tailnet-paired-share-authorizer.js";
-import { ELECTRON_DECRYPT_FAILED_MESSAGE } from "../../lib/protected-secret-store.js";
+import { ELECTRON_DECRYPT_FAILED_MESSAGE, SafeStorageSecretStore } from "../../lib/protected-secret-store.js";
 import { createHostSecretStore } from "../../lib/host-secret-store.js";
 
 let root: string;
@@ -43,13 +43,13 @@ describe("host authority secret store", () => {
   withExternalKey("refuses legacy formats and tampering without quarantine or overwrite", async () => {
     const encryption = createNodeSecretEncryption(keyFile);
     const store = await createHostSecretStore(encryption, directory);
-    store.write("authority", "retained-value");
+    await store.write("authority", "retained-value");
     const path = join(directory, "authority.safe-storage");
     const valid = readFileSync(path, "utf8");
     for (const bytes of ["legacy-plaintext", "safe:v1:" + Buffer.from("v10legacy-ciphertext").toString("base64"), valid.slice(0, -4) + "AAAA", valid + "!"]) {
       writeFileSync(path, bytes);
       expect(() => store.read("authority", 256)).toThrow();
-      expect(() => store.write("authority", "replacement")).toThrow();
+      await expect(store.write("authority", "replacement")).rejects.toThrow();
       expect(readFileSync(path, "utf8")).toBe(bytes);
       expect(readdirSync(directory)).toEqual(["authority.safe-storage", "store-data.safe-storage-key"]);
     }
@@ -95,7 +95,7 @@ it("opens retained authority with corrupt and unopenable retired entries", async
     decryptStringAsync: decrypt,
   };
   const first = await createHostSecretStore(encryption, directory);
-  first.write("authority", "retained-value");
+  await first.write("authority", "retained-value");
   const retired = join(directory, "audit-hmac.key.safe-storage");
   const unopenable = join(directory, "rationale-invocation-journal-head-v1.safe-storage");
   const corrupt = "safe:v1:invalid";
@@ -121,16 +121,51 @@ it.skipIf(process.platform !== "win32")("opens the startup secret store while a 
     decryptStringAsync: async (value: Buffer) => ({ shouldReEncrypt: false, result: value.toString("utf8") }),
   };
   const store = await createHostSecretStore(encryption, directory);
-  store.write("authority", "retained-value");
+  await store.write("authority", "retained-value");
   const retired = join(directory, "audit-seal-example.safe-storage");
   writeFileSync(retired, "corrupt");
+  await whileLocked(retired, "None", async () => {
+    expect(() => readFileSync(retired)).toThrow();
+    expect((await createHostSecretStore(encryption, directory)).read("authority", 1024)).toBe("retained-value");
+  });
+  expect(readFileSync(retired, "utf8")).toBe("corrupt");
+});
+
+it.skipIf(process.platform !== "win32")("rechecks admission after a locked rename and preserves FIFO on rejection", async () => {
+  const store = await SafeStorageSecretStore.open({
+    isAsyncEncryptionAvailable: async () => true,
+    encryptStringAsync: async value => Buffer.from(value),
+    decryptStringAsync: async value => ({ shouldReEncrypt: false, result: value.toString("utf8") }),
+  }, directory, "reject");
+  await store.write("authority", "before");
+  const published = vi.fn();
+  await whileLocked(join(directory, "authority.safe-storage"), "ReadWrite", async () => {
+    let current = true;
+    const validate = vi.fn(() => {
+      if (!current) throw new Error("access revoked");
+      queueMicrotask(() => { current = false; });
+    });
+    const update = store.write("authority", "late", validate, published);
+    const create = store.createIfAbsent("authority", "duplicate");
+    await expect(update).rejects.toThrow("access revoked");
+    expect(validate).toHaveBeenCalledTimes(2);
+    expect(published).not.toHaveBeenCalled();
+    await expect(create).resolves.toBe(false);
+    expect(store.read("authority", 1024)).toBe("before");
+  });
+  await store.write("authority", "after", undefined, published);
+  expect(published).toHaveBeenCalledOnce();
+  expect(store.read("authority", 1024)).toBe("after");
+});
+
+async function whileLocked(path: string, share: "None" | "ReadWrite", check: () => Promise<void>): Promise<void> {
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    "$lock = [IO.File]::Open($env:AVE_TEST_RETIRED_SEAL, 'Open', 'ReadWrite', 'None')",
+    `$lock = [IO.File]::Open($env:AVE_TEST_LOCK_PATH, 'Open', 'ReadWrite', '${share}')`,
     "try { [Console]::WriteLine('ready'); [void][Console]::ReadLine() } finally { $lock.Dispose() }",
   ].join("; ");
   const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-    env: { ...process.env, AVE_TEST_RETIRED_SEAL: retired },
+    env: { ...process.env, AVE_TEST_LOCK_PATH: path },
     windowsHide: true,
   });
   const exited = once(holder, "exit");
@@ -139,11 +174,9 @@ it.skipIf(process.platform !== "win32")("opens the startup secret store while a 
       once(holder.stdout, "data").then(([data]) => expect(String(data).trim()).toBe("ready")),
       exited.then(([code]) => { throw new Error(`Lock holder exited with ${code}`); }),
     ]);
-    expect(() => readFileSync(retired)).toThrow();
-    expect((await createHostSecretStore(encryption, directory)).read("authority", 1024)).toBe("retained-value");
+    await check();
   } finally {
     holder.stdin.end("\n");
     await exited;
   }
-  expect(readFileSync(retired, "utf8")).toBe("corrupt");
-});
+}

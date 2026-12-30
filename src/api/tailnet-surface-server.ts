@@ -234,6 +234,7 @@ type TailnetControllerCommand =
     };
 
 type ControllerSubmitResult =
+  | "authority-revoked"
   | "accepted"
   | "duplicate"
   | "idempotency-conflict"
@@ -249,6 +250,7 @@ interface TailnetControllerBroker {
     command: TailnetControllerCommand,
     privateConversationId: string,
     pairedShare: TailnetPairedShareAuthorization,
+    current: () => boolean,
   ): Promise<ControllerSubmitResult>;
   revalidatePairedTurns(): void;
 }
@@ -1302,23 +1304,28 @@ async function routeTailnetWebWorkDecision(
   const ownerId = web.receiptOwnerId;
   let reserved = false;
   try {
-    const receipt = work.receipts.reserve({
+    const receipt = await work.receipts.reserve({
       keyDigest, ownerId,
       intentDigest: sha256Hex(JSON.stringify(decision)),
       conversationDigest: privateConversationDigest(scope.conversationId),
-    });
+    }, () => evidence.authority.isCurrent());
     if (receipt.kind === "capacity-exhausted") return fail(503, "receipt-unavailable");
     if (receipt.kind === "conflict") return fail(409, "idempotency-conflict");
     if (receipt.kind !== "reserved") return fail(409, decision.kind === "output-execution-card" ? "approval-already-resolved" : "work-decision-replayed");
+    if (!evidence.authority.isCurrent()) {
+      await work.receipts.releaseReserved({ keyDigest, ownerId });
+      return fail(403, WORK_DECISION_AUTHORITY_REVOKED);
+    }
     reserved = true;
     const result = await work.decide(decision, evidence);
     sendTailnetWebJson(res, web, result.ok ? 200 : result.error === WORK_DECISION_AUTHORITY_REVOKED ? 403 : 409, result);
   } catch {
+    if (!reserved && !evidence.authority.isCurrent()) return fail(403, WORK_DECISION_AUTHORITY_REVOKED);
     fail(500, reserved ? "work-decision-unavailable" : "receipt-unavailable");
   } finally {
     if (reserved) {
       try {
-        work.receipts.settle({ keyDigest, ownerId });
+        await work.receipts.settle({ keyDigest, ownerId });
       } catch {
         options.log?.("Work decision receipt settlement failed; replay is blocked");
       }
@@ -1414,8 +1421,17 @@ async function routeTailnetWebCommand(
     decoded.command,
     reauthorized.scope.conversationId,
     reauthorized.pairedShare,
+    () => {
+      requestOwnerGuard(options)();
+      const session = web.sessions.resolveMutation(reauthorized.cookieToken, reauthorized.csrfToken);
+      return session !== null && sameTailnetWebSessionAuthority(session, reauthorized.pairedShare)
+        && isTailnetShareScopeCurrent(reauthorized.pairedShare, currentScope, reauthorized.scope);
+    },
   );
   switch (submitted) {
+    case "authority-revoked":
+      sendTailnetWebJson(res, web, 403, { ok: false, error: "pairing-share-required" });
+      return;
     case "accepted":
       sendTailnetWebJson(res, web, 202, {
         ok: true,
@@ -2231,8 +2247,14 @@ async function routeControllerCommand(
     return;
   }
   requestOwnerGuard(options)();
-  const submitted = await broker.submit(decoded.command, scope.conversationId, pairedShare);
+  const submitted = await broker.submit(decoded.command, scope.conversationId, pairedShare, () => {
+    requestOwnerGuard(options)();
+    return isTailnetShareScopeCurrent(pairedShare, currentScope, scope);
+  });
   switch (submitted) {
+    case "authority-revoked":
+      sendJson(res, 403, { ok: false, error: "pairing-share-required" });
+      return;
     case "accepted":
       sendJson(res, 202, {
         ...publicTurnResponse(decoded.command, login, pairedShare, options),
@@ -2834,17 +2856,17 @@ function createTailnetControllerBroker(
   const ownerId = randomUUID();
   // Keep failed receipt persistence blocked locally and reserved durably so restart cannot replay uncertain work.
   const outcomeUnknownKeys = new Set<string>();
-  const settle = (keyDigest: string): void => {
+  const settle = async (keyDigest: string): Promise<void> => {
     try {
-      receiptStore.settle({ keyDigest, ownerId });
+      await receiptStore.settle({ keyDigest, ownerId });
     } catch {
       outcomeUnknownKeys.add(keyDigest);
       log?.("controller receipt settlement failed; replay is blocked");
     }
   };
-  const releaseReceipt = (keyDigest: string): boolean => {
+  const releaseReceipt = async (keyDigest: string): Promise<boolean> => {
     try {
-      receiptStore.releaseReserved({ keyDigest, ownerId });
+      await receiptStore.releaseReserved({ keyDigest, ownerId });
       return true;
     } catch {
       outcomeUnknownKeys.add(keyDigest);
@@ -2854,7 +2876,7 @@ function createTailnetControllerBroker(
   };
 
   return {
-    async submit(command, privateConversationId, pairedShare): Promise<ControllerSubmitResult> {
+    async submit(command, privateConversationId, pairedShare, current): Promise<ControllerSubmitResult> {
       // Startup refuses a controller without owner pairing, so every submitted command carries a paired share.
       const actor = createTailnetControllerActor(
         pairedShare.actorId.slice("tailnet:".length),
@@ -2866,16 +2888,25 @@ function createTailnetControllerBroker(
       const keyDigest = controllerReceiptKeyDigest(actor.actorId, command.id);
       let reservation;
       try {
-        reservation = receiptStore.reserve({
+        reservation = await receiptStore.reserve({
           keyDigest,
           intentDigest: commandDigest(command),
           conversationDigest: privateConversationDigest(privateConversationId),
           ownerId,
-        });
+        }, current);
       } catch {
+        if (!current()) return "authority-revoked";
         log?.("controller receipt reserve failed; command was not submitted");
         return "receipt-unavailable";
       }
+      // The window, selected conversation, paired share or browser session can change during a locked write.
+      let admitted = false;
+      try {
+        admitted = current();
+      } finally {
+        if (!admitted && reservation.kind === "reserved") await releaseReceipt(keyDigest);
+      }
+      if (!admitted) return "authority-revoked";
       switch (reservation.kind) {
         case "duplicate":
           return outcomeUnknownKeys.has(keyDigest)
@@ -2903,7 +2934,7 @@ function createTailnetControllerBroker(
             && "cancelled" in cancellation
             && cancellation.cancelled === true
           ) {
-            settle(keyDigest);
+            await settle(keyDigest);
             return "accepted";
           }
         } catch {
@@ -2911,7 +2942,7 @@ function createTailnetControllerBroker(
           log?.("controller cancellation admission threw; replay is blocked");
           return "command-outcome-unknown";
         }
-        return releaseReceipt(keyDigest) ? "turn-not-found" : "command-outcome-unknown";
+        return await releaseReceipt(keyDigest) ? "turn-not-found" : "command-outcome-unknown";
       }
 
       let claim;
@@ -2921,7 +2952,7 @@ function createTailnetControllerBroker(
           command.attachmentIds,
         );
         if (claim === null) {
-          return releaseReceipt(keyDigest) ? "attachment-unavailable" : "command-outcome-unknown";
+          return await releaseReceipt(keyDigest) ? "attachment-unavailable" : "command-outcome-unknown";
         }
       }
 
@@ -2949,7 +2980,7 @@ function createTailnetControllerBroker(
       }
       if (submission === null) {
         if (claim !== undefined) attachmentStore.release(claim);
-        return releaseReceipt(keyDigest) ? "streaming-active" : "command-outcome-unknown";
+        return await releaseReceipt(keyDigest) ? "streaming-active" : "command-outcome-unknown";
       }
 
       try {

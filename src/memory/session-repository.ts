@@ -1362,7 +1362,7 @@ export class SessionRepository {
   protected onTurnJournalEnded(_sessionId: string): void {}
 
   // Remove the sidecar only after its owner confirms the transcript contains the turn.
-  clearTurnJournal(sessionId: string): void {
+  clearTurnJournal(sessionId: string): void | Promise<void> {
     if (!isValidSessionId(sessionId) || this.isTurnJournalLive(sessionId) || this.requiresLargeResume(sessionId)) return;
     removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
   }
@@ -2710,18 +2710,19 @@ export class SessionRepository {
     );
     if (kept.length === checkpoints.length) return;
 
-    this.beforeCheckpointPrune();
-    for (const compactNum of discardedCompactNums) {
-      const snapshotPath = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
-      try {
-        rmSync(snapshotPath, { force: true });
-      } catch (err) {
-        log.warn(
-          { sessionId, compactNum },
-          `pruneCheckpointsDiscardedByRewind: failed to remove snapshot: ${(err as Error).message}`,
-        );
+    await this.withSearchSourceChange(async () => {
+      for (const compactNum of discardedCompactNums) {
+        const snapshotPath = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
+        try {
+          rmSync(snapshotPath, { force: true });
+        } catch (err) {
+          log.warn(
+            { sessionId, compactNum },
+            `pruneCheckpointsDiscardedByRewind: failed to remove snapshot: ${(err as Error).message}`,
+          );
+        }
       }
-    }
+    });
 
     // Clear the preamble only when its latest checkpoint disappears; losing older checkpoints leaves it valid.
     const latestCompactNum = checkpoints
@@ -2739,8 +2740,6 @@ export class SessionRepository {
       checkpoints: kept.length > 0 ? kept : undefined,
     });
   }
-
-  protected beforeCheckpointPrune(): void {}
 
   // Cap the preamble and return updated metadata without persisting it.
   setSummaryPreamble(metadata: SessionMetadata, preamble: string): SessionMetadata {
@@ -2854,7 +2853,7 @@ export class SessionRepository {
         const remove = () => rm(dir, { recursive: true, force: true });
         await platformHost.retryTransientLock(remove, 3);
       }
-      this.deleteSessionSearchSource(sessionId, () => {
+      await this.deleteSessionSearchSource(sessionId, () => {
         unlinkIfPresent(join(this.checkpointsDir, `${sessionId}.transfer`));
         unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
         // Recovery uses the transcript as the commit point for artifact removal.
@@ -2869,7 +2868,7 @@ export class SessionRepository {
     });
   }
 
-  protected deleteSessionSearchSource(sessionId: string, remove: () => void): void {
+  protected deleteSessionSearchSource(sessionId: string, remove: () => void): void | Promise<void> {
     remove();
     this.lastProjection = undefined;
     this.withOpenIndex(index => index.deleteSession(sessionId));

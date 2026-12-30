@@ -42,7 +42,6 @@ interface ParentDirectorySyncRuntime {
   close(fd: number): void;
   rename?(from: string, to: string): void;
   withRenameAdmission?(rename: () => void): void;
-  wait?(milliseconds: number): void;
 }
 
 const DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME: ParentDirectorySyncRuntime = {
@@ -60,11 +59,20 @@ export interface AtomicWriteTicket {
 
 export type AtomicFileIdentity = Readonly<Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">>;
 type OnAtomicFileStaged = (identity: AtomicFileIdentity, path: string, beforeDiscard: (discardEvidence: () => void) => void) => void;
+type AtomicSideEffect = () => void | Promise<void>;
+type OnAtomicFileStagedAsync = (identity: AtomicFileIdentity, path: string, beforeDiscard: (discardEvidence: AtomicSideEffect) => void) => void | Promise<void>;
 
 /** Sees every whole-file write before it starts. It may refuse the write by throwing, or return a ticket to settle afterwards. */
 export type AtomicWriteGuard = (filePath: string, content: string | Uint8Array) => AtomicWriteTicket | undefined;
+export interface AsyncAtomicWriteTicket {
+  committed: AtomicSideEffect;
+  failed: AtomicSideEffect;
+}
+export type AsyncAtomicWriteGuard = (filePath: string, content: string | Uint8Array) =>
+  AsyncAtomicWriteTicket | undefined | Promise<AsyncAtomicWriteTicket | undefined>;
 
 let atomicWriteGuard: AtomicWriteGuard | undefined;
+let asyncAtomicWriteGuard: AsyncAtomicWriteGuard | undefined;
 let atomicWritePhaseGuard: ((path: string) => void) | undefined;
 type BoundAdmission = (() => void) & { readonly runEffect?: <T>(effect: () => T) => T };
 const boundAtomicWrite = new AsyncLocalStorage<{ path: string; admit: BoundAdmission }>();
@@ -91,8 +99,10 @@ export function assertBoundAtomicWrite(path: string): void {
 export function setAtomicWriteGuard(
   guard: AtomicWriteGuard | undefined,
   phaseGuard?: (path: string) => void,
+  asyncGuard?: AsyncAtomicWriteGuard,
 ): void {
   atomicWriteGuard = guard;
+  asyncAtomicWriteGuard = asyncGuard;
   atomicWritePhaseGuard = phaseGuard;
 }
 
@@ -139,28 +149,42 @@ export function guardAtomicWrite<T>(filePath: string, content: string | Uint8Arr
   return result;
 }
 
-// A retry yields only after the operation has released its admission and directory observer.
-// Existing synchronous transactions must return the actual commit result to their caller.
-function finishSync<T>(steps: Generator<number, T>, wait?: (delay: number) => void): T {
-  let result = steps.next();
-  while (!result.done) {
-    try {
-      if (wait) wait(result.value);
-      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, result.value);
-    } catch (error) {
-      result = steps.throw(error);
-      continue;
-    }
-    result = steps.next();
+/** Persist intent before staging. Untracked paths start immediately, without a new admission gap. */
+export async function guardAtomicWriteAsync<T>(filePath: string, content: string | Uint8Array, write: () => Promise<T>): Promise<T> {
+  boundWriteAdmission(filePath)?.();
+  const pending = (asyncAtomicWriteGuard ?? atomicWriteGuard)?.(filePath, content);
+  const ticket = pending instanceof Promise ? await pending : pending;
+  if (!ticket) return write();
+  let result: T;
+  try {
+    result = await write();
+  } catch (error) {
+    await (isCommittedAtomicWriteError(error) ? ticket.committed() : ticket.failed());
+    throw error;
+  }
+  await (result === false ? ticket.failed() : ticket.committed());
+  return result;
+}
+
+type WriteSteps<T> = Generator<number | Promise<void>, T>;
+
+/** Terminal synchronous effects have no suspension point. A lock error is returned to the caller. */
+function finishSync<T>(steps: WriteSteps<T>): T {
+  const result = steps.next();
+  if (!result.done) {
+    const error = new Error("A synchronous atomic effect cannot suspend");
+    if (result.value instanceof Promise) void result.value.catch(() => {});
+    steps.throw(error);
+    throw error;
   }
   return result.value;
 }
 
-async function finishAsync<T>(steps: Generator<number, T>): Promise<T> {
+async function finishAsync<T>(steps: WriteSteps<T>): Promise<T> {
   let result = steps.next();
   while (!result.done) {
     try {
-      await sleep(result.value);
+      await (typeof result.value === "number" ? sleep(result.value) : result.value);
     } catch (error) {
       result = steps.throw(error);
       continue;
@@ -177,7 +201,7 @@ type StagedRenameRuntime = Pick<ParentDirectorySyncRuntime, "platform" | "rename
 function bindStagedRename(from: string, to: string, runtime: StagedRenameRuntime, onCommitted?: () => void) {
   const rename = runtime.rename ?? renameSync;
   const withRenameAdmission = runtime.withRenameAdmission ?? ((write) => guardAtomicWritePhase(to, write));
-  return (attempt: number): number | undefined => {
+  return (attempt: number, attempts: number): number | undefined => {
     let renameFailed = false;
     try {
       observeDirectoryMutation(dirname(to), () => withRenameAdmission(() => {
@@ -191,7 +215,7 @@ function bindStagedRename(from: string, to: string, runtime: StagedRenameRuntime
       const retryable = renameFailed && runtime.platform === "win32"
         && code !== undefined
         && RENAME_FILE_LOCK_CODES.has(code)
-        && attempt < SYNC_UI_BLOCKING_ATTEMPTS;
+        && attempt < attempts;
       if (!retryable) throw error;
       return transientFsLockDelayMs(attempt);
     }
@@ -202,19 +226,20 @@ function bindStagedRename(from: string, to: string, runtime: StagedRenameRuntime
 export function replaceStagedFile(
   from: string,
   to: string,
-  runtime: StagedRenameRuntime & Pick<ParentDirectorySyncRuntime, "wait"> = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
+  runtime: StagedRenameRuntime = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
   beforeRename?: () => void,
 ): void {
-  finishSync(stagedRename(from, to, runtime, beforeRename), runtime.wait);
+  beforeRename?.();
+  bindStagedRename(from, to, runtime)(1, 1);
 }
 
 function* stagedRename(
-  from: string, to: string, runtime: StagedRenameRuntime, beforeRename?: () => void, onCommitted?: () => void,
+  from: string, to: string, runtime: StagedRenameRuntime, attempts: number, beforeRename?: () => void, onCommitted?: () => void,
 ): Generator<number, void> {
   const tryRename = bindStagedRename(from, to, runtime, onCommitted);
   for (let attempt = 1; ; attempt += 1) {
     beforeRename?.();
-    const delay = tryRename(attempt);
+    const delay = tryRename(attempt, attempts);
     if (delay === undefined) return;
     yield delay;
   }
@@ -225,7 +250,7 @@ export function replaceStagedFileAsync(
   from: string, to: string, runtime: StagedRenameRuntime = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
   beforeRename?: () => void, onCommitted?: () => void,
 ): Promise<void> {
-  return finishAsync(stagedRename(from, to, runtime, beforeRename, onCommitted));
+  return finishAsync(stagedRename(from, to, runtime, SYNC_UI_BLOCKING_ATTEMPTS, beforeRename, onCommitted));
 }
 
 /** For file readers, ENOTDIR is absent just like ENOENT; directory-shape probes must retain their separate ENOENT check. */
@@ -304,6 +329,13 @@ function isOwnedStage(entry: BigIntStats, identity: AtomicFileIdentity): boolean
   return entry.isFile() && entry.dev === identity.dev && entry.ino === identity.ino && entry.birthtimeNs === identity.birthtimeNs;
 }
 
+function verifyStage(path: string, identity: BigIntStats, content: string): void {
+  const entry = lstatSync(path, { bigint: true });
+  if (!isOwnedStage(entry, identity) || entry.size !== identity.size || !readFileSync(path).equals(Buffer.from(content))) {
+    throw new Error("Atomic file stage changed during retry");
+  }
+}
+
 function* removePublishedStage(filePath: string, stagePath: string, identity: AtomicFileIdentity): Generator<number, void> {
   for (let attempt = 1; ; attempt += 1) {
     const delay = observeDirectoryMutation(dirname(stagePath), () => guardAtomicWritePhase(filePath, () => {
@@ -340,7 +372,7 @@ export function writeUtf8FileAtomicSync(
   directorySyncRuntime: ParentDirectorySyncRuntime = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
 ): void {
   guardAtomicWrite(filePath, content, () => finishSync(
-    stageUtf8File(filePath, content, mode, directorySyncRuntime), directorySyncRuntime.wait,
+    stageUtf8File(filePath, content, mode, directorySyncRuntime, 1),
   ));
 }
 
@@ -355,31 +387,31 @@ export function replaceUtf8FileAtomicSyncIf(
   onCommitted?: () => void,
 ): boolean {
   return guardAtomicWrite(filePath, content, () => finishSync(
-    stageUtf8File(filePath, content, mode, DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME, precondition, onStaged, onCommitted),
+    stageUtf8File(filePath, content, mode, DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME, 1, precondition, onStaged, onCommitted),
   ));
 }
 
-/** Only a lock delay yields. Every attempt rechecks the predicate before the rename. */
+/** Await staged evidence and lock retries before the final synchronous commit. Every attempt rechecks the predicate before the rename. */
 export async function replaceUtf8FileAtomicIf(
   filePath: string, content: string, precondition: () => boolean, mode = PRIVATE_FILE_MODE,
-  onStaged?: OnAtomicFileStaged, onCommitted?: () => void,
+  onStaged?: OnAtomicFileStagedAsync, onCommitted?: () => void,
 ): Promise<boolean> {
-  return guardAtomicWrite(filePath, content, () => finishAsync(
-    stageUtf8File(filePath, content, mode, DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME, precondition, onStaged, onCommitted),
+  return guardAtomicWriteAsync(filePath, content, () => finishAsync(
+    stageUtf8File(filePath, content, mode, DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME, SYNC_UI_BLOCKING_ATTEMPTS, precondition, onStaged, onCommitted),
   ));
 }
 
 /** A serialized store can yield to contention without moving its flush or rename out of the guarded transaction. */
 export async function writeUtf8FileAtomicWithRetry(filePath: string, content: string, mode = PRIVATE_FILE_MODE): Promise<void> {
-  await guardAtomicWrite(filePath, content, () => finishAsync(
-    stageUtf8File(filePath, content, mode, DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME),
+  await guardAtomicWriteAsync(filePath, content, () => finishAsync(
+    stageUtf8File(filePath, content, mode, DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME, SYNC_UI_BLOCKING_ATTEMPTS),
   ));
 }
 
 /** Publish a flushed candidate only when the destination is still absent. */
 export async function createUtf8FileAtomicIf(filePath: string, content: string, precondition: () => boolean): Promise<boolean> {
-  return guardAtomicWrite(filePath, content, () => finishAsync(
-    stageUtf8File(filePath, content, PRIVATE_FILE_MODE, DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME, precondition, undefined, undefined, true),
+  return guardAtomicWriteAsync(filePath, content, () => finishAsync(
+    stageUtf8File(filePath, content, PRIVATE_FILE_MODE, DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME, SYNC_UI_BLOCKING_ATTEMPTS, precondition, undefined, undefined, true),
   ));
 }
 
@@ -388,11 +420,12 @@ function* stageUtf8File(
   content: string,
   mode: number,
   directorySyncRuntime: ParentDirectorySyncRuntime,
+  attempts: number,
   precondition?: () => boolean,
-  onStaged?: OnAtomicFileStaged,
+  onStaged?: OnAtomicFileStagedAsync,
   onCommitted?: () => void,
   createOnly = false,
-): Generator<number, boolean> {
+): WriteSteps<boolean> {
   const parentDir = dirname(filePath);
   guardAtomicWritePhase(filePath, () => mkdirSync(parentDir, { recursive: true, mode: 0o700 }));
   const tempPath = join(
@@ -403,7 +436,9 @@ function* stageUtf8File(
   let ownsStage = false;
   let committed = false;
   let operationError: unknown;
-  let discardEvidence: (() => void) | undefined;
+  let discardEvidence: AtomicSideEffect | undefined;
+  let stageIdentity: BigIntStats | undefined;
+  let suspended = false;
 
   try {
     fd = observeDirectoryMutation(parentDir, () => guardAtomicWritePhase(filePath, () => openSync(tempPath, "wx", mode)));
@@ -411,29 +446,28 @@ function* stageUtf8File(
     const stagedFd = fd;
     guardAtomicWritePhase(filePath, () => writeFileSync(stagedFd, content, { encoding: "utf8" }));
     fsyncSync(fd);
-    const stageIdentity = createOnly || onStaged || directorySyncRuntime.platform === "win32"
+    stageIdentity = createOnly || onStaged || directorySyncRuntime.platform === "win32"
       ? fstatSync(fd, { bigint: true }) : undefined;
     if (onStaged && stageIdentity) {
       const { dev, ino, birthtimeNs } = stageIdentity;
-      onStaged({ dev, ino, birthtimeNs }, tempPath, (discard) => { discardEvidence = discard; });
+      const evidence = onStaged({ dev, ino, birthtimeNs }, tempPath, (discard) => { discardEvidence = discard; });
+      if (evidence instanceof Promise) {
+        suspended = true;
+        yield evidence;
+      }
     }
     closeSync(fd);
     fd = undefined;
     // The adjacent precondition and rename are not compare-and-swap: another same-user writer may win the whole-file race.
     // Mismatches fail closed; staging still prevents partial files or outside-path writes.
-    let retry = false;
+    let retry = suspended;
     const validate = () => {
       // Another writer may have substituted the stage while the event loop was free.
       // Check both the file and the intended bytes before consuming or discarding it.
       if (retry && stageIdentity) {
         ownsStage = false;
-        guardAtomicWritePhase(filePath, () => {
-          const entry = lstatSync(tempPath, { bigint: true });
-          if (!isOwnedStage(entry, stageIdentity) || entry.size !== stageIdentity.size
-            || !readFileSync(tempPath).equals(Buffer.from(content))) {
-            throw new Error("Atomic file stage changed during retry");
-          }
-        });
+        const identity = stageIdentity;
+        guardAtomicWritePhase(filePath, () => verifyStage(tempPath, identity, content));
         ownsStage = true;
       }
       retry = true;
@@ -468,9 +502,9 @@ function* stageUtf8File(
           committed = true;
           onCommitted();
         }),
-      });
+      }, attempts);
     } else {
-      yield* stagedRename(tempPath, filePath, directorySyncRuntime, validate);
+      yield* stagedRename(tempPath, filePath, directorySyncRuntime, attempts, validate);
     }
     committed = true;
     syncDirectorySync(parentDir, directorySyncRuntime);
@@ -488,13 +522,25 @@ function* stageUtf8File(
         cleanupErrors.push(error);
       }
     }
-    if (!committed && ownsStage) {
+    if (!committed && (ownsStage || discardEvidence)) {
+      let withdrawn = false;
       try {
         // If the evidence cannot be withdrawn, keep the stage so recovery can still recognize it.
-        discardEvidence?.();
-        unlinkSync(tempPath);
+        const discard = discardEvidence?.();
+        if (discard instanceof Promise) {
+          suspended = true;
+          yield discard;
+        }
+        withdrawn = true;
+        if (ownsStage && suspended && stageIdentity) {
+          const identity = stageIdentity;
+          guardAtomicWritePhase(filePath, () => {
+            verifyStage(tempPath, identity, content);
+            unlinkSync(tempPath);
+          });
+        } else if (ownsStage) unlinkSync(tempPath);
       } catch (error) {
-        if (!isMissingPathError(error)) cleanupErrors.push(error);
+        if (!withdrawn || !isMissingPathError(error)) cleanupErrors.push(error);
       }
     }
     if (cleanupErrors.length > 0) {
@@ -565,7 +611,7 @@ export async function writeFileAtomic(
   mode = PRIVATE_FILE_MODE,
   attempts?: number,
 ): Promise<void> {
-  return guardAtomicWrite(filePath, content, async () => {
+  return guardAtomicWriteAsync(filePath, content, async () => {
     await prepare(filePath);
     const staged = join(dirname(filePath), stageName(basename(filePath)));
     const handle = await guardAtomicWritePhase(filePath, () => fsp.open(staged, "wx", mode));

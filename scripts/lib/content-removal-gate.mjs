@@ -16,7 +16,7 @@ const REMOVE = new Set([
 const WRITE = new Set(["writeFile", "writeFileSync"]);
 const LEDGER_WRITERS = new Set([
   "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf", "writeAveHomeAuthorityFile",
-  "writeAveHomeAuthorityFileAtPath", "replaceAveHomeAuthorityFileIf", "writeFileAtomicAtPath",
+  "writeAveHomeAuthorityFileAtPath", "replaceAveHomeAuthorityFileIf", "replaceAveHomeAuthorityFileIfAsync", "writeFileAtomicAtPath",
 ]);
 
 function name(node) {

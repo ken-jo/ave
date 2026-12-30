@@ -17,6 +17,7 @@ import { serializeHistoryMessage } from "../../../shared/chat-history.js";
 import { useStarred, type StarredItem } from "../hooks/use-starred.js";
 import type { AveApi } from "../types.js";
 import { historyToEntries } from "../utils/history.js";
+import { indexTurnSummaries } from "../utils/index-turn-summaries.js";
 import * as sentMessage from "../utils/sent-message.js";
 
 // Radix Tooltip (used by WorkGroup / TurnActionBar primitives) requires a provider in the tree — the real app mounts it in
@@ -1375,6 +1376,80 @@ describe("transcript row identity", () => {
     } finally {
       control.mockRestore();
     }
+  });
+
+  it("reuses settled turns across indexTurnSummaries recomputation and new turn tool updates", () => {
+    const controls = vi.spyOn(sentMessage, "sentMessageControls");
+    onTestFinished(() => controls.mockRestore());
+    const makeSummary = (turnDurationMs: number): ChatEntry => ({
+      kind: "turn_summary",
+      endedByEndTurn: true,
+      turnDurationMs,
+      toolCount: 1,
+      cumulativeToolMs: 100,
+      tokensIn: 200,
+      freshInputTokens: 150,
+      tokensOut: 50,
+    });
+    const makeGroup = (groupId: string, toolUseId: string): ChatEntry => ({
+      kind: "tool_group",
+      groupId,
+      groupIds: [groupId],
+      status: "done",
+      tools: [{ toolUseId, name: "read_file", displayOrder: 0, status: "done" }],
+    });
+    const twoTurns: ChatEntry[] = [
+      { kind: "user", text: "First prompt", messageId: "u1", createdAt: 100 },
+      makeGroup("g1", "t1"),
+      makeSummary(420),
+      assistant("First answer", { phase: "final", messageId: "a1", createdAt: 200 }),
+      { kind: "user", text: "Second prompt", messageId: "u2", createdAt: 300 },
+      makeGroup("g2", "t2"),
+      makeSummary(510),
+      assistant("Second answer", { phase: "final", messageId: "a2", createdAt: 400 }),
+    ];
+    const renderTimeline = (rows: ChatEntry[], streaming: boolean) => (
+      <TooltipProvider>
+        <TranscriptRenderer
+          entries={rows}
+          streaming={streaming}
+          currentSessionId="s1"
+          turnSummaryByTurnStart={indexTurnSummaries(rows)}
+        />
+      </TooltipProvider>
+    );
+
+    const view = render(renderTimeline(twoTurns, false));
+    const settledWorkGroup = view.getAllByTestId("work-group")[0];
+    controls.mockClear();
+
+    const withThirdPrompt: ChatEntry[] = [
+      ...twoTurns,
+      { kind: "user", text: "Third prompt", messageId: "u3", createdAt: 500 },
+    ];
+    view.rerender(renderTimeline(withThirdPrompt, true));
+    expect(controls.mock.calls.map(([, text]) => text)).toEqual(["Second prompt", "Third prompt"]);
+    expect(view.getAllByTestId("work-group")[0]).toBe(settledWorkGroup);
+
+    controls.mockClear();
+    const withToolStart = applyToolStart(withThirdPrompt, {
+      groupId: "g3",
+      toolUseId: "t3",
+      name: "read_file",
+    });
+    view.rerender(renderTimeline(withToolStart, true));
+    expect(controls.mock.calls.map(([, text]) => text)).toEqual(["Third prompt"]);
+    expect(view.getAllByTestId("work-group")[0]).toBe(settledWorkGroup);
+
+    controls.mockClear();
+    const withThirdComplete: ChatEntry[] = [
+      ...withToolStart,
+      makeSummary(640),
+      assistant("Third answer", { phase: "final", messageId: "a3", createdAt: 600 }),
+    ];
+    view.rerender(renderTimeline(withThirdComplete, false));
+    expect(controls.mock.calls.map(([, text]) => text)).toEqual(["Third prompt"]);
+    expect(view.getAllByTestId("work-group")[0]).toBe(settledWorkGroup);
   });
 
   // The first turn has a manually expanded group. The second has a filterable group before its final link.

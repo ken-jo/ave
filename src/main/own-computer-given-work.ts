@@ -67,7 +67,7 @@ export async function openGivenWork({ client, computers, askAgainMs, left, keepC
   /** Where a question costs something: how long to wait after the last result, which came `times` in a row. */
   readonly askAgainMs?: (computerId: string, last: LastAsk, times: number) => number | undefined;
   /** The other computer has heard that this one gives the permission up. */
-  readonly left?: (computerId: string) => void;
+  readonly left?: (computerId: string) => Promise<void>;
   /** A conversation that has no message yet is saved, so that the job is found again. */
   readonly keepConversation: (id: string, title: string) => Promise<void>;
   readonly changed: () => void;
@@ -138,7 +138,7 @@ export async function openGivenWork({ client, computers, askAgainMs, left, keepC
     // Paired anew in the meantime: the answer is about the pairing before.
     if (hasHeard && isLeaving(computerId)) {
       setWorker(computerId, null);
-      left?.(computerId);
+      await left?.(computerId);
     }
     return hasHeard;
   };

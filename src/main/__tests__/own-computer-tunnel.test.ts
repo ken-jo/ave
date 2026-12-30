@@ -65,9 +65,11 @@ function instance(name: string, start?: OwnComputerTunnelHost["start"]) {
   const disk = { isFull: false };
   const secrets: SecretStore = {
     read: (key) => saved.get(key) ?? null,
-    write(key, value) {
+    async write(key, value, validate, committed) {
+      validate?.();
       if (disk.isFull) throw new Error("disk full");
       saved.set(key, value);
+      committed?.();
     },
   };
   const stop = vi.fn(async () => { routes.delete(hostname); });
@@ -102,8 +104,22 @@ async function connected() {
   return { office, laptop, there, line: key.line };
 }
 
-const post = (hostname: string, path: string, body: Buffer = Buffer.alloc(0), method = "POST") =>
-  fetch(`http://127.0.0.1:${routes.get(hostname)}${path}`, { method, ...(method === "POST" ? { body: new Uint8Array(body) } : {}) });
+// Windows can allocate an ephemeral loopback port on fetch's forbidden list. Probe the listener directly.
+function post(host: string | number, path: string, body: Buffer = Buffer.alloc(0), method = "POST") {
+  const port = typeof host === "number" ? host : routes.get(host);
+  assert(port);
+  return new Promise<{ status: number; text: string }>((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, method, path, agent: false }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => { text += chunk; });
+      res.on("error", reject);
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, text }));
+    });
+    req.on("error", reject);
+    req.end(method === "POST" ? body : undefined);
+  });
+}
 
 describe("two computers and a tunnel between them", () => {
   it("pairs, hands a request over and brings the answer back", async () => {
@@ -115,7 +131,7 @@ describe("two computers and a tunnel between them", () => {
     expect(laptop.way.address()).toBeNull();
     expect(laptop.state().outgoing).toEqual([{ id: there.id, name: "office", state: "connected", isOld: false }]);
     expect(office.state()).toMatchObject({ state: "open", key: null, incoming: [{ id: there.id, name: "laptop", folders: ["reports"], isNew: true }] });
-    expect(office.noticed(there.id)).toBe(true);
+    expect(await office.noticed(there.id)).toBe(true);
     expect(office.state().incoming[0]?.isNew).toBe(false);
     expect(requests.every(({ headers }) => headers["ngrok-skip-browser-warning"] === "1")).toBe(true);
   });
@@ -141,7 +157,7 @@ describe("two computers and a tunnel between them", () => {
     expect(laptop.state().outgoing[0]?.state).toBe("offline");
     await office.open(1);
     await expect(ask()).resolves.toMatchObject({ status: 404 });
-    expect(office.cut(there.id)).toBe(true);
+    expect(await office.cut(there.id)).toBe(true);
     await expect(ask()).resolves.toBeNull();
     expect(laptop.state().outgoing[0]?.state).toBe("refused");
   });
@@ -195,7 +211,7 @@ describe("what a stranger reaches through the tunnel", () => {
     for (const action of ["pair", "session", "message"]) {
       for (const size of [0, 24, 96, 500]) {
         const response = await post(office.hostname, `/ave/tunnel/v1/${action}`, Buffer.alloc(size, 1));
-        expect([response.status, await response.text()], `${action} ${size}`).toEqual([401, ""]);
+        expect([response.status, response.text], `${action} ${size}`).toEqual([401, ""]);
       }
     }
   });
@@ -207,7 +223,7 @@ describe("what a stranger reaches through the tunnel", () => {
     office.disk.isFull = true;
     for (const { path, body } of requests.filter((request) => /session|message/.test(request.path))) {
       const response = await post(office.hostname, path, body);
-      expect([response.status, await response.text()], path).toEqual([401, ""]);
+      expect([response.status, response.text], path).toEqual([401, ""]);
     }
     expect(JSON.stringify(log)).toContain("a request through the tunnel failed");
   });
@@ -385,7 +401,7 @@ describe("the time the way is open", () => {
     await expect(office.open(1)).resolves.toEqual({ code: "not-signed-in" });
     expect(office.state()).toMatchObject({ state: "close-failed", until: null });
     await expect(office.open(1)).resolves.toEqual({ code: "not-allowed" });
-    const ask = () => fetch(`http://127.0.0.1:${port}/ave/tunnel/v1/session`, { method: "POST" });
+    const ask = () => post(port, "/ave/tunnel/v1/session");
     expect((await ask()).status).toBe(404);
     await office.close();
     expect(office.state().state).toBe("closed");

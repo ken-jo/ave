@@ -1,5 +1,7 @@
 /** This computer's long-term key and the computers it is paired with through a tunnel, as one entry of the host secret store. */
 import { randomBytes } from "node:crypto";
+import { createSerialQueue } from "../lib/with-file-lock.js";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { hasHostSecret } from "../lib/host-secret-store.js";
 import { noiseKeyPair, type NoiseKeyPair } from "../lib/noise.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
@@ -51,10 +53,10 @@ export interface TunnelPeerStore {
   readonly load: () => Promise<void>;
   readonly identity: () => NoiseKeyPair;
   readonly current: () => TunnelPeers;
-  /** Throws when it was not saved; then nothing changed. */
-  readonly change: (patch: Partial<TunnelPeers>) => void;
+  /** Derive changes under the queue so independent writes cannot discard each other. */
+  readonly change: (patch: (before: TunnelPeers) => Partial<TunnelPeers>, current?: () => boolean) => Promise<void>;
   /** Takes the computer away even when that cannot be saved; then it throws. */
-  readonly remove: (id: string) => void;
+  readonly remove: (id: string) => Promise<void>;
 }
 
 export const hasStoredTunnelPeers = (): boolean => hasHostSecret(ENTRY_NAME);
@@ -63,6 +65,9 @@ export function createTunnelPeerStore(openSecrets: () => Promise<SecretStore>): 
   let secrets: SecretStore | null = null;
   let loading: Promise<void> | null = null;
   let peers: TunnelPeers = { incoming: [], outgoing: [] };
+  const queue = createSerialQueue();
+  let cutRevision = 0;
+  let storedDigest: string | null = null;
   let privateKey: string | null = null;
   /** An entry of another shape is an error, never a new key. */
   const read = async () => {
@@ -75,6 +80,7 @@ export function createTunnelPeerStore(openSecrets: () => Promise<SecretStore>): 
     const value: unknown = JSON.parse(saved);
     if (!isRecord(value) || !isRaw32Bytes(value.privateKey) || !Array.isArray(value.incoming) || !value.incoming.every(isIncoming)
       || !Array.isArray(value.outgoing) || !value.outgoing.every(isOutgoing)) throw new Error("own-computer-tunnel-invalid");
+    storedDigest = sha256Hex(saved);
     privateKey = value.privateKey;
     peers = { incoming: value.incoming as IncomingTunnelPeer[], outgoing: value.outgoing as OutgoingTunnelPeer[] };
     secrets = opened;
@@ -89,7 +95,21 @@ export function createTunnelPeerStore(openSecrets: () => Promise<SecretStore>): 
     privateKey ??= randomBytes(32).toString("base64url");
     return privateKey;
   };
-  const save = (next: TunnelPeers) => loaded().write(ENTRY_NAME, JSON.stringify({ privateKey: key(), ...next }));
+  const save = async (next: TunnelPeers, current: () => boolean) => {
+    const store = loaded();
+    const value = JSON.stringify({ privateKey: key(), ...next });
+    if (Buffer.byteLength(value) > ENTRY_MAX_BYTES) throw new Error("own-computer-tunnel-full");
+    const validate = () => {
+      const saved = store.read(ENTRY_NAME, ENTRY_MAX_BYTES);
+      if (!current() || (saved === null ? null : sha256Hex(saved)) !== storedDigest) {
+        throw new Error("own-computer-tunnel-changed");
+      }
+    };
+    await store.write(ENTRY_NAME, value, validate, () => {
+      storedDigest = sha256Hex(value);
+      peers = next;
+    });
+  };
   return {
     load() {
       loading ??= read().catch((err: unknown) => {
@@ -100,14 +120,18 @@ export function createTunnelPeerStore(openSecrets: () => Promise<SecretStore>): 
     },
     identity: () => identity ??= noiseKeyPair(Buffer.from(key(), "base64url")),
     current: () => peers,
-    change(patch) {
-      const next = { ...peers, ...patch };
-      save(next);
-      peers = next;
+    change(patch, current) {
+      const revision = cutRevision;
+      return queue(() => save({ ...peers, ...patch(peers) }, () => revision === cutRevision && (current?.() ?? true)));
     },
     remove(id) {
+      // Revocation precedes any await, invalidating grants already queued or paused at rename.
+      cutRevision++;
       peers = { incoming: peers.incoming.filter((peer) => peer.id !== id), outgoing: peers.outgoing.filter((peer) => peer.id !== id) };
-      save(peers);
+      return queue(() => {
+        const removed = peers;
+        return save(removed, () => removed === peers);
+      });
     },
   };
 }

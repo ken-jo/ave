@@ -16,10 +16,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { aveHome } from "../shared/ave-home.js";
-import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIfAsync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, contentInventoryAccounted, ledgerSettingsNames, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
+import { ContentLedger, clearRepairedIdentities, collectRecoveryIdentities, absentLedgerInventory, contentInventoryAccounted, ledgerSettingsNames, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isRecord } from "../shared/is-record.js";
@@ -2786,17 +2786,14 @@ export class SettingsService {
             if (content) queueMicrotask(() => this.providerConfigChanged());
           };
           if (recovery && isWindows() && !profile?.isHeld()) throw new Error("Recovery directory could not be verified");
-          if (content || hold) await this.saveSettings(snapshot, recovery, repair, hold, publish, validatedContent, () => {
+          await this.saveSettings(snapshot, recovery, repair, hold, content || hold ? publish : undefined, validatedContent, () => {
+            if (recovery && isWindows() && !profile?.isHeld()) throw new Error("Recovery directory could not be verified");
             for (const write of batch) write.validateMarketplaceContent?.();
+            for (const { admission } of admitted) {
+              if (admission.canCommit() !== true) throw new SettingsWriteRefusedError();
+            }
           });
-          else {
-            await this.saveSettings(snapshot, recovery, repair, hold, undefined, false, () => {
-              for (const { admission } of admitted) {
-                if (admission.canCommit() !== true) throw new SettingsWriteRefusedError();
-              }
-            });
-            publish();
-          }
+          if (!content && !hold) publish();
           if (profile) await profile.release();
           if (featuresChanged) this.notifySavedChange("features");
           if (this.withheldSecretKeys.size > 0) void this.deleteWithheldSecrets();
@@ -2919,14 +2916,15 @@ export class SettingsService {
       const source = recovery ?? this.settingsSource;
       const sourceBytes = source?.bytes;
       try {
-        const replaced = replaceContentDocumentIf(this.settingsPath, body,
+        let receiptCurrent: (() => boolean) | undefined;
+        const replaced = await replaceContentDocumentIf(this.settingsPath, body,
           () => {
-            if (source === undefined || !this.settingsRecoverySourceMatches(sourceBytes)) return false;
+            if (source === undefined || !this.settingsRecoverySourceMatches(sourceBytes) || receiptCurrent?.() === false) return false;
             validatePublication?.();
             return true;
           }, undefined,
-          selectionChanges.length === 0 ? undefined : (identity, stagePath, beforeDiscard) => {
-            recordLegacySettingsSupersession(marketplaceLedgerPath(), this.settingsPath,
+          selectionChanges.length === 0 ? undefined : async (identity, stagePath, beforeDiscard) => {
+            receiptCurrent = await recordLegacySettingsSupersession(marketplaceLedgerPath(), this.settingsPath,
               Object.fromEntries(selectionChanges), identity, stagePath, beforeDiscard);
           }, committed);
         if (!replaced) throw new Error("Settings changed during recovery");
@@ -2939,10 +2937,6 @@ export class SettingsService {
         log.warn({ err: error }, "Settings committed. Durability check failed");
         return;
       }
-    } else if (publish) {
-      // Marketplace publication remains in its synchronous ledger transaction.
-      writeAveHomeAuthorityFile(this.settingsPath, body);
-      committed();
     } else {
       await replaceAveHomeAuthorityFileIfAsync(this.settingsPath, body, () => {
         validatePublication?.();
@@ -2951,7 +2945,7 @@ export class SettingsService {
     }
     const cleared = repaired.filter((key) => !hasSettingsRepairIntent(marketplaceLedgerPath(), key));
     if (cleared.length) {
-      const record = updateRecoveryIdentities(marketplaceLedgerPath(), { clear: cleared });
+      const record = await clearRepairedIdentities(marketplaceLedgerPath(), cleared);
       if (record) this.recoveryRecord = record;
     }
   }

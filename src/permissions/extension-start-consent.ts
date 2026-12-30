@@ -182,6 +182,8 @@ type Entry = PendingExtensionStart & { state: "pending" | "asking" | "declined" 
 export const EXTENSION_START_GRANT_TTL_MS = 5 * 60_000;
 
 export interface TrustedWindowsStartAuthorization {
+  /** Only an explicit standing answer needs a publication step. The create callback cannot yield after publication. */
+  readonly remember?: (assertReady: () => void, create: () => void) => Promise<void>;
   readonly spend: () => boolean;
   readonly isCurrent: () => boolean;
   readonly discard: () => void;
@@ -233,7 +235,7 @@ export async function authorizeTrustedWindowsStart(input: {
   };
   let authority: ExtensionStartAuthority | undefined;
   try {
-    const revision = currentRevision();
+    let revision = currentRevision();
     let rememberDefinition = false;
     if (revision === undefined) {
       assertWindowsExtensionStartIntegrity("extension-consent");
@@ -251,12 +253,24 @@ export async function authorizeTrustedWindowsStart(input: {
     };
     return {
       isCurrent: () => Date.now() < deadline && current() && currentRevision() === revision,
+      ...(rememberDefinition ? {
+        remember: async (assertReady: () => void, create: () => void) => {
+          await trust.remember(start.identity, () => {
+            assertReady();
+            assertWindowsExtensionStartIntegrity("extension-consent");
+            return active() && currentRevision() === revision && presentExtensionStartConsent({ ...attempt, authority: permit });
+          }, (saved) => {
+            revision = saved;
+            rememberDefinition = false;
+            create();
+          });
+        },
+      } : {}),
       spend: () => {
         try {
           if (!active() || currentRevision() !== revision) return false;
           if (!presentExtensionStartConsent({ ...attempt, authority: permit, spend: true })) return false;
-          if (rememberDefinition) trust.remember(start.identity, active);
-          return true;
+          return !rememberDefinition;
         } finally {
           discard();
         }

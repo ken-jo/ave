@@ -7,6 +7,7 @@ import { sanitizeRuntimeAllowedDirectories } from "./allowed-directories.js";
 import {
   beginWorkspaceRootRemovalPersist,
   completeWorkspaceRootRemovalPersist,
+  inspectPermissionSettings,
   readPermissionSettings,
   type PendingWorkspaceRootRemoval,
 } from "./permission-settings-store.js";
@@ -336,9 +337,8 @@ export async function removeWorkspaceRootWithIntent(
 async function resumePendingWorkspaceRootRemovals(
   options: ReconcileWorkspaceRootsOptions,
 ): Promise<WorkspaceRootRemovalExecution[]> {
-  const snapshot = readPermissionSettings(
-    options.settingsPath,
-  ).permissions.pendingWorkspaceRootRemovals ?? [];
+  // Only the inventory may suspend. The operation ID is confirmed under the lifecycle lock below.
+  const snapshot = (await inspectPermissionSettings(options.settingsPath)).permissions.pendingWorkspaceRootRemovals ?? [];
   const results: WorkspaceRootRemovalExecution[] = [];
   for (const intent of snapshot) {
     const result = await withWorkspaceRootLifecycleLock(intent.runtimePath, async () => {

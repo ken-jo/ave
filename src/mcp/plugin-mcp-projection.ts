@@ -88,12 +88,12 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
     this.store.forgetLocalGeneration(projection.owner);
   }
 
-  reconcileLocalReceipts(keep: LocalReceiptSelector): void {
-    this.store.reconcileLocalReceipts(keep);
+  reconcileLocalReceipts(keep: LocalReceiptSelector): Promise<void> {
+    return this.store.reconcileLocalReceipts(keep);
   }
 
   async revoke(projection: PreparedPluginMcpProjection): Promise<void> {
-    if (projection.owner.localExecution) this.store.revokeLocal(projection.owner);
+    if (projection.owner.localExecution) await this.store.revokeLocal(projection.owner);
     else await this.store.revoke(projection.owner);
   }
 

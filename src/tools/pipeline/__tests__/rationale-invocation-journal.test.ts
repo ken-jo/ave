@@ -62,7 +62,7 @@ class SwitchableSecretStore implements SecretStore {
     return value;
   }
 
-  write(name: string, value: string): void {
+  async write(name: string, value: string): Promise<void> {
     if (this.failNextWrite || this.failNextName === name) {
       this.failNextWrite = false;
       this.failNextName = null;
@@ -282,10 +282,9 @@ describe("DurableHostInvocationStartCasStore", () => {
     const source = new SwitchableSecretStore();
     const checkpointStore: SecretStore = {
       read: source.read.bind(source),
-      write: () => { throw new Error("unexpected synchronous checkpoint"); },
-      async writeAsync(name, value) {
+      async write(name, value) {
         await Promise.resolve();
-        source.write(name, value);
+        await source.write(name, value);
       },
     };
     const store = journalStore(filePath, { checkpointStore });
@@ -495,7 +494,7 @@ describe("DurableHostInvocationStartCasStore", () => {
     if (raw === null) throw new Error("expected journal checkpoint");
     const tampered = JSON.parse(raw) as { journalMac: string };
     tampered.journalMac = "0".repeat(64);
-    checkpointStore.write(CHECKPOINT_A, canonicalStringify(tampered));
+    await checkpointStore.write(CHECKPOINT_A, canonicalStringify(tampered));
 
     await expect(journalStore(filePath).recoverAfterCrash({
 
@@ -517,14 +516,14 @@ describe("DurableHostInvocationStartCasStore", () => {
       throw new Error("expected initialized journal authority");
     }
 
-    checkpointStore.write(CHECKPOINT_A, "x".repeat(4 * 1024 + 1));
+    await checkpointStore.write(CHECKPOINT_A, "x".repeat(4 * 1024 + 1));
     await expect(journalStore(filePath, { checkpointStore }).recoverAfterCrash({
 
       now: 11,
     })).rejects.toThrow(/read byte limit/);
 
-    checkpointStore.write(CHECKPOINT_A, checkpoint);
-    checkpointStore.write(JOURNAL_HEAD, "x".repeat(4 * 1024 + 1));
+    await checkpointStore.write(CHECKPOINT_A, checkpoint);
+    await checkpointStore.write(JOURNAL_HEAD, "x".repeat(4 * 1024 + 1));
     await expect(journalStore(filePath, { checkpointStore }).recoverAfterCrash({
 
       now: 12,

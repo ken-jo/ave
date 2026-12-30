@@ -876,11 +876,6 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
     await this.#writeHead(checkpoint);
   }
 
-  async #writeCheckpoint(name: string, content: string): Promise<void> {
-    if (this.#checkpointStore.writeAsync) return this.#checkpointStore.writeAsync(name, content);
-    this.#checkpointStore.write(name, content);
-  }
-
   async #writeGenesisCheckpoint(
     envelope: InvocationJournalEnvelope,
   ): Promise<InvocationJournalCheckpoint> {
@@ -897,7 +892,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
       journalRevision: 0,
       journalMac: envelope.mac,
     });
-    await this.#writeCheckpoint(checkpointName("a"), canonicalStringify(checkpoint));
+    await this.#checkpointStore.write(checkpointName("a"), canonicalStringify(checkpoint));
     return checkpoint;
   }
 
@@ -923,7 +918,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
       journalRevision: revision,
       journalMac: envelope.mac,
     });
-    await this.#writeCheckpoint(checkpointName(slot), canonicalStringify(checkpoint));
+    await this.#checkpointStore.write(checkpointName(slot), canonicalStringify(checkpoint));
     return checkpoint;
   }
 
@@ -937,7 +932,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
       journalRevision: checkpoint.journalRevision,
       journalMac: checkpoint.journalMac,
     });
-    await this.#writeCheckpoint(HEAD_NAME, canonicalStringify(head));
+    await this.#checkpointStore.write(HEAD_NAME, canonicalStringify(head));
     return head;
   }
 

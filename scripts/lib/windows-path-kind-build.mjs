@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 const CRATE = "native/windows-path-kind";
 const TARGETS = { x64: ["x86_64-pc-windows-msvc", 0x8664], arm64: ["aarch64-pc-windows-msvc", 0xaa64] };
 const SYSTEM_IMPORT_LIBRARIES = [
-  "advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib",
+  "advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "iphlpapi.lib", "kernel32.lib", "ntdll.lib", "ole32.lib",
   "oleaut32.lib", "shell32.lib", "user32.lib", "userenv.lib", "ws2_32.lib",
 ];
 const RUST_SYSROOT_CRATES = [
@@ -32,6 +32,7 @@ const SYSTEM_DLLS = new Set([
 // Only the notification cleanup helper drives automation objects, and only the
 // test-only uninstall-dialog tools import user32.dll.
 const TARGET_DLLS = new Map([
+  ["ave-path-kind", new Set(["iphlpapi.dll"])],
   ["ave-notification-cleanup", new Set(["oleaut32.dll"])],
   ["ave-uninstall-dialog-observer-fixture", new Set(["user32.dll"])],
   ["ave-owner-flow-probe-fixture", new Set(["user32.dll"])],

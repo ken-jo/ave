@@ -309,12 +309,13 @@ export async function wireConversation(
     getActivePluginIds: () => pluginRuntime.listPluginIds(),
   });
   // Keep routine scope fail-closed even if durable pruning fails.
-  const retainedWorkspaceRoots = readPermissionSettings().permissions.additionalDirectories;
-  for (const root of removedWorkspaceRoots) {
-    routineEngine.revokeWorkspaceRoot(root, {
-      preserveRoots: retainedDescendantWorkspaceRoots(root, retainedWorkspaceRoots,
-      ),
-    });
+  if (removedWorkspaceRoots.length > 0) {
+    const retainedWorkspaceRoots = readPermissionSettings().permissions.additionalDirectories;
+    for (const root of removedWorkspaceRoots) {
+      routineEngine.revokeWorkspaceRoot(root, {
+        preserveRoots: retainedDescendantWorkspaceRoots(root, retainedWorkspaceRoots),
+      });
+    }
   }
 
   const { postTurnHookChain } = createPostTurnHookChain({

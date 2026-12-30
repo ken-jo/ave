@@ -72,7 +72,7 @@ export async function ensureTelegramPlatformActorSecret(secretStore: SecretStore
     throw new Error("telegram-platform-runtime-actor-secret-generation-invalid");
   }
   if (!secretStore.createIfAbsent) {
-    secretStore.write(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, generated);
+    await secretStore.write(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, generated);
     return generated;
   }
   if (await secretStore.createIfAbsent(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, generated)) return generated;

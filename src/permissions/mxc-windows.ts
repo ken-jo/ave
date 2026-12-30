@@ -224,6 +224,7 @@ export interface DetectMxcSupportDeps {
   readonly systemRoot: string;
   // The pinned ave-job.exe the measuring start-probe container alone may read, for its capability SIDs.
   readonly probeHelper?: MxcStartProbeHelper;
+  readonly networkSnapshot?: (signal: AbortSignal, timeoutMs: number) => Promise<MxcRunResult>;
 }
 
 const MXC_PROBE_TIMEOUT_MS = 20_000;
@@ -504,9 +505,37 @@ function classifyMxcHostIpv6Route(line: string): MxcHostIpv6Route {
   }
 }
 
+function parseHostNetwork(result: MxcRunResult): { hostIpv6Route: MxcHostIpv6Route; lan?: MxcLanProbeTarget } {
+  if (result.code !== 0) return { hostIpv6Route: "unknown" };
+  const [first = "", ...rest] = result.stdout.trim().split(/\r?\n/);
+  const hasRouteEvidence = first.startsWith(MXC_IPV6_ROUTES_MARKER);
+  const hostIpv6Route = hasRouteEvidence && rest.length <= 1 && result.stderr === ""
+    ? classifyMxcHostIpv6Route(first) : "unknown";
+  const match = /^([\d.]+):(\d+)$/.exec(hasRouteEvidence ? rest.join("\n") : result.stdout.trim());
+  if (match === null) return { hostIpv6Route };
+  const [, address = "", portText] = match;
+  const port = Number(portText);
+  return isIPv4(address) && !address.startsWith("127.") && address !== "0.0.0.0" && port >= 49152 && port <= 65535
+    ? { hostIpv6Route, lan: { address, port } } : { hostIpv6Route };
+}
+
 async function lookupMxcHostNetwork(
   deps: DetectMxcSupportDeps, timeoutMs: number,
 ): Promise<{ readonly hostIpv6Route: MxcHostIpv6Route; readonly lan?: MxcLanProbeTarget }> {
+  // One fresh snapshot per bound listener. Never reuse a previous route or a port.
+  // Ambiguous interfaces and older helpers fall back within the original deadline.
+  if (deps.networkSnapshot) {
+    const deadline = performance.now() + timeoutMs;
+    try {
+      const result = await deps.networkSnapshot(AbortSignal.timeout(timeoutMs), timeoutMs);
+      const network = parseHostNetwork(result);
+      if (network.lan && network.hostIpv6Route !== "unknown" && performance.now() < deadline) return network;
+    } catch (error) {
+      if (error instanceof MxcLauncherIntegrityError) throw error;
+    }
+    timeoutMs = Math.floor(deadline - performance.now());
+    if (timeoutMs < 1) return { hostIpv6Route: "unknown" };
+  }
   const shell = win32SystemBinary("WindowsPowerShell/v1.0/powershell", { SystemRoot: deps.systemRoot });
   const command = `
 $ProgressPreference = 'SilentlyContinue'
@@ -537,17 +566,7 @@ if ($port) { [Console]::WriteLine(('{0}:{1}' -f $address, $port)) }
 `;
   try {
     const result = await deps.run(shell, [...WIN32_POWERSHELL_STARTUP_ARGS, "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")], timeoutMs);
-    if (result.code !== 0) return { hostIpv6Route: "unknown" };
-    const [first = "", ...rest] = result.stdout.trim().split(/\r?\n/);
-    const hasRouteEvidence = first.startsWith(MXC_IPV6_ROUTES_MARKER);
-    const hostIpv6Route = hasRouteEvidence && rest.length <= 1 && result.stderr === ""
-      ? classifyMxcHostIpv6Route(first) : "unknown";
-    const match = /^([\d.]+):(\d+)$/.exec(hasRouteEvidence ? rest.join("\n") : result.stdout.trim());
-    if (match === null) return { hostIpv6Route };
-    const [, address = "", portText] = match;
-    const port = Number(portText);
-    return isIPv4(address) && !address.startsWith("127.") && address !== "0.0.0.0" && port >= 49152 && port <= 65535
-      ? { hostIpv6Route, lan: { address, port } } : { hostIpv6Route };
+    return parseHostNetwork(result);
   } catch {
     return { hostIpv6Route: "unknown" };
   }
@@ -2230,6 +2249,21 @@ async function withHostMxcDeps<T extends MxcSupport>(
       probeDirectory,
       systemRoot: process.platform === "win32" ? windowsSystemRoot() : "",
       ...(probeHelper === undefined ? {} : { probeHelper }),
+      networkSnapshot: async (signal, timeoutMs) => {
+        const { withWindowsPathKindHelperAsync } = await import("../main/windows-paths/path-kind-launcher.js");
+        return withWindowsPathKindHelperAsync(async helper => {
+          signal.throwIfAborted();
+          assertLaunch();
+          return new Promise<MxcRunResult>((resolve, reject) => {
+            execFile(helper, ["--mxc-host-network"], {
+              cwd: path.dirname(helper), signal, timeout: timeoutMs, windowsHide: true, maxBuffer: MXC_MAX_LAUNCHER_OUTPUT_BYTES,
+            }, (error, stdout, stderr) => {
+              if (error) reject(error);
+              else resolve({ code: 0, stdout, stderr });
+            });
+          });
+        }, signal);
+      },
       run: async (file, args, timeoutMs) => {
         // Only the two read-only queries. A container launch has no such prefix and must never be repeated.
         const query = process.platform === "win32" && args.length === 3 && args[1] === "--config-base64"

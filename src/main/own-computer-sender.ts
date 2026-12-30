@@ -70,8 +70,7 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
     const { [id]: _previous, ...rest } = keys();
     const next = JSON.stringify(key === undefined ? rest : { ...rest, [id]: key });
     validate?.();
-    if (secrets.writeAsync) await secrets.writeAsync(KEYS_NAME, next, validate);
-    else secrets.write(KEYS_NAME, next);
+    await secrets.write(KEYS_NAME, next, validate);
   });
   const remove = async (ids: readonly string[]) => {
     for (const id of ids) {

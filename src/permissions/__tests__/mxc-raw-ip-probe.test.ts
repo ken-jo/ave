@@ -249,6 +249,32 @@ async function expectTcpPortReleased(port: number): Promise<void> {
 }
 
 describe("raw IP startup observation", () => {
+  it.each(["valid", "incomplete", "unavailable"] as const)("uses a fresh host snapshot or falls back within the lookup budget (%s)", async scenario => {
+    const networkSnapshot = vi.fn(async () => {
+      if (scenario === "unavailable") throw new Error("native unavailable");
+      return { code: 0, stdout: scenario === "valid" ? "AVE_MXC_IPV6_ROUTES []\n192.0.2.2:49152" : "192.0.2.2:49152", stderr: "" };
+    });
+    let lookups = 0;
+    let launches = 0;
+    const deps = makeDeps(async (_file, args, timeout) => {
+      if (args[0] !== "--config-base64") {
+        lookups++;
+        expect(timeout).toBeGreaterThan(0);
+        expect(timeout).toBeLessThanOrEqual(6_000);
+        return { code: 0, stdout: "AVE_MXC_IPV6_ROUTES []\n192.0.2.2:49152", stderr: "" };
+      }
+      launches++;
+      const { id, controlHost, proxyUrl } = probeScriptInputs(args);
+      expect(await requestProxyRefusal(proxyUrl, controlHost)).toBe(403);
+      return { code: 0, stdout: evidenceFrame(id, { ...REFUSED, t6: 10051, capabilitySids: ["S-1-15-3-3"] }), stderr: "" };
+    });
+    const result = await probeMxcPowerShellStart({ ...deps, networkSnapshot }, openInvocationProxyListener);
+    expect(networkSnapshot).toHaveBeenCalledTimes(1);
+    expect(lookups).toBe(scenario === "valid" ? 0 : 1);
+    expect(launches).toBe(1);
+    expect(result.state === "available" && result.rawIpProbe).toMatchObject({ rawIp: "blocked", evidenceKind: "structural" });
+  });
+
   it.each([
     { scenario: "arrival", udp: "sent", datagram: "matching", udpArrival: "arrived", rawIp: "unknown", reason: "raw-ip-reachable" },
     { scenario: "no arrival", udp: "sent", datagram: undefined, udpArrival: "absent", rawIp: "blocked", reason: "blocked" },

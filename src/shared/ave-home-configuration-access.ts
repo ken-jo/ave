@@ -1,4 +1,4 @@
-import { check, runChecksSync, type Checks } from "./sync-async-checks.js";
+import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { withWindowsDesktopPathFacts } from "./windows-boot-path-facts.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -126,6 +126,10 @@ export function withAveHomeConfigurationMigration<T>(home: string, callback: () 
   return callback();
 }
 
+export function withAveHomeConfigurationMigrationAsync<T>(home: string, callback: () => Promise<T>): Promise<T> {
+  return withAveHomeConfigurationMigration(home, () => queueConfigurationMutation(home, callback));
+}
+
 export function tryWithAveHomeConfigurationWrite(path: string, callback: (path: string) => void): boolean {
   if (!isAveHomeConfigurationOwner()) return false;
   const home = writeHome(path);
@@ -140,20 +144,27 @@ export function tryWithAveHomeConfigurationWrite(path: string, callback: (path: 
 }
 
 export async function withAveHomeConfigurationWrite<T>(path: string, callback: (path: string) => Promise<T>): Promise<T> {
+  const home = writeHome(path);
+  return queueConfigurationMutation(home, async () => {
+    verifyWriteBoundary(home, path);
+    let active = true;
+    try {
+      return await withDirectoryMutationObserver((directory) => active ? observeOwnerDirectoryMutation(directory) : () => {},
+        () => withConfigurationEffects(home, path, callback));
+    } finally { active = false; }
+  });
+}
+
+async function queueConfigurationMutation<T>(home: string, callback: () => Promise<T>): Promise<T> {
   assertOwner();
-  const home = writeHome(path), key = homeKey(home);
+  const key = homeKey(home);
   busyHomes.set(key, (busyHomes.get(key) ?? 0) + 1);
   try {
     let queue = ownership.queues.get(key);
     if (queue === undefined) { queue = createSerialQueue(); ownership.queues.set(key, queue); }
     return await queue(async () => {
       assertOwner();
-      verifyWriteBoundary(home, path);
-      let active = true;
-      try {
-        return await withDirectoryMutationObserver((directory) => active ? observeOwnerDirectoryMutation(directory) : () => {},
-          () => withConfigurationEffects(home, path, callback));
-      } finally { active = false; }
+      return callback();
     });
   } finally {
     const remaining = busyHomes.get(key)! - 1;
@@ -641,25 +652,43 @@ export function readAveHomeRestrictionSource(path: string): Buffer | undefined {
   }
 }
 
+/** An inventory read only. Recheck the currently allowed operation under its lock before applying any effect. */
+export async function inspectAveHomeConfigurationFile(path: string): Promise<Buffer | undefined> {
+  if (process.platform !== "win32") return readAveHomeConfigurationFile(path);
+  const home = configurationHomeForFile(path);
+  const target = resolveConfigurationFile(path);
+  if (home !== undefined && isAveHomeConfigurationAuthorityAbsent(home)) return undefined;
+  const bytes = await runChecksAsync(configurationBytes(path, home));
+  if (home !== configurationHomeForFile(path) || target !== resolveConfigurationFile(path)
+    || (home !== undefined && isAveHomeConfigurationAuthorityAbsent(home))) {
+    throw new AveHomeConfigurationUntrustedError(path, "Configuration authority changed during inspection");
+  }
+  return bytes;
+}
+
 function readConfigurationBytes(path: string, home: string | undefined, absence?: { row?: WindowsPathFacts }): Buffer | undefined {
+  return runChecksSync(configurationBytes(path, home, absence));
+}
+
+function* configurationBytes(path: string, home: string | undefined, absence?: { row?: WindowsPathFacts }): Checks<Buffer | undefined> {
   const seen = { present: false };
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       const target = resolveConfigurationFile(path);
       const hasCertificate = process.platform === "win32" && [...windowsReadCertificates.values()].some(boundary => homeKey(boundary.path) === homeKey(target));
       if (absence !== undefined) absence.row = undefined;
-      const present = hasCertificate || configurationEntryExists(target, absence);
+      const present = hasCertificate || (yield* entryChecks(target, absence));
       seen.present ||= present && !hasCertificate;
-      const bytes = present ? runChecksSync(readOpenedFile(target, seen)) : undefined;
+      const bytes = present ? yield* readOpenedFile(target, seen) : undefined;
       if (bytes !== undefined) return bytes;
     }
     if (seen.present || (home !== undefined && aveHomeConfigurationDirectory(home) !== resolve(home))) {
       throw new Error("Configuration file disappeared or is missing after migration");
     }
     if (home !== undefined) {
-      if (configurationEntryExists(join(home, "config", ".ave-config-sources.json"))) throw new Error("Configuration migration state exists without the requested file");
+      if (yield* entryChecks(join(home, "config", ".ave-config-sources.json"))) throw new Error("Configuration migration state exists without the requested file");
       for (const candidate of [join(home, basename(path)), join(home, "config", basename(path))]) {
-        if (configurationEntryExists(candidate)) throw new Error("Uncommitted configuration file is present");
+        if (yield* entryChecks(candidate)) throw new Error("Uncommitted configuration file is present");
       }
     }
     return undefined;

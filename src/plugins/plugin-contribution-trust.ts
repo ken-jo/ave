@@ -144,6 +144,7 @@ function validLocalScope(scope: LocalReceiptScope): boolean {
 export class PluginContributionTrustStore {
   private approvals = new Map<string, Readonly<PluginContributionTrustRecord>>();
   private readonly revoking = new Map<string, Promise<void>>();
+  private removingReceipts?: Promise<void>;
   private revision = 0;
   private readonly inputUntrusted: boolean = false;
 
@@ -306,7 +307,9 @@ export class PluginContributionTrustStore {
   }
 
   localRecord(owner: LocalContributionOwner): Readonly<PluginContributionTrustRecord> | undefined {
-    return this.localGenerations.get(key(owner));
+    const generation = key(owner);
+    if (this.revoking.has(generation)) return undefined;
+    return this.localGenerations.get(generation);
   }
 
   bindLocalExtensionStart(
@@ -342,19 +345,27 @@ export class PluginContributionTrustStore {
     this.localGenerations.delete(key(owner));
   }
 
-  revokeLocal(owner: LocalContributionOwner): void {
+  async revokeLocal(owner: LocalContributionOwner): Promise<void> {
     const source = owner.localExecution;
     if (!source) throw new Error("Local component revocation requires a source");
-    this.reconcileLocalReceipts(({ sourceId, pluginId, localId }) =>
+    const generation = key(owner);
+    const removal = this.reconcileLocalReceipts(({ sourceId, pluginId, localId }) =>
       sourceId !== source.sourceId || pluginId !== owner.pluginId || localId !== owner.localId);
-    this.forgetLocalGeneration(owner);
+    this.revoking.set(generation, removal);
+    try {
+      await removal;
+    } finally {
+      // A directory flush can fail after the new receipt map has committed.
+      if (!this.approvals.has(key(localContributionReceiptIdentity(owner)))) this.forgetLocalGeneration(owner);
+      if (this.revoking.get(generation) === removal) this.revoking.delete(generation);
+    }
   }
 
-  reconcileLocalReceipts(keep: LocalReceiptSelector): void {
+  async reconcileLocalReceipts(keep: LocalReceiptSelector): Promise<void> {
     this.revision++;
     if (this.inputUntrusted) throw new Error("Local component receipts need Home Trust review");
-    const next = new Map(this.approvals);
-    for (const [id, record] of next) {
+    const removed: string[] = [];
+    for (const [id, record] of this.approvals) {
       const separator = record.pluginId.indexOf("/");
       if (separator <= 0 || !keep({
         sourceId: record.pluginId.slice(0, separator),
@@ -363,11 +374,21 @@ export class PluginContributionTrustStore {
         digest: record.approvalDigest,
         ...(record.declarationDigest === undefined ? {} : { declarationDigest: record.declarationDigest }),
         scope: record.localScope,
-      })) next.delete(id);
+      })) removed.push(id);
     }
-    if (next.size === this.approvals.size) return;
-    this.removeReceipts(next);
-    this.approvals = next;
+    if (!removed.length) return;
+    // Mask dispatch immediately. Serialize overlapping removals against the
+    // last committed map, even when the previous write failed.
+    const remove = () => this.removeReceipts(removed);
+    const write = this.removingReceipts?.then(remove, remove) ?? remove();
+    this.removingReceipts = write;
+    for (const id of removed) this.revoking.set(id, write);
+    try {
+      await write;
+    } finally {
+      if (this.removingReceipts === write) this.removingReceipts = undefined;
+      for (const id of removed) if (this.revoking.get(id) === write) this.revoking.delete(id);
+    }
   }
 
   private encode(path: string, approvals: ReadonlyMap<string, PluginContributionTrustRecord>): string {
@@ -383,7 +404,7 @@ export class PluginContributionTrustStore {
   private async publish(next: typeof this.approvals, current?: () => boolean, committed?: () => void): Promise<void> {
     const previous = this.approvals;
     const revision = this.revision;
-    const valid = () => (current?.() ?? true) && this.approvals === previous && this.revision === revision;
+    const valid = () => (current?.() ?? true) && !this.removingReceipts && this.approvals === previous && this.revision === revision;
     const commit = () => { this.approvals = next; committed?.(); };
     if (this.path) {
       if (await replaceAveHomeAuthorityFileIfAsync(this.path, this.encode(this.path, next), valid, 0o600, undefined, commit)) return;
@@ -391,16 +412,20 @@ export class PluginContributionTrustStore {
     throw new Error("Plugin contribution changed before trust publication");
   }
 
-  private removeReceipts(next: typeof this.approvals): void {
-    if (!this.path) return;
+  private async removeReceipts(removed: string[]): Promise<void> {
+    const approvalsBefore = this.approvals;
+    const next = new Map(approvalsBefore);
+    for (const id of removed) next.delete(id);
+    if (next.size === approvalsBefore.size) return;
+    const commit = () => { this.approvals = next; };
+    if (!this.path) return commit();
     const path = this.path;
     const encoded = this.encode(path, next);
     const before = readAveHomeInputSync(path, { requireRegularFile: true });
-    const approvalsBefore = this.approvals;
-    const replaced = before.status === "trusted" && replaceContentDocumentIf(path, encoded, () => {
+    const replaced = before.status === "trusted" && await replaceContentDocumentIf(path, encoded, () => {
       const current = readAveHomeInputSync(path, { requireRegularFile: true });
       return this.approvals === approvalsBefore && current.status === "trusted" && current.bytes.equals(before.bytes);
-    });
+    }, 0o600, undefined, commit);
     if (!replaced) throw new Error("Local component receipts changed before removal");
 
   }

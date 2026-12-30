@@ -12,6 +12,8 @@ import type { IpcDeps } from "../../../ipc/types.js";
 import * as settingsFiles from "../../../shared/ave-home-authority.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { ContentStore } from "../store.js";
+import { recordLegacySettingsSupersession } from "../ledger.js";
+import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 
 withSourceHostResources();
 
@@ -57,25 +59,63 @@ it("holds an unknown passive inventory when its ledger has disappeared", async (
   }
 });
 
+async function openMessaging(root: string) {
+  const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development", sealLegacyMarketplace: true });
+  const store = await ContentStore.open({
+    root: join(root, "packages"),
+    settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    sharedAuthority: settings,
+    activation: createContentActivation({ settingsService: settings } as IpcDeps),
+  });
+  return { settings, store };
+}
+
+it("restores a committed receipt without treating a failed directory flush as committed settings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "review-receipt-"));
+  vi.stubEnv("AVE_HOME", root);
+  try {
+    const { store } = await openMessaging(root);
+    const { entry } = await store.install(stagedMessaging());
+    const path = settingsFilePath(root);
+    const settings = readFileSync(path, "utf8");
+    const ledgerPath = join(root, "packages", "ledger.json");
+    const key = `${entry.kind}:${entry.name}`;
+    const installId = entry.origin.installId;
+    if (!installId) throw new Error("Expected an installed revision");
+    const original = JSON.stringify({ ...JSON.parse(readFileSync(ledgerPath, "utf8")), legacySettings: { [key]: "c".repeat(64) } });
+    await writeAuthorityFileAtomicAtPath(ledgerPath, original);
+
+    const replace = settingsFiles.replaceAveHomeAuthorityFileIfAsync;
+    const writer = vi.spyOn(settingsFiles, "replaceAveHomeAuthorityFileIfAsync").mockImplementationOnce(async (...args) => {
+      expect(args[0]).toBe(ledgerPath);
+      expect(await replace(...args)).toBe(true);
+      throw Object.assign(new Error("receipt directory flush failed"), { committed: true });
+    });
+    try {
+      await expect(replace(path, "{}", () => true, undefined, async (id, stage, beforeDiscard) => {
+        await recordLegacySettingsSupersession(ledgerPath, path, { [key]: installId }, id, stage, beforeDiscard);
+      })).rejects.toThrow("Settings receipt durability check failed");
+      expect(writer).toHaveBeenCalledTimes(2);
+      expect(readFileSync(ledgerPath, "utf8")).toBe(original);
+      expect(readFileSync(path, "utf8")).toBe(settings);
+    } finally {
+      writer.mockRestore();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await cleanupTmpDir(root);
+  }
+});
+
 it("keeps proved absence after refusing the first settings selection and permits ordinary retry", async () => {
   const root = await mkdtemp(join(tmpdir(), "review-lifecycle-"));
   vi.stubEnv("AVE_HOME", root);
-  const open = async () => {
-    const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development", sealLegacyMarketplace: true });
-    const store = await ContentStore.open({
-      root: join(root, "packages"),
-      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
-      sharedAuthority: settings,
-      activation: createContentActivation({ settingsService: settings } as IpcDeps),
-    });
-    return { settings, store };
-  };
   try {
-    const { settings, store } = await open();
+    const { settings, store } = await openMessaging(root);
     const settingsPath = settingsFilePath(root);
     expect(existsSync(settingsPath)).toBe(false);
-    const replace = settingsFiles.replaceAveHomeAuthorityFileIf;
-    const writer = vi.spyOn(settingsFiles, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
+    const replace = settingsFiles.replaceAveHomeAuthorityFileIfAsync;
+    const writer = vi.spyOn(settingsFiles, "replaceAveHomeAuthorityFileIfAsync").mockImplementation((...args) => {
       if (args[0] === settingsPath) {
         expect(store.lifecycle()).toMatchObject([{ state: "removed" }]);
         throw new Error("injected selector refusal");
@@ -92,7 +132,7 @@ it("keeps proved absence after refusing the first settings selection and permits
     expect(ledger.packages).toEqual([]);
     expect(ledger.settingsRevisions).toBeUndefined();
     expect(settings.getSaved("marketplace").installedMessagingConnections).toEqual([]);
-    const reopened = await open();
+    const reopened = await openMessaging(root);
     expect.soft(store.lifecycle().map(({ state }) => state)).not.toContain("withheld-ambiguous");
     expect.soft(reopened.store.lifecycle().map(({ state }) => state)).not.toContain("withheld-ambiguous");
     await expect.soft(reopened.store.install(stagedMessaging())).resolves.toHaveProperty("entry");

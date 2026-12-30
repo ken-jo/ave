@@ -7,11 +7,11 @@ import { resolve, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
-import { pinWindowsPathForRead, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
+import { pinWindowsBootPaths, pinWindowsPathForRead, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-paths/path-facts-worker.js";
-import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, inspectWindowsBootPaths, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts } from "../windows-boot-path-facts.js";
+import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, inspectWindowsBootPaths, stopWindowsRuntimePathFacts, withWindowsPathInspection, withWindowsRuntimePathFacts } from "../windows-boot-path-facts.js";
 import type { WindowsBootPathFactsWorkerData } from "../windows-paths/protocol.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
@@ -377,6 +377,109 @@ describe("Windows path facts transport", () => {
           .toEqual([["--pin", path], ["--dacl", "--access", ...paths], ["--pin", path]]);
       });
       expect(child.closed).toBe(true);
+    });
+
+    it("isolates concurrent request inspections, restores batched positions and expires detached work", async ({ onTestFinished }) => {
+      const first = new BootChild();
+      const second = new BootChild();
+      startChild(first);
+      startChild(second);
+      const wait = vi.spyOn(Atomics, "wait");
+      onTestFinished(() => wait.mockRestore());
+      const entry = import.meta.filename;
+      const detached = deferred<void>();
+      let late!: Promise<unknown>;
+      await runBoot(async () => {
+        const a = withWindowsPathInspection(async () => {
+          late = detached.promise.then(() => pinWindowsPathForRead(path));
+          const pins = await pinWindowsBootPaths([path, path], { batch: true });
+          return [pins, await readWindowsBootDacls([path], { access: "sid-only" })];
+        }, { entry });
+        const b = withWindowsPathInspection(() => pinWindowsPathForRead(path), { entry });
+        await tick();
+        expect(workers).toHaveLength(2);
+        workers[1].start();
+        expect(await b).toEqual(MISSING);
+        expect(second.closed).toBe(true);
+        expect(first.closed).toBe(false);
+        workers[0].start();
+        expect(await a).toMatchObject([[MISSING, MISSING], [{ exists: false }]]);
+        expect(first.closed).toBe(true);
+        expect(first.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+          .toEqual([["--pin", path], ["--dacl", "--access-no-account", path]]);
+        detached.resolve();
+        await expect(late).rejects.toMatchObject({ name: "AbortError" });
+        expect(startProcess).toHaveBeenCalledTimes(2);
+        expect(wait).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each(["cancel", "owner", "image"])("refuses the complete request when %s changes during inspection", async fault => {
+      const child = new BootChild();
+      startChild(child);
+      const controller = new AbortController();
+      let current = true;
+      const assertCurrent = () => { if (!current) throw new Error("owner changed"); };
+      await runBoot(async () => {
+        const result = withWindowsPathInspection(async () => {
+          await pinWindowsPathForRead(path);
+          return readWindowsBootDacls([path]);
+        }, { entry: import.meta.filename, signal: controller.signal, assertCurrent });
+        const failed = expect(result).rejects.toThrow(fault === "image" ? "identity changed" : "owner changed");
+        await tick();
+        if (fault === "cancel") controller.abort(new Error("owner changed"));
+        if (fault === "owner") current = false;
+        if (fault === "image") imageIdentity.mockReturnValueOnce("other-image");
+        workers[0].start();
+        await failed;
+        expect(child.closed).toBe(true);
+        expect(child.write.mock.calls.length).toBeLessThanOrEqual(1);
+        expect(execute).not.toHaveBeenCalled();
+      });
+    });
+
+    it("rechecks the owner when the worker finishes retiring, after the last verified reply", async () => {
+      const child = new BootChild();
+      startChild(child);
+      let current = true;
+      await runBoot(async () => {
+        const pending = withWindowsPathInspection(() => pinWindowsPathForRead(path), {
+          entry: import.meta.filename,
+          assertCurrent() { if (!current) throw new Error("owner lost during retirement"); },
+        });
+        await tick();
+        const worker = workers[0];
+        worker.deferExit = true;
+        worker.start();
+        await tick();
+        expect(worker.retired).toBe(true);
+        current = false;
+        worker.emit("exit", 0);
+        await expect(pending).rejects.toThrow("owner lost during retirement");
+        expect(child.closed).toBe(true);
+      });
+    });
+
+    it("cancels a pending parent descriptor read and its one-shot under the owner signal", async ({ onTestFinished }) => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
+      });
+      const spawn = vi.spyOn(childProcess, "spawn").mockReturnValue(child as unknown as ReturnType<typeof childProcess.spawn>);
+      onTestFinished(() => spawn.mockRestore());
+      await runBoot(async () => {
+        const controller = new AbortController();
+        const pending = withWindowsPathInspection(() => readWindowsBootDacls([path], { parent: true }), {
+          entry: import.meta.filename, signal: controller.signal,
+        });
+        await tick();
+        expect(spawn).toHaveBeenCalledOnce();
+        controller.abort(new Error("request ended"));
+        await expect(pending).rejects.toThrow("request ended");
+        expect(child.kill).toHaveBeenCalledOnce();
+        expect(execute).not.toHaveBeenCalled();
+        expect(startProcess).not.toHaveBeenCalled();
+      });
     });
 
     it("drops cancelled and expired queue entries without posting them or poisoning the next read", async () => {
@@ -2427,13 +2530,13 @@ describe("Windows drive session", () => {
     imageIdentity.mockReset();
     spawnDrive.mockReset().mockReturnValue({ stdout: mapping, status: 0 });
     delayWorkerStart = false;
-    const { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts } = await import("../windows-boot-path-facts.js");
+    const { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts, withWindowsPathInspection } = await import("../windows-boot-path-facts.js");
     vi.doUnmock("../windows-drive-locality.js");
     const { inspectLocalWindowsDrive, queryDriveIdentity } = await import("../windows-drive-locality.js");
     vi.spyOn(await import("../windows-native-host.js"), "runWindowsNative").mockImplementation(operation => operation());
     vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
     vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "pinned-image");
-    return { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts, queryDriveIdentity, inspectLocalWindowsDrive };
+    return { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts, withWindowsPathInspection, queryDriveIdentity, inspectLocalWindowsDrive };
   }
 
   function primeDrive(check: ReturnType<Awaited<ReturnType<typeof setup>>["createWindowsDriveOperation"]>,
@@ -2442,6 +2545,36 @@ describe("Windows drive session", () => {
     spawnDrive.mockClear();
     verifyHelper.mockClear();
   }
+
+  it("lends only an idle drive process to an inspection and never lends its authority or reply", async () => {
+    const facts = await setup();
+    const sync = vi.spyOn(Atomics, "wait");
+    const first = driveChild();
+    const second = driveChild();
+    try {
+      await facts.withWindowsPathInspection(async () => {
+        expect(await facts.inspectLocalWindowsDrive("C:")).toBe(true);
+        expect(await facts.inspectLocalWindowsDrive("D:")).toBe(true);
+      });
+      expect(first.closed).toBe(false);
+      expect(first.write).toHaveBeenCalledTimes(2);
+      await facts.withWindowsPathInspection(async () => {
+        expect(await facts.inspectLocalWindowsDrive("C:")).toBe(true);
+        expect(first.write).toHaveBeenCalledTimes(3);
+        await facts.withWindowsPathInspection(() => facts.inspectLocalWindowsDrive("D:"));
+        expect(second.write).toHaveBeenCalledOnce();
+      });
+      expect(first.closed).toBe(true);
+      expect(second.closed).toBe(false);
+      expect(sync).not.toHaveBeenCalled();
+      expect(spawnDrive).not.toHaveBeenCalled();
+    } finally {
+      sync.mockRestore();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      vi.unstubAllGlobals();
+    }
+    expect(second.closed).toBe(true);
+  });
 
   it("uses one verified drive worker for cold and warm inspections without blocking or reusing answers", async () => {
     const facts = await setup();

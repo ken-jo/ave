@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { SecretStore } from "../lib/protected-secret-store.js";
+import { createSerialQueue } from "../lib/with-file-lock.js";
 import { openFeatureNamespace, prepareAuthorityFileDirectory } from "../main/storage/feature-namespace.js";
 import { assertAveHomeInputWritable, readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
@@ -45,7 +46,7 @@ export async function windowsExtensionFingerprintKey(secrets: SecretStore): Prom
   if (saved === null) {
     const key = randomBytes(32);
     if (!secrets.createIfAbsent) {
-      secrets.write(WINDOWS_EXTENSION_FINGERPRINT_SECRET, key.toString("hex"));
+      await secrets.write(WINDOWS_EXTENSION_FINGERPRINT_SECRET, key.toString("hex"));
       return key;
     }
     if (await secrets.createIfAbsent(WINDOWS_EXTENSION_FINGERPRINT_SECRET, key.toString("hex"))) return key;
@@ -71,7 +72,7 @@ interface TrustFile {
 interface TrustStorage {
   /** Undefined represents a trusted absence. All other read errors must throw. */
   read(): unknown;
-  write(value: TrustFile): void;
+  write(value: TrustFile, current: () => boolean, committed: () => void): void | Promise<void>;
 }
 
 const namespace = openFeatureNamespace("permissions", undefined, { role: "authority" });
@@ -87,15 +88,23 @@ const storage: TrustStorage = {
     if (input.status !== "trusted") throw new Error("Windows extension trust file is unverified");
     return JSON.parse(input.bytes.toString("utf8")) as unknown;
   },
-  write(value) {
-    assertAveHomeInputWritable(join(namespace.dir, WINDOWS_EXTENSION_TRUST_FILE));
-    namespace.writeExistingJsonSync(WINDOWS_EXTENSION_TRUST_FILE, value);
+  async write(value, current, committed) {
+    const path = join(namespace.dir, WINDOWS_EXTENSION_TRUST_FILE);
+    assertAveHomeInputWritable(path);
+    const saved = await namespace.writeExistingJson(WINDOWS_EXTENSION_TRUST_FILE, value, () => {
+      assertAveHomeInputWritable(path);
+      return current();
+    }, committed);
+    if (!saved) throw new Error("Windows extension trust decision is stale");
   },
 };
 
 /** Exact receipts under docs/design/windows-extension-policy-contract.md#trusted-windows-host-launch. */
 export class WindowsExtensionTrust {
+  private readonly serialize = createSerialQueue();
   private readonly failedWrites = new Set<string>();
+  private readonly revoking = new Map<string, symbol>();
+  private clearing = 0;
   private generation = 0;
 
   get epoch(): number { return this.generation; }
@@ -117,37 +126,69 @@ export class WindowsExtensionTrust {
 
   revision(id: string): string | undefined {
     const receipts = this.receipts();
-    return !this.failedWrites.has(id) && Object.hasOwn(receipts, id) ? receipts[id] : undefined;
+    return !this.clearing && !this.revoking.has(id) && !this.failedWrites.has(id) && Object.hasOwn(receipts, id) ? receipts[id] : undefined;
   }
 
-  remember(id: string, isCurrent: () => boolean): string {
-    const receipts = this.receipts();
-    if (!DEFINITION_ID.test(id) || !isCurrent()) throw new Error("Windows extension trust decision is stale");
-    const revision = randomUUID();
-    this.write(id, { ...receipts, [id]: revision });
-    return revision;
+  remember(id: string, isCurrent: () => boolean, committed?: (revision: string) => void): Promise<string> {
+    const epoch = this.generation;
+    return this.serialize(async () => {
+      const receipts = this.receipts();
+      const current = () => epoch === this.generation && !this.revoking.has(id) && isCurrent();
+      if (!DEFINITION_ID.test(id) || !current()) throw new Error("Windows extension trust decision is stale");
+      const revision = randomUUID();
+      await this.write(id, receipts, { ...receipts, [id]: revision }, current, () => committed?.(revision));
+      return revision;
+    });
   }
 
-  revoke(id: string): boolean {
-    const receipts = { ...this.receipts() };
-    if (!Object.hasOwn(receipts, id)) return false;
-    delete receipts[id];
-    this.write(id, receipts);
-    return true;
+  revoke(id: string): Promise<boolean> {
+    // Invalidate outstanding permits immediately, even while another write holds the queue.
+    const token = Symbol();
+    this.revoking.set(id, token);
+    return this.serialize(async () => {
+      try {
+        const before = this.receipts();
+        const receipts = { ...before };
+        if (!Object.hasOwn(receipts, id)) return false;
+        delete receipts[id];
+        await this.write(id, before, receipts, () => true);
+        return true;
+      } finally { if (this.revoking.get(id) === token) this.revoking.delete(id); }
+    });
   }
 
-  revokeAll(): void {
-    const ids = Object.keys(this.receipts());
+  revokeAll(): Promise<void> {
     this.generation++;
-    if (ids.length === 0) return;
-    for (const id of ids) this.failedWrites.add(id);
-    this.store.write({ version: 1, receipts: {} });
-    this.failedWrites.clear();
+    this.clearing++;
+    return this.serialize(async () => {
+      try {
+        const before = this.receipts();
+        const ids = Object.keys(before);
+        if (ids.length === 0) return;
+        for (const id of ids) this.failedWrites.add(id);
+        await this.store.write({ version: 1, receipts: {} }, () => this.matches(before), () => {});
+        this.failedWrites.clear();
+      } finally { this.clearing--; }
+    });
   }
 
-  private write(id: string, receipts: TrustFile["receipts"]): void {
-    this.failedWrites.add(id);
-    this.store.write({ version: 1, receipts });
-    this.failedWrites.delete(id);
+  private matches(before: TrustFile["receipts"]): boolean {
+    const now = this.receipts();
+    return Object.keys(now).length === Object.keys(before).length
+      && Object.entries(before).every(([id, revision]) => now[id] === revision);
+  }
+
+  private async write(
+    id: string, before: TrustFile["receipts"], receipts: TrustFile["receipts"], current: () => boolean, committed?: () => void,
+  ): Promise<void> {
+    try {
+      await this.store.write({ version: 1, receipts }, () => this.matches(before) && current(), () => {
+        this.failedWrites.delete(id);
+        committed?.();
+      });
+    } catch (error) {
+      this.failedWrites.add(id);
+      throw error;
+    }
   }
 }

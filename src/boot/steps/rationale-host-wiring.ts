@@ -84,7 +84,7 @@ async function openExecutionState(
       });
       if (existing) throw new Error("Invocation execution key is missing");
       executionKey = randomBytes(32).toString("hex");
-      await checkpointStore.writeAsync(EXECUTION_KEY_NAME, executionKey);
+      await checkpointStore.write(EXECUTION_KEY_NAME, executionKey);
     }
     if (!/^[0-9a-f]{64}$/.test(executionKey)) throw new Error("Invalid invocation execution key");
     return {

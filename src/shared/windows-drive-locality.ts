@@ -5,7 +5,7 @@ import {
   windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync,
 } from "../main/windows-paths/path-kind-launcher.js";
 import {
-  inspectWindowsDriveSession, readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveSessionEntry,
+  inspectWindowsDriveSession, readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveInspectionEntry, windowsDriveSessionEntry, windowsPathInspectionSignal,
 } from "./windows-boot-path-facts.js";
 import type { WindowsBootPathFactsFailure } from "./windows-paths/protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -114,10 +114,11 @@ export async function inspectLocalWindowsDrive(drive: string, caller?: AbortSign
   if (!/^[A-Z]:$/u.test(drive)) return false;
   if (query !== queryWithHelper) return queryDriveIdentity(drive).local;
   const timeout = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs);
-  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
+  const inspectionSignal = windowsPathInspectionSignal();
+  const signal = AbortSignal.any([timeout, ...(caller ? [caller] : []), ...(inspectionSignal ? [inspectionSignal] : [])]);
   const inspection = runWindowsNative(() => withWindowsPathKindHelperAsync(async (helper, identify) => {
     signal.throwIfAborted();
-    const entry = windowsDriveSessionEntry();
+    const entry = windowsDriveInspectionEntry();
     let image: string | undefined;
     if (entry) {
       try { image = identify?.(); }
@@ -137,7 +138,9 @@ export async function inspectLocalWindowsDrive(drive: string, caller?: AbortSign
     if (fault !== undefined) recordDiscardedWindowsDriveFault(fault);
     return local;
   }, signal, undefined, "overlap-idle"));
-  return raceWithAbort(inspection, signal);
+  const local = await raceWithAbort(inspection, signal);
+  windowsPathInspectionSignal();
+  return local;
 }
 
 function decodeMapping(stdout: Uint8Array, drive: string, status: number | null): string {

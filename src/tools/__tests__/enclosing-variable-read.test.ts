@@ -40,8 +40,13 @@ const ordinary = vi.hoisted(() => ({ base: null as string | null }));
 vi.mock("../../shared/windows-path-facts.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../shared/windows-path-facts.js")>();
   const own = (path: string | null | undefined) => ordinary.base !== null && !!path && path.toLowerCase().includes(ordinary.base.toLowerCase());
-  return { ...actual, readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => actual.readWindowsDacls(...args).map(row =>
-    ({ ...row, elevated: false, dacl: row.dacl && row.dacl.owner === "S-1-5-32-544" && own(row.canonical) ? { ...row.dacl, owner: row.currentUserSid } : row.dacl })) };
+  const owned = (row: import("../../shared/windows-path-facts.js").WindowsDaclFacts) =>
+    ({ ...row, elevated: false, dacl: row.dacl && row.dacl.owner === "S-1-5-32-544" && own(row.canonical) ? { ...row.dacl, owner: row.currentUserSid } : row.dacl });
+  return {
+    ...actual,
+    readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => actual.readWindowsDacls(...args).map(owned),
+    readWindowsBootDacls: async (...args: Parameters<typeof actual.readWindowsBootDacls>) => (await actual.readWindowsBootDacls(...args)).map(owned),
+  };
 });
 const child = vi.hoisted(() => ({ outputs: [] as string[] }));
 // The launcher child is replaced; every other process, including the path helper and Git, stays real.

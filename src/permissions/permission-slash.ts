@@ -7,6 +7,7 @@ import type { TrustOriginWithUnknown } from "../shared/chat-origin.js";
 import { ApprovalPersistenceError, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 import {
   addAllowedDirectoryPersist,
+  inspectPermissionSettings,
   removeAllowedDirectoryPersist,
   readPermissionSettings,
   setReviewerSettingsPersist,
@@ -151,7 +152,7 @@ export async function dispatchPermissionDirCommand(
   authority?: ApprovalPersistenceGuard,
 ): Promise<PermissionDirResult> {
   if (cmd.verb === "list") {
-    const current = readPermissionSettings(pathOverride);
+    const current = await inspectPermissionSettings(pathOverride);
     const userAdditions = current.permissions.additionalDirectories;
     const effective = buildAllowedScope(userAdditions).directories;
     // The defaults are the entries in `effective` that are NOT in `userAdditions` after sanitize. Surfacing both helps the UI distinguish provenance.
@@ -280,14 +281,18 @@ export function parsePermissionReviewerCommand(
   return { verb, value: args[1] };
 }
 
+function reviewerDisplay(current: ReturnType<typeof readPermissionSettings>): PermissionReviewerResult {
+  return { ok: true, verb: "show", settings: current.permissions.reviewer, ...(current.fault ? { fault: current.fault } : {}) };
+}
+
 // Dispatch a parsed reviewer command. Persists to ~/.ave/config/settings.json via setReviewerSettingsPersist. `pathOverride` is for tests.
 export async function dispatchPermissionReviewerCommand(
   cmd: PermissionReviewerCommand,
   pathOverride?: string,
 ): Promise<PermissionReviewerResult> {
   if (cmd.verb === "show") {
-    const current = readPermissionSettings(pathOverride);
-    return { ok: true, verb: "show", settings: current.permissions.reviewer, ...(current.fault ? { fault: current.fault } : {}) };
+    // Permission mode changes and rewiring use this reading as their rollback state.
+    return reviewerDisplay(readPermissionSettings(pathOverride));
   }
   if (cmd.verb === "mode") {
     if (!VALID_REVIEWER_MODES.has(cmd.value as ReviewerMode)) {
@@ -339,7 +344,7 @@ export async function dispatchPermissionReviewerCommandWithRewire(
   permissionManager?: PermissionManager,
 ): Promise<PermissionReviewerResult> {
   if (cmd.verb === "show") {
-    return dispatchPermissionReviewerCommand(cmd, pathOverride);
+    return reviewerDisplay(await inspectPermissionSettings(pathOverride));
   }
   const previous = await dispatchPermissionReviewerCommand(
     { verb: "show", value: "" },

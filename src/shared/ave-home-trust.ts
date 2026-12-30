@@ -12,7 +12,8 @@ import { isMemoryNoteFilename } from "./memory-note-name.js";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { isMissingPathError, setAtomicWriteGuard, type AtomicWriteTicket } from "../lib/atomic-file.js";
+import { isCommittedAtomicWriteError, isMissingPathError, setAtomicWriteGuard, type AsyncAtomicWriteTicket, type AtomicWriteTicket } from "../lib/atomic-file.js";
+import { retryOnFileLock } from "../lib/transient-fs-lock-retry.js";
 import { AGENTS_DOC_NAME, assertAveHomeAuthorityEffect, assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
 import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
@@ -562,7 +563,15 @@ function landedHash(trust: ActiveTrust, key: string, kind: "file" | "entry", own
   return disk !== undefined && group.has(disk) ? disk : own;
 }
 
-function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: string): AtomicWriteTicket {
+/** Always reserialize the current manifest after contention. Another input can settle while we wait. */
+function collapse(trust: ActiveTrust, retry: boolean): void | Promise<void> {
+  if (retry) return retryOnFileLock(async () => {
+    if (active === trust) persist(trust);
+  }).catch(() => { /* boot reconciles durable intents */ });
+  try { persist(trust); } catch { /* boot reconciles durable intents */ }
+}
+
+function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: string, retry = false): AsyncAtomicWriteTicket {
   const before = trust.manifest.entries[key];
   inFlight.set(key, [...(inFlight.get(key) ?? []), hash]);
   overlapping.set(key, (overlapping.get(key) ?? new Set()).add(hash));
@@ -582,14 +591,14 @@ function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: st
       settle(trust, key, landed);
       // Every intent is durable before its write. Distinct synchronous writes can share the final collapse.
       if (inputWriteBatchDepth > 0 && !hasOverlappingWrites) completedInputWrites.add(trust);
-      else try { persist(trust); } catch { /* collapsed at the next boot */ }
+      else return collapse(trust, retry);
     },
     failed: () => {
       // A failed write clears its own intent at once, so restored old bytes that happen to match it never become trusted (R5).
       // What another write committed meanwhile stays current.
       dropInFlight(key, hash, true);
       settle(trust, key, trust.manifest.entries[key]?.current);
-      try { persist(trust); } catch { /* the in-memory slot is already cleared; boot drops any stale intent */ }
+      return collapse(trust, retry);
     },
   };
 }
@@ -612,6 +621,31 @@ function guardWrite(path: string, content: string | Uint8Array, directHome?: str
   const admitted = admitWrite(path, `change ${path}`, directHome);
   if (admitted === undefined) return undefined;
   return stage(admitted.trust, admitted.key, admitted.kind, admitted.kind === "entry" ? entryFileDigestOf(content) : sha256Hex(content));
+}
+
+/** No provisional hash may be visible across a suspension. A failed publication rolls back
+ * synchronously in stage(); a retry re-admits the input and stages against the latest manifest. */
+function guardWriteAsync(path: string, content: string | Uint8Array): AsyncAtomicWriteTicket | undefined | Promise<AsyncAtomicWriteTicket> {
+  const action = `change ${path}`;
+  const admitted = admitWrite(path, action);
+  if (admitted === undefined) return undefined;
+  const { trust, key, kind } = admitted;
+  const hash = kind === "entry" ? entryFileDigestOf(content) : sha256Hex(content);
+  const publish = () => stage(trust, key, kind, hash, true);
+  try { return publish(); }
+  catch (error) {
+    if (isCommittedAtomicWriteError(error)) throw error;
+    // Count the already failed immediate attempt in the file-lock budget.
+    let first = true;
+    return retryOnFileLock(async () => {
+      if (first) { first = false; throw error; }
+      const current = admitWrite(path, action);
+      if (current?.trust !== trust || current.key !== key || current.kind !== kind) {
+        throw new AveHomeConfigurationRefusedWriteError(path, action);
+      }
+      return publish();
+    });
+  }
 }
 
 /** Keep each write intent durable, collapsing completed writes together when this synchronous scope ends. */
@@ -930,7 +964,7 @@ function* homeTrustChecks(home: string, staleScan?: StaleHomeScan): Checks<AveHo
   const refusal = isAveHomeConfigurationRefused(root) ? aveHomeRefusalReason(root) : undefined;
   if (refusal !== undefined) {
     active = { home: root, unavailable: refusal, manifest: { version: 1, state: "bootstrapped:false", entries: {} }, withdrawn: new Map(), accessRepaired: new Set(), evidenceClean: false, pendingAtBoot: true };
-    setAtomicWriteGuard(guardWrite, guardWritePhase);
+    setAtomicWriteGuard(guardWrite, guardWritePhase, guardWriteAsync);
     return { pending: true, unavailable: refusal };
   }
   const inputs = listAveHomeCoveredInputs(root);
@@ -973,7 +1007,7 @@ function* homeTrustChecks(home: string, staleScan?: StaleHomeScan): Checks<AveHo
   if (changed && isAveHomeConfigurationOwner()) persist(active);
   const pending = rows.length > 0;
   active = { ...active, pendingAtBoot: pending };
-  setAtomicWriteGuard(guardWrite, guardWritePhase);
+  setAtomicWriteGuard(guardWrite, guardWritePhase, guardWriteAsync);
   return { pending, state: manifest.state };
 }
 
@@ -1366,13 +1400,13 @@ async function approveWithAgentsRefresh(
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   const agents = rows.find((row) => foldKey(row.key) === foldKey(AGENTS_DOC_NAME));
   if (!agents?.approvable || (keys && !keys.some((key) => reviewRow(rows, key) === agents))) {
-    return approveAveHomeTrustItems(snapshotId, keys);
+    return retryOnFileLock(async () => approveReviewRows(snapshotId, keys));
   }
-  return withAveHomeAuthorityLock(agents.path, async () => approveReviewRows(snapshotId, keys, refresh), { createTarget: false });
+  return withAveHomeAuthorityLock(agents.path, () => retryOnFileLock(async () => approveReviewRows(snapshotId, keys, refresh)), { createTarget: false });
 }
 
 /** Delete one item of the served snapshot after the user confirmed (D4①), through no-follow removal: a link is removed, never followed. */
-export function removeAveHomeTrustItem(snapshotId: string, key: string): void {
+export function removeAveHomeTrustItem(snapshotId: string, key: string): Promise<void> {
   const { trust, rows } = reviewTarget(snapshotId);
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   const row = reviewRow(rows, key);
@@ -1380,12 +1414,15 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): void {
   if (row.scope === "home") throw new AveHomeTrustReviewError("not-approvable", "The Ave folder itself is never removed; repair its permissions.");
   assertAveHomeRootWritable(trust.home, row.path);
   removeNoFollow(row.path, trust.home);
-  const manifestKey = foldKey(row.key);
-  if (trust.manifest.entries[manifestKey] !== undefined) {
-    delete trust.manifest.entries[manifestKey];
-    persist(trust);
-  }
   reviewSnapshot = undefined;
+  const manifestKey = foldKey(row.key);
+  if (trust.manifest.entries[manifestKey] === undefined) return Promise.resolve();
+  delete trust.manifest.entries[manifestKey];
+  // Never replay the deletion. A concurrent replacement may already have its own new entry.
+  return retryOnFileLock(async () => {
+    if (active !== trust) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
+    persist(trust);
+  });
 }
 
 /**

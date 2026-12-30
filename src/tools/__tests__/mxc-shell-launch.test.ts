@@ -176,12 +176,15 @@ vi.mock("../../shared/windows-path-facts.js", async (importOriginal) => {
     }
     return { ...facts(path), ancestors };
   };
+  const owned = (paths: readonly string[]) => paths.map(path => ({
+    ...pin(path), canonical: win32.toNamespacedPath(path),
+    currentUserSid: "S-1-5-21-1000", dacl: { owner: "S-1-5-21-1000" },
+  }));
   return { ...actual,
-    readWindowsDacls: (paths: readonly string[]) => paths.every(path => h.synthetic.test(path))
-      ? paths.map(path => ({
-        ...pin(path), canonical: win32.toNamespacedPath(path),
-        currentUserSid: "S-1-5-21-1000", dacl: { owner: "S-1-5-21-1000" },
-      })) : actual.readWindowsDacls(paths),
+    readWindowsDacls: (paths: readonly string[], options?: Parameters<typeof actual.readWindowsDacls>[1]) =>
+      paths.every(path => h.synthetic.test(path)) ? owned(paths) : actual.readWindowsDacls(paths, options),
+    readWindowsBootDacls: async (paths: readonly string[], options?: Parameters<typeof actual.readWindowsBootDacls>[1]) =>
+      paths.every(path => h.synthetic.test(path)) ? owned(paths) : actual.readWindowsBootDacls(paths, options),
     holdWindowsDirectory: async (path: string) => h.synthetic.test(path)
       ? { isHeld: () => true, onLoss: () => () => {}, release: async () => {} } : actual.holdWindowsDirectory(path),
     pinWindowsPaths: (paths: readonly string[], options?: { batch?: boolean }) => paths.every(path => !h.synthetic.test(path))
@@ -362,6 +365,19 @@ describe("prepareMxcShellLaunch", () => {
       return { port: 12001, url: "http://127.0.0.1:12001", close };
     });
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const identity = await import("../../shared/verified-file-identity.js");
+    const nativeMetadata = identity.windowsHandleMetadata;
+    vi.spyOn(identity, "windowsHandleMetadata").mockImplementation((path, clock) => {
+      if (!h.synthetic.test(path)) return nativeMetadata(path, clock);
+      // Observe the live drive again after the async owner query. A replaced object must get a new ID.
+      const [row] = windowsPathFacts.pinWindowsPaths([path]);
+      if (!row?.exists || !row.volumeSerial || !row.fileId) return undefined;
+      return {
+        volumeSerial: row.volumeSerial, fileId: row.fileId, attributes: row.attributes,
+        changeTime: clock ? row.changeTime ?? undefined : undefined,
+        dev: BigInt(row.volumeSerial), ino: BigInt(row.fileId), nlink: 1n, size: 1n,
+      };
+    });
     const profile = String.raw`C:\Users\alice`;
     const area = winPath.join(profile, ".ave-test-tmp", "fixture", "layout");
     const root = winPath.join(area, "userrepo");
@@ -384,6 +400,11 @@ describe("prepareMxcShellLaunch", () => {
       ? { exitCode: 0, stdout: "core.hookspath\nproj/.githooks\0" }
       : { exitCode: 0, stdout: `${gitPaths.join("\r\n")}\r\n` });
     try {
+      const changed = discoverEnclosingRepository(project, project);
+      h.replaced.add(root.toLowerCase());
+      expect(await changed).toBeUndefined();
+      expect(h.gitProbe).not.toHaveBeenCalled();
+      h.replaced.delete(root.toLowerCase());
       const discovered = await discoverEnclosingRepository(project, project);
       expect(discovered?.root).toBe(root);
       expect(discovered?.rows.controls).toContainEqual({ path: hooks, extent: "subtree" });

@@ -430,7 +430,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (process.platform !== "win32") return { ok: false, error: "windows-extension-trust-unavailable" };
     try {
       const { revokeWindowsExtensionTrust } = await import("../../permissions/windows-extension-launch.js");
-      revokeWindowsExtensionTrust();
+      await revokeWindowsExtensionTrust();
       return { ok: true };
     } catch {
       return { ok: false, error: "windows-extension-trust-unavailable" };
@@ -658,8 +658,8 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (typeof body.snapshotId !== "string" || typeof body.key !== "string") {
       return { ok: false, error: "invalid-payload", message: "snapshotId and key are required" };
     }
-    return homeTrustAction("home_content_removed", () => {
-      removeAveHomeTrustItem(body.snapshotId as string, body.key as string);
+    return homeTrustAction("home_content_removed", async () => {
+      await removeAveHomeTrustItem(body.snapshotId as string, body.key as string);
       return { ok: true as const, detail: { key: body.key } };
     });
   });

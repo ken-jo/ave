@@ -124,7 +124,10 @@ vi.mock("../conversation.js", () => ({
       setJudge: vi.fn(),
     };
   }),
-  createPostTurnHookChain: vi.fn(() => ({ postTurnHookChain: {} })),
+  createPostTurnHookChain: vi.fn(() => {
+    h.rec("postTurnHookChain");
+    return { postTurnHookChain: {} };
+  }),
   createApprovalGate: vi.fn(async () => {
     h.rec("approvalGate");
     return { setConversationTitleResolver: vi.fn(), setOwnerAwayAutoSkipMinutes: vi.fn() };
@@ -160,6 +163,7 @@ vi.mock("../conversation.js", () => ({
 
 vi.mock("../routine.js", () => ({
   createRoutineEngine: vi.fn((options) => {
+    h.rec("routineEngine");
     h.captured["routineEngineOptions"] = options;
     return { runRoutine: vi.fn() };
   }),
@@ -613,9 +617,11 @@ vi.mock("../../permissions/permission-settings-store.js", async () => {
   // No persisted judge block means judge off.
   const { normalizeJudgeSettings } = await import("../../permissions/judge/judge-settings.js");
   return {
-    readPermissionSettings: vi.fn(() => ({
-      permissions: { additionalDirectories: [] },
-    })),
+    inspectPermissionSettings: vi.fn(async () => ({ permissions: { additionalDirectories: [] } })),
+    readPermissionSettings: vi.fn(() => {
+      h.rec("readPermissionSettings");
+      return { permissions: { additionalDirectories: [] } };
+    }),
     readJudgeSettings: vi.fn(() => normalizeJudgeSettings(undefined)),
   };
 });
@@ -791,6 +797,12 @@ describe("bootstrap() integration lock", () => {
     if (savedSandboxEnv === undefined)
       delete process.env["AVE_SANDBOX_ENABLED"];
     else process.env["AVE_SANDBOX_ENABLED"] = savedSandboxEnv;
+  });
+
+  it("skips the routine revocation settings read when no workspace roots were removed", () => {
+    assertBefore("routineEngine", "postTurnHookChain");
+    expect(h.order.slice(h.order.indexOf("routineEngine"), h.order.indexOf("postTurnHookChain")))
+      .not.toContain("readPermissionSettings");
   });
 
   it("boots with corrupt and unopenable retired audit artifacts in its home", () => {
