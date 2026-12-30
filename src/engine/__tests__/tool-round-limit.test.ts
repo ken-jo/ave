@@ -54,6 +54,30 @@ describe("per-round tool admission", () => {
     }
   });
 
+  it("admits bounded sheet windows from one workbook within the file result budget", () => {
+    const sheets = batch("read_document", 6).map((call, i) => ({
+      ...call, input: { path: "book.xlsx", selection: {
+        kind: "sheet", sheet: Math.floor(i / 2), rowOffset: i % 2 ? 40 : 20, rowCount: i % 2 ? 1 : 20, columnCount: 5,
+      } },
+    }));
+    expect(toolRoundLimit(sheets, budget)).toBe(32);
+    expect(toolRoundLimit([...batch("session_tasks", 1), ...sheets], budget)).toBe(32);
+    expect(toolRoundLimit(sheets, { ...budget, preflight: 12_000 })).toBe(5);
+    expect(toolRoundLimit(sheets, { ...budget, usage: undefined })).toBe(5);
+    expect(toolRoundLimit(sheets, { ...budget, builtin: () => false })).toBe(5);
+    const first = sheets[0];
+    const other = (input: Record<string, unknown>): ToolCallBlock => ({ ...first, input });
+    for (const extra of [
+      other({ ...first.input, path: "other.xlsx" }),
+      other({ path: "book.xlsx" }),
+      other({ path: "book.xlsx", selection: { kind: "page", page: 1, includeImage: true } }),
+      other({ path: "book.xlsx", selection: { kind: "info" } }),
+      other({ path: "book.xlsx", selection: { kind: "sheet", columnCount: 50, rowCount: 100 } }),
+      { ...first, via: "call_tool" as const }, { ...first, invalidInput: { raw: "{", rawChars: 1, reason: "unparsable-json" as const } },
+      ...["read_file", "move_file", "list_files", "session_tasks", "bash"].map(name => batch(name, 1)[0]),
+    ]) expect(toolRoundLimit([...sheets, extra], budget)).toBe(5);
+  });
+
   it("does not enlarge indirect or unadvertised file batches or spend missing headroom", () => {
     const reads = batch("read_file", 24);
     expect(toolRoundLimit(reads, { ...budget, preflight: 12_000 })).toBe(5);

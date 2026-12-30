@@ -11,6 +11,7 @@ import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams,
 } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { ReadDocumentTool } from "../../tools/file-tools.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
 import { MIN_TOOL_RESULT_TOKENS, toolResultCaps, toolResultTokenCap } from "../../shared/tool-result-trim.js";
 import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
@@ -834,6 +835,51 @@ describe("ConversationLoop queryLoop", () => {
         thought: "도구 결과를 바탕으로 답을 정리합니다.",
       },
     ]);
+  });
+
+  it("reads six sheet windows in order and returns every result to the next model request", async () => {
+    const reader = new ReadDocumentTool();
+    const events: string[] = [];
+    // Keep the builtin schema and scheduling policy. Stand in for document extraction only.
+    vi.spyOn(reader, "execute").mockImplementation(async input => {
+      const { path, selection } = reader.inputSchema.parse(input);
+      if (path !== "expenses.xlsx" || selection?.kind !== "sheet") throw new Error("Expected a sheet window");
+      const range = `${selection.sheet}/${selection.rowOffset}/${selection.rowCount}`;
+      events.push(`start ${range}`);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      events.push(`end ${range}`);
+      return { output: range, isError: false };
+    });
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(reader);
+    const llm = fakeLlmSettings();
+    llm.vendors.openai.contextWindow = 262_144;
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      toolRegistry, disableSessionPersistence: true, settingsService: { get: () => llm, getSecret: () => null },
+    }));
+    const calls = [0, 1, 2].flatMap(sheet => [0, 20].map(rowOffset => ({
+      type: "tool_call" as const, id: `sheet-${sheet}-${rowOffset}`, name: "read_document",
+      input: { path: "expenses.xlsx", selection: {
+        kind: "sheet", sheet, rowOffset, rowCount: rowOffset === 0 ? 20 : 1, columnOffset: 0, columnCount: 5,
+      } },
+    })));
+    const provider = new RecordingPromptProvider([
+      [...calls, { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 12_000, outputTokens: 2_000 } }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    (loop as { provider: LLMProvider | null }).provider = provider;
+    const result = await loop.runTurn("Read all 21 rows of each expense sheet", undefined, undefined, userKeyboardTurn());
+
+    const ranges = ["0/0/20", "0/20/1", "1/0/20", "1/20/1", "2/0/20", "2/20/1"];
+    expect(events).toEqual(ranges.flatMap(range => [`start ${range}`, `end ${range}`]));
+    expect(result.stopReason).toBe("end_turn");
+    expect(provider.messages).toHaveLength(2);
+    for (const rows of [loop.getHistory().getMessages(), provider.messages[1] ?? []]) {
+      expect(rows.flatMap(row => row.role === "assistant" ? row.toolCalls?.map(call => call.id) ?? [] : []))
+        .toEqual(calls.map(call => call.id));
+      expect(rows.flatMap(row => row.role === "tool_result" ? [[row.toolUseId, row.content, !!row.isError]] : []))
+        .toEqual(calls.map((call, i) => [call.id, ranges[i], false]));
+    }
   });
 
   // Cap persisted tool calls with execution; every persisted call must have a matching result.

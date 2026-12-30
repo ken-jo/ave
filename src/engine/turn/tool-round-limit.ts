@@ -1,16 +1,25 @@
+import { ReadDocumentInputSchema } from "../../tools/document-tool-input.js";
 import { MAX_AGENT_SPAWNS_PER_ROUND, MAX_FILE_CALLS_PER_ROUND, MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
 import { MIN_TOOL_RESULT_TOKENS, TOOL_RESULT_STUB_TOKENS } from "../../shared/tool-result-trim.js";
 import type { TokenUsage, ToolCallBlock } from "../llm/types.js";
 
-/** Checklist changes can precede work. Directory lookups can accompany reads, never moves. */
+/** Checklist changes can precede work. Directory lookups can accompany plain file reads. */
 function isFileBatch(calls: readonly ToolCallBlock[], builtin: (name: string) => boolean): boolean {
-  const fileTool = calls.find(call => call.name === "read_file" || call.name === "move_file")?.name;
+  const fileTool = calls.find(call => call.name === "read_file" || call.name === "move_file" || call.name === "read_document")?.name;
   if (!fileTool || !builtin(fileTool)) return false;
+  let workbook: string | undefined;
   let otherCalls = 0;
   let leadingUpdates = 0;
   return calls.every((call, index) => {
     if (call.invalidInput || call.via) return false;
     if (call.name === fileTool) {
+      if (fileTool === "read_document") {
+        // Admit bounded text windows together. Each read still takes its own parser slot in sequence.
+        const parsed = ReadDocumentInputSchema.safeParse(call.input);
+        if (!parsed.success || parsed.data.selection?.kind !== "sheet") return false;
+        workbook ??= parsed.data.path;
+        return parsed.data.path === workbook;
+      }
       return fileTool !== "move_file" || call.input.overwrite === undefined || call.input.overwrite === false;
     }
     const status = index === leadingUpdates && call.name === "session_tasks";
