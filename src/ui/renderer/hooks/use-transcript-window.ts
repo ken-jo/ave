@@ -117,7 +117,10 @@ function windowState() {
   };
 }
 
-function rangeOf(state: ReturnType<typeof windowState>, count: number, keep?: number) {
+function rangeOf(state: ReturnType<typeof windowState>, count: number) {
+  // The find bar can push a visible anchor outside the estimated paint margin.
+  // Rendering and the layout check must agree on keeping that same row.
+  const keep = state.pinned ? undefined : state.anchor?.index;
   // A targeted jump needs the original full measurement window to place an
   // unmeasured row that may itself be several viewports tall.
   const margin = state.target !== undefined || state.lead ? state.height : state.ahead;
@@ -194,7 +197,7 @@ export function useTranscriptWindow(
   const enabled = state?.snapshot.supported;
   const range = enabled && state
     ? ((state.locked || hidden) && state.previous && state.previous.end <= turns.length ? state.previous
-      : rangeOf(state, turns.length, state.pinned ? undefined : state.anchor?.index))
+      : rangeOf(state, turns.length))
     : undefined;
 
   useLayoutEffect(() => {
