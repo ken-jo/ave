@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { AgentProfileStore } from "../agent-profile-store.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 vi.mock("node:fs/promises", async original => ({ ...await original<typeof fs>() }));
@@ -12,6 +13,7 @@ vi.mock("node:fs/promises", async original => ({ ...await original<typeof fs>() 
 describe("AgentProfileStore", () => {
   it("uses the last user alias in catalog order before an installed package", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-agents-"));
+    const realpath = vi.spyOn(fs, "realpath");
     try {
       const userDir = join(dir, "user");
       mkdirSync(userDir);
@@ -23,7 +25,51 @@ describe("AgentProfileStore", () => {
       const reviewer = await store.load("reviewer");
       expect(reviewer?.body).toBe("Last");
       expect(await store.list()).toEqual([reviewer]);
+      expect(realpath).not.toHaveBeenCalledWith(dir);
     } finally {
+      realpath.mockRestore();
+      await cleanupTmpDir(dir);
+    }
+  });
+
+  it("bounds package reads and keeps catalog order when a slow package finishes late", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-agents-"));
+    const store = new AgentProfileStore({ userDir: join(dir, "missing") });
+    const packages = Array.from({ length: 9 }, (_, i) => ({ name: `agent-${i}`, dir: join(dir, String(i)) }));
+    const gate = deferred<void>();
+    const resolvePath = fs.realpath;
+    const realpath = vi.spyOn(fs, "realpath");
+    let active = 0;
+    let peak = 0;
+    try {
+      for (const [i, pkg] of packages.entries()) {
+        mkdirSync(pkg.dir);
+        writeFileSync(join(pkg.dir, "AGENTS.md"), `---\nname: ${i === 5 ? "wrong" : pkg.name}\n---\nPackage`);
+      }
+      writeFileSync(join(dir, "outside.md"), "Escaped");
+      store.setInstalledPackages(packages);
+      realpath.mockImplementation(async path => {
+        active++;
+        peak = Math.max(peak, active);
+        try {
+          if (path === join(dir, "0")) await gate.promise;
+          if (path === join(dir, "6", "AGENTS.md")) return join(dir, "outside.md");
+          return await resolvePath(path);
+        } finally {
+          active--;
+        }
+      });
+      const listing = store.list();
+      try {
+        await vi.waitFor(() => expect(realpath).toHaveBeenCalledWith(join(dir, "8", "AGENTS.md")));
+      } finally {
+        gate.resolve();
+      }
+      const profiles = await listing;
+      expect(peak).toBe(4);
+      expect(profiles.map(p => p.name)).toEqual(packages.filter((_, i) => i !== 5 && i !== 6).map(p => p.name));
+    } finally {
+      realpath.mockRestore();
       await cleanupTmpDir(dir);
     }
   });

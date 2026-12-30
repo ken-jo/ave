@@ -19,6 +19,7 @@ import type { ValidateFunction } from "ajv";
 import { readPluginRegistry, readPluginRegistrySnapshot, repeatLockedRegistrySave, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
 import { isTrustedRegistryManifestPath } from "../registry-manifest-trust.js";
 import { createLogger } from "../../lib/logger.js";
+import { mapBoundedInOrder } from "../../lib/bounded-map.js";
 import { isDevModeUnlocked } from "../../boot/dev-flags.js";
 import {
   readInstallReceiptText,
@@ -1242,26 +1243,6 @@ export async function preflightPluginLoadPlan(
       }
     },
   );
-}
-
-async function mapBoundedInOrder<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  mapItem: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const worker = async (): Promise<void> => {
-    while (nextIndex < items.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      results[index] = await mapItem(items[index]!, index);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(Math.max(1, concurrency), items.length) }, worker),
-  );
-  return results;
 }
 
 type IntegrityAuditLog = (

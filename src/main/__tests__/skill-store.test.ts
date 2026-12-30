@@ -1,6 +1,7 @@
 import { withTempDirectory } from "./support/temp-directory.js";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync, symlinkSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir, platform } from "node:os";
 import { resolve as resolvePath } from "node:path";
@@ -8,6 +9,9 @@ import { fileURLToPath } from "node:url";
 import { SkillStore, SKILL_MAX_BODY_BYTES } from "../skill-store.js";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { deferred } from "../../__tests__/support/deferred.js";
+
+vi.mock("node:fs/promises", async original => ({ ...await original<typeof fs>() }));
 
 function pluginGeneration(pluginId: string, generationId: string, body: string): ActivePluginGeneration {
   const fingerprint = (generationId === "g1" ? "a" : "b").repeat(64);
@@ -258,6 +262,47 @@ describe("SkillStore — bundled resources (stage-3)", () => {
     writeFileSync(join(skillDir, "SKILL.md"), `---\nname: ${name}\ndescription: d\n---\n${body}`);
     return skillDir;
   }
+
+  it("keeps package order and shadowing without walking all earlier roots for each bundle", withTempDirectory("ave-skills-", async (dir) => {
+    const userDir = join(dir, "user");
+    const bundledDir = join(dir, "bundled");
+    makeDirSkill(userDir, "guide", "User");
+    makeDirSkill(bundledDir, "last");
+    makeDirSkill(bundledDir, "fallback");
+    const names = ["slow", "guide", "wrong", "second", "third", "outside", "fourth", "last"];
+    const packages = names.map(name => ({ name, dir: makeDirSkill(dir, name, "Package") }));
+    writeFileSync(join(dir, "wrong", "SKILL.md"), "---\nname: mismatch\n---\nRejected");
+    writeFileSync(join(dir, "last", "api.md"), "Resource");
+    const store = new SkillStore({ userDir, bundledDir });
+    store.setInstalledPackages(packages);
+    const gate = deferred<void>();
+    const resolvePath = fs.realpath;
+    const realpath = vi.spyOn(fs, "realpath").mockImplementation(async path => {
+      if (path === join(dir, "slow")) await gate.promise;
+      if (path === join(dir, "outside", "SKILL.md")) return join(dir, "second", "SKILL.md");
+      return resolvePath(path);
+    });
+    try {
+      const pending = store.list();
+      try {
+        await vi.waitFor(() => expect(realpath).toHaveBeenCalledWith(join(dir, "last", "SKILL.md")));
+      } finally {
+        gate.resolve();
+      }
+      const skills = await pending;
+      expect(skills.map(skill => skill.name)).toEqual(["guide", "slow", "second", "third", "fourth", "last", "fallback"]);
+      expect(skills[0]?.body).toBe("User");
+      const last = skills.find(skill => skill.name === "last")!;
+      expect(last.body).toBe("Package");
+      expect(last.resources.map(resource => resource.path)).toEqual(["api.md"]);
+      expect(realpath).not.toHaveBeenCalledWith(join(dir, "guide", "SKILL.md"));
+      expect(realpath.mock.calls.filter(([path]) => path === join(dir, "slow")).length).toBeLessThanOrEqual(3);
+      store.setInstalledPackages([]);
+      await expect(store.readUserResource(last, "api.md")).rejects.toThrow();
+    } finally {
+      realpath.mockRestore();
+    }
+  }));
 
   it("lists bundled files as a manifest and reads one on demand", withTempDirectory("ave-skills-", async (dir) => {
     const skillDir = makeDirSkill(dir, "guide");

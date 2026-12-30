@@ -6,6 +6,7 @@ import { closeSync, openSync, readdirSync, readSync, realpathSync } from "node:f
 import { resolve, join, relative, isAbsolute, dirname, basename, sep } from "node:path";
 import { parse as parseYaml, parseDocument } from "yaml";
 import { createLogger } from "../lib/logger.js";
+import { mapBoundedInOrder } from "../lib/bounded-map.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { aveHome } from "../shared/ave-home.js";
 import { readAveHomeEntrySync } from "../shared/ave-home-trust.js";
@@ -258,6 +259,7 @@ interface SkillCatalogRecord extends SkillCatalogEntry {
 
 const userSkillsDir = (): string => resolve(aveHome(), "skills");
 const SKILL_CATALOG_SCAN_LIMIT = 256;
+const SKILL_READ_CONCURRENCY = 4;
 const SKILL_FRONTMATTER_READ_BYTES = 16 * 1024;
 const SKILL_CATALOG_DESCRIPTION_MAX_CHARS = 1024;
 
@@ -648,11 +650,9 @@ export class SkillStore {
     const out = await this.scanDir(this.userDir);
     const byName = new Map<string, LoadedSkill>();
     for (const s of out) byName.set(s.name, s);
-    for (const [name, dir] of this.packageDirs) {
-      if (byName.has(name)) continue;
-      const skill = await this.loadPackageSkill(name, dir);
-      if (skill) byName.set(name, skill);
-    }
+    const packages = [...this.packageDirs].filter(([name]) => !byName.has(name));
+    const installed = await mapBoundedInOrder(packages, SKILL_READ_CONCURRENCY, ([name, dir]) => this.loadPackageSkill(name, dir));
+    for (const skill of installed) if (skill) byName.set(skill.name, skill);
     if (this.bundledDir) {
       for (const skill of await this.scanDir(this.bundledDir)) {
         if (basename(skill.filePath) === "SKILL.md" && !byName.has(skill.name)) byName.set(skill.name, skill);
@@ -874,16 +874,11 @@ export class SkillStore {
   }
 
   // Bundle roots must be direct skill-directory children, never the shared root or a symlink back to it; approval cannot become transitive.
-  private async isBundleRoot(canonicalDir: string, entryFileName: string): Promise<boolean> {
+  private async isBundleRoot(canonicalDir: string, entryFileName: string, name?: string): Promise<boolean> {
     if (entryFileName !== "SKILL.md") return false;
-    // An installed package's own directory is its skill's bundle.
-    for (const dir of this.packageDirs.values()) {
-      try {
-        if ((await realpath(dir)) === canonicalDir) return true;
-      } catch {
-        // A package directory that is gone owns nothing.
-      }
-    }
+    // Re-resolve the likely owner first. A full listing otherwise walks every preceding package for each bundle.
+    const preferred = name === undefined ? undefined : this.packageDirs.get(name);
+    if (preferred !== undefined && await realpath(preferred).catch(() => undefined) === canonicalDir) return true;
     if (this.bundledDir) {
       try {
         const rootRel = relative(await realpath(this.bundledDir), canonicalDir);
@@ -899,8 +894,13 @@ export class SkillStore {
       canonicalRoot = resolve(this.userDir);
     }
     const rootRel = relative(canonicalRoot, canonicalDir);
-    if (rootRel === "" || escapesRoot(rootRel)) return false;
-    return rootRel.split(sep).length === 1;
+    if (rootRel !== "" && !escapesRoot(rootRel) && rootRel.split(sep).length === 1) return true;
+
+    // Resource reads can supply just a file path. Also preserve bundles reached through aliases.
+    for (const dir of this.packageDirs.values()) {
+      if (dir !== preferred && await realpath(dir).catch(() => undefined) === canonicalDir) return true;
+    }
+    return false;
   }
 
   // Publish materialized Skill bytes for exactly one active plugin generation.
@@ -1008,15 +1008,14 @@ export class SkillStore {
       canonicalDir = resolve(dir);
     }
 
-    const skills: LoadedSkill[] = [];
-    for (const entry of entries) {
+    const skills = await mapBoundedInOrder(entries, SKILL_READ_CONCURRENCY, async entry => {
       const candidate = this.skillCandidate(dir, entry);
-      if (!candidate) continue;
+      if (!candidate) return;
       const { baseName, filePath } = candidate;
       // C2(b): allowlist on filename — reject anything with `/`, `..`, NUL, or other disallowed characters before opening the file.
       if (!SKILL_NAME_ALLOWLIST.test(baseName)) {
         log.warn(`skill scan: rejected non-allowlist entry: ${entry.name}`);
-        continue;
+        return;
       }
       // C2(a): resolve the entry's real path and verify it stays inside the (real) skills directory. Symlinks pointing outside (e.g. `evil.md → /etc/passwd`) are rejected here.
       let canonicalFile: string;
@@ -1027,30 +1026,30 @@ export class SkillStore {
           `skill scan: realpath failed for ${filePath}: %s`,
           (err as Error).message,
         );
-        continue;
+        return;
       }
       const rel = relative(canonicalDir, canonicalFile);
       if (rel.startsWith("..") || isAbsolute(rel)) {
         log.warn(
           `skill scan: rejected traversal — ${filePath} -> ${canonicalFile} escapes ${canonicalDir}`,
         );
-        continue;
+        return;
       }
       let raw: string | undefined;
       if (dir === this.userDir) {
         raw = this.userSkillText(entry.name, filePath);
-        if (raw === undefined) continue;
+        if (raw === undefined) return;
       }
       try {
-        skills.push(await this.loadFile(canonicalFile, baseName, raw));
+        return await this.loadFile(canonicalFile, baseName, raw);
       } catch (err) {
         log.warn(
           `skill load failed for ${filePath}: %s`,
           (err as Error).message,
         );
       }
-    }
-    return skills;
+    });
+    return skills.filter(skill => skill !== undefined);
   }
 
   /**
@@ -1086,7 +1085,7 @@ export class SkillStore {
     // Stage-3: only the directory layout (`<name>/SKILL.md`) owns a bundle directory. A flat `<name>.md` skill has no directory of its own — its parent IS
     // the shared skills root — so it never carries resources.
     const skillDir = dirname(canonicalFile);
-    const resources = (await this.isBundleRoot(skillDir, basename(canonicalFile)))
+    const resources = (await this.isBundleRoot(skillDir, basename(canonicalFile), name))
       ? await this.listSkillResources(skillDir)
       : [];
     return {
