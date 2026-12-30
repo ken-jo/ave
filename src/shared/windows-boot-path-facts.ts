@@ -4,6 +4,7 @@ import { existsSync, fstatSync } from "node:fs";
 import { assertConfigurationIdentity, openConfigurationRead, type ConfigurationFileIdentity, type OpenConfigurationRead } from "./windows-paths/configuration-read.js";
 import { join } from "node:path";
 import { getRuntimePaths } from "../main/runtime-paths.js";
+import { withWindowsPathKindHelper } from "../main/windows-paths/path-kind-launcher.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
 import { toUSVString } from "node:util";
@@ -254,22 +255,6 @@ class WindowsBootPathFactsSession {
     return { id, frame, maxBytes: 64 * 1024, deadline };
   }
 
-  readDrive(executable: string, drive: string, waitMs: number): WindowsBootPathFactsResult | { kind: "not-ready" } {
-    if (this.workerFailed || this.cleanupFailed) return { kind: "startup" };
-    const connection = this.connection;
-    if (!connection) {
-      return { kind: this.start(executable, performance.now() + waitMs) ? "not-ready" : "startup" };
-    }
-    const state = Atomics.load(connection.state, 0);
-    if (state === WindowsBootPathFactsState.starting) return { kind: "not-ready" };
-    if (state === WindowsBootPathFactsState.startupFailed) return { kind: "startup" };
-    const deadline = performance.now() + waitMs;
-    const reply = this.exchange(connection, this.driveRequest(drive, deadline));
-    if ((reply.kind === "facts" || reply.kind === "native-refusal")
-      && Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return { kind: "framing" };
-    return reply;
-  }
-
   private driveInspections = 0;
 
   get idleDrive(): boolean {
@@ -324,6 +309,27 @@ class WindowsBootPathFactsSession {
     return this.nextId === 0xffffffff;
   }
 
+  private ownsImage(executable: string, identity: string | undefined): boolean {
+    if (identity === undefined || (this.identity !== undefined
+      && (identity !== this.identity || executable !== this.executable))) return false;
+    this.identity = identity;
+    this.executable = executable;
+    return true;
+  }
+
+  checkDirectory(check: () => boolean | undefined): boolean | undefined {
+    if (!this.active || !this.ownsHelper || this.cleanupFailed || this.refused || this.workerFailed) return undefined;
+    return withWindowsPathKindHelper((executable, identify) => {
+      this.assertCurrent?.();
+      const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+      if (!this.ownsImage(executable, identify?.())) return undefined;
+      const result = check();
+      this.assertCurrent?.();
+      if (performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
+      return result;
+    });
+  }
+
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
     oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string,
     onSpawnTiming?: (step: string, durationMs: number) => void, pinDeadline?: number): T {
@@ -357,15 +363,11 @@ class WindowsBootPathFactsSession {
     try {
       if (this.ownsHelper) {
         const identity = identify?.();
-        if (identity === undefined || (this.identity !== undefined
-          && (identity !== this.identity || executable !== this.executable))) {
+        if (!this.ownsImage(executable, identity)) {
           const error = windowsPathKindHelperUnavailable("Windows path facts helper identity changed");
           if (this.runtime && identity !== undefined) return failTransport(error);
           throw error;
         }
-        this.identity = identity;
-        this.executable = executable;
-        // A live connection continues to own its observations until retirement.
       }
       let connection: WindowsBootPathFactsConnection | undefined;
       try {
@@ -764,6 +766,14 @@ export function hasWindowsPinScope(): boolean {
   return scopedPins !== undefined || runtimePathFactsScoped || sharedPins.getStore() === true || desktopRead !== undefined;
 }
 
+/** A local directory check still belongs to the pin owner and its verified helper image.
+ * Leave boot and desktop observations on their existing return-boundary checks. */
+export function checkWindowsPinDirectory(check: () => boolean | undefined): boolean | undefined {
+  if (desktopRead || bootPathFacts.getStore()?.active) return undefined;
+  const session = scopedPins ?? (runtimePathFactsScoped || sharedPins.getStore() ? runtimePathFacts : undefined);
+  return session?.checkDirectory(check);
+}
+
 function isSharedPin(args: readonly string[]): boolean {
   return args[0] === "--pin" && sharedPins.getStore() === true;
 }
@@ -1016,7 +1026,7 @@ export function windowsPathInspectionSignal(): AbortSignal | undefined {
 
 export function windowsDriveInspectionEntry(): string | undefined {
   const inspection = inspections.getStore();
-  if (!inspection) return windowsDriveSessionEntry(true);
+  if (!inspection) return windowsDriveSessionEntry();
   return drives.canInspect() ? inspection.entry : undefined;
 }
 
@@ -1148,7 +1158,8 @@ const drives = createDriveSessions({
   onIdle: expire => inspections.exit(() => setTimeout(expire, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref()),
 });
 
-export const { createWindowsDriveOperation, windowsDriveSessionEntry, retireWindowsDriveSession, readWindowsDriveSession } = drives;
+const { createWindowsDriveOperation, windowsDriveSessionEntry } = drives;
+export { createWindowsDriveOperation };
 export { windowsDriveSessionStats, recordDiscardedWindowsDriveFault } from "./windows-paths/drive-sessions.js";
 
 export async function inspectWindowsDriveSession(entry: string, executable: string, image: string, drive: string,

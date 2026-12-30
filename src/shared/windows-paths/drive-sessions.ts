@@ -1,12 +1,9 @@
 import { raceWithAbort } from "../abortable-deadline.js";
 import type { WindowsBootPathFactsFailure, WindowsBootPathFactsResult } from "./protocol.js";
 
-type DriveReply = WindowsBootPathFactsResult | { kind: "not-ready" };
-
 interface DriveTransport {
   readonly idleDrive: boolean;
   readonly exhaustedDriveIds: boolean;
-  readDrive(executable: string, drive: string, waitMs: number): DriveReply;
   inspectDrive(executable: string, drive: string, waitMs: number, signal: AbortSignal,
     assertCurrent?: () => void): Promise<WindowsBootPathFactsResult>;
   close(signal?: AbortSignal): Promise<void>;
@@ -38,13 +35,9 @@ interface DriveSession {
  * transport. Drive mappings, permission decisions and request lifetimes stay local. */
 export function createDriveSessions(runtime: DriveRuntime) {
   let driveScope: { faults: number; replaced: boolean } | undefined;
-  interface Slot {
-    session?: DriveSession;
-    retirement?: Promise<void>;
-    idle?: NodeJS.Timeout;
-  }
-  const admission: Slot = {};
-  const inspection: Slot = {};
+  let session: DriveSession | undefined;
+  let retirement: Promise<void> | undefined;
+  let idleTimer: NodeJS.Timeout | undefined;
   let inspecting = 0;
   let driveClosed = false;
   let driveFaults = 0;
@@ -64,106 +57,77 @@ export function createDriveSessions(runtime: DriveRuntime) {
   }
 
   // Every drive query asks the helper afresh; after boot, a query outside an operation is an operation of its own.
-  function windowsDriveSessionEntry(forInspection = false): string | undefined {
-    const slot = forInspection ? inspection : admission;
+  function windowsDriveSessionEntry(): string | undefined {
     if (!driveScope && runtime.bootActive()) return undefined;
-    if ((driveScope?.faults ?? 0) >= 2 || driveFaults >= WINDOWS_DRIVE_FAULT_LIMIT || driveClosed || slot.retirement
-      || (!slot.session && driveScope?.replaced === true)) return undefined;
+    if ((driveScope?.faults ?? 0) >= 2 || driveFaults >= WINDOWS_DRIVE_FAULT_LIMIT || driveClosed || retirement
+      || (!session && driveScope?.replaced === true)) return undefined;
     return runtime.entry();
   }
 
-  function retire(slot: Slot, signal?: AbortSignal): void {
-    clearTimeout(slot.idle);
-    const session = slot.session;
-    if (!session) return;
-    slot.session = undefined;
-    slot.retirement = session.transport.close(signal);
+  function retire(signal?: AbortSignal): void {
+    clearTimeout(idleTimer);
+    const current = session;
+    if (!current) return;
+    session = undefined;
+    retirement = current.transport.close(signal);
     // Shutdown can observe a failed retirement even after background cleanup has finished.
-    void slot.retirement.then(() => {
-      slot.retirement = undefined;
+    void retirement.then(() => {
+      retirement = undefined;
     }, () => {
       driveClosed = true;
       console.warn("Windows drive classifier teardown could not be confirmed");
     });
   }
 
-  function retireWindowsDriveSession(signal?: AbortSignal): void {
-    retire(admission, signal);
-  }
-
   async function stopWindowsDriveSession(signal: AbortSignal): Promise<void> {
     driveClosed = true;
-    retire(admission, signal);
-    retire(inspection, signal);
-    await raceWithAbort(Promise.all([admission.retirement, inspection.retirement]), signal);
+    retire(signal);
+    if (retirement) await raceWithAbort(retirement, signal);
   }
 
-  // Never assign a pending inspection to a synchronous admission. An idle inspection
-  // worker can be handed over once, but an admission worker stays available to its owner.
   function takeInspectionDrive(entry: string, executable: string, image: string): DriveSession {
-    const idle = inspection.session;
+    const idle = session;
     if (!inspecting && idle?.entry === entry && idle.image === image && idle.executable === executable && idle.transport.idleDrive) {
-      clearTimeout(inspection.idle);
-      inspection.session = undefined;
+      clearTimeout(idleTimer);
+      session = undefined;
       return idle;
     }
     return { entry, image, executable, transport: runtime.open(entry) };
   }
 
-  function returnInspectionDrive(session: DriveSession): boolean {
-    if (inspection.session || driveClosed || inspection.retirement || !session.transport.idleDrive) return false;
-    inspection.session = session;
-    armDriveRetirement(inspection);
+  function returnInspectionDrive(current: DriveSession): boolean {
+    if (session || driveClosed || retirement || !current.transport.idleDrive) return false;
+    session = current;
+    armDriveRetirement();
     return true;
   }
 
-  function armDriveRetirement(slot: Slot): void {
-    clearTimeout(slot.idle);
-    slot.idle = runtime.onIdle(() => retire(slot));
-  }
-
-  function driveTransport(slot: Slot, entry: string, executable: string, image: string) {
-    const current = slot.session;
-    if (current && (current.entry !== entry || current.image !== image || current.executable !== executable)) {
-      return { kind: "identity-changed" } as const;
-    }
-    if (current?.transport.exhaustedDriveIds) return { kind: "retired" } as const;
-    if (current) return current.transport;
-    if (driveScope?.faults) driveScope.replaced = true;
-    slot.session = takeInspectionDrive(entry, executable, image);
-    return slot.session.transport;
+  function armDriveRetirement(): void {
+    clearTimeout(idleTimer);
+    idleTimer = runtime.onIdle(retire);
   }
 
   function driveFault(error: unknown): WindowsBootPathFactsFailure {
     return { kind: (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT" ? "timeout" : "framing" };
   }
 
-  function completeDriveRequest(slot: Slot, result: DriveReply, operation = driveScope) {
-    if (result.kind === "facts" || result.kind === "native-refusal" || result.kind === "not-ready") {
-      if (slot === admission || !inspecting) armDriveRetirement(slot);
-    } else {
-      driveFaults++;
-      if (operation) operation.faults++;
-    }
-    return result;
-  }
-
-  function readWindowsDriveSession(entry: string, executable: string, image: string, drive: string, waitMs: number) {
-    const transport = driveTransport(admission, entry, executable, image);
-    if ("kind" in transport) return transport;
-    try { return completeDriveRequest(admission, transport.readDrive(executable, drive, waitMs)); }
-    catch (error) { return completeDriveRequest(admission, driveFault(error)); }
-  }
-
   async function inspectWindowsDriveSession(entry: string, executable: string, image: string, drive: string,
     waitMs: number, signal: AbortSignal) {
     signal.throwIfAborted();
-    const transport = driveTransport(inspection, entry, executable, image);
-    if ("kind" in transport) {
-      retire(inspection);
-      return transport;
+    if (session && (session.entry !== entry || session.image !== image || session.executable !== executable)) {
+      retire();
+      return { kind: "identity-changed" } as const;
     }
-    clearTimeout(inspection.idle);
+    if (session?.transport.exhaustedDriveIds) {
+      retire();
+      return { kind: "retired" } as const;
+    }
+    if (!session) {
+      if (driveScope?.faults) driveScope.replaced = true;
+      session = { entry, image, executable, transport: runtime.open(entry) };
+    }
+    const { transport } = session;
+    clearTimeout(idleTimer);
     // Keep only the fault counter across the await. A different search may own the next turn.
     const operation = driveScope;
     inspecting++;
@@ -171,10 +135,16 @@ export function createDriveSessions(runtime: DriveRuntime) {
     try { result = await transport.inspectDrive(executable, drive, waitMs, signal); }
     catch (error) { result = driveFault(error); }
     finally { inspecting--; }
-    if (inspection.session?.transport !== transport) return { kind: "retired" } as const;
-    if (signal.aborted || (result.kind !== "facts" && result.kind !== "native-refusal")) retire(inspection);
+    if (session?.transport !== transport) return { kind: "retired" } as const;
+    if (signal.aborted || (result.kind !== "facts" && result.kind !== "native-refusal")) retire();
     signal.throwIfAborted();
-    return completeDriveRequest(inspection, result, operation);
+    if (result.kind === "facts" || result.kind === "native-refusal") {
+      if (!inspecting) armDriveRetirement();
+    } else {
+      driveFaults++;
+      if (operation) operation.faults++;
+    }
+    return result;
   }
 
   class DriveInspection {
@@ -211,11 +181,11 @@ export function createDriveSessions(runtime: DriveRuntime) {
   }
 
   function canInspect() {
-    return !driveClosed && driveFaults < WINDOWS_DRIVE_FAULT_LIMIT && !inspection.retirement;
+    return !driveClosed && driveFaults < WINDOWS_DRIVE_FAULT_LIMIT && !retirement;
   }
 
   return {
-    createWindowsDriveOperation, windowsDriveSessionEntry, retireWindowsDriveSession, stopWindowsDriveSession,
-    readWindowsDriveSession, inspectWindowsDriveSession, canInspect, DriveInspection,
+    createWindowsDriveOperation, windowsDriveSessionEntry, stopWindowsDriveSession,
+    inspectWindowsDriveSession, canInspect, DriveInspection,
   };
 }

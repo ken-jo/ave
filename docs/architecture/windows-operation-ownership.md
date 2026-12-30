@@ -9,7 +9,7 @@
 
 - For eligible existing settings and policy files on NTFS, the storage owner stages and syncs through the atomic file helper. A single worker verifies the protected home, parent, target and staged content and commits by handle. A cancellation that wins the claim prevents the write. If the worker is lost after claiming it, preserve the uncertain result without replaying it. Arbitrary caller predicates still need owner-local checks.
 - An asynchronous drive inspection no longer borrows a busy synchronous channel. A completed transport can change hands, but no verdict can. MCP activation preflights its lexical root asynchronously. Crossing onto another volume and launching still require fresh checks.
-- Keep one command per protected operation. Reuse the existing atomic staging and session lifecycle code. The remaining synchronous routes are drive identity, home checks and immediate execution checks. Before moving them, identify which caller owns the effect and carry both validation and effect into that owner. A second abstraction over callbacks would not provide this guarantee.
+- Keep one command per protected operation. Reuse the existing atomic staging and session lifecycle code. Some home, recovery and immediate execution checks still use the synchronous transport. Before moving them, identify which caller owns the effect and carry both validation and effect into that owner. A second abstraction over callbacks would not provide this guarantee.
 
 ## Implemented owner boundaries
 
@@ -18,7 +18,14 @@
 - Launch preparations inspect the account asynchronously. The execution owner checks the command, working directory and project together before and after hashing. The process-local approval claim and the native supervisor's create and release checks are still mandatory.
 - A listing does not start a speculative sandbox probe. A changed search can join the boot check only while it is in flight. A locked source cannot issue a readable revision. Neither a previous match nor a previously successful probe grants access to a new query.
 
-The synchronous exchange still has three kinds of callers. Remove each caller by migrating the protected operation with its authority. A synchronous callback may own a single-use receipt, a process handle or an uncommitted file. Moving only its inputs to a worker would leave a second decision on the caller. The next shared library boundary is a single ownership protocol for cancellation, commit and uncertain results once both the storage and process owners implement it. Do not wrap the synchronous exchange in a promise.
+Drive inspection uses the asynchronous helper. An immediate effect verifies the installed helper image and
+queries the drive mapping in its own logon session using QueryDosDeviceW. A binding failure or an
+expired budget refuses the action. The host checks elapsed time after the kernel call and cannot interrupt it.
+
+The profile queue owns the secret document outside Ave home. An asynchronous inspection precedes
+the transaction. The queue retains the pinned directory chain, checks the current authority and file,
+and publishes a successful replacement before relinquishing ownership. Launch checks examine the
+current process token and the held working directory. A prior inspection cannot authorize either effect.
 
 ## Startup, admission and synchronous effects
 
@@ -31,14 +38,21 @@ ancestry or failed inspection requires another read. Only the live grant store c
 Search projection is derived data. A resume, checkpoint and accepted input each commit their source
 and retain durable repair intent. While a turn is live, a search can drain pending changes immediately
 under a fresh admission. Journal closure schedules the final projection. A failed or interrupted journal
-cannot make an old index current. A single Windows environment creation may still block inside network
-filter registration. A completed environment check is not a lease.
+cannot make an old index current.
 
-A synchronous effect may still need a native answer about a newly encountered volume, an unsealed
-manifest or a launch path. The transport keeps its bounded worker exchange for those operations.
-A synchronous child process also blocks the event loop. Direct in-process filesystem or account calls
-would lose the helper's termination boundary. Moving just the final check across an await separates it
-from its one-use claim. Migrate the effect together with its handles and cancellation protocol.
+While Windows checks the container and has published no route, boot refuses index work without
+superseding the pending check. A search may join that check only before publication. A completed
+environment check cannot admit another search. Windows may still block during network filter registration.
+
+The Windows sandbox plans its profile inventory and both deny lists before publication. Only raw
+native observations cross the asynchronous boundary. The publishing decision walks the live routes
+again, holds the NTFS names together and checks identities, attributes, change times and missing
+entries. Changed or unsupported paths require a fresh native walk. Cancellation prevents publication.
+
+Some synchronous effects still need a fresh native answer during recovery, policy changes and launch.
+They retain the bounded worker exchange until the whole effect can move with its one-use claim. A
+synchronous child process would still block the event loop. The async inventory and the final
+direct handle checks have different failure boundaries. The latter cannot interrupt a kernel call.
 
 ## Migration plan
 

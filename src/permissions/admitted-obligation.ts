@@ -4,7 +4,8 @@ import { createLogger } from "../lib/logger.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, decisionMemo, type LocalFilesystemFacts, localFs, withLiveLookups, withLocalityDecision } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-paths/path-kind-launcher.js";
-import { admitWindowsReparse, isWindowsPathFactsPathFailure, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, isWindowsPathFactsPathFailure, pinWindowsBootPaths, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { verifyBootPins } from "./windows-boot-pins.js";
 import { WINDOWS_COMMAND_LINE_LIMIT } from "../shared/windows-command-line.js";
 import { classifyWindowsSpelling, isPlainWindowsStampPath } from "../shared/windows-paths/spelling.js";
 import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
@@ -365,11 +366,50 @@ function beneathFile(path: string, memo?: Map<string, WindowsPathFacts>): Pin {
   return undefined;
 }
 
+// Boot can inspect both lists in one native walk. The effect owner still walks the
+// spelling again and checks every component before publishing any watches.
+const BOOT_PINS = {};
+export async function prepareSandboxDenies(requests: readonly ObligationRequest[], signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const inventory = new Set<string>();
+  withLocalityDecision(() => {
+    for (const request of requests) walkObligations(request, inventory);
+  });
+  const paths = [...inventory];
+  const observed = new Map<string, WindowsPathFacts>();
+  try {
+    const facts = await pinWindowsBootPaths(paths, { batch: true, signal });
+    for (const [index, row] of facts.entries()) observed.set(paths[index] as string, row);
+  } catch (error) {
+    signal?.throwIfAborted();
+    // A path-specific refusal needs the existing split walk to identify the offending row.
+    if (!isWindowsPathFactsPathFailure(error)) throw error;
+  }
+  return <T>(commit: () => T) => withLocalityDecision(() => {
+    signal?.throwIfAborted();
+    const scope = decisionMemo<ReadonlyMap<string, WindowsPathFacts>>(BOOT_PINS);
+    scope.set("inventory", observed);
+    try { return commit(); }
+    finally { scope.delete("inventory"); }
+  });
+}
+
+function currentBootPins(paths: readonly string[]): Map<string, WindowsPathFacts> | undefined {
+  const observed = decisionMemo<ReadonlyMap<string, WindowsPathFacts>>(BOOT_PINS).get("inventory");
+  return observed && verifyBootPins(paths, observed);
+}
+
 /**
  * Admits `request.rows` for one decision. Synchronous: every lookup happens inside one locality decision, and the
  * native helper is started once per batch.
  */
 export function admitObligations(request: ObligationRequest): ObligationSet {
+  return walkObligations(request);
+}
+
+function walkObligations(request: ObligationRequest, inventory: Set<string>): undefined;
+function walkObligations(request: ObligationRequest): ObligationSet;
+function walkObligations(request: ObligationRequest, inventory?: Set<string>): ObligationSet | undefined {
   const scope: ObligationScope = Object.freeze({
     purpose: request.purpose,
     principal: request.principal,
@@ -438,10 +478,16 @@ export function admitObligations(request: ObligationRequest): ObligationSet {
         }
         walked.push({ row, literal, physical: route.physical });
       }
+      if (inventory) {
+        for (const entry of walked) inventory.add(entry.physical);
+        return [];
+      }
       // Lookups and mxc-launch reuse what this decision already pinned; ACL-stamping purposes (sandbox-config, per-exec, worker-grant) pin afresh.
       const memo = !request.freshPins && (LOOKUP_PURPOSES.has(scope.purpose) || scope.purpose === "mxc-launch")
         ? decisionMemo<WindowsPathFacts>(PINNED_IN_DECISION) : undefined;
-      const pinned = pinAll(walked.map(entry => entry.physical), memo);
+      const paths = walked.map(entry => entry.physical);
+      const pinned = pinAll(paths, memo ?? (scope.purpose === "sandbox-config" && !request.freshPins
+        && scope.principal === "os-sandbox" ? currentBootPins(paths) : undefined));
       const facts = walked.map((entry, index) => pinned[index] ?? beneathFile(entry.physical, memo));
       const out: AdmittedObligation[] = [];
       walked.forEach((entry, index) => {
@@ -479,6 +525,7 @@ export function admitObligations(request: ObligationRequest): ObligationSet {
       admitted.push(obligation);
     }
   });
+  if (inventory) return;
   for (const entry of unresolved) log.warn(`[sandbox-obligation] ${entry.polarity.effect} ${entry.polarity.access} ${entry.origin.row}: ${entry.reason}`);
   return brand({ admitted, unresolved, inapplicable, scope });
 }

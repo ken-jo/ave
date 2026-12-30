@@ -9,7 +9,7 @@ import {
   estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens, projectWithheldImages,
 } from "../auto-compact.js";
 import type { ConversationLoop } from "../conversation-loop.js";
-import { isUserTurnMessage, type GenericMessage } from "../llm/types.js";
+import { isUserTurnMessage, serializeMessageForEstimation, type GenericMessage } from "../llm/types.js";
 import {
   callSummaryLLM, collectPinned, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
   parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage, renderConversation,
@@ -19,54 +19,63 @@ import {
 import { compactionInputBudget, compactionReviewer, contextBudgetForCurrentRuntime, wireEstimateRoute } from "./compaction.js";
 import { projectScheduleRunHistory } from "./schedule-run-context.js";
 
-// The estimate is additive before rounding. Pack two Latin-1 code units
-// into each 16-bit lookup, using the same weights as the UTF-16 path.
-function latinPairWeights() {
-  const pair = new Uint16Array(2);
-  const weights = new Uint16Array(65536);
-  for (let i = 0; i < weights.length; i++) {
-    pair[0] = i & 255;
-    pair[1] = i >>> 8;
-    weights[i] = windowTokenHundredths(pair, 2);
-  }
-  return weights;
+// Latin-1 has no surrogate pairs. Each code unit escapes independently in
+// JSON, so precompute the exact weight of each pair without materializing
+// a second copy of a long tool result or answer for token estimation.
+function latinWeights(json: boolean) {
+  const single = Uint16Array.from({ length: 256 }, (_, code) => {
+    const char = String.fromCharCode(code);
+    const text = json ? JSON.stringify(char).slice(1, -1) : char;
+    return windowTokenHundredths(Uint16Array.from(text, c => c.charCodeAt(0)), text.length);
+  });
+  const pairs = Uint16Array.from({ length: 65536 }, (_, i) => single[i & 255] + single[i >>> 8]);
+  return { single, pairs };
 }
 
-let latinPairs: Uint16Array | undefined;
+let latin: ReturnType<typeof latinWeights> | undefined;
+let escaped: ReturnType<typeof latinWeights> | undefined;
 
 // Replay measures many large serialized rows. Reuse one bounded scratch
 // area per replay and round once for the entire row.
-export function resumeTokenCounter(): (text: string) => number {
-  if (endianness() !== "LE") return estimateTokens;
+export function resumeTokenCounter() {
   const units = new Uint16Array(32 * 1024);
   const bytes = Buffer.from(units.buffer);
-  return (text) => {
-    if (text.length < 2048) return estimateTokens(text);
+  const littleEndian = endianness() === "LE";
+  const oneByte = littleEndian ? v8.isStringOneByteRepresentation : undefined;
+  function latinSum(text: string, { pairs, single }: ReturnType<typeof latinWeights>) {
     let sum = 0;
-    // Older Node releases and two-byte strings stay on the full UTF-16 path.
-    if (!v8.isStringOneByteRepresentation?.(text)) {
-      for (let start = 0; start < text.length; start += units.length) {
-        const written = bytes.write(text.slice(start, start + units.length), "utf16le");
-        sum += windowTokenHundredths(units, written / 2);
+    for (let start = 0; start < text.length; start += bytes.length) {
+      const written = bytes.write(text.slice(start, start + bytes.length), "latin1");
+      const length = written >>> 1;
+      let i = 0;
+      for (; i + 3 < length; i += 4) {
+        sum += pairs[units[i]] + pairs[units[i + 1]] + pairs[units[i + 2]] + pairs[units[i + 3]];
       }
-    } else {
-      latinPairs ??= latinPairWeights();
-      const weights = latinPairs;
-      for (let start = 0; start < text.length; start += bytes.length) {
-        const written = bytes.write(text.slice(start, start + bytes.length), "latin1");
-        const pairs = written >>> 1;
-        let i = 0;
-        for (; i + 3 < pairs; i += 4) {
-          sum += weights[units[i]] + weights[units[i + 1]] + weights[units[i + 2]] + weights[units[i + 3]];
-        }
-        for (; i < pairs; i++) sum += weights[units[i]];
-        if (written % 2) {
-          units[0] = bytes[written - 1];
-          sum += windowTokenHundredths(units, 1);
-        }
-      }
+      for (; i < length; i++) sum += pairs[units[i]];
+      if (written % 2) sum += single[bytes[written - 1]];
     }
-    return Math.ceil(sum / 100) + 1;
+    return sum;
+  }
+  function weight(text: string) {
+    if (oneByte?.(text)) {
+      latin ??= latinWeights(false);
+      return latinSum(text, latin);
+    }
+    let sum = 0;
+    for (let start = 0; start < text.length; start += units.length) {
+      const written = bytes.write(text.slice(start, start + units.length), "utf16le");
+      sum += windowTokenHundredths(units, written / 2);
+    }
+    return sum;
+  }
+  return (row: GenericMessage) => {
+    if (row.role !== "user" && row.content.length >= 2048 && oneByte?.(row.content)) {
+      const envelope = serializeMessageForEstimation({ ...row, content: "" });
+      escaped ??= latinWeights(true);
+      return Math.ceil((weight(envelope) + latinSum(row.content, escaped)) / 100) + 1;
+    }
+    const text = serializeMessageForEstimation(row);
+    return text.length < 2048 || !littleEndian ? estimateTokens(text) : Math.ceil(weight(text) / 100) + 1;
   };
 }
 

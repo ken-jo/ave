@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { win32 } from "node:path";
 import { readFileSync } from "node:fs";
-import { readWindowsBootDacls, readWindowsDacls, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
+import { readWindowsBootDacls } from "../shared/windows-path-facts.js";
+import { readWindowsLaunchAccount } from "./windows-launch-account.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import { captureWindowsLaunchBase, captureWindowsLaunchFile, captureWindowsLaunchPath } from "./windows-launch-identity.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
@@ -35,8 +36,8 @@ function freezeDefinition<T>(value: T): T {
   return value;
 }
 
-function currentWindowsOwner(facts: WindowsDaclFacts | undefined, ineligible: () => MxcProcessContractError): string {
-  if (!facts?.exists || !facts.currentUserSid || facts.elevated) throw ineligible();
+function currentWindowsOwner(facts: { currentUserSid: string; elevated: boolean } | undefined, ineligible: () => MxcProcessContractError): string {
+  if (!facts?.currentUserSid || facts.elevated) throw ineligible();
   return facts.currentUserSid;
 }
 
@@ -112,7 +113,7 @@ export async function prepareWindowsDefinition(
     if (archive && (input.kind !== "plugin-child" || !entry || entry !== value.args[0])) throw refusal();
     return {
       kind: input.kind, componentId: input.componentId, source: value.source, generation: value.generation,
-      owner: initialOwner ?? currentWindowsOwner(readWindowsDacls([cwd.path])[0], ineligible), command: value.commandDefinition ?? value.command,
+      owner: initialOwner ?? currentWindowsOwner(readWindowsLaunchAccount(cwd), ineligible), command: value.commandDefinition ?? value.command,
       packageHash: value.packageHash ?? null,
       project,
       image, scripts: input.kind === "mcp-stdio"
@@ -132,7 +133,7 @@ export async function prepareWindowsDefinition(
   input.assertCurrent();
   assertLaunchAllowed();
   const launchEnvironment = Object.freeze({ ...launch.environment });
-  const definition = freezeDefinition(projectDefinition(launch, currentWindowsOwner(account, ineligible)));
+  const definition = freezeDefinition(projectDefinition(launch, currentWindowsOwner(account?.exists ? account : undefined, ineligible)));
   function matchesLaunch(seal: string, current: WindowsExtensionDefinition, prepared?: WindowsExtensionInvocation): boolean {
     const matches = (value: WindowsExtensionDefinition) => sealWindowsExtensionDefinition(projectDefinition(value), key) === seal;
     return matches(current) && (!prepared || (matches({ ...current, ...prepared })

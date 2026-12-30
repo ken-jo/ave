@@ -2,7 +2,8 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, inject, it, vi } from "vitest";
+import { withWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
@@ -243,10 +244,14 @@ describe.runIf(process.platform === "win32")("admitObligations", () => {
     if (localIdentity === undefined) throw new Error("The local working directory was not admitted");
     expect(localIdentity).toMatchObject({ realpath: cwd });
     expect(matchesShellWorkingDirectoryIdentity(cwd, localIdentity)).toBe(true);
+    const recheck = () => withWindowsRuntimePathFacts(() =>
+      matchesShellWorkingDirectoryIdentity(cwd, localIdentity), inject("windowsPathFactsWorkerEntry"));
+    expect(recheck()).toBe(true);
     const rootDrive = cwd.slice(0, 2).toUpperCase();
     setWindowsDriveQueryForTest(letter => letter.toUpperCase() === rootDrive
       ? "\\??\\UNC\\example\\share" : null);
     expect(captureShellWorkingDirectoryIdentity(cwd)).toBeUndefined();
     expect(matchesShellWorkingDirectoryIdentity(cwd, localIdentity)).toBe(false);
+    expect(recheck()).toBe(false);
   });
 });

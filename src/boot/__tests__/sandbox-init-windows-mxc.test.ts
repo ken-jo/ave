@@ -1518,7 +1518,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     },
   );
 
-  it("lets a replacement search join the pending boot start without admitting a later edit", async () => {
+  it.each(["cancelled", "timed out"])("joins the live boot check after a %s search without admitting a later edit", async outcome => {
     const dir = mkdtempSync(join(tmpdir(), "ave-boot-edit-"));
     const sessions = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => false) });
     const launch = deferred<typeof MXC_OK>();
@@ -1528,14 +1528,27 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       h.startProbe.mockReturnValueOnce(launch.promise);
       await initSandboxGate(harness.context(true, false));
       await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
+      // Desktop boot checks stores while the shell route is still pending.
+      await sessions.verifyOrRebuildSearchIndex();
       const read = createWindowsSessionSearchReader(sessions, () => ({ ok: true, options: {} }));
-      const original = new AbortController();
-      const first = read({ query: "before", signal: original.signal, checkSender: () => ({ unanswered: "busy" }) });
-      original.abort();
       const request = { query: "edited", signal: new AbortController().signal, checkSender: () => undefined };
-      const next = read({ ...request, intent: "join" });
+      if (outcome === "cancelled") {
+        const original = new AbortController();
+        const first = read({ query: "before", signal: original.signal, checkSender: () => ({ unanswered: "busy" }) });
+        original.abort();
+        expect(await first).toEqual({ unanswered: "busy" });
+      } else {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const first = read(request);
+          await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsShellRouteSettleWaitMs);
+          expect(await first).toEqual({ unanswered: "unavailable" });
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+      const next = read(outcome === "cancelled" ? { ...request, intent: "join" } : request);
       launch.resolve(MXC_OK);
-      expect(await first).toEqual({ unanswered: "busy" });
       const reply = await next;
       expect(typeof reply === "function" ? reply() : reply).toEqual([]);
       expect(await read({ ...request, intent: "join" })).toEqual({ deferred: true });

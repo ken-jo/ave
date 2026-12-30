@@ -10,7 +10,7 @@ import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { captureWindowsLaunchBase } from "../windows-launch-identity.js";
-import { admitObligations, admitWindowsLookupPaths } from "../admitted-obligation.js";
+import { admitObligations, admitWindowsLookupPaths, prepareSandboxDenies } from "../admitted-obligation.js";
 
 vi.unmock("../../shared/windows-drive-locality.js");
 
@@ -50,6 +50,47 @@ describe.runIf(process.platform === "win32")("pin facts within one decision", ()
   beforeEach(() => { takeWindowsHelperLaunches(); });
   const pins = () => takeWindowsHelperLaunches()["--pin"] ?? 0;
   const lookUp = (path: string) => admitWindowsLookupPaths([path], "preview").get(path);
+
+  it("rechecks boot pins and admits a changed identity only through a fresh walk", async () => {
+    const target = join(root, "boot-identity.txt");
+    writeFileSync(target, "before");
+    const request = {
+      purpose: "sandbox-config", principal: "os-sandbox", rows: [{
+        spelling: { path: target, literal: true }, polarity: { effect: "deny", access: "read" }, source: "floor",
+      }],
+    } as const;
+    const apply = await prepareSandboxDenies([request]);
+    pins();
+    const first = apply(() => admitObligations(request)).admitted[0];
+    expect(first?.kind).toBe("file");
+    expect(pins()).toBe(0);
+    renameSync(target, `${target}.old`);
+    writeFileSync(target, "after");
+    const second = apply(() => admitObligations(request)).admitted[0];
+    expect(second?.kind).toBe("file");
+    expect(second?.identity).not.toEqual(first?.identity);
+    expect(pins()).toBe(1);
+    admitObligations(request);
+    expect(pins()).toBe(1);
+  });
+
+  it("never publishes an old missing deny or a cancelled boot inspection", async () => {
+    const target = join(root, "boot-absent");
+    const request = {
+      purpose: "sandbox-config", principal: "os-sandbox", rows: [{
+        spelling: { path: target, literal: true }, polarity: { effect: "deny", access: "write" }, source: "settings",
+      }],
+    } as const;
+    const controller = new AbortController();
+    const apply = await prepareSandboxDenies([request], controller.signal);
+    expect(apply(() => admitObligations(request)).admitted[0]?.kind).toBe("missing");
+    mkdirSync(target);
+    expect(apply(() => admitObligations(request)).admitted[0]?.kind).toBe("dir");
+    controller.abort(new Error("policy cancelled"));
+    const publish = vi.fn();
+    expect(() => apply(publish)).toThrow("policy cancelled");
+    expect(publish).not.toHaveBeenCalled();
+  });
 
   it("pins a spelling once per decision and every other spelling on its own", () => {
     withLocalityDecision(() => {

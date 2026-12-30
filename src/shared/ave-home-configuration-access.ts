@@ -1,7 +1,8 @@
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
-import { acquireWindowsHomeRoot, strictHomeDacl } from "./windows-home-effect.js";
+import { acquireWindowsHomeRoot, acquireWindowsPinnedDirectory, strictHomeDacl } from "./windows-home-effect.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -263,16 +264,18 @@ function writeSealedConfiguration(target: string, content: string, mode: number,
 export function replaceOwnerConfigurationFileIf(path: string, content: string, current: () => boolean, mode: number): Promise<boolean> {
   assertBoundAtomicWrite(path);
   const owner = bindOwner();
+  const profile = currentProfile(path);
   let retry = false;
   return replaceUtf8FileAtomicIf(path, content, () => {
     owner();
     // The queue verified the initial boundary. A lock delay allows it to change.
-    if (retry) verifyWriteBoundary(writeHome(path), path);
+    if (!profile && retry) verifyWriteBoundary(writeHome(path), path);
     retry = true;
     if (!current()) return false;
     owner();
+    profile?.assertUnchanged();
     return true;
-  }, mode);
+  }, mode, undefined, profile?.committed);
 }
 
 export function withAveHomeConfigurationMigration<T>(home: string, callback: () => T): T {
@@ -309,6 +312,12 @@ export async function withAveHomeConfigurationWrite<T>(path: string, callback: (
       if (aveHomeRefusalReason(home) !== refusal) throw new AveHomeConfigurationRefusedWriteError(path);
     };
     try {
+      // Electron userData may be separate from Ave home. It owns its own
+      // document, never a home marker, configuration directory or manifest.
+      if (process.platform === "win32" && !refusal && basename(path) === "ave-secrets.json"
+        && configurationHomeForFile(path) === undefined && homeKey(home) !== homeKey(aveHome())) {
+        return await withProfileSecret(home, resolve(path), callback, current);
+      }
       if (refusal === "permissions" && process.platform === "win32") await resolveRefusedConfigurationForWrite(home, current);
       current();
       const inspection = verifyWriteBoundary(home, path, target => inspectWriteBoundary(home, path, target, current));
@@ -321,6 +330,97 @@ export async function withAveHomeConfigurationWrite<T>(path: string, callback: (
       revokeWindowsConfigurationRenames(home);
     }
   });
+}
+
+interface ProfileWrite {
+  readonly path: string;
+  verify(): void;
+  assertUnchanged(): void;
+  committed(): void;
+}
+const profileWrites = new AsyncLocalStorage<ProfileWrite>();
+
+function currentProfile(path: string) {
+  const scope = profileWrites.getStore();
+  return scope?.path === path ? scope : undefined;
+}
+
+/** The profile queue owns the whole transaction. Inventory may yield before
+ * admission; each effect still checks the host lock, the Ave home seal and
+ * the live, non-delete-shared profile chain in the same turn as the effect.
+ * Never transport secret bytes or defer the committed-key invalidation. */
+async function withProfileSecret<T>(directory: string, path: string, callback: (path: string) => Promise<T>,
+  owner: () => void): Promise<T> {
+  const boundary = await withWindowsPathInspection(
+    () => runChecksAsync(windowsReadBoundary(path, { present: false }, false)),
+    { assertCurrent: owner, reuseInventory: true },
+  );
+  owner();
+  const [root] = boundary.directories;
+  const { file } = boundary;
+  const refuse = (): never => { throw new AveHomeConfigurationUntrustedError(path, "Profile document or directory changed"); };
+  if (!root || boundary.root !== directory || boundary.directory !== directory || boundary.protectedDirectory
+    || configurationHomeForFile(path) !== undefined || !admitWindowsReparse(file, "evidence")
+    || file.exists === null || file.directory) return refuse();
+  const held = acquireWindowsPinnedDirectory(directory, windowsObjectKey(root));
+  if (!held) return refuse();
+  let published = false;
+  let result: T;
+  try {
+    // A rename between inventory and admission can put the same directory
+    // beneath different parents. Match every ID while the whole chain is held.
+    const chain = [...root.ancestors, root];
+    const names = windowsConfigurationDirectoryEntries(directory, root, false);
+    if (names.some(({ path: name }, index) => {
+      const captured = chain[index];
+      const named = windowsHandleMetadata(name);
+      return !captured || !named || (named.attributes & 0x410) !== 0x10
+        || named.volumeSerial !== captured.volumeSerial || named.fileId !== captured.fileId;
+    })) return refuse();
+    const expected = file.exists ? `${windowsObjectKey(file)}:${file.changeTime}` : null;
+    const verify = () => {
+      owner();
+      if (!held.matches() || configurationHomeForFile(path) !== undefined) refuse();
+    };
+    const scope: ProfileWrite = {
+      path, verify,
+      assertUnchanged() {
+        verify();
+        if (published || regularIdentity(path) !== expected) refuse();
+      },
+      committed() {
+        windowsReadCertificates.delete(boundary.key);
+        published = true;
+      },
+    };
+    scope.assertUnchanged();
+    result = await profileWrites.run(scope, () => withDirectoryMutationObserver(changed => {
+      if (changed !== directory) return observeOwnerDirectoryMutation(changed);
+      verify();
+      return verify;
+    }, () => withConfigurationEffects(directory, path, callback, verify)));
+    if (published) {
+      // The commit and invalidation callback already ran. Refresh the optional
+      // read certificate only from a fresh observation, never from old bytes.
+      try {
+        const [row] = await withWindowsPathInspection(() => pinWindowsBootPaths([path]), { assertCurrent: verify, reuseInventory: true });
+        verify();
+        if (row?.exists && !row.directory && admitWindowsReparse(row, "evidence")
+          && regularIdentity(path) === `${windowsObjectKey(row)}:${row.changeTime}`) {
+          windowsReadCertificates.set(boundary.key, { ...boundary, file: row });
+        }
+      } catch { windowsReadCertificates.delete(boundary.key); }
+    }
+  } catch (error) {
+    try { held.close(); } catch { /* Preserve the operation's exact failure or committed status. */ }
+    throw error;
+  }
+  try { held.close(); }
+  catch (cause) {
+    if (!published) throw cause;
+    throw Object.assign(new Error("Committed profile handle cleanup failed", { cause }), { committed: true });
+  }
+  return result;
 }
 
 async function queueConfigurationMutation<T>(home: string, callback: (owner: () => void) => Promise<T>): Promise<T> {
@@ -955,6 +1055,26 @@ export async function inspectAveHomeConfigurationFile(path: string): Promise<Buf
 }
 
 function readConfigurationBytes(path: string, home: string | undefined, absence?: { row?: WindowsPathFacts }): Buffer | undefined {
+  const profile = home === undefined && currentProfile(path);
+  if (profile) {
+    // Read the actual named file, including when recovery must reconcile a
+    // reported post-rename error against the intended bytes.
+    profile.verify();
+    const identity = regularIdentity(path);
+    if (identity === null) {
+      profile.verify();
+      if (regularIdentity(path) !== null) throw new AveHomeConfigurationUntrustedError(path, "Profile document appeared");
+      return undefined;
+    }
+    const before = lstatSync(path, { bigint: true });
+    const descriptor = openSync(path, constants.O_RDONLY);
+    try {
+      const bytes = runChecksSync(readConfigurationDescriptor(path, descriptor, before));
+      profile.verify();
+      if (regularIdentity(path) !== identity) throw new AveHomeConfigurationUntrustedError(path, "Profile document changed during read");
+      return bytes;
+    } finally { closeSync(descriptor); }
+  }
   return runChecksSync(configurationBytes(path, home, absence));
 }
 

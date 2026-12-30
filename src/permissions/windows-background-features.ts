@@ -102,6 +102,11 @@ export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches
     };
   }
   const substrate = getWindowsSandboxSubstrate();
+  // Boot also asks each store to check its index. With no published route
+  // or definitive absence that work cannot run. Refreshing here would only
+  // supersede the native check a concurrent search is still waiting for.
+  if (scope === "all" && substrate?.mxc.state === "checking"
+    && !BACKEND_OWNERS.some(owner => owner.provider.isRoutePublished(substrate))) return INACTIVE_ADMISSION;
   if (scope === "switches" && !(substrate !== null && BACKEND_OWNERS.every((owner) => owner.provider.isAbsentAtBoot(substrate)))) {
     return INACTIVE_ADMISSION;
   }

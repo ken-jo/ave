@@ -1,16 +1,16 @@
 import { execFile } from "node:child_process";
 import { raceWithAbort } from "./abortable-deadline.js";
 import {
-  isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable,
+  isWindowsPathKindHelperUnavailable,
   windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync,
 } from "../main/windows-paths/path-kind-launcher.js";
 import {
-  type createWindowsDriveOperation, inspectWindowsDriveSession, readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveInspectionEntry, windowsDriveSessionEntry, windowsPathInspectionSignal,
+  type createWindowsDriveOperation, inspectWindowsDriveSession, recordDiscardedWindowsDriveFault, windowsDriveInspectionEntry, windowsPathInspectionSignal,
 } from "./windows-boot-path-facts.js";
 import type { WindowsBootPathFactsFailure } from "./windows-paths/protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
-import { spawnProcessSync } from "./sync-process.js";
+import { queryWindowsDriveMapping } from "./windows-paths/drive-mapping.js";
 
 // The helper's one answer about a drive: the OS has no mapping for it (native/windows-path-kind/README.md).
 const EXIT_NO_MAPPING = 1;
@@ -22,71 +22,10 @@ const WARM_DRIVE_REQUEST_MS = Math.min(100, Math.ceil(0.5244 * 32));
 type DriveQuery = (drive: string, resourcePath?: string) => string | null;
 
 function queryWithHelper(drive: string, resourcePath?: string): string | null {
-  const budget = TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs;
-  const entry = /^[A-Z]:$/u.test(drive) ? windowsDriveSessionEntry() : undefined;
-  let identityFailure: unknown;
-  let fault: WindowsBootPathFactsFailure["kind"] | undefined;
-  // Image verification finishes before the one-shot spawn timeout starts.
-  const spawnOneShot = (helper: string) => spawnProcessSync(helper, [drive], { timeout: budget });
-
-  try {
-    let oneShot: ReturnType<typeof spawnOneShot> | undefined;
-    if (entry !== undefined) {
-      const warm = runWindowsNative(() => {
-        let keepSession = false;
-        try {
-          return withWindowsPathKindHelper((helper, identify) => {
-            let image: string | undefined;
-            try {
-              image = identify?.();
-            } catch (error) {
-              identityFailure = error;
-            }
-            if (image === undefined) {
-              // The one-shot query needs only the image already verified and held by this callback.
-              return { kind: "one-shot", result: spawnOneShot(helper) } as const;
-            }
-            const result = readWindowsDriveSession(entry, helper, image, drive, WARM_DRIVE_REQUEST_MS);
-            if (result.kind === "facts" || result.kind === "native-refusal") {
-              keepSession = true;
-              return result;
-            }
-            if (result.kind !== "not-ready" && result.kind !== "identity-changed" && result.kind !== "retired") {
-              fault = result.kind;
-            }
-            const oneShot = spawnOneShot(helper);
-            keepSession = result.kind === "not-ready";
-            return { kind: "one-shot", result: oneShot } as const;
-          }, resourcePath);
-        } finally {
-          // Finish the verified one-shot before doing any synchronous retirement work.
-          if (!keepSession) retireWindowsDriveSession();
-        }
-      });
-      if (warm.kind === "facts") return decodeMapping(warm.bytes, drive, 0);
-      if (warm.kind === "native-refusal") return null;
-      oneShot = warm.result;
-    }
-
-    const result = oneShot ?? runWindowsNative(() => withWindowsPathKindHelper(spawnOneShot, resourcePath));
-    if (result.error) {
-      // A launch failure or a timeout is no answer; the spawn error names the install path, so only its code is kept.
-      const { code } = result.error as NodeJS.ErrnoException;
-      if (isWindowsPathKindHelperTimeout(result.error) || typeof code === "string") {
-        throw windowsPathKindHelperUnavailable(`the Windows folder classifier for ${drive} gave no answer (${code ?? "unknown"})`, code);
-      }
-      throw result.error;
-    }
-    const mapping = result.status === EXIT_NO_MAPPING ? null : decodeMapping(result.stdout, drive, result.status);
-    if (fault !== undefined) recordDiscardedWindowsDriveFault(fault);
-    return mapping;
-  } catch (error) {
-    if (identityFailure !== undefined && error instanceof Error) {
-      const cause = error.cause === undefined ? identityFailure : new AggregateError([error.cause, identityFailure]);
-      Object.defineProperty(error, "cause", { value: cause, writable: true, configurable: true });
-    }
-    throw error;
-  }
+  // Verify the installation on every decision and retain the lock for exactly this
+  // observation. No worker, prior mapping or asynchronous result authorizes an effect.
+  return runWindowsNative(() => withWindowsPathKindHelper(() =>
+    queryWindowsDriveMapping(drive, performance.now() + TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs), resourcePath));
 }
 
 function isLocalMapping(mapping: string): boolean {
@@ -138,9 +77,10 @@ export async function inspectWindowsDriveIdentity(drive: string, caller?: AbortS
     signal.throwIfAborted();
     const entry = withDrive(windowsDriveInspectionEntry);
     let image: string | undefined;
+    let identityFailure: unknown;
     if (entry) {
       try { image = identify?.(); }
-      catch { /* An independently verified one-shot can use the locked image. */ }
+      catch (error) { identityFailure = error; }
     }
     let fault: WindowsBootPathFactsFailure["kind"] | undefined;
     if (entry && image) {
@@ -148,11 +88,17 @@ export async function inspectWindowsDriveIdentity(drive: string, caller?: AbortS
       signal.throwIfAborted();
       if (result.kind === "facts") return decodeMapping(result.bytes, drive, 0);
       if (result.kind === "native-refusal") return null;
-      if (result.kind !== "identity-changed" && result.kind !== "retired" && result.kind !== "not-ready") {
+      if (result.kind !== "identity-changed" && result.kind !== "retired") {
         fault = result.kind;
       }
     }
-    const mapping = await inspectOneShot(helper, drive, signal);
+    const mapping = await inspectOneShot(helper, drive, signal).catch(error => {
+      if (identityFailure !== undefined && error instanceof Error && !signal.aborted) {
+        const cause = error.cause === undefined ? identityFailure : new AggregateError([error.cause, identityFailure]);
+        Object.defineProperty(error, "cause", { value: cause, writable: true, configurable: true });
+      }
+      throw error;
+    });
     if (fault !== undefined) recordDiscardedWindowsDriveFault(fault);
     return mapping;
   }, signal, undefined, "overlap-idle"));
