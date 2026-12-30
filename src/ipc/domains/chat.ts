@@ -1820,6 +1820,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         if (!project.isDefault && (project.projectRoot || project.projectName)) {
           await memoryManager.sessions.saveSessionMetadata(conversationLoop.getSessionId(), {
             sessionKind: "main",
+            ...(conversationLoop.sessionToolHelp ? { toolHelp: conversationLoop.sessionToolHelp } : {}),
             ...(project.projectRoot ? { projectRoot: project.projectRoot } : {}),
             ...(project.projectName ? { projectName: project.projectName } : {}),
           });
@@ -2237,6 +2238,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       const currentMeta = memoryManager.sessions.loadSessionMetadata(sourceSessionId);
       await memoryManager.sessions.saveSessionMetadata(newId, {
         sessionKind: currentMeta?.sessionKind ?? conversationLoop.getSessionKind(),
+        ...(conversationLoop.sessionToolHelp ? { toolHelp: conversationLoop.sessionToolHelp } : {}),
         ...(currentMeta?.routineId ? { routineId: currentMeta.routineId } : {}),
         ...(currentMeta?.routineTitle ? { routineTitle: currentMeta.routineTitle } : {}),
         ...(currentMeta?.routineFiredAt ? { routineFiredAt: currentMeta.routineFiredAt } : {}),

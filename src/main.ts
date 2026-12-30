@@ -374,7 +374,11 @@ async function main() {
       const { sessions } = services.memoryManager;
       if (sessions.hasSessionTranscript(id)) return;
       await sessions.saveSession(id, []);
-      await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
+      const loop = services.findLoopBySessionId(id);
+      await sessions.saveSessionMetadata(id, {
+        sessionKind: "main", title, ...loop?.getSessionProjectContext(),
+        ...(loop?.sessionToolHelp ? { toolHelp: loop.sessionToolHelp } : {}),
+      });
     },
     environments: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
     createViews: createRemoteEnvironmentViews,
