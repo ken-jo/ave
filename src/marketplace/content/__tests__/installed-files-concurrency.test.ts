@@ -47,7 +47,7 @@ vi.mock("../../../shared/ave-home-authority.js", async (importOriginal) => {
   };
 });
 
-import { existsSync, mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
@@ -534,5 +534,142 @@ describe("installed content bounded parallel reads", () => {
       expect((outcome.error as Error).message).toBe("stage-a-failed");
     }
     expect(existsSync(scratchDir)).toBe(false);
+  });
+
+  it("reconstructs missing installed consent from a single verified read pass without caching across calls", async () => {
+    const packagesRoot = join(root, "packages");
+    const workRoot = join(root, "work");
+    const store = await ContentStore.open({ root: packagesRoot, activation: noopActivation, now: () => new Date(AT) });
+
+    const skillPlan: PackagePlan = {
+      sourceId: "acme",
+      sourceOrigin: "custom",
+      snapshotCommit: "a".repeat(40),
+      versionCommit: "a".repeat(40),
+      packagePath: "skills/demo-skill",
+      kind: "skill",
+      name: "demo-skill",
+      version: "1.0.0",
+      minAppVersion: "0.12.0",
+    };
+    const skillFiles = [
+      { path: "SKILL.md", body: "---\nname: demo-skill\ndescription: Demo\n---\nBody\n" },
+      ...Array.from({ length: 10 }, (_, index) => ({
+        path: `references/ref-${String(index).padStart(2, "0")}.md`,
+        body: `Reference ${index}\n`,
+      })),
+    ];
+    const skillAccess: RepositoryAccess = {
+      direct: false,
+      rootName: "acme",
+      treeAt: () => ({
+        ensure: async () => {},
+        readFile: async () => Buffer.from(descriptorText("skill", "demo-skill", "1.0.0", { entry: "SKILL.md" })),
+        exportPath: async (_path, dest) => {
+          mkdirSync(join(dest, "references"), { recursive: true });
+          for (const entry of skillFiles) writeFileSync(join(dest, ...entry.path.split("/")), entry.body);
+          return skillFiles.map((entry) => ({ path: entry.path, size: Buffer.byteLength(entry.body), executable: false }));
+        },
+        revisionTime: async () => AT,
+        synthesizedVersion: async () => "1.0.0",
+      }),
+    };
+    const installedSkill = await store.install(await stageContentPackage(skillPlan, skillAccess, { workRoot }));
+
+    const pluginFiles: ContentFile[] = [
+      {
+        path: "plugin.json",
+        data: Buffer.from(
+          JSON.stringify({
+            $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            name: "demo-plugin",
+            version: "1.0.0",
+          }),
+        ),
+      },
+      {
+        path: "skills/demo/SKILL.md",
+        data: Buffer.from("---\nname: demo\ndescription: Demo plugin\n---\nBody.\n"),
+      },
+      ...Array.from({ length: 4 }, (_, index) => ({
+        path: `skills/demo/references/doc-${String(index).padStart(2, "0")}.md`,
+        data: Buffer.from(`Doc ${index}\n`),
+      })),
+    ];
+    await store.install(stageLocalAgentPlugin(pluginFiles));
+
+    // Drop stored consent baselines to exercise legacy consent reconstruction.
+    const ledgerPath = join(packagesRoot, "ledger.json");
+    const ledger = JSON.parse(readFileSync(ledgerPath, "utf8")) as {
+      packages: Array<{ origin: Record<string, unknown> }>;
+    };
+    writeFileSync(
+      ledgerPath,
+      `${JSON.stringify(
+        {
+          ...ledger,
+          packages: ledger.packages.map((entry) => ({
+            ...entry,
+            origin: Object.fromEntries(Object.entries(entry.origin).filter(([key]) => key !== "consent")),
+          })),
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    const reopened = await ContentStore.open({ root: packagesRoot, activation: noopActivation, now: () => new Date(AT) });
+    const openedPaths: string[] = [];
+    let openHandles = 0;
+    hooks.openReadOnlyFile = async (path, actual) => {
+      const handle = await actual(path);
+      openHandles += 1;
+      openedPaths.push(path);
+      return createTrackedHandle(handle, {
+        onClose: () => {
+          openHandles -= 1;
+        },
+      });
+    };
+
+    const skillConsent = await reopened.installedConsent("skill", "demo-skill", async () => ({
+      minAppVersion: "0.12.0",
+      hostProtocol: null,
+    }));
+    expect(skillConsent).toEqual({
+      kind: "skill",
+      fields: { minAppVersion: "0.12.0" },
+      unknown: [],
+    });
+    expect(openedPaths).toHaveLength(skillFiles.length);
+    expect(new Set(openedPaths).size).toBe(skillFiles.length);
+    expect(openHandles).toBe(0);
+
+    openedPaths.length = 0;
+    const pluginConsent = await reopened.installedConsent("agent-plugin", "demo-plugin", async () => null);
+    expect(pluginConsent).toEqual({
+      kind: "agent-plugin",
+      fields: {
+        minAppVersion: null,
+        hostProtocol: null,
+        componentKinds: ["skills"],
+        mcpAuth: null,
+      },
+      unknown: ["hostProtocol", "minAppVersion"],
+    });
+    expect(openedPaths).toHaveLength(pluginFiles.length);
+    expect(new Set(openedPaths).size).toBe(pluginFiles.length);
+    expect(openHandles).toBe(0);
+
+    // Tampering after a prior consent read must still be detected by a fresh disk verification.
+    const refPath = join(store.packageDir(installedSkill.entry), "references", "ref-00.md");
+    writeFileSync(refPath, "tampered\n");
+    openedPaths.length = 0;
+    const descriptorLookup = vi.fn(async () => ({ minAppVersion: "0.12.0", hostProtocol: null }));
+    const tamperedConsent = await reopened.installedConsent("skill", "demo-skill", descriptorLookup);
+    expect(tamperedConsent).toEqual({ kind: "skill", fields: {}, unknown: ["*"] });
+    expect(descriptorLookup).not.toHaveBeenCalled();
+    expect(openedPaths).toHaveLength(skillFiles.length);
+    expect(openHandles).toBe(0);
   });
 });

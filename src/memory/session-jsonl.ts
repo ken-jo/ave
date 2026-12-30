@@ -45,8 +45,16 @@ export function readExactly(fd: number, buffer: Buffer, size: number, offset: nu
   }
 }
 
-function scanChunks(path: string, cursor: number, visitor: ScanHooks,
-  visit: (data: Buffer, offset: number, last: boolean, fd: number) => void) {
+// The ordinary synchronous readers never request a pause. The index builder
+// resumes the same scan (including its open descriptor) after storage drains.
+export function finishScan<T>(steps: Generator<void, T>) {
+  const result = steps.next();
+  if (!result.done) throw new Error("Unexpected pause in synchronous scan");
+  return result.value;
+}
+
+function* scanChunks(path: string, cursor: number, visitor: ScanHooks,
+  visit: (data: Buffer, offset: number, last: boolean, fd: number) => void | Generator<void>) {
   const fd = openNonblockingReadOnlyFileSync(path);
   try {
     const before = fstatSync(fd, { bigint: true });
@@ -70,7 +78,8 @@ function scanChunks(path: string, cursor: number, visitor: ScanHooks,
         }
       }
       const data = size === CHUNK_BYTES ? chunk : chunk.subarray(0, size);
-      visit(data, offset, offset + size === bytes, fd);
+      const steps = visit(data, offset, offset + size === bytes, fd);
+      if (steps) yield* steps;
       offset += size;
     }
     checkVersion(before, fstatSync(fd, { bigint: true }));
@@ -84,7 +93,7 @@ function scanChunks(path: string, cursor: number, visitor: ScanHooks,
 /** Decode sparse candidates only. Keep a marker-sized overlap and the start offset of the unfinished line.
  * A matching line spanning blocks can be read back from the same verified descriptor without buffering unrelated rows. */
 export function scanMatchingJsonlLines(path: string, marker: string, visit: (line: string) => void): void {
-  scanChunks(path, 0, {}, matchingLines(marker, visit));
+  finishScan(scanChunks(path, 0, {}, matchingLines(marker, visit)));
 }
 
 /** Yield between blocks so opening a conversation does not wait for the schedule scan. */
@@ -146,6 +155,12 @@ function matchingLines(marker: string, visit: (line: string) => void) {
 
 /** Only resume at a verified LF. An unterminated row is provisional even when it already parses. */
 export function scanJsonlFile(path: string, visitor: JsonlVisitor, cursor = 0) {
+  return finishScan(scanJsonlSteps(path, visitor, cursor));
+}
+
+export function* scanJsonlSteps(path: string, visitor: Omit<JsonlVisitor, "onRecord"> & {
+  onRecord(value: unknown, bytes: number, span: PhysicalSpan): void | Generator<void>;
+}, cursor = 0, pause?: () => boolean) {
   let ordinal = visitor.firstLine ?? 0;
   let lastCompleteOffset = cursor;
   let carryBytes = 0;
@@ -165,7 +180,10 @@ export function scanJsonlFile(path: string, visitor: JsonlVisitor, cursor = 0) {
     const span = { source: visitor.source ?? "transcript", line: ordinal++, start: lastCompleteOffset,
       end: lastCompleteOffset + length, lf, cr };
     if (cr) line = line.slice(0, -1);
-    if (!line.trim()) return visitor.onSkipped?.(span, false);
+    if (!line.trim()) {
+      visitor.onSkipped?.(span, false);
+      return;
+    }
     let row: unknown;
     try {
       row = JSON.parse(line);
@@ -176,17 +194,27 @@ export function scanJsonlFile(path: string, visitor: JsonlVisitor, cursor = 0) {
       return;
     }
     visitor.onRecordBytes?.(row, span, chunk, start);
-    visitor.onRecord(row, length, span);
+    const steps = visitor.onRecord(row, length, span);
+    // Plain visitors have a void contract, including handlers returning an
+    // incidental value (e.g. Array.push). Only resumable visitors return steps.
+    return pause ? steps : undefined;
   }
-  const bytes = scanChunks(path, cursor, visitor, (data, offset, last) => {
+  const bytes = yield* scanChunks(path, cursor, visitor, function* (data, offset, last) {
+    if (pause?.()) yield;
     let start = 0;
     for (let end = data.indexOf(10); end !== -1; end = data.indexOf(10, start)) {
-      finish(data, start, end, true);
+      const steps = finish(data, start, end, true);
+      if (steps) yield* steps;
+      if (pause?.()) yield;
       start = end + 1;
       lastCompleteOffset = offset + start;
     }
     if (start < data.length) {
-      if (last) finish(data, start, data.length, false);
+      if (last) {
+        const steps = finish(data, start, data.length, false);
+        if (steps) yield* steps;
+        if (pause?.()) yield;
+      }
       else {
         carryBytes += data.length - start;
         if (carryBytes > MAX_ROW_BYTES) throw new RangeError("Session row exceeds scan memory budget");

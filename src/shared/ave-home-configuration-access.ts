@@ -9,6 +9,7 @@ import { assertBoundAtomicWrite, replaceUtf8FileAtomicSyncIf, withBoundAtomicWri
 import { bindAveHomeAuthority } from "./ave-home-authority.js";
 import { isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, pinWindowsPaths, readWindowsDacls, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts, type WindowsPathFacts } from "./windows-path-facts.js";
+import { windowsHandleMetadata } from "./verified-file-identity.js";
 import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, type WindowsConfigurationHandles } from "./windows-configuration-handles.js";
 
 const OWNERSHIP_KEY = Symbol.for("ave.configuration-ownership");
@@ -337,6 +338,36 @@ function reverifyStaleBoundary(stale: WindowsReadBoundary, directory: string): W
   return fresh;
 }
 
+// A fresh NTFS handle chain can attest to every agreeing certificate of the direct config child.
+// Only the root and config DACLs are certified. Ancestors bind names to objects, so sibling writes
+// need not invalidate them. Unsupported or inconsistent evidence takes the full native path.
+function matchesMutationBoundary(directory: string, boundaries: readonly WindowsReadBoundary[]): boolean {
+  const first = boundaries[0];
+  if (!first || join(first.root, AVE_HOME_CONFIGURATION_DIRECTORY) !== directory
+      || boundaries.some(item => !item.protectedDirectory || item.root !== first.root || item.directory !== directory
+        || item.identity !== first.identity || item.verifiedDacls.includes(null))) return false;
+  const [root, config] = first.directories;
+  if (!root || !config) return false;
+  let path = directory;
+  const entries = [...root.ancestors, root].reverse().map(facts => {
+    path = dirname(path);
+    return { path, facts, changeTimeRequired: facts === root };
+  });
+  if (dirname(path) !== path) return false;
+  entries.reverse().push({ path: directory, facts: config, changeTimeRequired: true });
+  const { handles } = openWindowsConfigurationHandles(entries);
+  if (!handles) return false;
+  try {
+    // The retained descriptors can follow a junction. Independently inspect each requested name
+    // without following it, including any reparse tag that a directory stat cannot identify.
+    return entries.every(({ path, facts }) => {
+      const named = windowsHandleMetadata(path);
+      return named !== undefined && (named.attributes & 0x410) === 0x10
+        && named.volumeSerial === facts.volumeSerial && named.fileId === facts.fileId;
+    });
+  } finally { handles.close(); }
+}
+
 function observeOwnerDirectoryMutation(directory: string): () => void {
   if (process.platform !== "win32") return () => {};
   assertOwner();
@@ -344,10 +375,10 @@ function observeOwnerDirectoryMutation(directory: string): () => void {
   const affected = [...windowsReadCertificates.values()].filter((boundary) =>
     homeKey(boundary.root) === key || (boundary.protectedDirectory && homeKey(boundary.directory) === key));
   if (!affected.length) return () => {};
-  const beforePins = mutationPins(affected, "before");
+  const beforePins = matchesMutationBoundary(directory, affected) ? undefined : mutationPins(affected, "before");
   const snapshots = affected.map((certified, index) => {
-    const identity = windowsBoundarySnapshot(certified, beforePins(index)).identity;
-    const boundary = identity === certified.identity ? certified : reverifyStaleBoundary(certified, directory);
+    const stale = beforePins && windowsBoundarySnapshot(certified, beforePins(index)).identity !== certified.identity;
+    const boundary = stale ? reverifyStaleBoundary(certified, directory) : certified;
     return { boundary, before: boundary.identity.split("|") };
   });
   return () => {

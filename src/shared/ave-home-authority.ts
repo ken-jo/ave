@@ -5,18 +5,21 @@ import { createRequire } from "node:module";
 import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, syncExistingFile, syncDirectorySync, withBoundAtomicWrite, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
-import { assertAveHomeAuthorityEffect, aveHome } from "./ave-home.js";
+import { assertAveHomeAuthorityEffect, aveHome, runAveHomeAuthorityEffect } from "./ave-home.js";
 
 /** A host-issued effect bound to its logical authority destination. */
 const EFFECT_ROOT = Symbol("Ave home authority root");
 const MAX_WRITE_SUBMISSION_BYTES = 1024 * 1024;
 
-export type AveHomeAuthorityEffect = (() => void) & { readonly [EFFECT_ROOT]?: string };
+export type AveHomeAuthorityEffect = (() => void) & { readonly [EFFECT_ROOT]?: string; readonly runEffect?: <T>(effect: () => T) => T };
 
 export function bindAveHomeAuthority(path?: string, home?: string): AveHomeAuthorityEffect {
   if (process.platform !== "win32") return () => {};
   const root = home ?? aveHome();
-  return Object.assign(() => assertAveHomeAuthorityEffect(root, path ?? root), { [EFFECT_ROOT]: resolve(root).toLowerCase() });
+  return Object.assign(() => assertAveHomeAuthorityEffect(root, path ?? root), {
+    [EFFECT_ROOT]: resolve(root).toLowerCase(),
+    runEffect: <T>(effect: () => T) => runAveHomeAuthorityEffect(root, path ?? root, effect),
+  });
 }
 
 let publicationRoot: string | undefined;
@@ -25,13 +28,21 @@ let publicationRoot: string | undefined;
 export function publishAveHomeAuthority<T>(admit: AveHomeAuthorityEffect, publish: () => T): T {
   if (process.platform !== "win32") return publish();
   const previous = publicationRoot;
-  if (previous === undefined || previous !== admit[EFFECT_ROOT]) admit();
-  publicationRoot = admit[EFFECT_ROOT];
-  try {
-    return publish();
-  } finally {
-    publicationRoot = previous;
-  }
+  if (previous !== undefined && previous === admit[EFFECT_ROOT]) return publish();
+  return runBound(admit, () => {
+    publicationRoot = admit[EFFECT_ROOT];
+    try {
+      return publish();
+    } finally {
+      publicationRoot = previous;
+    }
+  });
+}
+
+function runBound<T>(admit: AveHomeAuthorityEffect, effect: () => T): T {
+  if (admit.runEffect) return admit.runEffect(effect);
+  admit();
+  return effect();
 }
 
 export function writeAveHomeAuthorityFile(path: string, content: string, mode?: number): void {
@@ -90,71 +101,36 @@ export interface AveHomeMoveRoots {
   readonly destinationHome: string;
 }
 
-export function bindAveHomeMove(from: string, to: string, roots?: AveHomeMoveRoots): () => void {
+export function bindAveHomeMove(from: string, to: string, roots?: AveHomeMoveRoots): AveHomeAuthorityEffect {
   const source = bindAveHomeAuthority(from, roots?.sourceHome);
   const destination = bindAveHomeAuthority(to, roots?.destinationHome);
   if (source[EFFECT_ROOT] === destination[EFFECT_ROOT]) return destination;
-  return () => {
-    source();
-    destination();
-  };
+  return Object.assign(() => { source(); destination(); }, {
+    runEffect: <T>(effect: () => T) => runBound(source, () => runBound(destination, effect)),
+  });
 }
 
 export function bindAveHomeFiles(destination: string, home?: string) {
   const admit = bindAveHomeAuthority(destination, home);
+  const run = <T>(effect: () => T) => runBound(admit, effect);
   return {
-    mkdir: (path: string, options?: Parameters<typeof mkdir>[1]) => {
-      admit();
-      return mkdir(path, options);
-    },
-    mkdtemp: (prefix: string) => {
-      admit();
-      return mkdtemp(prefix);
-    },
-    remove: (path: string, options: Parameters<typeof rm>[1]) => {
-      admit();
-      return rm(path, options);
-    },
-    chmod: (path: string, mode: number) => {
-      admit();
-      return chmod(path, mode);
-    },
-    syncExistingFile: (path: string) => {
-      admit();
-      return syncExistingFile(path);
-    },
+    mkdir: (path: string, options?: Parameters<typeof mkdir>[1]) => run(() => mkdir(path, options)),
+    mkdtemp: (prefix: string) => run(() => mkdtemp(prefix)),
+    remove: (path: string, options: Parameters<typeof rm>[1]) => run(() => rm(path, options)),
+    chmod: (path: string, mode: number) => run(() => chmod(path, mode)),
+    syncExistingFile: (path: string) => run(() => syncExistingFile(path)),
     unlinkDurable: async (path: string) => {
-      admit();
-      await unlink(path);
+      await run(() => unlink(path));
       syncDirectorySync(dirname(path));
     },
-    link: (source: string, target: string) => {
-      admit();
-      return link(source, target);
-    },
-    copyFile: (...args: Parameters<typeof copyFile>) => {
-      admit();
-      return copyFile(...args);
-    },
-    utimes: (...args: Parameters<typeof utimes>) => {
-      admit();
-      return utimes(...args);
-    },
-    rmdir: (path: string) => {
-      admit();
-      return rmdir(path);
-    },
-    unlink: (path: string) => {
-      admit();
-      return unlink(path);
-    },
-    symlink: (target: string, path: string) => {
-      admit();
-      return symlink(target, path);
-    },
+    link: (source: string, target: string) => run(() => link(source, target)),
+    copyFile: (...args: Parameters<typeof copyFile>) => run(() => copyFile(...args)),
+    utimes: (...args: Parameters<typeof utimes>) => run(() => utimes(...args)),
+    rmdir: (path: string) => run(() => rmdir(path)),
+    unlink: (path: string) => run(() => unlink(path)),
+    symlink: (target: string, path: string) => run(() => symlink(target, path)),
     createExclusive: async (path: string, mode: number) => {
-      admit();
-      const handle = await open(path, "wx", mode);
+      const handle = await run(() => open(path, "wx", mode));
       return {
         stat: () => handle.stat({ bigint: true }),
         write: async (bytes: Uint8Array) => {
@@ -163,8 +139,7 @@ export function bindAveHomeFiles(destination: string, home?: string) {
           if (size === 0) return admit();
           let offset = 0;
           while (offset < size) {
-            admit();
-            const { bytesWritten } = await handle.write(bytes, offset, Math.min(MAX_WRITE_SUBMISSION_BYTES, size - offset));
+            const { bytesWritten } = await run(() => handle.write(bytes, offset, Math.min(MAX_WRITE_SUBMISSION_BYTES, size - offset)));
             if (bytesWritten === 0) throw new Error("File write made no progress");
             offset += bytesWritten;
           }
@@ -172,33 +147,24 @@ export function bindAveHomeFiles(destination: string, home?: string) {
         close: () => handle.close(),
       };
     },
-    write: (path: string, bytes: Uint8Array, options?: Parameters<typeof writeFile>[2]) => {
-      admit();
-      return writeFile(path, bytes, options);
-    },
+    write: (path: string, bytes: Uint8Array, options?: Parameters<typeof writeFile>[2]) => run(() => writeFile(path, bytes, options)),
     writeUtf8: async (path: string, content: string, mode: number): Promise<void> => {
-      admit();
-      const handle = await open(path, "w", mode);
+      const handle = await run(() => open(path, "w", mode));
       try {
-        admit();
-        await handle.writeFile(content, "utf-8");
+        await run(() => handle.writeFile(content, "utf-8"));
       } finally {
         await handle.close();
       }
     },
     rename: (from: string, to: string, move: typeof rename = rename, roots?: AveHomeMoveRoots) => {
-      bindAveHomeMove(from, to, roots)();
-      return move(from, to);
+      return runBound(bindAveHomeMove(from, to, roots), () => move(from, to));
     },
   };
 }
 
 export function retryAveHomeRename(from: string, to: string, move: typeof rename = rename, retry?: Parameters<typeof retryOnTransientFsLock>[1], roots?: AveHomeMoveRoots): Promise<void> {
   const admit = bindAveHomeMove(from, to, roots);
-  return retryOnTransientFsLock(() => {
-    admit();
-    return move(from, to);
-  }, retry);
+  return retryOnTransientFsLock(() => runBound(admit, () => move(from, to)), retry);
 }
 
 export function renameAveHomeDirectory(from: string, to: string, onRetry?: Parameters<typeof renameDirectory>[2], roots?: AveHomeMoveRoots): Promise<void> {
@@ -207,19 +173,11 @@ export function renameAveHomeDirectory(from: string, to: string, onRetry?: Param
 
 export function bindAveHomeFilesSync(destination: string) {
   const admit = bindAveHomeAuthority(destination);
+  const run = <T>(effect: () => T) => runBound(admit, effect);
   return {
-    mkdir: (path: string, options: Parameters<typeof mkdirSync>[1]) => {
-      admit();
-      return mkdirSync(path, options);
-    },
-    chmod: (path: string, mode: number) => {
-      admit();
-      chmodSync(path, mode);
-    },
-    chmodDescriptor: (fd: number, mode: number) => {
-      admit();
-      fchmodSync(fd, mode);
-    },
+    mkdir: (path: string, options: Parameters<typeof mkdirSync>[1]) => run(() => mkdirSync(path, options)),
+    chmod: (path: string, mode: number) => run(() => chmodSync(path, mode)),
+    chmodDescriptor: (fd: number, mode: number) => run(() => fchmodSync(fd, mode)),
     // Publish relative to a held directory even if a child replaces its name during the copy.
     renameIntoDirectory: (from: string, to: string, directory: number) => {
       bindAveHomeMove(from, to)();
@@ -231,26 +189,13 @@ export function bindAveHomeFilesSync(destination: string) {
       if (renameAt(-2, from, directory, basename(to)) !== 0) throw new Error("Directory-relative rename failed");
     },
     rename: (from: string, to: string, roots?: AveHomeMoveRoots) => {
-      bindAveHomeMove(from, to, roots)();
-      renameFileOnceSync(from, to);
+      runBound(bindAveHomeMove(from, to, roots), () => renameFileOnceSync(from, to));
     },
-    remove: (path: string, options: Parameters<typeof rmSync>[1]) => {
-      admit();
-      rmSync(path, options);
-    },
-    unlink: (path: string) => {
-      admit();
-      unlinkSync(path);
-    },
-    write: (path: string, content: string | Uint8Array, options?: Parameters<typeof writeFileSync>[2]) => {
-      admit();
-      writeFileSync(path, content, options);
-    },
+    remove: (path: string, options: Parameters<typeof rmSync>[1]) => run(() => rmSync(path, options)),
+    unlink: (path: string) => run(() => unlinkSync(path)),
+    write: (path: string, content: string | Uint8Array, options?: Parameters<typeof writeFileSync>[2]) => run(() => writeFileSync(path, content, options)),
     /** Never replaces an existing target. */
-    copy: (source: string, target: string) => {
-      admit();
-      copyFileSync(source, target, constants.COPYFILE_EXCL);
-    },
+    copy: (source: string, target: string) => run(() => copyFileSync(source, target, constants.COPYFILE_EXCL)),
   };
 }
 

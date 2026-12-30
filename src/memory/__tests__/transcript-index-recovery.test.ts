@@ -186,13 +186,16 @@ it("pins immutable segments until readers release their snapshots", async () => 
   expect(readFileSync(file)).toEqual(bytes);
 });
 
-it("does not let a late write acknowledgement undo cancellation", () => {
+it("suspends without blocking the event loop and keeps cancellation terminal", async () => {
   const writer = new SegmentHandoff();
   const scanner = new SegmentHandoff(writer.state);
-  scanner.claim();
+  await scanner.claim();
+  const pending = scanner.claim();
+  await new Promise<void>(resolve => setImmediate(resolve));
   writer.stop();
   writer.complete();
-  expect(() => scanner.claim()).toThrow("stale");
+  await expect(pending).rejects.toThrow("stale");
+  await expect(scanner.claim()).rejects.toThrow("stale");
 });
 
 it("rejects late final-segment corruption before publishing and cleans up the stage", async () => {

@@ -137,7 +137,7 @@ describe("installed content mutation admission", () => {
   it.runIf(process.platform === "win32")("checks authority once per attempted content commit turn", async () => {
     await bootFixture();
     const target = join(fixture.root, "packages", "ledger.json");
-    const admission = vi.spyOn(aveHome, "assertAveHomeAuthorityEffect");
+    const admission = vi.spyOn(aveHome, "runAveHomeAuthorityEffect");
     const realRename = (await vi.importActual<typeof import("node:fs")>("node:fs")).renameSync;
     const turnCounts: number[] = [];
     const nestedChecks: number[] = [];

@@ -9,11 +9,18 @@ if (!port) throw new Error("Transcript worker requires a parent port");
 const { job, state } = workerData as { job: BuildJob; state: Int32Array };
 
 const handoff = new SegmentHandoff(state);
+// A pending waitAsync alone does not keep a Node worker alive.
+port.ref();
 try {
-  const result = buildIndex(job, {
-    save(name, bytes, scratch) {
-      handoff.claim();
-      const data = Uint8Array.from(bytes);
+  const result = await buildIndex(job, {
+    async save(name, blocks, length, scratch) {
+      await handoff.claim();
+      const data = new Uint8Array(length);
+      let start = 0;
+      for (const block of blocks) {
+        data.set(block, start);
+        start += block.length;
+      }
       port.postMessage({ kind: "segment", name, data, scratch }, [data.buffer]);
     },
     drain: () => handoff.drain(),

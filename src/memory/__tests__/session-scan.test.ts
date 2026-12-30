@@ -6,7 +6,8 @@ import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { dlpSafeCandidate } from "../../shared/dlp-safe-id.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
-import { hasTranscriptUser, scanCheckpointUser, scanSessionRows, type SessionVisitor } from "../session-scan.js";
+import { hasTranscriptUser, scanCheckpointUser, scanSessionRows, scanSessionSteps, type SessionVisitor } from "../session-scan.js";
+import { TranscriptProjection } from "../../shared/transcript-projection.js";
 import { liveTurnJournals, SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex } from "../session-search-index.js";
@@ -212,6 +213,29 @@ describe("sequential session scan", () => {
     } finally { vi.unstubAllGlobals(); }
     expect(origins).toEqual(lines);
     expect(mappedRows > 0).toBe(mapped);
+  });
+
+  it("resumes inside one tool row and across reordered physical spans without replay", () => {
+    write([calls, result("b"), schedule, result("a")]);
+    const projection = new TranscriptProjection(undefined, false, () => ({ reviewed: false }));
+    const links: string[] = [], origins: number[] = [];
+    const steps = scanSessionSteps({
+      path, sessionId: ID, journal: null, deriveId: String, legacyId: String, normalizeCapture: row => row,
+    }, { onMessage() {} }, {
+      pause: () => false,
+      *row(message, index, span) {
+        origins.push(span.line);
+        yield* projection.foldSteps(message as Record<string, unknown>, index, link => {
+          links.push(link.id);
+        }, () => true);
+        yield;
+      },
+    });
+    let pauses = 0;
+    for (const _ of steps) pauses++;
+    expect(pauses).toBe(5);
+    expect(origins).toEqual([0, 3, 1]);
+    expect(links).toEqual(["a", "b", "a", "b"]);
   });
 
   it("preserves calls missing a name or input and orders their results like the full loader", () => {

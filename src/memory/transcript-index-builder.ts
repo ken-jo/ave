@@ -4,7 +4,7 @@ import { isRecord } from "../shared/is-record.js";
 import { reportedTab, startsTurn, TranscriptProjection } from "../shared/transcript-projection.js";
 import type { PhysicalSpan } from "./session-jsonl.js";
 import { derivedRowId, legacyRowId, normalizeCapture } from "./session-repository.js";
-import { hasTranscriptUser, messageId, scanCheckpointUser, scanSessionRows, type ScanOwners } from "./session-scan.js";
+import { hasTranscriptUser, messageId, scanCheckpointSteps, scanSessionSteps, type ScanOwners } from "./session-scan.js";
 import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
 import { RangeReader, ROW_FLAGS, toolIds, type TranscriptSource } from "./transcript-cursor.js";
 import {
@@ -141,13 +141,21 @@ class Owners implements ScanOwners {
 }
 
 class Runs {
+  private static readonly capacity = 2 * 1024 * 1024;
   private runs: Directory[] = [];
   private bytes = Buffer.alloc(0);
   private used = 0;
   constructor(private table: "ids" | "tools" | "claims" | "navigation", private path: string, private scratch: Segments) {}
   add(b: Buffer) {
-    if (!this.bytes.length) this.bytes = Buffer.allocUnsafe(2 * 1024 * 1024);
-    if (this.used === this.bytes.length) {
+    // Most sessions need only a few KiB of postings. Grow once without
+    // changing the spill boundary or order of a full run.
+    if (!this.bytes.length) this.bytes = Buffer.allocUnsafe(32 * 1024);
+    if (this.used === this.bytes.length && this.used < Runs.capacity) {
+      const expanded = Buffer.allocUnsafe(Runs.capacity);
+      this.bytes.copy(expanded);
+      this.bytes = expanded;
+    }
+    if (this.used === Runs.capacity) {
       // The merge streams each run once. Retain just its current block instead of
       // multiplying the random-access cache and decoded rows by the run count.
       const run = new Directory(this.path, this.scratch, 1);
@@ -169,7 +177,7 @@ class Runs {
       || this.bytes.readUInt32LE(a) - this.bytes.readUInt32LE(b));
     for (const i of indices) yield this.bytes.subarray(i, i + width);
   }
-  finish(tree: TreeWriter) {
+  *finish(tree: TreeWriter, pause: () => boolean) {
     const inputs = this.runs.map(run => run.range(this.table, 0, 0xffffffffffffffffn));
     const streams = [...inputs, this.sorted()];
     const heads = streams.map(stream => stream.next().value);
@@ -185,6 +193,7 @@ class Runs {
       }
       if (!selected) break;
       tree.push(selected);
+      if (pause()) yield;
       heads[best] = streams[best].next().value;
     }
     return this.runs.length;
@@ -194,29 +203,59 @@ class Runs {
 class RebuildError extends Error {}
 
 interface SegmentOutput {
-  save(name: string, bytes: Buffer, scratch: boolean): void;
-  drain(): void;
+  save(name: string, blocks: Buffer[], length: number, scratch: boolean): Promise<void>;
+  drain(): Promise<void>;
 }
 
-export function buildIndex(job: BuildJob, output: SegmentOutput,
+// Keep the hot loops synchronous. Only a completed segment or a read-after-write
+// dependency crosses an asynchronous boundary. Throw failures back through the
+// generator so open scan descriptors and ownership tables close before exit.
+class Staging {
+  pending?: Parameters<SegmentOutput["save"]>;
+  pause = () => this.pending !== undefined;
+  save(...segment: Parameters<SegmentOutput["save"]>) {
+    check(!this.pending, "resource");
+    this.pending = segment;
+  }
+}
+
+export async function buildIndex(job: BuildJob, output: SegmentOutput,
   progress: (bytes: number) => void) {
   const stats = emptyStats();
+  async function run(previous?: IndexRoot) {
+    const staging = new Staging();
+    const steps = construct(job, staging, progress, stats, previous);
+    for (let step = steps.next(); ; step = steps.next()) {
+      if (step.done) return step.value;
+      try {
+        if (staging.pending) {
+          await output.save(...staging.pending);
+          staging.pending = undefined;
+        }
+        if (step.value === "drain") await output.drain();
+      } catch (error) {
+        steps.throw(error);
+        throw error;
+      }
+    }
+  }
   try {
-    if (job.previous) return construct(job, output, progress, stats, job.previous);
+    if (job.previous) return await run(job.previous);
   } catch (error) {
     if (!(error instanceof RebuildError || (error instanceof TranscriptIndexError && error.code === "corrupt"))) throw error;
   }
-  return construct(job, output, progress, stats);
+  return run();
 }
 
-function construct(job: BuildJob, output: SegmentOutput,
+function* construct(job: BuildJob, output: Staging,
   progress: (bytes: number) => void, stats: BuildStats, previous?: IndexRoot) {
   const { source, root } = job;
   const current = root.sources[0];
   check(current);
   const dir = new Directory(job.dir, previous ?? { generation: randomId() });
-  const sink = new Segments(dir.generation, (name, b) => output.save(name, b, false));
-  const scratch = new Segments(randomId(), (name, b) => output.save(name, b, true));
+  const { pause } = output;
+  const sink = new Segments(dir.generation, (name, blocks, length) => output.save(name, blocks, length, false));
+  const scratch = new Segments(randomId(), (name, blocks, length) => output.save(name, blocks, length, true));
   const tables = Object.keys(TABLES) as Table[];
   const trees = Object.fromEntries(tables.map(name => [name, new TreeWriter(name, sink)]));
   const runs = { navigation: new Runs("navigation", job.dir, scratch), claims: new Runs("claims", job.dir, scratch), ids: new Runs("ids", job.dir, scratch), tools: new Runs("tools", job.dir, scratch) };
@@ -328,7 +367,7 @@ function construct(job: BuildJob, output: SegmentOutput,
   });
   let checkpointSpan: PhysicalSpan | undefined, checkpointUser: unknown;
   if (!previous && source.checkpoint && root.sources[3] && !hasTranscriptUser(source.path, onChunk)) {
-    checkpointUser = scanCheckpointUser(source.checkpoint, source.sessionId, {
+    checkpointUser = yield* scanCheckpointSteps(source.checkpoint, source.sessionId, {
       onUser(span) { checkpointSpan = span; },
       onChunk(start, end) { account(start, end); progress(end); },
       onBlock(start, bytes) {
@@ -336,7 +375,7 @@ function construct(job: BuildJob, output: SegmentOutput,
         bytes.copy(b, 8);
         push("checkpoints", b);
       },
-    });
+    }, pause);
   }
   let turn: Buffer | undefined;
   const finishTurn = (end: number) => {
@@ -366,7 +405,7 @@ function construct(job: BuildJob, output: SegmentOutput,
   // A tool batch may be reordered before it gets logical indices. Keep the 40-byte
   // field record with its physical span, never the borrowed scan buffer.
   const fieldsBySpan = new WeakMap<PhysicalSpan, Buffer>();
-  const scan = scanSessionRows({
+  const scan = yield* scanSessionSteps({
     path: source.path, sessionId: source.sessionId, journal: source.journal, recoveryText: source.recoveryText,
     checkpointSpan, checkpointUser, owners, offset, firstIndex: first,
     deriveId: seed => derivedRowId(source.sessionId, seed),
@@ -402,7 +441,10 @@ function construct(job: BuildJob, output: SegmentOutput,
         check(schedules.length < 65536, "resource");
         schedules.push({ span, time: schedule.recordedAt });
       },
-      onRow(message, index, span, collision, displaced) {
+    },
+  }, { onMessage() {} }, {
+      pause,
+      *row(message, index, span, collision, displaced) {
         check(isRecord(message));
         const id = messageId(message);
         check(id);
@@ -410,6 +452,7 @@ function construct(job: BuildJob, output: SegmentOutput,
         if (span.source === "transcript") lines = Math.max(lines, span.line + 1);
         if (turn && startsTurn(message) && turn[83]) {
           finishTurn(index);
+          if (pause()) yield;
           turn = undefined;
         }
         if (!turn) {
@@ -423,17 +466,21 @@ function construct(job: BuildJob, output: SegmentOutput,
           turn[81] = Number(projection.previousAnswer);
           turn.writeDoubleLE(lastDated, 88);
         }
-        const seen = new Set<string>();
-        const fold = projection.fold(message, index, link => {
-          if (seen.has(link.id)) return;
-          seen.add(link.id);
+        let seen: Set<string> | undefined;
+        const fold = yield* projection.foldSteps(message, index, link => {
+          if (link.call) {
+            seen ??= new Set();
+            if (seen.has(link.id)) return;
+            seen.add(link.id);
+          }
           const b = posting("tools", link.id, index);
           put(b, 16, link.group);
           b.writeUInt32LE(link.order, 24);
           b[28] = Number(link.review);
           b[29] = Number(link.call);
           push("tools", b);
-        });
+        }, pause);
+        if (pause()) yield;
         const user = fold.start && !fold.imported;
         if ((user || fold.answer) && typeof meta.createdAt === "number" && Number.isFinite(meta.createdAt)) {
           lastDated = meta.createdAt;
@@ -444,11 +491,14 @@ function construct(job: BuildJob, output: SegmentOutput,
           candidate.writeDoubleLE(lastDated, 16);
           candidate[24] = Number(tab.resets);
           push("navigation", candidate);
+          if (pause()) yield;
         }
         if (fold.start) turn[83] = 1;
         if (fold.checkpoint) turn[84] = 1;
-        const counts = [fold.entries, Number(user || fold.answer), Number(user), Number(fold.answer)];
-        for (let i = 0; i < counts.length; i++) put(turn, 24 + i * 8, get(turn, 24 + i * 8) + counts[i]);
+        if (fold.entries) put(turn, 24, get(turn, 24) + fold.entries);
+        if (user || fold.answer) put(turn, 32, get(turn, 32) + 1);
+        if (user) put(turn, 40, get(turn, 40) + 1);
+        if (fold.answer) put(turn, 48, get(turn, 48) + 1);
         const row = record("rows", index, span.start, span.end, span.line, rank, 0,
           fold.group === undefined ? 0 : fold.group + 1, fold.order);
         const owner = posting("ids", id, index);
@@ -473,14 +523,17 @@ function construct(job: BuildJob, output: SegmentOutput,
           push("resultFields", fields);
         }
         push("rows", row);
+        if (pause()) yield;
         push("ids", owner);
+        if (pause()) yield;
         if (displaced) push("claims", posting("claims", displaced, index));
+        if (pause()) yield;
       },
-    },
-  }, { onMessage() {} });
+  });
   finishTurn(scan.messageCount);
+  if (pause()) yield;
   scratch.flush();
-  if (scratch.written) output.drain(); // Run merging reads the scratch files back.
+  if (scratch.written) yield "drain"; // Run merging reads the scratch files back.
   const truncate = { rows: first, resultFields: first, turns: restartRank,
     blocks: Math.floor(offset / BLOCK), skipped: offset, schedules: first };
   for (const table of tables) {
@@ -489,24 +542,28 @@ function construct(job: BuildJob, output: SegmentOutput,
       // Schedules are physically independent of message timestamps. Merge after normalization,
       // including a schedule appended after a later-dated message and ties in stored order.
       sink.flush();
-      output.drain();
+      yield "drain";
       for (const row of dir.range("rows", first, scan.messageCount - 1)) {
         mergeSchedules(get(row, 0), row.readDoubleLE(72));
         if (nextSchedule === schedules.length) break;
       }
       mergeSchedules(scan.messageCount, Infinity);
+      if (pause()) yield;
     }
     if (previous) {
-      tree.patch(dir, inserts[table], table === "ids" || table === "tools" || table === "claims" || table === "navigation" ? drops[table] : [],
+      yield* tree.patch(dir, inserts[table], table === "ids" || table === "tools" || table === "claims" || table === "navigation" ? drops[table] : [], pause,
         table in truncate ? truncate[table as keyof typeof truncate] : undefined);
     } else {
-      if (table === "ids" || table === "tools" || table === "claims" || table === "navigation") stats.spills += runs[table].finish(tree);
+      if (table === "ids" || table === "tools" || table === "claims" || table === "navigation") stats.spills += yield* runs[table].finish(tree, pause);
       tree.finish(dir);
     }
+    if (pause()) yield;
   }
   if (previous) sink.retire(previous.manifest);
   const pointer = manifest(dir, sink);
+  if (pause()) yield;
   sink.flush();
+  if (pause()) yield;
   current.complete = current.provisional = scan.lastCompleteOffset;
   const built: IndexRoot = {
     ...root, manifest: pointer, rows: scan.messageCount, lines, recovered: !!checkpointUser || !!source.journal,

@@ -12,7 +12,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { checkResolvedAveHome } from "./ave-home-test-guard.js";
 import { isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-paths/path-kind-launcher.js";
-import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, WINDOWS_SYSTEM_SID, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
+import { acquireWindowsHomeRoot, strictHomeDacl } from "./windows-home-effect.js";
+import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { RESTART } from "./windows-paths/path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
 export { win32SystemBinary } from "./windows-system-path.js";
@@ -182,14 +183,40 @@ export function requireAveHomeEffectSeal(): void {
 }
 
 export function assertAveHomeAuthorityEffect(home: string, path: string): void {
-  if (process.platform !== "win32") return;
+  runAveHomeAuthorityEffect(home, path, () => {});
+}
+
+/** A write owns fresh evidence until the filesystem effect settles. No authority
+ * crosses a retry, an asynchronous preparation or a change of destination. */
+export function runAveHomeAuthorityEffect<T>(home: string, path: string, effect: () => T): T {
+  if (process.platform !== "win32") return effect();
   const refused = aveHomeRefusalReason(home);
   if (refused === "recovery") throw new AveHomeConfigurationRefusedWriteError(path, undefined, refused);
   if (refused === "permissions") throw new WindowsAveHomeDaclRefusedError(path);
   if (requireEffectSeal && (bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home))) {
     throw new WindowsAveHomeDaclRefusedError(path);
   }
+  const seal = bootHomePrivacy;
+  if (requireEffectSeal && seal?.enforcement === "win32-dacl" && seal.rootIdentity && seal.sid
+      && resolve(home) === resolve(seal.home)) {
+    let held: ReturnType<typeof acquireWindowsHomeRoot>;
+    try {
+      held = acquireWindowsHomeRoot(resolve(home), seal.rootIdentity, seal.sid);
+    } catch {
+      // A native binding may be absent. Only the full verified helper can then admit this effect.
+    }
+    if (held) {
+      homePrivacyWriteFailure = undefined;
+      let result: T;
+      try { result = effect(); }
+      catch (error) { held.close(); throw error; }
+      if (result instanceof Promise) return result.finally(held.close) as T;
+      held.close();
+      return result;
+    }
+  }
   assertAveHomeRootWritable(home, path);
+  return effect();
 }
 
 function describeWindowsHomeWriteFailure(home: string, root: WindowsDaclFacts): Extract<AveHomePrivacy, { enforcement: "none" }> {
@@ -222,15 +249,7 @@ function describeWindowsHomeWriteFailure(home: string, root: WindowsDaclFacts): 
 
 function isStrictWindowsHomeRoot(root: WindowsDaclFacts): boolean {
   if (!root.exists || !root.directory || admitWindowsReparse(root, "evidence") !== true) return false;
-  const dacl = root.dacl;
-  if (!dacl?.protected || dacl.nullDacl || dacl.owner !== root.currentUserSid) return false;
-  const allows = dacl.aces.filter(ace => ace.type === 0);
-  const own = allows.filter(ace => ace.sid === root.currentUserSid);
-  const others = allows.filter(ace => ace.sid !== root.currentUserSid);
-  const [mine] = own;
-  return own.length === 1 && mine !== undefined && mine.flags === 3 && mine.mask === 0x1f01ff
-    && others.length <= 1 && others.every(ace => ace.sid === WINDOWS_SYSTEM_SID && ace.flags === 3 && ace.mask === 0x1f01ff)
-    && dacl.aces.every(ace => (ace.type === 0 || ace.type === 1) && ace.sid !== null && (ace.flags & ~0x1f) === 0);
+  return !!root.dacl?.protected && strictHomeDacl(root.dacl, root.currentUserSid);
 }
 
 function collectForeignHomePrincipals(rules: readonly ReturnType<typeof windowsOwnerRules>[number][], ownerSid: string): AveHomePrincipal[] {
