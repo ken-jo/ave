@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { setImmediate } from "node:timers/promises";
@@ -118,7 +118,7 @@ describe("private core lifetime", () => {
   });
 
   it("fails a missing executable exactly once and never permits a call", async () => {
-    const core = new CoreProcess(`${process.execPath}.missing-ave-core`, 5000);
+    const core = new CoreProcess(`${process.execPath}.missing-ave-core`, 5000, spawn);
     await expect(core.start()).rejects.toMatchObject({ code: "peer-lost" });
     expect(core.state).toBe("failed");
     expect(core.epoch).toBe(1);

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { Duplex } from "node:stream";
@@ -28,7 +28,7 @@ export class CoreProcess {
   constructor(
     private readonly executable: string,
     private readonly deadlineMs: number,
-    private readonly launch: Launch = spawn,
+    private readonly launch: Launch,
   ) {
     if (!isAbsolute(executable) || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fff_ffff) {
       throw new Error("Invalid core launch parameters");

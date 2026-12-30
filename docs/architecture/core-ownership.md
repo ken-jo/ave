@@ -23,6 +23,14 @@ requests on loss and requires a stop receipt. A timeout ends the control
 session. Never retry a mutation or fall back to another implementation on
 a transport error. A missing receipt leaves the exit unconfirmed.
 
+The host supplies the launch function. Only the contract runner does so
+today. After a ready process crashes, `CoreProcess` waits for the child and
+all pipes to close, then starts a fresh epoch with a new key. It permits
+three restarts within any five-minute window. A startup error, bad handshake,
+invalid protocol, deliberate shutdown or exhausted restart budget ends the
+attempt. No pending call transfers to the next epoch. Each credential is
+valid for one child only. The control session owns no grants or user files.
+
 ## One migration path
 
 | Stage | Work that survives the cutover | Exit evidence |
