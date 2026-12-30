@@ -79,9 +79,10 @@ async function run(ending: "shutdown" | "crash" | "wrong-key" | "replacement-ref
       assert.equal(core.epoch, i + 1);
       const exited = once(child, "exit");
       // Hold a pending call in the old epoch. It must reject, never transfer.
-      child.stdin!.cork();
+      assert(child.stdin && child.stdio[3]);
+      child.stdin.cork();
       const pending = assert.rejects(core.ping(), { code: "peer-lost" });
-      if (i === 0) child.stdio[3]!.destroy();
+      if (i === 0) child.stdio[3].destroy();
       else assert(child.kill());
       const [code, signal] = await exited;
       await pending;

@@ -27,7 +27,7 @@ function fixture() {
     stdin.on("data", (data: Buffer) => {
       const { id, method, params } = JSON.parse(data.toString());
       peer.methods.push(method);
-      const send = (body: object) => stdout.write(JSON.stringify({ jsonrpc: "2.0", ...body }) + "\n");
+      const send = (body: object) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...body })}\n`);
       if (method === "initialize") {
         peer.epoch = params.epoch;
         peer.nonce = params.nonce;
@@ -118,7 +118,7 @@ describe("private core lifetime", () => {
   });
 
   it("fails a missing executable exactly once and never permits a call", async () => {
-    const core = new CoreProcess(process.execPath + ".missing-ave-core", 5000);
+    const core = new CoreProcess(`${process.execPath}.missing-ave-core`, 5000);
     await expect(core.start()).rejects.toMatchObject({ code: "peer-lost" });
     expect(core.state).toBe("failed");
     expect(core.epoch).toBe(1);

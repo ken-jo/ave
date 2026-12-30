@@ -68,7 +68,7 @@ describe("shell-resolver", () => {
         return;
       }
       expect(shell?.windowsFlavor).toBe("msys");
-      const [command, args, options] = vi.mocked(runBoundedProbe).mock.calls[1]!;
+      const [command, args, options] = vi.mocked(runBoundedProbe).mock.calls[1];
       expect(args[0]).toBe("-c");
       expect(options).toMatchObject({ maxBytes: 4096, timeout: 20_000, windowsHide: true });
       expect(options.env?.PWD).toBeUndefined();
