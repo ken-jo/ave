@@ -7871,6 +7871,7 @@ export const en = {
   "unifiedSearchPanel.noItems": "No items to search.",
   "unifiedSearchPanel.searching": "Searching",
   "conversationSearch.searching": "Still searching conversations.",
+  "conversationSearch.waiting": "Conversation search is taking longer than usual. You can edit your search while you wait.",
   "conversationSearch.found": "Conversations found: {count}",
   "conversationSearch.foundAtLeast": "Conversations found: {count} or more",
   "conversationSearch.goTo": "Go to conversations found ({count})",

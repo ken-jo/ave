@@ -13,7 +13,7 @@ import { createLogger } from "../lib/logger.js";
 import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync } from "../shared/ave-home-authority.js";
 import { isRecord, hasOnlyKeys } from "../shared/is-record.js";
-import { configurationAncestryStamp, readAveHomeConfigurationFile, readAveHomeConfigurationFileOrAbsence, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
+import { configurationAncestryStamp, inspectAveHomeConfigurationFile, readAveHomeConfigurationFile, readAveHomeConfigurationFileOrAbsence, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 
 const DOCUMENT_VERSION = 1;
 const MAX_SECRET_DOCUMENT_BYTES = 4 * 1024 * 1024;
@@ -512,7 +512,12 @@ export class SecretDocumentStore {
   }
 
   async migrate(): Promise<boolean> {
-    if (!this.runtime.exists(this.path)) return false;
+    // This only decides whether to enter the migration. mutate reads the current
+    // document under the owner's write lock before changing any bytes.
+    const present = this.runtime.exists === DEFAULT_RUNTIME.exists && process.platform === "win32"
+      ? (await inspectAveHomeConfigurationFile(this.path)) !== undefined
+      : this.runtime.exists(this.path);
+    if (!present) return false;
     return this.mutate(true, async (document, source, modeWasRepaired) => {
       const encryptionAvailable = await this.isEncryptionUsable();
       const hasPlain = Object.values(document.entries)

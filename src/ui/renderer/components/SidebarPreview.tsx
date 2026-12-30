@@ -1,4 +1,4 @@
-import { cloneElement, createContext, useCallback, useContext, useEffect, useId, useRef, useState, type HTMLAttributes, type ReactElement, type ReactNode } from "react";
+import { cloneElement, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactElement, type ReactNode } from "react";
 import { Popover, PopoverAnchor, PopoverContent } from "../../../components/ui/popover.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { formatRelativeSessionTime } from "../../../shared/format-time.js";
@@ -9,17 +9,34 @@ export type SidebarPreviewData =
   | { kind: "terminal"; title: string; command?: string };
 
 interface PreviewRequest {
+  setShown: (shown: boolean) => void;
   id: string;
   data: SidebarPreviewData;
   anchor: HTMLElement;
   loadPreview?: () => Promise<SidebarPreviewData>;
 }
 interface PreviewContextValue {
-  activeId: string | undefined;
   show: (request: PreviewRequest, immediate: boolean) => void;
   hide: (leaving?: boolean, id?: string) => void;
   update: (id: string, data: SidebarPreviewData) => void;
 }
+function samePreviewData(a: SidebarPreviewData | null, b: SidebarPreviewData): boolean {
+  if (a === b) return true;
+  if (a === null || a.kind !== b.kind || a.title !== b.title) return false;
+  switch (a.kind) {
+    case "browser":
+      return b.kind === "browser" && a.url === b.url && a.imageDataUrl === b.imageDataUrl;
+    case "conversation":
+      return b.kind === "conversation"
+        && a.message === b.message
+        && a.modifiedAt === b.modifiedAt
+        && Boolean(a.running) === Boolean(b.running)
+        && Boolean(a.waiting) === Boolean(b.waiting);
+    case "terminal":
+      return b.kind === "terminal" && a.command === b.command;
+  }
+}
+
 const PreviewContext = createContext<PreviewContextValue | null>(null);
 
 /** One window-local display channel; preview text is never added to conversation state. */
@@ -37,6 +54,7 @@ export function SidebarPreviewProvider({ children }: { children: ReactNode }) {
     revision.current += 1;
     if (leaving && activeRef.current) warmUntil.current = Date.now() + 100;
     else if (!leaving) warmUntil.current = 0;
+    activeRef.current?.setShown(false);
     activeRef.current = null;
     setActive(null);
   }, []);
@@ -45,6 +63,10 @@ export function SidebarPreviewProvider({ children }: { children: ReactNode }) {
     clearTimeout(timer.current);
     const currentRevision = ++revision.current;
     const reveal = () => {
+      if (activeRef.current?.id !== request.id) {
+        activeRef.current?.setShown(false);
+        request.setShown(true);
+      }
       activeRef.current = request;
       setActive(request);
       if (request.loadPreview) {
@@ -67,6 +89,7 @@ export function SidebarPreviewProvider({ children }: { children: ReactNode }) {
       : data.kind === "terminal" && current.data.kind === "terminal"
         ? { ...data, command: data.command ?? (data.title === current.data.title ? current.data.command : undefined) }
         : data;
+    if (samePreviewData(current.data, nextData)) return;
     const next = { ...current, data: nextData };
     activeRef.current = next;
     setActive(next);
@@ -93,7 +116,10 @@ export function SidebarPreviewProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("resize", dismiss);
     };
   }, [hide]);
-  return <PreviewContext.Provider value={{ activeId: active?.id, show, hide, update }}>
+  // Only the two rows changing visibility need a notification. Keep the
+  // controller stable across preview edits and asynchronous image loads.
+  const controller = useMemo(() => ({ show, hide, update }), [show, hide, update]);
+  return <PreviewContext.Provider value={controller}>
     {children}
     {active && active.anchor.isConnected && <Popover open onOpenChange={(open) => { if (!open) hide(); }}>
       <PopoverAnchor virtualRef={{ current: { getBoundingClientRect: () => {
@@ -129,20 +155,22 @@ export function useSidebarPreview(preview: SidebarPreviewData, loadPreview?: () 
   const hide = context?.hide;
   const update = context?.update;
   useEffect(() => () => hide?.(false, id), [hide, id]);
-  // Keyed by content, not identity: a row that reads this context and builds its data inline would otherwise update the
-  // card, re-render itself with a fresh object, and update again without end.
-  const contentKey = JSON.stringify(preview);
-  const latest = useRef(preview);
-  latest.current = preview;
-  useEffect(() => { update?.(id, latest.current); }, [update, id, contentKey]);
-  if (!context) return null;
-  return {
+  const [shown, setShown] = useState(false);
+  const latest = useRef({ preview, loadPreview });
+  useLayoutEffect(() => {
+    latest.current = { preview, loadPreview };
+    if (shown) update?.(id, preview);
+  }, [id, preview, loadPreview, shown, update]);
+  return useMemo<SidebarPreviewHandle | null>(() => context && ({
     id,
-    shown: context.activeId === id,
-    show: (anchor, immediate) => context.show({ id, data: preview, anchor, loadPreview }, immediate),
+    shown,
+    show: (anchor, immediate) => {
+      const { preview: data, loadPreview } = latest.current;
+      context.show({ id, data, anchor, loadPreview, setShown }, immediate);
+    },
     hide: (leaving) => context.hide(leaving, id),
     dismiss: () => context.hide(),
-  };
+  }), [context, id, shown]);
 }
 
 /**

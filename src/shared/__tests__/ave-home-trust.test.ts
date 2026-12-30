@@ -622,13 +622,45 @@ describe.runIf(process.platform === "win32")("direct home input admission", () =
 });
 
 describe("R5 write intents", () => {
+  it.runIf(process.platform === "win32").each(["owner", "bytes"] as const)(
+    "rejects a change of %s between durable intent and the guarded write, and clears its ticket", async change => {
+      const dir = home();
+      boot(dir);
+      const path = join(dir, "AGENTS.md");
+      const bytes = Buffer.from("# reviewed");
+      const original = Buffer.from(bytes);
+      const write = vi.fn(async () => writeFileSync(path, bytes));
+      const publish = configurationAccess.withAveHomeTrustPublication;
+      const gate = vi.spyOn(configurationAccess, "withAveHomeTrustPublication").mockImplementationOnce(async (...args) => {
+        const ticket = await publish(...args);
+        expect(manifest(dir).entries[manifestKey("AGENTS.md")]).toEqual({ pendingWrite: sha256Hex(original) });
+        if (change === "owner") setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+        else bytes[2] = 0x78;
+        return ticket;
+      });
+      try {
+        await expect(guardAtomicWriteAsync(path, bytes, write)).rejects.toBeInstanceOf(
+          change === "owner" ? AveHomeConfigurationNotOwnerError : AveHomeConfigurationRefusedWriteError,
+        );
+        expect(write).not.toHaveBeenCalled();
+        // Losing ownership cannot mutate the manifest again. With the lock still held,
+        // clear the durable slot too. In either case no failed in-memory intent survives.
+        if (change === "bytes") expect(manifest(dir).entries[manifestKey("AGENTS.md")]).toBeUndefined();
+        writeFileSync(path, original);
+        expect(readAveHomeInputSync(path).status).toBe("untrusted");
+      } finally { gate.mockRestore(); }
+    },
+  );
+
   it.runIf(process.platform === "win32")("withdraws an unpersisted intent before yielding and rechecks ownership on retry", async () => {
     const dir = home();
     boot(dir);
     const path = join(dir, "AGENTS.md");
     const write = vi.fn(async () => {});
-    const persist = vi.spyOn(configurationAccess, "writeAveHomeTrustManifestSync")
-      .mockImplementationOnce(() => { throw Object.assign(new Error("locked"), { code: "EBUSY" }); });
+    const persist = vi.spyOn(fs, "renameSync").mockImplementationOnce((_stage, target) => {
+      expect(target).toBe(configurationAccess.aveHomeTrustManifestPath(dir));
+      throw Object.assign(new Error("locked"), { code: "EBUSY" });
+    });
     try {
       const pending = guardAtomicWriteAsync(path, "# unpersisted", write);
       writeFileSync(path, "# unpersisted");
@@ -650,13 +682,17 @@ describe("R5 write intents", () => {
     const other = "user-preferences.md";
     const path = join(dir, name);
     const locked = () => { throw Object.assign(new Error("locked"), { code: "EBUSY" }); };
-    const persist = vi.spyOn(configurationAccess, "writeAveHomeTrustManifestSync").mockImplementationOnce(locked);
+    const persist = vi.spyOn(fs, "renameSync").mockImplementationOnce((_stage, target) => {
+      expect(target).toBe(configurationAccess.aveHomeTrustManifestPath(dir));
+      return locked();
+    });
     try {
       const pending = guardAtomicWriteAsync(path, "# final", async () => {
         expect(manifest(dir).entries[manifestKey(name)]).toEqual({ pendingWrite: sha256Hex("# final") });
         expect(manifest(dir).entries[manifestKey(other)]).toEqual({ current: sha256Hex("before") });
         writeFileSync(path, "# final");
-        persist.mockImplementationOnce(() => {
+        persist.mockImplementationOnce((_stage, target) => {
+          expect(target).toBe(configurationAccess.aveHomeTrustManifestPath(dir));
           queueMicrotask(() => writeUtf8FileAtomicSync(join(dir, other), "after"));
           return locked();
         });

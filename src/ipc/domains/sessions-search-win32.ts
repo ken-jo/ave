@@ -12,7 +12,7 @@ import type { MemoryMapScopeResolver } from "./memory-map-entry.js";
 
 export function createWindowsSessionsSearchHandler(sessions: SessionRepository, parseMemoryProjectOptions: MemoryMapScopeResolver) {
   const searches = new WeakMap<IpcMainInvokeEvent["sender"], AbortController>();
-  return async (e: IpcMainInvokeEvent, query: string, opts?: unknown) => {
+  return async (e: IpcMainInvokeEvent, query: string, opts?: unknown, intent?: unknown) => {
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return [];
     if (!(sessions instanceof WindowsSessionRepository)) return [];
@@ -32,8 +32,12 @@ export function createWindowsSessionsSearchHandler(sessions: SessionRepository, 
       // Wake on settlement instead of missing it between renderer retries. This
       // signal never authorizes a read. Only the live native probe can supply proof.
       let bootQuery: symbol | undefined;
-      if (isWindowsShellRoutePending() && getWindowsSandboxSubstrate()?.extensionPlan?.selectedBackend !== "mxc"
-        && [...query.trim()].length >= 2) {
+      const waitingForBoot = isWindowsShellRoutePending() && getWindowsSandboxSubstrate()?.extensionPlan?.selectedBackend !== "mxc"
+        && [...query.trim()].length >= 2;
+      // An edit may claim an unfinished check in this turn, never a completed
+      // verdict. Otherwise leave its cancellable typing delay in the renderer.
+      if (intent === "join" && (waitingForBoot || !sessions.canJoinSearchAdmission())) return { deferred: true } as const;
+      if (waitingForBoot) {
         bootQuery = joinWindowsBootProbe();
         const settled = await waitForShellRouteSettled(controller.signal);
         const refused = checkRequest();

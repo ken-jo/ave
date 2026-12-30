@@ -13,12 +13,18 @@ const MAX_WRITE_SUBMISSION_BYTES = 1024 * 1024;
 
 export type AveHomeAuthorityEffect = (() => void) & { readonly [EFFECT_ROOT]?: string; readonly runEffect?: <T>(effect: () => T) => T };
 
-export function bindAveHomeAuthority(path?: string, home?: string): AveHomeAuthorityEffect {
+export function bindAveHomeAuthority(path?: string, home?: string, current?: () => void): AveHomeAuthorityEffect {
   if (process.platform !== "win32") return () => {};
   const root = home ?? aveHome();
-  return Object.assign(() => assertAveHomeAuthorityEffect(root, path ?? root), {
+  return Object.assign(() => {
+    current?.();
+    assertAveHomeAuthorityEffect(root, path ?? root);
+  }, {
     [EFFECT_ROOT]: resolve(root).toLowerCase(),
-    runEffect: <T>(effect: () => T) => runAveHomeAuthorityEffect(root, path ?? root, effect),
+    runEffect: <T>(effect: () => T) => runAveHomeAuthorityEffect(root, path ?? root, current ? () => {
+      current();
+      return effect();
+    } : effect),
   });
 }
 

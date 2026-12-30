@@ -193,6 +193,75 @@ describe("useMemorySearch", () => {
     expect(search).toHaveBeenLastCalledWith("다시");
   });
 
+  it("lets an edit use a still-running Windows check without waiting for the typing delay", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("avePlatform", { platform: "win32" });
+    try {
+      const old = deferred<unknown>();
+      const search = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce(found("latest"));
+      render(<Harness api={searchApi(search)} />);
+      type("fi");
+      await pass(0);
+      type("first");
+      await pass(0);
+      expect(search.mock.calls).toEqual([["fi"], ["first", undefined, "join"]]);
+      old.resolve(found("old"));
+      await pass(200);
+      expect(shown("sessions")).toBe("latest");
+      expect(search).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("debounces a Windows edit when the proof already finished and cancels it on another edit", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("avePlatform", { platform: "win32" });
+    try {
+      const old = deferred<unknown>();
+      const search = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce({ deferred: true }).mockResolvedValueOnce(found("latest"));
+      render(<Harness api={searchApi(search)} />);
+      type("fi");
+      await pass(0);
+      type("fir");
+      await pass(0);
+      old.resolve(found("old"));
+      await pass(150);
+      type("first");
+      await pass(199);
+      expect(search.mock.calls).toEqual([["fi"], ["fir", undefined, "join"]]);
+      expect(shown("sessions")).toBe("");
+      await pass(1);
+      expect(search.mock.calls.at(-1)).toEqual(["first"]);
+      expect(shown("sessions")).toBe("latest");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([true, false])("an edit keeps the original debounce only when no Windows check was claimed (deferred=%s)", async didDefer => {
+    vi.useFakeTimers();
+    vi.stubGlobal("avePlatform", { platform: "win32" });
+    try {
+      const old = deferred<unknown>();
+      const search = vi.fn().mockReturnValueOnce(old.promise)
+        .mockResolvedValueOnce(didDefer ? { deferred: true } : { unanswered: "off" })
+        .mockResolvedValueOnce(found("latest"));
+      render(<Harness api={searchApi(search)} />);
+      type("fi");
+      await pass(0);
+      type("first");
+      await pass(199);
+      expect(search).toHaveBeenCalledTimes(2);
+      old.resolve(found("old"));
+      await pass(1);
+      expect(search).toHaveBeenCalledTimes(didDefer ? 3 : 2);
+      expect([shown("sessions"), shown("gap")]).toEqual(didDefer ? ["latest", ""] : ["", "off"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps a hidden first request debounced and cancels pending work on unmount", async () => {
     vi.useFakeTimers();
     const search = vi.fn().mockResolvedValue([]);

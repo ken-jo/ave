@@ -306,7 +306,11 @@ export function useTranscriptWindow(
     };
     const disconnect = connectWindow(root, {
       pinned: () => state.pinned, latest: () => navigate(), around: navigate, preparePage,
-      firstMounted: () => state.previous && state.turns[state.previous.first]?.entries[0],
+      mountedEdge: direction => {
+        const range = state.previous;
+        if (!range) return;
+        return direction === "earlier" ? state.turns[range.end - 1]?.entries.at(-1) : state.turns[range.first]?.entries[0];
+      },
     });
     const observer = win.ResizeObserver && new win.ResizeObserver(frame);
     observer?.observe(root);

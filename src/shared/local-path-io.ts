@@ -1,7 +1,7 @@
 import { accessSync, type BigIntStats, constants, type Dir, type Dirent, existsSync, lstatSync, opendirSync, openSync, readdirSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
 import { resolve, sep, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { type DriveIdentity, queryDriveIdentity } from "./windows-drive-locality.js";
+import { type DriveIdentity, inspectLocalWindowsDrive, queryDriveIdentity } from "./windows-drive-locality.js";
 import { windowsPathKindHelperTimeoutIn } from "./windows-paths/path-kind-errors.js";
 import { classifyWindowsSpelling, normalizeWindowsPathSpelling, windowsVolumeRoot } from "./windows-paths/spelling.js";
 
@@ -30,7 +30,7 @@ class Decision {
   sharesLookups = false;
   // A decision opened by a single lookup outside any running decision; it serves only the synchronous run that opened it.
   open = true;
-  constructor(readonly detached = false, readonly resourcePath?: string) {}
+  constructor(readonly detached = false, readonly resourcePath?: string, readonly inspectedDrive?: string) {}
 
   close(): void {
     this.open = false;
@@ -260,6 +260,7 @@ function driveIdentity(drive: string, decision: Decision): DriveIdentity {
   decision.assertUsable();
   let identity = decision.drives.get(drive);
   if (identity === undefined) {
+    if (decision.inspectedDrive !== undefined && drive !== decision.inspectedDrive) throw refused(drive);
     try {
       identity = decision.resourcePath === undefined
         ? queryDriveIdentity(drive)
@@ -584,4 +585,38 @@ export function routeLocality(path: string): "local" | "refused" | "incomplete" 
     const { code, incomplete } = error as { code?: unknown; incomplete?: unknown };
     return code === "ENETWORKSHAREPATH" && incomplete !== true ? "refused" : "incomplete";
   }
+}
+
+/**
+ * Read-only preflight for paths whose consumer rejects links. A drive check belongs to a
+ * single synchronous walk of that drive. Never carry a decision across the next await or
+ * fall back to a blocking lookup when a physical spelling points at a different volume.
+ * Unproven paths stay undefined. The caller still needs a fresh check at dispatch.
+ */
+export async function inspectUnlinkedLocalPaths<T>(
+  paths: readonly string[], inspect: (path: string, index: number) => T,
+): Promise<(T | undefined)[]> {
+  if (process.platform !== "win32") return paths.map(inspect);
+  const groups = new Map<string, [number, string][]>();
+  const result = new Array<T | undefined>(paths.length).fill(undefined);
+  for (const [index, path] of paths.entries()) {
+    const spelling = classifyWindowsSpelling(path);
+    if (spelling.kind !== "local-drive" || !spelling.drive) continue;
+    const group = groups.get(spelling.drive);
+    if (group) group.push([index, path]);
+    else groups.set(spelling.drive, [[index, path]]);
+  }
+  for (const [drive, group] of groups) {
+    if (!await inspectLocalWindowsDrive(drive).catch(() => false)) continue;
+    const decision = new Decision(false, undefined, drive);
+    decision.drives.set(drive, { local: true });
+    withLocalityDecision(() => {
+      for (const [index, path] of group) {
+        try { admitLocalRoute(path, { maxSymlinkHops: 0 }); }
+        catch { continue; }
+        result[index] = withLocalityDecision(() => inspect(path, index));
+      }
+    }, decision);
+  }
+  return result;
 }

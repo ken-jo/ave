@@ -1,7 +1,8 @@
 import { decodeWindowsNativeReply } from "../../shared/windows-native-host.js";
+import { openConfigurationRead } from "../../shared/windows-paths/configuration-read.js";
 import { windowsBootPathFactsPipe } from "./path-facts-job.js";
 import {
-  WindowsBootPathFactsState, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
+  WindowsBootPathFactsState, type WindowsConfigurationReadRequest, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
   type WindowsBootPathFactsResult, type WindowsBootPathFactsWorkerData, type WindowsBootPathFactsCommand,
 } from "../../shared/windows-paths/protocol.js";
 const REPLY_ID_BYTES = 8;
@@ -10,6 +11,24 @@ const STARTUP_FRAME = Buffer.from("AVBF1\r\n");
 const DRIVE_STARTUP_FRAME = Buffer.from("AVDR1\r\n");
 const DRIVE_HEADER_BYTES = 9;
 const DRIVE_COMPLETION_BYTES = 8;
+
+async function readConfiguration({ path, expected, deadline, reply }: WindowsConfigurationReadRequest): Promise<void> {
+  try {
+    if (performance.now() >= deadline) throw new DOMException("Configuration read timed out", "TimeoutError");
+    const result = await openConfigurationRead(path, expected, deadline);
+    try {
+      reply.postMessage(result, [result.handle, result.bytes.buffer as ArrayBuffer]);
+    } catch (error) {
+      await result.handle.close();
+      throw error;
+    }
+  } catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    reply.postMessage({ error: message, code });
+  } finally {
+    reply.close();
+  }
+}
 
 export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive }: WindowsBootPathFactsWorkerData): void {
   const { waiting, replied, starting, closed, startupFailed } = WindowsBootPathFactsState;
@@ -140,6 +159,11 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
       const drain = pipe?.drained();
       if (drain) void drain.then(() => port.close());
       else port.close();
+      return;
+    }
+    if ("operation" in request) {
+      if (request.operation !== "read-configuration" || runtime || drive || stopped || Atomics.load(state, 0) === closed) request.reply.close();
+      else void readConfiguration(request);
       return;
     }
     if (stopped || Atomics.load(state, 0) === closed) return;

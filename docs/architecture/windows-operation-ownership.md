@@ -1,0 +1,19 @@
+# Ownership of Windows file and launch operations
+
+## Current boundaries
+
+- The path worker owns opening, bounded reading, a second read and identity checks for asynchronous configuration inspections. The caller owns the transferred handle and closes it on success, rejection or cancellation. Transport reuse during boot is independent of authorization.
+- The owner of a guarded mutation must still compare the expected bytes, owner and handles at commit. An inspection never grants permission to write. Recovery and a changed approval must go through the same checks.
+- MCP inspection deduplicates volume checks within one inspection. Launch revalidates the effective configuration and volumes. Search can join a pending admission for the same scope and revision. A completed admission cannot authorize a later query.
+- The synchronous path facts transport remains for immediate decision consumers. Yielding between the last check and an operation, caching a positive verdict, or using a synchronous child process would break this boundary or keep blocking the event loop.
+
+## Migration plan
+
+1. Separate presentation snapshots from commands. A snapshot can expose pending, failed or ready and descriptive metadata. It must not carry an executable grant. Inventory callers of the synchronous local path decision, home ownership guards, policy updates and MCP launch before changing return types.
+2. Introduce a private, versioned command union for the storage owner. Start with replace-configuration and recovery. Send only validated operation-specific arguments, an expected revision and a cancellation ID. Never serialize closures, shell strings or reusable permission tokens. Route by the canonical home identity and keep operations on different homes independent.
+3. Move the home queue, busy state, handle lifetime and final authorization into that owner together. Pin the parent and target, recheck permissions and identity, perform the mutation and durably record its outcome before releasing ownership. Cancel before commit. Reconcile interrupted commits from disk before retrying. Fail closed on owner death, timeout or stale revision. An unknown result must never trigger a blind replay.
+4. Migrate launch as a separate operation with the same contract. Keep process lifecycle and final checks together. Move IPC and startup callers to promise results. Remove the synchronous transport only when no immediate caller remains. Extract the protocol and queue as internal libraries after both operations share tested semantics. Keep platform-specific identity and security checks in the Windows adapter.
+
+## Acceptance gates
+
+Require stale approval, owner change, alias, reparse point, revocation and partial-write tests. Exercise cancellation and worker termination before and after commit, recovery, and simultaneous writers in one and multiple homes. Require zero synchronous waits in production, no bypass on missing workers, unchanged provider request bytes and the three-recent plus one-overall summary limit. Compare cold and restarted search latency, event-loop delay and retained memory on the same Windows fixtures. Report native environment creation separately from query and UI time.

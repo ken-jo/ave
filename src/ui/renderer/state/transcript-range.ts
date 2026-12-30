@@ -111,7 +111,7 @@ export function* offscreenControls(
 
 interface Navigation {
   pinned(): boolean;
-  firstMounted?(): TranscriptTurn["entries"][number] | undefined;
+  mountedEdge?(direction: Direction): TranscriptTurn["entries"][number] | undefined;
   preparePage?(applying: boolean, direction: Direction): boolean;
   around(index: number, reveal?: boolean): void;
   latest(): void;

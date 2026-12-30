@@ -1,7 +1,33 @@
 // @vitest-environment jsdom
+import { memo } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SidebarPreviewCard, SidebarPreviewProvider, SidebarPreviewTrigger, sidebarPreviewRowProps, useSidebarPreview } from "../SidebarPreview.js";
+import { SidebarPreviewCard, SidebarPreviewProvider, SidebarPreviewTrigger, sidebarPreviewRowProps, useSidebarPreview, type SidebarPreviewData, type SidebarPreviewHandle } from "../SidebarPreview.js";
+
+const CountedRow = memo(function CountedRow({ rowId, load, renders }: { renders: Map<string, number>; rowId: string; load?: () => Promise<SidebarPreviewData> }) {
+  renders.set(rowId, (renders.get(rowId) ?? 0) + 1);
+  const handle = useSidebarPreview({ kind: "terminal", title: `Terminal ${rowId}` }, load);
+  return <button type="button" data-testid={`preview-row-${rowId}`} {...sidebarPreviewRowProps(handle)}>Terminal {rowId}</button>;
+});
+
+function ObservedRow({ title, message, handles }: { handles: Array<SidebarPreviewHandle | null>; title: string; message: string }) {
+  const handle = useSidebarPreview({ kind: "conversation", title, message, modifiedAt: 1000 });
+  handles.push(handle);
+  return <button type="button" data-testid="row" {...sidebarPreviewRowProps(handle)}>{title}</button>;
+}
+
+function DelayedRow({ message }: { message: string }) {
+  const handle = useSidebarPreview({ kind: "conversation", title: "Live chat", message, modifiedAt: 1000 });
+  return (
+    <button
+      type="button"
+      data-testid="delayed-row"
+      onPointerEnter={(event) => handle?.show(event.currentTarget, false)}
+    >
+      {message}
+    </button>
+  );
+}
 
 const conversation = { kind: "conversation" as const, title: "Build review", message: "Updated the build target and verified its output.", modifiedAt: Date.now(), running: true };
 function entries(loadPreview?: () => Promise<typeof conversation>) {
@@ -179,5 +205,69 @@ describe("sidebar preview cards", () => {
     await act(async () => resolve({ ...conversation, title: "Late title" }));
     expect(screen.getByRole("tooltip").textContent).toContain("make build");
     expect(screen.queryByText("Late title")).toBeNull();
+  });
+  it("re-renders only the affected rows when opening, switching, loading, or closing a preview", async () => {
+    const renders = new Map<string, number>();
+    let resolveLoad!: (value: SidebarPreviewData) => void;
+    const loadPreview = vi.fn(() => new Promise<SidebarPreviewData>((done) => { resolveLoad = done; }));
+    const rowIds = Array.from({ length: 12 }, (_, index) => `item-${index}`);
+    render(
+      <SidebarPreviewProvider>
+        {rowIds.map((rowId) => (
+          <CountedRow renders={renders} key={rowId} rowId={rowId} load={rowId === "item-0" ? loadPreview : undefined} />
+        ))}
+      </SidebarPreviewProvider>,
+    );
+    for (const rowId of rowIds) expect(renders.get(rowId)).toBe(1);
+
+    // Opening item-0 notifies only item-0, not sibling rows.
+    act(() => { screen.getByTestId("preview-row-item-0").focus(); });
+    expect(screen.getByRole("tooltip").textContent).toBe("Terminal item-0");
+    expect(renders.get("item-0")).toBe(2);
+    for (const rowId of rowIds.slice(1)) expect(renders.get(rowId)).toBe(1);
+
+    // Resolving async preview data updates the card without re-rendering any row.
+    await act(async () => { resolveLoad({ kind: "terminal", title: "Terminal item-0", command: "bun test" }); });
+    expect(screen.getByRole("tooltip").textContent).toContain("bun test");
+    expect(renders.get("item-0")).toBe(2);
+    for (const rowId of rowIds.slice(1)) expect(renders.get(rowId)).toBe(1);
+
+    // Switching to item-1 notifies only item-0 and item-1.
+    act(() => { screen.getByTestId("preview-row-item-1").focus(); });
+    expect(screen.getByRole("tooltip").textContent).toBe("Terminal item-1");
+    expect(renders.get("item-0")).toBe(3);
+    expect(renders.get("item-1")).toBe(2);
+    for (const rowId of rowIds.slice(2)) expect(renders.get(rowId)).toBe(1);
+
+    // Dismissing notifies only item-1.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(renders.get("item-0")).toBe(3);
+    expect(renders.get("item-1")).toBe(3);
+    for (const rowId of rowIds.slice(2)) expect(renders.get(rowId)).toBe(1);
+  });
+  it("skips JSON serialization and preserves handle identity for inactive rows across re-renders", () => {
+    const handles: Array<SidebarPreviewHandle | null> = [];
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    try {
+      const { rerender } = render(<SidebarPreviewProvider><ObservedRow handles={handles} title="Chat 1" message="First" /></SidebarPreviewProvider>);
+      rerender(<SidebarPreviewProvider><ObservedRow handles={handles} title="Chat 1" message="Second" /></SidebarPreviewProvider>);
+      rerender(<SidebarPreviewProvider><ObservedRow handles={handles} title="Chat 2" message="Third" /></SidebarPreviewProvider>);
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(handles).toHaveLength(3);
+      expect(handles[0]).not.toBeNull();
+      expect(handles[1]).toBe(handles[0]);
+      expect(handles[2]).toBe(handles[0]);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+  it("syncs preview data that changed during a pending hover delay once the card opens", () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<SidebarPreviewProvider><DelayedRow message="Before reveal" /></SidebarPreviewProvider>);
+    fireEvent.pointerEnter(screen.getByTestId("delayed-row"));
+    rerender(<SidebarPreviewProvider><DelayedRow message="Updated while waiting" /></SidebarPreviewProvider>);
+    act(() => vi.advanceTimersByTime(500));
+    expect(screen.getByRole("tooltip").textContent).toContain("Updated while waiting");
   });
 });

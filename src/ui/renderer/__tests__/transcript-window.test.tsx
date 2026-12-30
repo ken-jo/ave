@@ -972,6 +972,18 @@ describe("transcript window", () => {
       }
     });
 
+    it("reports the opposite mounted edge including the last answer when a turn spans pages", () => {
+      const entries = rows(100).flatMap((prompt, i): ChatEntry[] => [prompt, { kind: "assistant", text: String(i) }]);
+      const { host, around } = mountRows(entries, () => 120);
+      around(100);
+      const navigation = windowNavigation(host);
+      const mounted = Array.from(host.querySelectorAll<HTMLElement>("[data-chat-entry-index]"), row => Number(row.dataset.chatEntryIndex));
+      expect(mounted[0]).toBeGreaterThan(0);
+      expect(mounted.at(-1)).toBeLessThan(entries.length - 1);
+      expect(navigation?.mountedEdge?.("earlier")).toBe(entries[mounted[mounted.length - 1]]);
+      expect(navigation?.mountedEdge?.("later")).toBe(entries[mounted[0]]);
+    });
+
     it.each(["earlier", "later"] as const)("holds visible rows while paging %s and evicting the opposite end", direction => {
       const entries = rows(230);
       const header: ChatEntry = { kind: "session_resume", preambleChars: 40 };

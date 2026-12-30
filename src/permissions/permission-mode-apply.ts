@@ -10,7 +10,7 @@ import type { PermissionModeCommand } from "./permission-slash.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
 import { HOME_FOLDER_REFUSED } from "../shared/permissions-events.js";
-import { beginPermissionModeChangePersist, finishPermissionModeChangePersist, readPermissionSettings, setSessionReviewerSettings, type ReviewerMode } from "./permission-settings-store.js";
+import { beginPermissionModeChangePersist, finishPermissionModeChangePersist, inspectPermissionSettings, readPermissionSettings, setSessionReviewerSettings, type ReviewerMode } from "./permission-settings-store.js";
 import { permissionsFilePath, updatePermissionsFile } from "./permissions-store.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 
@@ -326,6 +326,10 @@ async function persistModePair(
 
 /** Finish a durable mode change a crash interrupted, before anything reads the stored mode. */
 export async function recoverInterruptedPermissionModeChange(paths: { permissionsFilePath?: string; reviewerSettingsPath?: string } = {}): Promise<void> {
+  // Only a positive inventory result can start recovery. Read the intent again
+  // at the existing mutation boundary, never apply an async snapshot.
+  if (process.platform === "win32" &&
+      !(await inspectPermissionSettings(paths.reviewerSettingsPath)).permissions.pendingModeChange) return;
   const pending = readPermissionSettings(paths.reviewerSettingsPath).permissions.pendingModeChange;
   if (pending === undefined) return;
   const modeFile = paths.permissionsFilePath ?? permissionsFilePath();

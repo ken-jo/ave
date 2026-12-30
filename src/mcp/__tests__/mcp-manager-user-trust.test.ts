@@ -818,11 +818,11 @@ it("names the reason a write folder is refused", async () => {
   vi.stubEnv("AVE_HOME", home);
   try {
     const review = (folder: string) => prepareMcpAccess({ sites: [], deniedSites: [], folders: [folder] }, "trust", "definition", "");
-    for (const folder of [inside, home, base]) expect(() => review(folder)).toThrow("mcp-access-ave-home:");
-    expect(() => review(join(base, "absent"))).toThrow("mcp-access-folder-missing:");
-    expect(() => review(parse(base).root)).toThrow("invalid-mcp-access:");
-    expect(() => review("relative")).toThrow("invalid-mcp-access:");
-    expect(review(join(base, "work")).scope.folders).toEqual([join(base, "work")]);
+    for (const folder of [inside, home, base]) await expect(review(folder)).rejects.toThrow("mcp-access-ave-home:");
+    await expect(review(join(base, "absent"))).rejects.toThrow("mcp-access-folder-missing:");
+    await expect(review(parse(base).root)).rejects.toThrow("invalid-mcp-access:");
+    await expect(review("relative")).rejects.toThrow("invalid-mcp-access:");
+    expect((await review(join(base, "work"))).scope.folders).toEqual([join(base, "work")]);
   } finally { vi.unstubAllEnvs(); }
 });
 

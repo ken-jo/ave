@@ -1,4 +1,5 @@
 import type { MessagePort } from "node:worker_threads";
+import type { ConfigurationFileIdentity } from "./configuration-read.js";
 
 export type WindowsPathHandle = number | bigint;
 
@@ -17,7 +18,16 @@ export interface WindowsBootPathFactsRequest {
   readonly deadline: number;
 }
 
-export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | "retire";
+/** Private response port keeps the transferred handle separate from framed native replies. */
+export interface WindowsConfigurationReadRequest {
+  readonly operation: "read-configuration";
+  readonly path: string;
+  readonly expected: ConfigurationFileIdentity;
+  readonly deadline: number;
+  readonly reply: MessagePort;
+}
+
+export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | WindowsConfigurationReadRequest | "retire";
 
 export type WindowsBootPathFactsFailure =
   | { readonly kind: "startup" | "framing" | "overflow" | "timeout" }

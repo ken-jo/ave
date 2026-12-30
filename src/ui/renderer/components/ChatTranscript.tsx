@@ -58,7 +58,7 @@ export function HistoryPageButton({ history, viewport, later = false }: {
       if (hasTranscriptSelection(root)) return false;
       return windowNavigation(root)?.preparePage?.(applying, later ? "later" : "earlier") ?? true;
     };
-    if (canApply()) void history.load(canApply, windowNavigation(root)?.firstMounted);
+    if (canApply()) void history.load(canApply, windowNavigation(root)?.mountedEdge);
   }, [history, later, viewport]);
   useEffect(() => {
     const root = viewport.current;

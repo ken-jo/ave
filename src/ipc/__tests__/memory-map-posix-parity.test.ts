@@ -225,6 +225,30 @@ it.each(['linux', 'win32'] as const)('stops the superseded search and releases o
   await expect(previous).resolves.toEqual({ unanswered: 'busy' });
 });
 
+it('only lets edits share an outstanding Windows admission and still checks the reply', async () => {
+  setProcessPlatform('win32');
+  const canJoinSearchAdmission = vi.fn(() => false);
+  const result = deferred<Array<{ sessionId: string }>>();
+  const assertLive = vi.fn(() => { throw new Error('authority withdrawn'); });
+  const read = vi.fn(async (_query: string, _options: unknown, admit: (check: () => void) => void) => {
+    admit(assertLive);
+    return result.promise;
+  });
+  const sessions = Object.assign(Object.create(WindowsSessionRepository.prototype), {
+    canJoinSearchAdmission, searchSessionsWithCurrentPolicy: read,
+  });
+  registerChatHandlers({ ...deps, memoryManager: Object.assign({}, deps.memoryManager, { sessions }) });
+  const edit = () => invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'replacement', undefined, 'join');
+  expect(await edit()).toEqual({ deferred: true });
+  expect(read).not.toHaveBeenCalled();
+  canJoinSearchAdmission.mockReturnValue(true);
+  const pending = edit();
+  result.resolve([{ sessionId: 'withdrawn' }]);
+  expect(await pending).toEqual({ unanswered: 'busy' });
+  expect(read).toHaveBeenCalledOnce();
+  expect(assertLive).toHaveBeenCalledOnce();
+});
+
 it.each(['ready', 'timeout', 'navigated', 'replaced'])('waits for a cold Windows search and rechecks its caller when %s', async outcome => {
   setProcessPlatform('win32');
   const settled = deferred<boolean>();

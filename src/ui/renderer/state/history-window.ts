@@ -30,7 +30,7 @@ export function historyCursor(window: HistoryWindow, direction: Direction) {
 // dropped pages with that same cursor, never by guessing the length of a turn.
 export function moveHistory(
   window: HistoryWindow, direction: Direction, page: HistoryPage, entries: ChatEntry[], allowance: number,
-  firstMounted?: ChatEntry,
+  mountedEdge?: ChatEntry,
 ): HistoryWindow | undefined {
   const cursor = historyCursor(window, direction);
   if (!cursor || !entries.length || page.before === cursor) return;
@@ -50,18 +50,19 @@ export function moveHistory(
   const pages = earlier ? [next, ...window.pages] : [...window.pages, next];
   let later = earlier ? window.later : window.later?.next;
   let bytes = window.bytes + cost;
-  // On return, rows above the mounted overscan can be read again from the
-  // surviving first cursor. Keep a neighbouring page for an immediate reversal.
-  // Without a matching row (including a resume divider), trust only the budget.
-  if (!earlier && firstMounted && pages.length > 3) {
-    const first = window.pages.findIndex(p => p.entries.includes(firstMounted));
-    if (first > 1) {
-      for (const dropped of pages.splice(0, first - 1)) bytes -= dropped.cost;
-    }
+  // In a detached window keep the mounted overscan plus one page on the far
+  // side for immediate reversal. Near the live tail or without a matching
+  // row (including a resume divider), evict only under budget pressure.
+  let limit = pages.length;
+  if (window.later && mountedEdge && pages.length > 3) {
+    const contains = (slice: Slice) => slice.entries.includes(mountedEdge);
+    const edgeIndex = earlier ? pages.findLastIndex(contains) : pages.findIndex(contains);
+    // Shrink by at most one resident page per step out, so a short detour costs at most one extra read.
+    if (edgeIndex >= 0) limit = earlier ? Math.max(edgeIndex + 2, window.pages.length - 1) : pages.length - edgeIndex + 1;
   }
   // A single oversized turn must remain readable. Only that page is pinned
   // until the next move; a failed read never removes the current anchor.
-  while (bytes > allowance && pages.length > 1) {
+  while ((bytes > allowance || pages.length > limit) && pages.length > 1) {
     const evicted = earlier ? pages.pop() : pages.shift();
     if (!evicted) break;
     bytes -= evicted.cost;

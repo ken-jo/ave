@@ -110,6 +110,55 @@ describe("resident conversation history", () => {
     expect(ids()).toEqual(["q41", "q42", "q43", "q44", "q45"]);
   });
 
+  it("trims detached pages only beyond the last mounted row and its neighbour, then restores exact cursors", async () => {
+    const { result, load, ids, history, latest } = mount();
+    const older = () => result.current.earlierMessages?.load(undefined, direction => {
+      expect(direction).toBe("earlier");
+      return result.current.entries[1];
+    });
+    // Do not detach a short history just because its viewport is small.
+    for (let n = 0; n < 6; n++) await act(async () => { await older(); });
+    expect(result.current.laterMessages).toBeUndefined();
+    expect(result.current.entries.at(-1)).toBe(latest);
+    await load();
+    expect(ids()).toEqual(["q41", "q42", "q43", "q44", "q45", "q46"]);
+    const mounted = result.current.entries[1];
+    await act(async () => { await older(); });
+    expect(ids()).toEqual(["q40", "q41", "q42", "q43", "q44"]);
+    expect(result.current.entries[3]).toBe(mounted);
+    await act(async () => { await older(); });
+    expect(ids()).toEqual(["q39", "q40", "q41", "q42"]);
+    await act(async () => { await older(); });
+    expect(ids()).toEqual(["q38", "q39", "q40"]);
+    expect(transcriptBudget(document).available({}, "one")).toBe(24 * mib - 3 * cost);
+    expect(history).toHaveBeenCalledTimes(10);
+    for (let n = 41; n <= 47; n++) {
+      await load("laterMessages");
+      expect(history).toHaveBeenLastCalledWith("one", cursor(n + 1));
+    }
+    expect(result.current.entries.at(-1)).toBe(latest);
+    expect(result.current.laterMessages).toBeUndefined();
+  });
+
+  it("samples the mounted boundary after a pending read and leaves the old window intact if navigation is cancelled", async () => {
+    const { result, history, load, ids, latest } = mount();
+    for (let i = 0; i < 7; i++) await load();
+    const pending = deferred<SavedChatHistory>();
+    history.mockReturnValueOnce(pending.promise);
+    let mounted = result.current.entries[1];
+    act(() => { void result.current.earlierMessages?.load(undefined, () => mounted); });
+    mounted = result.current.entries[7];
+    await act(async () => pending.resolve(page(40)));
+    expect(ids()).toEqual(["q40", "q41", "q42", "q43", "q44", "q45"]);
+    const before = result.current.entries;
+    await act(async () => { await result.current.earlierMessages?.load(applying => !applying, () => before[1]); });
+    expect(result.current.entries).toBe(before);
+    await load("laterMessages");
+    expect(history).toHaveBeenLastCalledWith("one", cursor(47));
+    act(() => result.current.laterMessages?.latest?.());
+    expect(result.current.entries).toEqual([latest]);
+  });
+
   it("shares allowances between sessions and never revokes another tile's visible page", async () => {
     const first = mount("one");
     const second = mount("two");

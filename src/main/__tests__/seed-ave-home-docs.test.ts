@@ -66,11 +66,12 @@ describe("seedAveHomeDocs — first boot", () => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const fixture = bootWindowsHomeDriftFixture(fixtures);
     const before = readdirSync(fixture.home);
-    const write = trustManifest.writeAveHomeTrustManifestSync;
-    const intent = vi.spyOn(trustManifest, "writeAveHomeTrustManifestSync").mockImplementationOnce((...args) => {
-      write(...args);
-      fixture.restamp();
-    });
+    const publication = trustManifest.withAveHomeTrustPublication;
+    const intent = vi.spyOn(trustManifest, "withAveHomeTrustPublication").mockImplementationOnce((home, stage) =>
+      publication(home, (write, resumed, owner) => stage(content => {
+        write(content);
+        fixture.restamp();
+      }, resumed, owner)));
     try {
       expect((await seedAveHomeDocs()).seeded).toEqual([]);
       expect(intent).toHaveBeenCalled();

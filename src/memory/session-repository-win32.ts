@@ -98,6 +98,11 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.admission?.idle() ?? Promise.resolve();
   }
 
+  /** A scheduling hint only. The read still claims and checks its own admission. */
+  canJoinSearchAdmission(): boolean {
+    return this.admission?.canJoinRead() ?? false;
+  }
+
   /** Says why the index could not be read, so that a refused search is never shown as one without matches. */
   searchSessionsWithCurrentPolicy(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
     onAdmission?: (assertLive: () => void) => void, signal?: AbortSignal, bootQuery?: symbol): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
