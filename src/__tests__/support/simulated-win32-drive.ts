@@ -95,6 +95,7 @@ export async function simulatedWindowsPathFacts(actual: typeof PathFacts, native
             });
             return { verdict, stop: () => { child.kill(); return verdict; } };
           }, isHeld: () => true, onLoss: () => () => {}, async release() {} },
+    pinWindowsPathForRead: async path => process.platform !== "win32" ? actual.pinWindowsPathForRead(path) : walked(path),
     pinWindowsPaths: paths => process.platform !== "win32"
       ? actual.pinWindowsPaths(paths) : paths.map(walked),
     readWindowsDacls: (paths, options) => process.platform !== "win32"

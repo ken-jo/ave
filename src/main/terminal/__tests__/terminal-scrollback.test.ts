@@ -333,6 +333,16 @@ describe("the file a tab's output is kept in", () => {
     if (size > TERMINAL_REPLAY_MAX_BYTES) await expect(store.read(TAB)).rejects.toThrow(/larger than a terminal's replay/u);
     else expect(await store.read(TAB)).toBe("y".repeat(size));
   });
+  it.runIf(process.platform === "win32")("lets the event loop run while the native walk reads kept output", async () => {
+    const file = join(aveHome, "terminal-snapshot.txt");
+    writeFileSync(file, "kept");
+    const pending = windowsKeptFileReader()(file);
+    // A synchronous helper completes before the first event-loop turn, even inside an async reader.
+    const first = await Promise.race([pending, new Promise<void>(resolve => setImmediate(resolve))]);
+    expect(first).toBeUndefined();
+    expect(await pending).toEqual(Buffer.from("kept"));
+  });
+
   it.runIf(process.platform === "win32")("keeps an unrelated native read failure distinct from an oversized replay", async () => {
     const failure: unknown = await windowsKeptFileReader()(join(aveHome, "invalid|target")).catch(error => error);
     expect(failure).toMatchObject({ status: 4, message: "Windows path facts helper failed (exit 4)" });

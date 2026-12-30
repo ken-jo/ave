@@ -625,6 +625,12 @@ export function withSharedWindowsPathFacts<T>(work: () => T): T {
   return process.platform === "win32" ? sharedPins.run(true, work) : work();
 }
 
+/** A scoped pin must still run under its owner's deadline, lifetime and identity checks. */
+export function hasWindowsPinScope(): boolean {
+  return scopedPins !== undefined || runtimePathFactsScoped || !!bootPathFacts.getStore()?.active
+    || sharedPins.getStore() === true || desktopRead !== undefined;
+}
+
 function isSharedPin(args: readonly string[]): boolean {
   return args[0] === "--pin" && sharedPins.getStore() === true;
 }

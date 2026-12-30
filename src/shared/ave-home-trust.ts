@@ -13,11 +13,11 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AtomicWriteTicket } from "../lib/atomic-file.js";
-import { AGENTS_DOC_NAME, assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
+import { AGENTS_DOC_NAME, assertAveHomeAuthorityEffect, assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsHomeInheritance, repairWindowsItemAccess, scanWindowsHomeInheritance, type AveHomeRefusalReason, type StaleHomeInheritance, type StaleHomeScan, type WindowsHomeInheritanceRepair } from "./ave-home.js";
 import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
-import { bindAveHomeAuthority, withAveHomeAuthorityLock } from "./ave-home-authority.js";
+import { withAveHomeAuthorityLock } from "./ave-home-authority.js";
 import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "./windows-paths/path-kind-errors.js";
 import { isPendingAgentsMdEdit } from "./agents-md-contract.js";
 
@@ -491,9 +491,11 @@ function persist(trust: ActiveTrust): void {
 }
 
 /** Refuse a write that the gate does not allow; return the key to record, or undefined when the path is outside the gate. */
-function admitWrite(path: string, action: string): { trust: ActiveTrust; key: string; kind: "file" | "entry" } | undefined {
+function admitWrite(path: string, action: string, directHome?: string): { trust: ActiveTrust; key: string; kind: "file" | "entry" } | undefined {
+  // The effect checks the root even for uncovered files. Only lexical key lookup separates it from the trust check.
+  if (directHome !== undefined) assertAveHomeAuthorityEffect(directHome, path);
   const gate = gateFor(path);
-  if (gate !== undefined) assertAveHomeRootWritable(gate.trust.home, path, action);
+  if (gate !== undefined && gate.trust.home !== directHome) assertAveHomeRootWritable(gate.trust.home, path, action);
   if (gate === undefined || gate.kind === "inside") {
     if (gate !== undefined && gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, action, gate.trust.unavailable);
     return undefined;
@@ -605,8 +607,8 @@ function guardWritePhase(path: string): void {
 }
 
 /** The atomic-file guard: every whole-file write of a covered input is admitted, staged and recorded. */
-function guardWrite(path: string, content: string | Uint8Array): AtomicWriteTicket | undefined {
-  const admitted = admitWrite(path, `change ${path}`);
+function guardWrite(path: string, content: string | Uint8Array, directHome?: string): AtomicWriteTicket | undefined {
+  const admitted = admitWrite(path, `change ${path}`, directHome);
   if (admitted === undefined) return undefined;
   return stage(admitted.trust, admitted.key, admitted.kind, admitted.kind === "entry" ? entryFileDigestOf(content) : sha256Hex(content));
 }
@@ -629,13 +631,13 @@ export function batchAveHomeInputWritesSync<T>(write: () => T): T {
 
 /** Record a write that does not go through the atomic-file helpers: `bytes` is exactly what `write` puts at `path`. */
 export function recordAveHomeInputWriteSync<T>(path: string, bytes: string | Uint8Array, write: () => T): T {
-  const admit = bindAveHomeAuthority(path);
-  admit();
-  const ticket = guardWrite(path, bytes);
+  const directHome = process.platform === "win32" ? aveHome() : undefined;
+  const ticket = guardWrite(path, bytes, directHome);
   if (ticket === undefined) return write();
   let result: T;
   try {
-    admit();
+    // Staging published the intent. Check the original root again before the input bytes land.
+    if (directHome !== undefined) assertAveHomeAuthorityEffect(directHome, path);
     result = write();
   }
   catch (error) { ticket.failed(); throw error; }
@@ -790,12 +792,25 @@ function windowsEvidence(home: string, inputs: readonly CoveredInput[], requireC
   if (process.platform !== "win32" || inputs.length === 0) return { withdrawn: new Map(), clean: true };
   const paths: string[] = [];
   const keys: string[] = [];
+  const duplicates = new Map<number, number>();
+  const parents = new Map<string, { index: number; children: { index: number; distance: number }[] }>();
   for (const input of inputs) {
+    const child = paths.length;
     paths.push(input.path);
     keys.push(input.key);
     // The directories between the home and the item too: an ACE granting another principal write on a parent lets it replace the item.
     const segments = homeSegments(home, input.path) ?? [];
-    for (let depth = 1; depth < segments.length; depth++) { paths.push(join(resolve(home), ...segments.slice(0, depth))); keys.push(input.key); }
+    for (let depth = 1; depth < segments.length; depth++) {
+      const path = join(resolve(home), ...segments.slice(0, depth));
+      let parent = parents.get(path);
+      if (!parent) {
+        parent = { index: paths.length, children: [] };
+        parents.set(path, parent);
+      } else duplicates.set(paths.length, parent.index);
+      parent.children.push({ index: child, distance: segments.length - depth });
+      paths.push(path);
+      keys.push(input.key);
+    }
     if (input.kind === "entry") {
       try {
         const item = lstatSync(input.path);
@@ -813,13 +828,44 @@ function windowsEvidence(home: string, inputs: readonly CoveredInput[], requireC
       }
     }
   }
+  const requested = duplicates.size ? paths.filter((_, index) => !duplicates.has(index)) : paths;
   let facts: readonly WindowsDaclFacts[];
-  try { facts = readWindowsDacls(paths, { batch: requireCompleteInventory }); }
+  try { facts = readWindowsDacls(requested, { batch: requireCompleteInventory }); }
   catch {
     return { withdrawn: new Map(), clean: false,
       readFailure: windowsPathKindHelperUnavailable(RESTART, "helper-unavailable") };
   }
-  return classifyWindowsHomeEvidence(facts, keys);
+  if (!duplicates.size) return classifyWindowsHomeEvidence(facts, keys);
+  if (facts.length !== requested.length) return { withdrawn: new Map(), clean: false };
+  const observed: WindowsDaclFacts[] = [];
+  let cursor = 0;
+  for (let index = 0; index < paths.length; index++) {
+    const first = duplicates.get(index);
+    const row = first === undefined ? facts[cursor++] : observed[first];
+    if (!row) return { withdrawn: new Map(), clean: false };
+    observed.push(row);
+  }
+  // Share a parent only within this inventory, and only if every retained walk saw the same object and ACL stamp.
+  for (const { index, children } of parents.values()) {
+    if (children.length < 2) continue;
+    const parent = observed[index];
+    if (parent?.exists && parent.directory && parent.dacl && parent.volumeSerial && parent.fileId && parent.changeTime && children.every(child => {
+      const item = observed[child.index];
+      const ancestor = item?.ancestors?.at(-child.distance);
+      return item?.exists && ancestor?.exists && ancestor.directory && ancestor.volumeSerial === parent.volumeSerial
+        && ancestor.fileId === parent.fileId && ancestor.changeTime === parent.changeTime
+        && item.currentUserSid === parent.currentUserSid;
+    })) continue;
+    // Drift invalidates bulk approval. Preserve withdrawals seen in either pass, even if the second read fails.
+    try {
+      const retry = readWindowsDacls(paths, { batch: requireCompleteInventory });
+      if (retry.length === keys.length) {
+        return { ...classifyWindowsHomeEvidence(observed.concat(retry), keys.concat(keys)), clean: false };
+      }
+    } catch { /* the first pass can still withdraw trust */ }
+    return { ...classifyWindowsHomeEvidence(observed, keys), clean: false };
+  }
+  return classifyWindowsHomeEvidence(observed, keys);
 }
 
 /**

@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { caseFoldForMatch, foldCanonicalPathSeparators } from "../../permissions/sensitive-paths.js";
 import { savedPanelTabs, type MainLayoutSnapshot } from "../../shared/main-layout.js";
 import { TERMINAL_REPLAY_MAX_BYTES } from "../../shared/terminal-session.js";
-import { admitWindowsReparse, readWindowsDacls, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
+import { admitWindowsReparse, readWindowsFileSnapshot, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import { openFeatureNamespace, replaceNamespaceFile, type FeatureNamespaceHandle } from "../storage/feature-namespace.js";
 
 /**
@@ -108,10 +108,10 @@ export type WindowsKeptFileFacts = (path: string) => WindowsDaclFacts | undefine
  * afterwards. It reads at most a terminal's replay and fails on a larger file. A link or any other reparse point, at the file or above it, is
  * refused rather than read.
  */
-export function windowsKeptFileReader(facts: WindowsKeptFileFacts = (path) => readWindowsDacls([path], { content: true })[0]): KeptFileReader {
+export function windowsKeptFileReader(facts: WindowsKeptFileFacts | typeof readWindowsFileSnapshot = readWindowsFileSnapshot): KeptFileReader {
   return async (path) => {
     let row: WindowsDaclFacts | undefined;
-    try { row = facts(path); }
+    try { row = await facts(path); }
     catch (error) {
       if (error instanceof Error && "code" in error && error.code === "EFBIG") {
         throw new Error("kept terminal output is larger than a terminal's replay", { cause: error });

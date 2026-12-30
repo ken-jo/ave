@@ -7,7 +7,7 @@ import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-paths/path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
 import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, isWindowsDaclAccessFlag } from "./windows-paths/protocol.js";
-import { readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
+import { hasWindowsPinScope, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { isWindowsHelperReplyOverflow } from "./windows-paths/path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -527,29 +527,44 @@ export function readWindowsDacls(paths: readonly string[], options: {
   ], options.batch, options.onSpawnTiming) as WindowsDaclFacts[];
 }
 
+/** Policy readers always require the parent descriptor from the same walk. */
+export function readWindowsDaclSnapshot(path: string, deadlineMs: number = TOOL_TIMEOUT_POLICY.windowsAclRequestMs): Promise<WindowsDaclFacts> {
+  return readPathSnapshot(path, "--dacl", ["--parent", "--content"], deadlineMs);
+}
+
+export function readWindowsFileSnapshot(path: string): Promise<WindowsDaclFacts> {
+  return readPathSnapshot(path, "--dacl", ["--content"], TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+}
+
+/** Preserve existing session ownership, but never block on a standalone process for an async inventory read. */
+export async function pinWindowsPathForRead(path: string): Promise<WindowsPathFacts> {
+  if (hasWindowsPinScope()) return pinWindowsPaths([path])[0]!;
+  return readPathSnapshot(path, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+}
+
 /**
- * `readWindowsDacls([path], { parent: true, content: true })` off the main thread. The locked, pin-checked helper is spawned directly, so its
- * stdout is the snapshot; `--dacl` starts no children, so killing it ends the whole tree. At the deadline it is killed and the read rejects
+ * The pinned helper has no children. On expiry it is killed and the read rejects
  * with ETIMEDOUT whether or not it ever exits, and later output is ignored.
  */
-export async function readWindowsDaclSnapshot(path: string, deadlineMs: number = TOOL_TIMEOUT_POLICY.windowsAclRequestMs): Promise<WindowsDaclFacts> {
+function readPathSnapshot(path: string, mode: "--dacl", flags: readonly string[], deadlineMs: number): Promise<WindowsDaclFacts>;
+function readPathSnapshot(path: string, mode: "--pin", flags: readonly [], deadlineMs: number): Promise<WindowsPathFacts>;
+async function readPathSnapshot(path: string, mode: "--dacl" | "--pin", flags: readonly string[], deadlineMs: number): Promise<WindowsPathFacts> {
   assertWindowsNativeHost();
   if (!isAbsolute(path)) throw new Error("Windows path facts require absolute paths");
-  const flags = ["--parent", "--content"];
-  const args = ["--dacl", ...flags, path];
+  const args = [mode, ...flags, path];
   const deadline = new AbortController();
   const expireSnapshot = () => deadline.abort(windowsPathKindHelperUnavailable(
     `Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT"));
   const timer = setTimeout(expireSnapshot, deadlineMs);
   try {
     const decode = (status: number | null, bytes: Buffer) => {
-      if (status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
+      if (mode === "--dacl" && status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
       if (status !== 0) throw Object.assign(new Error(status === null ? "Windows path facts helper failed" : `Windows path facts helper failed (exit ${status})`), { status });
-      const [row] = decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), 1, "--dacl", flags) as WindowsDaclFacts[];
+      const [row] = decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), 1, mode, flags);
       if (row === undefined) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
       return row;
     };
-    const oneShot = (helper: string) => new Promise<WindowsDaclFacts>((resolve, reject) => {
+    const oneShot = (helper: string) => new Promise<WindowsPathFacts>((resolve, reject) => {
       const child = spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const chunks: Buffer[] = [];
       let received = 0;
@@ -574,6 +589,7 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
         else chunks.push(chunk);
       });
       events.once("close", (status: number | null) => {
+        if (settled) return;
         try {
           const row = decode(status, Buffer.concat(chunks, received));
           if (finish(false)) resolve(row);
@@ -588,6 +604,10 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
       }
       return oneShot(helper);
     }, deadline.signal);
+  } catch (error) {
+    const code = helperLaunchFailureCode(error);
+    if (code !== undefined) throw windowsPathKindHelperUnavailable(`Windows path facts helper could not start (${code})`, code);
+    throw error;
   } finally {
     clearTimeout(timer);
   }

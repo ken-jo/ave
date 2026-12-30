@@ -154,6 +154,7 @@ vi.mock("../../../shared/windows-path-facts.js", async original => {
   }
   return {
     ...actual,
+    pinWindowsPathForRead: async (path: string) => ({ ...fact(path), ancestors: [fact(DRIVE)] }),
     pinWindowsPaths: (paths: string[]) => paths.map(path => ({ ...fact(path), ancestors: [fact(DRIVE)] })),
   };
 });

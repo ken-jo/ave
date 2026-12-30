@@ -10,7 +10,7 @@ import { isWindowsPathKindHelperUnavailable } from "../../main/windows-paths/pat
 import { ALIASES, UNPROVEN } from "../../__tests__/support/windows-device-spellings.js";
 import { localDriveAlias, isWindowsNetworkOrDevicePath } from "../windows-paths/spelling.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
-import { admitWindowsReparse, decodeWindowsPathFacts, isOwnerOnlyDacl, leadingWindowsDenies, mapWindowsGenericRights, pinWindowsPaths, readWindowsDacls, readWindowsFileDacls, windowsObjectKey, windowsOwnerRules, windowsPathKey, type WindowsDacl, type WindowsPathFacts } from "../windows-path-facts.js";
+import { admitWindowsReparse, decodeWindowsPathFacts, isOwnerOnlyDacl, leadingWindowsDenies, mapWindowsGenericRights, pinWindowsPathForRead, pinWindowsPaths, readWindowsDacls, readWindowsFileDacls, windowsObjectKey, windowsOwnerRules, windowsPathKey, type WindowsDacl, type WindowsPathFacts } from "../windows-path-facts.js";
 
 vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
@@ -189,6 +189,18 @@ describe.runIf(process.platform === "win32")("Windows path facts native boundary
     symlinkSync(join(fixture, "directory"), join(fixture, "junction"), "junction");
   });
   afterAll(() => { if (fixture) { removeLinksUnder(fixture); rmSync(fixture, { recursive: true, force: true }); } });
+
+  it("keeps independent inventory walks off the event loop and refuses a junction in either walk", async () => {
+    const paths = [join(fixture, "directory"), join(fixture, "junction", "file")];
+    const pending = Promise.all(paths.map(pinWindowsPathForRead));
+    const first = await Promise.race([pending, new Promise<void>(resolve => setImmediate(resolve))]);
+    expect(first).toBeUndefined();
+    const rows = await pending;
+    expect(rows.map(row => admitWindowsReparse(row))).toEqual([true, false]);
+    const sync = pinWindowsPaths(paths);
+    expect(rows.map(row => row.fileId)).toEqual(sync.map(row => row.fileId));
+    expect(rows.map(row => row.ancestors.map(a => a.reparseTag))).toEqual(sync.map(row => row.ancestors.map(a => a.reparseTag)));
+  });
 
   it("proves Node dev and ino use the legacy serial and file index for files and directories", () => {
     for (const path of [join(fixture, "directory"), join(fixture, "directory", "file")]) {
