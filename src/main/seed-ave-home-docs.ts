@@ -4,6 +4,7 @@ import {
   readdirSync,
 } from "node:fs";
 import { basename, join, dirname, parse as parsePath } from "node:path";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
 import { getAveAppVersion } from "../shared/app-version.js";
@@ -120,11 +121,14 @@ export async function seedAveHomeDocs(): Promise<SeededAveHomeDocs> {
     ? await writeAgentsMdSnapshot(target, prepared.snapshot, prepared.next)
     : prepared;
   agentsRefreshStatus = result.agentsRefreshStatus = refresh === "written" ? null : refresh;
-  batchAveHomeInputWritesSync(() => {
-    seedDir(home, "agents", result, { upgradePolicy: "seed-only" });
-    seedDir(home, "skills", result, { upgradePolicy: "marker" });
-    seedDir(home, "prompts", result, { upgradePolicy: "marker" });
-  });
+  // Finish each trust batch before giving the host a turn. Never suspend an atomic write.
+  for (const subdir of ["agents", ...UPGRADE_MARKER_DOC_DIRS]) {
+    const before = result.seeded.length + result.upgraded.length;
+    batchAveHomeInputWritesSync(() => {
+      seedDir(home, subdir, result, { upgradePolicy: subdir === "agents" ? "seed-only" : "marker" });
+    });
+    if (result.seeded.length + result.upgraded.length > before) await yieldToHost();
+  }
   return result;
 }
 

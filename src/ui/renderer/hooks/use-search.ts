@@ -1,5 +1,5 @@
 import { refusedFromAfar } from "../utils/main-window-role.js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import {
   DEFAULT_PROCESSING_DISPLAY_LEVEL,
@@ -10,6 +10,19 @@ import { searchBlockEnd, transcriptFinder, type ToolExcerpts } from "../state/tr
 import { matchesShortcut } from "./use-shortcuts.js";
 
 const EMPTY_ENTRIES: ChatEntry[] = [];
+const NOOP_UNSUBSCRIBE = () => {};
+
+/** Lazy transcript subscription so window search only wakes on streamed deltas while a query is active. */
+export interface TranscriptEntriesSource {
+  subscribe: (listener: () => void) => () => void;
+  read: () => readonly ChatEntry[];
+}
+
+function isEntriesSource(
+  value: readonly ChatEntry[] | TranscriptEntriesSource,
+): value is TranscriptEntriesSource {
+  return !Array.isArray(value);
+}
 
 interface SearchVisibility {
   processingDisplayLevel?: ProcessingDisplayLevel;
@@ -75,11 +88,27 @@ function useSearchPages(
 
 /** Unified search hook. Owns: Ctrl/Cmd+F open state, query + case toggle, current-conversation match index list, and
  * navigation callbacks. Global keydown listener registers on mount / cleans up on unmount. */
-export function useSearch(entries: ChatEntry[], visibility: SearchVisibility = {}) {
+export function useSearch(
+  entriesOrSource: readonly ChatEntry[] | TranscriptEntriesSource,
+  visibility: SearchVisibility = {},
+) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [matchIdx, setMatchIdx] = useState(0);
+
+  const source = isEntriesSource(entriesOrSource) ? entriesOrSource : null;
+  const activeSource = source !== null && query.length > 0 ? source : null;
+  const subscribeEntries = useCallback(
+    (listener: () => void) => (activeSource ? activeSource.subscribe(listener) : NOOP_UNSUBSCRIBE),
+    [activeSource],
+  );
+  const readEntries = useCallback(
+    () => (activeSource ? activeSource.read() : EMPTY_ENTRIES),
+    [activeSource],
+  );
+  const subscribedEntries = useSyncExternalStore(subscribeEntries, readEntries, readEntries);
+  const entries = isEntriesSource(entriesOrSource) ? subscribedEntries : entriesOrSource;
 
   // The search key (⌘F / Ctrl+F by default) opens the unified search surface.
   useEffect(() => {
@@ -94,7 +123,7 @@ export function useSearch(entries: ChatEntry[], visibility: SearchVisibility = {
   }, []);
 
   const [extended, setExtended] = useState(false);
-  const { matches, matchSet, progress, excerpts } = useSearchPages(entries, query, caseSensitive, extended, visibility);
+  const { matches, matchSet, progress, excerpts } = useSearchPages(entries as ChatEntry[], query, caseSensitive, extended, visibility);
   const matchCount = matches.length;
   const toggleExtended = useCallback(() => {
     setExtended(value => !value);
@@ -143,6 +172,7 @@ export function useSearch(entries: ChatEntry[], visibility: SearchVisibility = {
     open,
     query,
     caseSensitive,
+    entries,
     matches,
     matchSet,
     excerpts,

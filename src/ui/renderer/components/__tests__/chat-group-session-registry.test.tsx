@@ -5,6 +5,7 @@ import type { SessionProjectSummary } from "../../hooks/use-sessions.js";
 import {
   ChatGroupSessionRegistry,
   useChatGroupSession,
+  useChatGroupSessionMetadata,
   useRegisterChatGroupSession,
   useTileSessions,
   type ChatGroupSessionHandle,
@@ -171,6 +172,55 @@ describe("useChatGroupSession", () => {
     const other = renderHook(() => useChatGroupSession(registry, "group-2"));
 
     expect(other.result.current.streaming).toBe(false);
+  });
+});
+
+describe("useChatGroupSessionMetadata — streamed transcript updates do not wake window chrome", () => {
+  it("keeps metadata snapshot stable and skips re-renders while only entries stream", () => {
+    const registry = new ChatGroupSessionRegistry();
+    const appendSystemEntry = vi.fn();
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useChatGroupSessionMetadata(registry, "main");
+    });
+
+    const initial = { ...handleFor(true, [{ kind: "assistant", text: "a", streaming: true }]), currentSessionId: "s-1", appendSystemEntry };
+    act(() => registry.publish("main", initial));
+    let fullRenders = 0;
+    renderHook(() => {
+      fullRenders++;
+      return useChatGroupSession(registry, "main");
+    });
+    const fullAfterStart = fullRenders;
+    const snapshotAfterStart = result.current;
+    const rendersAfterStart = renders;
+    expect(snapshotAfterStart.streaming).toBe(true);
+    expect(snapshotAfterStart.currentSessionId).toBe("s-1");
+
+    const latestAppend = vi.fn();
+    for (let i = 1; i <= 25; i++) {
+      act(() => registry.publish("main", {
+        ...initial,
+        appendSystemEntry: latestAppend,
+        entries: [{ kind: "assistant", text: "a".repeat(i + 1), streaming: true }],
+      }));
+    }
+    expect(fullRenders - fullAfterStart).toBe(25);
+
+    expect(renders).toBe(rendersAfterStart);
+    expect(result.current).toBe(snapshotAfterStart);
+    result.current.appendSystemEntry("notice");
+    expect(latestAppend).toHaveBeenCalledWith("notice");
+    expect(registry.read("main")?.entries).toEqual([{ kind: "assistant", text: "a".repeat(26), streaming: true }]);
+
+    act(() => registry.publish("main", { ...initial, streaming: false, entries: [{ kind: "assistant", text: "done", streaming: false }] }));
+    expect(renders).toBe(rendersAfterStart + 1);
+    expect(result.current.streaming).toBe(false);
+
+    act(() => registry.retract("main"));
+    expect(result.current.currentSessionId).toBe("");
+    expect(registry.readEntries("main")).toEqual([]);
   });
 });
 

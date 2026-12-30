@@ -37,7 +37,7 @@ import { UnifiedSearchPanel } from "./components/UnifiedSearchPanel.js";
 import { McpAppPanelContent } from "./components/McpAppPanelContent.js";
 import { setConversationTaken } from "./state/refused-conversation-drafts.js";
 import { ChatGroupSession, type CreatedChat, type ChatGroupEnvironment, type HeldConversation } from "./components/ChatGroupSession.js";
-import { ChatGroupSessionRegistry, useChatGroupSession, useTileSessions, tileHoldingSession, pruneGroupRequests, overlayCardTile, pendingAnswers as selectPendingAnswers, workingSessionIds as selectWorkingSessionIds, type OverlayCardPlacement, type NewChatOpening } from "./components/chat-group-session-registry.js";
+import { ChatGroupSessionRegistry, useChatGroupSessionMetadata, useTileSessions, tileHoldingSession, pruneGroupRequests, overlayCardTile, pendingAnswers as selectPendingAnswers, workingSessionIds as selectWorkingSessionIds, type OverlayCardPlacement, type NewChatOpening } from "./components/chat-group-session-registry.js";
 import { leafIds } from "./components/pane-tree.js";
 import type { ChatEntry } from "../../lib/chat-stream-state.js";
 // One mounted singleton per away display mode; empty slots render nothing.
@@ -138,7 +138,7 @@ import { workBoardApprovalMatchesProject } from "./components/work-board/use-boa
 import { ApprovalSurfaceProvider, useApproval, type ApprovalSurfaceContextValue } from "./hooks/use-approval.js";
 import { usePermissionSignals } from "./hooks/use-permission-signals.js";
 import { useApprovalSentence } from "./hooks/use-approval-sentence.js";
-import { useSearch } from "./hooks/use-search.js";
+import { useSearch, type TranscriptEntriesSource } from "./hooks/use-search.js";
 import { useStarred } from "./hooks/use-starred.js";
 import { useMarketplaceUpdates } from "./hooks/use-marketplace-updates.js";
 import { useMarketplaceAnnouncements } from "./hooks/use-marketplace-announcements.js";
@@ -344,19 +344,27 @@ export function App() {
 
   /** Window controls address the focused tile, including search, streaming status and tour prefills. */
   // Split along the longer pixel dimension; tree fractions alone cannot identify it.
-  const focusedSession = useChatGroupSession(chatGroupSessions, chatGroups.focusedId);
+  const focusedSession = useChatGroupSessionMetadata(chatGroupSessions, chatGroups.focusedId);
   const tileSessions = useTileSessions(chatGroupSessions);
-  const { entries, streaming, currentSessionId, currentSessionProject } = focusedSession;
+  const { streaming, currentSessionId, currentSessionProject } = focusedSession;
   const settings = useSettings(api);
+  const focusedEntriesSource = useMemo<TranscriptEntriesSource>(
+    () => ({
+      subscribe: (listener) => chatGroupSessions.subscribe(chatGroups.focusedId, listener),
+      read: () => chatGroupSessions.readEntries(chatGroups.focusedId),
+    }),
+    [chatGroupSessions, chatGroups.focusedId],
+  );
 
   const {
     open: searchOpen, query: searchQuery, caseSensitive: searchCase,
     extended: searchExtended, toggleExtended: toggleSearchExtended, progress: searchProgress,
+    entries: searchEntries,
     matches: searchMatches, matchSet: searchMatchSet, excerpts: searchExcerpts, matchIdx: searchIdx, highlight: searchHighlight,
     changeQuery: searchChangeQuery, toggleCase: searchToggleCase,
     openOverlay: searchOpenOverlay, toggleOverlay: searchToggleOverlay, closeOverlay: searchCloseOverlay,
     nextMatch: searchNext, prevMatch: searchPrev, jumpToMatch: searchJumpToMatch,
-  } = useSearch(entries as unknown as ChatEntry[], {
+  } = useSearch(focusedEntriesSource, {
     processingDisplayLevel: settings.processingDisplayLevel,
     streaming,
   });
@@ -3231,7 +3239,7 @@ export function App() {
                       open={searchOpen}
                       query={searchQuery}
                       caseSensitive={searchCase}
-                      entries={entries as ChatEntry[]}
+                      entries={searchEntries as ChatEntry[]}
                       conversationMatches={searchMatches}
                       toolExcerpts={searchExcerpts}
                       currentConversationMatch={searchIdx}

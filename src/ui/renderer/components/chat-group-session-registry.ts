@@ -20,6 +20,7 @@ export interface SideChatSurface {
 }
 
 const NO_SESSION_IDS: ReadonlySet<string> = new Set();
+const NO_ENTRIES: readonly ChatEntry[] = Object.freeze([]);
 
 /** Window conversation controls resolve through the focused group registry; conversation-local operations stay in their
  * tiles. */
@@ -139,6 +140,9 @@ export interface ChatGroupSessionHandle {
   ) => Promise<boolean>;
 }
 
+/** Non-transcript tile state and forwarding callbacks for window controls that should not re-render per streamed token. */
+export type ChatGroupSessionMetadata = Omit<ChatGroupSessionHandle, "entries">;
+
 type Listener = () => void;
 
 /**
@@ -149,7 +153,7 @@ type Listener = () => void;
  * rather than stuck disabled.
  */
 const EMPTY_CHAT_GROUP_SESSION: ChatGroupSessionHandle = Object.freeze({
-  entries: [] as readonly ChatEntry[],
+  entries: NO_ENTRIES,
   streaming: false,
   askQuestions: [] as readonly AskUserQuestionRequest[],
   childSessionIds: NO_SESSION_IDS,
@@ -471,7 +475,7 @@ export class ChatGroupSessionRegistry {
   private readonly latest = new Map<string, ChatGroupSessionHandle>();
   /** What readers see. Replaced only when the DATA changes, so it is a stable snapshot in the sense useSyncExternalStore
    * requires. */
-  private readonly snapshots = new Map<string, ChatGroupSessionHandle>();
+  private readonly snapshots = new Map<string, { metadata: ChatGroupSessionMetadata; full: ChatGroupSessionHandle }>();
   private readonly listeners = new Map<string, Set<Listener>>();
   private tiles: readonly TileSession[] = Object.freeze([]);
   private readonly tileListeners = new Set<Listener>();
@@ -486,8 +490,8 @@ export class ChatGroupSessionRegistry {
     // through `latest`, so their identity is not something a reader can see,
     // and comparing it would put the loop back for any caller that forgot to
     // memoize one of them.
-    const unchanged = previous !== undefined
-      && previous.entries === handle.entries
+    const snapshot = this.snapshots.get(chatGroupId);
+    const metadataUnchanged = snapshot !== undefined && previous !== undefined
       && previous.streaming === handle.streaming
       && previous.currentSessionId === handle.currentSessionId
       && previous.hidden === handle.hidden
@@ -495,12 +499,13 @@ export class ChatGroupSessionRegistry {
       && previous.askQuestions === handle.askQuestions
       && previous.childSessionIds === handle.childSessionIds
       && previous.sideChat === handle.sideChat
-      && previous.currentSessionProject === handle.currentSessionProject
-      && this.snapshots.has(chatGroupId);
-    if (unchanged) return;
+      && previous.currentSessionProject === handle.currentSessionProject;
+    if (metadataUnchanged && previous.entries === handle.entries) return;
 
-    this.snapshots.set(chatGroupId, this.snapshot(chatGroupId, handle));
-    this.refreshTiles();
+    // Entry-only publishes keep the window snapshot and tile list stable.
+    const metadata = metadataUnchanged ? snapshot.metadata : this.metadataSnapshot(chatGroupId, handle);
+    this.snapshots.set(chatGroupId, { metadata, full: Object.freeze({ ...metadata, entries: handle.entries }) });
+    if (!metadataUnchanged) this.refreshTiles();
     this.wake(chatGroupId);
   }
 
@@ -525,7 +530,7 @@ export class ChatGroupSessionRegistry {
   // A transcript changes with every token; the tile list must not. It is rebuilt only when a field it carries changed, so a
   // subscriber keyed on its identity re-renders on session and streaming edges, not on tokens.
   private refreshTiles(): void {
-    const next = [...this.snapshots].map(([chatGroupId, handle]) => ({
+    const next = [...this.snapshots].map(([chatGroupId, { metadata: handle }]) => ({
       chatGroupId,
       sessionId: handle.currentSessionId,
       streaming: handle.streaming,
@@ -552,7 +557,15 @@ export class ChatGroupSessionRegistry {
   }
 
   read(chatGroupId: string): ChatGroupSessionHandle | null {
-    return this.snapshots.get(chatGroupId) ?? null;
+    return this.snapshots.get(chatGroupId)?.full ?? null;
+  }
+
+  readMetadata(chatGroupId: string): ChatGroupSessionMetadata | null {
+    return this.snapshots.get(chatGroupId)?.metadata ?? null;
+  }
+
+  readEntries(chatGroupId: string): readonly ChatEntry[] {
+    return this.read(chatGroupId)?.entries ?? NO_ENTRIES;
   }
 
   subscribe(chatGroupId: string, listener: Listener): () => void {
@@ -568,12 +581,11 @@ export class ChatGroupSessionRegistry {
     };
   }
 
-  /** A frozen view of the data, with every call forwarded to whatever the tile published most recently. A reader can hold
-   * this across renders and still never call into a stale closure. */
-  private snapshot(chatGroupId: string, handle: ChatGroupSessionHandle): ChatGroupSessionHandle {
+  /** A frozen view of non-transcript metadata, with every call forwarded to whatever the tile published most recently.
+   * A reader can hold this across renders and still never call into a stale closure. */
+  private metadataSnapshot(chatGroupId: string, handle: ChatGroupSessionHandle): ChatGroupSessionMetadata {
     const live = () => this.latest.get(chatGroupId);
     return Object.freeze({
-      entries: handle.entries,
       streaming: handle.streaming,
       askQuestions: handle.askQuestions,
       childSessionIds: handle.childSessionIds,
@@ -647,6 +659,19 @@ export function useChatGroupSession(
     [registry, chatGroupId],
   );
   const read = useCallback(() => registry.read(chatGroupId), [registry, chatGroupId]);
+  return useSyncExternalStore(subscribe, read, read) ?? EMPTY_CHAT_GROUP_SESSION;
+}
+
+/** The focused tile's non-transcript metadata so streamed tokens do not wake window chrome and sibling panes. */
+export function useChatGroupSessionMetadata(
+  registry: ChatGroupSessionRegistry,
+  chatGroupId: string,
+): ChatGroupSessionMetadata {
+  const subscribe = useCallback(
+    (listener: Listener) => registry.subscribe(chatGroupId, listener),
+    [registry, chatGroupId],
+  );
+  const read = useCallback(() => registry.readMetadata(chatGroupId), [registry, chatGroupId]);
   return useSyncExternalStore(subscribe, read, read) ?? EMPTY_CHAT_GROUP_SESSION;
 }
 

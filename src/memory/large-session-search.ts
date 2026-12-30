@@ -10,6 +10,7 @@ import { historyRevision } from "./session-history-page.js";
 import { checkVersion } from "./session-jsonl.js";
 import type { Checkpoint, SessionMetadata, SessionSearchEntry } from "./session-repository.js";
 import { isScheduleRunRecord } from "./session-scan.js";
+import { sessionSearchExcerpt } from "./session-search-excerpt.js";
 
 type Archive = Pick<Checkpoint, "archivedHistory" | "compactNum">;
 
@@ -120,12 +121,7 @@ async function snippet(path: string, sessionId: string, request: HistorySearch, 
     if (offset < 0) return true;
     checkVersion(version, regularTranscript(path));
     firstPossible = start;
-    const left = Math.max(0, offset - 80);
-    const right = Math.min(text.length, offset + Math.min(needle.length, 320) + 80);
-    // A sliced string can pin a whole multi-MiB tool result until every
-    // session finishes searching. Copy the visible code units, even lone surrogates.
-    const excerpt = Buffer.from(text.slice(left, right), "utf16le").toString("utf16le");
-    match = `${left ? "…" : ""}${excerpt}${right < text.length ? "…" : ""}`;
+    match = sessionSearchExcerpt(text, offset, Math.min(needle.length, 320), 80);
     return false;
   }, request.signal, undefined, from);
   if (copy) {

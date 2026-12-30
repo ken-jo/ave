@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { usePrefersReducedMotion } from "../../../ui/renderer/hooks/use-prefers-reduced-motion.js";
+import { usePrefersReducedMotion } from "./use-prefers-reduced-motion.js";
 import { isMotionReady } from "./motion-ready.js";
 import { MOTION_EASE, MOTION_MS, timing } from "./motion-tokens.js";
 
