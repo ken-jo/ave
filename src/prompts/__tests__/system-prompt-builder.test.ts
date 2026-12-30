@@ -9,6 +9,7 @@ import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
 import { budgetTokens } from "../../shared/token-estimate.js";
+import { MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
 
 describe("secret exposure guidance", () => {
@@ -605,6 +606,7 @@ describe("SystemPromptBuilder — session_tasks batching guidance (TPM round-cou
   it("keeps the tool-use strategy to call rules and points at tool descriptions for per-tool detail", () => {
     const prompt = makeSystemPromptBuilder().build();
     expect(prompt).toContain("### 도구 호출");
+    expect(prompt).toContain(`메시지당 도구 호출은 최대 ${MAX_TOOL_CALLS_PER_ROUND}개입니다`);
     expect(prompt).toContain("서로 의존하지 않는 도구는 한 메시지에서 함께 호출하고");
     expect(prompt).toContain("충분한 정보가 모이면 도구 호출을 멈추고 답하세요");
     expect(prompt).toContain("<ave-agents-context>, <ave-memory-index>, <ave-user-memory> 에 답이 있으면");
@@ -646,6 +648,7 @@ describe("SystemPromptBuilder — tool-use and output rules (en)", () => {
     setLocale("en");
     const prompt = makeSystemPromptBuilder().build();
     expect(prompt).toContain("### Calling tools");
+    expect(prompt).toContain(`At most ${MAX_TOOL_CALLS_PER_ROUND} tool calls per message`);
     expect(prompt).toContain("Call tools that do not depend on each other together in one message");
     expect(prompt).toContain("Once you have enough information, stop calling tools and answer.");
     expect(prompt).toContain("<ave-agents-context>, <ave-memory-index>, or <ave-user-memory>");

@@ -7,6 +7,7 @@ import type { SkillCatalogEntry } from "../main/skill-store.js";
 import type { ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
 import { stripAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { budgetTokens } from "../shared/token-estimate.js";
+import { MAX_TOOL_CALLS_PER_ROUND } from "../shared/subagent-policy.js";
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { stagedOriginForSource } from "../shared/staged-origins.js";
@@ -699,6 +700,7 @@ export class SystemPromptBuilder {
       name: "Tool Use Strategy",
       refresh: "static",
       build: () => t("be_systemPromptBuilder.toolUseStrategy", {
+        maxCalls: String(MAX_TOOL_CALLS_PER_ROUND),
         choices: t(execTurnRequested(process.argv) ? "be_systemPromptBuilder.choicesUnanswered" : "be_systemPromptBuilder.choicesAsked"),
       }),
     });
