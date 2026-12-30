@@ -27,13 +27,6 @@ import {
   wrapLanguageModel,
   type ModelMessage,
 } from "ai";
-import { createAnthropic } from "@ai-sdk/anthropic";
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
-import { createVertex } from "@ai-sdk/google-vertex";
-import { createOpenAI } from "@ai-sdk/openai";
-import { createAzure } from "@ai-sdk/azure";
-import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { createTypeSafeAi } from "@ai-sdk/typesafe-ai";
 import { Experimental_DecisionLanguageModel } from "@ai-sdk/provider-utils/experimental-decision";
 import type {
   GenericMessage,
@@ -434,9 +427,10 @@ export class VercelUnifiedProvider implements LLMProvider {
       request.model, resolveReasoningSupport({ vendor: slot, model: request.model, catalogModel: request.catalogModel, baseUrl }), baseUrl,
     );
     let served: ServedRouteEvidence | undefined;
-    const model = this.resolveModel(request.model, responses, (address) => {
+    const model = await this.resolveModel(request.model, responses, (address) => {
       served = servedRouteEvidence(slot, baseUrl?.trim() || undefined, sdkBaseUrl(slot, baseUrl), address);
     });
+    request.abortSignal.throwIfAborted();
     // Held to the least reasoning the catalog allows for this model (`planStructuredReasoning`).
     const reasoning = request.reasoningEffort === undefined
       ? undefined
@@ -590,7 +584,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       let servedRoute: ServedRouteEvidence | undefined;
       const configuredBaseUrl = baseUrl?.trim() || undefined;
       const dispatchBaseUrl = sdkBaseUrl(slot, baseUrl);
-      const model = this.resolveModel(
+      const model = await this.resolveModel(
         params.model,
         useOpenAIResponsesAliases,
         (address) => { servedRoute = servedRouteEvidence(this.vendor, configuredBaseUrl, dispatchBaseUrl, address); },
@@ -600,6 +594,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           : undefined,
         params.onRequestControls,
       );
+      if (params.abortSignal?.aborted) return;
       leaveOpenedStreamErrorsToChain(model);
       const reasoningEffort = reasoningPlan?.kind === "openai-effort" ? reasoningPlan.effort : undefined;
       const useReasoning = params.enableThinking === true && reasoningEffort !== undefined;
@@ -904,13 +899,14 @@ export class VercelUnifiedProvider implements LLMProvider {
     return gateModelFetch(this.customFetch, () => this.extras.getRetiredModelId(modelId));
   }
 
-  embeddingModel(modelId: string) {
+  async embeddingModel(modelId: string) {
     const slot = this.protocolVendor();
     const baseURL = this.providerMetadata?.baseUrl ?? this.baseUrl;
     if (!this.customFetch) throw new Error('Embedding transport is required');
     assertCredentialedBaseUrlUsesHttps(slot, baseURL, this.apiKey, this.customFetch);
     const embeddingFetch = this.wireFetch(modelId);
     if (slot === "openai") {
+      const { createOpenAI } = await import("@ai-sdk/openai");
       return createOpenAI({
         apiKey: this.apiKey,
         baseURL: baseURL || undefined,
@@ -918,6 +914,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       }).embeddingModel(modelId);
     }
     if (slot === "gemini") {
+      const { createGoogleGenerativeAI } = await import("@ai-sdk/google");
       return createGoogleGenerativeAI({
         apiKey: this.apiKey,
         baseURL: baseURL || undefined,
@@ -925,6 +922,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       }).embeddingModel(modelId);
     }
     if (slot === "azure-foundry" && baseURL) {
+      const { createAzure } = await import("@ai-sdk/azure");
       return createAzure({
         apiKey: this.apiKey,
         baseURL: normalizeAzureFoundryBaseURL(baseURL),
@@ -932,6 +930,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       }).embeddingModel(modelId);
     }
     if (isOpenAICompatibleVendor(slot) && baseURL) {
+      const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
       return createOpenAICompatible({
         apiKey: this.apiKey,
         baseURL,
@@ -944,9 +943,9 @@ export class VercelUnifiedProvider implements LLMProvider {
 
   /** A model that answers typed questions: this route's decision endpoint, or its chat model as the judge.
    * Undefined when the route has no such endpoint. */
-  decisionModel(
+  async decisionModel(
     modelId: string, wire: DecisionWire, onUsage: DecisionUsageListener, facts: JudgeModelFacts,
-  ): DecisionEndpoint | undefined {
+  ): Promise<DecisionEndpoint | undefined> {
     const slot = this.protocolVendor();
     const baseURL = slot === "vertex-ai" ? undefined : this.providerMetadata?.baseUrl ?? this.baseUrl;
     if (wire === "chat") {
@@ -960,7 +959,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       const leavesReasoningOpen = writesNone && facts.reasoningCanBeOff === false;
       // Read below the judge, which drops the usage of an answer it cannot use.
       const judge = wrapLanguageModel({
-        model: this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),
+        model: await this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),
         middleware: {
           transformParams: async ({ params }) => leavesReasoningOpen ? { ...params, reasoning: undefined } : params,
           wrapGenerate: async ({ doGenerate }) => {
@@ -975,6 +974,7 @@ export class VercelUnifiedProvider implements LLMProvider {
     assertCredentialedBaseUrlUsesHttps(slot, baseURL, this.apiKey, this.customFetch);
     const decisionFetch = this.wireFetch(modelId);
     if (wire === "openai-decisions" && slot === "openai") {
+      const { createOpenAI } = await import("@ai-sdk/openai");
       return reportDecisionUsage(createOpenAI({
         apiKey: this.apiKey,
         baseURL: baseURL || undefined,
@@ -983,6 +983,7 @@ export class VercelUnifiedProvider implements LLMProvider {
     }
     const systemOneBaseUrl = baseURL?.trim().replace(/\/+$/u, "");
     if (wire === "systemone" && isOpenAICompatibleVendor(this.vendorSlot) && systemOneBaseUrl?.endsWith("/v1")) {
+      const { createTypeSafeAi } = await import("@ai-sdk/typesafe-ai");
       return reportDecisionUsage(createTypeSafeAi({
         // A string, even an empty one, keeps the SDK from reading a key out of the environment.
         apiKey: this.apiKey,
@@ -995,7 +996,7 @@ export class VercelUnifiedProvider implements LLMProvider {
     return undefined;
   }
 
-  private resolveModel(
+  private async resolveModel(
     modelId: string,
     openAIResponsesWire: boolean,
     onServedRequest: (servedAddress: string | undefined) => void,
@@ -1018,6 +1019,7 @@ export class VercelUnifiedProvider implements LLMProvider {
     if (slot === "claude") {
       const nativeFetch = onRequestControls ? observeRequestControls(observedFetch, onRequestControls) : observedFetch;
       const fetchImpl = outputProjection ? projectNativeOutput(nativeFetch, outputProjection) : nativeFetch;
+      const { createAnthropic } = await import("@ai-sdk/anthropic");
       const anthropic = createAnthropic({
         apiKey: this.apiKey,
         baseURL: this.baseUrl || undefined,
@@ -1027,6 +1029,7 @@ export class VercelUnifiedProvider implements LLMProvider {
     }
 
     if (slot === "gemini") {
+      const { createGoogleGenerativeAI } = await import("@ai-sdk/google");
       const google = createGoogleGenerativeAI({
         apiKey: this.apiKey,
         baseURL: this.baseUrl || undefined,
@@ -1036,6 +1039,7 @@ export class VercelUnifiedProvider implements LLMProvider {
     }
 
     if (slot === "openai") {
+      const { createOpenAI } = await import("@ai-sdk/openai");
       const openai = createOpenAI({
         apiKey: this.apiKey,
         baseURL: this.baseUrl || undefined,
@@ -1056,6 +1060,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           `VercelUnifiedProvider(${slot}): baseUrl is required`,
         );
       }
+      const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
       const compat = createOpenAICompatible({
         name: OPENAI_COMPAT_PROVIDER_NAME,
         baseURL: compatibleBaseUrl,
@@ -1089,6 +1094,7 @@ export class VercelUnifiedProvider implements LLMProvider {
             "(e.g. https://{resource}.openai.azure.com/openai/v1/)",
         );
       }
+      const { createAzure } = await import("@ai-sdk/azure");
       const azure = createAzure({
         baseURL: normalizeAzureFoundryBaseURL(this.baseUrl),
         apiKey: this.apiKey,
@@ -1112,6 +1118,7 @@ export class VercelUnifiedProvider implements LLMProvider {
         );
       }
       const location = this.extras.vertexLocation || "us-central1";
+      const { createVertex } = await import("@ai-sdk/google-vertex");
       const vertex = createVertex({
         project,
         location,
