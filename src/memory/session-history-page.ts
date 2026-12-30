@@ -12,6 +12,9 @@ const PAGE_BYTES = 256 * 1024;
 // without fetching another chunk solely to discover its start.
 const INITIAL_READ_BYTES = PAGE_BYTES / 2 + 1;
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
+// Keep one empty buffer between synchronous scroll reads. A nested read
+// during row stamping must never overwrite the outer scan's bytes.
+let spareChunk: Buffer | undefined;
 
 export function isLargeSessionFile(path: string): boolean {
   return (statSync(path, { throwIfNoEntry: false })?.size ?? 0) >= LARGE_SESSION_BYTES;
@@ -45,6 +48,7 @@ export function readSessionHistoryPage(
   if (before === undefined && !isLargeSessionFile(path)) return undefined;
   const version = regularTranscript(path);
   const fd = openNonblockingReadOnlyFileSync(path);
+  let initial: Buffer | undefined;
   try {
     checkVersion(version, fstatSync(fd, { bigint: true }));
     const size = Number(version.size);
@@ -61,7 +65,11 @@ export function readSessionHistoryPage(
     }
 
     const messages: unknown[] = [];
-    let chunk = Buffer.allocUnsafe(Math.min(INITIAL_READ_BYTES, end));
+    if (end >= INITIAL_READ_BYTES) {
+      initial = spareChunk ?? Buffer.allocUnsafe(INITIAL_READ_BYTES);
+      spareChunk = undefined;
+    }
+    let chunk = initial ?? Buffer.allocUnsafe(end);
     let start = end;
     let turns = 0;
     // Track only offsets across chunks. Re-read a split line once rather than
@@ -91,8 +99,10 @@ export function readSessionHistoryPage(
         start = offset;
         if (!length) continue;
         let line: string;
-        if (offset + length <= right) {
-          line = data.toString("utf8", i + 1, i + 1 + length);
+        // If only the LF lies in the next chunk, its first byte already
+        // established the boundary. Decode without copying the whole row.
+        if (offset + length <= right + 1) {
+          line = data.toString("utf8", i + 1, Math.min(data.length, i + 1 + length));
         } else {
           const bytes = Buffer.allocUnsafe(length);
           const copied = data.copy(bytes, 0, i + 1);
@@ -117,6 +127,10 @@ export function readSessionHistoryPage(
     checkVersion(version, regularTranscript(path));
     return { messages: messages.reverse(), start, end, bytes: end - start, ...(start ? { before: cursor(start) } : {}) };
   } finally {
+    if (initial) {
+      initial.fill(0);
+      spareChunk = initial;
+    }
     closeSync(fd);
   }
 }

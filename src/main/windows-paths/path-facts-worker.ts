@@ -1,8 +1,9 @@
 import { decodeWindowsNativeReply } from "../../shared/windows-native-host.js";
+import { commitConfigurationRename } from "../../shared/ave-home-configuration-rename.js";
 import { openConfigurationRead } from "../../shared/windows-paths/configuration-read.js";
 import { windowsBootPathFactsPipe } from "./path-facts-job.js";
 import {
-  WindowsBootPathFactsState, type WindowsConfigurationReadRequest, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
+  WindowsBootPathFactsState, type WindowsConfigurationReadRequest, type WindowsConfigurationRenameRequest, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
   type WindowsBootPathFactsResult, type WindowsBootPathFactsWorkerData, type WindowsBootPathFactsCommand,
 } from "../../shared/windows-paths/protocol.js";
 const REPLY_ID_BYTES = 8;
@@ -30,7 +31,28 @@ async function readConfiguration({ path, expected, deadline, reply }: WindowsCon
   }
 }
 
-export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive }: WindowsBootPathFactsWorkerData): void {
+function renameConfiguration({ input, reply }: WindowsConfigurationRenameRequest): void {
+  try {
+    if (Atomics.load(input.claim, 0) !== 0 || !(performance.now() < input.deadline)) {
+      throw Object.assign(new Error("Configuration rename expired"), { code: "ETIMEDOUT" });
+    }
+    commitConfigurationRename(input);
+    reply.postMessage({ ok: true });
+  } catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    reply.postMessage({ error: message, code });
+  } finally {
+    reply.close();
+  }
+}
+
+export function serveWindowsBootPathFacts(data: WindowsBootPathFactsWorkerData): void {
+  if ("operation" in data) {
+    if (data.operation === "rename-configuration") renameConfiguration(data);
+    else data.reply.close();
+    return;
+  }
+  const { port, handles, state, runtime, drive, inspection } = data;
   const { waiting, replied, starting, closed, startupFailed } = WindowsBootPathFactsState;
   let pipe: ReturnType<typeof windowsBootPathFactsPipe> | undefined;
   let ready = false;
@@ -162,8 +184,10 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
       return;
     }
     if ("operation" in request) {
-      if (request.operation !== "read-configuration" || runtime || drive || stopped || Atomics.load(state, 0) === closed) request.reply.close();
-      else void readConfiguration(request);
+      if (runtime || drive || stopped || Atomics.load(state, 0) === closed) request.reply.close();
+      else if (request.operation === "read-configuration") void readConfiguration(request);
+      else if (request.operation === "rename-configuration" && inspection) renameConfiguration(request);
+      else request.reply.close();
       return;
     }
     if (stopped || Atomics.load(state, 0) === closed) return;

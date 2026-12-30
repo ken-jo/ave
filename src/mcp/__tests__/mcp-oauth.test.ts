@@ -375,8 +375,8 @@ describe("remote authorization", () => {
     });
     const resolveRuntimeMcp = agentPluginMcp.resolveRuntimeMcp;
     // Exercise lease handoff with host-owned OAuth after validating the portable package projection.
-    const resolveProjection = vi.spyOn(agentPluginMcp, "resolveRuntimeMcp").mockImplementation((servers, activation) => {
-      const prepared = resolveRuntimeMcp(servers, activation);
+    const resolveProjection = vi.spyOn(agentPluginMcp, "resolveRuntimeMcp").mockImplementation(async (servers, activation) => {
+      const prepared = await resolveRuntimeMcp(servers, activation);
       return { ...prepared, projections: prepared.projections.map(({ owner, approvalDigest }) =>
         prepareBundledMcpProjection(owner, declaration, approvalDigest)) };
     });

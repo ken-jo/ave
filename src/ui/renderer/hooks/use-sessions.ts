@@ -46,6 +46,26 @@ function sessionProjectFromHistory(
   };
 }
 
+// Sidebar IPC carries only acyclic records, lists and scalar values.
+// Check every field, including nested tab ownership, without serializing the query.
+function sameSidebarData(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameSidebarData(v, b[i]));
+  if (Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  for (const k in left) {
+    if (Object.hasOwn(left, k) && !sameSidebarData(left[k], Object.hasOwn(right, k) ? right[k] : undefined)) return false;
+  }
+  for (const k in right) {
+    if (Object.hasOwn(right, k) && !Object.hasOwn(left, k) && right[k] !== undefined) return false;
+  }
+  return true;
+}
+
+type Sidebar = NonNullable<SessionListResult["sidebar"]>;
+
 /**
  * The window's list of conversations.
  *
@@ -58,7 +78,8 @@ function sessionProjectFromHistory(
  * deletion and other mutations; spawn and reconnect hints are subscribed here.
  */
 export function useSessionList(api: AveApi) {
-  const [projection, setProjection] = useState<NonNullable<SessionListResult["sidebar"]>>({ rows: [], hiddenRoots: {} });
+  const lastSuccess = useRef<Sidebar | undefined>(undefined);
+  const [projection, setProjection] = useState<Sidebar>({ rows: [], hiddenRoots: {} });
   // False until main's first answer lands: the empty list before it is not "no conversations", and the first rows that
   // arrive are the restored list, not new ones (Motion row 7: a restored list stays still).
   const [loaded, setLoaded] = useState(false);
@@ -87,13 +108,18 @@ export function useSessionList(api: AveApi) {
           try {
             const result = await api.chatSessions({ families: [...SESSION_FAMILIES], limit: SESSION_LIST_MAX_LIMIT, sidebar: options.current });
             if (epoch === lifetime.current && issued === sequence.current && result.sidebar) {
+              if (sameSidebarData(lastSuccess.current, result.sidebar)) continue;
+              lastSuccess.current = result.sidebar;
               setProjection(result.sidebar);
               setLoaded(true);
               setLoadFailed(false);
             }
           } catch {
             // A later refresh can retry; until one lands, readers know this one failed.
-            if (epoch === lifetime.current && issued === sequence.current) setLoadFailed(true);
+            if (epoch === lifetime.current && issued === sequence.current) {
+              lastSuccess.current = undefined;
+              setLoadFailed(true);
+            }
           }
         } while (queue.pending && epoch === lifetime.current);
       } finally { queue.running = null; }
@@ -103,7 +129,7 @@ export function useSessionList(api: AveApi) {
   }, [api]);
 
   const configureSessions = useCallback((next: NonNullable<SessionListQuery["sidebar"]>) => {
-    if (JSON.stringify(options.current) === JSON.stringify(next)) return;
+    if (sameSidebarData(options.current, next)) return;
     options.current = next;
     void refreshSessions();
   }, [refreshSessions]);
@@ -111,6 +137,7 @@ export function useSessionList(api: AveApi) {
   useEffect(() => {
     if (subscribedApi.current !== api) {
       subscribedApi.current = api;
+      lastSuccess.current = undefined;
       setProjection({ rows: [], hiddenRoots: {} });
       setLoaded(false);
       setLoadFailed(false);

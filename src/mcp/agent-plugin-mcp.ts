@@ -11,7 +11,7 @@ import type { AgentPluginComponents } from "../marketplace/catalog/types.js";
 import { pluginDataRoot } from "../plugins/resolve-bundled-argv.js";
 import { expandPluginStdioValue, portableStdioCwd, portableStdioLaunchFingerprint, portableStdioOperand, usesLegacyStdioEvidence, validatePortableStdioEnvironment } from "./portable-stdio.js";
 import { portableDirectoryIdentity, preparePortableStdioCwd, walkPortableStdioPath } from "./portable-stdio-paths.js";
-import { verifyLocalFilesystemChain } from "../shared/shell-filesystem-path.js";
+import { inspectUnlinkedLocalPaths, withInspectedLocalRoute } from "../shared/local-path-io.js";
 import { agentPluginHttpLaunchFingerprint } from "./agent-plugin-http.js";
 import { prepareBundledMcpProjection, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
 import { hostPlatform } from "../shared/platform.js";
@@ -39,10 +39,10 @@ function isPathRefusal(error: unknown): boolean {
     || (error instanceof Error && ["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM", "ENETWORKSHAREPATH"].includes((error as NodeJS.ErrnoException).code ?? ""));
 }
 
-export function resolveRuntimeMcp(
+export async function resolveRuntimeMcp(
   staticServers: AgentPluginComponents["mcpServers"],
   activation: AgentPluginMcpActivation,
-): { projections: readonly PreparedPluginMcpProjection[]; diagnostics: readonly PreparationFailure[] } {
+): Promise<{ projections: readonly PreparedPluginMcpProjection[]; diagnostics: readonly PreparationFailure[] }> {
   if (!isPortablePluginName(activation.packageName) || !activation.version || !activation.generationId || !activation.activationId
     || !isAbsolute(activation.generationRoot) || !isAbsolute(activation.dataDir)) {
     throw new Error("Invalid Agent Plugin MCP activation identity");
@@ -60,14 +60,15 @@ export function resolveRuntimeMcp(
 
   // Both roots belong to the whole activation. A refusal here cannot be isolated to an entry.
   const hasStdio = entries.some(({ server }) => server.transport === "stdio");
-  if (hasStdio) {
-    verifyLocalFilesystemChain(activation.dataDir);
-    verifyLocalFilesystemChain(activation.generationRoot);
-  }
-  const dataRoot = hasStdio ? pluginDataRoot(activation.dataDir, "Agent Plugin MCP activation") : undefined;
-  const dataIdentity = dataRoot === undefined ? undefined : portableDirectoryIdentity(dataRoot);
-  const packageRoot = dataRoot === undefined ? undefined : realpathSync(activation.generationRoot);
-  if (packageRoot && !statSync(packageRoot).isDirectory()) throw new Error("Agent Plugin MCP generation is not a directory");
+  const { dataDir, generationRoot } = activation;
+  const dataRoot = hasStdio ? await withInspectedLocalRoute(dataDir, () =>
+    pluginDataRoot(dataDir, "Agent Plugin MCP activation")) : undefined;
+  const dataIdentity = dataRoot === undefined ? undefined : await portableDirectoryIdentity(dataRoot);
+  const packageRoot = hasStdio ? await withInspectedLocalRoute(generationRoot, () => {
+    const resolved = realpathSync(generationRoot);
+    if (!statSync(resolved).isDirectory()) throw new Error("Agent Plugin MCP generation is not a directory");
+    return resolved;
+  }) : undefined;
   const files = new Map(activation.files.map(file => [file.path, file.data]));
   const projections: PreparedPluginMcpProjection[] = [];
   const diagnostics: PreparationFailure[] = [];
@@ -89,9 +90,9 @@ export function resolveRuntimeMcp(
       continue;
     }
     if (!packageRoot || !dataRoot || dataIdentity === undefined) throw new Error("Agent Plugin MCP filesystem roots were not prepared");
-    const generationRoot = activation.localExecution?.componentDir("mcp", localId) ?? packageRoot;
-    verifyLocalFilesystemChain(generationRoot);
-    const generationReal = realpathSync(generationRoot);
+    const componentDir = activation.localExecution?.componentDir("mcp", localId);
+    const generationReal = componentDir === undefined ? packageRoot
+      : await withInspectedLocalRoute(componentDir, () => realpathSync(componentDir));
     const label = "Agent Plugin MCP";
     let reason: PreparationFailure["reason"] = "working-directory";
     const { digest: _digest, ...staticConfig } = server;
@@ -100,7 +101,7 @@ export function resolveRuntimeMcp(
     let effectiveApprovalDigest: string | null;
     let assertLaunchCurrent: () => void;
     try {
-      const { cwd, assertCurrent } = preparePortableStdioCwd(server.cwd, generationReal, dataRoot, dataIdentity);
+      const { cwd, assertCurrent } = await preparePortableStdioCwd(server.cwd, generationReal, dataRoot, dataIdentity);
       assertLaunchCurrent = assertCurrent;
       reason = "launch-path";
       const operand = portableStdioOperand(server);
@@ -109,25 +110,29 @@ export function resolveRuntimeMcp(
       if (server.args?.some(value => CONTROL.test(value))) throw new BundledPathRefusalError("MCP arguments contain control characters");
       if (!legacy && approvalDigest === null) throw new BundledPathRefusalError("MCP launch has no executable approval evidence");
       const argv = [server.command, ...(server.args ?? []).map(value => expandPluginStdioValue(value, generationReal, dataRoot))];
-      if (operand) {
-        if (operand.index === 0) {
-          reason = "package-executable";
-          if (!operand.path.startsWith("server/")) throw new BundledPathRefusalError("MCP executable is outside the server directory");
-        }
-        const base = operand.index === 1 && operand.relativeToCwd ? cwd : generationReal;
-        const suffix = operand.index === 1 ? operand.suffix : operand.path;
-        const actual = walkPortableStdioPath(generationReal, base, suffix, true, false);
-        if (actual !== resolve(generationReal, operand.path)) throw new BundledPathRefusalError("MCP code operand differs from the captured package file");
-        argv[operand.index] = `./${operand.path}`;
-      }
-      const baseFingerprint = legacy ? server.digest : portableStdioLaunchFingerprint(server.digest, operand?.path);
-      const anchored = anchorBundledCommand(generationReal, "plugin.json", argv, baseFingerprint, label, operand ? [operand.index] : [],
-        (path, digest) => {
-          const captured = files.get(path);
-          if (captured === undefined || sha256Hex(captured) !== digest) {
-            throw new BundledPathRefusalError("MCP code operand differs from the captured package bytes");
+      // Admission, the component walk and the exact-byte check must share one decision.
+      const [anchored] = await inspectUnlinkedLocalPaths([generationReal], () => {
+        if (operand) {
+          if (operand.index === 0) {
+            reason = "package-executable";
+            if (!operand.path.startsWith("server/")) throw new BundledPathRefusalError("MCP executable is outside the server directory");
           }
-        });
+          const base = operand.index === 1 && operand.relativeToCwd ? cwd : generationReal;
+          const suffix = operand.index === 1 ? operand.suffix : operand.path;
+          const actual = walkPortableStdioPath(generationReal, base, suffix, true, false);
+          if (actual !== resolve(generationReal, operand.path)) throw new BundledPathRefusalError("MCP code operand differs from the captured package file");
+          argv[operand.index] = `./${operand.path}`;
+        }
+        const baseFingerprint = legacy ? server.digest : portableStdioLaunchFingerprint(server.digest, operand?.path);
+        return anchorBundledCommand(generationReal, "plugin.json", argv, baseFingerprint, label, operand ? [operand.index] : [],
+          (path, digest) => {
+            const captured = files.get(path);
+            if (captured === undefined || sha256Hex(captured) !== digest) {
+              throw new BundledPathRefusalError("MCP code operand differs from the captured package bytes");
+            }
+          });
+      });
+      if (!anchored) throw new BundledPathRefusalError("MCP launch path has no stable local root");
       const [command, ...args] = anchored.command;
       if (!command) throw new Error("Prepared MCP launch has no command");
       if (operand?.index === 0 && process.platform !== "win32") accessSync(command, constants.X_OK);

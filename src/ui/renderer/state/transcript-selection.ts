@@ -8,9 +8,7 @@ interface Projection { revision: TranscriptTurn; text: string; changed?: boolean
 /** An end of a selection with the text that its offset was counted in. */
 interface End extends Point { text: string }
 
-/** Up to this many turns every row is mounted, and the browser selects and copies without help. Such a list opens in about a tenth
- * of a second and keeps its real heights. */
-export const WHOLE_TURNS = 30;
+const WHOLE_TURNS = 30;
 
 /** Whether an offset is the same place in this text: only after the same characters. */
 function holds(text: string, end: { text: string; offset: number }) {
@@ -20,6 +18,13 @@ function holds(text: string, end: { text: string; offset: number }) {
 // Keep the logical selection in memory with its view, independent of the
 // lifetime of a mounted viewport or of the browser's native selection.
 export class TranscriptSelection {
+  // A small slice of a paged conversation is still a window. Use the same
+  // rule for mounting, retaining selections and copying across missing rows.
+  paged = false;
+  whole(turnCount: number) {
+    return !this.paged && turnCount <= WHOLE_TURNS;
+  }
+
   readonly rows = new Map<number, Projection>();
   anchor?: Point;
   focus?: Point;
@@ -279,7 +284,7 @@ export function bindTranscriptSelection(
     kept = span;
     mount(...span);
   };
-  const short = () => turns().length <= WHOLE_TURNS;
+  const short = () => state.whole(turns().length);
   const mounted = (turn: number) => !!root.querySelector(`[data-window-turn="${turn}"]`);
   // The browser writes the line ends of the system. It leaves those of a text that a page sets.
   const write = (data: DataTransfer, { text, html }: { text: string; html?: string }) => {

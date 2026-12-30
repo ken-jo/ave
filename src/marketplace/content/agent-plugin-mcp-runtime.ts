@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { agentPluginDataDir } from "./agent-plugin-data.js";
 import { readPortableMcpSubjects } from "../../mcp/portable-mcp.js";
+import { withWindowsPathInspection } from "../../shared/windows-boot-path-facts.js";
 import { resolveRuntimeMcp } from "../../mcp/agent-plugin-mcp.js";
 import type { McpManager } from "../../mcp/mcp-manager.js";
 import { PluginMcpTrustStore, type PreparedPluginMcpProjection } from "../../mcp/plugin-mcp-projection.js";
@@ -280,12 +281,13 @@ export class AgentPluginMcpRuntime {
       return { retired: Promise.resolve() };
     }
     const activationId = force && sameGeneration ? previous.activationId : randomUUID();
-    const { projections, diagnostics } = resolveRuntimeMcp(item.content.components.mcpServers, {
+    const dataDir = await this.dataDir(item.name);
+    const { projections, diagnostics } = await withWindowsPathInspection(() => resolveRuntimeMcp(item.content.components.mcpServers, {
       packageName: item.name,
       localExecution: item.localExecution,
       version: item.version,
       generationRoot: item.dir,
-      dataDir: await this.dataDir(item.name),
+      dataDir,
       activationId,
       generationId: item.generationId,
       publisher: item.publisher,
@@ -294,7 +296,7 @@ export class AgentPluginMcpRuntime {
         ? readPortableMcpSubjects(item.content.files.find(({ path }) => path === "mcp.json")?.data)
         : new Map(Object.entries(item.content.mcpSubjects)),
       approvalDigests: agentPluginComponentDigests(item.content.components, item.content.files, !!item.localExecution).mcpServers,
-    });
+    }), { signal });
     if (!deferConnections) {
       for (const diagnostic of diagnostics) log.warn(diagnostic, "Agent plugin MCP preparation refused");
     }

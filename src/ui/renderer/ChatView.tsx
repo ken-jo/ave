@@ -986,9 +986,10 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const [transcriptOverlayHost, setTranscriptOverlayHost] = useState<HTMLDivElement | null>(null);
   // Draft edits rerender this view. Keep the transcript's prop groups stable
   // so typing alone doesn't trigger a new window measurement and row pass.
+  const paged = !!earlierMessages || !!laterMessages;
   const transcriptWindow = useMemo(() => windowed
-    ? { viewport: scrollViewportRef, hidden, transfer: api.transcriptTransfer, overlayHost: transcriptOverlayHost }
-    : undefined, [windowed, scrollViewportRef, hidden, api.transcriptTransfer, transcriptOverlayHost]);
+    ? { viewport: scrollViewportRef, hidden, paged, transfer: api.transcriptTransfer, overlayHost: transcriptOverlayHost }
+    : undefined, [windowed, scrollViewportRef, hidden, paged, api.transcriptTransfer, transcriptOverlayHost]);
   const transcriptEdit = useMemo(() => ({ editBusy, onEditSave }), [editBusy, onEditSave]);
   const transcriptSearch = useMemo(
     () => ({ searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight }),

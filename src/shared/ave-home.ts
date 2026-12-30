@@ -63,6 +63,7 @@ function configurationKey(home: string): string {
 /** Only a refused home bypasses protected storage. A home that needs recovery is refused the same way: its uncommitted `config/`
  * is neither read nor overwritten, so its configuration reads as absent and every write to it is refused. */
 export function setAveHomeConfigurationRefusedAtBoot(home: string, reason: AveHomeRefusalReason = "permissions"): void {
+  revokeWindowsConfigurationRenames(home);
   if (refusedConfigurationHome !== configurationKey(home)) refusedConfigurationCommitted = undefined;
   refusedConfigurationHome = configurationKey(home);
   refusalReason = reason;
@@ -1182,9 +1183,36 @@ export function setAveHomePrivacyRefusalReporter(reporter: (message: string) => 
 
 /** Boot publishes this once before confinement starts; folder permission repairs require a restart. */
 export function setAveHomePrivacyAtBoot(privacy: AveHomePrivacy): void {
+  revokeWindowsConfigurationRenames();
   retireWindowsHomePathFacts();
   bootHomePrivacy = Object.freeze(structuredClone(privacy));
   homePrivacyWriteFailure = undefined;
+}
+
+// The host lock is process-wide, including duplicate imports of the authority module.
+const RENAME_CLAIMS = Symbol.for("ave.configuration-rename-claims");
+const host = globalThis as typeof globalThis & { [RENAME_CLAIMS]?: Map<Int32Array, string> };
+host[RENAME_CLAIMS] ??= new Map();
+const pendingRenames = host[RENAME_CLAIMS];
+
+export function trackWindowsConfigurationRename(home: string, claim: Int32Array): () => void {
+  pendingRenames.set(claim, configurationKey(home));
+  return () => { pendingRenames.delete(claim); };
+}
+
+/** Revocation races the actor's last check. Once claimed the owner must await
+ * the actual result, even if the home or the desktop lock has since changed. */
+export function revokeWindowsConfigurationRenames(home?: string): void {
+  const key = home === undefined ? undefined : configurationKey(home);
+  for (const [claim, root] of pendingRenames) {
+    if (key === undefined || key === root) Atomics.compareExchange(claim, 0, 0, 2);
+  }
+}
+
+export function getWindowsConfigurationWriteSeal() {
+  const seal = bootHomePrivacy;
+  if (!requireEffectSeal || seal?.enforcement !== "win32-dacl" || !seal.rootIdentity || !seal.sid || isAveHomeConfigurationRefused(seal.home)) return undefined;
+  return { home: resolve(seal.home), rootIdentity: seal.rootIdentity, sid: seal.sid };
 }
 
 export function getWindowsDesktopHomeSeal(): { home: string; rootIdentity: string } | undefined {
@@ -1252,6 +1280,7 @@ export function _resetAveHomePrivacyForTest(): void {
   configurationHomes.clear();
   committedConfigurationHomes.clear();
   windowsConfigurationLocations.clear();
+  revokeWindowsConfigurationRenames();
   bootHomePrivacy = undefined;
   requireEffectSeal = false;
   homePrivacyWriteFailure = undefined;
@@ -1417,6 +1446,7 @@ export async function ensureAveHomePrivateAtBoot(timing?: HomeProtectionTiming):
   if (process.platform !== "win32") return ensureAveHomePrivate();
   const home = aveHome();
   const pending = { enforcement: "pending" as const, home };
+  revokeWindowsConfigurationRenames();
   bootHomePrivacy = pending;
   retireWindowsHomePathFacts();
   const privacy = await runChecksAsync(windowsHomeChecks(home, undefined, timing));
