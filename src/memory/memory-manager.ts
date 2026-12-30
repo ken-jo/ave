@@ -4,10 +4,9 @@ import { randomUUID } from "node:crypto";
 import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import { isMissingPathError, PRIVATE_DIR_MODE } from "../lib/atomic-file.js";
-import { retryOnFileLock } from "../lib/transient-fs-lock-retry.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { AVE_HOME_TRUST_MANIFEST_NAME } from "../shared/windows-home-boundary.js";
-import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIfAsync, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
+import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIfAsync, retryAveHomeAuthorityWrite, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import {
   assertAveHomeInputWritable,
   AveHomeInputSizeLimitError,
@@ -2632,7 +2631,7 @@ export class MemoryManager implements PromptMemorySource {
         if (!snapshot || snapshot.tooLarge || !this.isHeldOutNote(path, snapshot.content)) continue;
         if (this.historyVouchesFor(snapshot.content, newest, unsure)) vouched.push({ path, content: snapshot.content });
       }
-      const readmitted = await retryOnFileLock(async () => completeAveHomeMemoryNoteReadmissionSync(vouched));
+      const readmitted = await retryAveHomeAuthorityWrite(indexPath, () => completeAveHomeMemoryNoteReadmissionSync(vouched));
       result = { readmitted, heldOut: this.listHeldOutMemoryNotes() };
     });
     // Re-admitted notes keep their bytes, so the retrieval index re-reads every note to pick them up.

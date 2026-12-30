@@ -3,7 +3,7 @@ import { chmod, copyFile, link, mkdir, mkdtemp, open, opendir, rename, rm, rmdir
 import { basename, dirname, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createUtf8FileAtomicIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicIf, replaceUtf8FileAtomicSyncIf, syncExistingFile, syncDirectorySync, withBoundAtomicWrite, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
-import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
+import { renameDirectory, renameFileOnceSync, retryOnFileLock, retryOnTransientFsLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
 import { assertAveHomeAuthorityEffect, aveHome, runAveHomeAuthorityEffect } from "./ave-home.js";
 
@@ -43,6 +43,13 @@ function runBound<T>(admit: AveHomeAuthorityEffect, effect: () => T): T {
   if (admit.runEffect) return admit.runEffect(effect);
   admit();
   return effect();
+}
+
+/** Bind the logical destination once, but acquire and release its authority anew
+ * for each synchronous attempt. The caller must recheck its inputs on each attempt. */
+export function retryAveHomeAuthorityWrite<T>(path: string, write: () => T): Promise<T> {
+  const admit = bindAveHomeAuthority(path);
+  return retryOnFileLock(async () => runBound(admit, write));
 }
 
 export function writeAveHomeAuthorityFile(path: string, content: string, mode?: number): void {

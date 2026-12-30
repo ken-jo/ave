@@ -5,7 +5,6 @@ import {
 } from "node:fs";
 import { basename, join, dirname, parse as parsePath } from "node:path";
 import { setImmediate as yieldToHost } from "node:timers/promises";
-import { retryOnFileLock } from "../lib/transient-fs-lock-retry.js";
 import { fileURLToPath } from "node:url";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
 import { getAveAppVersion } from "../shared/app-version.js";
@@ -15,7 +14,7 @@ import { formatManagedAgentsBlock, inspectAgentsMarkers } from "../shared/manage
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { getConfiguredHostResources } from "./host-resources.js";
 import { AveHomeInputSizeLimitError, AveHomeTrustReviewError, batchAveHomeInputWritesSync, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
-import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
+import { bindAveHomeFilesSync, retryAveHomeAuthorityWrite } from "../shared/ave-home-authority.js";
 import { FileLockReleaseError } from "../lib/with-file-lock.js";
 
 export interface AveHomeDocUpgradeMarker {
@@ -311,7 +310,7 @@ async function seedDir(
   let index = 0;
   while (index < entries.length) {
     try {
-      await retryOnFileLock(async () => batchAveHomeInputWritesSync(() => {
+      await retryAveHomeAuthorityWrite(targetDir, () => batchAveHomeInputWritesSync(() => {
         for (; index < entries.length; index++) {
           const entry = entries[index];
           if (!entry.toLowerCase().endsWith(".md")) continue;
