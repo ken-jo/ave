@@ -44,7 +44,7 @@ import type { WindowsDependencyWorker } from "./sealed-dependency-worker.js";
 import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
 import { unattendedShellProfileOf } from "./unattended-lane-registry.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, createPathCanonicalizer, foldCanonicalPathSeparators, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
 import { tailnetListenerPorts, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -1341,15 +1341,17 @@ function withholdUnder(
 function readDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPath: string) => string | undefined {
   // Compiled on first use, as readDenyCoversPath reaches an entry only when no earlier one covered the path.
   const matcherOwner = {};
+  // Each Windows judgment owns its own ancestor observations, including missing parents.
+  const canonicalize = process.platform === "win32" ? createPathCanonicalizer() : canonicalizePathForMatch;
   const matcher = (index: number, entry: FilesystemPathEntry): (candidate: string) => boolean => {
     const matchers = matcherMemo<(candidate: string) => boolean>(matcherOwner);
     const key = String(index);
     let match = matchers.get(key);
     if (match === undefined) {
       if (typeof entry === "string") {
-        match = compileGlobMatcher(canonicalizePathForMatch(expandLeadingTilde(entry)));
+        match = compileGlobMatcher(canonicalize(expandLeadingTilde(entry)));
       } else {
-        const literal = canonicalizePathForMatch(entry.path).replace(/\/+$/, "");
+        const literal = canonicalize(entry.path).replace(/\/+$/, "");
         match = candidate => candidate === literal;
       }
       matchers.set(key, match);

@@ -2333,10 +2333,18 @@ export async function detectHostMxcPrerequisites(expectedLauncherIdentity?: stri
 // The start probe's only extra read: the pinned ave-job.exe, unless the protected read floor covers it (D-L5).
 export async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHelper | undefined> {
   // Named bindings only: os-sandbox imports this module statically, and its namespace holds raw teardown primitives.
-  const { getProtectedReadDenyFloor, protectedReadDenyCovering } = await import("./os-sandbox.js");
+  const { getProtectedReadDenyFloor, protectedReadDenyMatcher } = await import("./os-sandbox.js");
   const bootstrap = resolveOptionalMxcProbeBootstrap();
   if (bootstrap.kind === "unverified") log.warn(mxcProbeHelperWarning(bootstrap.path, bootstrap.reason, "resolve"));
-  return mxcStartProbeHelper(bootstrap, path => protectedReadDenyCovering(path, getProtectedReadDenyFloor()));
+  if (bootstrap.kind !== "verified") return undefined;
+  // Both spellings belong to one admission. Never carry the compiled floor into another launch.
+  return withLocalityDecision(() => {
+    let covering: ReturnType<typeof protectedReadDenyMatcher> | undefined;
+    return mxcStartProbeHelper(bootstrap, path => {
+      covering ??= protectedReadDenyMatcher(getProtectedReadDenyFloor());
+      return covering(path);
+    });
+  });
 }
 
 // probeMxcPowerShellStart against this host's shipped binary (after boot).
