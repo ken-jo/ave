@@ -31,8 +31,8 @@ import { MXC_DEV_HOLDER_PINS_FILE, mxcDevHolderBuild, writeMxcDevHolderPins } fr
 import { buildSkillScripts } from "./build-skill-scripts.mjs";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
 import {
-  WINDOWS_OWNER_CLAIM_BUNDLE_PIN, WINDOWS_PATH_KIND_BUNDLE_PIN,
-  windowsOwnerClaimBundlePinDeclaration, windowsPathKindBundlePinDeclaration,
+  WINDOWS_OWNER_CLAIM_BUNDLE_PIN, WINDOWS_PATH_KIND_BUNDLE_PIN, WINDOWS_PATH_FACTS_BUNDLE_PIN,
+  windowsOwnerClaimBundlePinDeclaration, windowsPathKindBundlePinDeclaration, windowsPathFactsBundlePinDeclaration,
 } from "./lib/windows-path-kind-package.mjs";
 import { pinWindowsJob, WINDOWS_JOB_BUNDLE_PIN, windowsJobBundlePinDeclaration } from "./lib/windows-job-package.mjs";
 import { buildMacosDirOps } from "./build-macos-dir-ops.mjs";
@@ -50,6 +50,7 @@ const manifestPath = resolve(outdir, "bundle-manifest.json");
 const watchMode = process.argv.includes("--watch");
 const pathKind = process.platform === "win32" ? buildWindowsPathKind({ root: repoRoot }) : null;
 const pathKindSha256 = pathKind?.imageSha256 ?? null;
+const pathFactsSha256 = pathKind?.pathFactsImageSha256 ?? null;
 const ownerClaimSha256 = pathKind?.ownerClaimImageSha256 ?? null;
 const windowsJob = process.platform === "win32" ? pinWindowsJob(repoRoot) : null;
 const jobSha256 = windowsJob?.sha256 ?? null;
@@ -61,6 +62,7 @@ const dirOpsSha256 = buildMacosDirOps({ root: repoRoot, ifStale: true })?.imageS
 const MAIN_BUNDLE_PLATFORM_PINS = Object.freeze([
   { platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration },
   { platform: "win32", sha256: ownerClaimSha256, declaration: windowsOwnerClaimBundlePinDeclaration },
+  { platform: "win32", sha256: pathFactsSha256, declaration: windowsPathFactsBundlePinDeclaration },
   { platform: "win32", sha256: jobSha256, declaration: windowsJobBundlePinDeclaration },
   { platform: "darwin", sha256: holderSweepSha256, declaration: macosHolderSweepBundlePinDeclaration },
   { platform: "darwin", sha256: dirOpsSha256, declaration: macosDirOpsBundlePinDeclaration },
@@ -99,6 +101,7 @@ const buildOptions = {
   target: ["node22"],
   define: {
     __AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN,
+    __AVE_WINDOWS_PATH_FACTS_SHA256__: pathFactsSha256 === null ? "null" : WINDOWS_PATH_FACTS_BUNDLE_PIN,
     __AVE_WINDOWS_OWNER_CLAIM_SHA256__: ownerClaimSha256 === null ? "null" : WINDOWS_OWNER_CLAIM_BUNDLE_PIN,
     __AVE_WINDOWS_JOB_SHA256__: jobSha256 === null ? "null" : WINDOWS_JOB_BUNDLE_PIN,
     __AVE_MACOS_DIR_OPS_SHA256__: dirOpsSha256 === null ? "null" : MACOS_DIR_OPS_BUNDLE_PIN,
@@ -221,7 +224,7 @@ if (watchMode) {
   const receipt = process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT;
   if (receipt && pathKindSha256 !== null) {
     writeFileSync(receipt, JSON.stringify({
-      arch: process.arch, imageSha256: pathKindSha256, ownerClaimImageSha256: ownerClaimSha256,
+      arch: process.arch, imageSha256: pathKindSha256, ownerClaimImageSha256: ownerClaimSha256, pathFactsImageSha256: pathFactsSha256,
       jobSha256, jobSourceSha256: windowsJob.sourceSha256, bundleSha256,
     }), { flag: "wx", mode: 0o600 });
   }

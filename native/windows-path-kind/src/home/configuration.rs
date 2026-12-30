@@ -69,6 +69,9 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
+    if matches!(args, [mode] if mode == &ascii("--replace-v1")) {
+        return super::replace::run();
+    }
     if !args.is_empty() {
         return 2;
     }
@@ -482,7 +485,7 @@ impl Transaction {
     }
 }
 
-fn borrowed_file(handle: &Handle) -> ManuallyDrop<std::fs::File> {
+pub(super) fn borrowed_file(handle: &Handle) -> ManuallyDrop<std::fs::File> {
     // The original handle owns the resource and outlives all uses of this view.
     ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(handle.raw()) })
 }
@@ -596,7 +599,7 @@ mod tests {
     }
 }
 
-fn digest(input: &mut std::fs::File) -> Result<String> {
+pub(super) fn digest(input: &mut std::fs::File) -> Result<String> {
     let bytes = crate::directory::hash_config_source(input).map_err(io_error)?;
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::with_capacity(44);

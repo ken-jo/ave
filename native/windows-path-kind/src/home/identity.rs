@@ -94,6 +94,10 @@ impl Identity {
         security::token_is_elevated(self.token.raw())
     }
 
+    pub fn principal(&self) -> Result<Vec<u16>, u32> {
+        security::user_sid(self.token.raw())
+    }
+
     pub fn profile(&self) -> Result<Vec<u16>, u32> {
         let mut length = 32768;
         let mut path = vec![0; length as usize];

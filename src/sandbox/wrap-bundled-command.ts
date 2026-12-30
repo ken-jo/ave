@@ -745,13 +745,15 @@ export function prepareMxcHolderStart(input: {
   const selected = process.platform === "linux" ? isPluginWorkerConfinementRequestedAtBoot() : isMxcExtensionBackendSelected();
   if (!selected) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
   assertHolderEnvironmentAdmissible(input.baseEnv);
-  const executable = resolveHolderExecutable(input.executable, {});
-  if (windowsHost()) assertMxcHolderNotBashForm(executable);
-  assertExecutableAdmissible(executable, input.allowWrite, []);
-  for (const file of input.interpretedFiles ?? []) assertExecutableAdmissible(file, input.allowWrite, []);
-  assertNoLiveWorkspaceWriter(input.allowWrite, []);
-  // Caller writes only, before this holder's own staging root, which the state root holds, joins them.
-  assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
+  withWindowsRuntimePathFacts(() => {
+    const executable = resolveHolderExecutable(input.executable, {});
+    if (windowsHost()) assertMxcHolderNotBashForm(executable);
+    assertExecutableAdmissible(executable, input.allowWrite, []);
+    for (const file of input.interpretedFiles ?? []) assertExecutableAdmissible(file, input.allowWrite, []);
+    assertNoLiveWorkspaceWriter(input.allowWrite, []);
+    // Caller writes only, before this holder's own staging root, which the state root holds, joins them.
+    assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
+  });
   const staging = createHolderStaging();
   return { root: staging.root, home: staging.home, temp: staging.temp, release: () => removeHolderStaging(staging.root) };
 }

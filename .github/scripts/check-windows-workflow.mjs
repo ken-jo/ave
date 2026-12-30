@@ -418,7 +418,7 @@ function checkPreparationCache(job) {
   }
   const upload = find("Upload the checked Windows native helpers");
   const artifacts = upload?.with?.path?.split(/\r?\n/u).map(line => line.trim()) ?? [];
-  for (const name of ["ave-owner-claim.exe", "ave-owner-claim-fixture.exe", "ave-git-arch.exe",
+  for (const name of ["ave-owner-claim.exe", "ave_path_facts.dll", "ave-owner-claim-fixture.exe", "ave-git-arch.exe",
     "ave-notification-cleanup.exe", "ave-notification-cleanup-fixture.exe",
     "ave-uninstall-dialog-observer-fixture.exe", "ave-owner-flow-probe-fixture.exe",
     "ave-uninstall-dialog-probe-fixture.exe",

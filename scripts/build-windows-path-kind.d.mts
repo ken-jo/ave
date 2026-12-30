@@ -2,6 +2,10 @@ export interface WindowsPathKindBuild {
   binarySha256: string;
   /** Signing-stable digest of the helper image. */
   imageSha256: string;
+  pathFactsImageSha256: string;
+  pathFactsBinarySha256: string;
+  ownerClaimImageSha256: string;
+  ownerClaimBinarySha256: string;
   receiptSha256: string;
   helper: string;
   fixture?: string;

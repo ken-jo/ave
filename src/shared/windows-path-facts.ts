@@ -105,7 +105,7 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     }
     return decodeReply(reply);
   };
-  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming, pinDeadline) : undefined;
+  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify, pinDeadline) : undefined;
   const seal = boot === undefined && input === undefined ? windowsDesktopPathFactsHome() : undefined;
   const home = seal && windowsPathKey(seal.home);
   if (home && (flags.length === 0 || (flags.length === 1 && isWindowsDaclAccessFlag(flags[0])))) {
@@ -676,6 +676,9 @@ async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin",
     assertCurrent();
     return result;
   } catch (error) {
+    if (isWindowsPathKindHelperTimeout(error) && !signal.aborted) {
+      throw windowsPathKindHelperUnavailable(`Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT");
+    }
     const code = helperLaunchFailureCode(error);
     if (code !== undefined) throw windowsPathKindHelperUnavailable(`Windows path facts helper could not start (${code})`, code);
     throw error;

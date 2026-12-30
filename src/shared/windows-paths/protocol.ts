@@ -1,5 +1,4 @@
 import type { MessagePort } from "node:worker_threads";
-import type { WindowsConfigurationRename } from "../ave-home-configuration-rename.js";
 import type { ConfigurationFileIdentity } from "./configuration-read.js";
 
 export type WindowsPathHandle = number | bigint;
@@ -28,13 +27,7 @@ export interface WindowsConfigurationReadRequest {
   readonly reply: MessagePort;
 }
 
-export interface WindowsConfigurationRenameRequest {
-  readonly operation: "rename-configuration";
-  readonly input: WindowsConfigurationRename;
-  readonly reply: MessagePort;
-}
-
-export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | WindowsConfigurationReadRequest | WindowsConfigurationRenameRequest | "retire";
+export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | WindowsConfigurationReadRequest | "retire";
 
 export type WindowsBootPathFactsFailure =
   | { readonly kind: "startup" | "framing" | "overflow" | "timeout" }
@@ -48,13 +41,12 @@ export type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly 
 // A reply or refusal wakes the synchronous caller through shared state.
 export const WindowsBootPathFactsState = { waiting: 0, replied: 1, starting: 2, closed: -1, startupFailed: -2 } as const;
 
-export type WindowsBootPathFactsWorkerData = WindowsConfigurationRenameRequest | {
+export type WindowsBootPathFactsWorkerData = {
   readonly port: MessagePort;
   readonly handles: WindowsBootPathFactsHandles;
   readonly state: Int32Array;
   readonly runtime: boolean;
   readonly drive?: true;
-  readonly inspection?: true;
 };
 
 export const INVALID_WINDOWS_PATH_FACTS_RESPONSE = "Invalid Windows path facts response";

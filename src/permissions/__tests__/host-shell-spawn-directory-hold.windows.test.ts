@@ -371,6 +371,43 @@ describe.runIf(process.platform === "win32")("host shell spawn directory hold", 
     const ran = () => existsSync(join(root, "ran"));
     const RAN = "require('fs').writeFileSync('ran', '')";
 
+    it("never starts a command when the held chain changed after job admission", async () => {
+      const held = await holdLeafWithFixture({ AVE_TEST_HOLD_RECHECK: "lost-before-start" });
+      const { child, run } = launch(held, RAN);
+      expect(await run.verdict).toEqual({ kind: "lost" });
+      expect(child.exitCode).toBe(125);
+      expect(ran()).toBe(false);
+    });
+
+    it("never resumes a suspended reader when the chain changed during policy delivery", async () => {
+      const held = await holdLeafWithFixture({ AVE_TEST_HOLD_RECHECK: "lost-before-start" });
+      const target = held.command(process.execPath, ["-e", RAN], true);
+      if (!held.stdio) throw new Error("no held pipes");
+      const child = spawn(target.executable, target.args, {
+        cwd: root, stdio: [...held.stdio, "pipe", "pipe"], windowsHide: true,
+      });
+      const bindReader = vi.fn(async () => {});
+      const run = held.bind(child, { bindReader, onFailure: vi.fn() });
+      expect(await run?.verdict).toEqual({ kind: "lost" });
+      expect(bindReader).toHaveBeenCalledOnce();
+      expect(child.exitCode).toBe(125);
+      expect(ran()).toBe(false);
+    });
+
+    it("does not execute after a stop arrived during the admission handshake", async () => {
+      const held = await holdLeaf();
+      const target = held.command(process.execPath, ["-e", RAN]);
+      const child = spawn(target.executable, target.args, { cwd: root, stdio: held.stdio, windowsHide: true });
+      const owner = child.stdin;
+      if (!owner) throw new Error("no owner pipe");
+      // The handshake cannot finish before bind. Queue the stop first.
+      await new Promise<void>((resolve, reject) => owner.write("!", error => error ? reject(error) : resolve()));
+      const run = held.bind(child);
+      expect(await run?.verdict).toEqual(UNCONFIRMED);
+      expect(child.exitCode).toBe(125);
+      expect(ran()).toBe(false);
+    });
+
     it("never starts a command after the helper has gone", async () => {
       const held = await holdLeaf();
       await killHelper();

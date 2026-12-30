@@ -81,9 +81,12 @@ fn reply_limit() -> usize {
 }
 
 fn recheck(pinned: &PinnedPath, leaf: &[u16]) -> bool {
-    match std::env::var("AVE_TEST_HOLD_RECHECK").as_deref() {
-        Ok("lost") => return false,
-        Ok("stall") => unsafe { Sleep(u32::MAX) },
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // One fixture serves one launcher: the first check gates execution, the next confirms exit.
+    static LAUNCH: AtomicBool = AtomicBool::new(true);
+    match (LAUNCH.swap(false, Ordering::Relaxed), std::env::var("AVE_TEST_HOLD_RECHECK").as_deref()) {
+        (true, Ok("lost-before-start")) | (false, Ok("lost")) => return false,
+        (false, Ok("stall")) => unsafe { Sleep(u32::MAX) },
         _ => {}
     }
     leaf_still_pinned(pinned, leaf)

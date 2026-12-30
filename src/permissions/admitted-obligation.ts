@@ -366,10 +366,10 @@ function beneathFile(path: string, memo?: Map<string, WindowsPathFacts>): Pin {
   return undefined;
 }
 
-// Boot can inspect both lists in one native walk. The effect owner still walks the
-// spelling again and checks every component before publishing any watches.
-const BOOT_PINS = {};
-export async function prepareSandboxDenies(requests: readonly ObligationRequest[], signal?: AbortSignal) {
+// The async owner collects expectations only. A new decision walks every
+// spelling and checks the full chain again before accepting any observation.
+const INVENTORY_PINS = {};
+async function prepareObligationInventory(requests: readonly ObligationRequest[], signal?: AbortSignal) {
   signal?.throwIfAborted();
   const inventory = new Set<string>();
   withLocalityDecision(() => {
@@ -387,16 +387,19 @@ export async function prepareSandboxDenies(requests: readonly ObligationRequest[
   }
   return <T>(commit: () => T) => withLocalityDecision(() => {
     signal?.throwIfAborted();
-    const scope = decisionMemo<ReadonlyMap<string, WindowsPathFacts>>(BOOT_PINS);
+    const scope = decisionMemo<ReadonlyMap<string, WindowsPathFacts>>(INVENTORY_PINS);
     scope.set("inventory", observed);
     try { return commit(); }
     finally { scope.delete("inventory"); }
   });
 }
 
-function currentBootPins(paths: readonly string[]): Map<string, WindowsPathFacts> | undefined {
-  const observed = decisionMemo<ReadonlyMap<string, WindowsPathFacts>>(BOOT_PINS).get("inventory");
-  return observed && verifyBootPins(paths, observed);
+export { prepareObligationInventory as prepareSandboxDenies };
+
+export async function withWindowsShellDirectory<T>(cwd: string, read: () => T, signal?: AbortSignal): Promise<T> {
+  if (!windowsObligationsApply()) return read();
+  const commit = await prepareObligationInventory([lookupRequest([cwd], "pm-cwd-identity")], signal);
+  return commit(read);
 }
 
 /**
@@ -486,8 +489,10 @@ function walkObligations(request: ObligationRequest, inventory?: Set<string>): O
       const memo = !request.freshPins && (LOOKUP_PURPOSES.has(scope.purpose) || scope.purpose === "mxc-launch")
         ? decisionMemo<WindowsPathFacts>(PINNED_IN_DECISION) : undefined;
       const paths = walked.map(entry => entry.physical);
-      const pinned = pinAll(paths, memo ?? (scope.purpose === "sandbox-config" && !request.freshPins
-        && scope.principal === "os-sandbox" ? currentBootPins(paths) : undefined));
+      const observed = !request.freshPins && (scope.purpose === "pm-cwd-identity"
+        || scope.purpose === "sandbox-config" && scope.principal === "os-sandbox")
+        ? decisionMemo<ReadonlyMap<string, WindowsPathFacts>>(INVENTORY_PINS).get("inventory") : undefined;
+      const pinned = pinAll(paths, observed ? verifyBootPins(paths, observed) : memo);
       const facts = walked.map((entry, index) => pinned[index] ?? beneathFile(entry.physical, memo));
       const out: AdmittedObligation[] = [];
       walked.forEach((entry, index) => {
@@ -583,15 +588,21 @@ export function consumeObligations(set: ObligationSet, purpose: ObligationPurpos
   return set.admitted;
 }
 
-export function admitWindowsLookupPaths(paths: readonly string[], purpose: "preview" | "shell-cwd" | "pm-cwd-identity" | "mxc-launch",
-  mode?: "fresh"): ReadonlyMap<string, AdmittedObligation> {
-  const observe = () => admitObligations({
+type LookupPurpose = "preview" | "shell-cwd" | "pm-cwd-identity" | "mxc-launch";
+
+function lookupRequest(paths: readonly string[], purpose: LookupPurpose, mode?: "fresh"): ObligationRequest {
+  return {
     freshPins: mode === "fresh",
     purpose, principal: purpose === "mxc-launch" ? "mxc" : "host-lookup",
     rows: [...new Set(paths)].map(path => ({
       spelling: { path, literal: true }, polarity: { effect: "allow", access: "lookup" }, source: "command-operand",
     })),
-  });
+  };
+}
+
+export function admitWindowsLookupPaths(paths: readonly string[], purpose: LookupPurpose,
+  mode?: "fresh"): ReadonlyMap<string, AdmittedObligation> {
+  const observe = () => admitObligations(lookupRequest(paths, purpose, mode));
   const set = mode === "fresh" ? withLiveLookups(observe) : observe();
   return new Map(consumeObligations(set, purpose).filter(entry => entry.followCapable).map(entry => [entry.origin.row, entry]));
 }
