@@ -130,7 +130,7 @@ export async function inspectWindowsDriveIdentity(drive: string, caller?: AbortS
   withDrive: DriveOperation = query => query()): Promise<DriveIdentity> {
   caller?.throwIfAborted();
   if (!/^[A-Z]:$/u.test(drive)) throw new Error("Invalid Windows drive");
-  if (query !== queryWithHelper) return queryDriveIdentity(drive);
+  if (query !== queryWithHelper) return withDrive(() => queryDriveIdentity(drive));
   const timeout = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs);
   const inspectionSignal = windowsPathInspectionSignal();
   const signal = AbortSignal.any([timeout, ...(caller ? [caller] : []), ...(inspectionSignal ? [inspectionSignal] : [])]);
