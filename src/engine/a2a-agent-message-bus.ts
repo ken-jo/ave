@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../lib/permission-log.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -90,15 +91,9 @@ export type A2ATerminalMailboxCleanupResult =
   | { ok: false; reason: "storage-failed" };
 
 export class A2AAgentMessageBus {
-  private sendTail: Promise<void> = Promise.resolve();
+  private readonly serialize = createSerialQueue();
 
   constructor(private readonly deps: A2AAgentMessageBusDeps) {}
-
-  private serialize<T>(operation: () => Promise<T>): Promise<T> {
-    const run = this.sendTail.then(operation);
-    this.sendTail = run.then(() => undefined, () => undefined);
-    return run;
-  }
 
   send(input: A2AAgentSendRequest): Promise<A2AAgentSendResult> {
     return this.serialize(() => this.sendLocked(input));

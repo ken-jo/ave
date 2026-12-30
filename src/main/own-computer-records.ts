@@ -1,4 +1,5 @@
 /** Which of the person's computers were paired with this one, and by whom. Says nothing about what they may do. Holds no key, only digests. */
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SHA256_HEX } from "../lib/hex-digest-equal.js";
@@ -81,8 +82,8 @@ export async function openOwnComputerRecords(
   }
   const listeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
-  let written: Promise<void> = Promise.resolve();
-  const save = () => written = written.catch(() => undefined).then(() => namespace.writeJson(FILE_NAME, { version: 1, ...records }));
+  const enqueue = createSerialQueue();
+  const save = () => enqueue(() => namespace.writeJson(FILE_NAME, { version: 1, ...records }));
   return {
     current: () => records,
     change(patch) {

@@ -1,18 +1,14 @@
 // Persist every goal mutation and its revival counter in the session sidecar so restart cannot grant fresh budget.
-import { createLogger } from "../lib/logger.js";
+import { SessionSidecar, type SessionSidecarPersistence } from "./session-sidecar.js";
 import {
   MAX_SESSION_GOAL_CHARS,
   SESSION_GOAL_CEILING,
   type SessionGoal,
 } from "../shared/session-goal.js";
-const log = createLogger("ave");
 
 export type SessionGoalListener = (sessionId: string, goal: SessionGoal | null) => void;
 
-export interface SessionGoalPersistence {
-  load(sessionId: string): SessionGoal | null;
-  save(sessionId: string, goal: SessionGoal | null): Promise<void>;
-}
+export type SessionGoalPersistence = SessionSidecarPersistence<SessionGoal | null>;
 
 // Goal text that names no goal — empty, blank, or past the stored bound.
 export class SessionGoalTextError extends Error {
@@ -44,23 +40,23 @@ function normalizeText(raw: string): string {
 }
 
 export class SessionGoalStore {
-  private readonly sessions = new Map<string, SessionGoal | null>();
-  private readonly listeners = new Set<SessionGoalListener>();
+  private readonly sidecar: SessionSidecar<SessionGoal | null>;
 
   constructor(
     private readonly persistence: SessionGoalPersistence,
     private readonly now: () => string = () => new Date().toISOString(),
-  ) {}
+  ) {
+    this.sidecar = new SessionSidecar("session-goal", persistence, copyGoal);
+  }
 
   get(sessionId: string): SessionGoal | null {
-    const held = this.current(sessionId);
-    return held === null ? null : { ...held };
+    return copyGoal(this.sidecar.current(sessionId));
   }
 
   // Replacing goal text preserves spent revival budget; upsert starts running and an explicit pause may follow.
   set(sessionId: string, text: string): Promise<SessionGoal> {
     const normalized = normalizeText(text);
-    const held = this.current(sessionId);
+    const held = this.sidecar.current(sessionId);
     const timestamp = this.now();
     const next: SessionGoal = held === null
       ? {
@@ -120,49 +116,31 @@ export class SessionGoalStore {
   // Manual dismiss: drop the goal (memory + sidecar) and emit the absence.
   async clear(sessionId: string): Promise<void> {
     await this.persistence.save(sessionId, null);
-    this.sessions.set(sessionId, null);
-    this.emit(sessionId, null);
+    this.sidecar.publish(sessionId, null);
   }
 
   /** The conversation was deleted: drop the held goal so revival reads the (now absent) goal from disk. */
   forget(sessionId: string): void {
-    this.sessions.delete(sessionId);
+    this.sidecar.forget(sessionId);
   }
 
   onChange(listener: SessionGoalListener): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return this.sidecar.onChange(listener);
   }
 
   private require(sessionId: string): SessionGoal {
-    const held = this.current(sessionId);
+    const held = this.sidecar.current(sessionId);
     if (held === null) throw new SessionGoalMissingError();
     return held;
   }
 
-  private current(sessionId: string): SessionGoal | null {
-    const held = this.sessions.get(sessionId);
-    if (held !== undefined) return held;
-    const loaded = this.persistence.load(sessionId);
-    this.sessions.set(sessionId, loaded);
-    return loaded;
-  }
-
-  // Sidecar first, memory second: a failed write leaves the held goal as it was, so the chip's round count never runs ahead of what a restart brings back.
   private async commit(sessionId: string, next: SessionGoal): Promise<SessionGoal> {
     await this.persistence.save(sessionId, next);
-    this.sessions.set(sessionId, next);
-    this.emit(sessionId, next);
+    this.sidecar.publish(sessionId, next);
     return { ...next };
   }
+}
 
-  private emit(sessionId: string, goal: SessionGoal | null): void {
-    for (const listener of this.listeners) {
-      try {
-        listener(sessionId, goal === null ? null : { ...goal });
-      } catch (err) {
-        log.warn("session-goal listener threw: %s", (err as Error).message);
-      }
-    }
-  }
+function copyGoal(goal: SessionGoal | null): SessionGoal | null {
+  return goal === null ? null : { ...goal };
 }

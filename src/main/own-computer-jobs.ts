@@ -1,4 +1,5 @@
 /** Jobs the owner's other computers handed over: kept on disk, run two at a time, stopped with their pairing. */
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -116,8 +117,8 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
 
   /** Not on disk yet, so not to be run. */
   const starting = new Map<string, Promise<void>>();
-  let written: Promise<void> = Promise.resolve();
-  const save = () => written = written.catch(() => undefined).then(() => namespace.writeJson(FILE_NAME, { version: 1, jobs }));
+  const enqueue = createSerialQueue();
+  const save = () => enqueue(() => namespace.writeJson(FILE_NAME, { version: 1, jobs }));
   const find = (id: string) => jobs.find((job) => job.id === id);
   const update = (id: string, patch: Partial<OwnComputerJob>, persist = true) => {
     jobs = jobs.map((job) => job.id === id ? { ...job, ...patch, updatedAt: Date.now() } : job);

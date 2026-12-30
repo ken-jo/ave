@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -51,7 +52,7 @@ function parseEntry(value: unknown): IdleWorkEntry | null {
 /** The record of idle maintenance beside the memories: one small file, one writer. */
 export class IdleWorkLog {
   private readonly path: string;
-  private tail: Promise<unknown> = Promise.resolve();
+  private readonly enqueue = createSerialQueue();
 
   constructor(memoryDir: string) {
     this.path = join(memoryDir, IDLE_WORK_FILE);
@@ -99,15 +100,13 @@ export class IdleWorkLog {
   }
 
   private update(change: (state: IdleWorkState) => void): Promise<void> {
-    const run = this.tail.catch(() => undefined).then(async () => {
+    return this.enqueue(async () => {
       const state = this.read();
       change(state);
       const oldest = Date.now() - MAX_ENTRY_AGE_MS;
       state.entries = state.entries.filter((entry) => Date.parse(entry.at) >= oldest).slice(0, MAX_ENTRIES);
       await writeAuthorityFileAtomicAtPath(this.path, `${JSON.stringify(state)}\n`);
     });
-    this.tail = run;
-    return run;
   }
 
   private read(): IdleWorkState {

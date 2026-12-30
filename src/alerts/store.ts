@@ -1,4 +1,5 @@
 /** Persist open and closed identities across restarts, containing ids and enums only; never keys, slots, or rendered text. */
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { join } from "node:path";
 import type { AlertVisibility } from "../plugins/public-contract.js";
 import { createLogger } from "../lib/logger.js";
@@ -74,7 +75,7 @@ export class AlertStore {
   private readonly openById = new Map<string, OpenAlert>();
   /** Insertion order preserves closing order for cap eviction. */
   private readonly closedById = new Map<string, ClosedAlert>();
-  private writes: Promise<void> = Promise.resolve();
+  private readonly writes = createSerialQueue();
   private writeQueued = false;
 
   constructor(private readonly dir: () => string) {}
@@ -180,14 +181,14 @@ export class AlertStore {
   }
 
   flush(): Promise<void> {
-    return this.writes;
+    return this.writes.flush();
   }
 
   /** Coalesce queued mutations into one write of the latest tables. */
   private persist(): void {
     if (this.writeQueued) return;
     this.writeQueued = true;
-    this.writes = this.writes.then(() => {
+    void this.writes(() => {
       this.writeQueued = false;
       const file = {
         version: STORE_VERSION,

@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import {
   createCipheriv,
   createDecipheriv,
@@ -292,7 +293,7 @@ export class A2ARemoteDurableStore {
   private readonly maxQuarantine: number;
   private state: StoreState | undefined;
   private recoveryBlocked = false;
-  private queue: Promise<void> = Promise.resolve();
+  private readonly queue = createSerialQueue();
   private keySession?: DataKeySession;
 
   constructor(private readonly options: CreateA2ARemoteStoreOptions) {
@@ -312,7 +313,7 @@ export class A2ARemoteDurableStore {
   }
 
   private async withLock<T>(operation: (state: StoreState) => Promise<T> | T): Promise<T> {
-    const run = this.queue.then(async () => {
+    return await this.queue(async () => {
       try {
         const state = await this.load();
         return await operation(state);
@@ -320,8 +321,6 @@ export class A2ARemoteDurableStore {
         this.keySession?.close();
       }
     });
-    this.queue = run.then(() => undefined, () => undefined);
-    return await run;
   }
 
   private session(): DataKeySession {

@@ -443,6 +443,18 @@ describe("createSerialQueue", () => {
     expect(order).toEqual(["first:done", "second:start"]);
   });
 
+  it("flush waits for the submitted prefix, even if a task throws synchronously", async () => {
+    const queue = createSerialQueue();
+    const order: string[] = [];
+    const failed = queue(() => { throw new Error("sync failure"); });
+    const done = queue(async () => { order.push("done"); });
+    const prefix = queue.flush().then(() => { order.push("flushed"); });
+    const later = queue(async () => { order.push("later"); });
+    await expect(failed).rejects.toThrow("sync failure");
+    await Promise.all([done, prefix, later]);
+    expect(order).toEqual(["done", "flushed", "later"]);
+  });
+
   it("hands a rejection to its own caller without wedging the queue", async () => {
     const queue = createSerialQueue();
     const failed = queue(async () => { throw new Error("boom"); });

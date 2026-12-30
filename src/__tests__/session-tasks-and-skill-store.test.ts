@@ -116,6 +116,23 @@ describe("SessionTasksStore", () => {
     expect(disk.get("s3")).toEqual([]);
   });
 
+  it("isolates listeners, returned values and cached tasks from each other", async () => {
+    const { persistence, disk } = memoryPersistence();
+    const store = new SessionTasksStore(persistence);
+    const observed: string[] = [];
+    store.onChange((_session, items) => {
+      items[0].content = "changed by listener";
+      throw new Error("listener failed");
+    });
+    store.onChange((_session, items) => observed.push(items[0].content));
+    const created = await store.create("s", ["original"]);
+    created[0].content = "changed by caller";
+    store.list("s")[0].content = "changed on read";
+    expect(observed).toEqual(["original"]);
+    expect(store.list("s")[0].content).toBe("original");
+    expect(disk.get("s")?.[0].content).toBe("original");
+  });
+
   it("leaves the held list untouched when persistence fails", async () => {
     const store = new SessionTasksStore({
       load: () => [],
