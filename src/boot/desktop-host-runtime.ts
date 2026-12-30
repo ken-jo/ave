@@ -9,6 +9,9 @@ import { createDeviceCodePresentation } from "../main/device-code-dialog.js";
 import { desktopSecretEncryption } from "../main/desktop-secret-encryption.js";
 import { browserCapturePixelRatio } from "../main/browser/browser-capture-desktop.js";
 import { browserGuestOwnerWindow } from "../main/browser/browser-guest-owner.js";
+import { browserTabRegistry } from "../main/browser/browser-tab-registry.js";
+import { browserOrigin } from "../shared/browser-tools.js";
+import { desktopBrowserActions } from "./desktop-browser-actions.js";
 import { createDesktopNetworkFetch } from "./steps/desktop-network-fetch.js";
 import { createProviderTransport } from "../main/provider-transport.js";
 import { prepareDesktopRelease } from "./steps/desktop-release.js";
@@ -16,7 +19,7 @@ import { createDesktopPower, desktopCalls, desktopCardPresenters, desktopFloatin
 import { createMcpServerDisconnectedSink } from "../mcp/mcp-server-disconnect-sink.js";
 import { getAppWindows } from "../main/main-window.js";
 import { isIsolatedCopyStart } from "../main/isolated-start.js";
-import { isAppShutdownStarted, findSessionMainWindowContents, getMainWindow, getMainWindows, getPrimaryMainWindow, resolveQuestionSurface } from "../main/app-state.js";
+import { isAppShutdownStarted, findSessionSurface, getMainWindow, getMainWindows, getPrimaryMainWindow, resolveQuestionSurface } from "../main/app-state.js";
 import { isAppUpdateInstallRequested } from "../main/app-update-install-intent.js";
 import { unregisterAllGlobalShortcuts } from "../main/global-shortcuts.js";
 import { openAuthWindow, clearAuthPartition, openOAuthInAuthWindow } from "../main/auth-window-service.js";
@@ -89,7 +92,7 @@ export function createDesktopBootHost(projectRoot: string, proxy: DesktopProxy):
       getAppWindows,
       openOAuthLogin: openLogin,
       deviceCodePresentation: desktopDeviceCode(createDeviceCodePresentation(getPrimaryMainWindow)),
-      findSessionSurface: findSessionMainWindowContents,
+      findSessionSurface,
       pluginWindows,
       shellOpenExternal: pluginWindows.external,
       onBootShutdown: (run, needed) => {
@@ -120,24 +123,25 @@ export function createDesktopBootHost(projectRoot: string, proxy: DesktopProxy):
       audioCapture: desktopAudioCapture(() => capture ??= new AudioCaptureService(new ElectronAudioCaptureSurface())),
       resolveQuestionSurface,
       dock: dock.port,
-      pickBrowserUploadFiles: async (request) => {
-        const unattended = approvalPresentationDenial();
-        if (unattended) throw new Error(unattended);
-        const owner = getMainWindows().find((window) => window.id === request.windowId && !window.isDestroyed());
-        if (!owner || request.signal.aborted) return null;
-        const selection = await pickNativeFiles(owner, { title: request.origin, properties: ["openFile", "multiSelections"] });
-        return owner.isDestroyed() || request.signal.aborted || selection.canceled ? null : selection.filePaths;
-      },
-      browserGuestContentOrigin: (guest) => {
-        const window = browserGuestOwnerWindow(guest);
-        if (!window || window.isDestroyed()) return null;
-        const bounds = window.getContentBounds();
-        return { x: bounds.x, y: bounds.y, windowId: window.id };
-      },
-      browserCapturePixelRatio,
-      browserAgentPreview: {
-        decodePng: (png) => nativeImage.createFromBuffer(Buffer.from(png, "base64")),
-        record: (windowId, preview) => getBrowserWorkspaceService().recordAgentCapture(windowId, preview),
+      loadBrowserActions: async () => {
+        const { createBrowserPageActions } = await import("../main/browser/browser-actions.js");
+        const actions = createBrowserPageActions(browserTabRegistry, browserOrigin, (guest) => {
+          const window = browserGuestOwnerWindow(guest);
+          if (!window || window.isDestroyed()) return null;
+          const bounds = window.getContentBounds();
+          return { x: bounds.x, y: bounds.y, windowId: window.id };
+        }, {
+          decodePng: (png) => nativeImage.createFromBuffer(Buffer.from(png, "base64")),
+          record: (windowId, preview) => getBrowserWorkspaceService().recordAgentCapture(windowId, preview),
+        }, browserCapturePixelRatio);
+        return desktopBrowserActions(browserTabRegistry, actions, async (request) => {
+          const unattended = approvalPresentationDenial();
+          if (unattended) throw new Error(unattended);
+          const owner = getMainWindows().find((window) => window.id === request.windowId && !window.isDestroyed());
+          if (!owner || request.signal.aborted) return null;
+          const selection = await pickNativeFiles(owner, { title: request.origin, properties: ["openFile", "multiSelections"] });
+          return owner.isDestroyed() || request.signal.aborted || selection.canceled ? null : selection.filePaths;
+        });
       },
       prepareRelease: prepareDesktopRelease,
       beforeShutdown: () => {

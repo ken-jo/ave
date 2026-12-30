@@ -1631,6 +1631,34 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   );
 
 
+  it.each(["success", "aborted", "replaced", "changed pin"] as const)(
+    "keeps shell admission pending until Bash qualification finishes (%s)", async scenario => {
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+      const resolver = await import("../../lib/shell-resolver.js");
+      const qualification = deferred<void>();
+      const preparing = vi.spyOn(resolver, "prepareWindowsBashAtBoot").mockReturnValueOnce(qualification.promise);
+      const controller = new AbortController();
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      try {
+        await initSandboxGate(harness.context(true, false), controller.signal);
+        await vi.waitFor(() => expect(preparing).toHaveBeenCalledOnce());
+        expect(isWindowsShellRoutePending()).toBe(true);
+        expect(getHostShellExecutionPlan("host")).toMatchObject({ mode: "blocked", fallbackReason: "sandbox-start-pending" });
+        if (scenario === "aborted") controller.abort();
+        if (scenario === "replaced") __resetWindowsSandboxSubstrateForTest();
+        if (scenario === "changed pin") h.requireLauncher.mockReturnValue("C:/replacement.exe");
+        qualification.resolve();
+        await afterQueuedCallbacks();
+        if (scenario === "success") expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc");
+        else expect(getWindowsSandboxSubstrate()?.shells).not.toBe("mxc");
+        if (scenario === "changed pin") expect(getWindowsSandboxSubstrate()?.mxc.state).toBe("unavailable");
+      } finally {
+        qualification.resolve();
+        preparing.mockRestore();
+      }
+    },
+  );
+
   it("holds shells while the PowerShell start probe is checking instead of taking the approved route", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishProbe!: (value: unknown) => void;

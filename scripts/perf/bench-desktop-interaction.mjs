@@ -6,10 +6,14 @@
  * Complements bench-main-blocking.ts with the real desktop and a paced local
  * stream. Window moves exercise native repositioning without grabbing the OS
  * pointer. Frame timings denote animation callbacks, not physical presentation.
+ * M3 uses paired, alternating IPC probes. Until core moves to its own process,
+ * M1 and M5 share one histogram, including the main thread's other work.
  */
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   buildLlmSettings, builtMainExists, launchSeededElectron, setWindowSize, teardownSeededElectron,
@@ -28,6 +32,28 @@ function stats(samples) {
     count: sorted.length, p50: percentile(.5), p95: percentile(.95), max: percentile(1),
     atLeast50: sorted.filter(ms => ms >= 50).length,
   };
+}
+
+async function readTurnTrace(userDataDir) {
+  const file = join(userDataDir, "perf-trace", "event-loop-main.jsonl");
+  // Turn settlement queues an asynchronous append. Never parse an incomplete line.
+  const until = performance.now() + 5_000;
+  while (performance.now() < until) {
+    const text = await readFile(file, "utf8").catch(error => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    if (text.endsWith("\n")) {
+      const trace = JSON.parse(text);
+      assert.equal(trace.process, "main");
+      assert.equal(trace.label, "turn-1");
+      assert.ok(trace.samples > 0, "empty event-loop histogram");
+      const { process, runtime, resolutionMs, durationMs, samples, p50Ms, p99Ms, maxMs } = trace;
+      return { scope: "main+core", process, runtime, resolutionMs, durationMs, samples, p50Ms, p99Ms, maxMs };
+    }
+    await delay(25);
+  }
+  throw new Error("Missing completed turn trace (AVE_PERF_TRACE=1)");
 }
 
 async function startProvider() {
@@ -111,7 +137,7 @@ function watchWindow(win, prefix) {
 
 function watchPage(prefix) {
   const now = () => performance.timeOrigin + performance.now();
-  const keys = [], slowKeys = [], frames = [], ipc = [], list = [];
+  const keys = [], slowKeys = [], frames = [], ipc = [], core = [], list = [];
   const received = {}, dom = {}, frame = {};
   const api = window.aveApi;
   let entered;
@@ -155,10 +181,14 @@ function watchPage(prefix) {
   };
   requestAnimationFrame(tick);
   window.benchIpc = async () => {
+    const probes = [[api.dev.perfNoop, ipc], [api.dev.perfCoreNoop, core]];
     for (let i = 0; i < 30; i++) {
-      const start = performance.now();
-      if (!(await api.dev.perfNoop()).ok) throw new Error("E2E IPC refused");
-      ipc.push(performance.now() - start);
+      for (const [call, series] of probes) {
+        const start = performance.now();
+        if (!(await call()).ok) throw new Error("E2E IPC refused");
+        series.push(performance.now() - start);
+      }
+      probes.reverse();
       const begin = performance.now();
       if (!(await api.chatSessions()).sessions.length) throw new Error("Seeded session absent");
       list.push(performance.now() - begin);
@@ -170,11 +200,11 @@ function watchPage(prefix) {
     unsubscribe();
     changes.disconnect();
     observer.disconnect();
-    return { entered, received, dom, frame, keys, slowKeys, frames, ipc, list };
+    return { entered, received, dom, frame, keys, slowKeys, frames, ipc, core, list };
   };
 }
 
-async function measure({ app, page }) {
+async function measure({ app, page, userDataDir }) {
   await setWindowSize(app, 920, 700, page);
   const field = page.getByTestId("composer-textarea").first();
   await field.fill(question);
@@ -199,6 +229,8 @@ async function measure({ app, page }) {
   const { sent, moves } = await win.evaluate(w => w.stopBench());
   await win.dispose();
   assert.equal(result.keys.length, 30);
+  assert.equal(result.ipc.length, 30);
+  assert.equal(result.core.length, 30);
   for (const series of [sent, result.received, result.dom, result.frame]) {
     assert.equal(Object.keys(series).length, count, "missing delta timing");
   }
@@ -207,7 +239,9 @@ async function measure({ app, page }) {
     units: "ms",
     keyToFrame: stats(result.keys), keyEventTimingIncludingEnterAtLeast16: stats(result.slowKeys),
     frameGap: stats(result.frames), windowMoveInterval: stats(moves),
-    ipcNoop: stats(result.ipc), ipcThreadList: stats(result.list),
+    ipcNoop: stats(result.ipc), ipcCoreNoop: stats(result.core), ipcThreadList: stats(result.list),
+    ipcCoreMinusMain: stats(result.core.map((ms, i) => ms - result.ipc[i])),
+    eventLoop: await readTurnTrace(userDataDir),
     enterToFirstSend: +(sent[0] - result.entered).toFixed(2),
     firstSendToFrame: +(result.frame[0] - sent[0]).toFixed(2),
     sendToRenderer: fromSend(result.received), sendToDom: fromSend(result.dom), sendToFrame: fromSend(result.frame),
@@ -223,7 +257,7 @@ try {
   const ctx = await launchSeededElectron({
     settings, seedApiKey: true,
     launchArgs: ["--disable-renderer-backgrounding", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows"],
-    launchEnv: { AVE_BACKGROUND_WINDOWS: "1", AVE_NATIVE_FIXTURE_MODE: "background" },
+    launchEnv: { AVE_BACKGROUND_WINDOWS: "1", AVE_NATIVE_FIXTURE_MODE: "background", AVE_PERF_TRACE: "1" },
     historyRows: [{ role: "user", content: "Ready?" }, { role: "assistant", content: "Ready." }],
   });
   try {

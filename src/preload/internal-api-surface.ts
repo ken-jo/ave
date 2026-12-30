@@ -1094,6 +1094,7 @@ export function buildInternalApiSurface() {
     // E2E runtime only, like its handler: the IPC round-trip bench (core-split design §7.1 M3).
     ...(isE2eTestRuntime() ? {
       perfNoop: async () => ipcRenderer.invoke(CHANNELS.dev.perfNoop) as Promise<{ ok: true } | { ok: false; error: string }>,
+      perfCoreNoop: async () => ipcRenderer.invoke(CHANNELS.dev.perfCoreNoop) as Promise<{ ok: true } | { ok: false; error: string }>,
     } : {}),
   },
   } satisfies Partial<AvePreloadApi>;

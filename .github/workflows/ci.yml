@@ -2114,7 +2114,7 @@ jobs:
         working-directory: ave
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- native/ave-core src/core-protocol src/main/core-stdio-transport.ts scripts/check-core-stdio.ts rust-toolchain.toml .github/workflows/ci.yml; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- native/ave-core src/core-protocol src/main/core-stdio-transport.ts src/main/core-process.ts scripts/check-core-stdio.ts rust-toolchain.toml .github/workflows/ci.yml; then
             exit 0
           fi
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ave-core"

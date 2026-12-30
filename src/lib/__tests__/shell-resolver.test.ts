@@ -11,7 +11,20 @@ vi.mock("../../shared/host-program-path.js", () => ({
 
 import { execFileSync } from "node:child_process";
 import { findHostProgram } from "../../shared/host-program-path.js";
-import { resolveShell, ShellMismatchError, __resetShellResolverCache } from "../shell-resolver.js";
+import { runBoundedProbe } from "../bounded-probe.js";
+import { getCachedBashInterpreter, getBootBashCapabilities, prepareWindowsBashAtBoot, resolveShell, ShellMismatchError, __resetShellResolverCache } from "../shell-resolver.js";
+
+const boot = vi.hoisted(() => ({ inode: 1n }));
+vi.mock("../bounded-probe.js", () => ({ runBoundedProbe: vi.fn() }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    statSync: (...args: Parameters<typeof fs.statSync>) => String(args[0]).endsWith("bash.exe")
+      ? { isFile: () => true, ino: boot.inode, dev: 1n, size: 2n, mtimeNs: 3n, ctimeNs: 4n }
+      : fs.statSync(...args),
+  };
+});
 
 const onPath = (programs: Record<string, string>) => {
   vi.mocked(findHostProgram).mockImplementation((name) => programs[name] ?? null);
@@ -24,6 +37,8 @@ beforeEach(() => {
 
 afterEach(() => {
   __resetShellResolverCache();
+  boot.inode = 1n;
+  vi.mocked(runBoundedProbe).mockReset();
   vi.mocked(execFileSync).mockReset();
   vi.mocked(findHostProgram).mockReset();
   vi.restoreAllMocks();
@@ -31,6 +46,38 @@ afterEach(() => {
 });
 
 describe("shell-resolver", () => {
+  it.each(["success", "route lost", "aborted", "reset", "replaced", "no facts"])(
+    "only publishes current Windows Bash results after asynchronous checks (%s)", async (event) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      const controller = new AbortController();
+      let current = true;
+      vi.mocked(runBoundedProbe).mockResolvedValueOnce("__ave_shell_ok__").mockImplementationOnce(async () => {
+        expect(getCachedBashInterpreter()).toBeUndefined();
+        if (event === "reset") __resetShellResolverCache();
+        if (event === "route lost") current = false;
+        if (event === "aborted") controller.abort();
+        if (event === "replaced") boot.inode++;
+        return event === "no facts" ? "truncated" : "parent\0AB가😀\0";
+      });
+      await prepareWindowsBashAtBoot(controller.signal, () => current);
+      expect(execFileSync).not.toHaveBeenCalled();
+      expect(runBoundedProbe).toHaveBeenCalledTimes(2);
+      const shell = getCachedBashInterpreter();
+      if (event !== "success" && event !== "no facts") {
+        expect(shell).toBeUndefined();
+        return;
+      }
+      expect(shell?.windowsFlavor).toBe("msys");
+      const [command, args, options] = vi.mocked(runBoundedProbe).mock.calls[1];
+      expect(args[0]).toBe("-c");
+      expect(options).toMatchObject({ maxBytes: 4096, timeout: 20_000, windowsHide: true });
+      expect(options.env?.PWD).toBeUndefined();
+      const env = options.env as Record<string, string>;
+      expect(getBootBashCapabilities(command, shell?.fileStamp, env)).toEqual(
+        event === "success" ? { unicodeEscapes: true, prefixAssignmentRhs: "incoming" } : undefined);
+      expect(getBootBashCapabilities(command, shell?.fileStamp, { ...env, LANG: "other-locale" })).toBeUndefined();
+    },
+  );
   it("looks up sh and bash on PATH only, never through a command-line lookup or a bare name", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     onPath({});

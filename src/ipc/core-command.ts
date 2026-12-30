@@ -30,7 +30,12 @@ function spendGesture(proof: CoreKeyboardProof | undefined, text: string): Surfa
 
 /** The core's half of a window's IPC handlers. Main checks the sender and the gesture and sends; `run` does the rest in the core. */
 export function createCoreCommands(request = desktopCalls.request) {
-  const commands = new Map<string, (args: JsonObject, keyboard?: CoreKeyboardProof) => unknown>();
+  type Handler = (args: JsonObject, keyboard?: CoreKeyboardProof) => unknown;
+  const commands = new Map<string, Handler>();
+  function register(commandId: string, run: Handler) {
+    if (commands.has(commandId)) throw new Error(`Duplicate core command: ${commandId}`);
+    commands.set(commandId, run);
+  }
   const invoke = request("main", "app/invoke", async ({ commandId, args, keyboard }) => {
     const run = commands.get(commandId);
     if (!run) throw new Error("Unknown core command");
@@ -41,12 +46,12 @@ export function createCoreCommands(request = desktopCalls.request) {
 
   return {
     command<A extends object, R>(commandId: string, run: (args: A) => R) {
-      commands.set(commandId, args => run(args as A));
+      register(commandId, (args, keyboard) => keyboard ? GESTURE_REFUSED : run(args as A));
       return (args: A) => send(commandId, wireObject(args)) as Promise<Awaited<R>>;
     },
     /** A command only the user may give. The core spends main's record for it before `run`, which learns the window it came from. */
     gestureCommand<A extends object, R>(commandId: string, run: (args: A, surface: SurfaceRef) => R, surfaceOf = captureKeyboardSurface) {
-      commands.set(commandId, (args, keyboard) => {
+      register(commandId, (args, keyboard) => {
         const surface = spendGesture(keyboard, gestureText(commandId, args));
         return surface ? run(args as A, surface) : GESTURE_REFUSED;
       });

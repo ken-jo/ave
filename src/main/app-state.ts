@@ -4,7 +4,7 @@ import { remoteControllerAuthorityFor } from "./remote-controller-authority.js";
 import type { MainWindow } from "./main-window-host.js";
 // Shared runtime accessors return live values, never snapshots.
 import type { Tray, WebContents } from "electron";
-import { attachApprovalSurface, surfaceForContents } from "./approval-surfaces.js";
+import { attachApprovalSurface, captureAnsweringSurface, surfaceForContents } from "./approval-surfaces.js";
 import type { AppServices } from "../boot.js";
 import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 import { bootInstallNoticeIsEmpty, type BootInstallNoticeView, type GitMarketplaceDeepLink } from "../shared/git-marketplace.js";
@@ -177,6 +177,12 @@ export function findSessionMainWindowContents(sessionId: string | undefined): We
   if (sessionId === undefined) return null;
   const holder = sessionContentsLookup?.(sessionId) ?? null;
   return holder && !holder.isDestroyed() && mainWindowForContents(holder) ? holder : null;
+}
+
+/** Resolve the exact holder again at each authorization check. Never substitute the focused window. */
+export function findSessionSurface(sessionId: string | undefined) {
+  const holder = findSessionMainWindowContents(sessionId);
+  return holder ? captureAnsweringSurface(holder) : null;
 }
 
 /** The question gate receives only the registered address of the current recipient: the window that shows the conversation, here or on a paired computer. */

@@ -1,6 +1,5 @@
 import { postNotice } from "../desktop-loopback.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
-import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { configureWindowsExtensionDesktop } from "../../permissions/windows-extension-launch.js";
 import { createHostSecretStore } from "../../lib/host-secret-store.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -103,10 +102,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
   if (process.platform === "win32" && ctx.host?.desktop) {
     configureWindowsExtensionDesktop({
       secrets: () => createHostSecretStore(ctx.host.encryption),
-      surface: (sessionId) => {
-        const contents = ctx.host.desktop?.findSessionSurface(sessionId);
-        return surfaceForContents(contents) ?? undefined;
-      },
+      surface: (sessionId) => ctx.host.desktop?.findSessionSurface(sessionId) ?? undefined,
     });
   }
 

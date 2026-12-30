@@ -34,20 +34,21 @@ describe("dev preload surface: IPC round-trip bench", () => {
     const dev = buildInternalApiSurface().dev;
     expect(Object.keys(dev).sort()).toEqual(["getPreflightStatus", "setPreflightOverride"]);
     expect("perfNoop" in dev).toBe(false);
+    expect("perfCoreNoop" in dev).toBe(false);
   });
 
   it("omits perfNoop when AVE_E2E is set without the test NODE_ENV", () => {
     vi.stubEnv("AVE_E2E", "1");
     vi.stubEnv("NODE_ENV", "production");
     expect("perfNoop" in buildInternalApiSurface().dev).toBe(false);
+    expect("perfCoreNoop" in buildInternalApiSurface().dev).toBe(false);
   });
 
-  it("exposes perfNoop in the E2E runtime and sends it on the bench channel with no arguments", async () => {
+  it.each(["perfNoop", "perfCoreNoop"] as const)("invokes %s with no arguments only in the E2E runtime", async (name) => {
     vi.stubEnv("AVE_E2E", "1");
     vi.stubEnv("NODE_ENV", "test");
     invoke.mockResolvedValueOnce({ ok: true });
-    const dev = buildInternalApiSurface().dev as { perfNoop?: () => Promise<unknown> };
-    await expect(dev.perfNoop?.()).resolves.toEqual({ ok: true });
-    expect(invoke).toHaveBeenCalledWith(CHANNELS.dev.perfNoop);
+    await expect(buildInternalApiSurface().dev[name]?.()).resolves.toEqual({ ok: true });
+    expect(invoke).toHaveBeenCalledWith(CHANNELS.dev[name]);
   });
 });

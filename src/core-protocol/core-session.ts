@@ -23,13 +23,14 @@ export class CoreSession {
   #nextId = 1;
   #waitingReady?: number;
 
-  constructor(transport: CoreTransport) {
+  constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
     this.#channel = new CoreFrameChannel(transport, "main");
     this.#channel.onClose(reason => {
       this.#state = "closed";
       for (const call of this.#pending.values()) {
         call.fail(new CoreProtocolError(reason.code === "closed" ? "peer-lost" : reason.code, reason.message));
       }
+      onClosed?.(reason);
     });
     this.#channel.onFrame(message => {
       const id = message.kind === "notification" ? this.#waitingReady : message.frame.id;

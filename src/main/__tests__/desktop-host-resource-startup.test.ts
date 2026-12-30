@@ -137,6 +137,25 @@ afterEach(() => {
 });
 
 describe("desktop host resource startup", () => {
+  it("exposes only the session registration and the browser action port to callers", async () => {
+    const { createDesktopBootHost } = await import("../../boot/desktop-host-runtime.js");
+    const { registerMainWindow, resetMainWindowsForTests, setSessionContentsLookup } = await import("../app-state.js");
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
+    try {
+      const contents = { id: 27, isDestroyed: () => false, on: vi.fn(), off: vi.fn(), once: vi.fn() };
+      registerMainWindow({ id: 3, isDestroyed: () => false, webContents: contents } as never, "primary");
+      setSessionContentsLookup((id) => id === "held" ? contents as never : null);
+      expect(host.desktop?.findSessionSurface("held")).toEqual({ surfaceId: "3", generation: expect.any(Number) });
+      expect(host.desktop?.findSessionSurface("other")).toBeNull();
+      const actions = await host.desktop?.loadBrowserActions();
+      expect(actions?.upload).toBeTypeOf("function");
+      expect(actions).not.toHaveProperty("settle");
+    } finally {
+      resetMainWindowsForTests();
+      await host.close();
+    }
+  });
+
   it.each(["focused", "primary closed"])("routes link, suggestion and alert to the live secondary when %s", async (state) => {
     const { app } = await import("electron");
     Object.defineProperty(app, "isPackaged", { value: true });

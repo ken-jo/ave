@@ -32,13 +32,13 @@ describe.skipIf(process.platform !== "win32")("verified Windows command operands
   let root: string;
   let cwd: string;
   let system: string;
-  beforeAll(() => {
+  beforeAll(async () => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     system = pathHelper.queryWindowsSystemDirectorySync();
     root = realpathSync.native(mkdtempSync(join(tmpdir(), "native-command-")));
     cwd = join(root, "workspace");
     mkdirSync(cwd);
-    prepareWindowsBashAtBoot();
+    await prepareWindowsBashAtBoot();
   });
   afterAll(() => cleanupTmpDir(root));
 
