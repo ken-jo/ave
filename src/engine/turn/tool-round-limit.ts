@@ -2,6 +2,25 @@ import { MAX_AGENT_SPAWNS_PER_ROUND, MAX_FILE_CALLS_PER_ROUND, MAX_TOOL_CALLS_PE
 import { MIN_TOOL_RESULT_TOKENS, TOOL_RESULT_STUB_TOKENS } from "../../shared/tool-result-trim.js";
 import type { TokenUsage, ToolCallBlock } from "../llm/types.js";
 
+/** Checklist changes can precede work. Directory lookups can accompany reads, never moves. */
+function isFileBatch(calls: readonly ToolCallBlock[], builtin: (name: string) => boolean): boolean {
+  const fileTool = calls.find(call => call.name === "read_file" || call.name === "move_file")?.name;
+  if (!fileTool || !builtin(fileTool)) return false;
+  let otherCalls = 0;
+  let leadingUpdates = 0;
+  return calls.every((call, index) => {
+    if (call.invalidInput || call.via) return false;
+    if (call.name === fileTool) {
+      return fileTool !== "move_file" || call.input.overwrite === undefined || call.input.overwrite === false;
+    }
+    const status = index === leadingUpdates && call.name === "session_tasks";
+    if (status) leadingUpdates++;
+    const listing = fileTool === "read_file" && (call.name === "list_files" || call.name === "glob_files");
+    otherCalls++;
+    return (status || listing) && otherCalls <= MAX_TOOL_CALLS_PER_ROUND && builtin(call.name);
+  });
+}
+
 /** Admit a prefix only. Decisions, ordering, concurrency and result delivery stay with the executor. */
 export function toolRoundLimit(calls: readonly ToolCallBlock[], budget: {
   builtin: (name: string) => boolean;
@@ -9,10 +28,7 @@ export function toolRoundLimit(calls: readonly ToolCallBlock[], budget: {
   preflight: number;
 }): number {
   if (calls.length <= MAX_TOOL_CALLS_PER_ROUND) return MAX_TOOL_CALLS_PER_ROUND;
-  const name = calls[0].name;
-  if ((name === "read_file" || name === "move_file") && budget.builtin(name) &&
-      calls.every(call => call.name === name && !call.invalidInput && !call.via &&
-        (name !== "move_file" || (call.input.overwrite ?? false) === false))) {
+  if (isFileBatch(calls, budget.builtin)) {
     // Reserve the full round budget for large results. Small results can escape trimming, so leave
     // room for each floor-sized result and its framing before crossing the compaction threshold.
     const usage = budget.usage;
