@@ -2233,8 +2233,6 @@ export class PermissionManager {
     }
     // Wins over every other stage, headless and session grants included: no approval may run this shell.
     let admissionDenial = blockedShellPlanDenial(context.hostShellExecutionPlan) ?? context.admissionDenial;
-    // Raised after the other floors are known (it still wins over them, as before): only a sandbox-unavailable floor with nothing behind it may offer "This session".
-    const sandboxUnavailableAsk = (gitBashHost || !isGitBashHostPlan(context.hostShellExecutionPlan)) && requiresUnsandboxedShellAsk(context.hostShellExecutionPlan);
     let exfiltration = context.exfiltration;
     const invalidMeta = category === "meta" && (source !== "builtin" || context.decisionOverride === undefined);
     if (invalidMeta) admissionDenial ??= { code: "invalid-meta", reason: "The tool has no valid host decision contract." };
@@ -2331,6 +2329,10 @@ export class PermissionManager {
       (!insideShellProject(ruleSubject.cwd) || !insideShellProject(resolveShellFilesystemPath(ruleSubject.cwd, containedShellRoot)));
     const activeBrokerGuest = isActiveBrokerGuestSubstrate(context.disposableSubstrate);
     const brokerGuestRoute = category === "shell" && source === "builtin" && shellExecution.runsSandboxed && activeBrokerGuest;
+    // Raised after the other floors are known (it still wins over them, as before): only a sandbox-unavailable floor with nothing behind it may offer "This session".
+    // The controller fallback describes a host child the live broker route never starts.
+    const sandboxUnavailableAsk = !(brokerGuestRoute && context.disposableShellRoute && toolName === "bash") &&
+      (gitBashHost || !isGitBashHostPlan(context.hostShellExecutionPlan)) && requiresUnsandboxedShellAsk(context.hostShellExecutionPlan);
     if (brokerGuestRoute && (typeof context.guestCwd !== "string" || !/^\/(?!\/)/u.test(context.guestCwd))) {
       admissionDenial ??= { code: "invalid-rule-target", reason: "Guest working directory is unavailable" };
     }
