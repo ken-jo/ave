@@ -2831,7 +2831,10 @@ export class SessionRepository {
     const alreadyMarked = markDeleted && statPathIfPresent(marker) !== null;
     if (markDeleted) {
       // Stage the marker before unlinking. It blocks writes once the transcript is gone.
-      openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" }).writeExistingJsonSync(basename(marker), true);
+      const namespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
+      if (!await namespace.writeExistingJson(basename(marker), true)) {
+        throw new Error("Session directory changed before deletion marker publication");
+      }
     }
     try {
       await this.deleteSessionArtifacts(sessionId);

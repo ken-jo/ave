@@ -994,6 +994,19 @@ describe("transcript window", () => {
       expect(navigation?.pinned()).toBe(false);
     });
 
+    it("holds the first shared turn when an earlier page beats the scroll frame", () => {
+      const entries = rows(250);
+      const header: ChatEntry = { kind: "session_resume", preambleChars: 40 };
+      const { host, settle, scrollTo, visible, show } = mountRows([header, ...entries.slice(40)], () => 300);
+      settle();
+      scrollTo(0);
+      expect(visible()).toHaveLength(0);
+      expect(windowNavigation(host)?.preparePage?.(true, "earlier")).toBe(true);
+      show([header, ...entries.slice(0, 180)]);
+      expect(visible().map(row => row.id)).toContain("40");
+      expect(windowNavigation(host)?.pinned()).toBe(false);
+    });
+
     it("holds the last shared turn when a later page arrives before the bottom rows mount", () => {
       const entries = rows(250);
       const { host, settle, scrollTo, visible, show } = mountRows(entries.slice(0, 180), () => 300);

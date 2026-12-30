@@ -319,12 +319,23 @@ async function createNamespaceFile(root: string, name: string, assertStillValid?
   } finally { await directory?.close(); }
 }
 
+interface ExistingFileNamespace extends FeatureNamespaceHandle {
+  writeExistingJsonSync(name: string, value: unknown): void;
+  writeExistingJson(name: string, value: unknown): Promise<boolean>;
+}
+
+function existingNamespaceTarget(dir: string, name: string) {
+  if (!name || name === "." || name === ".." || /[\\/:\0]/.test(name)) throw new Error("Invalid namespace file name");
+  assertProtectedBoundary(dir);
+  const parent = lstatSync(dir, { bigint: true });
+  if (!parent.isDirectory()) throw new Error("Namespace directory is not a plain directory");
+  return { path: join(dir, name), parent };
+}
+
 /** Open a handle to the `~/.ave/<featureId>/` namespace. Ordinary directories materialize on first write; Windows boundaries must already exist. `featureId` is a single path segment
  * (the domain name or plugin id). The directory path is resolved through {@link aveHome} on every operation (never cached) so a module-level handle still respects a later `AVE_HOME` override; matching the lazy-resolution contract documented on `aveHome`.
  * @authorityNamespace */
-export function openFeatureNamespace(featureId: string, root: string | undefined, options: { role: "ordinary" | "authority" }): FeatureNamespaceHandle & {
-  writeExistingJsonSync(name: string, value: unknown): void;
-} {
+export function openFeatureNamespace(featureId: string, root: string | undefined, options: { role: "ordinary" | "authority" }): ExistingFileNamespace {
   if (!featureId || featureId.includes("/") || featureId.includes("\\") || featureId.includes("..")) {
     throw new Error(`openFeatureNamespace: invalid featureId "${featureId}"`);
   }
@@ -333,7 +344,7 @@ export function openFeatureNamespace(featureId: string, root: string | undefined
   const authority = platform === "win32" && options.role === "authority";
   const withEffect = <T>(path: string, work: () => T): T =>
     authority ? withBoundAtomicWrite(path, bindAveHomeAuthority(path), work) : work();
-  const namespace: FeatureNamespaceHandle & { writeExistingJsonSync(name: string, value: unknown): void } = {
+  const namespace: ExistingFileNamespace = {
     get dir(): string {
       return resolveDir();
     },
@@ -344,12 +355,19 @@ export function openFeatureNamespace(featureId: string, root: string | undefined
       else await writeJsonAtomic(dir, name, value);
     },
     writeExistingJsonSync: (name, value) => {
-      const dir = resolveDir();
-      if (!name || name === "." || name === ".." || /[\\/:\0]/.test(name)) throw new Error("Invalid namespace file name");
-      assertProtectedBoundary(dir);
-      if (!lstatSync(dir).isDirectory()) throw new Error("Namespace directory is not a plain directory");
-      const path = join(dir, name);
+      const { path } = existingNamespaceTarget(resolveDir(), name);
       withEffect(path, () => writeUtf8FileAtomicSync(path, `${JSON.stringify(value)}\n`));
+    },
+    writeExistingJson: (name, value) => {
+      const dir = resolveDir();
+      const { path, parent } = existingNamespaceTarget(dir, name);
+      return withEffect(path, () => replaceUtf8FileAtomicIf(path, `${JSON.stringify(value)}\n`, () => {
+        // A suspended rename may resume in a different directory even at the same path.
+        if (resolveDir() !== dir) return false;
+        const current = existingNamespaceTarget(dir, name).parent;
+        return current.dev === parent.dev && current.ino === parent.ino
+          && (platform !== "win32" || current.birthtimeNs === parent.birthtimeNs);
+      }));
     },
     childDir: async (name: string, options) => {
       const child = join(resolveDir(), name);
