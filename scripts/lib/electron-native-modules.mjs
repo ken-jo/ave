@@ -244,7 +244,7 @@ export function recoverOrphanedNativeReaper({
 // Detach the verified generation before recursive cleanup. In particular, a
 // competing mkdir on Windows must never see a delete-pending lock directory.
 function retireLockDirectory(dir) {
-  const retired = dir + ".retired-" + randomUUID();
+  const retired = `${dir}.retired-${randomUUID()}`;
   renameSync(dir, retired);
   rmSync(retired, { recursive: true, force: true });
 }
