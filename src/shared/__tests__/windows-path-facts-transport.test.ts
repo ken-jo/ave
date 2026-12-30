@@ -405,7 +405,8 @@ describe("Windows path facts transport", () => {
         const queued = expect(inspect(undefined, 2_000)).rejects.toThrow("session is unavailable");
         await tick();
         const { port } = workers[0];
-        const inbox = port.peer!.messages;
+        if (!port.peer) throw new Error("Expected a connected port");
+        const inbox = port.peer.messages;
         const consume = vi.spyOn(inbox, "shift");
         workers[0].start();
         expect(inbox).toHaveLength(1);
