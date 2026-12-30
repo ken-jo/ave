@@ -19,3 +19,8 @@ export const UNANSWERED_ACTIVATION = Object.freeze(markHostRefusal({
   output: JSON.stringify({ error: NO_APPROVER_MESSAGE }),
   isError: true,
 }));
+
+export const LOCAL_FETCH_REFUSAL = Object.freeze(markHostRefusal({
+  output: JSON.stringify({ error: "Web access to this computer is blocked (non-public address). No request was sent." }),
+  isError: true,
+}));

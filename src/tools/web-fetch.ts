@@ -1,5 +1,6 @@
 import { createDynamicTool, type Tool } from "./base.js";
-import { fetchPublicHttpResponse } from "../core/network-guard.js";
+import { classifyAddress, fetchPublicHttpResponse, validateHttpUrl } from "../core/network-guard.js";
+import { LOCAL_FETCH_REFUSAL } from "./host-refusal.js";
 import { t } from "../i18n/index.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../shared/tool-output-artifact.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -233,6 +234,14 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
       const allowPrivateNetwork = webFetchPrivateNetworkPolicy(rawInput);
       try {
         context.abortSignal?.throwIfAborted();
+        // Only an initial literal local address can be refused before any lookup or transport.
+        // A redirect already came from another principal, even if its destination is blocked.
+        const initial = validateHttpUrl(url);
+        if (classifyAddress(initial.hostname) === "this-computer") {
+          await context.authorizeNetworkTarget?.(initial, context.abortSignal);
+          context.abortSignal?.throwIfAborted();
+          return LOCAL_FETCH_REFUSAL;
+        }
         // SSRF guard: route through NetworkGuard so private / loopback / link-local / metadata endpoints are
         // rejected per hop (incl. redirect chain) and bad schemes / embedded credentials are refused up front.
         const response = await fetchPublicHttpResponse(url, {

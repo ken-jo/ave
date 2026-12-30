@@ -19,6 +19,7 @@ import { __resetSessionStoreForTest } from "../../permissions/user-approval-stor
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
 import { ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
+import { createWebFetchTool } from "../../tools/web-fetch.js";
 import { HookRunner } from "../../hooks/hook-runner.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { NO_APPROVER_MESSAGE } from "../../permissions/headless-decisions.js";
@@ -216,6 +217,27 @@ describe("work after reading a file", () => {
       return loop;
     };
     const CHANGE = call("write_probe");
+
+    it.each(["literal", "redirect", "feedback"] as const)("keeps a blocked local fetch separate from a page response (%s)", async kind => {
+      const local = "http://127.0.0.1/";
+      const url = kind === "redirect" ? "https://93.184.216.34/" : local;
+      const transport = vi.fn(async () => Response.redirect(local));
+      const registry = new ToolRegistry();
+      registry.register(createWebFetchTool(transport as unknown as typeof fetch));
+      registry.register(new ReadFileTool());
+      registry.register(new WriteFileTool());
+      const hookRunner = new HookRunner();
+      if (kind === "feedback") hookRunner.registerPostHook("note", ({ toolName }) =>
+        toolName === "web_fetch" ? { feedback: "extension text" } : undefined);
+      const loop = makeAllowing([READ, call("web_fetch", { url }), WRITE, END], {
+        approvalSurface: "unavailable", toolRegistry: registry, hookRunner,
+      });
+      await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
+      const result = loop.getHistory().getMessages().find(row => row.role === "tool_result" && row.toolName === "web_fetch");
+      expect(String(result?.content)).toMatch(/non-public address/);
+      expect(transport).toHaveBeenCalledTimes(kind === "redirect" ? 1 : 0);
+      expect(await written()).toBe(kind === "literal" ? "written" : null);
+    });
 
     it.each(["unavailable", "feedback", "loaded", "lookalike"] as const)("keeps file-only provenance only for a clean skill refusal: %s", async kind => {
       const hookRunner = new HookRunner();
