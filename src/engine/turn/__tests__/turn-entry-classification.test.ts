@@ -205,8 +205,8 @@ const CLASSIFIED: Record<string, Classified> = {
     classification: "the loop's own declarations: runTurn delegates to run-turn, which refuses a keyboard origin without a spent intent; queueUserGuidance marks the user principal, queueGuidance and queueGuidanceWithDisposition do not",
   },
   "engine/subagent-runner.ts": {
-    sites: { queueGuidanceWithDisposition: 2, runTurn: 2 },
-    classification: "sub-agent child turns: llm-tool-arg or agent-message; guidance into a running child: agent-message; a work-board user steer into its live execute child: host-fenced non-principal guidance (no user-keyboard principal, no sender prefix), admitted only after the IPC verified a consumed gesture",
+    sites: { queueGuidanceWithDisposition: 2, runTurn: 1 },
+    classification: "sub-agent child turns share one spawn/resume entry: llm-tool-arg or agent-message; guidance into a running child: agent-message; a work-board user steer into its live execute child: host-fenced non-principal guidance (no user-keyboard principal, no sender prefix), admitted only after the IPC verified a consumed gesture",
   },
   "engine/turn/commands.ts": {
     sites: { userKeyboardLiteral: 1 },
