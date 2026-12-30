@@ -11,6 +11,7 @@ import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { simulateWindowsRoutes } from "../../../__tests__/support/simulated-mcp-routes.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { localFs } from "../../../shared/local-path-io.js";
 
@@ -241,6 +242,7 @@ describe("installed agent plugin MCP publication", () => {
       return lstatSync(path.replaceAll("\\", sep), { throwIfNoEntry: false });
     });
     const realpath = vi.spyOn(localFs, "realpathNative").mockImplementation(({ path }) => realpathSync.native(path.replaceAll("\\", sep)));
+    const restore = simulateWindowsRoutes();
     try {
       setProcessPlatform("win32");
       await runtime.activate(candidate);
@@ -251,6 +253,7 @@ describe("installed agent plugin MCP publication", () => {
       }]);
     } finally {
       setProcessPlatform(platform);
+      restore?.();
       realpath.mockRestore();
       lstat.mockRestore();
     }

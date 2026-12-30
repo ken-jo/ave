@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentPluginComponents } from "../../marketplace/catalog/types.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { simulateWindowsRoutes } from "../../__tests__/support/simulated-mcp-routes.js";
 import * as pathFacts from "../../shared/windows-path-facts.js";
 import * as drives from "../../shared/windows-drive-locality.js";
 import { verifyLocalFilesystemChain } from "../../shared/shell-filesystem-path.js";
-import * as localPaths from "../../shared/local-path-io.js";
 import { validatePortableStdioEnvironment } from "../portable-stdio.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
 import { discoverPortableMcp, parsePortableMcp, projectPortableMcp } from "../portable-mcp.js";
@@ -319,29 +319,6 @@ it.runIf(process.platform === "win32")("rejects an exchanged data directory betw
     initial.mockRestore();
   }
 });
-
-function simulateWindowsRoutes() {
-  if (process.platform === "win32") return;
-  const pin = pathFacts.pinWindowsPaths;
-  // Simulations keep POSIX host paths and obtain native identities from the existing fixture.
-  const simulatedPin = vi.spyOn(pathFacts, "pinWindowsBootPaths")
-    .mockImplementation(async (paths, options) => pin(paths, options));
-  const simulatedWalk = vi.spyOn(localPaths, "inspectUnlinkedLocalPaths")
-    .mockImplementation(async (paths, read) => paths.map((path, index) => {
-      localPaths.withLocalityDecision(() => localPaths.admitLocalRoute(path, { maxSymlinkHops: 0 }));
-      return read(path, index);
-    }));
-  const simulatedRoute = vi.spyOn(localPaths, "withInspectedLocalRoute").mockImplementation(async (path, read) =>
-    localPaths.withLocalityDecision(() => {
-      localPaths.admitLocalRoute(path);
-      return read();
-    }));
-  return () => {
-    simulatedRoute.mockRestore();
-    simulatedWalk.mockRestore();
-    simulatedPin.mockRestore();
-  };
-}
 
 it("keeps Windows environment equality separate from POSIX and refuses backend-owned names", async () => {
   const env = { Mode: "a", MODE: "b" };
