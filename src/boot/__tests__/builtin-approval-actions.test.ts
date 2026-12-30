@@ -6,6 +6,9 @@ import { makeSubagentLoopDeps, patchLoopProvider } from "../../engine/__tests__/
 import { workBoardOriginSessionId } from "../../shared/work-board-types.js";
 import { makeBasicConversationLoopDeps, said, toolRound } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
+import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
+import { rebuildToolSchemas } from "../../engine/turn/tool-scope.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { isUnattendedReadTool } from "../../tools/base.js";
 import { lintToolInputSchema } from "../../plugins/tool-schema-lint.js";
@@ -193,6 +196,60 @@ it("exposes exactly the scheduled read-only stage tools from the boot registry",
     hasProviderSpy.mockRestore();
     refreshProviderSpy.mockRestore();
   }
+});
+
+describe("concise tool help", () => {
+  it.each(["en", "ko"] as const)("preserves inputs and order without changing the registered %s definitions", async (locale) => {
+    const registry = await registeredBuiltins();
+    setLocale(locale);
+    const scope = {
+      sessionId: "session", activePluginIds: new Set<string>(), includeBuiltins: true, includeMcp: true, includeEgress: true,
+      deferral: false, holdBuiltins: true,
+    };
+    const original = rebuildToolSchemas(registry, scope);
+    const before = JSON.stringify(original);
+    const concise = rebuildToolSchemas(registry, { ...scope, compactTools: true });
+    const constraints = (value: unknown) => JSON.stringify(value, (key, v) => key === "description" ? undefined : v);
+    expect(constraints(concise)).toBe(constraints(original));
+    expect(JSON.stringify(concise).length).toBeLessThan(before.length);
+    expect(JSON.stringify(rebuildToolSchemas(registry, scope))).toBe(before);
+    for (const [i, entry] of original.entries()) {
+      const help = compactBuiltinHelp(entry.name);
+      if (!help) {
+        expect(concise[i]).toEqual(entry);
+        continue;
+      }
+      expect(concise[i]?.description).toBe(help.description);
+      for (const [field, text] of Object.entries(help.fields ?? {})) {
+        expect(entry.inputSchema.properties[field], entry.name + "." + field).toHaveProperty("description");
+        expect(concise[i]?.inputSchema.properties[field]).toHaveProperty("description", text);
+      }
+    }
+  });
+
+  it.each([true, false])("pins the initial tool help across calls and retained turns (compact %s)", async (compact) => {
+    const registry = await registeredBuiltins();
+    const { ConversationLoop } = await import("../../engine/conversation-loop.js");
+    const requests: string[] = [];
+    const rounds = [toolRound("look", "tool_search", { query: "memory_read" }), said("done"), said("done")];
+    patchLoopProvider({ vendor: "openai", async *streamTurn({ tools }) {
+      requests.push(JSON.stringify(tools));
+      yield* rounds.shift() ?? [];
+    } });
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registry }));
+    for (const input of ["look", "continue"]) {
+      await loop.runTurn(input, {}, undefined, {
+        inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority(),
+        ...(compact === (input === "look") ? { compactTools: true as const } : {}),
+      });
+    }
+    expect(requests).toHaveLength(3);
+    expect(requests[0]).toBe(requests[1]);
+    expect(requests[0]).toBe(requests[2]);
+    const grep = compact ? compactBuiltinHelp("grep_files") : registry.findByName("grep_files");
+    expect(requests[0]).toContain(JSON.stringify(grep!.description));
+    expect(loop.resolveToolScope("", undefined, "other")).not.toHaveProperty("compactTools");
+  });
 });
 
 describe("builtins on demand", () => {

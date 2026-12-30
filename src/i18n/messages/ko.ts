@@ -745,6 +745,21 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_agentModeMap.researchReasoningHint": "외부 신뢰 출처에서 사실을 수집하고 모든 사실에 출처를 명시한다. 중요한 숫자는 2곳 이상 교차 검증한다.",
   "be_agentModeMap.exploreReasoningHint": "내 컴퓨터·사내 자료에서 관련 항목을 찾아 위치와 핵심만 보고한다. 민감 정보는 본문 노출 없이 위치만 알린다.",
 
+  // be_compactBuiltin
+  "be_compactBuiltin.tasks": "이 세션에서 어시스턴트가 수행할 단계만 추적하세요. 사용자 본인의 할 일 등록에는 이 도구를 쓰지 말고 가능한 경우 업무 등록 확장을 사용하세요. 모든 호출은 완료 단계를 포함한 전체 목록을 반환합니다. 목록은 세션에 저장됩니다. add/delete 후에는 최신 목록의 번호(1부터)를 쓰세요. 새 일마다 첫 작업 호출과 같은 메시지에서 그 호출 앞에 create로 전체 계획을 세우고 edit으로 1번을 in_progress로 바꾸세요. 이후에도 상태 변경은 다음 작업 호출과 같은 메시지에 앞서 넣고, 상태만 바꾸는 라운드는 만들지 마세요. 진행 중인 단계가 끝날 때까지 목록을 유지하고 결과를 확인한 뒤에만 complete 하세요. 변경 없는 갱신은 오류입니다.",
+  "be_compactBuiltin.action": "create는 계획 교체, list는 조회, complete는 단계 완료입니다.",
+  "be_compactBuiltin.steps": "create/add에 쓸 단계를 순서대로 쉼표로 구분하거나 문자열 JSON 배열로 지정하세요.",
+  "be_compactBuiltin.after": "add로 이 번호 뒤에 삽입합니다. 0이면 맨 앞, 생략하면 맨 뒤입니다.",
+  "be_compactBuiltin.index": "edit, delete, complete에 쓸 단계 번호입니다.",
+  "be_compactBuiltin.text": "edit으로 바꿀 단계 내용입니다.",
+  "be_compactBuiltin.status": "edit에 쓸 상태입니다. 완료는 action=complete를 쓰세요.",
+  "be_compactBuiltin.spawn": "별도 대화 기록으로 작은 작업을 위임합니다. 호스트가 에이전트 모드에 따라 라운드 한도를 정합니다. 결과에는 요약과 도구 호출 수가 있습니다. 미완료 시 반환된 resumeId로 완료될 때까지 재개하세요. 부분 결과를 최종 결과로 보고하지 마세요. 완료 시 하위 셸이 종료되고 작업 디렉터리 설정도 사라집니다. 특정 도구를 호출하려고 위임하지 마세요. 도구를 직접 호출하거나 request_plugin으로 확장을 활성화하세요.",
+  "be_compactBuiltin.title": "agentName 없이 새로 시작할 때 필요한 짧은 제목입니다.",
+  "be_compactBuiltin.agentName": "지침, 모드, 기본 도구를 제공하는 프로필 이름입니다.",
+  "be_compactBuiltin.instructions": "작업 또는 재개 시 후속 지시입니다.",
+  "be_compactBuiltin.sourceTools": "새 실행에 허용할 도구 이름입니다. 생략 시 프로필의 도구 목록을 쓰고, 목록이 없으면 부모 범위를 따릅니다.",
+  "be_compactBuiltin.resumeId": "agent_list 또는 미완료 결과의 ID로 중단된 에이전트를 재개합니다. 기록과 최초 도구 범위가 유지됩니다. 실행 중인 에이전트에는 agent_guide로 지시하세요.",
+
   // be_agentSpawn
   "be_agentSpawn.toolDescription": "sub-agent 를 띄워 별도의 작은 작업을 실행합니다. 부모 대화 히스토리와 분리된 fresh 컨텍스트, 지정한 sourceTools 만 사용 가능. sub-agent 의 라운드 예산은 호스트가 agent 의 mode 로 자동 배정합니다 (작업에 맞는 agentName 을 고르세요) — 직접 지정하지 않습니다. agentName 을 지정하면 ~/.ave/agents/<name>.md 또는 ~/.ave/agents/<name>/AGENTS.md 프로필을 profile prompt 로 결합합니다. 결과로 요약 텍스트 + tool call 수 반환. sub-agent 가 완료 전에 라운드 예산에 도달하면 결과가 미완료로 표시되고 resumeId 가 함께 반환됩니다. 그 resumeId 로 이 도구를 다시 호출해 같은 sub-agent 를 중단 지점부터 이어가고, 미완료 표시가 사라질 때까지 재개를 반복하세요. 미완료 결과는 답이 아니므로 sub-agent 가 끝난 것처럼 사용자에게 보고하면 안 됩니다. sub-agent 가 끝나면 그 백그라운드 셸은 종료되고 셸 작업 디렉터리도 사라지므로, 나중을 위해 서버나 감시 프로세스를 띄워 두라고 맡기지 마세요. 특정 tool/익스텐션을 직접 호출하라는 요청의 대체 경로로 사용하지 마세요. 요청 대상 도구가 현재 보이면 직접 호출하고, 보이지 않으면 request_plugin 으로 활성화하세요.",
   "be_agentSpawn.propTitleDescription": "sub-agent 의 짧은 제목 (UI 카드 헤더에 표시). agentName 이 없으면 필수입니다.",

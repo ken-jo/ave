@@ -1,3 +1,5 @@
+import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
+import { isRecord } from "../../shared/is-record.js";
 import type { ToolSchema } from "../llm/types.js";
 import type { RoutineScope } from "../../shared/routines-types.js";
 import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../../tools/registry.js";
@@ -28,17 +30,30 @@ function isBuiltinToolInventoryQuestion(input: string): boolean {
   return mentionsTool && mentionsBuiltin && !mentionsNonBuiltin;
 }
 
+// Change annotations on a request-local copy. Validators and the registry retain the original schema.
+function compactFieldHelp(schema: ToolSchema["inputSchema"], fields: Readonly<Record<string, string>>): ToolSchema["inputSchema"] {
+  const properties = { ...schema.properties };
+  for (const [name, text] of Object.entries(fields)) {
+    const field = properties[name];
+    if (!isRecord(field) || typeof field.description !== "string") continue;
+    properties[name] = { ...field, description: text };
+  }
+  return { ...schema, properties };
+}
+
 export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
 ): ToolSchema[] {
     const raw = toolRegistry.getToolSchemasForScope(scope);
     const result: ToolSchema[] = [];
     for (const s of raw) {
       try {
+        const help = scope.compactTools && s.source === "builtin" ? compactBuiltinHelp(s.name) : undefined;
+        const schema = s.input_schema as ToolSchema["inputSchema"];
         result.push({
           name: s.name,
           // A tool list can span multiple model requests in one turn.
-          get description() { return s.description; },
-          inputSchema: s.input_schema as ToolSchema["inputSchema"],
+          get description() { return help?.description ?? s.description; },
+          inputSchema: help?.fields ? compactFieldHelp(schema, help.fields) : schema,
         });
       } catch (err) {
       log.warn(`rebuildToolSchemas: tool '${s.name}' schema conversion failed, skipping: %s`,

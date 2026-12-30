@@ -632,6 +632,10 @@ async function runTurnInSpan(
       options.replay.accept();
     }
     const isFirstMessage = self.history.length === 0;
+    if (options.compactTools && options.unattendedAuthority && isFirstMessage && self.sessionKind === "main"
+      && effectiveSessionId === self.sessionId) {
+      self.compactToolsSessionId = effectiveSessionId;
+    }
     const memoryQuery = memoryTurnQuery(input, self.history.getMessages());
     const turnUserMessage = self.history.append({
       role: "user",

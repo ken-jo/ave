@@ -129,6 +129,7 @@ export async function runStreamedTurn(
     queueDelivery?: QueueDelivery;
     abortSignal?: AbortSignal;
     maxRounds?: number;
+    compactTools?: true;
     /** The main composer input before file mentions expand it into model context. */
     suggestionInput?: string;
     afterCompletion?: (callback: () => void) => void;
@@ -421,6 +422,7 @@ export async function runStreamedTurn(
     },
     options.abortSignal,
     {
+      ...(options.compactTools ? { compactTools: true } : {}),
       ...(options.maxRounds === undefined ? {} : { maxRounds: options.maxRounds }),
       ...(options.thinkingOverride === undefined ? {} : { thinkingOverride: options.thinkingOverride }),
       ...(originSource ? { originSource } : {}),
