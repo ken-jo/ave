@@ -48,6 +48,7 @@ import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shar
 import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
+import * as windowsHomeEffect from "../../shared/windows-home-effect.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
@@ -790,6 +791,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       "module.exports = async () => ({ handlers: {} });",
     ].join("\n"));
     const sealDirectory = vi.fn<(destination: string, path: string, mode: number) => void>();
+    const heldRoot = vi.spyOn(windowsHomeEffect, "acquireWindowsHomeRoot");
     const readDacls = vi.spyOn(windowsPathFacts, "readWindowsDacls");
     const bindAveHomeFiles = aveHomeAuthority.bindAveHomeFiles;
     const protection = vi.spyOn(aveHomeAuthority, "bindAveHomeFiles").mockImplementation((destination, root) => {
@@ -809,6 +811,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     ] }).finally(() => protection.mockRestore());
     const homeDaclReads = readDacls.mock.calls.map(([paths, options], index) =>
       paths[0] === home && options?.access ? readDacls.mock.results[index]?.value : undefined);
+    const heldHome = heldRoot.mock.calls.some(([path], index) =>
+      path === home && heldRoot.mock.results[index]?.type === "return" && heldRoot.mock.results[index]?.value !== undefined);
+    heldRoot.mockRestore();
     readDacls.mockRestore();
     const trust = new PluginContributionTrustStore("extensionEntry");
     const owner = {
@@ -856,7 +861,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         expect(dirname(dirname(boundPath))).toBe(dirname(dirname(capture.pluginRoot)));
         expect(sealDirectory).toHaveBeenCalledWith(boundPath, boundPath, 0o500);
         // The host cache inherits the private grants (the user's and SYSTEM's) from the protected home.
-        const [homeDacl] = homeDaclReads.find(rows => rows?.length) ?? [];
+        // Require a successful admission during capture, then inspect the on-disk grants independently.
+        expect(heldHome || homeDaclReads.some(rows => rows?.[0]?.dacl !== undefined)).toBe(true);
+        const [homeDacl] = windowsPathFacts.readWindowsDacls([home], { access: "sid-only" });
+        expect(homeDacl?.currentUserSid).toBeTruthy();
         expect(homeDacl?.dacl).toMatchObject({
           owner: homeDacl?.currentUserSid,
           protected: true,
