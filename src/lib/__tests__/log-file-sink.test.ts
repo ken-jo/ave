@@ -159,6 +159,100 @@ describe("createLogFileSink — file creation + mode", () => {
   );
 });
 
+describe("createLogFileSink — UTC day boundaries", () => {
+  const midnight = Date.parse("2027-01-01T00:00:00.000Z");
+
+  it("drains a held size-boundary write before switching years and keeps the queue bounded", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(midnight - 1);
+    const sink = createLogFileSink({ dir: logDir, maxBytes: 7 });
+    const held = deferred<void>();
+    let release: (() => void) | undefined;
+    const write = fs.write;
+    const spy = vi.spyOn(fs, "write").mockImplementation((...args: Parameters<typeof write>) => {
+      if (String(args[1]) === "before\n") {
+        release = () => { Reflect.apply(write, fs, args); };
+        held.resolve();
+      } else Reflect.apply(write, fs, args);
+    });
+    try {
+      sink.write("before\n");
+      await held.promise;
+      clock.mockReturnValue(midnight);
+      sink.write("after\n");
+      sink.write("x".repeat(LOG_MAX_BYTES));
+      const flush = sink.flush();
+      expect(sink.pending).toBe(2);
+      expect(sink.dropped).toBe(1);
+      release?.();
+      release = undefined;
+      await flush;
+      expect(sink.pending).toBe(0);
+      expect(sink.takeDropped()).toBe(1);
+      expect(sink.dropped).toBe(0);
+      expect(sink.currentFile).toBe(join(logDir, "ave-2027-01-01.log"));
+      expect(fs.readFileSync(join(logDir, "ave-2026-12-31.log"), "utf8")).toBe("before\n");
+      expect(fs.readFileSync(sink.currentFile, "utf8")).toBe("after\n");
+    } finally {
+      release?.();
+      spy.mockRestore();
+      clock.mockRestore();
+      sink.destroy();
+    }
+  });
+
+  it("resumes the next day's highest sequence and keeps subsequent date changes separate during a flush", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(midnight - 1);
+    const sink = createLogFileSink({ dir: logDir, maxBytes: 8 });
+    try {
+      const full = join(logDir, "ave-2027-01-01.3.log");
+      const partial = join(logDir, "ave-2027-01-02.1.log");
+      writeFileSync(full, "12345678");
+      writeFileSync(partial, "123");
+      clock.mockReturnValue(midnight);
+      sink.write("one\n");
+      clock.mockReturnValue(midnight + 86_400_000);
+      sink.write("two\n");
+      await sink.flush();
+      expect(fs.readFileSync(full, "utf8")).toBe("12345678");
+      expect(fs.readFileSync(join(logDir, "ave-2027-01-01.4.log"), "utf8")).toBe("one\n");
+      expect(fs.readFileSync(partial, "utf8")).toBe("123two\n");
+      expect(sink.currentFile).toBe(partial);
+      sink.write("!"); // Count the three existing bytes against this day's cap.
+      await sink.flush();
+      clock.mockRestore();
+      await vi.waitFor(() => expect(sink.currentFile).toBe(join(logDir, "ave-2027-01-02.2.log")));
+    } finally {
+      clock.mockRestore();
+      sink.destroy();
+    }
+  });
+
+  it("counts a failed new-day write without sending it to yesterday and retries on the next record", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(midnight - 1);
+    const sink = createLogFileSink({ dir: logDir });
+    try {
+      const previous = sink.currentFile;
+      sink.write("old\n");
+      await sink.flush();
+      const blocked = join(logDir, "ave-2027-01-01.log");
+      fs.mkdirSync(blocked);
+      clock.mockReturnValue(midnight);
+      sink.write("discarded\n");
+      sink.write("loss report\n", false);
+      await sink.flush();
+      expect(sink.takeDropped()).toBe(1);
+      expect(fs.readFileSync(previous, "utf8")).toBe("old\n");
+      fs.rmdirSync(blocked);
+      sink.write("new\n");
+      await sink.flush();
+      expect(fs.readFileSync(blocked, "utf8")).toBe("new\n");
+    } finally {
+      clock.mockRestore();
+      sink.destroy();
+    }
+  });
+});
+
 describe("createLogFileSink — size-based sequence rolling", () => {
   it("does not write a later record while the write at the rolling boundary is held", async () => {
     const sink = createLogFileSink({ dir: logDir, maxBytes: 4 });

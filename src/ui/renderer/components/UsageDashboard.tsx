@@ -46,7 +46,8 @@ type SubscriptionDashboardSummary = NonNullable<UsageSummaryShape["subscription"
 function hasSubscriptionUsage(
   subscription: UsageSummaryShape["subscription"],
 ): subscription is SubscriptionDashboardSummary {
-  return subscription !== undefined && subscription.perRuntime.some((row) => row.segments > 0);
+  return subscription !== undefined && (subscription.thisMonth.segments > 0 || subscription.thisWeek.segments > 0
+    || subscription.perRuntime.some((row) => row.segments > 0));
 }
 
 function formatSubscriptionSource(source: { totalTokens: number; segments: number }): string {
@@ -110,15 +111,39 @@ export function UsageDashboard({
       return;
     }
     setLoading(true);
-    void api.getUsageRange(range)
+    void api.getUsageRange({ ...range, calendarTotals: true })
       .then((next) => { if (id === requestId.current) setSummary(next); })
       .catch(() => { if (id === requestId.current) setLoadError(t("usageDashboard.loadError")); })
       .finally(() => { if (id === requestId.current) setLoading(false); });
   }, [api, preset, customFrom, customTo, t]);
 
   useEffect(() => {
-    load();
-    return () => { requestId.current++; };
+    let timer: ReturnType<typeof setTimeout>;
+    let scheduledFor = 0;
+    const refresh = () => {
+      // The next local midnight changes on a new day or a time zone switch.
+      // A normal focus event on the same day should not reread every session.
+      const now = new Date();
+      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+      if (scheduledFor === next) return;
+      scheduledFor = next;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        scheduledFor = 0;
+        refresh();
+      }, next - now.getTime());
+      load();
+    };
+    const resume = () => { if (!document.hidden) refresh(); };
+    refresh();
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("focus", resume);
+    return () => {
+      requestId.current++;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("focus", resume);
+    };
   }, [load]);
 
   const handleExportCsv = useCallback(async () => {

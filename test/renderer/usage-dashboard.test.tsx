@@ -1,6 +1,6 @@
 import "./setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { makeMockAveApi } from "./mock-ave-api.js";
 import { t } from "../../src/i18n/runtime.js";
 import { ko } from "../../src/i18n/messages/ko.js";
@@ -295,6 +295,37 @@ describe("UsageDashboard", () => {
     const api = usageDashboardApi();
     await renderDashboard(api);
     await waitFor(() => expect(api.getUsageRange).toHaveBeenCalledTimes(1));
+  });
+
+  it("rolls presets at local midnight and refreshes on return without moving custom dates", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 59));
+      const api = usageDashboardApi();
+      const { unmount } = await renderDashboard(api);
+      const original = { dateFrom: "2026-12-02", dateTo: "2026-12-31", calendarTotals: true };
+      expect(api.getUsageRange).toHaveBeenLastCalledWith(original);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(api.getUsageRange).toHaveBeenCalledTimes(2);
+      expect(api.getUsageRange).toHaveBeenLastCalledWith({
+        dateFrom: "2026-12-03", dateTo: "2027-01-01", calendarTotals: true,
+      });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("usageDashboard.presetCustom") })); });
+      expect(api.getUsageRange).toHaveBeenLastCalledWith(original);
+      fireEvent.blur(window);
+      fireEvent.focus(window);
+      expect(api.getUsageRange).toHaveBeenCalledTimes(3);
+      fireEvent.blur(window);
+      vi.setSystemTime(new Date(2027, 0, 2, 11));
+      await act(async () => { fireEvent.focus(window); });
+      expect(api.getUsageRange).toHaveBeenCalledTimes(4);
+      expect(api.getUsageRange).toHaveBeenLastCalledWith(original);
+      unmount();
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+      expect(api.getUsageRange).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders today/week/month cards", async () => {

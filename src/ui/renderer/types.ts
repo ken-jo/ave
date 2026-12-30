@@ -119,7 +119,7 @@ export type { PluginPerfStats, PluginContributionTrustRow, HookTrustRow };
 
 // Usage aggregates come from the engine/IPC owners; only the renderer-side
 // derived shapes (UsagePerX, UsageTrendPt, UsageConv) are declared here.
-import type { UsageSummary, UsageTotals } from "../../engine/usage-stats.js";
+import type { UsageRangeOptions, UsageSummary, UsageTotals } from "../../engine/usage-stats.js";
 import type { UsageDailySummaryInput, UsageDailySummaryResult } from "../../ipc/handlers/usage.js";
 import type { WorkspacePreviewRemoveRootResult } from "../../ipc/domains/workspace.js";
 
@@ -1245,7 +1245,7 @@ export type AvePreloadApi = {
   } & import("../../shared/restart-settings.js").BootSettingsSnapshot>;
   onViewActivate: (h: (k: string, settingsTab?: string) => void) => () => void;
 
-  getUsageRange: (opts: { dateFrom: string; dateTo: string }) => Promise<UsageSummaryShape>;
+  getUsageRange: (opts: UsageRangeOptions) => Promise<UsageSummaryShape>;
   getUsageDailySummary: (input: UsageDailySummaryInput) => Promise<UsageDailySummaryResult>;
   /** The price corrections in force; untrusted until `normalizePricingOverrides` reads it. */
   getPricingOverrides: () => Promise<unknown>;
