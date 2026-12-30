@@ -88,7 +88,7 @@ import {
 } from "../shared/image-preparation-policy.js";
 import { errorMessage } from "../shared/error-message.js";
 import { CODE_CHECKPOINT_POLICY } from "../shared/code-rewind.js";
-import { ReadDocumentInputSchema, OpenDocumentInputSchema, type ReadDocumentInput } from "./document-tool-input.js";
+import { ReadDocumentInputSchema, OpenDocumentInputSchema, SHEET_CELL_LIMIT_MESSAGE, type ReadDocumentInput } from "./document-tool-input.js";
 import { requestDocumentPanel } from "./document-panel-access.js";
 import { readImageInput } from "./image-preparation-input.js";
 import { sniffComposerImageFormat } from "../shared/composer-image-input.js";
@@ -958,7 +958,10 @@ export class ReadDocumentTool extends FileTool<typeof ReadDocumentInputSchema> {
 
   override async execute(rawInput: unknown, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
     const parsed = this.inputSchema.safeParse(rawInput);
-    return parsed.success ? this.executeTyped(parsed.data, ctx) : documentToolFailure("invalid-arguments", "Invalid document selection or window");
+    if (parsed.success) return this.executeTyped(parsed.data, ctx);
+    // Only return the known window guidance. Other diagnostics may contain caller-supplied values.
+    const overBudget = parsed.error.issues.some(issue => issue.code === "custom" && issue.message === SHEET_CELL_LIMIT_MESSAGE);
+    return documentToolFailure("invalid-arguments", overBudget ? SHEET_CELL_LIMIT_MESSAGE : "Invalid document selection or window");
   }
 
   protected async executeTyped(input: ReadDocumentInput, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {

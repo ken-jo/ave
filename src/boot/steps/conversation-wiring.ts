@@ -343,6 +343,7 @@ export async function wireConversation(
   const getAdditionalDirectories = () => readPermissionSettings().permissions.additionalDirectories;
   const chatLoopDeps = {
     ...commonLoopServices,
+    compactNewMainSessions: !!ctx.host.desktop && approvalSurface === "interactive",
     systemPromptBuilder,
     isSubscriptionConnected,
     supportsA2AParentDelivery: true,

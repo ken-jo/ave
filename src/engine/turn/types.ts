@@ -375,6 +375,8 @@ export interface ConversationLoopDeps {
   hookTrustCommandOptions?: Omit<HookTrustCommandOptions, "manager">;
   // Isolated children must not write normal main-session persistence.
   disableSessionPersistence?: boolean;
+  /** Only the interactive desktop opts its newly created main conversations in. */
+  compactNewMainSessions?: boolean;
   // Skill registry authorizes reads but holds no bodies; clear it only when replacing the conversation.
   skillOverlay?: {
     list?(sessionId: string): readonly { name: string; filePath: string }[];

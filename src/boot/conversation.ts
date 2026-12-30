@@ -172,6 +172,7 @@ export interface ConversationDeps {
   /** Host-owned capability; defaults false when omitted. */
   supportsA2AParentDelivery?: boolean;
   approvalSurface?: ApprovalSurface;
+  compactNewMainSessions?: boolean;
   memoryManager: MemoryManager;
   /** Main-chat explicit saves use the host's common memory-review path. */
   memoryCaptureService?: MemoryCaptureService;
@@ -398,6 +399,7 @@ export function createConversationLoop(deps: ConversationDeps,
   const { notificationService } = deps;
   const loop = new ConversationLoop({
     picksModelByTask: true,
+    compactNewMainSessions: deps.compactNewMainSessions,
     isSubscriptionConnected: deps.isSubscriptionConnected,
     settingsService: deps.settingsService,
     systemPromptBuilder: deps.systemPromptBuilder,

@@ -373,8 +373,12 @@ export interface Checkpoint {
   compactNum?: number;
 }
 
+export type SessionToolHelp = "standard" | "compact";
+
 // Metadata may be partial; missing kind normalizes without inferring chronological continuity.
 export interface SessionMetadata {
+  /** Absent on older conversations, which always retain standard tool descriptions. */
+  toolHelp?: SessionToolHelp;
   sessionKind?: SessionKind;
   routineId?: string;
   routineTitle?: string;
@@ -860,6 +864,8 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     : undefined;
   return {
     sessionKind: normalizeSessionKind(raw.sessionKind),
+    ...(raw.sessionKind === "main" && (raw.toolHelp === "compact" || raw.toolHelp === "standard")
+      ? { toolHelp: raw.toolHelp } : {}),
     routineId,
     routineTitle: typeof raw.routineTitle === "string" ? raw.routineTitle : undefined,
     routineFiredAt: typeof raw.routineFiredAt === "string" ? raw.routineFiredAt : undefined,
@@ -2120,6 +2126,7 @@ export class SessionRepository {
         MAX_SUMMARY_PREAMBLE_CHARS,
       ),
     };
+    if (safe.sessionKind !== "main" || (safe.toolHelp !== "compact" && safe.toolHelp !== "standard")) delete safe.toolHelp;
     const hasA2AWireHandlerId = safe.a2aWireHandlerId !== undefined;
     const hasA2AWireInternalOrigin = safe.a2aWireInternalOrigin !== undefined;
     const detachedTerminalState = asTerminalA2ATaskState(safe.subAgentTaskState);

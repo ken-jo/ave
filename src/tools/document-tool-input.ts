@@ -14,6 +14,12 @@ export const DOCUMENT_TOOL_LIMITS = Object.freeze({
   maxLabelChars: 120,
 });
 
+const SUGGESTED_WINDOW_ROWS = Math.min(DOCUMENT_TOOL_LIMITS.maxRows, Math.floor(DOCUMENT_TOOL_LIMITS.maxCells / DOCUMENT_TOOL_LIMITS.defaultColumns));
+export const SHEET_CELL_LIMIT_MESSAGE =
+  `rowCount × columnCount must be at most ${DOCUMENT_TOOL_LIMITS.maxCells} cells. ` +
+  `Use rowCount ${SUGGESTED_WINDOW_ROWS} and columnCount ${DOCUMENT_TOOL_LIMITS.defaultColumns} or smaller. ` +
+  "Cover the required range with non-overlapping windows and check each subtotal before combining.";
+
 const NonnegativeIndexSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const SheetSelectionSchema = z.object({
   kind: z.literal("sheet"),
@@ -43,7 +49,7 @@ export const ReadDocumentInputSchema = z.object({
   if (input.selection?.kind === "sheet") {
     const { rowOffset, columnOffset, rowCount, columnCount } = input.selection;
     if (rowCount * columnCount > DOCUMENT_TOOL_LIMITS.maxCells) {
-      context.addIssue({ code: "custom", path: ["selection"], message: `A sheet window may contain at most ${DOCUMENT_TOOL_LIMITS.maxCells} cells` });
+      context.addIssue({ code: "custom", path: ["selection"], message: SHEET_CELL_LIMIT_MESSAGE });
     }
     if (!Number.isSafeInteger((rowOffset ?? 0) + rowCount) || !Number.isSafeInteger((columnOffset ?? 0) + columnCount)) {
       context.addIssue({ code: "custom", path: ["selection"], message: "Sheet window endpoints must be safe integers" });

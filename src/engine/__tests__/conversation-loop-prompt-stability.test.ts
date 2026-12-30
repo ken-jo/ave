@@ -26,6 +26,7 @@ import { runExecTurn } from "../../main/exec-mode.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { RoutineEngine } from "../../routines/routine-engine.js";
+import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 
@@ -193,6 +194,92 @@ describe("system prompt stability across turns", () => {
     const stored = loop.history.getMessages().filter((m) => m.role === "user");
     expect(stored.map((m) => m.meta?.hostParts?.length)).toEqual([1, 1]);
     expect(stored[0]!.content).toBe("plan the release budget");
+  });
+});
+
+describe("session tool help", () => {
+  it("pins the description before the first transcript and restores it independently of the new-chat default", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ave-chat-help-"));
+    const provider = new RecordingProvider();
+    const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "grep_files", description: "Original help.", category: "read", source: "builtin",
+      isReadOnly: () => true, jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: "", isError: false }),
+    }));
+    const open = (compactNewMainSessions: boolean) => {
+      const memoryManager = new MemoryManager({ aveDir: root });
+      const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+        memoryManager, toolRegistry, compactNewMainSessions, networkFetch: offlineFetch,
+        systemPromptBuilder: new SystemPromptBuilder({ memoryManager, toolRegistry }),
+      }));
+      loop.initializeConversation();
+      return loop;
+    };
+    let loop = open(true);
+    try {
+      const id = loop.getSessionId();
+      const { sessions } = loop.deps.memoryManager;
+      const metadata = vi.spyOn(sessions, "saveSessionMetadata");
+      const transcript = vi.spyOn(sessions, "saveSession");
+      await loop.runTurn("first", undefined, undefined, userKeyboardTurn());
+      const [firstSave] = transcript.mock.invocationCallOrder;
+      if (firstSave === undefined) throw new Error("Missing transcript write");
+      expect(metadata.mock.invocationCallOrder[0]).toBeLessThan(firstSave);
+      expect(sessions.loadSessionMetadata(id)?.toolHelp).toBe("compact");
+      await loop.runTurn("second", undefined, undefined, userKeyboardTurn());
+      await loop.cleanupSession();
+      sessions.closeSearchIndex();
+
+      loop = open(false);
+      expect(loop.resolveToolScope("").compactTools).toBeUndefined();
+      expect(await loop.loadSession(id)).toBe(true);
+      expect(loop.resolveToolScope("", undefined, randomUUID()).compactTools).toBeUndefined();
+      await loop.runTurn("third", undefined, undefined, userKeyboardTurn());
+      expect(provider.requests).toHaveLength(3);
+      const [first] = provider.requests;
+      const help = compactBuiltinHelp("grep_files");
+      if (!first || !help) throw new Error("Missing first request or tool help");
+      expect(first.tools?.find(tool => tool.name === "grep_files")?.description).toBe(help.description);
+      for (const request of provider.requests.slice(1)) {
+        expect(JSON.stringify(request.tools)).toBe(JSON.stringify(first.tools));
+        expect(request.systemPrompt).toBe(first.systemPrompt);
+        expect(request.messages.slice(0, first.messages.length)).toEqual(first.messages);
+      }
+      const outgoing = vi.spyOn(loop.deps.memoryManager.sessions, "saveSession");
+      await loop.newConversation();
+      await Promise.all(outgoing.mock.results.map(({ value }) => value));
+      expect(loop.resolveToolScope("").compactTools).toBeUndefined();
+    } finally {
+      hasProviderSpy.mockRestore();
+      refreshProviderSpy.mockRestore();
+      await loop.cleanupSession();
+      loop.deps.memoryManager.sessions.closeSearchIndex();
+      await cleanupTmpDir(root);
+    }
+  });
+
+  it("keeps empty legacy sessions standard and limits the default to fresh main chats", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ave-empty-help-"));
+    const memoryManager = new MemoryManager({ aveDir: root });
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ memoryManager, compactNewMainSessions: true }));
+    try {
+      loop.initializeConversation();
+      const id = randomUUID();
+      await memoryManager.sessions.saveSession(id, []);
+      expect(await loop.loadSession(id)).toBe(true);
+      expect(loop.resolveToolScope("").compactTools).toBeUndefined();
+      expect(memoryManager.sessions.loadSessionMetadata(id)?.toolHelp).toBeUndefined();
+      for (const kind of ["routine", "subagent", "main"] as const) {
+        await loop.newConversation(kind);
+        expect(loop.resolveToolScope("").compactTools === true).toBe(kind === "main");
+      }
+    } finally {
+      await loop.cleanupSession();
+      memoryManager.sessions.closeSearchIndex();
+      await cleanupTmpDir(root);
+    }
   });
 });
 

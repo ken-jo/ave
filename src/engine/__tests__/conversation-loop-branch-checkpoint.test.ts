@@ -1,5 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { SessionRepository } from "../../memory/session-repository.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import { makeConversationLoopDeps, makeConversationLoopMemoryManager } from "./conversation-loop-test-helpers.js";
 import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
@@ -50,6 +55,44 @@ describe("ConversationLoop.branchFromCheckpoint invalid cases", () => {
     const loop = makeLoop(memoryManager);
 
     await expect(loop.branchFromCheckpoint(1)).rejects.toThrow(/snapshot length 0 < checkpoint messageCountAtTrigger 4/);
+  });
+});
+
+describe("ConversationLoop.branchFromCheckpoint tool help", () => {
+  it.each(["compact", "standard", undefined] as const)("preserves %s help when the branch is reopened", async (toolHelp) => {
+    const aveDir = mkdtempSync(join(tmpdir(), "checkpoint-help-"));
+    const sessions = new SessionRepository({ aveDir });
+    onTestFinished(async () => {
+      sessions.closeSearchIndex();
+      await cleanupTmpDir(aveDir);
+    });
+    const memoryManager = { ...makeConversationLoopMemoryManager(), sessions } as ConversationLoopDeps["memoryManager"];
+    const source = "abe633f3-a47a-4758-874e-abe9160daf36";
+    const messages: GenericMessage[] = [{ role: "user", content: "start the audit" }];
+    await sessions.saveSession(source, messages);
+    await sessions.saveCheckpointSnapshot(source, 1, messages);
+    await sessions.saveSessionMetadata(source, {
+      sessionKind: "main", ...(toolHelp && { toolHelp }),
+      checkpoints: [{
+        id: "checkpoint", compactNum: 1, messageCountAtTrigger: messages.length, trigger: "manual",
+        triggeredAt: "2026-10-15T00:00:00.000Z", ctxUsageAtTrigger: 0.5, summary: null,
+      }],
+    });
+    const openLoop = () => {
+      const loop = new ConversationLoop(makeConversationLoopDeps({ memoryManager, compactNewMainSessions: true }));
+      loop.initializeConversation("main");
+      return loop;
+    };
+    const loop = openLoop();
+    expect(await loop.loadSession(source)).toBe(true);
+    const { newSessionId } = await loop.branchFromCheckpoint(1);
+    const saved = sessions.loadSessionMetadata(newSessionId);
+    expect(saved?.parentSessionId).toBe(source);
+    expect(saved?.toolHelp).toBe(toolHelp);
+
+    const reopened = openLoop();
+    expect(await reopened.loadSession(newSessionId)).toBe(true);
+    expect(reopened.resolveToolScope("").compactTools === true).toBe(toolHelp === "compact");
   });
 });
 
