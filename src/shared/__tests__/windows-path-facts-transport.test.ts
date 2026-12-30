@@ -1254,7 +1254,7 @@ describe("Windows path facts transport", () => {
       }
     });
 
-    it("releases failed runtime pipe staging without waiting for the process to exit", async () => {
+    it.runIf(process.platform === "win32")("releases failed runtime pipe staging without waiting for the process to exit", async () => {
       const koffi: typeof import("koffi") = createRequire(import.meta.url)("koffi");
       const native = await vi.importActual<typeof import("../../main/windows-paths/path-facts-job.js")>("../../main/windows-paths/path-facts-job.js");
       let now = 0;

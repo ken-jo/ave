@@ -1738,10 +1738,15 @@ async function runToolInvocationAttempt(
         plan: hostShellExecutionPlan, toolName: hostShellToolName, toolUseId: toolUse.id,
         rawInput: finalInput, executionCwd, extraAllowedDirectories: [],
       } as const;
-      hostShellExecutionPermitBinding = windowsObligationsApply() && hostShellInput
-        ? await withWindowsShellDirectory(resolveHostShellWorkingDirectory(executionCwd, hostShellInput.cwd),
-          () => buildHostShellExecutionPermitBinding(binding), abortSignal)
-        : buildHostShellExecutionPermitBinding(binding);
+      try {
+        hostShellExecutionPermitBinding = windowsObligationsApply() && hostShellInput
+          ? await withWindowsShellDirectory(resolveHostShellWorkingDirectory(executionCwd, hostShellInput.cwd),
+            () => buildHostShellExecutionPermitBinding(binding), abortSignal)
+          : buildHostShellExecutionPermitBinding(binding);
+      } catch (error) {
+        if (abortSignal?.aborted) return withHostShellExecutionPlan(await returnUserAbort(abortDeps(finalInput)));
+        return await returnExecutionRouteFailure(error);
+      }
       if (hostShellExecutionPermitBinding?.cwdIdentity !== undefined) {
         shellApprovalDirectory = createShellApprovalDirectory(hostShellExecutionPermitBinding);
       }

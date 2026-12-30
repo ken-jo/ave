@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 as winPath } from "node:path";
-import { build } from "esbuild";
+import * as localFacts from "../../shared/windows-paths/local-facts.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -261,13 +261,6 @@ vi.mock("../../shared/windows-boot-path-facts.js", async (importOriginal) => {
       try { return check(); } finally { warm.depth -= 1; }
     },
   };
-});
-// The real request budget, unless a test shortens it.
-const requestBudget = vi.hoisted(() => ({ ms: undefined as number | undefined }));
-vi.mock("../../shared/tool-timeout-policy.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../shared/tool-timeout-policy.js")>();
-  return { ...actual, TOOL_TIMEOUT_POLICY: { ...actual.TOOL_TIMEOUT_POLICY,
-    get windowsAclRequestMs() { return requestBudget.ms ?? actual.TOOL_TIMEOUT_POLICY.windowsAclRequestMs; } } };
 });
 vi.mock("../../permissions/windows-directory-hold.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../permissions/windows-directory-hold.js")>();
@@ -914,40 +907,18 @@ describe("prepareMxcShellLaunch", () => {
       }
     });
 
-    describe.runIf(process.platform === "win32")("with the real session worker", () => {
+    describe.runIf(process.platform === "win32")("with real session pins", () => {
       let root: string;
       beforeEach(() => {
         configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
         root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-shell-session-")));
         return async () => {
           warm.entry = undefined;
-          requestBudget.ms = undefined;
           await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(5_000)).catch(() => {});
           rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         };
       });
 
-      /** The shipped worker on the real helper. The fault edits, or with `return` drops, each request before the worker sees it. */
-      const sessionWorker = async (fault: string): Promise<string> => {
-        const outfile = join(root, "worker.mjs");
-        await build({
-          stdin: { resolveDir: process.cwd(), loader: "js", contents: `
-            import { workerData } from "node:worker_threads";
-            import { serveWindowsBootPathFacts } from "./src/main/windows-paths/path-facts-worker.ts";
-            const { port } = workerData;
-            serveWindowsBootPathFacts({ ...workerData, port: {
-              postMessage: message => port.postMessage(message),
-              close: () => port.close(),
-              on: (event, listener) => port.on(event, message => {
-                if (message !== "retire") { ${fault} }
-                listener(message);
-              }),
-            } });` },
-          outfile, bundle: true, platform: "node", format: "esm", external: ["koffi"], logLevel: "error",
-          banner: { js: `import { createRequire as loadNative } from "node:module"; const require = loadNative(${JSON.stringify(join(process.cwd(), "package.json"))});` },
-        });
-        return outfile;
-      };
       const launchIn = async (entry: string | undefined) => {
         relay();
         warm.absent = entry === undefined;
@@ -976,22 +947,40 @@ describe("prepareMxcShellLaunch", () => {
         return { decision, helperRuns: h.pathHelperRuns - runs };
       };
 
-      it("starts on answers from single helper runs when each session reply is garbled", async () => {
+      it("rechecks the grant locally without separate helper runs", async () => {
         const alone = await launchIn(undefined);
         expect(alone.decision).toBe("started");
         expect(alone.helperRuns).toBeGreaterThan(1);
-        const healthy = await launchIn(await sessionWorker(""));
-        expect(healthy).toEqual({ decision: "started", helperRuns: 0 });
-        await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(5_000));
-        // The helper answers under the number of another request.
-        expect(await launchIn(await sessionWorker("message.frame[4] += 1;"))).toEqual(alone);
+        const read = vi.spyOn(localFacts, "readLocalWindowsFacts");
+        try {
+          expect(await launchIn(import.meta.filename)).toEqual({ decision: "started", helperRuns: 0 });
+          expect(read.mock.calls.filter(([, args]) => args.includes(join(root, "project"))).length).toBeGreaterThan(1);
+        } finally {
+          read.mockRestore();
+        }
       });
 
-      it("refuses when the session never answers", async () => {
-        const entry = await sessionWorker("return;");
-        requestBudget.ms = 1_000;
-        // The folder's grant is dropped as unproved, which leaves the launch without its working directory.
-        expect((await launchIn(entry)).decision).toBe("Error: MXC working directory must lie inside a granted path");
+      it.each(["garbled", "expired"])("refuses a %s native pin without replaying it", async fault => {
+        const original = localFacts.readLocalWindowsFacts;
+        const now = performance.now.bind(performance);
+        let offset = 0;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + offset);
+        const read = vi.spyOn(localFacts, "readLocalWindowsFacts").mockImplementation((...args) => {
+          if (fault === "garbled") return Buffer.from("invalid");
+          const result = original(...args);
+          offset += 60_000;
+          return result;
+        });
+        try {
+          const launch = await launchIn(import.meta.filename);
+          expect(read).toHaveBeenCalled();
+          expect(launch.helperRuns).toBe(0);
+          if (fault === "garbled") expect(launch.decision).toMatch(/^SyntaxError:/);
+          else expect(launch.decision).toBe("Error: MXC working directory must lie inside a granted path");
+        } finally {
+          read.mockRestore();
+          clock.mockRestore();
+        }
       });
     });
 

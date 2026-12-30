@@ -130,6 +130,41 @@ describe("system prompt stability across turns", () => {
     for (const request of provider.requests) expectAlternatingUserRows(request.messages);
   });
 
+  it.each([
+    ["2026-12-30", "2026-12-31"],
+    ["2026-12-31", "2027-01-01"],
+    ["2028-02-28", "2028-02-29"],
+    ["2028-02-29", "2028-03-01"],
+  ])("appends a date once at local midnight from %s to %s without rewriting history", async (before, after) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(`${before}T23:59:59`));
+    const provider = new RecordingProvider();
+    const { loop } = makeLoop(provider);
+    async function send(input: string) {
+      const index = provider.requests.length;
+      await loop.runTurn(input, undefined, undefined, userKeyboardTurn());
+      expect(provider.requests).toHaveLength(index + 1);
+      const request = provider.requests[index];
+      const user = request?.messages.at(-1);
+      if (!request || user?.role !== "user") throw new Error("Missing user input");
+      return { request, context: hostText(user), bytes: JSON.stringify(request.messages) };
+    }
+
+    const first = await send("start");
+    expect(first.context).toContain(`Date: ${before}`);
+
+    vi.setSystemTime(new Date(`${after}T00:00:00`));
+    const second = await send("continue");
+    expect(second.request.systemPrompt).toBe(first.request.systemPrompt);
+    expect(second.request.tools).toEqual(first.request.tools);
+    expect(JSON.stringify(second.request.messages.slice(0, first.request.messages.length))).toBe(first.bytes);
+    expect(second.context).toContain(`Date: ${after}`);
+
+    const third = await send("finish");
+    expect(JSON.stringify(third.request.messages.slice(0, second.request.messages.length))).toBe(second.bytes);
+    expect(third.context).not.toContain("Date:");
+  });
+
   it("writes the date and ranked notes into the user message once and repeats them unchanged", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-15T09:30:05Z"));
