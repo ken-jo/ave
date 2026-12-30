@@ -328,7 +328,6 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           ? { state: "unavailable", reason: "launcher-mismatch" } : mxc;
         windowsShellEgress = windowsMxc.state === "available" ? egress : undefined;
         const settled = at(windowsMxc);
-        if (settled.shells === "mxc") prepareWindowsBashAtBoot();
         publishWindows(settled);
         setActiveSandboxCapability(windowsProxyOnlyCapability(settled));
         if (settled.shells === "mxc") published?.();
@@ -376,7 +375,16 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           }
         }
         const result = await settleWindowsMxcStartProbe(inputs.launcherIdentity);
-        if (!startupSignal?.aborted) settleWindowsStart(result);
+        if (startupSignal?.aborted) return;
+        if (result.mxc.state === "available" && inputs.isLauncherCurrent() && at(result.mxc).shells === "mxc") {
+          const generation = getSandboxGeneration();
+          const current = () => generation === getSandboxGeneration() && getWindowsSandboxSubstrate() === lastPublished;
+          if (!current() || !canSettleWindowsRoute()) return;
+          await prepareWindowsBashAtBoot(startupSignal, () =>
+            current() && inputs.isLauncherCurrent() && isWindowsRelayCurrent?.() === true);
+          if (startupSignal?.aborted || !current()) return;
+        }
+        settleWindowsStart(result);
       };
       const recordWindows = (started: "proxy-only" | "none", failed: boolean): void => {
         if (windowsInputs === undefined) return;
