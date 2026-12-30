@@ -157,7 +157,7 @@ describe("model transport structure", () => {
       "rejects an untracked lazy provider binding %s",
       (binding) => {
         expect(mutate({
-          [ADAPTER]: (source) => source + `\nasync function extra() { const ${binding} = await import("@ai-sdk/google"); }`,
+          [ADAPTER]: (source) => `${source}\nasync function extra() { const ${binding} = await import("@ai-sdk/google"); }`,
         })).toContain(`${ADAPTER}: loads the model SDK (@ai-sdk/google) dynamically`);
       },
     );
