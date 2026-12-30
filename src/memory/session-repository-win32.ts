@@ -1,10 +1,8 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
-import { lstatSync, readFileSync, unlinkSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
-import { isMissingPathError } from "../lib/atomic-file.js";
-import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { projectRootKey } from "../shared/project-identity.js";
 import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "./session-search-index.js";
 import { createLogger } from "../lib/logger.js";
@@ -43,8 +41,6 @@ function readSessionMetadataObject(path: string): Record<string, unknown> | null
   return parsed;
 }
 
-const SEARCH_REPAIR_INTENT = ".search-repair.json";
-
 export class WindowsSessionRepository extends SessionRepository {
   protected override readonly reuseIndex = false;
   private readonly getSearchIndexPolicy: () => SessionSearchIndexPolicy;
@@ -56,13 +52,11 @@ export class WindowsSessionRepository extends SessionRepository {
   private publishingRepair?: Promise<void>;
   private readonly liveSearchRecovery = new Set<string>();
   private livePartialWrites = 0;
-  private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
   private searchIndexState: "current" | "stale" | "discarded" = "current";
   private searchIndexChecked = false;
 
   constructor(options?: { aveDir?: string } & SessionSearchIndexPolicySource) {
     super(options);
-    this.sessionNamespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
     this.getSearchIndexPolicy = options?.getSearchIndexPolicy ?? (() => "enabled");
     if (options?.refreshSearchIndexPolicy) {
       this.admission = new WindowsSearchAdmission(options.refreshSearchIndexPolicy,
@@ -307,10 +301,6 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private hasSearchRepairIntent(): boolean {
-    return lstatSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT), { throwIfNoEntry: false }) !== undefined;
-  }
-
   private persistSearchRepairIntent(): Promise<void> | undefined {
     if (this.publishingRepair) return this.publishingRepair;
     if (this.hasSearchRepairIntent()) {
@@ -320,19 +310,15 @@ export class WindowsSessionRepository extends SessionRepository {
       }
       return undefined;
     }
-    this.publishingRepair = this.sessionNamespace.writeExistingJson(SEARCH_REPAIR_INTENT, true).then(written => {
+    this.publishingRepair = this.publishSearchRepair().then(written => {
       if (!written) throw new Error("Session directory changed before search repair marker publication");
     }).finally(() => { this.publishingRepair = undefined; });
     return this.publishingRepair;
   }
 
-  private clearSearchRepairIntent(): void {
+  protected override clearSearchRepairIntent(): void {
     if (this.searchSourceWrites > 0 || this.livePartialWrites > 0 || this.liveSearchRecovery.size > 0) return;
-    try {
-      unlinkSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT));
-    } catch (error) {
-      if (!isMissingPathError(error)) throw error;
-    }
+    super.clearSearchRepairIntent();
   }
 
   private pauseSearchIndex(): void {
@@ -459,7 +445,7 @@ export class WindowsSessionRepository extends SessionRepository {
   protected override beforeTranscriptBump(): void {
     // Card delivery and promotion of its conversation are one synchronous operation.
     // A terminal failure refuses the bump before it can invalidate durable search results.
-    if (!this.hasSearchRepairIntent()) this.sessionNamespace.writeExistingJsonSync(SEARCH_REPAIR_INTENT, true);
+    this.markSearchRepair();
     this.searchIndexState = "stale";
     this.searchSourceRevision += 1;
   }

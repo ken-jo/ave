@@ -375,19 +375,22 @@ describe("sequential session scan", () => {
 
   it("rebuilds namespaced sessions in their own scope from one directory listing", async () => {
     const sessionId = `sub-agent-${ID}`;
-    const list = vi.fn(() => [`${sessionId}.jsonl`, "deadbeef.jsonl"]);
+    const orphan = `sub-agent-${OTHER_ID}`;
+    const list = vi.fn(() => [`${sessionId}.jsonl`, `${orphan}.jsonl`, "deadbeef.jsonl"]);
     class ListedRepository extends SessionRepository {
       protected override listSessionJsonlFiles() { return list(); }
     }
     sessions = new ListedRepository({ aveDir: dirname(dir) });
     writeFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify({ role: "user", content: "namespaced" }));
     writeFileSync(join(dir, `${sessionId}.meta.json`), JSON.stringify({ sessionKind: "subagent" }));
+    writeFileSync(join(dir, `${orphan}.jsonl`), JSON.stringify({ role: "user", content: "orphaned" }));
     writeFileSync(join(dir, "deadbeef.jsonl"), JSON.stringify({ role: "user", content: "malformed" }));
 
     await sessions.verifyOrRebuildSearchIndex();
     expect(list).toHaveBeenCalledOnce();
     expect(sessions.searchSessions("namespaced", { kind: "subagent" })).toMatchObject([{ sessionId }]);
     expect(sessions.searchSessions("namespaced")).toEqual([]);
+    expect(sessions.searchSessions("orphaned")).toEqual([]);
     expect(sessions.searchSessions("malformed", { kind: "all" })).toEqual([]);
   });
 
@@ -453,6 +456,11 @@ describe("sequential session scan", () => {
       index.close();
     }
 
+    if (store === "standard") {
+      await sessions.saveSession(OTHER_ID, [{ role: "user", content: "later" }]);
+      sessions.closeSearchIndex();
+      sessions = new OrderedRepository({ aveDir });
+    }
     await sessions.verifyOrRebuildSearchIndex();
     expect(sessions.searchSessions("earlier")).toMatchObject([{ sessionId: firstId }]);
     expect(sessions.searchSessions("question")).toMatchObject([{ sessionId: ID }]);
