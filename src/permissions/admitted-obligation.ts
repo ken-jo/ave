@@ -379,7 +379,7 @@ export async function prepareSandboxDenies(requests: readonly ObligationRequest[
   const observed = new Map<string, WindowsPathFacts>();
   try {
     const facts = await pinWindowsBootPaths(paths, { batch: true, signal });
-    for (const [index, row] of facts.entries()) observed.set(paths[index]!, row);
+    for (const [index, row] of facts.entries()) observed.set(paths[index] as string, row);
   } catch (error) {
     signal?.throwIfAborted();
     // A path-specific refusal needs the existing split walk to identify the offending row.
@@ -407,9 +407,9 @@ export function admitObligations(request: ObligationRequest): ObligationSet {
   return walkObligations(request);
 }
 
-function walkObligations(request: ObligationRequest, inventory: Set<string>): void;
+function walkObligations(request: ObligationRequest, inventory: Set<string>): undefined;
 function walkObligations(request: ObligationRequest): ObligationSet;
-function walkObligations(request: ObligationRequest, inventory?: Set<string>): ObligationSet | void {
+function walkObligations(request: ObligationRequest, inventory?: Set<string>): ObligationSet | undefined {
   const scope: ObligationScope = Object.freeze({
     purpose: request.purpose,
     principal: request.principal,
