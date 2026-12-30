@@ -1,0 +1,151 @@
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { isAbsolute } from "node:path";
+import { Duplex } from "node:stream";
+import { CoreSession } from "../core-protocol/core-session.js";
+import { CoreProtocolError } from "../core-protocol/errors.js";
+import type { CoreCloseReason } from "../core-protocol/transport.js";
+import { StdioTransport } from "./core-stdio-transport.js";
+
+type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
+type State = "new" | "starting" | "ready" | "lost" | "failed" | "stopping" | "stopped";
+
+interface Instance {
+  session: CoreSession;
+  closed: Promise<number | null>;
+  armDeadline: () => void;
+}
+
+/** One private, lifecycle-only development core. Never starts from app boot.
+ * A restart replaces the whole session, including pending calls and credentials. */
+export class CoreProcess {
+  readonly #restarts: number[] = [];
+  #state: State = "new";
+  #epoch = 0;
+  #active?: Instance;
+  #shutdown?: Promise<void>;
+
+  constructor(
+    private readonly executable: string,
+    private readonly deadlineMs: number,
+    private readonly launch: Launch = spawn,
+  ) {
+    if (!isAbsolute(executable) || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fff_ffff) {
+      throw new Error("Invalid core launch parameters");
+    }
+  }
+
+  get state(): State { return this.#state; }
+  get epoch(): number { return this.#epoch; }
+
+  async start(): Promise<void> {
+    if (this.#state !== "new") throw new Error("Core process already started");
+    await this.#startEpoch();
+  }
+
+  async #startEpoch(): Promise<void> {
+    this.#state = "starting";
+    const epoch = ++this.#epoch;
+    try {
+      const key = randomBytes(32);
+      const child = this.launch(this.executable, ["--stdio"], {
+        windowsHide: true,
+        env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
+        stdio: ["pipe", "pipe", "inherit", "pipe"],
+      });
+      const owner = child.stdio[3];
+      const lost: CoreCloseReason = { code: "peer-lost", message: "Core process lost" };
+      if (!child.stdin || !child.stdout || !(owner instanceof Duplex)) {
+        child.on("error", () => {});
+        child.kill();
+        throw new CoreProtocolError("peer-lost", "Missing core pipes");
+      }
+
+      let forceTimer: NodeJS.Timeout | undefined;
+      let reason: CoreCloseReason | undefined;
+      const armDeadline = () => {
+        forceTimer ??= setTimeout(() => child.kill("SIGKILL"), this.deadlineMs);
+      };
+      const session = new CoreSession(new StdioTransport(child.stdout, child.stdin), closed => {
+        reason = closed;
+        if (this.#state === "ready") this.#state = "lost";
+        armDeadline();
+      });
+      const closed = new Promise<number | null>(resolve => {
+        child.on("error", () => session.close(lost));
+        owner.on("error", () => session.close(lost));
+        // Wait for process termination and pipe drainage, not just EOF or a kill request.
+        child.once("close", code => {
+          session.close(lost);
+          clearTimeout(forceTimer);
+          owner.destroy();
+          resolve(code);
+        });
+      });
+      this.#active = { session, closed, armDeadline };
+      owner.write(key);
+      await session.start({
+        deadlineMs: this.deadlineMs, epoch, nonce: key.toString("hex"),
+        latchedBootVerdict: null,
+        capabilities: { browser: false, dialogs: false, terminal: "main" },
+        host: {
+          userDataPath: "", resourcePath: "", systemLocale: "ko", isPackaged: false, execPath: process.execPath,
+          appVersion: "dev", secretBackend: "none", singleInstanceLock: false, launch: "headless",
+          corpCa: { enabled: false, commonName: "", debugLog: false },
+        },
+      });
+      if (this.#shutdown || reason) throw new CoreProtocolError("peer-lost", "Core stopped during startup");
+      this.#state = "ready";
+      void closed.then(code => {
+        if (this.#shutdown) return;
+        this.#active = undefined;
+        const now = performance.now();
+        while (this.#restarts.length && now - this.#restarts[0] >= 300_000) this.#restarts.shift();
+        if (code === 0 || reason?.code !== "peer-lost" || this.#restarts.length >= 3) {
+          this.#state = "failed";
+          return;
+        }
+        this.#restarts.push(now);
+        // Failure to authenticate a replacement is terminal. Never retry the failed request.
+        void this.#startEpoch().catch(() => { /* #startEpoch records the terminal state. */ });
+      });
+    } catch (error) {
+      this.#active?.session.close();
+      await this.#active?.closed;
+      this.#active = undefined;
+      if (!this.#shutdown) this.#state = "failed";
+      throw error;
+    }
+  }
+
+  ping(): Promise<void> {
+    if (this.#state !== "ready" || !this.#active) {
+      return Promise.reject(new CoreProtocolError("channel-closed", "Core is not ready"));
+    }
+    return this.#active.session.ping(this.deadlineMs);
+  }
+
+  shutdown(): Promise<void> {
+    this.#shutdown ??= this.#stop();
+    return this.#shutdown;
+  }
+
+  async #stop(): Promise<void> {
+    const ready = this.#state === "ready";
+    this.#state = "stopping";
+    const active = this.#active;
+    try {
+      if (active) {
+        active.armDeadline();
+        if (ready) await active.session.shutdown(this.deadlineMs);
+        else active.session.close();
+        const code = await active.closed;
+        if (ready && code !== 0) throw new CoreProtocolError("peer-lost", "Core shutdown failed");
+      }
+    } finally {
+      await active?.closed;
+      this.#active = undefined;
+      this.#state = "stopped";
+    }
+  }
+}

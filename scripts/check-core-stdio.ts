@@ -1,12 +1,11 @@
 // node --import tsx scripts/check-core-stdio.ts <local cargo build of ave-core>
 import { strict as assert } from "node:assert";
-import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { Duplex } from "node:stream";
-import { CoreSession } from "../src/core-protocol/core-session.js";
-import { StdioTransport } from "../src/main/core-stdio-transport.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { CoreProcess } from "../src/main/core-process.js";
 import { CORE_PROTOCOL_VERSION } from "../src/core-protocol/version.js";
 
 const executable = process.argv[2];
@@ -16,75 +15,94 @@ const startup: number[] = [];
 const roundTrips: number[] = [];
 const shutdown: number[] = [];
 
-async function run(epoch: number, ending: "shutdown" | "owner-loss" | "crash" | "wrong-key") {
-  const before = performance.now();
-  const child = spawn(resolve(executable), ["--stdio"], {
-    windowsHide: true,
-    env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
-    stdio: ["pipe", "pipe", "inherit", "pipe"],
-  });
+async function waitUntil(done: () => boolean) {
+  const end = performance.now() + deadlineMs;
+  while (!done()) {
+    assert(performance.now() < end, "Core did not settle");
+    await delay(5);
+  }
+}
+
+async function run(ending: "shutdown" | "crash" | "wrong-key" | "replacement-refused") {
+  const children: ChildProcess[] = [];
+  let closed = 0;
   let forced = false;
-  const watchdog = setTimeout(() => { forced = true; child.kill(); }, 3 * deadlineMs);
-  const exited = once(child, "exit");
-  // A failed spawn must settle startup even if no pipe ever becomes readable.
-  assert(child.stdout && child.stdin);
-  const session = new CoreSession(new StdioTransport(child.stdout, child.stdin));
-  const owner = child.stdio[3];
-  const lost = () => session.close({ code: "peer-lost", message: "Core launch failed" });
-  child.once("error", lost);
-  void exited.catch(lost);
-  try {
-    assert(owner instanceof Duplex);
-    owner.on("error", lost);
-    const key = randomBytes(32);
-    owner.write(key);
-    const start = session.start({
-      deadlineMs, epoch, nonce: (ending === "wrong-key" ? randomBytes(32) : key).toString("hex"),
-      latchedBootVerdict: null,
-      capabilities: { browser: false, dialogs: false, terminal: "main" },
-      host: {
-        userDataPath: "", resourcePath: "", systemLocale: "ko", isPackaged: false, execPath: process.execPath,
-        appVersion: "dev", secretBackend: "none", singleInstanceLock: false, launch: "headless",
-        corpCa: { enabled: false, commonName: "", debugLog: false },
-      },
+  const core = new CoreProcess(resolve(executable), deadlineMs, (file, args, options) => {
+    assert.equal(closed, children.length, "Replacement started before previous child closed");
+    const child = spawn(file, args, options);
+    children.push(child);
+    const watchdog = setTimeout(() => {
+      forced = true;
+      child.kill("SIGKILL");
+    }, 3 * deadlineMs);
+    child.once("close", () => {
+      clearTimeout(watchdog);
+      closed++;
     });
-    if (ending === "wrong-key") {
-      await assert.rejects(start, { code: "peer-lost" });
-    } else {
-      await start;
-      if (ending === "shutdown") {
-        startup.push(performance.now() - before);
-        for (let i = 0; i < 50; i++) {
-          const at = performance.now();
-          await session.ping(deadlineMs);
-          roundTrips.push(performance.now() - at);
-        }
-        await Promise.all(Array.from({ length: 16 }, () => session.ping(deadlineMs)));
-        const at = performance.now();
-        await session.shutdown(deadlineMs);
-        shutdown.push(performance.now() - at);
-      } else if (ending === "owner-loss") {
-        owner.destroy();
-      } else {
-        assert(child.kill());
-      }
+    const owner = child.stdio[3];
+    assert(owner instanceof Duplex);
+    if (ending === "wrong-key" || (ending === "replacement-refused" && children.length === 2)) {
+      // Corrupt just the owner pipe, not the initialize request.
+      const write = owner.write.bind(owner);
+      owner.write = () => write(Buffer.alloc(32));
     }
-    const [code, signal] = await exited;
-    assert.equal(forced, false, "Core did not exit within the watchdog period");
-    if (ending === "shutdown") assert.equal(code, 0);
-    else {
+    return child;
+  });
+  const before = performance.now();
+  try {
+    if (ending === "wrong-key") {
+      await assert.rejects(core.start(), { code: "peer-lost" });
+      assert.equal(core.state, "failed");
+      assert.equal(children[0].exitCode, 1);
+      assert.equal(children.length, 1);
+      return;
+    }
+    await core.start();
+    if (ending === "shutdown") {
+      startup.push(performance.now() - before);
+      for (let i = 0; i < 50; i++) {
+        const at = performance.now();
+        await core.ping();
+        roundTrips.push(performance.now() - at);
+      }
+      await Promise.all(Array.from({ length: 16 }, () => core.ping()));
+      const at = performance.now();
+      await core.shutdown();
+      shutdown.push(performance.now() - at);
+      assert.equal(children[0].exitCode, 0);
+      assert.equal(children.length, 1);
+      return;
+    }
+
+    for (let i = 0; i < 4; i++) {
+      const child = children[i];
+      assert.equal(core.epoch, i + 1);
+      const exited = once(child, "exit");
+      // Hold a pending call in the old epoch. It must reject, never transfer.
+      child.stdin!.cork();
+      const pending = assert.rejects(core.ping(), { code: "peer-lost" });
+      if (i === 0) child.stdio[3]!.destroy();
+      else assert(child.kill());
+      const [code, signal] = await exited;
+      await pending;
       assert.notEqual(code, 0);
-      if (ending !== "crash") {
+      if (i === 0) {
         assert.equal(signal, null);
         assert.equal(code, 1);
       }
+      if (ending === "replacement-refused" || i === 3) {
+        await waitUntil(() => core.state === "failed");
+        assert.equal(closed, ending === "replacement-refused" ? 2 : 4);
+        break;
+      }
+      await waitUntil(() => core.state === "ready" && core.epoch === i + 2);
+      await core.ping();
     }
-    await assert.rejects(session.ping(deadlineMs));
   } finally {
-    clearTimeout(watchdog);
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    owner?.destroy();
-    session.close();
+    await core.shutdown();
+    await assert.rejects(core.ping());
+    assert.equal(closed, children.length);
+    assert.equal(forced, false, "Core did not exit within the watchdog period");
   }
 }
 
@@ -96,10 +114,10 @@ function summary(values: number[]) {
 }
 
 async function main() {
-  await run(1, "wrong-key");
-  await run(2, "owner-loss");
-  await run(3, "crash");
-  for (let epoch = 4; epoch <= 13; epoch++) await run(epoch, "shutdown");
+  await run("wrong-key");
+  await run("replacement-refused");
+  await run("crash");
+  for (let n = 0; n < 10; n++) await run("shutdown");
   console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, startup: summary(startup), ping: summary(roundTrips), shutdown: summary(shutdown) }));
 }
 
