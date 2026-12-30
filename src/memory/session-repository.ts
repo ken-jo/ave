@@ -1459,8 +1459,13 @@ export class SessionRepository {
     this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages));
   }
 
-  protected *sessionSearchInputs(): Iterable<IndexedSessionInput> {
-    for (const file of this.listSessionJsonlFiles().sort()) {
+  // A failed rebuild must not leave a populated prefix that the next boot would trust.
+  protected writeRebuiltSearchRows(files?: readonly string[]): number {
+    return this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs(files));
+  }
+
+  private *sessionSearchInputs(files: readonly string[] = this.listSessionJsonlFiles().sort()): Iterable<IndexedSessionInput> {
+    for (const file of files) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
       const input = this.sessionSearchInput(sessionId, this.readSessionMetadataForSearch(sessionId));
@@ -1470,31 +1475,14 @@ export class SessionRepository {
 
   // Rebuild the complete search projection after detach so retries repair partial metadata/index updates.
   protected repairAllSessionSearchRowsForProjectDetach(): void {
-    const dbPath = this.searchIndex.getDbPath();
-    this.closeSearchIndex();
+    this.lastProjection = undefined;
     try {
-      for (const suffix of ["", "-wal", "-shm"]) {
-        try {
-          unlinkSync(`${dbPath}${suffix}`);
-        } catch (error) {
-          if (!isMissingPathError(error)) throw error;
-        }
-      }
+      this.searchIndex.discard();
       if (!this.searchIndex.open()) {
         throw new Error("search index could not be opened after reset");
       }
 
-      let expectedRows = 0;
-      for (const input of this.sessionSearchInputs()) {
-        this.searchIndex.upsertSession(input);
-        expectedRows += 1;
-      }
-      const actualRows = this.searchIndex.rowCount();
-      if (actualRows !== expectedRows) {
-        throw new Error(
-          `search index row count mismatch (expected ${expectedRows}, got ${actualRows})`,
-        );
-      }
+      this.writeRebuiltSearchRows();
     } catch (cause) {
       throw Object.assign(
         new Error("workspace session search index repair failed"),
@@ -1515,21 +1503,16 @@ export class SessionRepository {
     if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
     if (rows === 0 && !sessionFiles.length) return;
     log.info("search index rebuild starting (%d session file(s))", sessionFiles.length);
-    await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
+    // Keep reset and replacement in one synchronous operation so a save cannot
+    // commit a new session between the directory listing and the bulk delete.
+    this.searchIndex.discard();
     if (!this.searchIndex.open()) {
       log.warn("search index rebuild failed: could not reopen index after reset");
       return;
     }
     try {
-      const UUID_RE = /^[0-9a-f-]{8,}$/i;
-      for (const file of sessionFiles) {
-        const stem = file.replace(".jsonl", "");
-        if (!UUID_RE.test(stem)) continue;
-        // The index starts empty. Skip transcripts that disappeared after enumeration.
-        const input = this.sessionSearchInput(stem, this.readSessionMetadataForSearch(stem));
-        if (input) this.searchIndex.upsertSession(input);
-      }
-      log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
+      const rebuilt = this.writeRebuiltSearchRows(sessionFiles);
+      log.info("search index rebuild complete (%d row(s))", rebuilt);
     } finally {
       this.searchIndex.close();
     }

@@ -389,7 +389,7 @@ export class WindowsSessionRepository extends SessionRepository {
         throw new Error("search index could not be opened for repair");
       }
 
-      this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs());
+      this.writeRebuiltSearchRows();
       this.clearSearchRepairIntent();
       this.pendingSearchWrites.clear();
       this.searchIndexState = "current";

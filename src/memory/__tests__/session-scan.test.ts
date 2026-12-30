@@ -358,6 +358,39 @@ describe("sequential session scan", () => {
     expect(sessions.searchSessions("remaining")).toMatchObject([{ sessionId: ID }]);
   });
 
+  it("keeps rows published while a boot repair is settling", async () => {
+    class PublishingRepository extends SessionRepository {
+      publish(sessionId: string) { this.indexSessionForSearch(sessionId); }
+    }
+    const repository = new PublishingRepository({ aveDir: dirname(dir) });
+    sessions = repository;
+    write([{ role: "user", content: "original" }]);
+    const repair = repository.verifyOrRebuildSearchIndex();
+    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "additional" }));
+    repository.publish(OTHER_ID);
+    await repair;
+    expect(repository.searchSessions("original")).toMatchObject([{ sessionId: ID }]);
+    expect(repository.searchSessions("additional")).toMatchObject([{ sessionId: OTHER_ID }]);
+  });
+
+  it("rebuilds namespaced sessions in their own scope from one directory listing", async () => {
+    const sessionId = `sub-agent-${ID}`;
+    const list = vi.fn(() => [`${sessionId}.jsonl`, "deadbeef.jsonl"]);
+    class ListedRepository extends SessionRepository {
+      protected override listSessionJsonlFiles() { return list(); }
+    }
+    sessions = new ListedRepository({ aveDir: dirname(dir) });
+    writeFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify({ role: "user", content: "namespaced" }));
+    writeFileSync(join(dir, `${sessionId}.meta.json`), JSON.stringify({ sessionKind: "subagent" }));
+    writeFileSync(join(dir, "deadbeef.jsonl"), JSON.stringify({ role: "user", content: "malformed" }));
+
+    await sessions.verifyOrRebuildSearchIndex();
+    expect(list).toHaveBeenCalledOnce();
+    expect(sessions.searchSessions("namespaced", { kind: "subagent" })).toMatchObject([{ sessionId }]);
+    expect(sessions.searchSessions("namespaced")).toEqual([]);
+    expect(sessions.searchSessions("malformed", { kind: "all" })).toEqual([]);
+  });
+
   it.each([
     { store: "standard", operation: "boot" },
     { store: "standard", operation: "detach" },
@@ -415,11 +448,15 @@ describe("sequential session scan", () => {
     const index = new SessionSearchIndex(aveDir);
     expect(index.open()).toBe(true);
     try {
-      expect(index.rowCount()).toBe(store === "standard" ? 1 : 0);
-      if (store === "standard") expect(index.query("earlier")).toMatchObject([{ sessionId: firstId }]);
+      expect(index.rowCount()).toBe(0);
     } finally {
       index.close();
     }
+
+    await sessions.verifyOrRebuildSearchIndex();
+    expect(sessions.searchSessions("earlier")).toMatchObject([{ sessionId: firstId }]);
+    expect(sessions.searchSessions("question")).toMatchObject([{ sessionId: ID }]);
+    expect(sessions.searchSessions("later")).toMatchObject([{ sessionId: OTHER_ID }]);
   });
 
   it("preserves exact duplicate ownership after spilling a large id table", () => {
@@ -528,12 +565,15 @@ describe("sequential session scan", () => {
     expect(upsert).toHaveBeenCalledOnce();
     const [[expected]] = upsert.mock.calls;
     sessions.closeSearchIndex();
-    await SessionSearchIndex.deleteFile(join(dirname(dir), "search", "index.db"));
+    new SessionSearchIndex(dirname(dir)).discard();
     load.mockClear();
     upsert.mockClear();
+    const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
     await sessions.verifyOrRebuildSearchIndex();
     expect(load).toHaveBeenCalledWith(ID);
-    expect(upsert.mock.calls).toStrictEqual([[expected]]);
+    expect(upsert).not.toHaveBeenCalled();
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect([...rebuild.mock.calls[0][0]()]).toStrictEqual([expected]);
     expect(sessions.searchSessions("multipart")).toMatchObject([{ sessionId: ID, title: "Title" }]);
     expect(sessions.searchSessions("Daily")).toEqual([]);
   });

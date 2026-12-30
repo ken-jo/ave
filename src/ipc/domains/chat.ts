@@ -21,7 +21,7 @@ import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
 import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
 import { WINDOWS_BACKEND_EVIDENCE } from "../../permissions/windows-confinement-evidence.js";
-import { createWindowsSessionsSearchHandler } from './sessions-search-win32.js';
+import { createSessionsSearchHandler } from "./sessions-search.js";
 import { RetiredMemoryConflictError } from "../../memory/memory-manager.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
@@ -2774,32 +2774,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (process.platform === "win32" && intent === "search") WINDOWS_BACKEND_EVIDENCE.container.prepare();
     return memoryManager.sessions.listSessionEntries(50, project.options);
   });
-  if (process.platform === "win32") {
-    // The matches are released in the turn that checks the page, the project and the live policy, so this one stays in main.
-    const search = createWindowsSessionsSearchHandler(memoryManager.sessions, parseMemoryProjectOptions);
-    ipcMain.handle(CHANNELS.memory.sessionsSearch, (e, query: string, opts?: unknown, intent?: unknown) => {
-      if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
-      return search(e, query, opts, intent);
-    });
-  } else {
-    const pendingSearch = new Map<string, AbortController>();
-    handleCall(CHANNELS.memory.sessionsSearch, ["query", "opts"], async ({ query, opts }: { query: string; opts?: unknown }) => {
-      const project = parseMemoryProjectOptions(opts);
-      if (!project.ok) return [];
-      const scope = JSON.stringify(project.options);
-      pendingSearch.get(scope)?.abort();
-      const controller = new AbortController();
-      pendingSearch.set(scope, controller);
-      try {
-        const result = await memoryManager.sessions.searchSessionsIncludingHistory(query, project.options, controller.signal);
-        const current = parseMemoryProjectOptions(opts);
-        if (!current.ok || controller.signal.aborted || scope !== JSON.stringify(current.options)) return { unanswered: "busy" };
-        return result;
-      } finally {
-        if (pendingSearch.get(scope) === controller) pendingSearch.delete(scope);
-      }
-    });
-  }
+  const searchSessions = createSessionsSearchHandler(memoryManager.sessions, parseMemoryProjectOptions, watchRendererLifetime);
+  ipcMain.handle(CHANNELS.memory.sessionsSearch, (e, query: string, opts?: unknown, intent?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
+    return searchSessions(e, query, opts, intent);
+  });
   handleCall(CHANNELS.memory.agentsMdGet, [], () => {
     return { ...memoryManager.getAgentsMdEditorDocument(), refreshStatus: getAgentsRefreshStatus() };
   });
