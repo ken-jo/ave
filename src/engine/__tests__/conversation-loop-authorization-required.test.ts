@@ -1,10 +1,20 @@
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import {
+  __resetActiveSandboxCapabilityForTest,
+  __resetContainerShellSubstrateForTest,
+  __resetSandboxRequestedAtBootForTest,
+  setActiveSandboxCapability,
+  setContainerShellSubstrate,
+  setShellSandboxRequestedAtBoot,
+} from "../../permissions/sandbox-capability.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { BashTool } from "../../tools/shell-tools.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { gateMutatingEffect } from "../../permissions/effect-enforcement.js";
 import {
@@ -14,7 +24,7 @@ import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
-import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, said, ScriptedTurnProvider, toolCallRound } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
@@ -298,5 +308,60 @@ describe("ConversationLoop after a refusal for want of an approver", () => {
     );
     expect(matchingResults).toHaveLength(1);
     expect(JSON.stringify(matchingResults[0])).not.toContain("private-target.txt");
+  });
+});
+
+describe("Unattended helper restrictions", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    __resetActiveSandboxCapabilityForTest();
+    __resetContainerShellSubstrateForTest();
+    __resetSandboxRequestedAtBootForTest();
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the unattended shell decision when a helper repeats the command", async () => {
+    const project = realpathSync(mkdtempSync(join(tmpdir(), "ave-shell-attendance-")));
+    temporaryDirectory = project;
+    vi.stubEnv("AVE_HOME", join(project, "state"));
+    setShellSandboxRequestedAtBoot(true);
+    setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform,
+      reason: "Fixture confinement", confines: { filesystem: true, process: true, network: true } });
+    if (process.platform === "darwin" || process.platform === "linux") setContainerShellSubstrate(process.platform, { state: "available" });
+
+    const permissionManager = new PermissionManager(join(project, "permissions.json"));
+    permissionManager.setMode("allow");
+    const check = vi.spyOn(permissionManager, "checkDetailed");
+    const toolRegistry = new ToolRegistry();
+    const tool = new BashTool();
+    const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "ok", isError: false });
+    toolRegistry.register(tool);
+    const run = async (kind: "main" | "subagent") => {
+      check.mockClear();
+      const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+        toolRegistry, permissionManager, approvalSurface: "unavailable", disableSessionPersistence: true,
+        approvalGate: { requestAndWait: vi.fn(), hasToolApprovalRecipient: () => false },
+      }));
+      loop.sessionKind = kind;
+      vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
+      loop.provider = new ScriptedTurnProvider([
+        toolCallRound("bash", { command: "compute - <<'END'\nprint(7)\nEND" }), said("done"),
+      ]);
+      await loop.runTurn("compute", {}, undefined, kind === "main"
+        ? { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() }
+        : { inputOrigin: "llm-tool-arg", spawnDepth: 1 });
+      return check.mock.results.at(-1)?.value?.reasonCode;
+    };
+    const child = (ownerUnattended: boolean) => turnExtensionPolicyContext.run(
+      { allowExternalHooks: true, ownerUnattended, approvalSurface: "unavailable" },
+      () => run("subagent"),
+    );
+    const parentResult = await run("main");
+    const childResult = await child(true);
+    const normal = await child(false);
+    expect(parentResult).toBe("no-approver");
+    expect(childResult).toBe("no-approver");
+    expect(normal).toBe("allow-mode");
+    expect(execute).toHaveBeenCalledOnce();
   });
 });

@@ -1319,7 +1319,9 @@ export class ConversationLoop {
     const sessionEpoch = this.sessionEpoch;
     const runWithPolicy = () => turnExtensionPolicyContext.run(
       resolveTurnExtensionPolicy(options?.remoteControllerAuthority, this.deps.headless === true, {
-        ownerUnattended: options?.unattendedAuthority !== undefined,
+        // A helper inherits the owner's absence, never the single-use authority that opened the parent turn.
+        ownerUnattended: options?.unattendedAuthority !== undefined ||
+          (this.sessionKind === "subagent" && turnExtensionPolicyContext.getStore()?.ownerUnattended === true),
         approvalSurface: this.deps.approvalSurface,
         overlayTriggerOrigin: options?.originSource,
         ...(options?.approvalReasonPrefix ? { floor: {
