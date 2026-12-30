@@ -72,7 +72,7 @@ import { currentHostTerminalTurn } from "../../tools/host-terminal-turn.js";
 import { clearTurnDenials, clearUnansweredInTurn, UNANSWERED_REPEAT_LIMIT } from "../../tools/pipeline/turn-denials.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
-import { MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
+import { toolRoundLimit } from "./tool-round-limit.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { apiRoundLlmSettings } from "./round-llm-settings.js";
 import { planReasoning } from "../llm/reasoning-plan.js";
@@ -1596,13 +1596,18 @@ export async function queryLoop(
       }
 
       // Cap before persistence so every stored call receives a matching executed result.
+      const callLimit = toolRoundLimit(pendingToolCalls, {
+        builtin: name => self.deps.toolRegistry.findByName(name)?.source === "builtin" && toolSchemas.some(tool => tool.name === name),
+        usage: subscriptionRuntime ? undefined : stream.usage,
+        preflight: runtimeContextBudget.preflight,
+      });
       let pendingToolCallsCapped = pendingToolCalls;
-      const wasCapped = pendingToolCalls.length > MAX_TOOL_CALLS_PER_ROUND;
+      const wasCapped = pendingToolCalls.length > callLimit;
       if (wasCapped) {
         log.warn(
-          `conversation-loop: round ${roundIndex} emitted ${pendingToolCalls.length} tool_use blocks, capping to ${MAX_TOOL_CALLS_PER_ROUND}`,
+          `conversation-loop: round ${roundIndex} emitted ${pendingToolCalls.length} tool_use blocks, capping to ${callLimit}`,
         );
-        pendingToolCallsCapped = pendingToolCalls.slice(0, MAX_TOOL_CALLS_PER_ROUND);
+        pendingToolCallsCapped = pendingToolCalls.slice(0, callLimit);
       }
 
       // Persist registry-owned tool provenance so reloaded action panels retain plugin and MCP attribution.
@@ -1628,7 +1633,7 @@ export async function queryLoop(
         // A committed row supersedes its partial snapshot by sharing the same ID.
         ...(roundJournal ? { meta: { messageId: roundJournal.currentRoundRowId() } } : {}),
         content: wasCapped
-          ? `${storedText(mergedText)}\n\n[capped at ${MAX_TOOL_CALLS_PER_ROUND} of ${pendingToolCalls.length} tool_use blocks]`
+          ? `${storedText(mergedText)}\n\n[capped at ${callLimit} of ${pendingToolCalls.length} tool_use blocks]`
           : storedText(mergedText),
         ...(mergedThought && { thought: mergedThought, ...(thoughtVendor ? { thoughtVendor } : {}) }),
         ...(preserveThinkingBlocks && roundThinkingBlocks.length > 0 && { thinkingBlocks: roundThinkingBlocks }),

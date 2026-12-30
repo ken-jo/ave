@@ -7,7 +7,6 @@ import type { SkillCatalogEntry } from "../main/skill-store.js";
 import type { ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
 import { stripAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { budgetTokens } from "../shared/token-estimate.js";
-import { MAX_TOOL_CALLS_PER_ROUND } from "../shared/subagent-policy.js";
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { stagedOriginForSource } from "../shared/staged-origins.js";
@@ -462,9 +461,7 @@ export class SystemPromptBuilder {
         : scratch?.ok
         ? "scratchDirectory is application-owned disposable space for intermediate files (downloads, build output, temporary scripts). Stage such work there rather than in the project; writes under it need no approval, and it is not backed up."
         : "No application scratch directory is available on this host (its directory did not verify as application-owned). Stage intermediate files inside the project's working directory and say so when they are left behind.",
-      brokered
-        ? [t("shellExecution.noInteractiveApproval"), t("shellExecution.pipelineStatus")].join("\n")
-        : shellExecutionEnvironmentPrompt(getHostShellExecutionPlan(), !execTurnRequested(process.argv), getHostShellExecutionPlan("host")),
+      shellExecutionEnvironmentPrompt(getHostShellExecutionPlan(), !execTurnRequested(process.argv), getHostShellExecutionPlan("host")),
       // Only interactive runs may use host locale as a person-language hint.
       ...(execTurnRequested(process.argv)
         ? [t("be_systemPromptBuilder.headlessResponseLanguage")]
@@ -700,7 +697,6 @@ export class SystemPromptBuilder {
       name: "Tool Use Strategy",
       refresh: "static",
       build: () => t("be_systemPromptBuilder.toolUseStrategy", {
-        maxCalls: String(MAX_TOOL_CALLS_PER_ROUND),
         choices: t(execTurnRequested(process.argv) ? "be_systemPromptBuilder.choicesUnanswered" : "be_systemPromptBuilder.choicesAsked"),
       }),
     });
