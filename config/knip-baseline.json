@@ -43,11 +43,6 @@
       "name": "INSTALLED_LLM_VENDOR_IDS,KNOWN_LEGACY_LLM_VENDOR_IDS,MARKETPLACE_ELIGIBLE_LLM_VENDOR_IDS"
     },
     {
-      "type": "duplicates",
-      "file": "src/shared/subagent-policy.ts",
-      "name": "MAX_AGENT_SPAWNS_PER_ROUND,MAX_TOOL_CALLS_PER_ROUND"
-    },
-    {
       "type": "exports",
       "file": "scripts/lib/build-assets.mjs",
       "name": "BUILD_ASSETS"
