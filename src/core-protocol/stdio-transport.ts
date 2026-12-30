@@ -1,0 +1,100 @@
+import type { Readable, Writable } from "node:stream";
+import { CoreProtocolError } from "./errors.js";
+import { CORE_FRAME_BYTES_MAX } from "./framing.js";
+import type { CoreCloseReason, CoreTransport } from "./transport.js";
+
+const lost = { code: "peer-lost", message: "Core pipe closed" } as const;
+const lf = 0x0a;
+
+/** One private pipe pair per launch. Split at LF before decoding so a partial UTF-8 sequence is never replaced. */
+export class StdioTransport implements CoreTransport {
+  readonly #decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  #partial = Buffer.alloc(0);
+  #used = 0;
+  #receive?: (text: string) => void;
+  #notify?: (reason: CoreCloseReason) => void;
+  #closed?: CoreCloseReason;
+
+  constructor(private readonly input: Readable, private readonly output: Writable) {
+    input.pause();
+    const fail = () => this.close(lost);
+    input.on("error", fail).once("close", fail);
+    output.on("error", fail).once("close", fail);
+    input.once("end", () => {
+      if (this.#used) this.close({ code: "frame-malformed", message: "Truncated core frame" });
+      else fail();
+    });
+  }
+
+  onClose(listener: (reason: CoreCloseReason) => void): void {
+    if (this.#notify) throw new Error("StdioTransport.onClose takes one listener");
+    this.#notify = listener;
+    if (this.#closed) listener(this.#closed);
+  }
+
+  onFrame(listener: (text: string) => void): void {
+    if (this.#receive) throw new Error("StdioTransport.onFrame takes one listener");
+    this.#receive = listener;
+    if (this.#closed) return;
+    this.input.on("data", (bytes: Buffer) => this.#read(bytes)).resume();
+  }
+
+  #read(bytes: Buffer): void {
+    let start = 0;
+    while (!this.#closed && start < bytes.length) {
+      const end = bytes.indexOf(lf, start);
+      const part = bytes.subarray(start, end === -1 ? bytes.length : end);
+      const size = this.#used + part.length;
+      if (!size || size > CORE_FRAME_BYTES_MAX) {
+        this.close({ code: size ? "payload-too-large" : "frame-malformed", message: "Invalid core frame length" });
+        return;
+      }
+      if (end === -1 || this.#used) {
+        // Grow geometrically for fragmented frames. Never retain a large response after dispatch.
+        if (this.#partial.length < size) {
+          const capacity = Math.max(size, 4096, this.#partial.length * 2);
+          const buffer = Buffer.allocUnsafe(Math.min(CORE_FRAME_BYTES_MAX, capacity));
+          this.#partial.copy(buffer, 0, 0, this.#used);
+          this.#partial = buffer;
+        }
+        part.copy(this.#partial, this.#used);
+        this.#used = size;
+        if (end === -1) return;
+      }
+      let text: string;
+      try {
+        text = this.#decoder.decode(this.#used ? this.#partial.subarray(0, size) : part);
+      } catch {
+        this.close({ code: "frame-malformed", message: "Invalid core frame encoding" });
+        return;
+      }
+      this.#used = 0;
+      if (this.#partial.length > 65536) this.#partial = Buffer.alloc(0);
+      this.#receive?.(text);
+      start = end + 1;
+    }
+  }
+
+  send(frame: string): void {
+    if (this.#closed) throw new CoreProtocolError("channel-closed", "Core pipe closed");
+    if (typeof frame !== "string" || !frame.length || /[\r\n\u2028\u2029]/u.test(frame)) {
+      throw new CoreProtocolError("frame-malformed", "Expected a single core frame");
+    }
+    const size = Buffer.byteLength(frame);
+    if (size > CORE_FRAME_BYTES_MAX) throw new CoreProtocolError("payload-too-large", "Core frame exceeds cap");
+    if (this.output.writableLength + size > CORE_FRAME_BYTES_MAX) {
+      this.close(lost);
+      throw new CoreProtocolError("peer-lost", "Core output queue full");
+    }
+    this.output.write(frame + "\n", "utf8");
+  }
+
+  close(reason: CoreCloseReason): void {
+    if (this.#closed) return;
+    this.#closed = reason;
+    this.#partial = Buffer.alloc(0);
+    this.input.destroy();
+    this.output.destroy();
+    this.#notify?.(reason);
+  }
+}

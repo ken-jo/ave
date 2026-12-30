@@ -1,0 +1,161 @@
+use crate::protocol::serve;
+use serde_json::{Value, json};
+
+fn session() -> Vec<Value> {
+    vec![
+        json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize",
+            "params":{
+                "protocolVersion":"2", "deadlineMs":1000,
+                "nonce":"ab".repeat(32), "epoch":4,
+                "host":{
+                    "userDataPath":"", "resourcePath":"", "systemLocale":"ko",
+                    "isPackaged":false, "execPath":"", "appVersion":"test",
+                    "secretBackend":"", "singleInstanceLock":false,
+                    "corpCa":{"enabled":false,"commonName":"","debugLog":false},
+                    "launch":"headless"
+                },
+                "capabilities":{"browser":false,"dialogs":false,"terminal":"main"},
+                "latchedBootVerdict":null
+            }
+        }),
+        json!({"jsonrpc":"2.0","method":"initialized","params":{"epoch":4}}),
+        json!({"jsonrpc":"2.0","method":"core/ping","id":"한글","params":{"deadlineMs":100}}),
+        json!({"jsonrpc":"2.0","method":"core/shutdown","id":3,"params":{"deadlineMs":500}}),
+    ]
+}
+
+fn lines(frames: &[Value]) -> String {
+    frames.iter().map(|v| format!("{v}\n")).collect()
+}
+
+fn exchange(bytes: &[u8], success: bool) -> Vec<Value> {
+    let mut output = Vec::new();
+    let result = serve(bytes, &mut output, [0xab; 32]);
+    assert_eq!(result.is_ok(), success);
+    let text = String::from_utf8(output).unwrap();
+    assert!(!text.contains(['\r', '\u{2028}', '\u{2029}']));
+    assert!(!text.contains(&"ab".repeat(32)));
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn ready_and_stop_in_order_with_no_other_services() {
+    let input = lines(&session()).replace("한글", "한글\\u2028\\u2029");
+    let replies = exchange(input.as_bytes(), true);
+    assert_eq!(replies.len(), 4);
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2");
+    assert_eq!(
+        replies[0]["result"]["capabilities"],
+        json!({"lifecycle":true})
+    );
+    assert_eq!(
+        replies[0]["result"]["instanceLock"],
+        "refused:not-requested"
+    );
+    assert_eq!(replies[1]["method"], "core/ready");
+    assert_eq!(replies[1]["params"]["bootStatus"]["lifecycleOnly"], true);
+    assert_eq!(
+        replies[2],
+        json!({"jsonrpc":"2.0","id":"한글\u{2028}\u{2029}","result":null})
+    );
+    assert_eq!(replies[3]["result"]["receipt"]["stopped"], true);
+}
+
+#[test]
+fn mismatches_get_one_coded_reply_without_downgrading() {
+    for version in [json!(2), json!("1"), json!("3")] {
+        let mut frames = session();
+        frames[0]["params"]["protocolVersion"] = version;
+        let replies = exchange(lines(&frames).as_bytes(), false);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["id"], 1);
+        assert_eq!(replies[0]["error"]["code"], -32000);
+        assert_eq!(
+            replies[0]["error"]["data"]["code"],
+            "protocol-version-mismatch"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_authority_epoch_and_non_lifecycle_requests() {
+    for (index, field, value) in [
+        (0, "/params/latchedBootVerdict", json!({"allowed":true})),
+        (0, "/params/nonce", json!("ab".repeat(31))),
+        (0, "/params/host/singleInstanceLock", json!(true)),
+        (0, "/params/epoch", json!(0)),
+        (1, "/params/epoch", json!(3)),
+        (2, "/params/deadlineMs", json!(0)),
+        (2, "/id", json!(null)),
+        (2, "/id", json!(9007199254740992_i64)),
+        (2, "/method", json!("turn/start")),
+    ] {
+        let mut frames = session();
+        *frames[index].pointer_mut(field).unwrap() = value;
+        assert_eq!(exchange(lines(&frames).as_bytes(), false).len(), index);
+    }
+    let mut replay = session();
+    replay.insert(2, replay[0].clone());
+    assert_eq!(exchange(lines(&replay).as_bytes(), false).len(), 2);
+}
+
+#[test]
+fn premature_eof_and_out_of_order_frames_never_report_a_clean_shutdown() {
+    let frames = session();
+    for end in 0..4 {
+        let input = lines(&frames[..end]);
+        assert_eq!(exchange(input.as_bytes(), false).len(), end);
+    }
+    let mut input = lines(&frames);
+    input.pop();
+    assert_eq!(exchange(input.as_bytes(), false).len(), 3);
+    let mut skipped = frames;
+    skipped.remove(1);
+    assert_eq!(exchange(lines(&skipped).as_bytes(), false).len(), 1);
+}
+
+#[test]
+fn rejects_invalid_ndjson_and_envelope_fields() {
+    let input = lines(&session());
+    for bad in [
+        "\n".to_string(),
+        "[]\n".into(),
+        input.replacen('{', "{\"id\":42,", 1),
+        input.replacen('{', "{\"result\":null,", 1),
+        input.replacen('\n', "\r\n", 1),
+        input.replace("ko", "ko\u{2028}"),
+        input.replace("ko", "ko\u{2029}"),
+    ] {
+        assert!(exchange(bad.as_bytes(), false).is_empty());
+    }
+    assert!(exchange(b"\xff\n", false).is_empty());
+}
+
+#[test]
+fn limits_bytes_per_line_before_deserializing() {
+    const MAX: usize = 16 * 1024 * 1024;
+    let wire = lines(&session());
+    let mut input = " ".repeat(MAX - wire.find('\n').unwrap()) + &wire;
+    assert_eq!(exchange(input.as_bytes(), true).len(), 4);
+    input.insert(0, ' ');
+    assert!(exchange(input.as_bytes(), false).is_empty());
+}
+
+#[test]
+fn failed_receipt_write_cannot_mark_the_process_stopped() {
+    let frames = session();
+    let intro = lines(&frames[..3]);
+    let mut responses = Vec::new();
+    assert!(serve(intro.as_bytes(), &mut responses, [0xab; 32]).is_err());
+    // The peer accepts the whole conversation, then closes during the receipt.
+    let mut limited = vec![0; responses.len() + 1];
+    let result = serve(
+        lines(&frames).as_bytes(),
+        limited.as_mut_slice(),
+        [0xab; 32],
+    );
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WriteZero);
+}

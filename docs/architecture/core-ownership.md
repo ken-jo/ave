@@ -1,0 +1,86 @@
+# Core ownership and process cutover
+
+## Current boundary
+
+Desktop, `--serve` and `--exec` share the TypeScript `startCore`. It owns
+live application services. A renderer never selects a core, supplies a
+channel or attests its own identity. The new native entry point has no
+application authority. It is exercised by the contract runner only. No
+native daemon starts with the app in this stage.
+
+Use the existing protocol version 2. The typed method table, JSON wire
+rules and 16 MiB frame limit apply on both transports. The native stream
+uses one JSON-RPC 2.0 frame per LF. A fresh pipe on descriptor 3 supplies
+32 random bytes per launch. Only the owning process retains its parent
+end. The child rejects invalid keys, stale initialization epochs, requests
+for the instance lock and inherited boot decisions. The receipt for this
+limited lifetime explicitly reports that no lock was requested. The
+`lifecycleOnly` flag cannot authorize a desktop, an account or a command.
+
+The first native port is a control channel. Its owner starts a new
+`CoreSession` for each epoch. It correlates replies, tears down outstanding
+requests on loss and requires a stop receipt. A timeout ends the control
+session. Never retry a mutation or fall back to another implementation on
+a transport error. A missing receipt leaves the exit unconfirmed.
+
+## One migration path
+
+| Stage | Work that survives the cutover | Exit evidence |
+| --- | --- | --- |
+| S6, protocol | Run the native endpoint over the same envelopes as the in-process contract. Keep tools, account state and private data out of the control test. | Matching versions, bounded memory, wrong-key refusal, owner loss, process crash, concurrent ping and orderly shutdown on Windows, macOS and Linux. |
+| S6, service ownership | Move one complete responsibility at a time into the Rust core. Keep an adapter in the existing desktop host for windows, browser, secrets and dialogs. Use recorded inputs for differential tests. | Identical decisions, ordered events, recovery and request bytes on the same inputs. Exactly one live writer or permission authority for each operation. |
+| S6, desktop trial | Use the same Rust executable for opt-in desktop and headless trials. Bind calls to an authenticated client and epoch. Retire approvals on disconnect. | Signed builds, startup and shutdown on three OSes, mid-turn process loss, revocation, reconnect and quit-during-turn tests. Verify that no child or approval survives incorrectly. |
+| S7 | Enable the native owner after an internal release with zero core-loss regressions. Select the owner before opening a profile. | Compare input p95, frame gaps, first visible output, search, memory and tool time with the same workload. Keep the previous startup route for a release. |
+| S8 | Remove the old desktop startup path after the compatibility release. Retain the single shared contract and host capabilities. | A single owner for desktop and headless sessions, compatible existing profiles and recovery, import and packaging gates, and measured release startup and bundle sizes. |
+
+No parallel TypeScript utility process or intermediate helper server is
+needed. For a measured performance motivation, attribute a visible stall
+of at least 50 ms to core work, or show at least 100 ms and 20% of a user
+wait removed. A renderer batching delay or a synthetic ping cost cannot
+establish that result.
+
+### Service boundaries
+
+1. Share native path, identity and sandbox primitives. For protected writes
+   and execution, keep the admitted handle through the effect. Revalidate
+   the image, parents, signature, permissions and revocation before effects
+   and after every restart. An OS-specific job owner must retain exclusive
+   kill-on-close ownership. Terminate, confirm no active processes, then
+   release holds. Keep platform isolation supervisors, sentinels and
+   uninstall tools in the separate lifetimes their privilege boundaries require.
+2. Migrate approvals and the corresponding file operations together.
+   Carry the authenticated sender, surface generation and user gesture,
+   and spend approvals once. Preserve the boot confinement ceiling across
+   restarts. An unsupported method fails closed. No replay of pending calls.
+3. Move tools and MCP clients, then conversation, provider, memory and
+   scheduling state. Keep plugin code, hooks and MCP servers in their
+   existing isolated children. Preserve session-specific prompt variants,
+   tool order, historical prefixes and the three recent summaries plus
+   one consolidation. A comparison run uses a separate profile and mock
+   external effects.
+4. Before a longer-lived user-session owner can serve multiple clients,
+   bind the endpoint to the OS user and profile, enforce a single writer,
+   authenticate each client and issue per-connection capabilities. Loss
+   of a UI retires only its approvals. The bootstrap pipe is suitable for
+   a private launch test, not for reconnecting another client. Multi-client
+   ownership and the last-client shutdown policy must be proven before
+   switching live profiles.
+
+## Reproduction
+
+From a development checkout with dependencies installed, use the repository
+Rust toolchain and the local build. Supply the executable suffix on Windows.
+
+```sh
+cargo test --locked --manifest-path native/ave-core/Cargo.toml
+cargo build --locked --manifest-path native/ave-core/Cargo.toml
+node --import tsx scripts/perf/bench-core-stdio.ts native/ave-core/target/debug/ave-core
+bun run test:vitest -- src/core-protocol
+```
+
+When `CARGO_TARGET_DIR` is set, use the binary under that directory.
+The runner times initialization, a ping round trip and the shutdown
+receipt separately. It never accepts an endpoint from the renderer.
+After building the app, run `node --import tsx scripts/perf/bench-desktop-interaction.mjs`
+for a local streaming turn in a temporary profile. Keep send-to-DOM,
+animation frame and physical display timings distinct.
