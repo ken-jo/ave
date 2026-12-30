@@ -122,7 +122,8 @@ describe("conversation search while conversations change", () => {
   }
 
   it("shares a pending repair marker and keeps source writes and search behind it", async () => {
-    const { repository, marker } = await indexed();
+    const refresh = vi.fn(async () => live);
+    const { repository, marker } = await indexed(refresh);
     const lock = holdRename(true);
     const first = repository.saveSession(ID, [NEXT]);
     expect(await lock.entered).toBe(marker);
@@ -132,12 +133,14 @@ describe("conversation search while conversations change", () => {
       expect(existsSync(marker)).toBe(false);
       expect(repository.hasSessionTranscript(OTHER)).toBe(false);
       expect(await repository.searchSessionsWithCurrentPolicy("needle")).toEqual(BUSY);
+      expect(refresh).not.toHaveBeenCalled();
     } finally {
       lock.release();
     }
     await Promise.all([first, second]);
     await repository.searchIndexIdle();
     expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(2);
+    expect(refresh).toHaveBeenCalledTimes(2);
     expect(existsSync(marker)).toBe(false);
   });
 

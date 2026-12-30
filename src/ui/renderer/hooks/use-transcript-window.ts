@@ -135,6 +135,14 @@ function rangeOf(state: ReturnType<typeof windowState>, count: number) {
 
 const views = new WeakMap<TranscriptView, ReturnType<typeof windowState>>();
 
+// The tile still owns its view after the idle renderer unmounts. Only the
+// progress of surviving blocks and the last copy receipt can carry over;
+// the range, anchors and copy callback all reference the outgoing timeline.
+export function retireTranscriptWindow(owner: TranscriptView) {
+  const state = views.get(owner);
+  if (state) views.set(owner, { ...windowState(), blocks: state.blocks, notice: state.notice });
+}
+
 export function useTranscriptWindow(
   options: WindowOptions | undefined, turns: TranscriptTurn[], scope: string, style: string,
   owner: TranscriptView, records?: readonly ScheduleRunRecord[], copy = (_part?: [first: number, end?: number]) => ({ text: "", html: "" }),

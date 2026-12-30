@@ -385,7 +385,8 @@ async function withLiveReviewer(
   }));
   vi.doMock("../../../permissions/permission-settings-store.js", async importOriginal => ({
     ...await importOriginal<typeof import("../../../permissions/permission-settings-store.js")>(),
-    readJudgeSettings: () => ({
+    inspectReviewerSettings: async () => ({
+      blockReads: false,
       settings: explicitReviewer
         ? { ...DEFAULT_JUDGE_SETTINGS, model: { vendor: "openai", model: "fixture-model", route: reviewerRoute ?? undefined } }
         : DEFAULT_JUDGE_SETTINGS,

@@ -147,6 +147,15 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => {
   const actual = await original<typeof import("../../shared/windows-path-facts.js")>();
   return {
     ...actual,
+    readWindowsBootDacls: async (...args: Parameters<typeof actual.readWindowsBootDacls>) => {
+      const [paths, options] = args;
+      if (paths.length !== 1 || !options?.signal) return actual.readWindowsBootDacls(...args);
+      if (!runtime.realDacls) return [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }];
+      const rows = await actual.readWindowsBootDacls(...args);
+      const account = runtime.launchAccount;
+      return account && paths[0] && actual.windowsPathKey(paths[0]) === actual.windowsPathKey(account.cwd)
+        ? rows.map(row => ({ ...row, elevated: account.elevated })) : rows;
+    },
     readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => {
       if (!runtime.realDacls) return [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }];
       const rows = actual.readWindowsDacls(...args);
@@ -404,6 +413,50 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       return new Map(starts.map(start => [start.key, response]));
     }, notify: () => {} });
   };
+
+  it("does not publish an approval card after cancellation during the async account check", async () => {
+    const asked = vi.fn();
+    answer("yes", asked);
+    const original = windowsPathFacts.readWindowsBootDacls;
+    const account = vi.spyOn(windowsPathFacts, "readWindowsBootDacls").mockImplementationOnce(async (...args) => {
+      const rows = await original(...args);
+      signal.abort(new Error("account check cancelled"));
+      return rows;
+    });
+    try {
+      await expect(begin()).rejects.toThrow(/account check cancelled/u);
+      expect(account).toHaveBeenCalledOnce();
+      expect(asked).not.toHaveBeenCalled();
+      expect(runtime.spawn).not.toHaveBeenCalled();
+    } finally {
+      account.mockRestore();
+    }
+  });
+
+  it("measures the account asynchronously for review and rejects a different live owner at creation", async () => {
+    const review = vi.spyOn(windowsPathFacts, "readWindowsBootDacls");
+    const original = windowsPathFacts.readWindowsDacls;
+    const live = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((...args) =>
+      original(...args).map(row => ({ ...row, currentUserSid: "S-1-5-21-2000" })));
+    const create = vi.fn();
+    answer("yes", () => {
+      expect(review).toHaveBeenCalledOnce();
+      expect(live).not.toHaveBeenCalled();
+    });
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      create();
+      throw new Error("unexpected creation");
+    });
+    try {
+      await expect(begin()).rejects.toThrow();
+      expect(live).toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      live.mockRestore();
+      review.mockRestore();
+    }
+  });
 
   it("audits a preflight package seal refusal", async () => {
     const audit = vi.spyOn(permissionLog, "logPermissionEvent");

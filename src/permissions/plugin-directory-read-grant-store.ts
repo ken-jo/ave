@@ -7,6 +7,7 @@ import {
   assertWorkspaceAuthorityWritable,
   notifyPluginDirectoryReadGrantsChanged,
   permissionSettingsPath,
+  inspectSettingsDocument,
   readSettingsDocument,
   readSettingsObjectForUpdate,
   withPermissionSettingsWrite,
@@ -64,13 +65,29 @@ function parsePluginDirectoryReadGrants(raw: unknown): readonly PluginDirectoryR
 export function readPluginDirectoryReadGrants(pathOverride?: string): readonly PluginDirectoryReadGrant[] {
   const filePath = pathOverride ?? permissionSettingsPath();
   try {
-    const document = readSettingsDocument(filePath);
-    const permissions = (document.permissions ?? {}) as Record<string, unknown>;
-    return Object.freeze(parsePluginDirectoryReadGrants(permissions.pluginDirectoryReadGrants));
+    return directoryGrants(readSettingsDocument(filePath));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return Object.freeze([]);
-    throw new PluginDirectoryReadGrantError("plugin-read-root-unverified", { cause: error });
+    return directoryGrantReadFailure(error);
   }
+}
+
+// Only for discovery of pending work. Grant admission always reads the current store.
+export async function inspectPendingDirectoryReadRevocations(pathOverride?: string) {
+  try {
+    return directoryGrants(await inspectSettingsDocument(pathOverride ?? permissionSettingsPath())).filter(grant => grant.revocationPending);
+  } catch (error) {
+    return directoryGrantReadFailure(error);
+  }
+}
+
+function directoryGrants(document: Record<string, unknown>) {
+  const permissions = (document.permissions ?? {}) as Record<string, unknown>;
+  return Object.freeze(parsePluginDirectoryReadGrants(permissions.pluginDirectoryReadGrants));
+}
+
+function directoryGrantReadFailure(error: unknown): readonly PluginDirectoryReadGrant[] {
+  if ((error as NodeJS.ErrnoException).code === "ENOENT") return Object.freeze([]);
+  throw new PluginDirectoryReadGrantError("plugin-read-root-unverified", { cause: error });
 }
 
 async function mutatePluginDirectoryReadGrants(

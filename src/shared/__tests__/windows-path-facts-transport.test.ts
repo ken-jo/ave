@@ -2755,11 +2755,11 @@ describe("Windows drive session", () => {
     delayWorkerStart = false;
     const { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts, withWindowsPathInspection } = await import("../windows-boot-path-facts.js");
     vi.doUnmock("../windows-drive-locality.js");
-    const { inspectLocalWindowsDrive, queryDriveIdentity } = await import("../windows-drive-locality.js");
+    const { inspectLocalWindowsDrive, inspectWindowsDriveIdentity, queryDriveIdentity } = await import("../windows-drive-locality.js");
     vi.spyOn(await import("../windows-native-host.js"), "runWindowsNative").mockImplementation(operation => operation());
     vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
     vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "pinned-image");
-    return { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts, withWindowsPathInspection, queryDriveIdentity, inspectLocalWindowsDrive };
+    return { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts, withWindowsPathInspection, queryDriveIdentity, inspectLocalWindowsDrive, inspectWindowsDriveIdentity };
   }
 
   function primeDrive(check: ReturnType<Awaited<ReturnType<typeof setup>>["createWindowsDriveOperation"]>,
@@ -2893,6 +2893,62 @@ describe("Windows drive session", () => {
     } finally {
       workers[first]?.start();
       delayWorkerStart = false;
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not expose a failed listing helper's executable path or stderr", async () => {
+    const facts = await setup();
+    imageIdentity.mockImplementationOnce(() => { throw new Error("unknown image"); });
+    const childProcess = await import("node:child_process");
+    const oneShot = vi.spyOn(childProcess, "execFile").mockImplementationOnce((...args) => {
+      const callback = args.at(-1);
+      if (typeof callback !== "function") throw new Error("Expected an asynchronous mapping");
+      callback(Object.assign(new Error("spawn private-path EACCES"), { code: "EACCES", cmd: "private-path" }), Buffer.alloc(0), Buffer.from("sensitive"));
+      return new childProcess.ChildProcess();
+    });
+    try {
+      await expect(facts.inspectWindowsDriveIdentity("C:")).rejects.toMatchObject({
+        code: "EACCES", message: expect.not.stringMatching(/private-path|sensitive/u),
+      });
+      expect(spawnDrive).not.toHaveBeenCalled();
+    } finally {
+      oneShot.mockRestore();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("applies the search fault budget across asynchronous listing batches without charging the next search", async () => {
+    const facts = await setup();
+    const search = facts.createWindowsDriveOperation();
+    const inspect = (operation: typeof search) => facts.inspectWindowsDriveIdentity("C:", undefined, operation);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const childProcess = await import("node:child_process");
+    const oneShot = vi.spyOn(childProcess, "execFile").mockImplementation((...args) => {
+      const callback = args.at(-1);
+      if (typeof callback !== "function") throw new Error("Expected an asynchronous mapping");
+      callback(null, mapping, Buffer.alloc(0));
+      return new childProcess.ChildProcess();
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        driveChild(() => {});
+        expect(await inspect(search)).toEqual({ local: true });
+        await new Promise<void>(done => setImmediate(done));
+      }
+      expect(await inspect(search)).toEqual({ local: true });
+      expect(startProcess).toHaveBeenCalledTimes(2);
+      expect(oneShot).toHaveBeenCalledTimes(3);
+      driveChild();
+      expect(await inspect(facts.createWindowsDriveOperation())).toEqual({ local: true });
+      expect(startProcess).toHaveBeenCalledTimes(3);
+      expect(oneShot).toHaveBeenCalledTimes(3);
+      expect(spawnDrive).not.toHaveBeenCalled();
+    } finally {
+      oneShot.mockRestore();
+      warning.mockRestore();
       await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
       vi.unstubAllGlobals();
     }

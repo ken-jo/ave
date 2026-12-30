@@ -2,7 +2,7 @@ import { sep, win32 } from "node:path";
 import { expandWindowsEnvRefs, stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { createLogger } from "../lib/logger.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
-import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, decisionMemo, type LocalFilesystemFacts, localFs, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, decisionMemo, type LocalFilesystemFacts, localFs, withLiveLookups, withLocalityDecision } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-paths/path-kind-launcher.js";
 import { admitWindowsReparse, isWindowsPathFactsPathFailure, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { WINDOWS_COMMAND_LINE_LIMIT } from "../shared/windows-command-line.js";
@@ -101,6 +101,8 @@ export interface ObligationRequest {
   readonly purpose: ObligationPurpose;
   readonly principal: Principal;
   readonly rows: readonly ObligationRow[];
+  /** Identity checks around a file read must observe both sides, even in an enclosing decision. */
+  readonly freshPins?: boolean;
   /** The drive a rooted row (`\x`) is bound to; null refuses rooted rows. */
   readonly boundBase?: `${string}:` | null;
   /** Final paths a deny cannot be stamped on (the profile root): its parent ACE would change every sibling. */
@@ -437,7 +439,8 @@ export function admitObligations(request: ObligationRequest): ObligationSet {
         walked.push({ row, literal, physical: route.physical });
       }
       // Lookups and mxc-launch reuse what this decision already pinned; ACL-stamping purposes (sandbox-config, per-exec, worker-grant) pin afresh.
-      const memo = LOOKUP_PURPOSES.has(scope.purpose) || scope.purpose === "mxc-launch" ? decisionMemo<WindowsPathFacts>(PINNED_IN_DECISION) : undefined;
+      const memo = !request.freshPins && (LOOKUP_PURPOSES.has(scope.purpose) || scope.purpose === "mxc-launch")
+        ? decisionMemo<WindowsPathFacts>(PINNED_IN_DECISION) : undefined;
       const pinned = pinAll(walked.map(entry => entry.physical), memo);
       const facts = walked.map((entry, index) => pinned[index] ?? beneathFile(entry.physical, memo));
       const out: AdmittedObligation[] = [];
@@ -533,13 +536,16 @@ export function consumeObligations(set: ObligationSet, purpose: ObligationPurpos
   return set.admitted;
 }
 
-export function admitWindowsLookupPaths(paths: readonly string[], purpose: "preview" | "shell-cwd" | "pm-cwd-identity" | "mxc-launch"): ReadonlyMap<string, AdmittedObligation> {
-  const set = admitObligations({
+export function admitWindowsLookupPaths(paths: readonly string[], purpose: "preview" | "shell-cwd" | "pm-cwd-identity" | "mxc-launch",
+  mode?: "fresh"): ReadonlyMap<string, AdmittedObligation> {
+  const observe = () => admitObligations({
+    freshPins: mode === "fresh",
     purpose, principal: purpose === "mxc-launch" ? "mxc" : "host-lookup",
     rows: [...new Set(paths)].map(path => ({
       spelling: { path, literal: true }, polarity: { effect: "allow", access: "lookup" }, source: "command-operand",
     })),
   });
+  const set = mode === "fresh" ? withLiveLookups(observe) : observe();
   return new Map(consumeObligations(set, purpose).filter(entry => entry.followCapable).map(entry => [entry.origin.row, entry]));
 }
 

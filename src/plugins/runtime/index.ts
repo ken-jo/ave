@@ -7607,10 +7607,10 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
   }
 
   protected async replayPendingDirectoryReadRevocations(): Promise<void> {
-    const { readPluginDirectoryReadGrants } = await import("../../permissions/plugin-directory-read-grant-store.js");
+    const { inspectPendingDirectoryReadRevocations } = await import("../../permissions/plugin-directory-read-grant-store.js");
     let pending: readonly { pluginId: string; grantId: string }[];
     try {
-      pending = readPluginDirectoryReadGrants().filter(grant => grant.revocationPending);
+      pending = await inspectPendingDirectoryReadRevocations();
     } catch (error) {
       // Grant admission still refuses an unreadable store. Other plugins can load.
       log.warn("Plugin directory read revocations could not be read: %s", errorMessage(error));

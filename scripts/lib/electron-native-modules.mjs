@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -240,6 +241,14 @@ export function recoverOrphanedNativeReaper({
   return { removed: reaper.reaperDir };
 }
 
+// Detach the verified generation before recursive cleanup. In particular, a
+// competing mkdir on Windows must never see a delete-pending lock directory.
+function retireLockDirectory(dir) {
+  const retired = `${dir}.retired-${randomUUID()}`;
+  renameSync(dir, retired);
+  rmSync(retired, { recursive: true, force: true });
+}
+
 function tryReclaimStaleLock({
   lockDir,
   ownerPath,
@@ -282,7 +291,7 @@ function tryReclaimStaleLock({
       && lockAgeMs >= ORPHANED_LOCK_GRACE_MS;
     if (!ownerIsDead && !ownerWasNeverRecorded) return false;
 
-    rmSync(lockDir, { recursive: true, force: true });
+    retireLockDirectory(lockDir);
     return true;
   } finally {
     const currentOwner = inspectLockOwner(reaperOwnerPath);
@@ -291,7 +300,7 @@ function tryReclaimStaleLock({
       && currentOwner.state === "valid"
       && currentOwner.owner.token === token
     ) {
-      rmSync(reaperDir, { recursive: true, force: true });
+      retireLockDirectory(reaperDir);
     }
   }
 }
@@ -325,7 +334,7 @@ function acquireNativeModuleLock({
       return () => {
         const owner = inspectLockOwner(ownerPath);
         if (owner.state === "valid" && owner.owner.token === token) {
-          rmSync(lockDir, { recursive: true, force: true });
+          retireLockDirectory(lockDir);
         }
       };
     } catch (error) {

@@ -79,7 +79,12 @@ function synchronousDecision(call: ts.CallExpression): ts.CallExpression | undef
       const async = ts.canHaveModifiers(node) && ts.getModifiers(node)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword);
       if (async) return undefined;
       const parent: ts.Node = node.parent;
-      if (!ts.isCallExpression(parent) || parent.arguments[0] !== node) return undefined;
+      if (!ts.isCallExpression(parent)) return undefined;
+      // Only the judge runs inside the listing decision. IO is dispatched after it closes.
+      if (ts.isIdentifier(parent.expression) && parent.expression.text === "dispatchFileListing") {
+        return parent.arguments[3] === node ? parent : undefined;
+      }
+      if (parent.arguments[0] !== node) return undefined;
       if (ts.isIdentifier(parent.expression) && parent.expression.text === "withLocalityDecision") return parent;
       // An inline synchronous array callback runs before its caller returns.
       if (!ts.isPropertyAccessExpression(parent.expression)
@@ -197,4 +202,16 @@ it("rejects replacing the POSIX physical settings lookup with lexical resolution
   const source = readFileSync(SENSITIVE_PATHS, "utf8");
   const replay = replaceOnce(source, ": canonicalizePathForMatch(path),", ": pathResolve(path),");
   expect(() => checkSettingsJudgment(parseSource(SENSITIVE_PATHS, replay))).toThrow("canonicalizePathForMatch(path)");
+});
+
+it("distinguishes the synchronous listing judgment from the dispatch callback", () => {
+  const source = parseSource("listing.ts", [
+    "dispatchFileListing(path, signal, scope, () => judge(), () => dispatch());",
+    "dispatchFileListing(path, signal, scope, async () => suspended(), dispatch);",
+  ].join("\n"));
+  const calls = descendants(source, ts.isCallExpression);
+  expect(synchronousDecision(matchingCalls(calls, "judge(")[0])).toBeDefined();
+  for (const name of ["dispatch(", "suspended("]) {
+    expect(synchronousDecision(matchingCalls(calls, name)[0])).toBeUndefined();
+  }
 });

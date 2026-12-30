@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ floor: [] as string[], bootstrap: undefined as unknown, warnings: [] as string[] }));
+const h = vi.hoisted(() => ({ reads: 0, floor: [] as string[], bootstrap: undefined as unknown, warnings: [] as string[] }));
 vi.mock("../os-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../os-sandbox.js")>(), getProtectedReadDenyFloor: () => h.floor,
+  ...await importOriginal<typeof import("../os-sandbox.js")>(), getProtectedReadDenyFloor: () => { h.reads++; return h.floor; },
 }));
 vi.mock("../mxc-holder-bootstrap.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../mxc-holder-bootstrap.js")>(), resolveOptionalMxcProbeBootstrap: () => h.bootstrap,
@@ -29,6 +29,7 @@ beforeEach(() => {
   helper = join(root, "resources", "ave-job.exe");
   writeFileSync(helper, "pinned helper bytes");
   h.warnings.length = 0;
+  h.reads = 0;
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -40,10 +41,12 @@ it("withholds the start-probe grant when the host's protected read floor covers 
   h.bootstrap = verifyMxcProbeBootstrap(helper, sha256);
   h.floor = [join(root, "elsewhere")];
   expect((await resolveHostMxcStartProbeHelper())?.path).toBe(helper);
+  expect(h.reads).toBe(1);
   h.floor = [join(root, "resources")];
   expect(await resolveHostMxcStartProbeHelper()).toBeUndefined();
   h.floor = [helper];
   expect(await resolveHostMxcStartProbeHelper()).toBeUndefined();
+  expect(h.reads).toBe(3);
   expect(h.warnings).toEqual([]);
 });
 

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { protectWindowsHome } from "./windows-home-protection.js";
-import { runWindowsHomeBoot } from "./windows-home-boot.js";
+import { recoverWindowsConfigurationMarker, runWindowsHomeBoot } from "./windows-home-boot.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
@@ -13,7 +13,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { checkResolvedAveHome } from "./ave-home-test-guard.js";
 import { isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-paths/path-kind-launcher.js";
 import { acquireWindowsHomeRoot, strictHomeDacl } from "./windows-home-effect.js";
-import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
+import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, pinWindowsBootPaths, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, readWindowsFileSnapshot, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts, type WindowsPathFacts } from "./windows-path-facts.js";
 import { RESTART } from "./windows-paths/path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
 export { win32SystemBinary } from "./windows-system-path.js";
@@ -22,9 +22,8 @@ import { fileIdentityKey } from "../lib/file-identity.js";
 import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, type WindowsConfigurationHandleEntry } from "./windows-configuration-handles.js";
 import { spawnProcessSync } from "./sync-process.js";
 
-export const AVE_HOME_CONFIGURATION_DIRECTORY = "config";
-export const AVE_HOME_CONFIGURATION_MARKER = ".ave-config-migrated";
-export const AVE_HOME_CONFIGURATION_MARKER_CONTENT = "ave-home-boundary-v1";
+import { AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT } from "./ave-home-configuration-marker.js";
+export { AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT };
 /** Trust-state files inside `config/`. Each commit writes them fresh; none is ever adopted from an uncommitted `config/` (R3). */
 export const AVE_HOME_TRUST_MANIFEST = AVE_HOME_TRUST_MANIFEST_NAME;
 export const AVE_HOME_CONFIGURATION_SOURCES = AVE_HOME_CONFIGURATION_SOURCES_NAME;
@@ -292,9 +291,10 @@ export function aveHomeConfigurationDirectory(home = aveHome()): string {
   const config = join(root, AVE_HOME_CONFIGURATION_DIRECTORY);
   try {
     if (isAveHomeConfigurationRefused(root)) {
-      return (refusedConfigurationCommitted ??= refusedConfigurationDirectory(root, config) === config) ? config : root;
+      refusedConfigurationCommitted ??= runChecksSync(refusedConfigurationDirectory(root, config)) === config;
+      return refusedConfigurationCommitted ? config : root;
     }
-    if (process.platform === "win32") return windowsConfigurationDirectory(root, config, key);
+    if (process.platform === "win32") return runChecksSync(windowsConfigurationDirectory(root, config, key));
     let directory;
     try { directory = lstatSync(config, { bigint: true }); }
     catch (error) {
@@ -340,13 +340,14 @@ export function aveHomeConfigurationDirectory(home = aveHome()): string {
  * boot before the privacy refusal could be shown (native run 4). A home that never committed stays root-only. The first read
  * decides, and the run keeps that answer: a marker that appears later in a refused home never moves its configuration.
  */
-function refusedConfigurationDirectory(root: string, config: string): string {
+function* refusedConfigurationDirectory(root: string, config: string): Checks<string> {
   const markerPath = join(config, AVE_HOME_CONFIGURATION_MARKER);
   // An absent directory needs no native probe: the home stays root-only.
   try { lstatSync(config); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return root; throw error; }
   if (process.platform === "win32") {
-    const [directory, marker] = pinWindowsPaths([config, markerPath]);
+    const paths = [config, markerPath];
+    const [directory, marker] = yield* check<readonly WindowsPathFacts[]>(() => pinWindowsPaths(paths), () => pinWindowsBootPaths(paths));
     if (!admitWindowsReparse(directory!, "evidence") || (directory!.exists === true && !directory!.directory)) {
       throw new Error("Configuration directory is a link or is not a directory");
     }
@@ -367,7 +368,43 @@ function refusedConfigurationDirectory(root: string, config: string): string {
   return config;
 }
 
-function windowsConfigurationDirectory(root: string, config: string, key: string): string {
+export async function resolveRefusedConfigurationForWrite(home: string, owner: () => void): Promise<void> {
+  if (refusedConfigurationCommitted !== undefined) return;
+  const root = resolve(home);
+  const config = join(root, AVE_HOME_CONFIGURATION_DIRECTORY);
+  try {
+    const resolved = await runChecksAsync(refusedConfigurationDirectory(root, config));
+    owner();
+    if (!isAveHomeConfigurationRefused(root)) throw new Error("Configuration refusal changed");
+    // A concurrent first read may already have selected the authoritative location.
+    refusedConfigurationCommitted ??= resolved === config;
+  } catch (error) {
+    owner();
+    throw new AveHomeConfigurationUntrustedError(config, (error as Error).message);
+  }
+}
+
+/** Publish only the configuration location rechecked after the native migration. */
+export async function finishWindowsConfigurationMigration(home: string, current: () => void): Promise<void> {
+  const root = resolve(home);
+  const config = join(root, AVE_HOME_CONFIGURATION_DIRECTORY);
+  const key = configurationKey(root);
+  try {
+    current();
+    configurationHomes.add(root);
+    const directory = await runChecksAsync(windowsConfigurationDirectory(root, config, key, current));
+    current();
+    if (directory !== config) throw new Error("Configuration commit marker is missing");
+  } catch (error) {
+    verifiedConfigurationIdentities.delete(key);
+    windowsConfigurationLocations.delete(key);
+    current();
+    if (isWindowsPathKindHelperUnavailable(error) || (error instanceof Error && error.message === "host-resources-unavailable")) throw error;
+    throw new AveHomeConfigurationUntrustedError(config, (error as Error).message);
+  }
+}
+
+function* windowsConfigurationDirectory(root: string, config: string, key: string, current?: () => void): Checks<string> {
   const cached = windowsConfigurationLocations.get(key);
   if (cached !== undefined) {
     const { handles } = openWindowsConfigurationHandles(cached.entries);
@@ -381,7 +418,9 @@ function windowsConfigurationDirectory(root: string, config: string, key: string
     verifiedConfigurationIdentities.delete(key);
   }
   const paths = [config, join(config, AVE_HOME_CONFIGURATION_MARKER), root];
-  const [directory, marker, rootFacts] = pinWindowsPaths(paths);
+  const pins = () => check<readonly WindowsPathFacts[]>(() => pinWindowsPaths(paths), () => pinWindowsBootPaths(paths));
+  const [directory, marker, rootFacts] = yield* pins();
+  current?.();
   if (!admitWindowsReparse(directory!, "evidence")) throw new Error("Configuration directory is a link or is not a directory");
   if (directory!.exists === false) {
     if (committedConfigurationHomes.has(key)) throw new Error("Committed configuration directory is missing");
@@ -396,8 +435,9 @@ function windowsConfigurationDirectory(root: string, config: string, key: string
   const identity = `${windowsObjectKey(directory!)}|${marker!.exists ? `${windowsObjectKey(marker!)}:${marker!.changeTime}` : "missing"}`;
   const cacheable = marker!.exists === true && marker!.changeTime !== null && BigInt(marker!.changeTime) !== 0n;
   if (!cacheable || verifiedConfigurationIdentities.get(key) !== identity) {
-    const committed = inspectWindowsConfiguration(root, false);
-    const [afterDirectory, afterMarker] = pinWindowsPaths(paths);
+    const committed = yield* inspectWindowsConfiguration(root, false);
+    const [afterDirectory, afterMarker] = yield* pins();
+    current?.();
     if (!admitWindowsReparse(afterDirectory!, "evidence") || !admitWindowsReparse(afterMarker!, "evidence")
       || afterDirectory!.exists !== true || windowsObjectKey(afterDirectory!) !== windowsObjectKey(directory!)
       || afterMarker!.exists !== marker!.exists || (marker!.exists && (windowsObjectKey(afterMarker!) !== windowsObjectKey(marker!)
@@ -452,7 +492,7 @@ export function verifyAveHomeConfiguration(home: string, recoverInvalidMarker: b
     }
     if (process.platform === "win32") {
       try {
-        return runWindowsNative(() => inspectWindowsConfiguration(home, recoverInvalidMarker === "boundary"));
+        return runWindowsNative(() => runChecksSync(inspectWindowsConfiguration(home, recoverInvalidMarker === "boundary")));
       } catch (error) {
         if (recoverInvalidMarker !== true || !(error instanceof ConfigurationMarkerContentError)) throw error;
       }
@@ -507,9 +547,24 @@ export function verifyAveHomeConfiguration(home: string, recoverInvalidMarker: b
 }
 
 
-function inspectWindowsConfiguration(home: string, boundaryOnly: boolean): boolean {
+export async function verifyWindowsConfigurationForMigration(home: string, current: () => void): Promise<boolean> {
+  try {
+    assertWindowsNativeHost();
+    const committed = await runChecksAsync(inspectWindowsConfiguration(home, false));
+    current();
+    return committed;
+  } catch (error) {
+    current();
+    if (error instanceof ConfigurationMarkerContentError) return await recoverWindowsConfigurationMarker(home, current) === "committed";
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
+    throw new AveHomeConfigurationUntrustedError(join(home, AVE_HOME_CONFIGURATION_DIRECTORY), (error as Error).message);
+  }
+}
+
+function* inspectWindowsConfiguration(home: string, boundaryOnly: boolean): Checks<boolean> {
   const config = join(home, AVE_HOME_CONFIGURATION_DIRECTORY);
-  const [root, directory] = readWindowsDacls([resolve(home), resolve(config)]);
+  const paths = [resolve(home), resolve(config)];
+  const [root, directory] = yield* check<readonly WindowsDaclFacts[]>(() => readWindowsDacls(paths), () => readWindowsBootDacls(paths));
   if (!root || !admitWindowsReparse(root, "evidence") || !isWindowsHomeRootSafe(root)) {
     throw new Error("Configuration home protection is unverified");
   }
@@ -519,12 +574,13 @@ function inspectWindowsConfiguration(home: string, boundaryOnly: boolean): boole
     throw new Error("Configuration boundary protection is unverified");
   }
   if (boundaryOnly) return false;
-  const marker = readWindowsDacls([resolve(config, AVE_HOME_CONFIGURATION_MARKER)], { content: true })[0]!;
-  if (!admitWindowsReparse(marker!, "evidence")) throw new Error("Configuration marker is not a regular file");
-  if (marker!.exists === false) return false;
-  if (marker!.directory) throw new Error("Configuration marker content is invalid");
-  if (typeof marker!.contentHex !== "string"
-    || Buffer.from(marker!.contentHex, "hex").toString("utf8") !== AVE_HOME_CONFIGURATION_MARKER_CONTENT) {
+  const markerPath = resolve(config, AVE_HOME_CONFIGURATION_MARKER);
+  const marker = yield* check(() => readWindowsDacls([markerPath], { content: true })[0], () => readWindowsFileSnapshot(markerPath));
+  if (!marker || !admitWindowsReparse(marker, "evidence")) throw new Error("Configuration marker is not a regular file");
+  if (marker.exists === false) return false;
+  if (marker.directory) throw new Error("Configuration marker content is invalid");
+  if (typeof marker.contentHex !== "string"
+    || Buffer.from(marker.contentHex, "hex").toString("utf8") !== AVE_HOME_CONFIGURATION_MARKER_CONTENT) {
     throw new ConfigurationMarkerContentError("Configuration marker content is invalid");
   }
   return true;
@@ -1211,8 +1267,16 @@ export function revokeWindowsConfigurationRenames(home?: string): void {
 
 export function getWindowsConfigurationWriteSeal() {
   const seal = bootHomePrivacy;
-  if (!requireEffectSeal || seal?.enforcement !== "win32-dacl" || !seal.rootIdentity || !seal.sid || isAveHomeConfigurationRefused(seal.home)) return undefined;
-  return { home: resolve(seal.home), rootIdentity: seal.rootIdentity, sid: seal.sid };
+  if (!requireEffectSeal || !seal || seal.enforcement === "pending" || seal.enforcement === "posix-mode") return undefined;
+  const home = resolve(seal.home);
+  if (isAveHomeConfigurationRefused(home)) {
+    // A refused root never grants access. Only an independently protected and
+    // previously committed config/ remains eligible for a document write.
+    if (aveHomeRefusalReason(home) !== "permissions" || refusedConfigurationCommitted !== true) return undefined;
+    return { kind: "committed" as const, home };
+  }
+  if (seal.enforcement !== "win32-dacl" || !seal.rootIdentity || !seal.sid) return undefined;
+  return { kind: "sealed" as const, home, rootIdentity: seal.rootIdentity, sid: seal.sid };
 }
 
 export function getWindowsDesktopHomeSeal(): { home: string; rootIdentity: string } | undefined {

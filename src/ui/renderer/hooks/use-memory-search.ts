@@ -66,9 +66,8 @@ function memoryGetSummaries(api: AveApi, project: ProjectIdentity | undefined) {
   return opts ? api.memoryGetSummaries(opts) : api.memoryGetSummaries();
 }
 
-function memoryListSessions(api: AveApi, project: ProjectIdentity | undefined, opening: boolean) {
+function memoryListSessions(api: AveApi, project: ProjectIdentity | undefined) {
   const opts = memoryProjectOptions(project);
-  if (opening && window.avePlatform?.platform === "win32") return api.memoryListSessions(opts, "search");
   return opts ? api.memoryListSessions(opts) : api.memoryListSessions();
 }
 
@@ -110,7 +109,6 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
   const [loading, setLoading] = useState(false);
   const aliveRef = useRef(true);
   const refreshId = useRef(0);
-  const opensOnSessions = useRef(sessionsVisible);
   const projectKey = `${currentProject?.projectRoot ?? ""}\0${currentProject?.projectName ?? ""}\0${currentProject?.isDefault === true ? "default" : ""}`;
   // Callers build the project on every render; only another project is a change.
   const scope = useMemo(() => ({ api, project: currentProject }), [api, projectKey]);
@@ -144,7 +142,7 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
       const [memoryIndex, summaryResult, sessions] = await Promise.all([
         memoryGetIndex(api, project),
         memoryGetSummaries(api, project),
-        memoryListSessions(api, project, requestId === 1 && opensOnSessions.current),
+        memoryListSessions(api, project),
       ]);
       if (!aliveRef.current || requestId !== refreshId.current) return;
       const mappedNotes = (summaryResult.ok ? summaryResult.notes : []).map((note) => ({

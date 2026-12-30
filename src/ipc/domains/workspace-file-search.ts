@@ -1,6 +1,6 @@
 // Search current workspace roots by file name and judge every result right before it is returned.
 import { stat } from "node:fs/promises";
-import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { dispatchFileListing, withLocalityDecision } from "../../shared/local-path-io.js";
 import { createWindowsDriveOperation } from "../../shared/windows-boot-path-facts.js";
 import { createWalkJudge, listFileNames } from "../../tools/file-tools.js";
 import { assertReadableFilePaths } from "../../tools/file-read-core.js";
@@ -115,6 +115,9 @@ Promise<WorkspaceFileSearchResult> {
   running.set(box, controller);
   try {
     return await search(args, withDrive, controller.signal);
+  } catch (error) {
+    if (controller.signal.aborted && error === controller.signal.reason) return { matches: [], truncated: false, listingCut: false };
+    throw error;
   } finally {
     if (running.get(box) === controller) running.delete(box);
   }
@@ -179,7 +182,14 @@ async function readableMatches(
   const sizes = new Map<string, number>();
   let candidates: Candidate[] = [];
   while (!signal?.aborted) {
-    const picked = withDrive(() => withLocalityDecision(() => {
+    let head = candidates[0];
+    if (!head) {
+      const first = ranked.next();
+      if (first.done) return [];
+      head = first.value;
+      candidates.push(head);
+    }
+    const matches = await dispatchFileListing(head.path, signal, withDrive, () => {
       const found = new Map<string, { candidate: Candidate; path: string }>();
       // Re-check permissions after every await. Reuse names, never earlier verdicts.
       const judges = new Map<string, ReturnType<typeof createWalkJudge>>();
@@ -209,14 +219,17 @@ async function readableMatches(
         }
       }
       return [...found.values()];
-    }));
-    const unknown = picked.filter(({ candidate }) => !sizes.has(candidate.path));
-    if (unknown.length === 0) return picked.map(({ candidate, path }) => ({ ...candidate, path, bytes: sizes.get(candidate.path) ?? 0 }));
-    // A file that is gone or cannot be statted leaves the list, and the next best one takes its place.
-    const gone = new Set<Candidate>();
-    await Promise.all(unknown.map(({ candidate }) =>
-      stat(candidate.path).then(value => { sizes.set(candidate.path, value.size); }, () => { gone.add(candidate); })));
-    if (gone.size > 0) candidates = candidates.filter(candidate => !gone.has(candidate));
+    }, async picked => {
+      const unknown = picked.filter(({ candidate }) => !sizes.has(candidate.path));
+      if (unknown.length === 0) return picked.map(({ candidate, path }) => ({ ...candidate, path, bytes: sizes.get(candidate.path) ?? 0 }));
+      // A file that is gone or cannot be statted leaves the list, and the next best one takes its place.
+      const gone = new Set<Candidate>();
+      await Promise.all(unknown.map(({ candidate }) =>
+        stat(candidate.path).then(value => { sizes.set(candidate.path, value.size); }, () => { gone.add(candidate); })));
+      if (gone.size > 0) candidates = candidates.filter(candidate => !gone.has(candidate));
+      return undefined;
+    });
+    if (matches) return signal?.aborted ? [] : matches;
   }
   return [];
 }

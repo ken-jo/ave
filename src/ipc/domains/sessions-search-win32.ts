@@ -27,14 +27,13 @@ export function createWindowsSessionSearchReader(
     // A cold search can arrive while the sandbox route is still pending.
     // Wake on settlement instead of missing it between renderer retries. This
     // signal never authorizes a read. Only the live native probe can supply proof.
-    let bootQuery: symbol | undefined;
     const waitingForBoot = isWindowsShellRoutePending() && getWindowsSandboxSubstrate()?.extensionPlan?.selectedBackend !== "mxc"
       && [...query.trim()].length >= 2;
-    // An edit may claim an unfinished check in this turn, never a completed
-    // verdict. Otherwise leave its cancellable typing delay in the renderer.
-    if (intent === "join" && (waitingForBoot || !sessions.canJoinSearchAdmission())) return { deferred: true } as const;
+    // A replacement cancels the old waiter's query. Join the live boot check
+    // in this turn so a typing delay cannot miss its publication.
+    const bootQuery = waitingForBoot ? joinWindowsBootProbe() : undefined;
+    if (intent === "join" && (waitingForBoot ? !bootQuery : !sessions.canJoinSearchAdmission())) return { deferred: true } as const;
     if (waitingForBoot) {
-      bootQuery = joinWindowsBootProbe();
       const settled = await waitForShellRouteSettled(signal);
       const refused = checkSender() ?? checkScope();
       if (refused) return refused;

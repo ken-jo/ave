@@ -10,7 +10,7 @@ import {
   llmRouteModel,
 } from "../../shared/llm-vendor-defaults.js";
 import { wireReviewerAgent } from "./reviewer-wiring.js";
-import { readJudgeSettings, readPermissionSettings } from "../../permissions/permission-settings-store.js";
+import { inspectReviewerSettings } from "../../permissions/permission-settings-store.js";
 import { formatJudgeModel, type JudgeModelRef } from "../../permissions/judge/judge-settings.js";
 import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catalog.js";
 import { wireJudgeAgent } from "./judge-wiring.js";
@@ -140,17 +140,16 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
   };
   const rewireReviewerAgentNow = async (): Promise<void> => {
     const reconfiguration = permissionManager.beginReviewerReconfiguration();
-    // Reapply the read fence on every settings rewire; its generation invalidates verdicts from the prior policy.
-    permissionManager.setBlockReadsOutsideWorkingDirectories(
-      readPermissionSettings().permissions.blockReadsOutsideWorkingDirectories,
-    );
-    const judgeSettings = readJudgeSettings(
+    // Do not expose the previous permissive policy while the new revision is in flight.
+    permissionManager.setBlockReadsOutsideWorkingDirectories(true);
+    const judgeSettings = await inspectReviewerSettings(
       undefined,
       judgeModelCatalogFrom({
         ...settingsService.get("llm"),
         installedProviderPresets: settingsService.get("marketplace").installedProviderPresets ?? [],
       }),
     );
+    permissionManager.setBlockReadsOutsideWorkingDirectories(judgeSettings.blockReads);
     for (const issue of judgeSettings.issues) {
       log.warn({ issue }, "Permission judge configuration warning");
     }

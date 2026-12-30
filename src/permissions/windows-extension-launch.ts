@@ -216,10 +216,13 @@ async function startTrustedWindowsExtension<T>(
   };
   const launch = adapter.readDefinition();
   const startKey = input.kind === "plugin-hook" ? JSON.stringify([input.kind, launch.source, input.componentId]) : `${input.kind}:${input.componentId}`;
-  const { scripts = [], bootstrapArchive } = launch;
-  input.assertDenyRules?.();
-  assertPathsAllowed([launch.command, launch.cwd, ...scripts, ...(bootstrapArchive ? [bootstrapArchive] : []),
-    ...(limitation?.scope.flatMap(entry => entry.kind === "required-protected-name" ? [entry.denied] : []) ?? [])]);
+  const assertLaunchAllowed = () => {
+    const { scripts = [], bootstrapArchive } = launch;
+    input.assertDenyRules?.();
+    assertPathsAllowed([launch.command, launch.cwd, ...scripts, ...(bootstrapArchive ? [bootstrapArchive] : []),
+      ...(limitation?.scope.flatMap(entry => entry.kind === "required-protected-name" ? [entry.denied] : []) ?? [])]);
+  };
+  assertLaunchAllowed();
   const auditComponent = input.kind === "plugin-hook" ? permissionLogDigestId(input.componentId) : permissionLogId(input.componentId);
   try {
     launch.assertPackageCurrent?.();
@@ -254,9 +257,11 @@ async function startTrustedWindowsExtension<T>(
       import("./windows-extension-definition.js"), prepareWindowsExtensionTrustStorage(),
     ]);
     input.assertCurrent();
-    const { definition, launchEnvironment, matchesLaunch } = prepareWindowsDefinition(
-      input, key, cause, ineligible, refusal, launch, assertPathsAllowed,
+    const { definition, launchEnvironment, matchesLaunch } = await prepareWindowsDefinition(
+      input, key, cause, ineligible, refusal, launch, assertPathsAllowed, signal, assertLaunchAllowed,
     );
+    signal.throwIfAborted();
+    input.assertCurrent();
     if (limitation instanceof MxcExternalImageLimitationError && definition.image.path !== limitation.image) throw ineligible();
     const definitionSeal = sealWindowsExtensionDefinition(definition, key);
     if (limitation && !windowsExtensionBackendAllowsHost(true)) throw ineligible();

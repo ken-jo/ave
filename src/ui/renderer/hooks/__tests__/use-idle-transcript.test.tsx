@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { act, render } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { createRef, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { messageTarget, TranscriptView } from "../../state/transcript-view.js";
+import { LocalTranscriptRange } from "../../state/transcript-range.js";
+import { useTranscriptWindow } from "../use-transcript-window.js";
 import { HISTORY_IDLE_MS } from "../use-earlier-messages.js";
 import { useIdleTranscript } from "../use-idle-transcript.js";
 
@@ -49,6 +51,31 @@ describe("hidden conversation rows", () => {
     expect(getByDisplayValue("draft")).toBe(composer);
     unmount();
     expect(owner.historyProtection.current).toBeNull();
+  });
+
+  it("retires the page index with the idle renderer but preserves progress for surviving blocks", () => {
+    const owner = tile();
+    const options = { viewport: createRef<HTMLDivElement>(), hidden: true };
+    const update = vi.spyOn(LocalTranscriptRange.prototype, "update");
+    const block = {};
+    const mount = () => renderHook(() => useTranscriptWindow(options, [], "one", "", owner.view));
+    try {
+      const first = mount();
+      const index = update.mock.contexts.at(-1);
+      expect(index).toBeInstanceOf(LocalTranscriptRange);
+      first.result.current?.blocks.set(block, 42);
+      first.unmount();
+      const tileView = render(<Conversation {...owner} hidden />);
+      wait();
+      expect(tileView.queryByText("answer")).toBeNull();
+      tileView.unmount();
+      const next = mount();
+      expect(update.mock.contexts.at(-1)).not.toBe(index);
+      expect(next.result.current?.blocks.get(block)).toBe(42);
+      next.unmount();
+    } finally {
+      update.mockRestore();
+    }
   });
 
   it("retains an active turn, detached history or a saved scroll gap", () => {

@@ -1,5 +1,5 @@
 // windows-permission
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,19 +9,21 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
+import { captureWindowsLaunchBase } from "../windows-launch-identity.js";
 import { admitObligations, admitWindowsLookupPaths } from "../admitted-obligation.js";
 
 vi.unmock("../../shared/windows-drive-locality.js");
 
 setWindowsDriveQueryForTest(localDrive);
 
-const failNextPin = vi.hoisted(() => ({ armed: false }));
+const failNextPin = vi.hoisted(() => ({ armed: false, before: undefined as (() => void) | undefined }));
 vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const counted = (await import("../../__tests__/support/windows-helper-spawns.js")).countingChildProcess(actual);
   const execFileSync = ((...args: Parameters<typeof actual.execFileSync>) => {
     const argv = args[1];
+    if (Array.isArray(argv) && argv[0] === "--pin") failNextPin.before?.();
     if (failNextPin.armed && Array.isArray(argv) && argv[0] === "--pin") {
       failNextPin.armed = false;
       // The helper exits 4 when it cannot open or read a requested path.
@@ -57,6 +59,40 @@ describe.runIf(process.platform === "win32")("pin facts within one decision", ()
       expect(pins()).toBe(0);
       expect(lookUp(b)?.kind).toBe("file");
       expect(pins()).toBe(1);
+    });
+  });
+
+  it("measures the launch image, cwd and project twice in two fresh batches inside an enclosing decision", () => {
+    const project = join(root, "project");
+    mkdirSync(project);
+    withLocalityDecision(() => {
+      expect(lookUp(a)?.kind).toBe("file");
+      expect(pins()).toBe(1);
+      const captured = captureWindowsLaunchBase(a, root, { id: "project", root: project });
+      expect(captured.project).toMatchObject({ kind: "project", id: "project", root: { path: project } });
+      expect(captured.cwd.path).toBe(root);
+      expect(captured.image.path).toBe(a);
+      expect(pins()).toBe(2);
+    });
+  });
+
+  it("refuses an image swapped between the read and the closing observation, even with earlier pins in scope", () => {
+    const image = join(root, "swap.exe");
+    writeFileSync(image, "first");
+    withLocalityDecision(() => {
+      expect(lookUp(image)?.kind).toBe("file");
+      let observed = 0;
+      failNextPin.before = () => {
+        if (++observed !== 2) return;
+        renameSync(image, `${image}.original`);
+        writeFileSync(image, "second");
+      };
+      try {
+        expect(() => captureWindowsLaunchBase(image, root)).toThrow(/refused/u);
+        expect(observed).toBe(2);
+      } finally {
+        failNextPin.before = undefined;
+      }
     });
   });
 

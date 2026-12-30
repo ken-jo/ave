@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useLayoutEffect, useMemo, useState } from "r
 import { hasTranscriptSelection } from "../state/transcript-selection.js";
 import type { TranscriptView } from "../state/transcript-view.js";
 import { HISTORY_IDLE_MS } from "./use-earlier-messages.js";
+import { retireTranscriptWindow } from "./use-transcript-window.js";
 
 interface IdleTranscript {
   view: TranscriptView;
@@ -45,5 +46,9 @@ export function useIdleTranscript({ view, viewport, historyProtection, hidden, b
     }, HISTORY_IDLE_MS);
     return () => window.clearTimeout(timeout);
   }, [view, hidden, busy, readingHistory, protectedRows]);
-  return hidden && !busy && !readingHistory && parked === view;
+  const retired = hidden && !busy && !readingHistory && parked === view;
+  useLayoutEffect(() => {
+    if (retired) retireTranscriptWindow(view);
+  }, [retired, view]);
+  return retired;
 }
