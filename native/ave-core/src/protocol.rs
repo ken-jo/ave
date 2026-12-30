@@ -4,6 +4,22 @@ use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::io::{self, BufRead, ErrorKind::InvalidData, Read, Write};
 
+// Serde structs also accept positional arrays. Every envelope and parameter group
+// in the core protocol must be an object, including nested launch facts.
+fn object<'de, T: Deserialize<'de>>(text: &'de str) -> io::Result<T> {
+    if !text.trim_start().starts_with('{') {
+        return Err(InvalidData.into());
+    }
+    Ok(serde_json::from_str(text)?)
+}
+
+fn nested_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> Result<T, D::Error> {
+    let raw = <&RawValue>::deserialize(de)?;
+    object(raw.get()).map_err(serde::de::Error::custom)
+}
+
 const VERSION: &str = "2";
 const LIMIT: usize = 16 * 1024 * 1024;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -37,7 +53,9 @@ struct Initialize {
     nonce: String,
     deadline_ms: u64,
     epoch: u64,
+    #[serde(deserialize_with = "nested_object")]
     host: Host,
+    #[serde(deserialize_with = "nested_object")]
     capabilities: Capabilities,
     latched_boot_verdict: Value,
 }
@@ -55,6 +73,7 @@ struct Host {
     app_version: String,
     secret_backend: String,
     single_instance_lock: bool,
+    #[serde(deserialize_with = "nested_object")]
     corp_ca: CorpCa,
     launch: String,
 }
@@ -105,7 +124,7 @@ fn parse(buf: &[u8]) -> io::Result<Frame<'_>> {
     if text.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
         return Err(InvalidData.into());
     }
-    let frame: Frame = serde_json::from_str(text)?;
+    let frame: Frame = object(text)?;
     let valid = match &frame.id {
         Id::Text(s) => !s.is_empty(),
         Id::Number(n) => n.unsigned_abs() <= MAX_SAFE_INTEGER,
@@ -137,7 +156,7 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
     if frame.method != "initialize" {
         return Err(InvalidData.into());
     }
-    let params: Initialize = serde_json::from_str(frame.params.get())?;
+    let params: Initialize = object(frame.params.get())?;
     let expected = key.iter().map(|b| format!("{b:02x}")).collect::<String>();
     if params.nonce != expected {
         return Err(InvalidData.into());
@@ -185,7 +204,7 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
     let frame = parse(&buf)?;
     if frame.method != "initialized"
         || !matches!(frame.id, Id::Missing)
-        || serde_json::from_str::<Initialized>(frame.params.get())?.epoch != epoch
+        || object::<Initialized>(frame.params.get())?.epoch != epoch
     {
         return Err(InvalidData.into());
     }
@@ -200,7 +219,7 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
     loop {
         read(&mut input, &mut buf)?;
         let frame = parse(&buf)?;
-        let deadline = serde_json::from_str::<Deadline>(frame.params.get())?;
+        let deadline = object::<Deadline>(frame.params.get())?;
         if !(1..=MAX_SAFE_INTEGER).contains(&deadline.deadline_ms) {
             return Err(InvalidData.into());
         }

@@ -1,7 +1,7 @@
 import type { Readable, Writable } from "node:stream";
-import { CoreProtocolError } from "./errors.js";
-import { CORE_FRAME_BYTES_MAX } from "./framing.js";
-import type { CoreCloseReason, CoreTransport } from "./transport.js";
+import { CoreProtocolError } from "../core-protocol/errors.js";
+import { CORE_FRAME_BYTES_MAX } from "../core-protocol/framing.js";
+import type { CoreCloseReason, CoreTransport } from "../core-protocol/transport.js";
 
 const lost = { code: "peer-lost", message: "Core pipe closed" } as const;
 const lf = 0x0a;

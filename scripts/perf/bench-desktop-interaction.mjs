@@ -205,7 +205,7 @@ async function measure({ app, page }) {
   const fromSend = series => stats(Object.keys(sent).map(key => series[key] - sent[key]));
   return {
     units: "ms",
-    keyToFrame: stats(result.keys), keyEventTimingAtLeast16: stats(result.slowKeys),
+    keyToFrame: stats(result.keys), keyEventTimingIncludingEnterAtLeast16: stats(result.slowKeys),
     frameGap: stats(result.frames), windowMoveInterval: stats(moves),
     ipcNoop: stats(result.ipc), ipcThreadList: stats(result.list),
     enterToFirstSend: +(sent[0] - result.entered).toFixed(2),

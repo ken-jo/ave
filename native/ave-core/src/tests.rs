@@ -83,6 +83,11 @@ fn mismatches_get_one_coded_reply_without_downgrading() {
 #[test]
 fn rejects_invalid_authority_epoch_and_non_lifecycle_requests() {
     for (index, field, value) in [
+        (0, "/params/capabilities", json!([false, false, "main"])),
+        (0, "/params/host/corpCa", json!([false, "", false])),
+        (1, "/params", json!([4])),
+        (2, "/params", json!([100])),
+        (3, "/params", json!([500])),
         (0, "/params/latchedBootVerdict", json!({"allowed":true})),
         (0, "/params/nonce", json!("ab".repeat(31))),
         (0, "/params/host/singleInstanceLock", json!(true)),

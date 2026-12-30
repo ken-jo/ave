@@ -15,6 +15,5 @@ export * from "./json.js";
 export * from "./loopback-transport.js";
 export type * from "./messages.js";
 export * from "./methods.js";
-export * from "./stdio-transport.js";
 export * from "./transport.js";
 export * from "./version.js";

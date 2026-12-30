@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { resolve } from "node:path";
 import { Duplex } from "node:stream";
 import { CoreSession } from "../../src/core-protocol/core-session.js";
-import { StdioTransport } from "../../src/core-protocol/stdio-transport.js";
+import { StdioTransport } from "../../src/main/core-stdio-transport.js";
 import { CORE_PROTOCOL_VERSION } from "../../src/core-protocol/version.js";
 
 const executable = process.argv[2];
@@ -23,7 +23,8 @@ async function run(epoch: number, ending: "shutdown" | "owner-loss" | "crash" | 
     env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
     stdio: ["pipe", "pipe", "inherit", "pipe"],
   });
-  const watchdog = setTimeout(() => child.kill(), 3 * deadlineMs);
+  let forced = false;
+  const watchdog = setTimeout(() => { forced = true; child.kill(); }, 3 * deadlineMs);
   const exited = once(child, "exit");
   // A failed spawn must settle startup even if no pipe ever becomes readable.
   assert(child.stdout && child.stdin);
@@ -69,10 +70,14 @@ async function run(epoch: number, ending: "shutdown" | "owner-loss" | "crash" | 
       }
     }
     const [code, signal] = await exited;
+    assert.equal(forced, false, "Core did not exit within the watchdog period");
     if (ending === "shutdown") assert.equal(code, 0);
     else {
       assert.notEqual(code, 0);
-      if (ending !== "crash") assert.equal(signal, null);
+      if (ending !== "crash") {
+        assert.equal(signal, null);
+        assert.equal(code, 1);
+      }
     }
     await assert.rejects(session.ping(deadlineMs));
   } finally {
@@ -85,7 +90,9 @@ async function run(epoch: number, ending: "shutdown" | "owner-loss" | "crash" | 
 
 function summary(values: number[]) {
   values.sort((a, b) => a - b);
-  return { n: values.length, medianMs: values[Math.floor(values.length / 2)], p95Ms: values[Math.ceil(values.length * 0.95) - 1] };
+  const middle = values.length / 2;
+  const medianMs = (values[Math.floor(middle)] + values[Math.ceil(middle) - 1]) / 2;
+  return { n: values.length, medianMs, p95Ms: values[Math.ceil(values.length * 0.95) - 1] };
 }
 
 async function main() {

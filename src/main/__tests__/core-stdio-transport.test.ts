@@ -1,9 +1,9 @@
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { CORE_FRAME_BYTES_MAX, coreNotification, encodeFrame } from "../framing.js";
-import { StdioTransport } from "../stdio-transport.js";
-import { CoreFrameChannel } from "../transport.js";
+import { CORE_FRAME_BYTES_MAX, coreNotification, encodeFrame } from "../../core-protocol/framing.js";
+import { StdioTransport } from "../core-stdio-transport.js";
+import { CoreFrameChannel } from "../../core-protocol/transport.js";
 
 function pair() {
   const source = new PassThrough();
