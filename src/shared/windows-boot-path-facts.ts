@@ -1132,7 +1132,8 @@ const drives = createDriveSessions({
   onIdle: expire => inspections.exit(() => setTimeout(expire, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref()),
 });
 
-export const { createWindowsDriveOperation, windowsDriveSessionEntry } = drives;
+const { createWindowsDriveOperation, windowsDriveSessionEntry } = drives;
+export { createWindowsDriveOperation };
 export { windowsDriveSessionStats, recordDiscardedWindowsDriveFault } from "./windows-paths/drive-sessions.js";
 
 export async function inspectWindowsDriveSession(entry: string, executable: string, image: string, drive: string,
