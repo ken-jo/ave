@@ -36,6 +36,7 @@ import { readPermissionsFile, updatePermissionsFile } from "../../permissions/pe
 import { DEFAULT_EXECUTION_MODE } from "../permission-mode.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { listCustomCommands } from "../../core/custom-commands.js";
+import { observeDirectoryMutation } from "../../lib/directory-mutation-observer.js";
 import { guardAtomicWrite } from "../../lib/atomic-file.js";
 import { storedFileRulesLocation, updateProjectRulesFile } from "../../permissions/rules/project-rule-files.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
@@ -386,6 +387,51 @@ describe("R4 write admission", () => {
 });
 
 describe.runIf(process.platform === "win32")("direct home input admission", () => {
+  it.each([false, true])("batches each side of a configuration mutation and checks later certificates (drift=%s)", drift => {
+    const fixture = bootWindowsHomeDriftFixture(home());
+    const root = fixture.home;
+    const config = join(root, "config");
+    const settings = join(config, "settings.json");
+    const policy = join(config, "policy.json");
+    const original = pathFacts.pinWindowsPaths;
+    const sequence: (readonly string[] | "write")[] = [];
+    const pins = vi.spyOn(pathFacts, "pinWindowsPaths");
+    try {
+      for (const path of [settings, policy]) writeFileSync(path, "{}");
+      for (const path of [settings, policy]) {
+        expect(configurationAccess.readAveHomeConfigurationFile(path)?.toString()).toBe("{}");
+      }
+      pins.mockImplementation((paths, options) => {
+        const rows = original(paths, options);
+        if (!options?.batch || paths.length < 4) return rows;
+        sequence.push(paths);
+        if (drift && paths.includes(policy)) {
+          return rows.map((row, i) => i === paths.indexOf(policy) - 1 ? { ...row, fileId: "changed" } : row);
+        }
+        return rows;
+      });
+      const write = () => configurationAccess.tryWithAveHomeConfigurationWrite(settings, target => {
+        observeDirectoryMutation(config, () => {
+          sequence.push("write");
+          writeFileSync(target, '{"updated":true}');
+        });
+      });
+      if (drift) expect(write).toThrow("Configuration boundary changed during owner mutation");
+      else expect(write()).toBe(true);
+      // Boot also certified the trust manifest. Retain all three observations of the same directory.
+      const files = [configurationAccess.aveHomeTrustManifestPath(root), settings, policy];
+      expect(sequence).toEqual([
+        files.flatMap(() => [root, config]),
+        "write",
+        files.flatMap(path => [root, config, path]),
+      ]);
+      expect(readFileSync(settings, "utf8")).toBe('{"updated":true}');
+    } finally {
+      pins.mockRestore();
+      fixture.close();
+    }
+  });
+
   it("checks the root once before staging and afresh before writing", () => {
     const fixture = bootWindowsHomeDriftFixture(home());
     const path = join(fixture.home, "AGENTS.md");

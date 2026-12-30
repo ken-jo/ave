@@ -297,8 +297,15 @@ function windowsBoundaryHolds(boundary: WindowsReadBoundary, rows: readonly Wind
   return true;
 }
 
-function windowsBoundaryIdentity(boundary: WindowsReadBoundary): string {
-  return windowsBoundarySnapshot(boundary, withWindowsDesktopPathFacts(() => pinWindowsPaths([boundary.root, boundary.directory]))).identity;
+// Combine transport only within one side of one synchronous effect. Keep every
+// certificate's own root and directory observations, even for identical paths.
+function mutationPins(boundaries: readonly WindowsReadBoundary[], phase: "before" | "after") {
+  const paths = boundaries.flatMap(({ root, directory, path }) =>
+    phase === "before" ? [root, directory] : [root, directory, path]);
+  const rows = withWindowsDesktopPathFacts(() => pinWindowsPaths(paths, { batch: true }));
+  if (rows.length !== paths.length) throw new Error("Incomplete configuration boundary observations");
+  const width = phase === "before" ? 2 : 3;
+  return (index: number) => rows.slice(index * width, (index + 1) * width);
 }
 
 /** The object keys of a boundary identity: each certified directory without its ChangeTime, then the ancestors. */
@@ -336,26 +343,35 @@ function observeOwnerDirectoryMutation(directory: string): () => void {
   const key = homeKey(directory);
   const affected = [...windowsReadCertificates.values()].filter((boundary) =>
     homeKey(boundary.root) === key || (boundary.protectedDirectory && homeKey(boundary.directory) === key));
-  const snapshots = affected.map((certified) => {
-    const boundary = windowsBoundaryIdentity(certified) === certified.identity ? certified : reverifyStaleBoundary(certified, directory);
+  if (!affected.length) return () => {};
+  const beforePins = mutationPins(affected, "before");
+  const snapshots = affected.map((certified, index) => {
+    const identity = windowsBoundarySnapshot(certified, beforePins(index)).identity;
+    const boundary = identity === certified.identity ? certified : reverifyStaleBoundary(certified, directory);
     return { boundary, before: boundary.identity.split("|") };
   });
   return () => {
-    for (const { boundary, before } of snapshots) {
-      const rows = withWindowsDesktopPathFacts(() => pinWindowsPaths([boundary.root, boundary.directory, boundary.path]));
-      const snapshot = windowsBoundarySnapshot(boundary, rows);
-      const after = snapshot.identity.split("|");
-      const changed = homeKey(boundary.root) === key ? 0 : 1;
-      if (after.some((identity, index) => index === changed
-        ? identity.slice(0, identity.lastIndexOf(":")) !== before[index]!.slice(0, before[index]!.lastIndexOf(":"))
-        : identity !== before[index])) {
-        windowsReadCertificates.delete(boundary.key);
-        throw new AveHomeConfigurationUntrustedError(directory, "Configuration boundary changed during owner mutation");
+    try {
+      const afterPins = mutationPins(snapshots.map(({ boundary }) => boundary), "after");
+      for (const [index, { boundary, before }] of snapshots.entries()) {
+        const rows = afterPins(index);
+        const snapshot = windowsBoundarySnapshot(boundary, rows);
+        const after = snapshot.identity.split("|");
+        const changed = homeKey(boundary.root) === key ? 0 : 1;
+        if (after.some((identity, index) => index === changed
+          ? identity.slice(0, identity.lastIndexOf(":")) !== before[index]!.slice(0, before[index]!.lastIndexOf(":"))
+          : identity !== before[index])) {
+          throw new AveHomeConfigurationUntrustedError(directory, "Configuration boundary changed during owner mutation");
+        }
+        boundary.identity = after.join("|");
+        boundary.directories = rows.slice(0, 2);
+        boundary.file = rows[2]!;
+        if (!snapshot.cacheable) windowsReadCertificates.delete(boundary.key);
       }
-      boundary.identity = after.join("|");
-      boundary.directories = rows.slice(0, 2);
-      boundary.file = rows[2]!;
-      if (!snapshot.cacheable) windowsReadCertificates.delete(boundary.key);
+    } catch (error) {
+      // No partially refreshed certificate may survive a refused post-write batch.
+      for (const { boundary } of snapshots) windowsReadCertificates.delete(boundary.key);
+      throw error;
     }
   };
 }

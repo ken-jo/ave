@@ -92,7 +92,7 @@ import { markPreBoot } from "./main/pre-boot-timing.js";
 import { writeExitDiagnostic } from "./shared/exit-diagnostic.js";
 import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing.js";
 import { getAveAppVersion } from "./shared/app-version.js";
-import { ensureAveHomePrivate, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeWriteCheckFailureReporter, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
+import { ensureAveHomePrivateAtBoot, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeWriteCheckFailureReporter, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
 import { migrateAveHomeConfigurationAtBoot } from "./shared/ave-home-configuration.js";
 import { evaluateAveHomeTrustAtBoot, finishAveHomeInheritanceScan } from "./shared/ave-home-trust.js";
 import { isAveHomeConfigurationOwner } from "./shared/ave-home-configuration-access.js";
@@ -228,9 +228,10 @@ export async function bootstrap(
   // Create protected storage boundaries before any feature writes.
   // Under the host-instance lock: the full protection (subdirectory repair, runtime-root claim, the narrow root repair) and the
   // sealed result. The pre-lock phase (createAveHomeIfAbsent, in ensureWorkspaceCwd) only ever creates a missing home.
-  let homePrivacy = ensureAveHomePrivate(undefined, undefined, (step, durationMs) => {
+  let homePrivacy = await ensureAveHomePrivateAtBoot((step, durationMs) => {
     log.info({ phase: `home-protection-${step}`, durationMs: Math.round(durationMs) }, "boot: phase completed");
   });
+  startupSignal?.throwIfAborted();
   setAveHomePrivacyAtBoot(homePrivacy);
   setAveHomeWriteCheckFailureReporter((failure) => log.warn(failure, "ave_home_write_check_failed"));
   if (homePrivacy.enforcement === "win32-dacl" && homePrivacy.removedRootAces !== undefined) {

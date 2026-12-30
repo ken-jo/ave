@@ -7,7 +7,7 @@ import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-paths/path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
 import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, isWindowsDaclAccessFlag } from "./windows-paths/protocol.js";
-import { hasWindowsPinScope, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
+import { hasWindowsPinScope, inspectWindowsBootPaths, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { isWindowsHelperReplyOverflow } from "./windows-paths/path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -546,29 +546,41 @@ export async function pinWindowsPathForRead(path: string): Promise<WindowsPathFa
   return readPathSnapshot(path, "--pin", [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
 }
 
-/**
- * The pinned helper has no children. On expiry it is killed and the read rejects
- * with ETIMEDOUT whether or not it ever exits, and later output is ignored.
- */
+/** Post-protection inventory. A single native response must account for every requested path. */
+export async function readWindowsBootDacls(paths: readonly string[], options?: {
+  access?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
+}): Promise<readonly WindowsDaclFacts[]> {
+  if (!paths.length) return [];
+  return await readSnapshots(paths, "--dacl", options?.access ? ["--access"] : [],
+    TOOL_TIMEOUT_POLICY.windowsAclRequestMs, options?.onSpawnTiming) as WindowsDaclFacts[];
+}
+
 function readPathSnapshot(path: string, mode: "--dacl", flags: readonly string[], deadlineMs: number): Promise<WindowsDaclFacts>;
 function readPathSnapshot(path: string, mode: "--pin", flags: readonly [], deadlineMs: number): Promise<WindowsPathFacts>;
 async function readPathSnapshot(path: string, mode: "--dacl" | "--pin", flags: readonly string[], deadlineMs: number): Promise<WindowsPathFacts> {
+  const [row] = await readSnapshots([path], mode, flags, deadlineMs);
+  if (row === undefined) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+  return row;
+}
+
+async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin", flags: readonly string[], deadlineMs: number,
+  timing?: (step: string, durationMs: number) => void): Promise<WindowsPathFacts[]> {
   assertWindowsNativeHost();
-  if (!isAbsolute(path)) throw new Error("Windows path facts require absolute paths");
-  const args = [mode, ...flags, path];
+  if (paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
+  const args = [mode, ...flags, ...paths];
+  const count = paths.length;
+  const until = performance.now() + deadlineMs;
   const deadline = new AbortController();
   const expireSnapshot = () => deadline.abort(windowsPathKindHelperUnavailable(
     `Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT"));
   const timer = setTimeout(expireSnapshot, deadlineMs);
   try {
-    const decode = (status: number | null, bytes: Buffer) => {
-      if (mode === "--dacl" && status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
+    const decode = (status: number | null, bytes: Uint8Array) => {
+      if (flags.includes("--content") && status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
       if (status !== 0) throw Object.assign(new Error(status === null ? "Windows path facts helper failed" : `Windows path facts helper failed (exit ${status})`), { status });
-      const [row] = decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), 1, mode, flags);
-      if (row === undefined) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
-      return row;
+      return decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), count, mode, flags);
     };
-    const oneShot = (helper: string) => new Promise<WindowsPathFacts>((resolve, reject) => {
+    const oneShot = (helper: string) => new Promise<WindowsPathFacts[]>((resolve, reject) => {
       const child = spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const chunks: Buffer[] = [];
       let received = 0;
@@ -602,10 +614,17 @@ async function readPathSnapshot(path: string, mode: "--dacl" | "--pin", flags: r
         }
       });
     });
-    return await withWindowsPathKindHelperAsync(helper => {
+    return await withWindowsPathKindHelperAsync(async (helper, identify) => {
       if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
         throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
       }
+      // The framed worker does not support content reads. Keep those on the pinned one-shot path.
+      if (!flags.includes("--content")) {
+        const rows = await inspectWindowsBootPaths(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, until, deadline.signal, bytes => decode(0, bytes), identify, timing);
+        if (rows !== undefined) return rows;
+      }
+      if (performance.now() >= until) expireSnapshot();
+      deadline.signal.throwIfAborted();
       return oneShot(helper);
     }, deadline.signal);
   } catch (error) {

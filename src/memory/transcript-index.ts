@@ -15,9 +15,10 @@ import type { SessionRepository } from "./session-repository.js";
 import { appendObservers } from "./session-turn-journal.js";
 import { Cursors, RangeReader, type CursorRequest, type LocateTarget, type TranscriptSource } from "./transcript-cursor.js";
 import { emptyStats, type BuildJob, type BuildStats } from "./transcript-index-builder.js";
+import { SegmentHandoff } from "./transcript-index-handoff.js";
 import {
   check, digest, Directory, encodeRoot, type IndexCode, type IndexRoot, randomId, readRoot,
-  readAt, ROOT_BYTES, same, segmentName, SESSION_LIMIT, sourceVersion, TranscriptIndexError, version,
+  ROOT_BYTES, same, segmentName, SESSION_LIMIT, sourceVersion, TranscriptIndexError, verifyWrittenSegment, version,
 } from "./transcript-index-format.js";
 
 export interface TranscriptScope {
@@ -232,18 +233,14 @@ type Reply = { kind: "result" } & Result | { kind: "progress"; bytes: number }
 
 async function generate(job: BuildJob, ns: FeatureNamespaceHandle, signal: AbortSignal,
   progress: (bytes: number) => void, staged: Set<string>, scratch: Set<string>, available: number) {
-  const state = new Int32Array(new SharedArrayBuffer(8));
+  const handoff = new SegmentHandoff();
   const entry = join(getRuntimePaths().mainDir, `transcript-index-worker${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`);
-  const worker = new Worker(entry, { workerData: { state, job },
+  const worker = new Worker(entry, { workerData: { state: handoff.state, job },
     ...(entry.endsWith(".ts") ? { execArgv: ["--import", "tsx"] } : {}),
   });
   let writing: Promise<void> | undefined;
   const exited = new Promise<void>(resolve => worker.once("exit", () => resolve()));
-  const abort = () => {
-    Atomics.store(state, 0, 1);
-    Atomics.store(state, 1, -1);
-    Atomics.notify(state, 1);
-  };
+  const abort = () => handoff.stop();
   signal.addEventListener("abort", abort);
   try {
     return await new Promise<Result>((resolve, reject) => {
@@ -252,6 +249,7 @@ async function generate(job: BuildJob, ns: FeatureNamespaceHandle, signal: Abort
       worker.on("message", (message: Reply) => {
         try {
           signal.throwIfAborted();
+          handoff.checkActive();
           enabled();
           if (message.kind === "progress") progress(message.bytes);
           if (message.kind === "error") reject(new TranscriptIndexError(message.code));
@@ -261,12 +259,14 @@ async function generate(job: BuildJob, ns: FeatureNamespaceHandle, signal: Abort
           check(SEGMENT_FILE.test(name));
           available -= data.length;
           check(available >= 0, "resource");
-          writing = writeNewNamespaceFile(ns, name, data).then(() => {
+          writing = writeNewNamespaceFile(ns, name, data).then(async () => {
             (message.scratch ? scratch : staged).add(name);
-            check(digest(readAt(join(ns.dir, name), 0, data.length)) === digest(data));
-            Atomics.store(state, 1, 1);
-            Atomics.notify(state, 1);
-          }).catch(reject);
+            await verifyWrittenSegment(join(ns.dir, name), data);
+            handoff.complete();
+          });
+          // A failed intermediate write must wake the scanner. A final write
+          // can finish after the result message, so also join it below.
+          void writing.catch(reject);
         } catch (error) { reject(error); }
       });
     });

@@ -92,10 +92,10 @@ export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?:
  * Async form of `withWindowsPathKindHelper`: the pinned image is locked off the main thread, and the lock stays held until `launch` settles.
  * `signal` abandons a lock that has not returned; a lock that completes later is closed at once.
  */
-export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string) => Promise<T>, signal: AbortSignal,
+export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string, identify?: () => string) => Promise<T>, signal: AbortSignal,
   resourcePath = getHostResources().resourcePath): Promise<T> {
   signal.throwIfAborted();
-  if (!pinned()) return launch(resolveWindowsPathKindHelper(resourcePath));
+  if (!pinned()) return withWindowsPathKindHelper(launch, resourcePath);
   const locking = lockWindowsExecutableAsync(windowsPathKindHelperIn(resourcePath), () => signal.throwIfAborted());
   const abandoned = new Promise<never>((_, reject) => {
     const abort = () => reject(signal.reason);
@@ -112,7 +112,7 @@ export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string)
   }
   try {
     assertBuiltHelper(executable.bytes);
-    return await launch(executable.path);
+    return await launch(executable.path, executable.identity);
   } finally {
     executable.close();
   }

@@ -16,6 +16,7 @@ import {
 import fsp from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pid, platform } from "node:process";
+import { sleep } from "../shared/abortable-deadline.js";
 import { observeDirectoryMutation } from "./directory-mutation-observer.js";
 import { RENAME_FILE_LOCK_CODES } from "./file-lock-codes.js";
 import {
@@ -133,20 +134,14 @@ function waitForFileLockRetry(milliseconds: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
-/** Rename a staged entry with the shared lock policy. Guard failures abort without retry. */
-export function replaceStagedFile(
-  from: string,
-  to: string,
-  runtime: Pick<ParentDirectorySyncRuntime, "platform" | "rename" | "wait" | "withRenameAdmission"> = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
-  beforeRename?: () => void,
-): void {
+type StagedRenameRuntime = Pick<ParentDirectorySyncRuntime, "platform" | "rename" | "withRenameAdmission">;
+
+/** Bind the operation once. Return a delay only after a failed rename has unwound its
+ * observer and admission. Validation, rename and publication stay synchronous. */
+function bindStagedRename(from: string, to: string, runtime: StagedRenameRuntime) {
   const rename = runtime.rename ?? renameSync;
   const withRenameAdmission = runtime.withRenameAdmission ?? ((write) => guardAtomicWritePhase(to, write));
-  const wait = runtime.wait ?? waitForFileLockRetry;
-  // Policy (codes, curve, budget) comes from transient-fs-lock-retry.ts so this ladder and the async one in plugin-artifact-store.ts cannot drift apart again; they previously
-  // disagreed 60ms vs 1750ms. The SYNC budget is the small one on purpose: this blocks the caller, and for the settings/secret/ session writers that caller is the Electron main thread.
-  for (let attempt = 1; ; attempt += 1) {
-    beforeRename?.();
+  return (attempt: number): number | undefined => {
     let renameFailed = false;
     try {
       observeDirectoryMutation(dirname(to), () => withRenameAdmission(() => {
@@ -161,8 +156,35 @@ export function replaceStagedFile(
         && RENAME_FILE_LOCK_CODES.has(code)
         && attempt < SYNC_UI_BLOCKING_ATTEMPTS;
       if (!retryable) throw error;
-      wait(transientFsLockDelayMs(attempt));
+      return transientFsLockDelayMs(attempt);
     }
+  };
+}
+
+/** Synchronous callers must know whether the file landed before returning. */
+export function replaceStagedFile(
+  from: string,
+  to: string,
+  runtime: StagedRenameRuntime & Pick<ParentDirectorySyncRuntime, "wait"> = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
+  beforeRename?: () => void,
+): void {
+  const tryRename = bindStagedRename(from, to, runtime);
+  const wait = runtime.wait ?? waitForFileLockRetry;
+  for (let attempt = 1; ; attempt += 1) {
+    beforeRename?.();
+    const delay = tryRename(attempt);
+    if (delay === undefined) return;
+    wait(delay);
+  }
+}
+
+/** Keep the same bounded retry budget without blocking the event loop between attempts. */
+export async function replaceStagedFileAsync(from: string, to: string, runtime: StagedRenameRuntime): Promise<void> {
+  const tryRename = bindStagedRename(from, to, runtime);
+  for (let attempt = 1; ; attempt += 1) {
+    const delay = tryRename(attempt);
+    if (delay === undefined) return;
+    await sleep(delay);
   }
 }
 
@@ -450,7 +472,7 @@ export async function commitStagedFile(
   content: string | Uint8Array,
   staged: string,
   handle: fsp.FileHandle,
-  select?: (staged: string) => void,
+  select?: (staged: string) => void | Promise<void>,
   attempts?: number,
 ): Promise<void> {
   try {
@@ -460,7 +482,7 @@ export async function commitStagedFile(
     } finally {
       await handle.close();
     }
-    if (select) select(staged);
+    if (select) await select(staged);
     else await retryOnFileLock(() => guardAtomicWritePhase(filePath, () => fsp.rename(staged, filePath)), attempts);
   } catch (error) {
     await fsp.rm(staged, { force: true }).catch(() => undefined);
@@ -478,7 +500,7 @@ export async function writeFileAtomic(
   content: string | Uint8Array,
   prepare: (path: string) => Promise<unknown>,
   stageName: (name: string) => string,
-  select?: (staged: string) => void,
+  select?: (staged: string) => void | Promise<void>,
   mode = PRIVATE_FILE_MODE,
   attempts?: number,
 ): Promise<void> {

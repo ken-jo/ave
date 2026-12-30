@@ -5,11 +5,11 @@ import { resolve, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
-import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
+import { pinWindowsPathForRead, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-paths/path-facts-worker.js";
-import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts } from "../windows-boot-path-facts.js";
+import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, inspectWindowsBootPaths, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts } from "../windows-boot-path-facts.js";
 import type { WindowsBootPathFactsWorkerData } from "../windows-paths/protocol.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
@@ -91,6 +91,16 @@ vi.mock("../../main/windows-paths/path-facts-job.js", () => ({
 }));
 vi.mock("../../main/windows-paths/path-kind-launcher.js", async original => ({
   ...await original<typeof import("../../main/windows-paths/path-kind-launcher.js")>(),
+  withWindowsPathKindHelperAsync: async <T>(launch: (path: string, identify?: () => string) => Promise<T>, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    openHelper();
+    try {
+      verifyHelper();
+      return await launch(helper, imageIdentity);
+    } finally {
+      closeHelper();
+    }
+  },
   withWindowsPathKindHelper: <T>(launch: (path: string, identify?: () => string) => T) => {
     openHelper();
     try {
@@ -275,6 +285,152 @@ describe("Windows path facts transport", () => {
     workers.length = 0;
     delayWorkerStart = false;
     vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
+  });
+
+  describe("asynchronous boot inspections", () => {
+    const path = resolve("inventory");
+    const tick = () => new Promise<void>(done => setImmediate(done));
+    function inspect(signal = new AbortController().signal, deadline = 1_000) {
+      const result = inspectWindowsBootPaths(helper, ["--pin", path], 64 * 1024, deadline, signal, bytes => bytes);
+      if (!result) throw new Error("Expected a boot session");
+      return result;
+    }
+
+    beforeEach(() => {
+      const guard = vi.spyOn(nativeHost, "assertWindowsNativeHost").mockImplementation(() => {});
+      delayWorkerStart = true;
+      return () => { guard.mockRestore(); };
+    });
+
+    it("yields while the worker is stalled, serializes inventory reads and isolates synchronous effects", async ({ onTestFinished }) => {
+      const child = new BootChild();
+      startChild(child);
+      const paths = [path, resolve("inventory sibling")];
+      const wait = vi.spyOn(Atomics, "wait");
+      const waitAsync = vi.spyOn(Atomics, "waitAsync");
+      onTestFinished(() => { wait.mockRestore(); waitAsync.mockRestore(); });
+      await runBoot(async () => {
+        const pins = pinWindowsPathForRead(path);
+        const dacls = readWindowsBootDacls(paths, { access: true });
+        const again = pinWindowsPathForRead(path);
+        const all = Promise.all([pins, dacls, again]);
+        let completed = false;
+        void all.then(() => { completed = true; }, () => { completed = true; });
+        for (let turn = 0; turn < 3; turn++) {
+          await tick();
+          expect(completed).toBe(false);
+          expect(workers).toHaveLength(1);
+          expect(workers[0].port.messages).toHaveLength(1);
+        }
+        expect(waitAsync).toHaveBeenCalledOnce();
+        replyOnce(Buffer.from(JSON.stringify([DIRECTORY])));
+        expect(pinWindowsPaths([resolve("effect")])).toEqual([DIRECTORY]);
+        expect(execute).toHaveBeenCalledOnce();
+        workers[0].start();
+        const [first, rows, last] = await all;
+        expect([first, last]).toEqual([MISSING, MISSING]);
+        expect(rows).toMatchObject([{ exists: false, dacl: null }, { exists: false, dacl: null }]);
+        expect(waitAsync).toHaveBeenCalledTimes(3);
+        expect(wait).not.toHaveBeenCalled();
+        expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+          .toEqual([["--pin", path], ["--dacl", "--access", ...paths], ["--pin", path]]);
+      });
+      expect(child.closed).toBe(true);
+    });
+
+    it("drops cancelled and expired queue entries without posting them or poisoning the next read", async () => {
+      const child = new BootChild();
+      startChild(child);
+      await runBoot(async () => {
+        const active = inspect();
+        const controller = new AbortController();
+        const reason = new Error("cancel queued read");
+        const cancelled = expect(inspect(controller.signal)).rejects.toBe(reason);
+        const expired = expect(inspect(undefined, 10)).rejects.toMatchObject({ code: "ETIMEDOUT" });
+        const next = inspect();
+        await tick();
+        controller.abort(reason);
+        await cancelled;
+        vi.mocked(performance.now).mockReturnValue(11);
+        workers[0].start();
+        await Promise.all([active, expired, next]);
+        expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).readUInt32LE(4))).toEqual([1, 2]);
+      });
+      expect(child.closed).toBe(true);
+    });
+
+    it("retires a well-framed ACL response with a missing row before the next request can start", async () => {
+      const child = new BootChild();
+      child.respond = frame => {
+        const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
+        child.chunks.push(Buffer.from(`${id}0[]\r\n`));
+      };
+      startChild(child);
+      await runBoot(async () => {
+        const bad = expect(readWindowsBootDacls([path], { access: true })).rejects.toThrow("Invalid Windows path facts response");
+        await tick();
+        const queued = expect(inspect()).rejects.toThrow("session is unavailable");
+        workers[0].start();
+        await Promise.all([bad, queued]);
+        expect(child.write).toHaveBeenCalledOnce();
+        expect(execute).not.toHaveBeenCalled();
+      });
+      expect(child.closed).toBe(true);
+    });
+
+    it("interrupts an in-flight inspection on shutdown and ignores a late worker start", async () => {
+      const child = new BootChild();
+      startChild(child);
+      let failed: Promise<unknown> | undefined;
+      await runBoot(async () => {
+        failed = expect(inspect()).rejects.toThrow("Invalid Windows path facts response");
+        await tick();
+        expect(workers[0].port.messages).toHaveLength(1);
+      });
+      expect(child.signalStop).toHaveBeenCalledOnce();
+      workers[0].start();
+      await failed;
+      expect(child.write).not.toHaveBeenCalled();
+      expect(child.closed).toBe(true);
+      expect(workers[0].retired).toBe(true);
+    });
+
+    it.each(["abort", "expired", "wrong id"])("rejects a buffered response on %s and retires its transport", async fault => {
+      const child = new BootChild();
+      startChild(child);
+      await runBoot(async () => {
+        const controller = new AbortController();
+        const reason = new Error("cancel active read");
+        const result = inspect(controller.signal);
+        const queued = expect(inspect(undefined, 2_000)).rejects.toThrow("session is unavailable");
+        await tick();
+        const { port } = workers[0];
+        if (!port.peer) throw new Error("Expected a connected port");
+        const inbox = port.peer.messages;
+        const consume = vi.spyOn(inbox, "shift");
+        workers[0].start();
+        expect(inbox).toHaveLength(1);
+        if (fault === "abort") controller.abort(reason);
+        if (fault === "expired") vi.mocked(performance.now).mockReturnValue(1_001);
+        if (fault === "wrong id") (inbox[0].message as { id: number }).id++;
+        // The worker has published its reply but the asynchronous reader has not resumed.
+        replyOnce(Buffer.from(JSON.stringify([DIRECTORY])));
+        expect(pinWindowsPaths([resolve("concurrent effect")])).toEqual([DIRECTORY]);
+        expect(consume).not.toHaveBeenCalled();
+        if (fault === "abort") await expect(result).rejects.toBe(reason);
+        else if (fault === "expired") await expect(result).rejects.toMatchObject({ code: "ETIMEDOUT" });
+        else await expect(result).rejects.toThrow("Invalid Windows path facts response");
+        await queued;
+        expect(child.signalStop).toHaveBeenCalledOnce();
+        expect(child.terminate).toHaveBeenCalledOnce();
+        expect(() => pinWindowsPaths([path])).toThrow("session was refused");
+        expect(consume).toHaveBeenCalledTimes(fault === "wrong id" ? 1 : 0);
+        expect(startProcess).toHaveBeenCalledOnce();
+        expect(execute).toHaveBeenCalledOnce();
+      });
+      expect(child.closed).toBe(true);
+      expect(workers[0].retired).toBe(true);
+    });
   });
 
   const reads = {

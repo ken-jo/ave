@@ -1,3 +1,4 @@
+/// <reference lib="es2024.sharedmemory" />
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { getRuntimePaths } from "../main/runtime-paths.js";
@@ -46,6 +47,8 @@ class WindowsBootPathFactsSession {
   private readonly retiringWorkers = new Map<Worker, Promise<void>>();
   private shutdownSignal: AbortSignal | undefined;
   private nextId = 0;
+  private receiving = false;
+  private queue: Promise<void> = Promise.resolve();
   active = true;
 
   private executable: string | undefined;
@@ -141,31 +144,85 @@ class WindowsBootPathFactsSession {
     return connection;
   }
 
-  private exchange(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
-    failTransport: (error: Error) => never, checkDeadlineOnReceipt = false): WindowsBootPathFactsReply {
-    const { id, deadline } = request;
+  private send(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest): number {
     const { port, state } = connection;
     const { waiting, replied, closed } = WindowsBootPathFactsState;
-    if (Atomics.compareExchange(state, 0, replied, waiting) === closed) failTransport(requestFailure({ kind: "framing" }));
-    if (performance.now() >= deadline) return failTransport(requestFailure({ kind: "timeout" }));
-    try {
-      port.postMessage(request);
-    } catch (error) {
-      return failTransport(error as Error);
-    }
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) return failTransport(requestFailure({ kind: "timeout" }));
-    const wait = Atomics.wait(state, 0, waiting, remaining);
-    if (!checkDeadlineOnReceipt && (wait === "timed-out" || performance.now() >= deadline)) {
-      return failTransport(requestFailure({ kind: "timeout" }));
-    }
+    if (Atomics.compareExchange(state, 0, replied, waiting) === closed) throw requestFailure({ kind: "framing" });
+    if (performance.now() >= request.deadline) throw requestFailure({ kind: "timeout" });
+    port.postMessage(request);
+    const remaining = request.deadline - performance.now();
+    if (remaining <= 0) throw requestFailure({ kind: "timeout" });
+    return remaining;
+  }
+
+  private receive(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
+    timedOut: boolean, checkDeadlineOnReceipt = false): WindowsBootPathFactsReply {
+    const { deadline, id } = request;
+    if (!checkDeadlineOnReceipt && (timedOut || performance.now() >= deadline)) throw requestFailure({ kind: "timeout" });
     this.assertCurrent?.();
-    const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
-    if (checkDeadlineOnReceipt && (performance.now() >= deadline || (!reply && wait === "timed-out"))) {
-      return failTransport(requestFailure({ kind: "timeout" }));
-    }
-    if (reply?.id !== id) return failTransport(requestFailure({ kind: "framing" }));
+    const reply = receiveMessageOnPort(connection.port)?.message as WindowsBootPathFactsReply | undefined;
+    if (checkDeadlineOnReceipt && (performance.now() >= deadline || (!reply && timedOut))) throw requestFailure({ kind: "timeout" });
+    if (reply?.id !== id) throw requestFailure({ kind: "framing" });
     return reply;
+  }
+
+  // Only synchronous authorization boundaries can enter here. They cannot yield between the verdict and the guarded effect.
+  private exchange(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
+    checkDeadlineOnReceipt = false): WindowsBootPathFactsReply {
+    const remaining = this.send(connection, request);
+    const wait = Atomics.wait(connection.state, 0, WindowsBootPathFactsState.waiting, remaining);
+    return this.receive(connection, request, wait === "timed-out", checkDeadlineOnReceipt);
+  }
+
+  // A single consumer drains the port. The worker publishes the message before notifying,
+  // so an immediate notification and an already-buffered reply follow the same path.
+  async inspect<T>(decode: (bytes: Uint8Array) => T, executable: string, args: readonly string[], maxBytes: number, deadline: number, signal: AbortSignal,
+    identify?: () => string, timing?: (step: string, durationMs: number) => void): Promise<T | undefined> {
+    const turn = this.queue.then(async () => {
+      signal.throwIfAborted();
+      if (performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
+      if (!this.active || this.ownsHelper || this.drive || this.cleanupFailed || this.refused || this.workerFailed) {
+        throw windowsPathKindHelperUnavailable("Windows path facts helper session is unavailable");
+      }
+      if (!this.connection && this.desktop) {
+        this.executable = executable;
+        this.identity = desktopImageIdentity(identify);
+      }
+      const connection = this.connection ?? this.start(executable, deadline, timing);
+      if (!connection) return undefined;
+      const request = this.request(args, maxBytes, deadline);
+      this.receiving = true;
+      try {
+        const remaining = this.send(connection, request);
+        const wait = Atomics.waitAsync(connection.state, 0, WindowsBootPathFactsState.waiting, remaining);
+        const result = wait.async ? await raceWithAbort(wait.value, signal) : wait.value;
+        signal.throwIfAborted();
+        if (!this.active || this.connection !== connection) throw requestFailure({ kind: "framing" });
+        const reply = this.receive(connection, request, result === "timed-out");
+        if (reply.kind === "invalid-reply") throw requestFailure({ kind: "framing" });
+        if (reply.kind !== "facts") throw requestFailure(reply);
+        if (Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) throw requestFailure({ kind: "framing" });
+        return decode(reply.bytes);
+      } catch (error) {
+        this.refused = true;
+        this.stop(0, false);
+        throw error;
+      } finally {
+        this.receiving = false;
+      }
+    });
+    this.queue = turn.then(() => {}, () => {});
+    return raceWithAbort(turn, signal);
+  }
+
+  private request(args: readonly string[], maxBytes: number, deadline: number): WindowsBootPathFactsRequest {
+    const argv = Buffer.from(args.join("\0"), "utf16le");
+    const frame = Buffer.allocUnsafe(8 + argv.length);
+    const id = ++this.nextId;
+    frame.writeUInt32LE(argv.length);
+    frame.writeUInt32LE(id, 4);
+    argv.copy(frame, 8);
+    return { id, frame, maxBytes, deadline };
   }
 
   readDrive(executable: string, drive: string, waitMs: number): WindowsBootPathFactsResult | { kind: "not-ready" } {
@@ -183,7 +240,7 @@ class WindowsBootPathFactsSession {
     frame.writeUInt32LE(id);
     frame.write(drive, 4, "ascii");
     windowsDriveSessionStats.requests++;
-    const reply = this.exchange(connection, { id, frame, maxBytes: 64 * 1024, deadline }, error => { throw error; });
+    const reply = this.exchange(connection, { id, frame, maxBytes: 64 * 1024, deadline });
     if ((reply.kind === "facts" || reply.kind === "native-refusal")
       && Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return { kind: "framing" };
     return reply;
@@ -214,12 +271,9 @@ class WindowsBootPathFactsSession {
       this.assertCurrent?.();
       return result;
     };
-    const argv = Buffer.from(args.join("\0"), "utf16le");
-    const frame = Buffer.allocUnsafe(8 + argv.length);
-    const id = ++this.nextId;
-    frame.writeUInt32LE(argv.length);
-    frame.writeUInt32LE(id, 4);
-    argv.copy(frame, 8);
+    // A concurrent effect must never consume a queued inventory reply. Its verified one-shot gets fresh evidence.
+    if (this.receiving) return recover();
+    const request = this.request(args, maxBytes, sessionDeadline);
     let transportFault: unknown;
     const failTransport = (error: Error): never => {
       transportFault = error;
@@ -254,7 +308,13 @@ class WindowsBootPathFactsSession {
         if (this.runtime) return failTransport(requestFailure({ kind: "startup" }));
         return recover();
       }
-      const reply = this.exchange(connection, { id, frame, maxBytes, deadline: sessionDeadline }, failTransport);
+      let reply: WindowsBootPathFactsReply;
+      try {
+        reply = this.exchange(connection, request);
+      } catch (error) {
+        transportFault = error;
+        throw error;
+      }
       const { state } = connection;
       const { replied } = WindowsBootPathFactsState;
       if (!this.runtime && reply.kind === "startup" && this.stop(deadline)) return recover();
@@ -302,7 +362,7 @@ class WindowsBootPathFactsSession {
   // End boot-scope admission while keeping this connection alive for the desktop.
   transferToDesktop(): boolean {
     const connection = this.connection;
-    if (!connection || this.desktopFaulted || this.nextId === 0 || this.identity === undefined || this.cleanupFailed
+    if (!connection || this.receiving || this.desktopFaulted || this.nextId === 0 || this.identity === undefined || this.cleanupFailed
       || Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return false;
     try { if (connection.child.exited(0)) return false; } catch { return false; }
     this.active = false;
@@ -400,7 +460,7 @@ class WindowsBootPathFactsSession {
     argv.copy(frame, 8);
     try {
       const deadline = Math.min(expiry, performance.now() + WINDOWS_DESKTOP_EXCHANGE_MS);
-      const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, error => { throw error; }, true);
+      const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, true);
       return this.connection === connection ? reply : undefined;
     } catch {
       return undefined;
@@ -627,8 +687,7 @@ export function withSharedWindowsPathFacts<T>(work: () => T): T {
 
 /** A scoped pin must still run under its owner's deadline, lifetime and identity checks. */
 export function hasWindowsPinScope(): boolean {
-  return scopedPins !== undefined || runtimePathFactsScoped || !!bootPathFacts.getStore()?.active
-    || sharedPins.getStore() === true || desktopRead !== undefined;
+  return scopedPins !== undefined || runtimePathFactsScoped || sharedPins.getStore() === true || desktopRead !== undefined;
 }
 
 function isSharedPin(args: readonly string[]): boolean {
@@ -732,6 +791,15 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
 /** The home root's permissions, or the identity of a path in the home's configuration. */
 function isHomeRead(args: readonly string[]): boolean {
   return desktopRead !== undefined && (args[0] === "--pin" || args.length === 3 && args[0] === "--dacl" && isWindowsDaclAccessFlag(args[1]));
+}
+
+/** Boot read-back and inventory only. An inactive boot context cannot lend a retired connection. */
+export function inspectWindowsBootPaths<T>(executable: string, args: readonly string[], maxBytes: number, deadline: number,
+  signal: AbortSignal, decode: (bytes: Uint8Array) => T, identify?: () => string,
+  timing?: (step: string, durationMs: number) => void): Promise<T | undefined> | undefined {
+  const boot = bootPathFacts.getStore();
+  if (!boot?.active || args.some(arg => arg.includes("\0") || toUSVString(arg) !== arg)) return undefined;
+  return boot.inspect(decode, executable, args, maxBytes, deadline, signal, identify, timing);
 }
 
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,

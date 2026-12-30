@@ -53,6 +53,11 @@ function auditedRowApi(callback: ts.Expression): string | undefined {
   const [option] = options.properties;
   if (options.properties.length !== 1 || !ts.isPropertyAssignment(option) || !ts.isIdentifier(option.name)) return;
 
+  // A batched read must return all rows to the lease check before the caller
+  // can observe them. Keep this shape distinct from ordinary single reads.
+  if (expression.text === "pinWindowsPaths" && option.name.text === "batch"
+      && option.initializer.kind === ts.SyntaxKind.TrueKeyword) return "pinWindowsPaths(batch)";
+
   const audited = expression.text === "pinWindowsPaths"
     ? option.name.text === "batch" && option.initializer.kind === ts.SyntaxKind.FalseKeyword
     : option.name.text === "access" && (option.initializer.kind === ts.SyntaxKind.TrueKeyword
@@ -144,8 +149,7 @@ it("keeps desktop path facts borrowing on the audited return paths", () => {
     `${HOME}:assertAveHomeRootWritable -> readWindowsDacls`,
     `${CONFIG}:configurationEntryExists -> pinWindowsPaths`,
     `${CONFIG}:windowsBoundaryHolds -> readWindowsDacls`,
-    `${CONFIG}:windowsBoundaryIdentity -> pinWindowsPaths`,
-    `${CONFIG}:observeOwnerDirectoryMutation -> pinWindowsPaths`,
+    `${CONFIG}:mutationPins -> pinWindowsPaths(batch)`,
     `${CONFIG}:windowsReadBoundary -> readWindowsDacls`,
     `${CONFIG}:windowsReadBoundary -> pinWindowsPaths`,
     `${CONFIG}:readOpenedFile -> pinWindowsPaths`,

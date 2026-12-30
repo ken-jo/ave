@@ -10,8 +10,10 @@ import {
   readJsonFile,
   replaceNamespaceFile,
   writeJsonAtomic,
+  writeAuthorityFileAtomicAtPath,
   writeFileAtomicAtPath,
 } from "../feature-namespace.js";
+import * as windowsRename from "../../../lib/windows-write-through-rename.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { ensureAveHomePrivate } from "../../../shared/ave-home.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
@@ -70,6 +72,30 @@ describe("feature-namespace", () => {
       expect(readdirSync(authority.dir)).toEqual(before);
       await ordinary.writeJson("cache.json", { disposable: true });
       await expect(ordinary.readJson("cache.json", {})).resolves.toEqual({ disposable: true });
+    } finally {
+      boundary.close();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("refuses a write-through retry when home authority changes during contention", async () => {
+    const boundary = bootWindowsHomeDriftFixture(tempDir);
+    try {
+      const ns = openFeatureNamespace("widget-config", undefined, { role: "authority" });
+      const target = join(ns.dir, "document.json");
+      await ns.writeJson("document.json", { value: "old" });
+      const original = readFileSync(target);
+      const replace = vi.spyOn(windowsRename, "renameWindowsFileThrough").mockImplementationOnce(() => {
+        queueMicrotask(() => boundary.restamp());
+        throw Object.assign(new Error("Locked"), { code: "EBUSY" });
+      });
+      const selection = { validate: vi.fn(), publish: vi.fn(), writeThrough: true };
+      await expect(writeAuthorityFileAtomicAtPath(target, '{"value":"new"}', selection))
+        .rejects.toMatchObject({ reason: "permissions" });
+      expect(replace).toHaveBeenCalledOnce();
+      expect(selection.validate).toHaveBeenCalledOnce();
+      expect(selection.publish).not.toHaveBeenCalled();
+      expect(readFileSync(target)).toEqual(original);
+      expect(readdirSync(ns.dir)).toEqual(["document.json"]);
     } finally {
       boundary.close();
     }
