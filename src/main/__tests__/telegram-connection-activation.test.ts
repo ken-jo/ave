@@ -56,7 +56,7 @@ function memorySecretStore() {
   const values = new Map<string, string>();
   return {
     read: (name: string) => values.get(name) ?? null,
-    write: (name: string, value: string) => {
+    write: async (name: string, value: string) => {
       values.set(name, value);
     },
   };

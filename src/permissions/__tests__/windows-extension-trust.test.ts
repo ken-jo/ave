@@ -16,7 +16,11 @@ const definition: ExactLaunchDefinition = {
 function approvalFixture(ask: ExtensionStartAsker["ask"]) {
   setExtensionStartAsker({ ask, notify: vi.fn() });
   let store: unknown;
-  const write = vi.fn((value: unknown) => { store = value; });
+  const write = vi.fn((value: unknown, current: () => boolean, committed: () => void) => {
+    if (!current()) throw new Error("stale");
+    store = value;
+    committed();
+  });
   const controller = new AbortController();
   const identity = sealWindowsExtensionDefinition(definition, key);
   const trust = new WindowsExtensionTrust({ read: () => store, write });
@@ -44,25 +48,55 @@ describe("exact Windows launch trust", () => {
     expect(changed).not.toBe(original);
   });
 
-  it("revokes an exact receipt and invalidates its revision after trust is restored", () => {
+  it("revokes an exact receipt and invalidates its revision after trust is restored", async () => {
     let saved: unknown;
     const trust = new WindowsExtensionTrust({ read: () => saved, write: value => { saved = value; } });
     const id = sealWindowsExtensionDefinition(definition, key);
-    const first = trust.remember(id, () => true);
+    const first = await trust.remember(id, () => true);
     expect(trust.revision(id)).toBe(first);
     expect(JSON.stringify(saved)).not.toContain("sensitive-argument");
-    expect(trust.revoke(id)).toBe(true);
+    const revoked = trust.revoke(id);
     expect(trust.revision(id)).toBeUndefined();
-    expect(trust.remember(id, () => true)).not.toBe(first);
+    expect(await revoked).toBe(true);
+    expect(trust.revision(id)).toBeUndefined();
+    expect(await trust.remember(id, () => true)).not.toBe(first);
   });
 
-  it("refuses a stale answer, malformed authority file or failed write", () => {
+  it("invalidates a waiting publication immediately on revocation without dropping unrelated concurrent writes", async () => {
+    const one = "a".repeat(64), two = "b".repeat(64);
+    let saved: unknown;
+    let resume!: () => void;
+    const wait = new Promise<void>(resolve => { resume = resolve; });
+    const trust = new WindowsExtensionTrust({
+      read: () => saved,
+      write: async (value, current, committed) => {
+        await wait;
+        if (!current()) throw new Error("stale");
+        saved = value;
+        committed();
+      },
+    });
+    const create = vi.fn();
+    const pending = trust.remember(one, () => true, create);
+    await Promise.resolve();
+    const revoke = trust.revokeAll();
+    const next = [trust.remember(one, () => true), trust.remember(two, () => true)];
+    resume();
+    await expect(pending).rejects.toThrow("stale");
+    await revoke;
+    const [first, second] = await Promise.all(next);
+    expect(create).not.toHaveBeenCalled();
+    expect(trust.revision(one)).toBe(first);
+    expect(trust.revision(two)).toBe(second);
+  });
+
+  it("refuses a stale answer, malformed authority file or failed write", async () => {
     const id = sealWindowsExtensionDefinition(definition, key);
     const write = vi.fn(() => { throw new Error("write failed"); });
     const trust = new WindowsExtensionTrust({ read: () => undefined, write });
-    expect(() => trust.remember(id, () => false)).toThrow();
+    await expect(trust.remember(id, () => false)).rejects.toThrow();
     expect(write).not.toHaveBeenCalled();
-    expect(() => trust.remember(id, () => true)).toThrow("write failed");
+    await expect(trust.remember(id, () => true)).rejects.toThrow("write failed");
     expect(trust.revision(id)).toBeUndefined();
     const broken = new WindowsExtensionTrust({ read: () => ({ version: 2, receipts: {} }), write });
     expect(() => broken.revision(id)).toThrow();
@@ -97,12 +131,15 @@ describe("one-use Windows launch authority", () => {
   it("reuses explicit trust but refuses an outstanding permit after revocation", async () => {
     const ask = vi.fn<ExtensionStartAsker["ask"]>(async rows => new Map(rows.map(row => [row.key, "trust-definition"])));
     const { input, write } = approvalFixture(ask);
-    expect((await authorizeTrustedWindowsStart(input))?.spend()).toBe(true);
+    const first = await authorizeTrustedWindowsStart(input);
+    const create = vi.fn(() => expect(first?.spend()).toBe(true));
+    await first?.remember?.(() => {}, create);
+    expect(create).toHaveBeenCalledOnce();
     const outstanding = await authorizeTrustedWindowsStart(input);
     expect(outstanding).toBeDefined();
     expect(ask).toHaveBeenCalledOnce();
     expect(write).toHaveBeenCalledOnce();
-    expect(input.trust.revoke(input.start.identity)).toBe(true);
+    expect(await input.trust.revoke(input.start.identity)).toBe(true);
     expect(outstanding?.spend()).toBe(false);
     (await authorizeTrustedWindowsStart(input))?.discard();
     expect(ask).toHaveBeenCalledTimes(2);
@@ -118,7 +155,7 @@ describe("one-use Windows launch authority", () => {
     vi.useFakeTimers();
     const pending = authorizeTrustedWindowsStart(input);
     expect(await authorizeTrustedWindowsStart(input)).toBeUndefined();
-    if (disposition === "revoked") input.trust.revokeAll();
+    if (disposition === "revoked") await input.trust.revokeAll();
     if (disposition === "cancelled") controller.abort();
     if (disposition === "expired") vi.advanceTimersByTime(EXTENSION_START_GRANT_TTL_MS);
     answer(new Map([[rowKey, disposition === "no" ? "no" : "trust-definition"]]));

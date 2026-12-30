@@ -72,7 +72,7 @@ export class LocalExtensionExecution {
         await this.waitForIdle(signal);
         signal.throwIfAborted();
         await this.retireGracefully(active, "withdraw");
-        this.trust.revokeLocal(this.owner(active));
+        await this.trust.revokeLocal(this.owner(active));
       }
     }
     for (const candidate of candidates) {
@@ -99,12 +99,16 @@ export class LocalExtensionExecution {
         if (!candidate.source.isCurrent(workspace)) throw new Error("Local build source changed before staging completed");
         if (this.builds.get(candidate.binding) !== previous) throw new Error("Local build changed during staging");
         if (previous) await this.retireGracefully(previous, "withdraw");
-        signal.throwIfAborted();
-        if (this.builds.has(candidate.binding) || !candidate.source.isCurrent(workspace)) {
-          throw new Error("Local build changed before staging was published");
-        }
-        this.trust.reconcileLocalReceipts(({ pluginId, digest }) =>
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          if (this.builds.has(candidate.binding) || !candidate.source.isCurrent(workspace)) {
+            throw new Error("Local build changed before staging was published");
+          }
+        };
+        assertCurrent();
+        await this.trust.reconcileLocalReceipts(({ pluginId, digest }) =>
           pluginId !== candidate.binding || digest === capture.receipt.artifactSha256);
+        assertCurrent();
         const active = { id: randomUUID(), candidate, capture, controller: new AbortController(), published: false };
         this.builds.set(candidate.binding, active);
       } catch (error) {
@@ -123,7 +127,7 @@ export class LocalExtensionExecution {
     }
     if (decision.action !== "use") {
       if (decision.action === "revoke") {
-        this.trust.revokeLocal(this.owner(active));
+        await this.trust.revokeLocal(this.owner(active));
         await this.withdrawActivation(active);
       } else {
         await this.waitForIdle(signal);
@@ -202,9 +206,7 @@ export class LocalExtensionExecution {
       .map(({ completion }) => completion);
     await Promise.all([
       ...retiring,
-      Promise.resolve().then(() => {
-        if (forget) this.trust.reconcileLocalReceipts((receipt) => receipt.sourceId !== sourceId);
-      }),
+      forget ? this.trust.reconcileLocalReceipts((receipt) => receipt.sourceId !== sourceId) : undefined,
     ]);
   }
 

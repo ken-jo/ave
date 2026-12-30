@@ -34,7 +34,7 @@ describe("Telegram platform actor secret", () => {
 
   it("rejects a stored actor secret that decrypts to the wrong shape", async () => {
     const secrets = new MemorySecretStore();
-    secrets.write(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, "short");
+    await secrets.write(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, "short");
     await expect(ensureTelegramPlatformActorSecret(secrets)).rejects.toThrow(
       "telegram-platform-runtime-actor-secret-invalid",
     );
@@ -150,7 +150,7 @@ class RecordingSecretStore implements SecretStore {
     return this.values.get(name) ?? null;
   }
 
-  write(name: string, value: string): void {
+  async write(name: string, value: string): Promise<void> {
     this.values.set(name, value);
   }
 }

@@ -143,7 +143,7 @@ async function forgetSavedReceipts(
   if (!sources.size) return;
   for (const kind of kinds) {
     const store = new PluginContributionTrustStore(kind, await contributionTrustPath(kind, true));
-    store.reconcileLocalReceipts(({ sourceId }) => !sources.has(sourceId));
+    await store.reconcileLocalReceipts(({ sourceId }) => !sources.has(sourceId));
   }
 }
 

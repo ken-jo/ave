@@ -321,7 +321,7 @@ async function createNamespaceFile(root: string, name: string, assertStillValid?
 
 interface ExistingFileNamespace extends FeatureNamespaceHandle {
   writeExistingJsonSync(name: string, value: unknown): void;
-  writeExistingJson(name: string, value: unknown): Promise<boolean>;
+  writeExistingJson(name: string, value: unknown, current?: () => boolean, onCommitted?: () => void): Promise<boolean>;
 }
 
 function existingNamespaceTarget(dir: string, name: string) {
@@ -358,7 +358,7 @@ export function openFeatureNamespace(featureId: string, root: string | undefined
       const { path } = existingNamespaceTarget(resolveDir(), name);
       withEffect(path, () => writeUtf8FileAtomicSync(path, `${JSON.stringify(value)}\n`));
     },
-    writeExistingJson: (name, value) => {
+    writeExistingJson: (name, value, canCommit, onCommitted) => {
       const dir = resolveDir();
       const { path, parent } = existingNamespaceTarget(dir, name);
       return withEffect(path, () => replaceUtf8FileAtomicIf(path, `${JSON.stringify(value)}\n`, () => {
@@ -366,8 +366,9 @@ export function openFeatureNamespace(featureId: string, root: string | undefined
         if (resolveDir() !== dir) return false;
         const current = existingNamespaceTarget(dir, name).parent;
         return current.dev === parent.dev && current.ino === parent.ino
-          && (platform !== "win32" || current.birthtimeNs === parent.birthtimeNs);
-      }));
+          && (platform !== "win32" || current.birthtimeNs === parent.birthtimeNs)
+          && (canCommit?.() ?? true);
+      }, PRIVATE_FILE_MODE, undefined, onCommitted));
     },
     childDir: async (name: string, options) => {
       const child = join(resolveDir(), name);

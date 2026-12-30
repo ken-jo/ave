@@ -84,6 +84,7 @@ function memorySearchSessions(api: AveApi, query: string, project: ProjectIdenti
 
 const SEARCH_DEBOUNCE_MS = 200;
 const NO_SESSIONS: SessionResult[] = [];
+const NO_NOTES: NoteResult[] = [];
 // Each repeat checks the index again in full. After the last one the user decides.
 const REPEAT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000];
 
@@ -92,16 +93,16 @@ interface MemorySearchOptions {
   sessionsVisible?: boolean;
   /** Leaves the notes of a running query as they were answered, so that nothing above another result moves. */
   keepNotes?: boolean;
+  /** Both sections share the find input. The first answer stays above the second. */
+  unified?: { query: string; composing: boolean };
 }
 
 /** Debounce notes and session edits while letting the first visible conversation query start early. */
-export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, { sessionsVisible = true, keepNotes = false }: MemorySearchOptions = {}) {
-  const [query, setQuery] = useState("");
-  const [summaries, setSummaries] = useState<MemorySummariesResult>();
+export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, { sessionsVisible = true, unified, keepNotes = !!unified }: MemorySearchOptions = {}) {
+  const [localQuery, setQuery] = useState("");
+  const query = unified?.query ?? localQuery;
+  const paused = !!unified && (unified.composing || !sessionsVisible);
   const [catalogRevision, setCatalogRevision] = useState(0);
-  const [noteCatalog, setNoteCatalog] = useState<NoteResult[]>([]);
-  const [sessionCatalog, setSessionCatalog] = useState<SessionResult[]>([]);
-  const [noteResults, setNoteResults] = useState<NoteResult[]>([]);
   const [requested, setRequested] = useState(0);
   const refreshHeld = useRef(false);
   const [loading, setLoading] = useState(false);
@@ -110,12 +111,21 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
   const opensOnSessions = useRef(sessionsVisible);
   const projectKey = `${currentProject?.projectRoot ?? ""}\0${currentProject?.projectName ?? ""}\0${currentProject?.isDefault === true ? "default" : ""}`;
   // Callers build the project on every render; only another project is a change.
-  const project = useMemo(() => currentProject, [projectKey]);
+  const scope = useMemo(() => ({ api, project: currentProject }), [api, projectKey]);
+  const { project } = scope;
+  const [catalog, setCatalog] = useState<{
+    scope: typeof scope; summaries: MemorySummariesResult; notes: NoteResult[]; sessions: SessionResult[];
+  }>();
+  const active = catalog?.scope === scope ? catalog : undefined;
+  const noteCatalog = active?.notes ?? NO_NOTES;
   // Returning to the same text after an edit starts a new search. A prior
   // answer or retry must not compete with that search for the host's reader.
-  const searchKey = useMemo(() => ({ query, project }), [query, project]);
+  const searchKey = useMemo(() => ({ query, scope, paused }), [query, scope, paused]);
   const [found, setFound] = useState<{ key: typeof searchKey; sessions: SessionResult[]; gap: SessionSearchGap | undefined; repeats: number }>();
-  const [notesAnswered, setNotesAnswered] = useState<typeof searchKey>();
+  const [notesAnswered, setNotesAnswered] = useState<{ key: typeof searchKey; notes: NoteResult[]; sessionsFirst: boolean }>();
+  const finishNotes = useEffectEvent((key: typeof searchKey, notes: NoteResult[]) => {
+    setNotesAnswered({ key, notes, sessionsFirst: found?.key === key && found.sessions.length > 0 });
+  });
 
   useEffect(() => {
     aliveRef.current = true;
@@ -134,7 +144,6 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
         memoryListSessions(api, project, requestId === 1 && opensOnSessions.current),
       ]);
       if (!aliveRef.current || requestId !== refreshId.current) return;
-      setSummaries(summaryResult);
       const mappedNotes = (summaryResult.ok ? summaryResult.notes : []).map((note) => ({
         ...note,
         filename: note.filename,
@@ -147,19 +156,16 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
       }));
       const mappedMemory = [...memoryIndexResult(memoryIndex), ...mappedNotes];
       setCatalogRevision((revision) => revision + 1);
-      setNoteCatalog(mappedMemory);
-      setSessionCatalog(sessions ?? []);
+      setCatalog({ scope, summaries: summaryResult, notes: mappedMemory, sessions: sessions ?? NO_SESSIONS });
     } catch {
       if (!aliveRef.current || requestId !== refreshId.current) return;
-      setSummaries({ ok: false, error: "read-failed" });
       setCatalogRevision((revision) => revision + 1);
-      setNoteCatalog([]);
-      setSessionCatalog([]);
-      if (!keepNotes) setNoteResults([]);
+      setCatalog({ scope, summaries: { ok: false, error: "read-failed" }, notes: NO_NOTES, sessions: NO_SESSIONS });
+      if (!keepNotes) setNotesAnswered(undefined);
     } finally {
       if (aliveRef.current && requestId === refreshId.current) setLoading(false);
     }
-  }, [api, project, keepNotes]);
+  }, [api, project, keepNotes, scope]);
 
   useEffect(() => {
     void refresh();
@@ -182,43 +188,44 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
 
   // The initial catalog can arrive after the query has already been answered.
   // In unified search it must neither restart the debounce nor replace those notes.
-  const activeCatalog = holdNotes ? undefined : noteCatalog;
+  const activeCatalog = holdNotes ? undefined : active;
   useEffect(() => {
+    if (paused) return;
     if (!searching) {
-      setNoteResults(activeCatalog ?? []);
-      setLoading(false);
+      if (activeCatalog) setLoading(false);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(async () => {
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || cancelled) return;
       setLoading(true);
+      let results = NO_NOTES;
       try {
         const [memoryIndex, notes] = await Promise.all([
           memoryGetIndex(api, project),
           memorySearchEntries(api, query, project),
         ]);
         if (!aliveRef.current || cancelled) return;
-        setNoteResults([
+        results = [
           ...memoryIndexResult(memoryIndex, query),
           ...(notes ?? []),
-        ]);
+        ];
       } catch {
-        if (!aliveRef.current || cancelled) return;
-        setNoteResults([]);
+        // A failed note read leaves the separately authorized conversations usable.
       } finally {
         if (aliveRef.current && !cancelled) {
           setLoading(false);
-          setNotesAnswered(searchKey);
+          finishNotes(searchKey, results);
         }
       }
     }, SEARCH_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, api, activeCatalog, project, searchKey, searching]);
+  }, [query, api, activeCatalog, project, searchKey, searching, paused]);
 
   const searchSessions = useCallback((repeats: number, delay: number) => {
     let cancelled = false;
-    const timer = setTimeout(async () => {
+    const run = async () => {
+      if (cancelled) return;
       let gap: SessionSearchGap | undefined;
       let sessions = NO_SESSIONS;
       try {
@@ -229,7 +236,14 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
         gap = "unavailable";
       }
       if (!cancelled) setFound({ key: searchKey, sessions, gap, repeats });
-    }, delay);
+    };
+    // Let a replaced or unmounted effect withdraw the first request before IPC
+    // without waiting for another event-loop turn.
+    if (delay === 0) {
+      queueMicrotask(() => { void run(); });
+      return () => { cancelled = true; };
+    }
+    const timer = setTimeout(run, delay);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [api, project, query, searchKey]);
 
@@ -238,6 +252,7 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
   const visibleAtRequest = useEffectEvent(() => sessionsVisible);
   const started = useRef(false);
   useEffect(() => {
+    if (paused) return;
     if (!searching) {
       started.current = false;
       return;
@@ -246,7 +261,7 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
     const first = !started.current && /^../su.test(query.trim());
     if (first) started.current = true;
     return searchSessions(0, first && visibleAtRequest() ? 0 : SEARCH_DEBOUNCE_MS);
-  }, [query, searching, searchSessions, requested]);
+  }, [query, searching, searchSessions, requested, paused]);
 
   useEffect(() => {
     if (!sessionsVisible || found?.key !== searchKey || found.gap === undefined || found.gap === "off") return;
@@ -259,22 +274,23 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, {
     setRequested((count) => count + 1);
   }, []);
 
-  const reset = useCallback(() => {
-    setQuery("");
-    setNoteResults([]);
-    setFound(undefined);
-  }, []);
-
-  // Conversations wait for the notes, so that a list never grows above one that is already being read.
-  const current = found?.key === searchKey && notesAnswered === searchKey ? found : undefined;
+  // A shared list can publish either answer without waiting for the other's debounce.
+  // Keep its order for this search, including while the reader focuses an early result.
+  const notes = notesAnswered?.key === searchKey ? notesAnswered : undefined;
+  const current = found?.key === searchKey && (unified || notes) ? found : undefined;
+  const showQuery = searching || paused;
+  const loadingCatalog = !active || loading;
   return {
-    query, setQuery, summaries, catalogRevision, noteCatalog, noteResults,
-    sessionResults: searching ? current?.sessions ?? NO_SESSIONS : sessionCatalog,
+    query, setQuery, summaries: active?.summaries, catalogRevision, noteCatalog,
+    noteResults: showQuery ? notes?.notes ?? NO_NOTES : noteCatalog,
+    sessionsFirst: !!unified && searching && (notes?.sessionsFirst ?? !!current?.sessions.length),
+    sessionResults: showQuery ? current?.sessions ?? NO_SESSIONS : active?.sessions ?? NO_SESSIONS,
     /** Why conversations have no answer yet. */
     sessionGap: searching ? current?.gap : undefined,
     /** Present once the search no longer repeats itself. */
     retrySessions: searching && current?.gap && current.gap !== "off" && current.repeats === REPEAT_DELAYS_MS.length ? retrySessions : undefined,
-    sessionsLoading: searching ? !current : loading,
-    loading, refresh, reset,
+    sessionsLoading: showQuery ? !current : loadingCatalog,
+    loading: showQuery ? (unified ? !notes : loading) : loadingCatalog,
+    refresh,
   };
 }

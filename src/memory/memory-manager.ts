@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import { isMissingPathError, PRIVATE_DIR_MODE } from "../lib/atomic-file.js";
+import { retryOnFileLock } from "../lib/transient-fs-lock-retry.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { AVE_HOME_TRUST_MANIFEST_NAME } from "../shared/windows-home-boundary.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIfAsync, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
@@ -78,6 +79,15 @@ function readHomeDocIfPresent(path: string, requireRegularFile = false): string 
 /** Every whole-file write of a home document is recorded in the trust manifest; a write over one pending review is refused. */
 function writeHomeDocSync(path: string, content: string): void {
   writeAveHomeInputFileSync(path, content, "utf-8");
+}
+
+/** The bound authority checks the home. Also re-admit the document itself after any lock delay:
+ * a newly untrusted document must not compare equal to an absent one. */
+function replaceHomeDoc(path: string, content: string, current: () => boolean = () => true): Promise<boolean> {
+  return replaceAveHomeAuthorityFileIfAsync(path, content, () => {
+    assertAveHomeInputWritable(path);
+    return current();
+  });
 }
 
 function readUtf8FileSnapshotIfPresent(path: string, maxBytes = Number.POSITIVE_INFINITY): FileSnapshot | null {
@@ -793,7 +803,7 @@ export class MemoryManager implements PromptMemorySource {
       this.writeNote(join(this.memoryDir, filename), storedContent);
       written = filename;
       // Keep generated overviews out of navigation indexes and ordinary memory selection.
-      this.removeMemoryIndexEntryLocked(filename, indexPath);
+      await this.removeMemoryIndexEntryLocked(filename, indexPath);
       result = {
         status: "updated",
         entry: this.entryFromMemoryMetadata(filename, input.title, visibleContent, metadata, now),
@@ -1075,9 +1085,9 @@ export class MemoryManager implements PromptMemorySource {
       this.writeNote(join(this.memoryDir, filename), storedContent);
       fileDigest = sha256Text(storedContent);
       if (metadata.scope.type === "global") {
-        this.updateMemoryIndexLocked(indexPath, filename, input.title, input.content);
+        await this.updateMemoryIndexLocked(indexPath, filename, input.title, input.content);
       } else {
-        this.removeMemoryIndexEntryLocked(filename, indexPath);
+        await this.removeMemoryIndexEntryLocked(filename, indexPath);
       }
       // Recorded under the same lock as the write, as a scrub is, so another process cannot slip a row in between.
       await this.history.record({
@@ -1191,9 +1201,9 @@ export class MemoryManager implements PromptMemorySource {
       this.writeNote(join(this.memoryDir, found.filename), storedContent);
       fileDigest = sha256Text(storedContent);
       if (metadata.scope.type === "global") {
-        this.updateMemoryIndexLocked(indexPath, found.filename, input.title, input.content);
+        await this.updateMemoryIndexLocked(indexPath, found.filename, input.title, input.content);
       } else {
-        this.removeMemoryIndexEntryLocked(found.filename, indexPath);
+        await this.removeMemoryIndexEntryLocked(found.filename, indexPath);
       }
       updated = this.entryFromMemoryMetadata(found.filename, input.title, visibleContent, metadata, new Date().toISOString());
       await this.history.record({
@@ -1275,7 +1285,7 @@ export class MemoryManager implements PromptMemorySource {
         retiredAt, reason, decidedBy: provenance.decidedBy, actor, ...(supersededBy ? { supersededBy } : {}),
       }, null, 2)}\n`, "utf-8");
       this.removeNote(source);
-      this.removeMemoryIndexEntryLocked(found.filename, indexPath);
+      await this.removeMemoryIndexEntryLocked(found.filename, indexPath);
       await this.history.record({
         memoryId: safeId,
         op: "retired",
@@ -1417,7 +1427,7 @@ export class MemoryManager implements PromptMemorySource {
       this.removeNote(join(this.memoryDir, RETIRED_MEMORY_DIR, retiredFile));
       unlinkIfPresent(join(this.memoryDir, RETIRED_MEMORY_DIR, `${retiredFile}.json`));
       const body = copy.visible.replace(/^#\s+[^\r\n]+(?:\r?\n)*/, "").trim();
-      if (copy.metadata.scope.type === "global") this.updateMemoryIndexLocked(indexPath, copy.originalFilename, copy.title, body);
+      if (copy.metadata.scope.type === "global") await this.updateMemoryIndexLocked(indexPath, copy.originalFilename, copy.title, body);
       restored = { ...copy.entry, filename: copy.originalFilename };
       await this.history.record({
         memoryId: id,
@@ -1495,7 +1505,7 @@ export class MemoryManager implements PromptMemorySource {
   async updateMemoryIndex(content: string): Promise<void> {
     const targetPath = join(this.memoryDir, "MEMORY.md");
     await withAveHomeAuthorityLock(targetPath, async () => {
-      writeHomeDocSync(targetPath, content);
+      await replaceHomeDoc(targetPath, content);
     });
     this.memoryIndex = this.readMemoryIndex();
   }
@@ -1504,10 +1514,8 @@ export class MemoryManager implements PromptMemorySource {
     const targetPath = join(this.memoryDir, "MEMORY.md");
     let didUpdate = false;
     await withAveHomeAuthorityLock(targetPath, async () => {
-      const current = readHomeDocIfPresent(targetPath) ?? "";
-      if (current !== expectedContent) return;
-      writeHomeDocSync(targetPath, nextContent);
-      didUpdate = true;
+      const current = () => (readHomeDocIfPresent(targetPath) ?? "") === expectedContent;
+      if (current()) didUpdate = await replaceHomeDoc(targetPath, nextContent, current);
     });
     this.memoryIndex = this.readMemoryIndex();
     return didUpdate;
@@ -1516,8 +1524,8 @@ export class MemoryManager implements PromptMemorySource {
   async updateMemoryIndexSections(sections: MemoryIndexSectionsPatch): Promise<void> {
     const targetPath = join(this.memoryDir, "MEMORY.md");
     await withAveHomeAuthorityLock(targetPath, async () => {
-      const current = readHomeDocIfPresent(targetPath) ?? getDefaultMemoryIndex();
-      writeHomeDocSync(targetPath, this.patchMemoryIndexSections(current, sections));
+      const current = readHomeDocIfPresent(targetPath);
+      await this.replaceIndexLocked(targetPath, current, this.patchMemoryIndexSections(current ?? getDefaultMemoryIndex(), sections));
     });
     this.memoryIndex = this.readMemoryIndex();
   }
@@ -1561,7 +1569,7 @@ export class MemoryManager implements PromptMemorySource {
       // Deleting removes the text the history kept; if that cannot be done the memory stays and the delete fails.
       if (deletedId) await this.history.scrub(deletedId);
       this.removeNote(path);
-      this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
+      await this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
       // Legacy notes have no id, and the id is a memory's identity, so only managed deletions are recorded.
       if (deletedId) await this.history.record({ memoryId: deletedId, op: "deleted", actor });
     });
@@ -1604,9 +1612,9 @@ export class MemoryManager implements PromptMemorySource {
       }
       this.writeNote(path, priorContent);
       if (metadata.scope.type === "global") {
-        this.updateMemoryIndexLocked(indexPath, safeFilename, title, body);
+        await this.updateMemoryIndexLocked(indexPath, safeFilename, title, body);
       } else {
-        this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
+        await this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
       }
       await this.history.record({
         memoryId: metadata.id,
@@ -1644,7 +1652,7 @@ export class MemoryManager implements PromptMemorySource {
       deletedId = parsed.metadata.id;
       await this.history.scrub(deletedId);
       this.removeNote(path);
-      this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
+      await this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
       await this.history.record({ memoryId: deletedId, op: "deleted", actor });
       outcome = "deleted";
     });
@@ -1681,7 +1689,7 @@ export class MemoryManager implements PromptMemorySource {
       let indexed = false;
       try {
         if (metadata.scope.type === "global") {
-          this.updateMemoryIndexLocked(indexPath, safeFilename, title, body);
+          await this.updateMemoryIndexLocked(indexPath, safeFilename, title, body);
           indexed = true;
         }
         await this.history.record({
@@ -1694,7 +1702,7 @@ export class MemoryManager implements PromptMemorySource {
         // Put the disk back in its deleted state, so the undo the caller keeps for a retry finds the file name free again.
         if (indexed) {
           try {
-            this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
+            await this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
           } catch (indexError) {
             log.warn("restoreDeletedMemory: index entry could not be rolled back: %s", (indexError as Error).message);
           }
@@ -1765,7 +1773,7 @@ export class MemoryManager implements PromptMemorySource {
     const targetPath = join(this.aveDir, name);
     let didWrite = false;
     await withAveHomeAuthorityLock(targetPath, async () => {
-      didWrite = await replaceAveHomeAuthorityFileIfAsync(
+      didWrite = await replaceHomeDoc(
         targetPath,
         nextContent,
         () => (readHomeDocIfPresent(targetPath) ?? "") === expectedContent,
@@ -1777,7 +1785,7 @@ export class MemoryManager implements PromptMemorySource {
   async updateUserPreferences(content: string): Promise<void> {
     const targetPath = join(this.aveDir, "user-preferences.md");
     await withAveHomeAuthorityLock(targetPath, async () => {
-      writeHomeDocSync(targetPath, content);
+      await replaceHomeDoc(targetPath, content);
     });
     this.userPreferences = content;
   }
@@ -2456,11 +2464,18 @@ export class MemoryManager implements PromptMemorySource {
     log.warn(`${legacyName}/ exists alongside ${currentName}/; moved non-conflicting entries into ${currentName}/`);
   }
 
-  private updateMemoryIndexLocked(targetPath: string, filename: string, title: string, content: string): void {
+  private async replaceIndexLocked(path: string, previous: string | null, next: string): Promise<void> {
+    if (!await replaceHomeDoc(path, next, () => readHomeDocIfPresent(path) === previous)) {
+      throw new Error("Memory index changed during update");
+    }
+  }
+
+  private async updateMemoryIndexLocked(targetPath: string, filename: string, title: string, content: string): Promise<void> {
     const safeTitle = title.replace(/[\r\n\[\]]/g, " ").trim() || filename.replace(".md", "");
     const excerpt = content.replace(/\s+/g, " ").trim().slice(0, 140);
     const line = `- [${safeTitle}](./${filename}) — ${excerpt}`;
-    const existing = readHomeDocIfPresent(targetPath) ?? getDefaultMemoryIndex();
+    const previous = readHomeDocIfPresent(targetPath);
+    const existing = previous ?? getDefaultMemoryIndex();
     const lines = existing.split(/\r?\n/);
     const linkNeedle = `](./${filename})`;
     const idx = lines.findIndex((l) => l.includes(linkNeedle));
@@ -2472,7 +2487,7 @@ export class MemoryManager implements PromptMemorySource {
       }
       lines.push(line);
     }
-    writeHomeDocSync(targetPath, lines.join("\n").replace(/\n{4,}/g, "\n\n\n"));
+    await this.replaceIndexLocked(targetPath, previous, lines.join("\n").replace(/\n{4,}/g, "\n\n\n"));
   }
 
   private patchMemoryIndexSections(markdown: string, sections: MemoryIndexSectionsPatch): string {
@@ -2533,7 +2548,7 @@ export class MemoryManager implements PromptMemorySource {
     return this.isMemoryIndexFilename(filename) ? "memory-entry.md" : filename;
   }
 
-  private removeMemoryIndexEntryLocked(filename: string, targetPath: string): void {
+  private async removeMemoryIndexEntryLocked(filename: string, targetPath: string): Promise<void> {
     const existing = readHomeDocIfPresent(targetPath);
     if (existing === null) {
       this.memoryIndex = "";
@@ -2541,7 +2556,7 @@ export class MemoryManager implements PromptMemorySource {
     }
     const linkNeedle = `](./${filename})`;
     const lines = existing.split(/\r?\n/).filter((line) => !line.includes(linkNeedle));
-    writeHomeDocSync(targetPath, lines.join("\n"));
+    await this.replaceIndexLocked(targetPath, existing, lines.join("\n"));
   }
 
   private validateDeletableMemoryFilename(filename: string): string {
@@ -2617,7 +2632,7 @@ export class MemoryManager implements PromptMemorySource {
         if (!snapshot || snapshot.tooLarge || !this.isHeldOutNote(path, snapshot.content)) continue;
         if (this.historyVouchesFor(snapshot.content, newest, unsure)) vouched.push({ path, content: snapshot.content });
       }
-      const readmitted = completeAveHomeMemoryNoteReadmissionSync(vouched);
+      const readmitted = await retryOnFileLock(async () => completeAveHomeMemoryNoteReadmissionSync(vouched));
       result = { readmitted, heldOut: this.listHeldOutMemoryNotes() };
     });
     // Re-admitted notes keep their bytes, so the retrieval index re-reads every note to pick them up.

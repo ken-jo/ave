@@ -21,9 +21,13 @@ function report(kind: number, pid: number, code: number): Buffer {
 
 it.runIf(process.platform === "win32").each(["current", "revoked"] as const)("spends a %s decision only at the AVJC boundary", async state => {
   let saved: unknown;
-  const trust = new WindowsExtensionTrust({ read: () => saved, write: value => { saved = value; } });
+  const trust = new WindowsExtensionTrust({ read: () => saved, write: (value, current, committed) => {
+    if (!current()) throw new Error("stale");
+    saved = value;
+    committed();
+  } });
   const identity = "a".repeat(64);
-  if (state === "revoked") trust.remember(identity, () => true);
+  if (state === "revoked") await trust.remember(identity, () => true);
   setExtensionStartAsker({ ask: async rows => new Map(rows.map(row => [row.key, "trust-definition"])), notify: () => {} });
   const authorization = await authorizeTrustedWindowsStart({
     start: {
@@ -64,12 +68,13 @@ it.runIf(process.platform === "win32").each(["current", "revoked"] as const)("sp
     const launched = await startWindowsExtensionJob({
       image: "C:/fixture/server.exe", cwd: "C:/fixture", args: [], environment: {},
       signal: new AbortController().signal, assertCreate, attempt,
+      ...(authorization.remember ? { remember: authorization.remember } : {}),
       beforeCreate: async () => {
         expect(authorization.isCurrent()).toBe(true);
         expect(trust.revision(identity) !== undefined).toBe(state === "revoked");
         expect(events).toEqual([]);
         events.push("ready");
-        if (state === "revoked") expect(trust.revoke(identity)).toBe(true);
+        if (state === "revoked") expect(await trust.revoke(identity)).toBe(true);
       },
     }).then(async job => {
       await job.stop();

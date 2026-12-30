@@ -111,7 +111,7 @@ async function createOffice({ authorizer, canRun = true }: { readonly authorizer
 
 /** The computer that hands work over, with everything it puts on the wire. */
 function createLaptop(kept = new Map<string, string>()) {
-  const secrets: SecretStore = { read: (key) => kept.get(key) ?? null, write: (key, value) => { kept.set(key, value); } };
+  const secrets: SecretStore = { read: (key) => kept.get(key) ?? null, write: async (key, value, validate, committed) => { validate?.(); kept.set(key, value); committed?.(); } };
   const wire: Array<{ readonly action: string; readonly sent: Buffer; readonly status: number; readonly answer: Buffer }> = [];
   const net = { pretendRefusal: false, offset: 0 };
   const post = async (action: string, body: Buffer, hostname = address.office) => {
@@ -267,7 +267,7 @@ describe("jobs over the tunnel", () => {
     expect(ngrok?.folders).toContainEqual({ id: reports.id, name: "reports" });
     expect(incoming).toEqual([{ id, way: "ngrok", name: "laptop", lastUsedAt: expect.any(Number), isNew: true, use: null, folders: expect.arrayContaining(folders) }]);
     expect(work).toEqual([{ computerId: id, way: "ngrok", folders: expect.arrayContaining(folders) }]);
-    expect(office.tunnel.noticed(id)).toBe(true);
+    expect(await office.tunnel.noticed(id)).toBe(true);
     expect((await office.snapshot()).incoming).toMatchObject([{ id, isNew: false }]);
     await expect(office.endWork(id)).resolves.toBe(true);
     await expect(office.snapshot()).resolves.toMatchObject({ incoming: [], work: [] });

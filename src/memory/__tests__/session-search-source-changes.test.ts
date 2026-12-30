@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
@@ -105,11 +105,14 @@ describe("conversation search while conversations change", () => {
     return { repository, aveDir, marker: join(aveDir, "sessions", ".search-repair.json") };
   }
 
-  function holdRename() {
+  function holdRename(marker = false) {
     const entered = deferred<string>();
     const release = deferred<void>();
     const replace = atomic.replaceUtf8FileAtomicIf;
-    vi.spyOn(atomic, "replaceUtf8FileAtomicIf").mockImplementationOnce(async (path, body, canCommit, ...options) => {
+    let held = false;
+    vi.spyOn(atomic, "replaceUtf8FileAtomicIf").mockImplementation(async (path, body, canCommit, ...options) => {
+      if (held || path.endsWith(".search-repair.json") !== marker) return replace(path, body, canCommit, ...options);
+      held = true;
       expect(canCommit()).toBe(true);
       entered.resolve(path);
       await release.promise;
@@ -117,6 +120,53 @@ describe("conversation search while conversations change", () => {
     });
     return { entered: entered.promise, release: () => release.resolve() };
   }
+
+  it("shares a pending repair marker and keeps source writes and search behind it", async () => {
+    const { repository, marker } = await indexed();
+    const lock = holdRename(true);
+    const first = repository.saveSession(ID, [NEXT]);
+    expect(await lock.entered).toBe(marker);
+    const second = repository.saveSession(OTHER, [NEXT]);
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(existsSync(marker)).toBe(false);
+      expect(repository.hasSessionTranscript(OTHER)).toBe(false);
+      expect(await repository.searchSessionsWithCurrentPolicy("needle")).toEqual(BUSY);
+    } finally {
+      lock.release();
+    }
+    await Promise.all([first, second]);
+    await repository.searchIndexIdle();
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(2);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("fails before source mutation on a refused marker and allows a fresh write", async () => {
+    const { repository, marker } = await indexed();
+    vi.spyOn(atomic, "replaceUtf8FileAtomicIf").mockResolvedValueOnce(false);
+    await expect(repository.saveSession(OTHER, [NEXT])).rejects.toThrow("search repair marker");
+    expect(repository.hasSessionTranscript(OTHER)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+    await repository.saveSession(OTHER, [NEXT]);
+    await repository.searchIndexIdle();
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+  });
+
+  it("does not retire a replacement journal after waiting for the repair marker", async () => {
+    const { repository, aveDir } = await indexed();
+    const path = journal.turnInflightPath(join(aveDir, "sessions"), ID);
+    await journal.writeTurnInflightRecord(path, { v: 1, startedAt: 1000 });
+    const lock = holdRename(true);
+    const pending = repository.clearTurnJournal(ID);
+    await lock.entered;
+    try {
+      await journal.writeTurnInflightRecord(path, { v: 1, startedAt: 2000, partial: PARTIAL });
+    } finally {
+      lock.release();
+    }
+    await pending;
+    expect(journal.parseTurnInflightRecord(readFileSync(path, "utf8"))?.startedAt).toBe(2000);
+  });
 
   it("keeps search busy and detaches a new sidecar when its project is removed and re-added during a retry", async () => {
     const { repository } = await indexed();
@@ -371,7 +421,7 @@ describe("conversation search while conversations change", () => {
       const { repository, marker, rebuild } = await watched(streaming);
       repository.endTurnJournal(ID);
       expect(await repository.searchSessionsWithCurrentPolicy("half an answer")).toHaveLength(1);
-      repository.clearTurnJournal(ID);
+      await repository.clearTurnJournal(ID);
       expect(await repository.searchSessionsWithCurrentPolicy("half an answer")).toEqual([]);
       expect(rebuild).not.toHaveBeenCalled();
       expect(existsSync(marker)).toBe(false);

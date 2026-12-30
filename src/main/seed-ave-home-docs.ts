@@ -5,6 +5,7 @@ import {
 } from "node:fs";
 import { basename, join, dirname, parse as parsePath } from "node:path";
 import { setImmediate as yieldToHost } from "node:timers/promises";
+import { retryOnFileLock } from "../lib/transient-fs-lock-retry.js";
 import { fileURLToPath } from "node:url";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
 import { getAveAppVersion } from "../shared/app-version.js";
@@ -124,9 +125,7 @@ export async function seedAveHomeDocs(): Promise<SeededAveHomeDocs> {
   // Finish each trust batch before giving the host a turn. Never suspend an atomic write.
   for (const subdir of ["agents", ...UPGRADE_MARKER_DOC_DIRS]) {
     const before = result.seeded.length + result.upgraded.length;
-    batchAveHomeInputWritesSync(() => {
-      seedDir(home, subdir, result, { upgradePolicy: subdir === "agents" ? "seed-only" : "marker" });
-    });
+    await seedDir(home, subdir, result, { upgradePolicy: subdir === "agents" ? "seed-only" : "marker" });
     if (result.seeded.length + result.upgraded.length > before) await yieldToHost();
   }
   return result;
@@ -228,7 +227,7 @@ function seedOne(
       result.seeded.push(filename);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") return;
-      console.warn(`[seed-ave-home-docs] failed to seed ${filename}:`, err);
+      throw err;
     }
     return;
   }
@@ -259,11 +258,11 @@ function seedOne(
     const offerTarget = markerPaths.includes(upgradeTarget)
       ? join(home, `${filename}.new.${new Date().toISOString().replace(/[:.]/g, "-")}`)
       : upgradeTarget;
-    writeAveHomeInputFileSync(offerTarget, packagedBuf, { mode: 0o600 });
+    writeAveHomeInputFileSync(offerTarget, packagedBuf, { flag: "wx", mode: 0o600 });
     enforceUserFileMode(offerTarget);
     result.upgraded.push(filename);
   } catch (err) {
-    console.warn(`[seed-ave-home-docs] failed to compare ${filename}:`, err);
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
   }
 }
 
@@ -279,12 +278,12 @@ function enforceUserFileMode(target: string): void {
 
 // Seed every `*.md` file from a packaged resource subdirectory into the matching `~/.ave/<subdir>/` location. The caller chooses whether existing
 // divergent user files get a non-clobbering `.new` marker or stay seed-only.
-function seedDir(
+async function seedDir(
   home: string,
   subdir: string,
   result: { seeded: string[]; upgraded: string[] },
   options: SeedOneOptions,
-): void {
+): Promise<void> {
   const packagedDir = resolvePackagedResource(subdir);
   if (packagedDir === null) {
     // No packaged templates for this subdir — fine for early dev tree, just skip.
@@ -307,9 +306,22 @@ function seedDir(
     return;
   }
 
-  for (const entry of entries) {
-    if (!entry.toLowerCase().endsWith(".md")) continue;
-    seedOne(home, join(subdir, entry), join(packagedDir, entry), result, options);
+  // Leave the synchronous batch before sleeping. Recheck only the interrupted file,
+  // without replaying completed seeds or replacing a user's newly installed copy.
+  let index = 0;
+  while (index < entries.length) {
+    try {
+      await retryOnFileLock(async () => batchAveHomeInputWritesSync(() => {
+        for (; index < entries.length; index++) {
+          const entry = entries[index];
+          if (!entry.toLowerCase().endsWith(".md")) continue;
+          seedOne(home, join(subdir, entry), join(packagedDir, entry), result, options);
+        }
+      }));
+    } catch (error) {
+      console.warn(`[seed-ave-home-docs] failed to seed ${join(subdir, entries[index])}:`, error);
+      index++;
+    }
   }
 }
 

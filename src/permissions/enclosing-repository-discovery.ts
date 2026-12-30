@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { dirname, isAbsolute, join, normalize, parse, relative, resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -8,7 +9,8 @@ import { tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { policyHomeAnchors } from "../shared/policy-home.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/shell-native-path.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { admitWindowsReparse, readWindowsDacls, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
+import { windowsHandleMetadata } from "../shared/verified-file-identity.js";
+import { admitWindowsReparse, readWindowsBootDacls, readWindowsDacls, windowsObjectKey, windowsPathKey, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
 import { enclosingGitMetadataRows, type EnclosingGitMetadataRows } from "./enclosing-repository-policy.js";
 import { readWorktreeGitfile, validateLinkedWorktreeGitdir } from "./linked-worktree-gitdir.js";
 
@@ -56,12 +58,22 @@ function requireDirectory(path: string): void {
   if (inspect(path)?.isDirectory() !== true) throw new Error("Repository directory is unavailable");
 }
 
-function ownerObservation(paths: readonly string[]): string {
+function ownerObservation(paths: readonly string[], inventory?: readonly WindowsDaclFacts[]): string {
   if (process.platform === "win32") {
-    const rows = readWindowsDacls(paths);
+    const rows = inventory ?? readWindowsDacls(paths);
     if (rows.length !== paths.length || rows.some((row, i) => row.exists !== true || admitWindowsReparse(row, "evidence") !== true
       || !row.canonical || windowsPathKey(row.canonical) !== windowsPathKey(paths[i] ?? "") || row.dacl?.owner !== row.currentUserSid)) {
       throw new Error("Repository owner could not be verified");
+    }
+    // Only the first observation can yield. Bind each returned owner to the current ordinary object
+    // and change time before Git sees the layout. Every later check reads the DACL synchronously.
+    if (inventory) for (const [i, path] of paths.entries()) {
+      const row = rows[i];
+      const current = windowsHandleMetadata(path, true);
+      if (!row?.changeTime || !current || (current.attributes & 0x400) !== 0
+        || current.changeTime !== row.changeTime || windowsObjectKey(current) !== windowsObjectKey(row)) {
+        throw new Error("Repository owner changed during discovery");
+      }
     }
     return JSON.stringify(rows.map(row => [row.currentUserSid, windowsObjectKey(row)]));
   }
@@ -204,9 +216,10 @@ export async function discoverEnclosingRepository(
     const config = join(common, "config");
     const worktreeConfigs = [...new Set([join(common, "config.worktree"), join(gitdir, "config.worktree")])];
     const routingFiles = [...new Set([config, ...worktreeConfigs, ...routingEntries])];
-    const observe = () => withLocalityDecision(() => {
+    const observe = (inventory?: readonly WindowsDaclFacts[]) => withLocalityDecision(() => {
+      if (inventory && !isDeepStrictEqual(nearestLayout(project, cwd), layout)) throw new Error("Repository layout changed during discovery");
       if (discoveryEntries.some(path => inspect(path, true) !== undefined)) throw new Error("Repository discovery changed");
-      return JSON.stringify([ownerObservation(ownerPaths), routingFiles.map(path => {
+      return JSON.stringify([ownerObservation(ownerPaths, inventory), routingFiles.map(path => {
         const stat = inspect(path, true);
         if (stat === undefined) return null;
         if (path === marker && !markerFile && stat.isDirectory()) return [String(stat.dev), String(stat.ino)];
@@ -214,7 +227,10 @@ export async function discoverEnclosingRepository(
         return [String(stat.dev), String(stat.ino), String(stat.ctimeNs), String(stat.size)];
       })]);
     });
-    const initial = observe();
+    const inventory = process.platform === "win32" ? await readWindowsBootDacls(ownerPaths, { signal }) : undefined;
+    if (signal?.aborted) return refuse("Launch cancelled");
+    if (!readEnabled()) return refuse("Enclosing repository setting is off");
+    const initial = observe(inventory);
     if (markerFile && withLocalityDecision(() => {
       if (pathKey(readWorktreeGitfile(root)) !== pathKey(gitdir)) return true;
       if (submodule !== undefined) return false;

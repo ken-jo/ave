@@ -187,18 +187,18 @@ export function createPlatformBridgeInboundGateway(
   );
   const outcomeUnknownKeys = new Set<string>();
 
-  const settle = (keyDigest: string): void => {
+  const settle = async (keyDigest: string): Promise<void> => {
     try {
-      options.receiptStore.settle({ keyDigest, ownerId });
+      await options.receiptStore.settle({ keyDigest, ownerId });
     } catch {
       outcomeUnknownKeys.add(keyDigest);
       report(options.log, "platform bridge receipt settlement failed; inbound replay is blocked");
     }
   };
 
-  const releaseReservation = (keyDigest: string): boolean => {
+  const releaseReservation = async (keyDigest: string): Promise<boolean> => {
     try {
-      options.receiptStore.releaseReserved({ keyDigest, ownerId });
+      await options.receiptStore.releaseReserved({ keyDigest, ownerId });
       return true;
     } catch {
       outcomeUnknownKeys.add(keyDigest);
@@ -253,13 +253,14 @@ export function createPlatformBridgeInboundGateway(
       const keyDigest = receiptKeyDigest(envelope, authorization.actorDigest);
       let reservation;
       try {
-        reservation = options.receiptStore.reserve({
+        reservation = await options.receiptStore.reserve({
           keyDigest,
           intentDigest: intentDigest(envelope),
           conversationDigest: authorization.conversationDigest,
           ownerId,
-        });
+        }, () => isAuthorizationCurrent(authorization));
       } catch {
+        if (!isAuthorizationCurrent(authorization)) return "authorization-revoked";
         report(options.log, "platform bridge receipt reserve failed; inbound command was not submitted");
         return "receipt-unavailable";
       }
@@ -286,9 +287,9 @@ export function createPlatformBridgeInboundGateway(
         return "receipt-unavailable";
       }
 
-      // Pairing can be revoked while a synchronous durable write is in progress. Release rather than leave an unactioned delivery blocked.
+      // Pairing can be revoked while a durable write is in progress. Release rather than leave an unactioned delivery blocked.
       if (!isAuthorizationCurrent(authorization)) {
-        return releaseReservation(keyDigest)
+        return await releaseReservation(keyDigest)
           ? "authorization-revoked"
           : "command-outcome-unknown";
       }
@@ -296,7 +297,7 @@ export function createPlatformBridgeInboundGateway(
       // Idempotency intentionally precedes this in-memory budget: a retry of an already-admitted delivery remains a stable duplicate even after the pair
       // reaches its cap. A rejected new delivery never occupies a durable receipt, so it can be retried after the window recovers.
       if (!inboundRateLimiter.accept(inboundRateLimitKeyDigest(authorization))) {
-        return releaseReservation(keyDigest)
+        return await releaseReservation(keyDigest)
           ? "rate-limited"
           : "command-outcome-unknown";
       }
@@ -315,7 +316,7 @@ export function createPlatformBridgeInboundGateway(
         return "command-outcome-unknown";
       }
       if (submission === null) {
-        return releaseReservation(keyDigest)
+        return await releaseReservation(keyDigest)
           ? "streaming-active"
           : "command-outcome-unknown";
       }

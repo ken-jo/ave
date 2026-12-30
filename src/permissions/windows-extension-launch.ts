@@ -30,8 +30,8 @@ interface WindowsExtensionDesktop {
 
 let desktop: WindowsExtensionDesktop | undefined;
 const trust = new WindowsExtensionTrust();
-export function revokeWindowsExtensionTrust(): void {
-  trust.revokeAll();
+export function revokeWindowsExtensionTrust(): Promise<void> {
+  return trust.revokeAll();
 }
 
 export function configureWindowsExtensionDesktop(value: WindowsExtensionDesktop): void {
@@ -279,6 +279,15 @@ async function startTrustedWindowsExtension<T>(
         return { route: "mxc", process: await adapter.mxc({ assertDefinitionCurrent }) };
       }
       let absence: Awaited<ReturnType<typeof WINDOWS_BACKEND_EVIDENCE.container.refresh>>;
+      const assertReady = () => {
+        assertDefinitionCurrent();
+        if (cause.kind === "unsupported-isolation-backend"
+          && (!windowsExtensionPlatformCandidate() || absence?.state !== "absent" || absence.platformIncompatibility !== cause.code
+            || !WINDOWS_BACKEND_EVIDENCE.container.isCurrent(absence))) throw refusal();
+        assertManagedChildProcessAdmissionOpen(startKey);
+        if (limitation && !windowsExtensionBackendAllowsHost(true)) throw ineligible();
+      };
+      const remember = permit.remember;
       const launched = await startWindowsExtensionJob({
         signal, attempt,
         ...(input.signal ? { lifetimeSignal: input.signal } : {}),
@@ -287,13 +296,15 @@ async function startTrustedWindowsExtension<T>(
           if (attempt.needsHandoff("host")) await attempt.handoff("host");
           if (cause.kind === "unsupported-isolation-backend") absence = await WINDOWS_BACKEND_EVIDENCE.container.refresh();
         },
+        ...(remember ? {
+          remember: (assertJobReady: () => void, create: () => void) => remember(() => {
+            assertJobReady();
+            attempt.assertPrepare("host");
+            assertReady();
+          }, create),
+        } : {}),
         assertCreate: () => {
-          assertDefinitionCurrent();
-          if (cause.kind === "unsupported-isolation-backend"
-            && (!windowsExtensionPlatformCandidate() || absence?.state !== "absent" || absence.platformIncompatibility !== cause.code
-              || !WINDOWS_BACKEND_EVIDENCE.container.isCurrent(absence))) throw refusal();
-          assertManagedChildProcessAdmissionOpen(startKey);
-          if (limitation && !windowsExtensionBackendAllowsHost(true)) throw ineligible();
+          assertReady();
           if (!permit.spend()) throw refusal();
         },
       });

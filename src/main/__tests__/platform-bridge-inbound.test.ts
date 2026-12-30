@@ -231,8 +231,8 @@ describe("PlatformBridgeInboundGateway", () => {
     scratchDirectories.push(directory);
     const backingStore = new TailnetControllerReceiptStore({ filePath: join(directory, "receipts.json") });
     const receiptStore = {
-      reserve: (input: Parameters<TailnetControllerReceiptStore["reserve"]>[0]) => {
-        const reserved = backingStore.reserve(input);
+      reserve: async (input: Parameters<TailnetControllerReceiptStore["reserve"]>[0]) => {
+        const reserved = await backingStore.reserve(input);
         current = false;
         return reserved;
       },
@@ -250,7 +250,7 @@ describe("PlatformBridgeInboundGateway", () => {
 
     await expect(gateway.handleWebhook(request())).resolves.toBe("authorization-revoked");
     expect(submit).not.toHaveBeenCalled();
-    expect(backingStore.reserve({
+    expect(await backingStore.reserve({
       keyDigest: "c".repeat(64),
       intentDigest: "d".repeat(64),
       conversationDigest: "e".repeat(64),

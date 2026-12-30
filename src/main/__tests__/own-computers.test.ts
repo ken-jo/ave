@@ -74,7 +74,7 @@ function tailnet() {
       const nodeId = `n${name}CNTRL`;
       nodes.set(nodeId, { ID: nodeId, UserID: 1, DNSName: `${name}.example.ts.net.`, OS: "macOS", Online: true });
       const saved = new Map<string, string>();
-      const secrets: SecretStore = { read: (key) => saved.get(key) ?? null, write: (key, value) => { saved.set(key, value); } };
+      const secrets: SecretStore = { read: (key) => saved.get(key) ?? null, write: async (key, value) => { saved.set(key, value); } };
       const namespace = openFeatureNamespace("tailnet-sharing", root, { role: "authority" });
       const account = { login: OWNER };
       const runtime = await createTailnetPairedSharingRuntime({

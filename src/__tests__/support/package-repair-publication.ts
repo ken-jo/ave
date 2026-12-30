@@ -244,9 +244,13 @@ export function registerPackageRepairPublication(cases: readonly RepairCase[]): 
     });
     const replace = authorityFiles.replaceAveHomeAuthorityFileIf;
     const syncWriter = vi.spyOn(authorityFiles, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
-      if (cut === "selector-refusal" && args[0] === settingsPath || cut === "protected-key-add" && args[0] === recordPath) return false;
+      return cut === "protected-key-add" && args[0] === recordPath ? false : replace(...args);
+    });
+    const replaceAsync = authorityFiles.replaceAveHomeAuthorityFileIfAsync;
+    const selectorWriter = vi.spyOn(authorityFiles, "replaceAveHomeAuthorityFileIfAsync").mockImplementation(async (...args) => {
+      if (cut === "selector-refusal" && args[0] === settingsPath) return false;
       if (cut === "selector-precondition" && args[0] === settingsPath) args[2] = () => false;
-      const result = replace(...args);
+      const result = await replaceAsync(...args);
       if (result && cut === "selector-directory-refusal" && args[0] === settingsPath) throw committedDirectorySyncError(new Error(STAGE_FAILURE));
       return result;
     });
@@ -275,6 +279,7 @@ export function registerPackageRepairPublication(cases: readonly RepairCase[]): 
       writer.mockRestore();
       openFile.mockRestore();
       syncWriter.mockRestore();
+      selectorWriter.mockRestore();
       resume.resolve();
       if (flushing) await attempt;
     }

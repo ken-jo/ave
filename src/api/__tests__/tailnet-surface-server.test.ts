@@ -1213,7 +1213,7 @@ describe("Tailnet observer HTTP boundary", () => {
       input: "do not replay this command",
     };
     const actorId = PAIRED_ACTOR_ID;
-    expect(receiptStore.reserve({
+    expect(await receiptStore.reserve({
       keyDigest: sha256(`${actorId}\u0000${command.id}`),
       intentDigest: sha256(JSON.stringify({ type: command.type, input: command.input, attachmentIds: [] })),
       conversationDigest: sha256(CONVERSATION_ID),

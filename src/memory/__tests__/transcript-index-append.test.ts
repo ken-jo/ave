@@ -47,7 +47,7 @@ it("extends durable history through live partial updates and journal retirement"
     expect((await readTurns(final, { kind: "latest" })).messages).toEqual(rows);
   } finally {
     sessions.endTurnJournal(SESSION_ID);
-    sessions.clearTurnJournal(SESSION_ID);
+    await sessions.clearTurnJournal(SESSION_ID);
   }
   expect(await build()).toMatchObject({ generation: idle.generation, commit: idle.commit + 2 });
 });

@@ -251,9 +251,10 @@ async function mockMxcStart<T extends { release(): Promise<void> }, S extends Mo
 async function mockHostStart(input: Parameters<typeof startWindowsExtensionJob>[0]) {
   const attempt = input.attempt;
   const exited = deferred<MockExit>();
-  const authorizeCreate = () => attempt.commitCreate({
+  const commit = () => attempt.commitCreate({
     route: "host", create: () => {}, authorize: input.assertCreate, bindExit: () => exited.promise,
   });
+  const authorizeCreate = () => input.remember ? input.remember(() => {}, commit) : commit();
   try {
     let beforeCreate: Promise<void> | undefined;
     const prepare = () => beforeCreate ??= Promise.resolve(input.beforeCreate?.());
@@ -301,7 +302,11 @@ vi.mock("../windows-extension-trust.js", async (original) => {
       constructor() {
         super({
           read: () => ({ version: 1, receipts: Object.fromEntries(runtime.revisions) }),
-          write: ({ receipts }) => { runtime.revisions = new Map(Object.entries(receipts)); },
+          write: ({ receipts }, current, committed) => {
+            if (!current()) throw new Error("stale");
+            runtime.revisions = new Map(Object.entries(receipts));
+            committed();
+          },
         });
       }
     },
@@ -353,7 +358,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     command = join(cwd, "target.exe");
     writeFileSync(command, "first image");
     desktopSurface = owner;
-    configureWindowsExtensionDesktop({ secrets: async () => ({ read: () => null, write: () => {} }),
+    configureWindowsExtensionDesktop({ secrets: async () => ({ read: () => null, write: async () => {} }),
       surface: () => desktopSurface });
     signal = new AbortController();
     runtime.ready = false;
@@ -524,7 +529,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       .mockImplementationOnce(async ([request]) => new Map([[approvalKey(request), "no"]]));
     setExtensionStartAsker({ ask, notify: () => {} });
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-      admission.assertCreate();
+      await admission.assertCreate();
       throw new Error("Fixture completed authorization");
     });
 
@@ -549,7 +554,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       .mockImplementationOnce(async ([request]) => new Map([[approvalKey(request), "no"]]));
     setExtensionStartAsker({ ask, notify: () => {} });
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-      admission.assertCreate();
+      await admission.assertCreate();
       throw new Error("Fixture completed authorization");
     });
 
@@ -578,7 +583,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       .mockImplementationOnce(async ([request]) => new Map([[approvalKey(request), "no"]]));
     setExtensionStartAsker({ ask, notify: () => {} });
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-      admission.assertCreate();
+      await admission.assertCreate();
       throw new Error("Fixture completed authorization");
     });
 
@@ -1219,8 +1224,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       new Map([[approvalKey(request), "trust-definition"]]));
     setExtensionStartAsker({ ask, notify: () => {} });
     const create = vi.fn();
-    const allow = ({ assertCreate, cwd: workingDirectory, args }: Parameters<typeof startWindowsExtensionJob>[0]) => {
-      assertCreate();
+    const allow = async ({ assertCreate, cwd: workingDirectory, args }: Parameters<typeof startWindowsExtensionJob>[0]) => {
+      await assertCreate();
       create();
       const fixture = hostJobFixture();
       fixture.job.stdout.end(execFileSync(process.execPath, [...args], { cwd: workingDirectory, encoding: "utf8" }));
@@ -1843,7 +1848,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       .mockImplementation(async ([request]) => new Map([[approvalKey(request), "no"]]));
     setExtensionStartAsker({ ask, notify: () => {} });
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-      admission.assertCreate();
+      await admission.assertCreate();
       throw new Error("Fixture completed authorization");
     });
 
@@ -1899,7 +1904,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       answer("trust-definition", asked);
       runtime.spawn.mockImplementation(async ({ assertCreate }: { assertCreate(): void }) => {
         lose();
-        assertCreate();
+        await assertCreate();
         create();
         throw new Error("Fixture reached create");
       });
@@ -2167,7 +2172,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     setExtensionStartAsker({ ask, notify: () => {} });
     const create = vi.fn();
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-      admission.assertCreate();
+      await admission.assertCreate();
       create();
       throw new Error("Fixture reached create");
     });

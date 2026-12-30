@@ -467,7 +467,9 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
 
   // Tool-derived local paths have no authorized OS-open channel; offer system-open only for web items.
   const activityUrls = activityEntries === previewEntries ? previewUrls : undefined;
-  const toolActivity = useMemo(() => computeToolActivity(activityEntries, activityUrls), [activityEntries, activityUrls]);
+  const sidePanelMounted = dockedPanelPresent || sideChatKeepsPanel;
+  const toolActivity = useMemo(() => sidePanelMounted ? computeToolActivity(activityEntries, activityUrls) : undefined,
+    [sidePanelMounted, activityEntries, activityUrls]);
   const promptHistory = useMemo(() => collectPromptHistory(activityEntries), [activityEntries]);
 
   // Memory notices sit under the message they came from; one whose row is not on screen follows the last row.
@@ -1282,7 +1284,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         </aside>;
         return panelHost ? createPortal(column, panelHost) : column;
       })() : null}
-      {dockedPanelPresent || sideChatKeepsPanel ? (() => {
+      {toolActivity ? (() => {
         // Inside a frame the panel waits for the slot to commit: rendering it inline for one pass and portaling it on the next
         // would remount the whole panel (a portal and a host element are different fiber kinds).
         if (inFrame && !panelHost) return null;

@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-paths/path-kind-launcher.js";
+import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-paths/path-kind-launcher.js";
 import { replaceStagedFile } from "../lib/atomic-file.js";
 import { parseConfigurationObject, parsePolicyDocument } from "./configuration-document.js";
 import { aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_CONFIGURATION_SOURCES, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationUntrustedError, isAveHomeConfigurationRefused, sealAveHomeHelperUnavailable, setAveHomeConfigurationRefusedAtBoot, verifyAveHomeConfiguration, type AveHomePrivacy } from "./ave-home.js";
-import { withAveHomeConfigurationMigration } from "./ave-home-configuration-access.js";
+import { isAveHomeConfigurationOwner, withAveHomeConfigurationMigration, withAveHomeConfigurationMigrationAsync } from "./ave-home-configuration-access.js";
+import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AVE_HOME_CONFIGURATION_RECOVERY, isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, readWindowsDacls, windowsOwnerRules } from "./windows-path-facts.js";
 import { initialAveHomeTrustManifest } from "./ave-home-trust.js";
@@ -32,14 +34,17 @@ function entry(path: string): ReturnType<typeof lstatSync> | undefined {
  * write is a home that needs recovery: nothing is committed or overwritten and the home is refused (§5).
  */
 export function migrateAveHomeConfiguration(home: string, privacy?: AveHomePrivacy): string[] {
-  return withAveHomeConfigurationMigration(home, () => {
+  return withAveHomeConfigurationMigration(home, () => runChecksSync(migrateConfiguration(home, privacy)));
+}
+
+function* migrateConfiguration(home: string, privacy?: AveHomePrivacy): Checks<string[]> {
     if (privacy?.enforcement === "none" || isAveHomeConfigurationRefused(home)) {
       if (!isAveHomeConfigurationRefused(home)) setAveHomeConfigurationRefusedAtBoot(home);
       return [];
     }
     const committed = verifyAveHomeConfiguration(home, true);
     if (committed) {
-      const diagnostics = cleanupRootConfiguration(home);
+      const diagnostics = yield* cleanupRootConfiguration(home);
       aveHomeConfigurationDirectory(home);
       return diagnostics;
     }
@@ -47,21 +52,20 @@ export function migrateAveHomeConfiguration(home: string, privacy?: AveHomePriva
     const documents = carriedConfiguration(sources.bytes);
     const manifest = initialAveHomeTrustManifest(home, sources.present, movedConfigurationCandidate(home));
     const { diagnostics: result, recovery } = process.platform === "win32"
-      ? commitWindowsConfiguration(home, documents, manifest)
+      ? yield* commitWindowsConfiguration(home, documents, manifest)
       : commitPosixConfigurationResult(home, documents, manifest);
     if (recovery) {
       setAveHomeConfigurationRefusedAtBoot(home, "recovery");
       return [...sources.diagnostics, ...result];
     }
-    const diagnostics = [...sources.diagnostics, ...result, ...(process.platform === "win32" ? [] : cleanupRootConfiguration(home))];
+    const diagnostics = [...sources.diagnostics, ...result, ...(process.platform === "win32" ? [] : yield* cleanupRootConfiguration(home))];
     aveHomeConfigurationDirectory(home);
     return diagnostics;
-  });
 }
 
-export function migrateAveHomeConfigurationAtBoot(privacy: AveHomePrivacy): string[] {
+export async function migrateAveHomeConfigurationAtBoot(privacy: AveHomePrivacy): Promise<string[]> {
   try {
-    return migrateAveHomeConfiguration(privacy.home, privacy);
+    return await withAveHomeConfigurationMigrationAsync(privacy.home, () => runChecksAsync(migrateConfiguration(privacy.home, privacy)));
   } catch (error) {
     if (!isWindowsPathKindHelperUnavailable(error)) throw error;
     sealAveHomeHelperUnavailable(privacy.home);
@@ -160,11 +164,11 @@ function movedConfigurationCandidate(home: string): boolean {
   }
 }
 
-function cleanupRootConfiguration(home: string): string[] {
+function* cleanupRootConfiguration(home: string): Checks<string[]> {
   const diagnostics: string[] = [];
   try {
     if (process.platform === "win32") {
-      return windowsConfigurationRequest(home).diagnostics;
+      return (yield* windowsConfigurationRequest(home)).diagnostics;
     }
     const root = openSync(home, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
@@ -246,7 +250,7 @@ function cleanupRootConfiguration(home: string): string[] {
   return diagnostics;
 }
 
-export const _cleanupRootConfigurationForTest = cleanupRootConfiguration;
+export const _cleanupRootConfigurationForTest = (home: string) => runChecksSync(cleanupRootConfiguration(home));
 
 function commitPosixConfigurationResult(home: string, documents: Record<(typeof CONFIGURATION_FILES)[number], string>, manifest: string): { diagnostics: string[]; recovery: boolean } {
   const destination = join(home, AVE_HOME_CONFIGURATION_DIRECTORY);
@@ -376,7 +380,7 @@ function windowsConfigurationPath(home: string, leaf: string): string {
   return home.endsWith("\\") || home.endsWith("/") ? home + leaf : `${home}\\${leaf}`;
 }
 
-function windowsConfigurationRequest(home: string, commit?: { documents: string[]; manifest: string }): { diagnostics: string[]; recovery: boolean } {
+function* windowsConfigurationRequest(home: string, commit?: { documents: string[]; manifest: string }): Checks<{ diagnostics: string[]; recovery: boolean }> {
   let rows: ConfigurationRow[];
   try {
     assertWindowsNativeHost();
@@ -386,18 +390,30 @@ function windowsConfigurationRequest(home: string, commit?: { documents: string[
       version: 1, operation: "commit-home-config", home: Buffer.from(home, "utf16le").toString("hex"),
       ...(commit && { documents: commit.documents.map(hex), manifest: hex(commit.manifest) }),
     });
-    const output = withWindowsPathKindHelper(helper => {
+    const timeout = TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const output = yield* check(() => withWindowsPathKindHelper(helper => {
       // The verified image stays pinned through exit. A helper ended at the deadline leaves whole documents and no marker, or a
       // committed directory; the next boot finishes either.
       const result = spawnProcessSync(helper, ["--commit-home-config-v1"], {
         input, ignoreStderr: true,
-        timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+        timeout,
       });
       if (result.error || result.status !== 0 || result.signal || !result.stdout) {
         throw new Error("Configuration helper did not complete");
       }
       return result.stdout;
-    });
+    }), () => withWindowsPathKindHelperAsync(helper => new Promise<Buffer>((resolve, reject) => {
+      // Ownership can change while the executable is pinned. Never start a late write.
+      if (!isAveHomeConfigurationOwner() || isAveHomeConfigurationRefused(home)) throw new Error("Configuration owner changed");
+      let inputError: Error | undefined;
+      const child = execFile(helper, ["--commit-home-config-v1"], { windowsHide: true, timeout, encoding: "buffer" }, (error, stdout) => {
+        if (error || inputError) reject(error ?? inputError);
+        else resolve(stdout);
+      });
+      // Keep the executable pinned until the helper exits even on a broken input pipe.
+      child.stdin?.on("error", (error: Error) => { inputError = error; });
+      child.stdin?.end(input);
+    }), AbortSignal.timeout(timeout)));
     rows = decodeConfigurationReply(output, commit !== undefined);
   } catch {
     throw windowsPathKindHelperUnavailable("Windows configuration helper did not return a verified result");
@@ -426,10 +442,10 @@ function windowsConfigurationRequest(home: string, commit?: { documents: string[
   return { diagnostics, recovery };
 }
 
-function commitWindowsConfiguration(home: string, documents: Record<(typeof CONFIGURATION_FILES)[number], string>, manifest: string) {
+function* commitWindowsConfiguration(home: string, documents: Record<(typeof CONFIGURATION_FILES)[number], string>, manifest: string) {
   const root = readWindowsDacls([resolve(home)])[0]!;
   if (!admitWindowsReparse(root, "evidence") || !isWindowsHomeRootSafe(root)) {
     throw new AveHomeConfigurationUntrustedError(home, "Configuration home protection is unverified");
   }
-  return windowsConfigurationRequest(home, { documents: CONFIGURATION_FILES.map(name => documents[name]), manifest });
+  return yield* windowsConfigurationRequest(home, { documents: CONFIGURATION_FILES.map(name => documents[name]), manifest });
 }

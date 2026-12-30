@@ -38,7 +38,7 @@ import { DEFAULT_EXECUTION_MODE } from "../permission-mode.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { listCustomCommands } from "../../core/custom-commands.js";
 import { observeDirectoryMutation } from "../../lib/directory-mutation-observer.js";
-import { guardAtomicWrite } from "../../lib/atomic-file.js";
+import { guardAtomicWrite, guardAtomicWriteAsync } from "../../lib/atomic-file.js";
 import { storedFileRulesLocation, updateProjectRulesFile } from "../../permissions/rules/project-rule-files.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
 import { registerAveHomeTrustFixture, SERVERS } from "./ave-home-trust-fixture.js";
@@ -622,6 +622,52 @@ describe.runIf(process.platform === "win32")("direct home input admission", () =
 });
 
 describe("R5 write intents", () => {
+  it.runIf(process.platform === "win32")("withdraws an unpersisted intent before yielding and rechecks ownership on retry", async () => {
+    const dir = home();
+    boot(dir);
+    const path = join(dir, "AGENTS.md");
+    const write = vi.fn(async () => {});
+    const persist = vi.spyOn(configurationAccess, "writeAveHomeTrustManifestSync")
+      .mockImplementationOnce(() => { throw Object.assign(new Error("locked"), { code: "EBUSY" }); });
+    try {
+      const pending = guardAtomicWriteAsync(path, "# unpersisted", write);
+      writeFileSync(path, "# unpersisted");
+      expect(readAveHomeInputSync(path).status).toBe("untrusted");
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => false });
+      await expect(pending).rejects.toBeInstanceOf(AveHomeConfigurationNotOwnerError);
+      expect(write).not.toHaveBeenCalled();
+      expect(persist).toHaveBeenCalledOnce();
+    } finally {
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+      persist.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("rebuilds an intent and its final collapse around intervening writes during manifest contention", async () => {
+    const dir = home();
+    boot(dir);
+    const name = "AGENTS.md";
+    const other = "user-preferences.md";
+    const path = join(dir, name);
+    const locked = () => { throw Object.assign(new Error("locked"), { code: "EBUSY" }); };
+    const persist = vi.spyOn(configurationAccess, "writeAveHomeTrustManifestSync").mockImplementationOnce(locked);
+    try {
+      const pending = guardAtomicWriteAsync(path, "# final", async () => {
+        expect(manifest(dir).entries[manifestKey(name)]).toEqual({ pendingWrite: sha256Hex("# final") });
+        expect(manifest(dir).entries[manifestKey(other)]).toEqual({ current: sha256Hex("before") });
+        writeFileSync(path, "# final");
+        persist.mockImplementationOnce(() => {
+          queueMicrotask(() => writeUtf8FileAtomicSync(join(dir, other), "after"));
+          return locked();
+        });
+      });
+      writeUtf8FileAtomicSync(join(dir, other), "before");
+      await pending;
+      expect(manifest(dir).entries[manifestKey(name)]).toEqual({ current: sha256Hex("# final") });
+      expect(manifest(dir).entries[manifestKey(other)]).toEqual({ current: sha256Hex("after") });
+    } finally { persist.mockRestore(); }
+  });
+
   it("persists each batched intent before writing and shares the final collapse", () => {
     const dir = home();
     boot(dir);
@@ -729,7 +775,7 @@ describe("R5 write intents", () => {
 });
 
 describe("review names", () => {
-  it("shows each item under the name it was written with, and approves and removes by that name", () => {
+  it("shows each item under the name it was written with, and approves and removes by that name", async () => {
     const dir = home();
     put(dir, "AGENTS.md", "# instructions");
     put(dir, "skills/MySkill/SKILL.md", "---\nname: mine\n---\nMine.");
@@ -738,7 +784,7 @@ describe("review names", () => {
     const review = getAveHomeTrustReview()!;
     expect(review.rows.map((entry) => entry.key).sort()).toEqual(["AGENTS.md", "commands/Deploy.md", "skills/MySkill"]);
     expect(approveAveHomeTrustItems(review.snapshotId, ["AGENTS.md", "skills/MySkill"])).toBe(2);
-    removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "commands/Deploy.md");
+    await removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "commands/Deploy.md");
     expect(existsSync(join(dir, "commands", "Deploy.md"))).toBe(false);
     expect(boot(dir).pending).toBe(false);
     expect(readAveHomeInputSync(join(dir, "AGENTS.md"))).toMatchObject({ status: "trusted" });
@@ -746,7 +792,7 @@ describe("review names", () => {
   });
 
   // Windows compares names case-insensitively, so a key differing only in case names the same item; elsewhere it names none.
-  it("matches a review key that differs only in case exactly where the platform folds names", () => {
+  it("matches a review key that differs only in case exactly where the platform folds names", async () => {
     const dir = home();
     put(dir, "skills/MySkill/SKILL.md", "---\nname: mine\n---\nMine.");
     put(dir, "commands/Deploy.md", "deploy now");
@@ -760,7 +806,7 @@ describe("review names", () => {
     }
     expect(approveAveHomeTrustItems(review.snapshotId, ["SKILLS/myskill"])).toBe(1);
     expect(Object.keys(manifest(dir).entries)).toEqual(["skills/myskill"]);
-    removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "commands/deploy.md");
+    await removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "commands/deploy.md");
     expect(existsSync(join(dir, "commands", "Deploy.md"))).toBe(false);
     expect(boot(dir).pending).toBe(false);
     expect(readAveHomeEntrySync(join(dir, "skills", "MySkill"))).toMatchObject({ status: "trusted" });
@@ -768,7 +814,7 @@ describe("review names", () => {
 });
 
 describe("links and removal", () => {
-  it.runIf(process.platform !== "win32")("reads a linked item as untrusted and removes the link without touching its target (D4①)", () => {
+  it.runIf(process.platform !== "win32")("reads a linked item as untrusted and removes the link without touching its target (D4①)", async () => {
     const dir = home();
     const target = join(dirname(dir), "outside-skill");
     mkdirSync(target);
@@ -779,17 +825,17 @@ describe("links and removal", () => {
     const review = getAveHomeTrustReview()!;
     expect(review.rows).toEqual([expect.objectContaining({ key: "skills/linked", reason: "link", approvable: false })]);
     expect(() => approveAveHomeTrustItems(review.snapshotId, ["skills/linked"])).toThrowError(expect.objectContaining({ code: "not-approvable" }));
-    removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "skills/linked");
+    await removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "skills/linked");
     expect(existsSync(join(dir, "skills", "linked"))).toBe(false);
     expect(readFileSync(join(target, "SKILL.md"), "utf8")).toBe("outside");
   });
 
-  it("removes a pending tree item entry by entry", () => {
+  it("removes a pending tree item entry by entry", async () => {
     const dir = home();
     put(dir, "commands/deploy.md", "deploy now");
     put(dir, "agents/helper/AGENTS.md", "help");
     boot(dir);
-    removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "agents/helper");
+    await removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "agents/helper");
     expect(existsSync(join(dir, "agents", "helper"))).toBe(false);
     expect(lstatSync(join(dir, "commands", "deploy.md")).isFile()).toBe(true);
   });
@@ -846,7 +892,7 @@ describe("fresh home writes through the stores", () => {
     const dir = home();
     put(dir, "memories/MEMORY.md", "- planted memory");
     boot(dir);
-    removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "memories/MEMORY.md");
+    await removeAveHomeTrustItem(getAveHomeTrustReview()!.snapshotId, "memories/MEMORY.md");
     const memory = new MemoryManager({ aveDir: dir });
     memory.load();
     await memory.saveMemory("Build", "Run the tests before pushing.", {}, "user");
@@ -864,7 +910,7 @@ describe("a damaged list of installed extensions", () => {
   it.each([
     ["cut off", '{"version":1,"plugins":[{"id":"a"'],
     ["with a damaged row", '{"version":1,"plugins":[{"id":7}]}'],
-  ])("%s offers removal instead of approval", (_what, text) => {
+  ])("%s offers removal instead of approval", async (_what, text) => {
     const dir = home();
     const path = put(dir, key, text);
     expect(boot(dir).pending).toBe(true);
@@ -877,12 +923,12 @@ describe("a damaged list of installed extensions", () => {
 
     const again = row();
     assert(again);
-    removeAveHomeTrustItem(again.snapshotId, key);
+    await removeAveHomeTrustItem(again.snapshotId, key);
     expect(existsSync(path)).toBe(false);
     expect(row()).toBeUndefined();
   });
 
-  it("that was already approved is listed for removal without holding the next start", () => {
+  it("that was already approved is listed for removal without holding the next start", async () => {
     const dir = home();
     put(dir, key, "{");
     boot(dir);
@@ -893,7 +939,7 @@ describe("a damaged list of installed extensions", () => {
     const shown = row();
     assert(shown);
     expect(shown.found).toMatchObject({ approvable: false, damaged: true });
-    removeAveHomeTrustItem(shown.snapshotId, key);
+    await removeAveHomeTrustItem(shown.snapshotId, key);
     expect(manifest(dir).entries[manifestKey(key)]).toBeUndefined();
     expect(row()).toBeUndefined();
   });
@@ -1023,7 +1069,7 @@ describe("item digests and listing", () => {
     expect(readAveHomeEntrySync(join(dir, "skills", "notes"))).toMatchObject({ status: "untrusted", reason: "changed" });
   });
 
-  it("shows an item directory that is itself a link, and removes only the link", () => {
+  it("shows an item directory that is itself a link, and removes only the link", async () => {
     const dir = home();
     const outside = join(dirname(dir), "outside-skills");
     put(outside, "notes/SKILL.md", "outside");
@@ -1031,7 +1077,7 @@ describe("item digests and listing", () => {
     expect(boot(dir).pending).toBe(true);
     const review = getAveHomeTrustReview()!;
     expect(review.rows).toEqual([expect.objectContaining({ key: "skills", reason: "link", approvable: false })]);
-    removeAveHomeTrustItem(review.snapshotId, "skills");
+    await removeAveHomeTrustItem(review.snapshotId, "skills");
     expect(existsSync(join(dir, "skills"))).toBe(false);
     expect(readFileSync(join(outside, "notes", "SKILL.md"), "utf8")).toBe("outside");
   });

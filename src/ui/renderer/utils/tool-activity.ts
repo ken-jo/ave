@@ -224,8 +224,8 @@ export function resolveTranscriptUrls(entries: ChatEntry[]) {
 }
 
 /** The first path or URL a call named — what it acted on, in one string. */
-function toolCallArgument(tool: ToolEntryItem): string | undefined {
-  return collectUrls(tool.input)[0] ?? collectPathStrings(tool.input)[0];
+function toolCallArgument(tool: ToolEntryItem, paths?: readonly string[]): string | undefined {
+  return collectUrls(tool.input)[0] ?? (paths ? paths[0] : collectPathStrings(tool.input)[0]);
 }
 
 /**
@@ -272,7 +272,9 @@ export function computeToolActivity(entries: ChatEntry[], urls = resolveTranscri
 
     for (let toolIndex = entry.tools.length - 1; toolIndex >= 0; toolIndex -= 1) {
       const tool = entry.tools[toolIndex];
-      const argument = toolCallArgument(tool);
+      const fileChange = isFileChangeTool(tool);
+      const readPaths = !fileChange && isReadTool(tool) ? collectPathStrings(tool.input) : undefined;
+      const argument = toolCallArgument(tool, readPaths);
 
       activity.toolCallCount += 1;
       activity.toolCalls.push({
@@ -307,7 +309,7 @@ export function computeToolActivity(entries: ChatEntry[], urls = resolveTranscri
         });
       }
 
-      if (isFileChangeTool(tool)) {
+      if (fileChange) {
         for (const change of collectFileChanges(tool)) {
           changedFileKeys ??= new Set();
           changedFileKeys.add(change.path);
@@ -320,8 +322,8 @@ export function computeToolActivity(entries: ChatEntry[], urls = resolveTranscri
             operation: change.operation,
           });
         }
-      } else if (isReadTool(tool)) {
-        for (const path of collectPathStrings(tool.input)) {
+      } else if (readPaths) {
+        for (const path of readPaths) {
           readFileKeys ??= new Set();
           readFileKeys.add(path);
           addUniqueActivity("readFiles", {

@@ -1,4 +1,5 @@
 import { assert, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { noiseKeyPair } from "../../lib/noise.js";
 import type { SecretStore } from "../../lib/protected-secret-store.js";
 import { OWN_COMPUTER_UNUSED_LIMIT_MS } from "../own-computer-receiver.js";
@@ -18,9 +19,11 @@ function secretStore(): SecretStore & { isFull: boolean } {
   const store = {
     isFull: false,
     read: (name: string) => saved.get(name) ?? null,
-    write(name: string, value: string) {
+    async write(name: string, value: string, validate?: () => void, committed?: () => void) {
+      validate?.();
       if (store.isFull) throw new Error("disk full");
       saved.set(name, value);
+      committed?.();
     },
   };
   return store;
@@ -70,9 +73,9 @@ async function paired() {
   assert(there && here);
   const ask = (body: unknown = "hello") => laptop.sender.send(there.id, { method: "POST", path: "/a2a/f2", body });
   /** A session of the laptop outside its sender. */
-  const session = () => {
+  const session = async () => {
     const started = startTunnelSession(laptop.store.identity(), net.officeStore.identity().publicKey.toString("base64url"));
-    const reply = net.office.startSession(started.message);
+    const reply = await net.office.startSession(started.message);
     assert(reply);
     return started.finish(reply);
   };
@@ -130,9 +133,9 @@ describe("pairing through a tunnel", () => {
     await expect(net.computer("other").sender.pair(line)).resolves.toBe("refused");
     const [first] = net.passed;
     assert(first?.action === "pair");
-    expect(net.office.pair(first.body)).toBeNull();
+    expect(await net.office.pair(first.body)).toBeNull();
     net.line();
-    expect(net.office.pair(first.body)).toBeNull();
+    expect(await net.office.pair(first.body)).toBeNull();
     expect(net.office.peers()).toHaveLength(1);
   });
 
@@ -217,7 +220,7 @@ describe("requests between paired computers", () => {
 
   it("takes requests in another order, but none from far behind", async () => {
     const { session, deliver, answer } = await paired();
-    const sender = session();
+    const sender = await session();
     const sealed = Array.from({ length: 1_026 }, (_, body) => sender.seal({ method: "POST", path: "/a2a/f2", body }));
     const deliverAt = async (index: number) => {
       const request = sealed[index];
@@ -237,7 +240,7 @@ describe("requests between paired computers", () => {
 
   it("does not let a forged message with a high counter shut out the real ones", async () => {
     const { session, deliver } = await paired();
-    const request = session().seal({ method: "GET", path: "/a2a/f2" });
+    const request = (await session()).seal({ method: "GET", path: "/a2a/f2" });
     assert(request);
     const forged = Buffer.from(request.message);
     forged.writeBigUInt64BE(1_000_000n, 16);
@@ -254,7 +257,7 @@ describe("requests between paired computers", () => {
     tunnel.after = ({ action, body }) => action === "message" ? { status: 200, body: body.subarray(24) } : undefined;
     await expect(ask()).resolves.toBeNull();
 
-    const sender = session();
+    const sender = await session();
     const [first, second] = [sender.seal({ method: "GET", path: "/a2a/f2" }), sender.seal({ method: "GET", path: "/a2a/f2" })];
     assert(first && second);
     const reply = await deliver("message", first.message);
@@ -319,7 +322,7 @@ describe("requests between paired computers", () => {
     const starts = () => passed.filter(({ action }) => action === "session").length;
     await ask();
     expect(starts()).toBe(1);
-    const old = session().seal({ method: "GET", path: "/a2a/f2" });
+    const old = (await session()).seal({ method: "GET", path: "/a2a/f2" });
     assert(old);
     clock.at += TUNNEL_SESSION_LIFETIME_MS;
     await expect(deliver("message", old.message)).resolves.toBeNull();
@@ -341,7 +344,7 @@ describe("requests between paired computers", () => {
   it("starts no session for a computer that is not paired", async () => {
     const { office, officeStore } = await paired();
     const stranger = startTunnelSession(noiseKeyPair(), officeStore.identity().publicKey.toString("base64url"));
-    expect(office.startSession(stranger.message)).toBeNull();
+    expect(await office.startSession(stranger.message)).toBeNull();
   });
 
   it("answers eight requests of one computer at a time", async () => {
@@ -369,14 +372,54 @@ describe("requests between paired computers", () => {
   });
 });
 
+function pauseWrite(store: SecretStore) {
+  const started = deferred<void>();
+  const resume = deferred<void>();
+  const write = store.write.bind(store);
+  vi.spyOn(store, "write").mockImplementationOnce(async (...args) => {
+    started.resolve();
+    await resume.promise;
+    return write(...args);
+  });
+  return { started: started.promise, resume: () => resume.resolve() };
+}
+
 describe("the end of a pairing", () => {
+  it("denies access immediately and cannot resurrect a cut peer on a delayed write", async () => {
+    const { office, officeSecrets, here } = await paired();
+    const paused = pauseWrite(officeSecrets);
+    const notice = office.noticed(here.id);
+    await paused.started;
+    const removed = office.cut(here.id, "here");
+    expect(office.peer(here.id)).toBeNull();
+    paused.resume();
+    await expect(notice).rejects.toThrow("own-computer-tunnel-changed");
+    await expect(removed).resolves.toBe(true);
+    const reloaded = createTunnelPeerStore(async () => officeSecrets);
+    await reloaded.load();
+    expect(reloaded.current().incoming).toEqual([]);
+  });
+
+  it("does not return a pairing or save its grant after the way closed during a retry", async () => {
+    const { office, officeSecrets, computer, line } = await computers();
+    const paused = pauseWrite(officeSecrets);
+    const pairing = computer().sender.pair(line());
+    await paused.started;
+    expect(office.peers()).toEqual([]);
+    office.close();
+    paused.resume();
+    await expect(pairing).resolves.toBe("refused");
+    expect(officeSecrets.read("own-computer-tunnel-v1", 4096)).toBeNull();
+  });
+
   it("cuts off at once: no session, no request, and a running one hears only that work is not permitted", async () => {
     const { ask, answer, office, here, laptop, there } = await paired();
     const seen: boolean[] = [];
     answer.mockImplementationOnce(async (peer) => {
       seen.push(peer.isCurrent());
-      office.cut(here.id, "here");
+      const saving = office.cut(here.id, "here");
       seen.push(peer.isCurrent());
+      await saving;
       return { status: 200, body: "too late" };
     });
     await expect(ask()).resolves.toEqual(WORK_NOT_PERMITTED);
@@ -400,7 +443,7 @@ describe("the end of a pairing", () => {
 
   it("is told to the other computer when the sending side ends it", async () => {
     const { laptop, there, office, officeSecrets } = await paired();
-    expect(laptop.sender.cut(there.id)).toBe(true);
+    expect(await laptop.sender.cut(there.id)).toBe(true);
     await vi.waitFor(() => expect(office.peers()).toEqual([]));
     const stored = createTunnelPeerStore(async () => officeSecrets);
     await stored.load();
@@ -429,7 +472,7 @@ describe("the end of a pairing", () => {
 
   it("does not hide a damaged entry behind a new key", async () => {
     const secrets = secretStore();
-    secrets.write("own-computer-tunnel-v1", JSON.stringify({ privateKey: "short", incoming: [], outgoing: [] }));
+    await secrets.write("own-computer-tunnel-v1", JSON.stringify({ privateKey: "short", incoming: [], outgoing: [] }));
     await expect(createTunnelPeerStore(async () => secrets).load()).rejects.toThrow("own-computer-tunnel-invalid");
   });
 });

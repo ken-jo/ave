@@ -4,7 +4,8 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { chmodSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { PassThrough } from "node:stream";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
@@ -30,7 +31,7 @@ const home = useTempPaths("ave-config-", ".ave");
 vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+  return { ...actual, execFile: vi.fn(actual.execFile) };
 });
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -39,7 +40,7 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  vi.mocked(spawnSync).mockImplementation((await vi.importActual<typeof import("node:child_process")>("node:child_process")).spawnSync);
+  vi.mocked(execFile).mockImplementation((await vi.importActual<typeof import("node:child_process")>("node:child_process")).execFile);
   vi.mocked(unlinkSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).unlinkSync);
   vi.mocked(openSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).openSync);
   vi.mocked(fstatSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).fstatSync);
@@ -53,6 +54,19 @@ function fixture(): string {
   expect(ensureAveHomePrivate(dir).enforcement).not.toBe("none");
   return dir;
 }
+
+it.runIf(process.platform === "win32")("finishes the native Windows commit and subsequent cleanup before resolving boot", async () => {
+  const dir = fixture();
+  const privacy = ensureAveHomePrivate(dir);
+  await migrateAveHomeConfigurationAtBoot(privacy);
+  expect(isAveHomeConfigurationRefused(dir)).toBe(false);
+  const settings = join(dir, "config", "settings.json");
+  expect(readFileSync(settings, "utf8")).toBe("{}\n");
+  const identity = statSync(settings, { bigint: true }).ino;
+  await migrateAveHomeConfigurationAtBoot(privacy);
+  expect(isAveHomeConfigurationRefused(dir)).toBe(false);
+  expect(statSync(settings, { bigint: true }).ino).toBe(identity);
+});
 
 describe.runIf(process.platform === "win32").each(["commit", "cleanup"])("Windows configuration %s at boot", phase => {
   const reply = (rows: unknown[]) => JSON.stringify({ version: 1, operation: "commit-home-config", rows });
@@ -70,19 +84,22 @@ describe.runIf(process.platform === "win32").each(["commit", "cleanup"])("Window
     const dir = fixture();
     const privacy = ensureAveHomePrivate(dir);
     if (phase === "cleanup") migrateAveHomeConfiguration(dir, privacy);
-    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     const commitRequests: boolean[] = [];
     const limits: unknown[] = [];
-    vi.mocked(spawnSync).mockImplementation(((file, args, options) => {
-      if (args?.[0] !== "--commit-home-config-v1") return actual.spawnSync(file, args, options);
-      const request: unknown = JSON.parse(String(options?.input));
-      commitRequests.push(Object.hasOwn(request as object, "documents"));
-      limits.push(options?.timeout);
-      if (stdout !== undefined) return { status: 0, signal: null, stdout };
-      return { status: null, signal: null, error: Object.assign(new Error(failure), { code: failure }) };
-    }) as typeof spawnSync);
+    vi.mocked(execFile).mockImplementationOnce(((_file: string, args: string[], options: { timeout: number },
+      done: (error: Error | null, stdout?: Buffer) => void) => {
+      expect(args).toEqual(["--commit-home-config-v1"]);
+      const stdin = new PassThrough();
+      stdin.once("finish", () => {
+        const request: unknown = JSON.parse(String(stdin.read()));
+        commitRequests.push(Object.hasOwn(request as object, "documents"));
+        limits.push(options.timeout);
+        done(stdout === undefined ? Object.assign(new Error(failure), { code: failure }) : null, stdout);
+      });
+      return { stdin };
+    }) as unknown as typeof execFile);
 
-    expect(migrateAveHomeConfigurationAtBoot(privacy)).toEqual([]);
+    expect(await migrateAveHomeConfigurationAtBoot(privacy)).toEqual([]);
     expect(commitRequests).toEqual([phase === "commit"]);
     expect(limits).toEqual([TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs]);
     const privacyFailure = getAveHomePrivacyFailure();

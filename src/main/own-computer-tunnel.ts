@@ -91,8 +91,8 @@ export interface OwnComputerTunnel {
   /** Pair with the computer whose line this is. */
   connect(line: string): ReturnType<TunnelSender["pair"]>;
   /** The person saw that this computer paired. */
-  noticed(id: string): boolean;
-  cut(id: string): boolean;
+  noticed(id: string): Promise<boolean>;
+  cut(id: string): Promise<boolean>;
 }
 
 export function createOwnComputerTunnel({ host, secrets, folders, changed, paired, post = postToTunnel, now = Date.now }: {

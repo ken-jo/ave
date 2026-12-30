@@ -134,24 +134,20 @@ export function UnifiedSearchPanel({
   const { t, locale } = useTranslation();
   const [routines, setRoutines] = useState<RoutineRecord[]>([]);
   const [routinesLoading, setRoutinesLoading] = useState(false);
+  const [composing, setComposing] = useState(false);
   const {
-    setQuery: setMemoryQuery,
     noteResults,
+    sessionsFirst,
     sessionResults,
     sessionGap,
     sessionsLoading,
     retrySessions,
     loading: memoryLoading,
-    reset: resetMemorySearch,
-  } = useMemorySearch(api, project, { sessionsVisible: open, keepNotes: true });
+  } = useMemorySearch(api, project, { sessionsVisible: open, unified: { query, composing } });
 
   const conversationSection = useRef<HTMLElement>(null);
   const trimmedQuery = query.trim();
   const needle = caseSensitive ? trimmedQuery : trimmedQuery.toLowerCase();
-
-  useEffect(() => {
-    setMemoryQuery(query);
-  }, [query, setMemoryQuery]);
 
   useEffect(() => {
     if (!open) return;
@@ -247,17 +243,32 @@ export function UnifiedSearchPanel({
     routineResults.length === 0 &&
     noteResults.length === 0;
 
-  const handleClose = () => {
-    resetMemorySearch();
-    onClose();
-  };
-
   const handleLoadSession = (sessionId: string, starRank?: number) => {
     void (async () => {
       const loaded = await (starRank === undefined ? onLoadSession(sessionId) : onLoadSession(sessionId, starRank));
-      if (loaded !== false) handleClose();
+      if (loaded !== false) onClose();
     })();
   };
+
+  const memorySection = open && (
+    <SearchSection
+      title={t("unifiedSearchPanel.sectionMemory")}
+      count={noteResults.length}
+      icon={<BookMarked className="h-3.5 w-3.5" />}
+      loading={memoryLoading}
+    >
+      {noteResults.slice(0, 8).map((note, index) => (
+        <SearchResultButton
+          key={`note:${note.title}:${index}`}
+          label={note.title}
+          meta={note.updatedAt ? formatMediumDateTime(note.updatedAt, locale) : t("unifiedSearchPanel.metaMemory")}
+          onClick={onOpenMemoryView}
+        >
+          {highlightText(previewText(note.excerpt ?? ""), trimmedQuery, { caseSensitive }) ?? previewText(note.excerpt ?? "")}
+        </SearchResultButton>
+      ))}
+    </SearchSection>
+  );
 
   return (
     <div
@@ -274,6 +285,8 @@ export function UnifiedSearchPanel({
           <Input
             value={query}
             onFocus={onOpen}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
             onChange={(event) => onChangeQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -284,7 +297,7 @@ export function UnifiedSearchPanel({
               }
               if (event.key === "Escape") {
                 event.preventDefault();
-                handleClose();
+                onClose();
               }
             }}
             placeholder={t("unifiedSearchPanel.searchPlaceholder")}
@@ -309,7 +322,7 @@ export function UnifiedSearchPanel({
           >
             Aa
           </Button>
-          <Button type="button" variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={handleClose} title={t("unifiedSearchPanel.closeTitle")}>
+          <Button type="button" variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onClose} title={t("unifiedSearchPanel.closeTitle")}>
             <X className="h-3.5 w-3.5" />
           </Button>
         </div>
@@ -399,25 +412,7 @@ export function UnifiedSearchPanel({
               ))}
             </SearchSection>
 
-            <SearchSection
-              title={t("unifiedSearchPanel.sectionMemory")}
-              count={noteResults.length}
-              icon={<BookMarked className="h-3.5 w-3.5" />}
-              loading={memoryLoading}
-            >
-              {noteResults.slice(0, 8).map((note, index) => (
-                <SearchResultButton
-                  key={`note:${note.title}:${index}`}
-                  label={note.title}
-                  meta={note.updatedAt ? formatMediumDateTime(note.updatedAt, locale) : t("unifiedSearchPanel.metaMemory")}
-                  onClick={onOpenMemoryView}
-                >
-                  {highlightText(previewText(note.excerpt ?? ""), trimmedQuery, { caseSensitive }) ?? previewText(note.excerpt ?? "")}
-                </SearchResultButton>
-              ))}
-            </SearchSection>
-
-            {/* Last, because it is answered last: nothing above it moves. */}
+            {!sessionsFirst && memorySection}
             <SearchSection
               ref={conversationSection}
               title={t("unifiedSearchPanel.sectionConversationContent")}
@@ -436,6 +431,7 @@ export function UnifiedSearchPanel({
                 </SearchResultButton>
               ))}
             </SearchSection>
+            {sessionsFirst && memorySection}
 
             {noResults && (
               <EmptyState align="center" className="px-3 py-8" title={trimmedQuery ? t("unifiedSearchPanel.noResults") : t("unifiedSearchPanel.noItems")} />

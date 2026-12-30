@@ -1,6 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { isMissingPathError } from "../lib/atomic-file.js";
+import { withInProcessFileQueue } from "../lib/with-file-lock.js";
+import { replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
 import { aveHome } from "../shared/ave-home.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { hasExactKeys, isRecord } from "../shared/is-record.js";
@@ -104,64 +106,50 @@ export class TailnetControllerReceiptStore {
   }
 
   // Reserve before command submission; inputs are digests or local UUIDs, never request plaintext.
-  reserve(input: Readonly<TailnetControllerReceiptReservation>): TailnetControllerReceiptReserveResult {
-    this.assertReservation(input);
-    const state = this.loadAndPrune();
-    const existing = state.receipts.find((record) => record.keyDigest === input.keyDigest);
-    if (existing) {
-      if (existing.intentDigest !== input.intentDigest || existing.conversationDigest !== input.conversationDigest) return { kind: "conflict" };
-      if (existing.state === "terminal" || existing.ownerId === input.ownerId) return { kind: "duplicate" };
-      return { kind: "outcome-unknown" };
-    }
-    if (state.receipts.length >= this.maxReceipts) return { kind: "capacity-exhausted" };
-
-    const receiptWindow = this.nextReceiptWindow();
-    const next: ReceiptStateFile = {
-      version: STORE_VERSION,
-      receipts: [
-        ...state.receipts,
-        {
-          keyDigest: input.keyDigest,
-          intentDigest: input.intentDigest,
-          conversationDigest: input.conversationDigest,
-          ...receiptWindow,
-          state: "reserved",
-          ownerId: input.ownerId,
-        },
-      ],
-    };
-    this.persist(next);
-    return { kind: "reserved" };
+  reserve(
+    { keyDigest, intentDigest, conversationDigest, ownerId }: Readonly<TailnetControllerReceiptReservation>,
+    current?: () => boolean,
+  ): Promise<TailnetControllerReceiptReserveResult> {
+    return this.update<TailnetControllerReceiptReserveResult>((receipts) => {
+      this.assertReservation({ keyDigest, intentDigest, conversationDigest, ownerId });
+      const existing = receipts.find((record) => record.keyDigest === keyDigest);
+      if (existing) {
+        if (existing.intentDigest !== intentDigest || existing.conversationDigest !== conversationDigest) return { kind: "conflict" };
+        if (existing.state === "terminal" || existing.ownerId === ownerId) return { kind: "duplicate" };
+        return { kind: "outcome-unknown" };
+      }
+      if (receipts.length >= this.maxReceipts) return { kind: "capacity-exhausted" };
+      receipts.push({ keyDigest, intentDigest, conversationDigest, ...this.nextReceiptWindow(), state: "reserved", ownerId });
+      return { kind: "reserved" };
+    }, current);
   }
 
-  releaseReserved(input: Readonly<Pick<TailnetControllerReceiptReservation, "keyDigest" | "ownerId">>): void {
-    this.assertKeyAndOwner(input);
-    const state = this.loadAndPrune();
-    const index = state.receipts.findIndex((record) => record.keyDigest === input.keyDigest);
-    const record = state.receipts[index];
-    if (!record || record.state !== "reserved" || record.ownerId !== input.ownerId) throw unavailableReceiptError();
-    this.persist({
-      version: STORE_VERSION,
-      receipts: state.receipts.filter((_, candidateIndex) => candidateIndex !== index),
+  releaseReserved(input: Readonly<Pick<TailnetControllerReceiptReservation, "keyDigest" | "ownerId">>): Promise<void> {
+    return this.finish(input, "release");
+  }
+
+  settle(input: Readonly<Pick<TailnetControllerReceiptReservation, "keyDigest" | "ownerId">>): Promise<void> {
+    return this.finish(input, "settle");
+  }
+
+  private finish(
+    { keyDigest, ownerId }: Readonly<Pick<TailnetControllerReceiptReservation, "keyDigest" | "ownerId">>,
+    action: "release" | "settle",
+  ): Promise<void> {
+    return this.update((receipts) => {
+      this.assertKeyAndOwner({ keyDigest, ownerId });
+      const index = receipts.findIndex((record) => record.keyDigest === keyDigest);
+      const record = receipts[index];
+      if (!record || record.state !== "reserved" || record.ownerId !== ownerId) throw unavailableReceiptError();
+      if (action === "release") {
+        receipts.splice(index, 1);
+        return;
+      }
+      receipts[index] = {
+        keyDigest, intentDigest: record.intentDigest, conversationDigest: record.conversationDigest,
+        ...this.nextReceiptWindow(), state: "terminal",
+      };
     });
-  }
-
-  settle(input: Readonly<Pick<TailnetControllerReceiptReservation, "keyDigest" | "ownerId">>): void {
-    this.assertKeyAndOwner(input);
-    const state = this.loadAndPrune();
-    const index = state.receipts.findIndex((record) => record.keyDigest === input.keyDigest);
-    const record = state.receipts[index];
-    if (!record || record.state !== "reserved" || record.ownerId !== input.ownerId) throw unavailableReceiptError();
-    const receiptWindow = this.nextReceiptWindow();
-    const receipts = [...state.receipts];
-    receipts[index] = {
-      keyDigest: record.keyDigest,
-      intentDigest: record.intentDigest,
-      conversationDigest: record.conversationDigest,
-      ...receiptWindow,
-      state: "terminal",
-    };
-    this.persist({ version: STORE_VERSION, receipts });
   }
 
   private assertReservation(input: Readonly<TailnetControllerReceiptReservation>): void {
@@ -172,25 +160,41 @@ export class TailnetControllerReceiptStore {
     if (!SHA256_HEX.test(input.keyDigest) || !UUID_PATTERN.test(input.ownerId)) throw invalidStoreError();
   }
 
-  private loadAndPrune(): ReceiptStateFile {
-    const state = this.load();
-    const now = this.now();
-    if (!isNonNegativeSafeInteger(now)) throw invalidStoreError();
-    // Only terminal receipts may expire; unresolved local approval or tool work must keep the replay fence.
-    const receipts = state.receipts.filter(
-      (record) => record.state === "reserved" || record.expiresAt > now,
-    );
-    if (receipts.length === state.receipts.length) return state;
-    const pruned = { version: STORE_VERSION, receipts } satisfies ReceiptStateFile;
-    this.persist(pruned);
-    return pruned;
+  // Queue the entire read/prune/mutate cycle across server restarts sharing this file.
+  // A retry must not replace a newer replay fence installed while the file was locked.
+  private update<T>(mutate: (receipts: ReceiptRecord[]) => T, current?: () => boolean): Promise<T> {
+    return withInProcessFileQueue(this.filePath, async () => {
+      const before = this.read();
+      const state = before === null ? initialState() : this.parse(before);
+      const now = this.now();
+      if (!isNonNegativeSafeInteger(now)) throw invalidStoreError();
+      const receipts = state.receipts.filter((record) => record.state === "reserved" || record.expiresAt > now);
+      const result = mutate(receipts);
+      if (receipts.length !== state.receipts.length || receipts.some((record, index) => record !== state.receipts[index])) {
+        const next = { version: STORE_VERSION, receipts };
+        if (!validState(next, this.ttlMs, this.maxReceipts)) throw invalidStoreError();
+        const canCommit = () => (current?.() ?? true) && this.read() === before;
+        if (!await replaceAveHomeAuthorityFileIfAsync(this.filePath, `${JSON.stringify(next)}\n`, canCommit, 0o600)) {
+          throw unavailableReceiptError();
+        }
+      }
+      return result;
+    });
   }
 
-  private load(): ReceiptStateFile {
-    if (!existsSync(this.filePath)) return initialState();
+  private read(): string | null {
+    try {
+      return readFileSync(this.filePath, "utf8");
+    } catch (error) {
+      if (isMissingPathError(error)) return null;
+      throw invalidStoreError();
+    }
+  }
+
+  private parse(text: string): ReceiptStateFile {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as unknown;
+      parsed = JSON.parse(text) as unknown;
     } catch {
       throw invalidStoreError();
     }
@@ -204,11 +208,6 @@ export class TailnetControllerReceiptStore {
       throw invalidStoreError();
     }
     return { acceptedAt, expiresAt: acceptedAt + this.ttlMs };
-  }
-
-  private persist(state: ReceiptStateFile): void {
-    if (!validState(state, this.ttlMs, this.maxReceipts)) throw invalidStoreError();
-    writeAveHomeAuthorityFile(this.filePath, `${JSON.stringify(state)}\n`, 0o600);
   }
 }
 

@@ -239,10 +239,10 @@ describe("installed content mutation admission", () => {
     if (record === "unreadable") homeAuthority.writeAveHomeAuthorityFile(recordPath, "{invalid");
     const keys = record === "present" ? [unrelated, key] : [key];
     const failure = new Error("Injected settings write failure");
-    const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
+    const replace = homeAuthority.replaceAveHomeAuthorityFileIfAsync;
     const hold = windowsPathFacts.holdWindowsDirectory;
     const backup = featureNamespace.writeAuthorityFileAtomicAtPath;
-    const guarded = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
+    const guarded = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIfAsync").mockImplementation((...args) => {
       if (args[0] === path && phase.endsWith("replacement")) throw failure;
       return replace(...args);
     });
@@ -365,8 +365,8 @@ describe("installed content mutation admission", () => {
         }
         return entry;
       });
-      const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
-      const guarded = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation(
+      const replace = homeAuthority.replaceAveHomeAuthorityFileIfAsync;
+      const guarded = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIfAsync").mockImplementation(
         (destination, body, precondition, ...rest) => {
           if (destination !== path) return replace(destination, body, precondition, ...rest);
           return replace(destination, body, () => {
@@ -381,8 +381,14 @@ describe("installed content mutation admission", () => {
           }, ...rest);
         },
       );
+      let attempts = 0;
       const renameStage = vi.spyOn(filesystem, "renameSync").mockImplementation((from, to) => {
         if (from === stage?.path && to === path) {
+          if (++attempts === 1) {
+            trace.push("settings rename injected EBUSY");
+            queueMicrotask(() => trace.push("event loop resumed"));
+            throw Object.assign(new Error("Settings temporarily locked"), { code: "EBUSY" });
+          }
           trace.push("settings rename injected EIO");
           throw failure;
         }
@@ -410,6 +416,10 @@ describe("installed content mutation admission", () => {
         }
         expect(trace).toEqual([
           "settings stage fsync succeeded",
+          ordinary ? "settings source bytes read" : "settings source absence probed",
+          "settings source precondition: true",
+          "settings rename injected EBUSY",
+          "event loop resumed",
           ordinary ? "settings source bytes read" : "settings source absence probed",
           "settings source precondition: true",
           "settings rename injected EIO",

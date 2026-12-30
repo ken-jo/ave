@@ -298,7 +298,7 @@ describe("in-flight sidecar recovery", () => {
       user,
       expect.objectContaining({ role: "assistant", content: "아직 스트리밍 중" }),
     ]);
-    mm.sessions.clearTurnJournal(SESSION);
+    await mm.sessions.clearTurnJournal(SESSION);
     expect(existsSync(sidecarPath())).toBe(false);
   });
 

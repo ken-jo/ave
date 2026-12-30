@@ -70,6 +70,7 @@ interface WindowsExtensionJobStart {
   readonly signal: AbortSignal;
   readonly lifetimeSignal?: AbortSignal;
   readonly beforeCreate?: () => Promise<void>;
+  readonly remember?: (assertReady: () => void, create: () => void) => Promise<void>;
   readonly assertCreate: () => void;
   readonly attempt: WindowsExtensionAttempt;
   /** Defaults to the host route. */
@@ -147,16 +148,19 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
       if (!owner.writable || owner.destroyed) throw refused();
       await input.beforeCreate();
     }
-    commitUnderAdmission(() => {
+    const assertReady = () => {
       deadline.throwIfAborted();
       if (!owner.writable || owner.destroyed) throw refused();
-    }, () => {
+    };
+    const commit = () => commitUnderAdmission(assertReady, () => {
       const create = () => { instructed = true; owner.write("AVJC"); };
       input.attempt.commitCreate({
         route: input.route ?? "host", create, authorize: input.assertCreate,
         bindExit: () => exitEvidence.then(outcome => outcome.kind === "verified" ? "verified" : "unconfirmed"),
       });
     });
+    if (input.remember) await input.remember(assertReady, commit);
+    else commit();
     await read(deadline);
     if (pid === 0) throw refused();
     input.signal.throwIfAborted();

@@ -250,7 +250,7 @@ export async function bootstrap(
   // An unverified root has no protected config boundary to migrate into; legacy root files stay in place.
   if (homePrivacy.enforcement === "none") log.warn("boot: legacy root configuration is not migrated while home protection is unverified");
   const configurationDiagnostics = isAveHomeConfigurationOwner()
-    ? migrateAveHomeConfigurationAtBoot(homePrivacy) : [];
+    ? await migrateAveHomeConfigurationAtBoot(homePrivacy) : [];
   homePrivacy = getAveHomePrivacyFailure() ?? homePrivacy;
   recordBootPhase("configuration-migration");
   if (homePrivacy.enforcement === "none") setAveHomeConfigurationRefusedAtBoot(homePrivacy.home);

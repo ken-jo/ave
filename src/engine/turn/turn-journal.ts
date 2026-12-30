@@ -161,7 +161,7 @@ export class TurnJournal {
     this.open = false;
     try {
       this.store.sessions.endTurnJournal(this.sessionId);
-      if (persisted) this.store.sessions.clearTurnJournal(this.sessionId);
+      if (persisted) await this.store.sessions.clearTurnJournal(this.sessionId);
     } catch (err) {
       log.warn("turn journal could not close: %s", err);
     }

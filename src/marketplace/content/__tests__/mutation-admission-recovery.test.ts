@@ -95,8 +95,8 @@ describe("installed content mutation admission", () => {
       await retainProvider(packages, PROVIDER_PRESET.providerId);
       const before = readFileSync(path);
       if (outcome === "refused") {
-        const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
-        const publication = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
+        const replace = homeAuthority.replaceAveHomeAuthorityFileIfAsync;
+        const publication = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIfAsync").mockImplementation((...args) => {
           if (args[0] === path) throw new Error("Settings publication refused");
           return replace(...args);
         });
@@ -192,8 +192,8 @@ describe("installed content mutation admission", () => {
     const { settings } = await reopenRecovery(options, packages);
     await settings.patch({});
     await fs.rename(join(packages, "provider", name), join(fixture.root, "retained-evidence"));
-    const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
-    const write = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce((...args) => {
+    const replace = homeAuthority.replaceAveHomeAuthorityFileIfAsync;
+    const write = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIfAsync").mockImplementationOnce((...args) => {
       expect(args[0]).toBe(path);
       const publish = args[5];
       if (!publish) throw new Error("Expected guarded settings publication");
@@ -228,7 +228,7 @@ describe("installed content mutation admission", () => {
     } }));
     await fs.writeFile(path, original);
     await retainProvider(packages, PROVIDER_PRESET.providerId);
-    const write = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf");
+    const write = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIfAsync");
     const keys = ["messaging-connection:fixture-chat", "provider:fixture-router"];
     try {
       const held = await reopenRecovery(options, packages);
@@ -393,12 +393,12 @@ describe("installed content mutation admission", () => {
     const mutate = (boot: typeof before) => operation === "remove"
       ? boot.content.uninstall("provider", provider.plan.name, EMPTY_MARKETPLACE_POLICY)
       : boot.content.install(provider, { switchSource: true, repair: true, assertConsent: consent });
-    const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
+    const replace = homeAuthority.replaceAveHomeAuthorityFileIfAsync;
     const failure = new Error("Injected commit interruption");
-    const publication = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
+    const publication = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIfAsync").mockImplementation(async (...args) => {
       if (args[0] !== path || phase === "after settings commit") return replace(...args);
       if (phase === "after rename") {
-        expect(replace(...args)).toBe(true);
+        expect(await replace(...args)).toBe(true);
         Object.assign(failure, { committed: true });
       }
       throw failure;
@@ -430,8 +430,9 @@ describe("installed content mutation admission", () => {
     expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([unrelated, target]);
     if (phase === "after settings commit") {
       const clear = vi.fn(() => { throw failure; });
+      const replaceSync = homeAuthority.replaceAveHomeAuthorityFileIf;
       const failedClear = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) =>
-        args[0] === recordPath ? clear() : replace(...args));
+        args[0] === recordPath ? clear() : replaceSync(...args));
       try {
         const retry = await reopenRecovery(options, packages);
         expect(retry.content.list()).toEqual(next.content.list());

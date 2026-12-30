@@ -48,7 +48,7 @@ describe.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionR
     } finally {
       sessions.endTurnJournal(ID);
     }
-    sessions.clearTurnJournal(ID);
+    await sessions.clearTurnJournal(ID);
     expect(existsSync(journal)).toBe(false);
     expect(readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line))).toEqual([prompt, large, answer]);
   });
@@ -85,7 +85,7 @@ describe.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionR
     } finally {
       sessions.endTurnJournal(ID);
     }
-    sessions.clearTurnJournal(ID);
+    await sessions.clearTurnJournal(ID);
     expect(existsSync(journal)).toBe(true);
     expect(readFileSync(file, "utf8")).toBe(replacement);
   });
@@ -108,7 +108,7 @@ describe.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionR
     } finally {
       sessions.endTurnJournal(ID);
     }
-    sessions.clearTurnJournal(ID);
+    await sessions.clearTurnJournal(ID);
     expect(sessions.listScheduleRunRecords(ID).map(row => row.run)).toEqual([run, second]);
     expect(readFileSync(file, "utf8")).toContain(JSON.stringify(answer));
   });

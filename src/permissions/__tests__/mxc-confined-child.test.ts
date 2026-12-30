@@ -496,7 +496,7 @@ describe("native confined holder admission", () => {
     const owner = { surfaceId: "desk", generation: 1 };
     const secretValues = new Map<string, string>();
     configureWindowsExtensionDesktop({
-      secrets: async () => ({ read: key => secretValues.get(key) ?? null, write: (key, value) => { secretValues.set(key, value); } }),
+      secrets: async () => ({ read: key => secretValues.get(key) ?? null, write: async (key, value) => { secretValues.set(key, value); } }),
       surface: () => owner,
     });
     state.useRealConsent = true;
@@ -589,7 +589,7 @@ describe("native confined holder admission", () => {
     const { getConfiguredHostResources } = await import("../../main/host-resources.js");
     const previous = getConfiguredHostResources();
     configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
-    configureWindowsExtensionDesktop({ secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }) });
+    configureWindowsExtensionDesktop({ secrets: async () => ({ read: () => null, write: async () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }) });
     state.useRealConsent = true;
     state.startHostJob.mockClear();
     const ask = vi.fn<ExtensionStartAsker["ask"]>(async rows => new Map(rows.map(row => [row.key, "trust-definition"])));
@@ -856,7 +856,7 @@ describe("native confined holder admission", () => {
     const surface = { surfaceId: "desk", generation: 1 };
     state.useRealConsent = true;
     configureWindowsExtensionDesktop({
-      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface,
+      secrets: async () => ({ read: () => null, write: async () => {} }), surface: () => surface,
     });
     const ask = vi.fn<ExtensionStartAsker["ask"]>(async () => new Map());
     setExtensionStartAsker({ ask, notify: () => {} });
@@ -1078,7 +1078,7 @@ describe("native confined holder admission", () => {
       }));
     const surface = { surfaceId: "desk", generation: 1 };
     configureWindowsExtensionDesktop({
-      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface,
+      secrets: async () => ({ read: () => null, write: async () => {} }), surface: () => surface,
     });
     const ask = vi.fn(async () => new Map<string, "no">());
     setExtensionStartAsker({ ask, notify: () => {} });
@@ -1148,7 +1148,7 @@ describe("native confined holder admission", () => {
           allowProtectedNameLimitation: holder.allowProtectedNameLimitation,
         }));
       configureWindowsExtensionDesktop({
-        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }),
+        secrets: async () => ({ read: () => null, write: async () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }),
       });
       const ask = vi.fn(async () => new Map<string, "no">());
       setExtensionStartAsker({ ask, notify: () => {} });

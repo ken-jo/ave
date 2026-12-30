@@ -86,7 +86,7 @@ export async function ensureTailnetPairedShareActorSecret(secretStore: SecretSto
     throw new Error("tailnet-paired-share-actor-secret-generation-invalid");
   }
   if (!secretStore.createIfAbsent) {
-    secretStore.write(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, generated);
+    await secretStore.write(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, generated);
     return generated;
   }
   if (await secretStore.createIfAbsent(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, generated)) return generated;

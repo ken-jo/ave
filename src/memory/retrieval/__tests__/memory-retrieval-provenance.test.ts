@@ -151,7 +151,7 @@ describe("memory retrieval — note provenance", () => {
     const review = getAveHomeTrustReview();
     if (!review) throw new Error("expected a home review");
     if (action === "approve") approveAveHomeTrustItems(review.snapshotId, ["AGENTS.md"]);
-    else removeAveHomeTrustItem(review.snapshotId, "AGENTS.md");
+    else await removeAveHomeTrustItem(review.snapshotId, "AGENTS.md");
     expect(titles(manager.selectRelevantMemories("unrelated words").entries)).toEqual([]);
     expect(indexed(dir, "zebracorn").texts).toEqual([]);
   });

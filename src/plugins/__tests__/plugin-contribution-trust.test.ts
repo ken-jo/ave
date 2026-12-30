@@ -160,7 +160,7 @@ describe("PluginContributionTrustStore", () => {
     await legacy.approveLocal(owner, digest);
     const reopened = new PluginContributionTrustStore("hook", path);
     const visited: unknown[] = [];
-    reopened.reconcileLocalReceipts((item) => {
+    await reopened.reconcileLocalReceipts((item) => {
       visited.push(item);
       return false;
     });
@@ -183,13 +183,48 @@ describe("PluginContributionTrustStore", () => {
     await store.approveLocal(sibling, digest);
     store.forgetLocalGeneration(owner);
     const reconcile = vi.spyOn(store, "reconcileLocalReceipts");
-    store.revokeLocal(owner);
+    await store.revokeLocal(owner);
     expect(reconcile).toHaveBeenCalledOnce();
     const reopened = new PluginContributionTrustStore("hook", path);
     reopened.bindLocalGeneration(owner, digest);
     reopened.bindLocalGeneration(sibling, digest);
     expect(reopened.localRecord(owner)).toBeUndefined();
     expect(reopened.localRecord(sibling)).toBeDefined();
+  });
+
+  it("serializes local revocations and blocks dispatch while their receipts are pending", async () => {
+    const path = trustFile({ version: 3, kind: "hook", approvals: [] });
+    const owner = {
+      ...approved, pluginId: "local-agent-plugin/package",
+      localExecution: { sourceId: "linked", receiptScope: { child: "", physicalPath: tmpdir() } },
+    };
+    const sibling = { ...owner, localId: "sibling" };
+    const digest = "c".repeat(64);
+    const store = new PluginContributionTrustStore("hook", path);
+    await store.approveLocal(owner, digest);
+    await store.approveLocal(sibling, digest);
+    const replace = authority.replaceAveHomeAuthorityFileIfAsync;
+    const delayed = deferred<void>();
+    const writer = vi.spyOn(authority, "replaceAveHomeAuthorityFileIfAsync").mockImplementationOnce(async (...args) => {
+      await delayed.promise;
+      return replace(...args);
+    });
+    try {
+      const first = store.revokeLocal(owner);
+      const second = store.revokeLocal(sibling);
+      expect(store.localRecord(owner)).toBeUndefined();
+      expect(store.localRecord(sibling)).toBeUndefined();
+      expect(writer).toHaveBeenCalledOnce();
+      expect(JSON.parse(readFileSync(path, "utf8")).approvals).toHaveLength(2);
+      delayed.resolve();
+      await Promise.all([first, second]);
+      expect(JSON.parse(readFileSync(path, "utf8")).approvals).toEqual([]);
+      expect(store.localRecord(owner)).toBeUndefined();
+      expect(store.localRecord(sibling)).toBeUndefined();
+    } finally {
+      delayed.resolve();
+      writer.mockRestore();
+    }
   });
 
   it("keeps source reconciliation evidence separate from local MCP launch approval", async () => {
@@ -204,7 +239,7 @@ describe("PluginContributionTrustStore", () => {
     await store.approveLocal(owner, launchDigest, declarationDigest);
 
     const reopened = new PluginContributionTrustStore("mcpServer", path);
-    reopened.reconcileLocalReceipts(receipt => receipt.declarationDigest === declarationDigest);
+    await reopened.reconcileLocalReceipts(receipt => receipt.declarationDigest === declarationDigest);
     reopened.bindLocalGeneration(owner, declarationDigest);
     expect(reopened.localRecord(owner)).toBeUndefined();
     reopened.bindLocalGeneration(owner, launchDigest);
