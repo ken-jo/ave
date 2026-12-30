@@ -20,7 +20,6 @@ import { createCoreChannels, createCoreCommands } from "../core-command.js";
 import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
 import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
-import { WINDOWS_BACKEND_EVIDENCE } from "../../permissions/windows-confinement-evidence.js";
 import { createCoreSessionSearchReader, createSessionsSearchHandler } from "./sessions-search.js";
 import { createWindowsSessionSearchReader } from "./sessions-search-win32.js";
 import { RetiredMemoryConflictError } from "../../memory/memory-manager.js";
@@ -2769,10 +2768,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     });
     return { ok: true };
   });
-  handleCall(CHANNELS.memory.sessionsList, ["opts", "intent"], ({ opts, intent }: { opts?: unknown; intent?: unknown }) => {
+  handleCall(CHANNELS.memory.sessionsList, ["opts"], ({ opts }: { opts?: unknown }) => {
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return [];
-    if (process.platform === "win32" && intent === "search") WINDOWS_BACKEND_EVIDENCE.container.prepare();
     return memoryManager.sessions.listSessionEntries(50, project.options);
   });
   const createSearchReader = process.platform === "win32" ? createWindowsSessionSearchReader : createCoreSessionSearchReader;

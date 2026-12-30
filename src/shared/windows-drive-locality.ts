@@ -5,7 +5,7 @@ import {
   windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync,
 } from "../main/windows-paths/path-kind-launcher.js";
 import {
-  inspectWindowsDriveSession, readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveInspectionEntry, windowsDriveSessionEntry, windowsPathInspectionSignal,
+  type createWindowsDriveOperation, inspectWindowsDriveSession, readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveInspectionEntry, windowsDriveSessionEntry, windowsPathInspectionSignal,
 } from "./windows-boot-path-facts.js";
 import type { WindowsBootPathFactsFailure } from "./windows-paths/protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -93,16 +93,23 @@ function isLocalMapping(mapping: string): boolean {
   return /^\\Device\\(?:HarddiskVolume|CdRom|Floppy)\d+$/iu.test(mapping);
 }
 
-function inspectOneShot(helper: string, drive: string, signal: AbortSignal): Promise<boolean> {
+function inspectOneShot(helper: string, drive: string, signal: AbortSignal): Promise<string | null> {
   return new Promise((resolve, reject) => {
     execFile(helper, [drive], { encoding: "buffer", windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs, signal },
       (error, stdout) => {
         if (error) {
-          if (error.code === EXIT_NO_MAPPING) resolve(false);
-          else reject(error);
+          if (signal.aborted) reject(signal.reason);
+          else if (error.code === EXIT_NO_MAPPING) resolve(null);
+          else {
+            // execFile includes the executable path and stderr. Expose only a native error code.
+            const code = error.killed ? "ETIMEDOUT" : error.code;
+            if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,63}$/u.test(code)) {
+              reject(windowsPathKindHelperUnavailable(`the Windows folder classifier for ${drive} gave no answer (${code})`, code));
+            } else reject(new Error(`The Windows drive classifier gave no mapping for ${drive}`));
+          }
           return;
         }
-        try { resolve(isLocalMapping(decodeMapping(stdout, drive, 0))); }
+        try { resolve(decodeMapping(stdout, drive, 0)); }
         catch (failure) { reject(failure); }
       });
   });
@@ -112,13 +119,24 @@ function inspectOneShot(helper: string, drive: string, signal: AbortSignal): Pro
 export async function inspectLocalWindowsDrive(drive: string, caller?: AbortSignal): Promise<boolean> {
   caller?.throwIfAborted();
   if (!/^[A-Z]:$/u.test(drive)) return false;
-  if (query !== queryWithHelper) return queryDriveIdentity(drive).local;
+  return (await inspectWindowsDriveIdentity(drive, caller)).local;
+}
+
+export type DriveOperation = ReturnType<typeof createWindowsDriveOperation>;
+
+/** One fresh mapping for a listing decision. Preserve redirected and absent drives
+ * so the same policy as a synchronous query can judge every spelling. */
+export async function inspectWindowsDriveIdentity(drive: string, caller?: AbortSignal,
+  withDrive: DriveOperation = query => query()): Promise<DriveIdentity> {
+  caller?.throwIfAborted();
+  if (!/^[A-Z]:$/u.test(drive)) throw new Error("Invalid Windows drive");
+  if (query !== queryWithHelper) return queryDriveIdentity(drive);
   const timeout = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs);
   const inspectionSignal = windowsPathInspectionSignal();
   const signal = AbortSignal.any([timeout, ...(caller ? [caller] : []), ...(inspectionSignal ? [inspectionSignal] : [])]);
   const inspection = runWindowsNative(() => withWindowsPathKindHelperAsync(async (helper, identify) => {
     signal.throwIfAborted();
-    const entry = windowsDriveInspectionEntry();
+    const entry = withDrive(windowsDriveInspectionEntry);
     let image: string | undefined;
     if (entry) {
       try { image = identify?.(); }
@@ -126,21 +144,22 @@ export async function inspectLocalWindowsDrive(drive: string, caller?: AbortSign
     }
     let fault: WindowsBootPathFactsFailure["kind"] | undefined;
     if (entry && image) {
-      const result = await inspectWindowsDriveSession(entry, helper, image, drive, WARM_DRIVE_REQUEST_MS, signal);
+      const result = await withDrive(() => inspectWindowsDriveSession(entry, helper, image, drive, WARM_DRIVE_REQUEST_MS, signal));
       signal.throwIfAborted();
-      if (result.kind === "facts") return isLocalMapping(decodeMapping(result.bytes, drive, 0));
-      if (result.kind === "native-refusal") return false;
+      if (result.kind === "facts") return decodeMapping(result.bytes, drive, 0);
+      if (result.kind === "native-refusal") return null;
       if (result.kind !== "identity-changed" && result.kind !== "retired" && result.kind !== "not-ready") {
         fault = result.kind;
       }
     }
-    const local = await inspectOneShot(helper, drive, signal);
+    const mapping = await inspectOneShot(helper, drive, signal);
     if (fault !== undefined) recordDiscardedWindowsDriveFault(fault);
-    return local;
+    return mapping;
   }, signal, undefined, "overlap-idle"));
-  const local = await raceWithAbort(inspection, signal);
+  const mapping = await raceWithAbort(inspection, signal);
   windowsPathInspectionSignal();
-  return local;
+  signal.throwIfAborted();
+  return classifyMapping(drive, mapping);
 }
 
 function decodeMapping(stdout: Uint8Array, drive: string, status: number | null): string {
@@ -173,6 +192,11 @@ export function queryDriveIdentity(drive: string, resourcePath?: string): DriveI
     if (!isWindowsPathKindHelperUnavailable(error)) throw error;
     return { local: false, root: opaque, absent: false, unavailable: error as Error };
   }
+  return classifyMapping(letter, mapping);
+}
+
+function classifyMapping(letter: string, mapping: string | null): DriveIdentity {
+  const opaque = `\\\\?\\GLOBALROOT\\??\\${letter}`;
   if (mapping === null) return { local: false, root: opaque, absent: true };
   if (isLocalMapping(mapping)) return { local: true };
   const [, unc] = /^\\\?\?\\UNC\\(.+)$/isu.exec(mapping) ?? [];

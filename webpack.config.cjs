@@ -14,6 +14,11 @@ const rootDir = __dirname;
 const keepSourceMaps = process.env.AVE_SOURCE_MAPS === "1";
 const distSrcDir = path.resolve(rootDir, "dist/src");
 
+// The chat window keeps its initial script sources for its lifetime. A single
+// wide literal can double their backing stores. Escape it in the existing
+// printer pass, not in text-heavy lazy chunks such as the locale catalogs.
+const chatScript = /^(?:renderer|vendor|\d+)\.js$/;
+
 const extensions = [".tsx", ".ts", ".jsx", ".js", ".json"];
 const extensionAlias = {
   ".js": [".ts", ".tsx", ".js"],
@@ -129,7 +134,13 @@ const renderer = {
     // Named, because webpack 5.114 minifies with its own printer by default, and that build of React rendered an empty window without an error.
     minimizer: [rendererMinifier === "esbuild"
       ? new EsbuildPlugin({ target: "es2022", format: "esm", legalComments: "inline" })
-      : new MinimizerPlugin({ minify: MinimizerPlugin.terserMinify, minimizerOptions: { compress: { passes: 2 } } })],
+      : new MinimizerPlugin({
+        minify: [true, false].map(ascii => ({
+          implementation: MinimizerPlugin.terserMinify,
+          filter: name => chatScript.test(name) === ascii,
+          options: { compress: { passes: 2 }, format: { ascii_only: ascii } },
+        })),
+      })],
     splitChunks: {
       chunks: "initial",
       cacheGroups: {

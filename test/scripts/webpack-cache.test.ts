@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, SourceMap } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -101,11 +101,11 @@ function cached(stats: Stats, file: string) {
 // Bundled output fixtures run under the suite launcher's plain interpreter.
 const nodeCommand = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
 
-function readOutput(output: string): string {
+function readOutput(output: string, filename = "entry.mjs"): string {
   const result = spawnSync(nodeCommand, [
     "--input-type=module", "-e",
     "const { read } = await import(process.argv[1]); process.stdout.write(await read());",
-    pathToFileURL(join(output, "entry.mjs")).href,
+    pathToFileURL(join(output, filename)).href,
   ], { encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);
@@ -207,14 +207,40 @@ describe("build cache", () => {
     }
   });
 
+  it("keeps the initial script narrow without changing Unicode, raw templates, cache text or mapped positions", async () => {
+    const files = fixture();
+    writeFileSync(join(files.root, "package.json"), '{"type":"module"}');
+    writeFileSync(files.entry, [
+      'export async function read() {',
+      '  const { value } = await import(/* webpackChunkName: "locale" */ "./value.js");',
+      '  const prompt = "한글😀—e\\u0301";',
+      '  return JSON.stringify(["cache-key", prompt, /[가-힣]/u.test(prompt), String.raw`é\\n` + value]);',
+      '}',
+    ].join("\n"));
+    writeFileSync(files.value, 'export const value = "번역";');
+    const config = configuration(files, join(files.root, "cache"), findRenderer(loadConfigs()));
+    config.output = { ...config.output, filename: "renderer.js", chunkFilename: "renderer/chunks/[name].js" };
+    config.plugins = [new webpack.SourceMapDevToolPlugin({ filename: "[file].map", append: false, noSources: true })];
+    await build(config);
+    const js = readFileSync(join(files.output, "renderer.js"), "utf8");
+    expect(Buffer.from(js, "latin1").toString("latin1")).toBe(js);
+    expect(readFileSync(join(files.output, "renderer/chunks/locale.js"), "utf8")).toContain("번역");
+    expect(readOutput(files.output, "renderer.js")).toBe(JSON.stringify(["cache-key", "한글😀—e\u0301", true, "é\\n번역"]));
+    const map = new SourceMap(JSON.parse(readFileSync(join(files.output, "renderer.js.map"), "utf8")));
+    const lines = js.slice(0, js.indexOf("cache-key")).split("\n");
+    expect(map.findEntry(lines.length - 1, lines[lines.length - 1].length)).toMatchObject({ originalLine: 3 });
+  });
+
   it("keeps distribution minification as the default and refuses an unknown selection", () => {
     const defaults = findRenderer(loadConfigs());
     expect(defaults.optimization?.minimize).toBe(true);
     // Webpack's own printer became its default in 5.114, and the window it built stayed empty.
-    expect(defaults.optimization?.minimizer).toEqual([
-      expect.objectContaining({ options: expect.objectContaining({ minimizer: { implementation: MinimizerPlugin.terserMinify, options: { compress: { passes: 2 } } } }) }),
-    ]);
-    expect(findRenderer(loadConfigs("terser")).optimization).toEqual(defaults.optimization);
+    for (const config of [defaults, findRenderer(loadConfigs("terser"))]) {
+      expect(config.optimization?.minimizer).toMatchObject([{ options: { minimizer: {
+        implementation: [MinimizerPlugin.terserMinify, MinimizerPlugin.terserMinify],
+        options: [true, false].map(ascii => ({ compress: { passes: 2 }, format: { ascii_only: ascii } })),
+      } } }]);
+    }
     expect(filesystemCache(defaults).version).not.toBe(filesystemCache(renderer).version);
     expect(() => loadConfigs("unknown")).toThrow("AVE_BUILD_MINIFIER must be terser or esbuild");
   });

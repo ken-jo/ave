@@ -138,12 +138,12 @@ export function createDriveSessions(runtime: DriveRuntime) {
     return { kind: (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT" ? "timeout" : "framing" };
   }
 
-  function completeDriveRequest(slot: Slot, result: DriveReply) {
+  function completeDriveRequest(slot: Slot, result: DriveReply, operation = driveScope) {
     if (result.kind === "facts" || result.kind === "native-refusal" || result.kind === "not-ready") {
       if (slot === admission || !inspecting) armDriveRetirement(slot);
     } else {
       driveFaults++;
-      if (driveScope) driveScope.faults++;
+      if (operation) operation.faults++;
     }
     return result;
   }
@@ -164,6 +164,8 @@ export function createDriveSessions(runtime: DriveRuntime) {
       return transport;
     }
     clearTimeout(inspection.idle);
+    // Keep only the fault counter across the await. A different search may own the next turn.
+    const operation = driveScope;
     inspecting++;
     let result: WindowsBootPathFactsResult;
     try { result = await transport.inspectDrive(executable, drive, waitMs, signal); }
@@ -172,7 +174,7 @@ export function createDriveSessions(runtime: DriveRuntime) {
     if (inspection.session?.transport !== transport) return { kind: "retired" } as const;
     if (signal.aborted || (result.kind !== "facts" && result.kind !== "native-refusal")) retire(inspection);
     signal.throwIfAborted();
-    return completeDriveRequest(inspection, result);
+    return completeDriveRequest(inspection, result, operation);
   }
 
   class DriveInspection {

@@ -27,6 +27,7 @@ vi.mock("node:fs/promises", async original => {
   };
 });
 
+import * as drives from "../../../shared/windows-drive-locality.js";
 import { configureHostResources } from "../../../main/host-resources.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../../../tools/file-access-policy.js";
 import { assertReadableFilePath } from "../../../tools/file-read-core.js";
@@ -96,6 +97,22 @@ const search = (query: string, folder?: string, box?: string) => searchWorkspace
 const names = (result: { matches: Array<{ relativePath: string }> }) => result.matches.map(match => match.relativePath);
 
 describe("workspace search on a tree with files it must not show", () => {
+  it.runIf(process.platform === "win32")("rechecks the drive after stat before exposing a name without synchronously asking for the listing drive", async ({ onTestFinished }) => {
+    const root = join(project, "remap");
+    const path = put(join(root, "own.txt"));
+    const drive = root.slice(0, 2).toUpperCase();
+    let remapped = false;
+    hooks.stat = file => { if (file === path) remapped = true; };
+    const sync = vi.spyOn(drives, "queryDriveIdentity");
+    const inspect = vi.spyOn(drives, "inspectWindowsDriveIdentity").mockImplementation(async letter =>
+      letter === drive && remapped ? { local: false, root: drive, absent: false, unavailable: new Error("mapping unknown") } : { local: true });
+    onTestFinished(() => { sync.mockRestore(); inspect.mockRestore(); rmSync(root, { recursive: true, force: true }); });
+    await expect(search("own", root)).rejects.toThrow("mapping unknown");
+    expect(remapped).toBe(true);
+    expect(inspect.mock.calls.map(([letter]) => letter)).toEqual([drive, drive, drive]);
+    expect(sync.mock.calls.filter(([letter]) => letter === drive)).toHaveLength(0);
+  });
+
   it("shows what judging every file on its own shows", async () => {
     refuse(join(project, "locked"));
     const all = await search("");

@@ -14,10 +14,14 @@ afterEach(() => {
 it("keeps ordinary search arguments and forwards only the explicit edit intent", async () => {
   const api = buildInternalApiSurface();
   const options = { projectRoot: "C:\\project", projectName: "project" };
+  await api.memoryListSessions();
+  await api.memoryListSessions(options);
   await api.memorySearchSessions("ordinary");
   await api.memorySearchSessions("scoped", options);
   await api.memorySearchSessions("newer", options, "join");
   expect(invoke.mock.calls).toEqual([
+    [CHANNELS.memory.sessionsList],
+    [CHANNELS.memory.sessionsList, options],
     [CHANNELS.memory.sessionsSearch, "ordinary"],
     [CHANNELS.memory.sessionsSearch, "scoped", options],
     [CHANNELS.memory.sessionsSearch, "newer", options, "join"],

@@ -26,7 +26,7 @@ describe("useMemorySearch", () => {
     vi.useRealTimers();
   });
 
-  it.each([true, false])("requests a native start only for the initial visible catalog (visible=%s)", async visible => {
+  it.each([true, false])("opens a Windows catalog without requesting a native start (visible=%s)", async visible => {
     const list = vi.fn().mockResolvedValue([]);
     const api = {
       onMemorySaveResult: vi.fn(() => () => {}),
@@ -37,7 +37,7 @@ describe("useMemorySearch", () => {
     vi.stubGlobal("avePlatform", { platform: "win32" });
     try {
       await act(async () => { render(<Harness api={api} sessionsVisible={visible} />); });
-      expect(list.mock.calls).toEqual(visible ? [[undefined, "search"]] : [[]]);
+      expect(list.mock.calls).toEqual([[]]);
     } finally {
       vi.unstubAllGlobals();
     }

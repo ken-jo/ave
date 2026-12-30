@@ -1,7 +1,7 @@
 import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { createWindowsDriveOperation } from "../shared/windows-boot-path-facts.js";
 import { markHostRefusal } from "./host-refusal.js";
-import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { dispatchFileListing, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { noteOwnedWrite, terminalFileEvidence, writtenFileIdentity, type WrittenFileIdentity } from "../main/terminal/changed-file-evidence.js";
 import { checkpointFileMutation, markCodeCheckpointUnavailable, type RecordCheckpointEffect } from "../memory/code-checkpoints.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -2518,13 +2518,12 @@ export async function listFileNames(
   { withDrive = createWindowsDriveOperation(), signal }: { withDrive?: ReturnType<typeof createWindowsDriveOperation>; signal?: AbortSignal } = {},
 ): Promise<{ files: Array<{ path: string; relativePath: string }>; truncated: boolean }> {
   const state = newWalkState(withDrive);
-  const readFolders = async (folders: readonly NamedEntry[]) => {
-    signal?.throwIfAborted();
-    const leftOut = withDrive(() => withLocalityDecision(() => {
+  const readFolders = (folders: readonly NamedEntry[]) => dispatchFileListing(root, signal, withDrive,
+    () => {
       const judge = createWalkJudge(root);
       return folders.map(folder => judge(folder.path));
-    }));
-    await Promise.all(folders.map(async (folder, index) => {
+    },
+    leftOut => Promise.all(folders.map(async (folder, index) => {
       folder.entries = [];
       if (leftOut[index]) return;
       try {
@@ -2538,8 +2537,7 @@ export async function listFileNames(
       } catch (err) {
         if (!skipUnreadable(err, root, folder.path, state)) throw err;
       }
-    }));
-  };
+    })));
   const files: string[] = [];
   // Entries still to list, the next one last. A folder is replaced by its entries, so the order is that of `walk`.
   const pending: NamedEntry[] = [{ path: root, file: false, depth: MAX_LIST_DEPTH }];

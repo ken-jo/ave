@@ -237,8 +237,14 @@ function assertPermissionContainer(document: Record<string, unknown>): void {
 }
 
 export function readSettingsDocument(filePath: string, allowEmpty = true): Record<string, unknown> {
-  filePath = resolveConfigurationFile(filePath);
-  const bytes = readAveHomeConfigurationFile(filePath);
+  return decodeSettingsDocument(readAveHomeConfigurationFile(resolveConfigurationFile(filePath)), allowEmpty);
+}
+
+export async function inspectSettingsDocument(filePath: string, allowEmpty = true): Promise<Record<string, unknown>> {
+  return decodeSettingsDocument(await inspectAveHomeConfigurationFile(resolveConfigurationFile(filePath)), allowEmpty);
+}
+
+function decodeSettingsDocument(bytes: Buffer | undefined, allowEmpty: boolean): Record<string, unknown> {
   if (bytes === undefined) {
     const error: NodeJS.ErrnoException = new Error("Configuration file does not exist");
     error.code = "ENOENT";
@@ -588,18 +594,39 @@ export function readJudgeSettings(
 ): JudgeSettingsReadResult {
   const filePath = pathOverride ?? permissionSettingsPath();
   try {
-    const document = readSettingsDocument(filePath, false);
-    const permissions = document.permissions;
-    if (permissions !== undefined &&
-        (!permissions || typeof permissions !== "object" || Array.isArray(permissions))) {
-      return { ...normalizeJudgeSettings(undefined, catalog), issues: ["permissions must be an object"], unreadable: true };
-    }
-    return normalizeJudgeSettings((permissions as Record<string, unknown> | undefined)?.judge, catalog);
+    return judgeFromDocument(readSettingsDocument(filePath, false), catalog);
   } catch (error) {
-    if (error instanceof AveHomeConfigurationUntrustedError) throw error;
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return normalizeJudgeSettings(undefined, catalog);
-    log.warn("Judge settings could not be read: %s", (error as Error).message);
-    return { ...normalizeJudgeSettings(undefined, catalog), issues: ["Judge settings file could not be read"], unreadable: true };
+    return judgeReadFailure(error, catalog);
+  }
+}
+
+function judgeFromDocument(document: Record<string, unknown>, catalog?: JudgeModelCatalog): JudgeSettingsReadResult {
+  const permissions = document.permissions as Record<string, unknown> | undefined;
+  return normalizeJudgeSettings(permissions?.judge, catalog);
+}
+
+function judgeReadFailure(error: unknown, catalog?: JudgeModelCatalog): JudgeSettingsReadResult {
+  if (error instanceof AveHomeConfigurationUntrustedError) throw error;
+  if ((error as NodeJS.ErrnoException).code === "ENOENT") return normalizeJudgeSettings(undefined, catalog);
+  log.warn("Judge settings could not be read: %s", (error as Error).message);
+  return { ...normalizeJudgeSettings(undefined, catalog), issues: ["Judge settings file could not be read"], unreadable: true };
+}
+
+// One verified document per reconfiguration. Never combine a fence from a previous
+// revision with a new reviewer, or parse unrelated directory grants on this path.
+export async function inspectReviewerSettings(pathOverride?: string, catalog?: JudgeModelCatalog) {
+  const path = resolveConfigurationFile(pathOverride ?? permissionSettingsPath());
+  let blockReads = false;
+  try {
+    const document = await inspectSettingsDocument(path, false);
+    blockReads = (document.permissions as Record<string, unknown> | undefined)?.blockReadsOutsideWorkingDirectories === true;
+    return { ...judgeFromDocument(document, catalog), blockReads };
+  } catch (error) {
+    const judge = judgeReadFailure(error, catalog);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      blockReads = withRestrictionOverlay(structuredClone(DEFAULT_FILE), path).permissions.blockReadsOutsideWorkingDirectories;
+    }
+    return { ...judge, blockReads };
   }
 }
 

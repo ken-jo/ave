@@ -47,8 +47,8 @@ vi.mock("../../../permissions/permission-settings-store.js", async (original) =>
   const actual = await original<typeof import("../../../permissions/permission-settings-store.js")>();
   return {
     ...actual,
-    readJudgeSettings: (_path: string | undefined, catalog: Parameters<typeof actual.readJudgeSettings>[1]) =>
-      actual.readJudgeSettings(wired.settingsPath, catalog),
+    inspectReviewerSettings: (_path: string | undefined, catalog: Parameters<typeof actual.inspectReviewerSettings>[1]) =>
+      actual.inspectReviewerSettings(wired.settingsPath, catalog),
   };
 });
 

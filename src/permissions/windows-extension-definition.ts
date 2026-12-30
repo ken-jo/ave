@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { win32 } from "node:path";
 import { readFileSync } from "node:fs";
-import { readWindowsDacls } from "../shared/windows-path-facts.js";
-import { admitWindowsLookupPaths } from "./admitted-obligation.js";
+import { readWindowsBootDacls, readWindowsDacls, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
-import { captureWindowsLaunchFile, captureWindowsLaunchPath } from "./windows-launch-identity.js";
+import { captureWindowsLaunchBase, captureWindowsLaunchFile, captureWindowsLaunchPath } from "./windows-launch-identity.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { isCredentialKey, maskSensitiveData, scrubDiagnosticSecrets } from "../shared/dlp.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
@@ -36,8 +35,7 @@ function freezeDefinition<T>(value: T): T {
   return value;
 }
 
-function currentWindowsOwner(path: string, ineligible: () => MxcProcessContractError): string {
-  const [facts] = readWindowsDacls([path]);
+function currentWindowsOwner(facts: WindowsDaclFacts | undefined, ineligible: () => MxcProcessContractError): string {
   if (!facts?.exists || !facts.currentUserSid || facts.elevated) throw ineligible();
   return facts.currentUserSid;
 }
@@ -84,9 +82,7 @@ function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd
   if (!script || script.startsWith("-")) throw new McpEntryScriptUnidentifiedError();
   const path = win32.resolve(cwd, script);
   assertPathsAllowed?.([path]);
-  const entry = admitWindowsLookupPaths([path], "mxc-launch").get(path);
-  if (entry?.kind !== "file") throw new McpEntryScriptUnidentifiedError();
-  return [captureWindowsLaunchFile(path, true)];
+  return [captureWindowsLaunchFile(path, () => new McpEntryScriptUnidentifiedError())];
 }
 
 function packagedBootstrapDefinition(archivePath: string, entry: string, refusal: () => MxcProcessContractError): NonNullable<ExactLaunchDefinition["packagedBootstrap"]> {
@@ -100,36 +96,43 @@ function packagedBootstrapDefinition(archivePath: string, entry: string, refusal
   return { archive, member, digest };
 }
 
-export function prepareWindowsDefinition(
+export async function prepareWindowsDefinition(
   input: WindowsExtensionRequest, key: Buffer, cause: TrustedHostCause,
   ineligible: () => MxcProcessContractError, refusal: () => MxcProcessContractError,
   launch: WindowsExtensionDefinition, assertPathsAllowed: (paths: readonly string[]) => void,
+  signal: AbortSignal, assertLaunchAllowed: () => void,
 ) {
-  const projectDefinition = (value: WindowsExtensionDefinition, admitPaths?: (paths: readonly string[]) => void): ExactLaunchDefinition => {
+  const projectDefinition = (value: WindowsExtensionDefinition, initialOwner?: string): ExactLaunchDefinition => {
     value.assertPackageCurrent?.();
-    const image = captureWindowsLaunchFile(value.command);
-    const cwd = captureWindowsLaunchPath(value.cwd, "dir");
+    const { image, cwd, project } = captureWindowsLaunchBase(value.command, value.cwd, value.project);
+    if (initialOwner !== undefined && canonicalStringify(cwd) !== canonicalStringify(observedCwd)) throw refusal();
     const scriptPaths = value.scripts ?? [];
     const archive = value.bootstrapArchive;
     const entry = scriptPaths[0];
     if (archive && (input.kind !== "plugin-child" || !entry || entry !== value.args[0])) throw refusal();
     return {
       kind: input.kind, componentId: input.componentId, source: value.source, generation: value.generation,
-      owner: currentWindowsOwner(cwd.path, ineligible), command: value.commandDefinition ?? value.command,
+      owner: initialOwner ?? currentWindowsOwner(readWindowsDacls([cwd.path])[0], ineligible), command: value.commandDefinition ?? value.command,
       packageHash: value.packageHash ?? null,
-      project: value.project === undefined ? { kind: "user" }
-        : { kind: "project", id: value.project.id, root: captureWindowsLaunchPath(value.project.root, "dir") },
+      project,
       image, scripts: input.kind === "mcp-stdio"
-        ? reviewedWindowsMcpScripts(image.path, value.args, cwd.path, admitPaths)
-        : (archive ? scriptPaths.slice(1) : scriptPaths).map(path => captureWindowsLaunchFile(path, true)),
+        ? reviewedWindowsMcpScripts(image.path, value.args, cwd.path, initialOwner === undefined ? undefined : assertPathsAllowed)
+        : (archive ? scriptPaths.slice(1) : scriptPaths).map(path => captureWindowsLaunchFile(path)),
       argv: [...value.args],
       ...(archive && entry ? { packagedBootstrap: packagedBootstrapDefinition(archive, entry, refusal) } : {}),
       cwd, route: "ordinary-windows", cause: structuredClone(cause),
       environmentFingerprint: fingerprintWindowsExtensionEnvironment(input.hookInvocation?.environmentConfiguration ?? value.environment, key),
     };
   };
+  // The card may be prepared asynchronously. Creation always remeasures the owner and
+  // complete definition inline, including the actual invocation from the adapter.
+  const observedCwd = captureWindowsLaunchPath(launch.cwd, "dir");
+  const [account] = await readWindowsBootDacls([observedCwd.path], { signal });
+  signal.throwIfAborted();
+  input.assertCurrent();
+  assertLaunchAllowed();
   const launchEnvironment = Object.freeze({ ...launch.environment });
-  const definition = freezeDefinition(projectDefinition(launch, assertPathsAllowed));
+  const definition = freezeDefinition(projectDefinition(launch, currentWindowsOwner(account, ineligible)));
   function matchesLaunch(seal: string, current: WindowsExtensionDefinition, prepared?: WindowsExtensionInvocation): boolean {
     const matches = (value: WindowsExtensionDefinition) => sealWindowsExtensionDefinition(projectDefinition(value), key) === seal;
     return matches(current) && (!prepared || (matches({ ...current, ...prepared })
