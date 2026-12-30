@@ -203,13 +203,16 @@ export class Segments {
   }
   retire(p: Pointer) { this.count(p.segment, -1); }
   private id = randomId();
-  private bytes = Buffer.allocUnsafe(SEGMENT);
+  // Keep immutable tree blocks until the worker owns a transfer slot. This
+  // avoids a full extra 4 MiB copy while a prior write is still outstanding.
+  private blocks: Buffer[] = [];
   private used = 0;
   written = 0;
-  constructor(readonly generation: string, private readonly save: (name: string, bytes: Buffer) => void) {}
+  constructor(readonly generation: string, private readonly save: (name: string, blocks: Buffer[], length: number) => void) {}
   flush() {
     if (!this.used) return;
-    this.save(segmentName(this.generation, this.id), this.bytes.subarray(0, this.used));
+    this.save(segmentName(this.generation, this.id), this.blocks, this.used);
+    this.blocks = [];
     this.used = 0;
     this.id = randomId();
   }
@@ -217,7 +220,7 @@ export class Segments {
     check(data.length <= BLOCK);
     if (this.used + data.length > SEGMENT) this.flush();
     const p = { segment: this.id, offset: this.used, length: data.length, digest: digest(data) };
-    data.copy(this.bytes, this.used);
+    this.blocks.push(data);
     this.used += data.length;
     this.count(p.segment, 1);
     this.written += data.length;
@@ -430,45 +433,54 @@ export class TreeWriter {
     else dir.trees.delete(this.table);
   }
   // Reuse all untouched subtrees. A dropped posting is identified by its complete ordered key.
-  patch(dir: Directory, inserts: Buffer[], drops: Buffer[], truncate?: number) {
+  *patch(dir: Directory, inserts: Buffer[], drops: Buffer[], pause: () => boolean, truncate?: number) {
     const table = this.table;
     const changes = [...inserts, ...drops].sort((a, b) => order(table, a, b));
     const dropped = new Set(drops);
-    const edit = (node: Branch, updates: Buffer[]): Branch[] => {
+    const writer = this;
+    function* edit(node: Branch, updates: Buffer[]): Generator<void, Branch[]> {
       if (!updates.length && (truncate === undefined || node.last < truncate)) return [node];
-      this.sink.retire(node);
+      writer.sink.retire(node);
       // Leave descendants of a wholesale cut conservatively counted until
       // reconstruction. Never descend into a discarded subtree to reclaim it.
       if (!updates.length && truncate !== undefined && node.first >= truncate) return [];
       if (node.level) {
         const children = dir.children(node);
         let pos = 0;
-        const next = children.flatMap((child, i) => {
+        const next: Branch[] = [];
+        for (const [i, child] of children.entries()) {
           const start = pos;
           while (pos < updates.length) {
             const row = updates[pos], key = row.readBigUInt64LE();
             if (i < children.length - 1 && (key > child.last || (key === child.last && tie(table, row) > child.high))) break;
             pos++;
           }
-          return edit(child, updates.slice(start, pos));
-        });
-        return this.parents(next);
+          const edited = yield* edit(child, updates.slice(start, pos));
+          next.push(...edited);
+          if (pause()) yield;
+        }
+        return writer.parents(next);
       }
       const data = dir.leaf(node).filter(row => truncate === undefined || row.readBigUInt64LE() < truncate);
-      const replacement = new TreeWriter(table, this.sink);
+      const replacement = new TreeWriter(table, writer.sink);
       let pos = 0;
       for (const row of updates) {
         while (pos < data.length && order(table, data[pos], row) < 0) replacement.push(data[pos++]);
         if (pos < data.length && !order(table, data[pos], row)) pos++;
         if (!dropped.has(row)) replacement.push(row);
+        if (pause()) yield;
       }
       for (; pos < data.length; pos++) replacement.push(data[pos]);
       replacement.flush();
       return replacement.leaves;
-    };
+    }
     const root = dir.trees.get(table);
-    if (root) this.leaves = edit(root, changes);
-    else for (const row of changes) if (!dropped.has(row)) this.push(row);
+    if (root) this.leaves = yield* edit(root, changes);
+    else for (const row of changes) {
+      if (!dropped.has(row)) this.push(row);
+      if (pause()) yield;
+    }
+    if (pause()) yield;
     this.finish(dir);
   }
 }

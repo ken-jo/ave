@@ -51,6 +51,13 @@ export class TranscriptProjection {
   }
 
   fold(row: Record<string, unknown>, index: number, post: (link: ToolLink) => void) {
+    const result = this.foldSteps(row, index, post).next();
+    if (!result.done) throw new Error("Unexpected pause in synchronous projection");
+    return result.value;
+  }
+
+  *foldSteps(row: Record<string, unknown>, index: number, post: (link: ToolLink) => void,
+    pause?: () => boolean) {
     const meta = isRecord(row.meta) ? row.meta : {};
     const start = startsTurn(row);
     let entries = 0;
@@ -110,6 +117,7 @@ export class TranscriptProjection {
           for (const call of row.toolCalls) {
             this.remember(call.id, index, this.nextOrder);
             post({ id: call.id, group: index, order: this.nextOrder++, call: true, review: false });
+            if (pause?.()) yield;
           }
         }
         if (meta.turnSummary && (this.checkpointTime === undefined

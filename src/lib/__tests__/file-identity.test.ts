@@ -1,7 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
+import type { BigIntStats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BirthTimeProbeError, _forgetBirthTimeProbeForTest, fileIdentityKey, probeBirthTimes, reportedBirthTimeNs, sameFileIdentity, type FileIdentity } from "../file-identity.js";
+import { BirthTimeProbeError, _forgetBirthTimeProbeForTest, fileIdentityKey, prepareBirthTimeProbe, probeBirthTimes, reportedBirthTimeNs, sameFileIdentity, type FileIdentity } from "../file-identity.js";
+
+const clock = vi.hoisted(() => ({ read: undefined as ((entry: BigIntStats) => Partial<BigIntStats>) | undefined }));
+vi.mock("node:fs", async (load) => {
+  const fs = await load<typeof import("node:fs")>();
+  return {
+    ...fs,
+    lstatSync(path: string, options: { bigint: true }) {
+      const entry = fs.lstatSync(path, options);
+      return clock.read ? { ...entry, ...clock.read(entry) } : entry;
+    },
+  };
+});
 
 describe("exact file identity", () => {
   const original = { dev: 7n, ino: 2n ** 60n };
@@ -34,6 +47,78 @@ describe("exact file identity", () => {
 // The birth time joins a Linux folder's identity only where it is the host's own (review #758, re-verify P3).
 
 describe("birth times in a folder's identity", () => {
+  it("prepares the synchronous decision without blocking on a shared clock tick", async () => {
+    _forgetBirthTimeProbeForTest();
+    const wait = vi.spyOn(Atomics, "wait");
+    let tick = 1n;
+    clock.read = () => ({ birthtimeNs: 1n, ctimeNs: tick });
+    vi.useFakeTimers();
+    try {
+      const preparing = prepareBirthTimeProbe();
+      await vi.advanceTimersByTimeAsync(49);
+      tick = 2n;
+      await vi.advanceTimersByTimeAsync(1);
+      await preparing;
+      const missing = join(tmpdir(), "nonexistent-ave-probe-folder", "inner");
+      for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, missing);
+      await prepareBirthTimeProbe();
+      expect(reportedBirthTimeNs({ ctimeNs: 5n, birthtimeNs: 7n })).toBe(7n);
+      expect(wait).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      clock.read = undefined;
+      vi.unstubAllEnvs();
+      wait.mockRestore();
+      _forgetBirthTimeProbeForTest();
+    }
+  });
+
+  it("rejects identity drift after a delay and leaves the next probe free to recover", async () => {
+    _forgetBirthTimeProbeForTest();
+    let changed = false;
+    clock.read = (entry) => {
+      if (!changed) return { birthtimeNs: 1n, ctimeNs: 1n };
+      changed = false;
+      return { birthtimeNs: 1n, ctimeNs: 2n, ino: entry.ino + 1n };
+    };
+    try {
+      const pending = prepareBirthTimeProbe();
+      changed = true;
+      await expect(pending).rejects.toThrow(BirthTimeProbeError);
+      let tick = 0n;
+      clock.read = () => {
+        tick += 1n;
+        return { birthtimeNs: tick, ctimeNs: tick };
+      };
+      await prepareBirthTimeProbe();
+      expect(reportedBirthTimeNs({ ctimeNs: 5n, birthtimeNs: 7n })).toBeUndefined();
+    } finally {
+      clock.read = undefined;
+      _forgetBirthTimeProbeForTest();
+    }
+  });
+
+  it("keeps a concurrent synchronous decision when the earlier preflight completes", async () => {
+    _forgetBirthTimeProbeForTest();
+    let tick = 1n;
+    clock.read = () => ({ birthtimeNs: 1n, ctimeNs: tick });
+    try {
+      const preparing = prepareBirthTimeProbe();
+      clock.read = () => {
+        tick += 1n;
+        return { birthtimeNs: tick, ctimeNs: tick };
+      };
+      const folder = { ctimeNs: 5n, birthtimeNs: 7n };
+      expect(reportedBirthTimeNs(folder)).toBeUndefined();
+      clock.read = () => ({ birthtimeNs: 1n, ctimeNs: 2n });
+      await preparing;
+      expect(reportedBirthTimeNs(folder)).toBeUndefined();
+    } finally {
+      clock.read = undefined;
+      _forgetBirthTimeProbeForTest();
+    }
+  });
+
   function host(birthFollowsChange: boolean, clockMoves = true) {
     let ctime = 1_000n;
     const birth = 1_000n;

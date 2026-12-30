@@ -694,9 +694,9 @@ export class ContentStore {
       return agentPluginConsent({ minAppVersion, hostProtocol, components: loaded.content.components, files: loaded.content.files });
     }
     if (entry.origin.consent) return entry.origin.consent;
-    const loaded = await this.serialize(() => this.loadOne(entry));
-    if (!("content" in loaded)) return unknownConsent(kind);
-    const files = await readVerifiedInstalledFiles(loaded.dir, entry.origin.contentSha256);
+    const { result: loaded, files, warnings } = await this.serialize(() => this.loadOneWithWarnings(entry, undefined, true));
+    for (const warning of warnings) log.warn(warning.detail, warning.message);
+    if (!("content" in loaded) || !files) return unknownConsent(kind);
     const fields = await descriptor(entry);
     if (loaded.content.kind === "agent-plugin") {
       const consent = agentPluginConsent({ minAppVersion: fields?.minAppVersion ?? null, hostProtocol: fields?.hostProtocol ?? null, components: loaded.content.components, files });
@@ -757,7 +757,8 @@ export class ContentStore {
   private async loadOneWithWarnings(
     entry: LedgerEntry,
     fileConcurrency?: number,
-  ): Promise<{ result: LoadedContent | BrokenContent; warnings: LoadWarning[] }> {
+    includeFiles = false,
+  ): Promise<{ result: LoadedContent | BrokenContent; warnings: LoadWarning[]; files?: ContentFile[] }> {
     const warnings: LoadWarning[] = [];
     if (!isDataContentKind(entry.kind)) {
       return { result: { entry, problem: `${entry.kind} packages are not applied by this build` }, warnings };
@@ -770,7 +771,7 @@ export class ContentStore {
         for (const diagnostic of content.mcpDiagnostics ?? []) {
           warnings.push({ detail: diagnostic, message: "Agent plugin MCP discovery refused" });
         }
-        return { result: { entry, content, dir }, warnings };
+        return { result: { entry, content, dir }, warnings, ...(includeFiles ? { files } : {}) };
       }
       if (!requiresAgentPluginReceipt(entry) && entry.origin.agentPluginReceipt !== undefined) throw new Error("Unexpected Agent Plugin receipt");
       const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256, undefined, fileConcurrency);
@@ -812,10 +813,11 @@ export class ContentStore {
             dir,
           },
           warnings,
+          ...(includeFiles ? { files } : {}),
         };
       }
       const content = parseContent(entry.kind, files, context);
-      return { result: { entry, content, dir }, warnings };
+      return { result: { entry, content, dir }, warnings, ...(includeFiles ? { files } : {}) };
     } catch (error) {
       return { result: { entry, problem: errorMessage(error) }, warnings };
     }

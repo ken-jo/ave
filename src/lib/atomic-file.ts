@@ -65,16 +65,17 @@ export type AtomicWriteGuard = (filePath: string, content: string | Uint8Array) 
 
 let atomicWriteGuard: AtomicWriteGuard | undefined;
 let atomicWritePhaseGuard: ((path: string) => void) | undefined;
-const boundAtomicWrite = new AsyncLocalStorage<{ path: string; admit: () => void }>();
+type BoundAdmission = (() => void) & { readonly runEffect?: <T>(effect: () => T) => T };
+const boundAtomicWrite = new AsyncLocalStorage<{ path: string; admit: BoundAdmission }>();
 
 /** Bind the logical destination once so staging paths and retries use the store's admission. */
-export function withBoundAtomicWrite<T>(path: string, admit: () => void, write: () => T): T {
+export function withBoundAtomicWrite<T>(path: string, admit: BoundAdmission, write: () => T): T {
   if (platform !== "win32") return write();
   admit();
   return boundAtomicWrite.run({ path: resolve(path).toLowerCase(), admit }, write);
 }
 
-function boundWriteAdmission(path: string): (() => void) | undefined {
+function boundWriteAdmission(path: string): BoundAdmission | undefined {
   const bound = boundAtomicWrite.getStore();
   return bound && bound.path === resolve(path).toLowerCase() ? bound.admit : undefined;
 }
@@ -101,7 +102,10 @@ export function assertAtomicWritePhase(path: string): void {
 }
 
 export function guardAtomicWritePhase<T>(path: string, write: () => T): T {
-  assertAtomicWritePhase(path);
+  const admission = boundWriteAdmission(path);
+  if (admission?.runEffect) return admission.runEffect(write);
+  if (admission) admission();
+  else atomicWritePhaseGuard?.(path);
   return write();
 }
 
