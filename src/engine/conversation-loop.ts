@@ -261,6 +261,8 @@ export class ConversationLoop {
   lastTurnScope: Set<string> | null = null;
   /** This conversation holds the tools of extensions and servers back; see shouldDeferToolSchemas. */
   extensionToolsHeldBack = false;
+  // A retained command keeps its own descriptions. A different session never inherits the option.
+  compactToolsSessionId?: string;
 
   sessionPluginExpansions = 0;
   // Session-only activations may expose allowlisted disabled plugins without persisting enabled state.
@@ -1403,6 +1405,7 @@ export class ConversationLoop {
 
   resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
     const scope = resolveToolScope(input, this.deps, this, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
+    if (sessionId === this.compactToolsSessionId) scope.compactTools = true;
     this.extensionToolsHeldBack ||= scope.deferral;
     return scope;
   }

@@ -743,6 +743,21 @@ export const en = {
   "be_agentModeMap.researchReasoningHint": "Collect facts from trusted external sources and cite every fact. Cross-verify important figures against at least two sources.",
   "be_agentModeMap.exploreReasoningHint": "Find relevant items on the local machine or internal documents and report only location and key points. For sensitive information, report the location only — do not expose the content.",
 
+  // be_compactBuiltin
+  "be_compactBuiltin.tasks": "Track only your own steps in this session. For the user's own tasks, use a task extension if available. Each action returns the full saved list, including completed steps. Use the latest 1-based numbers after add/delete. For each new job, create the whole plan and edit step 1 to in_progress before the first work call in the same message. Place updates before the next work call in its message. Never spend a round on status alone. Complete a step only after seeing its result. Leave the list unchanged while a step continues. No-op updates fail.",
+  "be_compactBuiltin.action": "create replaces the plan. list reads it. complete marks a step done.",
+  "be_compactBuiltin.steps": "For create/add, ordered comma-separated steps or a JSON array of strings.",
+  "be_compactBuiltin.after": "For add, insert after this step. Use 0 for the front or omit to append.",
+  "be_compactBuiltin.index": "Step number for edit, delete or complete.",
+  "be_compactBuiltin.text": "Replacement text for edit.",
+  "be_compactBuiltin.status": "For edit. Use action=complete to finish.",
+  "be_compactBuiltin.spawn": "Delegate a small task with fresh history. The host sets the round budget by agent mode. Results include a summary and tool call count. If incomplete, keep resuming with the returned resumeId until finished. Never report partial work as final. Child shells stop and their working directory is forgotten at completion. Do not delegate to access a specific tool. Call it directly or activate its extension with request_plugin.",
+  "be_compactBuiltin.title": "Short title required for a new run without agentName.",
+  "be_compactBuiltin.agentName": "Profile providing instructions, mode and default tools.",
+  "be_compactBuiltin.instructions": "Task or follow-up instructions.",
+  "be_compactBuiltin.sourceTools": "Tool names for a new run. Defaults to profile tools, otherwise the parent's scope.",
+  "be_compactBuiltin.resumeId": "Resume a suspended agent using the ID from agent_list or an incomplete result. History and original tool scope persist. Use agent_guide to steer a running agent.",
+
   // be_agentSpawn
   "be_agentSpawn.toolDescription": "Spawns a sub-agent to execute a small, isolated task. Fresh context separated from the parent conversation history; only the specified sourceTools are available. The host assigns the sub-agent's round budget automatically from the agent's mode (pick a fitting agentName for the work); you do not set it. If agentName is specified, the ~/.ave/agents/<name>.md or ~/.ave/agents/<name>/AGENTS.md profile is merged in as the profile prompt. Returns a summary text + tool call count. If the sub-agent hits its round budget before finishing, the result is marked incomplete and carries a resumeId; call this tool again with that resumeId to continue the same sub-agent from where it stopped, and keep resuming until the result comes back without the incomplete marker. An incomplete result is not an answer — never report one to the user as if the sub-agent had finished. When the sub-agent finishes, its background shells are stopped and its shell working directory is discarded; do not ask it to leave a server or watcher running for later. Do not use as a fallback path for directly calling a specific tool/extension. If the target tool is visible, call it directly; if not, activate it via request_plugin.",
   "be_agentSpawn.propTitleDescription": "Short title for the sub-agent (shown in the UI card header). Required when agentName is not provided.",

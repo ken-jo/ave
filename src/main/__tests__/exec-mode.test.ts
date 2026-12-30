@@ -499,6 +499,23 @@ describe("runExecTurn — stream-json output", () => {
     });
   }));
 
+  it("selects concise tool help only for an explicit command", async () => {
+    const flag = "--exec-compact-tools";
+    for (const args of [[flag], ["--exec=x", `${flag}=false`]]) {
+      expect(parseExecFlags(args, process.cwd())).toHaveProperty("error");
+    }
+    expect(expectRequest(parseExecFlags([flag, "--exec=x", "--exec-keep-alive"], process.cwd())).turn)
+      .toMatchObject({ compactTools: true, keepAlive: true });
+    for (const enabled of [true, false]) {
+      const request = expectRequest(parseExecFlags(["--exec=x", ...(enabled ? [flag] : [])], process.cwd()));
+      const harness = makeDeps();
+      await runExecTurn(harness.deps, request);
+      const options = harness.runTurn.mock.calls[0]?.[3];
+      if (enabled) expect(options).toHaveProperty("compactTools", true);
+      else expect(options).not.toHaveProperty("compactTools");
+    }
+  });
+
   it("threads the round budget into the turn options", async () => {
     const harness = makeDeps();
     await runExecTurn(harness.deps, turnRequest({ maxRounds: 3 }));
