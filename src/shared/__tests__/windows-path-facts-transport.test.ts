@@ -2395,7 +2395,7 @@ describe("Windows drive session", () => {
 
   it("rejects a matched success when the worker generation has closed", async () => {
     const facts = await setup();
-    const { WindowsBootPathFactsState } = await import("../windows-boot-path-facts.js");
+    const { WindowsBootPathFactsState } = await import("../windows-paths/protocol.js");
     const check = facts.createWindowsDriveOperation();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const wait = vi.spyOn(Atomics, "wait").mockImplementationOnce((state: Int32Array | BigInt64Array) => {
