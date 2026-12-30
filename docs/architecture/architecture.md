@@ -1635,8 +1635,8 @@ rows have not been sent, so the request prefix stays append-only. The host admit
 up to five ordinary calls and ten built-in agent spawns in order per round.
 A batch of direct built-in reads (`read_file`) or non-overwriting moves
 (`move_file`) can admit up to 32 calls instead. This total includes up to
-five supporting calls, all direct built-ins. A single `session_tasks` call
-may come first. Only read batches can also include `list_files` or
+five supporting calls, all direct built-ins. `session_tasks` calls may
+come first. Only read batches can also include `list_files` or
 `glob_files`. Reads and moves stay in separate batches. Each extra slot requires
 room for a floor-sized result and framing before preflight, based on the
 round's reported input and output. Without usable counts the ordinary limit

@@ -2,17 +2,19 @@ import { MAX_AGENT_SPAWNS_PER_ROUND, MAX_FILE_CALLS_PER_ROUND, MAX_TOOL_CALLS_PE
 import { MIN_TOOL_RESULT_TOKENS, TOOL_RESULT_STUB_TOKENS } from "../../shared/tool-result-trim.js";
 import type { TokenUsage, ToolCallBlock } from "../llm/types.js";
 
-/** A checklist change can precede work. Directory lookups can accompany reads, never moves. */
+/** Checklist changes can precede work. Directory lookups can accompany reads, never moves. */
 function isFileBatch(calls: readonly ToolCallBlock[], builtin: (name: string) => boolean): boolean {
   const fileTool = calls.find(call => call.name === "read_file" || call.name === "move_file")?.name;
   if (!fileTool || !builtin(fileTool)) return false;
   let otherCalls = 0;
+  let leadingUpdates = 0;
   return calls.every((call, index) => {
     if (call.invalidInput || call.via) return false;
     if (call.name === fileTool) {
       return fileTool !== "move_file" || call.input.overwrite === undefined || call.input.overwrite === false;
     }
-    const status = index === 0 && call.name === "session_tasks";
+    const status = index === leadingUpdates && call.name === "session_tasks";
+    if (status) leadingUpdates++;
     const listing = fileTool === "read_file" && (call.name === "list_files" || call.name === "glob_files");
     otherCalls++;
     return (status || listing) && otherCalls <= MAX_TOOL_CALLS_PER_ROUND && builtin(call.name);
