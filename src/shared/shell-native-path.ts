@@ -1,8 +1,8 @@
 import { isAbsolute, normalize, parse, resolve, sep, win32 } from "node:path";
 import { localDriveExists } from "./local-path-io.js";
-import { normalizeWindowsPathSpelling as normalizeWindowsPath, windowsVolumeRoot } from "./windows-path-spelling.js";
+import { normalizeWindowsPathSpelling as normalizeWindowsPath, windowsVolumeRoot } from "./windows-paths/spelling.js";
 
-export { isAmbiguousNativeSpelling, isWindowsNetworkOrDevicePath, localDriveAlias } from "./windows-path-spelling.js";
+export { isAmbiguousNativeSpelling, isWindowsNetworkOrDevicePath, localDriveAlias } from "./windows-paths/spelling.js";
 
 /** The spelling without alternate-stream suffixes (`name:stream:$TYPE`) after its root; a stream is data of the same file. */
 export function withoutStreamSuffixes(path: string, platform: NodeJS.Platform = process.platform): string {

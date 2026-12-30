@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
 import { win32 } from "node:path";
 import { z } from "zod";
-import { windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-paths/path-kind-launcher.js";
 import type { WindowsDirectoryDacl } from "./ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";

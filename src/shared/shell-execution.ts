@@ -6,7 +6,7 @@ import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "
 import { SHELL_ANALYSIS_LIMITS } from "./shell-parser.js";
 import { resolveShellFilesystemPath } from "./shell-filesystem-path.js";
 import { modelShellPath } from "./shell-native-path.js";
-import { classifyWindowsSpelling } from "./windows-path-spelling.js";
+import { classifyWindowsSpelling } from "./windows-paths/spelling.js";
 import { analyzeShellTestExpression, parseProvenShellInteger, type ShellTestExpression } from "./shell-test-expression.js";
 
 export interface ShellCommandEvent {

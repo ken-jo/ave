@@ -18,7 +18,7 @@ import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAve
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
 import { bindAveHomeAuthority, withAveHomeAuthorityLock } from "./ave-home-authority.js";
-import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "./windows-paths/path-kind-errors.js";
 import { isPendingAgentsMdEdit } from "./agents-md-contract.js";
 
 type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";

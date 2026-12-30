@@ -6,7 +6,7 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 import { ensureFileAccess } from "../../tools/file-access-policy.js";
 import { canReadVerifiedShellPaths } from "../../tools/shell-path-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
+import { resolveWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { setWindowsDriveTypeForTest, WINDOWS_DRIVE_FIXED } from "../../shared/windows-drive-type.js";

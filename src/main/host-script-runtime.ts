@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { admitWindowsReparse, mapWindowsGenericRights, readWindowsDacls } from "../shared/windows-path-facts.js";
-import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
+import { classifyWindowsSpelling } from "../shared/windows-paths/spelling.js";
 import { hostExecutable, getConfiguredHostResources, type HostResources } from "./host-resources.js";
 import { posixExecutableReadRoot } from "../shared/posix-executable-read-root.js";
 

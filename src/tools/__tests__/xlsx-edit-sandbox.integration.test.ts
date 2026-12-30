@@ -32,7 +32,7 @@ import * as policyHome from "../../shared/policy-home.js";
 import { hostScriptRuntimePaths } from "../../main/host-script-runtime.js";
 import * as runtimePaths from "../../main/runtime-paths.js";
 import { stopWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
-import { _releaseWindowsHelperPinsForTest, windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
+import { _releaseWindowsHelperPinsForTest, windowsPathKindHelperIn } from "../../main/windows-paths/path-kind-launcher.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { WINDOWS_WORKBOOK_IDENTITY_ENV, XLSX_EDIT_LIMITS } from "../../shared/xlsx-edit.js";

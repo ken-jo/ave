@@ -15,7 +15,7 @@ import {
   windowsPathKindHelperIn,
   windowsSystemDirectorySpawnOptions,
   withWindowsPathKindHelper,
-} from "../windows-path-kind-launcher.js";
+} from "../windows-paths/path-kind-launcher.js";
 
 const digests = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../../../scripts/lib/windows-path-kind-image-digest.mjs", async original => {

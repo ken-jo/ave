@@ -2,7 +2,7 @@ import { hostExecutable } from "../main/host-resources.js";
 import { accessSync, constants, existsSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import { dirname, join, posix, win32 } from "node:path";
-import { queryWindowsSystemDirectory, queryWindowsSystemDirectorySync } from "../main/windows-path-kind-launcher.js";
+import { queryWindowsSystemDirectory, queryWindowsSystemDirectorySync } from "../main/windows-paths/path-kind-launcher.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { type GitVersion, meetsMinimumGitVersion, parseGitVersion } from "./git-version.js";
 import { buildHostGitArgs } from "./host-git.js";

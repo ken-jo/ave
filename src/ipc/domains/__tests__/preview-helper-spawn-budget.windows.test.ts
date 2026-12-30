@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { takeWindowsHelperLaunches, totalLaunches } from "../../../__tests__/support/windows-helper-spawns.js";
 import { configureHostResources } from "../../../main/host-resources.js";
-import { queryWindowsSystemDirectory, queryWindowsSystemDirectorySync, windowsPathKindHelperIn } from "../../../main/windows-path-kind-launcher.js";
+import { queryWindowsSystemDirectory, queryWindowsSystemDirectorySync, windowsPathKindHelperIn } from "../../../main/windows-paths/path-kind-launcher.js";
 import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
 import { getMainWindows, registerMainWindow, setSessionContentsLookup, unregisterMainWindow } from "../../../main/app-state.js";
 

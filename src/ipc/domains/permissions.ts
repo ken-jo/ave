@@ -3,7 +3,7 @@ import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core
 import { announcePermissionChange } from "../permission-changes.js";
 import { isRemoteSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
-import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-paths/path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { attestNativeInput, securitySettingsGestures, type SecuritySettingsDecision } from "../security-settings-gesture.js";
 import { isSecuritySettingsPatch } from "../../shared/security-settings.js";

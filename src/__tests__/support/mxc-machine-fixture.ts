@@ -5,7 +5,7 @@ import { type MockInstance, onTestFinished, vi } from "vitest";
 import { MAIN_ENTRY_POINTS } from "../../../scripts/lib/main-entry-points.mjs";
 import { verifyWindowsPathKindReceipt, windowsPathKindReceiptPath } from "../../../scripts/lib/windows-path-kind-build.mjs";
 import * as runtimePaths from "../../main/runtime-paths.js";
-import { _releaseWindowsHelperPinsForTest, verifyWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
+import { _releaseWindowsHelperPinsForTest, verifyWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { buildMainBoundaryBundle, childBundleDir, repositoryRoot } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { _retireWindowsRuntimePathFactsForTest, getWindowsPathFactsWorkerEntry } from "../../shared/windows-boot-path-facts.js";
 import { hasUntrustedInstallWriters } from "../../permissions/mxc-install-acl.js";

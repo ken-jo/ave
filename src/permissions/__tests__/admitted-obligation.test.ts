@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { inspectShellExecution } from "../../shared/shell-execution.js";

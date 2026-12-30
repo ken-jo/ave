@@ -1,4 +1,4 @@
-import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
+import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
 
 type ParentFilter = (parent: string, index: number) => boolean;
 

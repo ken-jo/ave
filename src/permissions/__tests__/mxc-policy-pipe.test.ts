@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { once } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
-import * as helperPath from "../../main/windows-path-kind-launcher.js";
+import * as helperPath from "../../main/windows-paths/path-kind-launcher.js";
 import * as managedChildren from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { openMxcPolicyPipe, policyReaderState } from "../mxc-policy-pipe.js";

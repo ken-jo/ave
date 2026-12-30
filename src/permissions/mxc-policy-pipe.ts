@@ -1,7 +1,7 @@
 import childProcess from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
-import { withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
+import { withWindowsPathKindHelper } from "../main/windows-paths/path-kind-launcher.js";
 import { assertManagedChildProcessAdmissionOpen, retainUnterminatedChildProcess, trackManagedChildProcess } from "../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { decodeWindowsNativeReply } from "../shared/windows-native-host.js";

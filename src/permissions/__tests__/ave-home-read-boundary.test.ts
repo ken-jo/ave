@@ -59,7 +59,7 @@ vi.mock("../../shared/policy-home.js", async (importOriginal) => {
 });
 
 import { aveHome, aveHomeBoundaryFailure } from "../../shared/ave-home.js";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir, removeLinksUnder } from "../../__tests__/support/tmp-dir-teardown.js";

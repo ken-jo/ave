@@ -41,7 +41,7 @@ afterEach(() => {
   setProcessPlatform(platform);
   Object.defineProperty(process, "execPath", { value: execPath });
   vi.unstubAllEnvs();
-  vi.doUnmock("../../../main/windows-path-kind-launcher.js");
+  vi.doUnmock("../../../main/windows-paths/path-kind-launcher.js");
   vi.doUnmock("../../../boot/dev-flags.js");
   vi.doUnmock("node:path");
 });
@@ -197,8 +197,8 @@ describe("the git a stage workspace starts is the one the host's discovery resol
     const searchPath = [win32.dirname(bundled), win32.join(root, "ucrt64", "bin"), win32.join(root, "usr", "bin"), "C:\\Windows\\System32", "C:\\Windows"].join(";");
     vi.doMock("../../../boot/dev-flags.js", async (original) => ({ ...await original<typeof import("../../../boot/dev-flags.js")>(), isConfigured: () => true, getIsPackaged: () => true }));
     // The helper that names the system folder is a native program; everything else is the host's own discovery.
-    vi.doMock("../../../main/windows-path-kind-launcher.js", async (original) => ({
-      ...await original<typeof import("../../../main/windows-path-kind-launcher.js")>(),
+    vi.doMock("../../../main/windows-paths/path-kind-launcher.js", async (original) => ({
+      ...await original<typeof import("../../../main/windows-paths/path-kind-launcher.js")>(),
       queryWindowsSystemDirectory: async () => "C:\\Windows\\System32",
       queryWindowsSystemDirectorySync: () => "C:\\Windows\\System32",
     }));

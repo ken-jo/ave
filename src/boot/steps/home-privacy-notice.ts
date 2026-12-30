@@ -3,7 +3,7 @@ import { t } from "../../i18n/index.js";
 import { basename } from "node:path";
 import { createLogger } from "../../lib/logger.js";
 import { acknowledgeHomeBoundaryRepair, AVE_HOME_RUNTIME_DIRECTORY, getAveHomePrivacyFailure, sealAveHomeHelperUnavailable, type AveHomePrivacy } from "../../shared/ave-home.js";
-import { isWindowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable } from "../../shared/windows-paths/path-kind-errors.js";
 import type { AveHomeTrustVerdict } from "../../shared/ave-home-trust.js";
 import { AGENTS_MD_REFRESH_MESSAGES } from "../../shared/agents-md-contract.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";

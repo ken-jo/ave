@@ -1,9 +1,9 @@
-import { decodeWindowsNativeReply } from "../shared/windows-native-host.js";
-import { windowsBootPathFactsPipe } from "../shared/windows-boot-path-facts-job.js";
+import { decodeWindowsNativeReply } from "../../shared/windows-native-host.js";
+import { windowsBootPathFactsPipe } from "./path-facts-job.js";
 import {
   WindowsBootPathFactsState, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
   type WindowsBootPathFactsResult, type WindowsBootPathFactsWorkerData, type WindowsBootPathFactsCommand,
-} from "../shared/windows-boot-path-facts.js";
+} from "../../shared/windows-paths/protocol.js";
 const REPLY_ID_BYTES = 8;
 const REPLY_PREFIX_BYTES = REPLY_ID_BYTES + 1;
 const STARTUP_FRAME = Buffer.from("AVBF1\r\n");

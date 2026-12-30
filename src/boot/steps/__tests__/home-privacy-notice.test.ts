@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { windowsPathKindHelperUnavailable } from "../../../shared/windows-path-kind-errors.js";
+import { windowsPathKindHelperUnavailable } from "../../../shared/windows-paths/path-kind-errors.js";
 
 import { _resetAveHomePrivacyForTest, getAveHomePrivacyFailure, isAveHomeConfigurationRefused } from "../../../shared/ave-home.js";
 

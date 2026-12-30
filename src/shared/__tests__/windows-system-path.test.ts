@@ -8,7 +8,7 @@ import { sanitizedAcpSubscriptionEnvironment } from "../../main/acp-subscription
 import { sanitizedCodexConversationEnvironment } from "../../main/codex-conversation-runtime.js";
 import { powerShellMxcCommandLine } from "../../permissions/mxc-windows.js";
 import { claimPrivateOwnership, _resetWindowsAclHostForTest } from "../../main/codex-executable-location.js";
-import * as pathKindLauncher from "../../main/windows-path-kind-launcher.js";
+import * as pathKindLauncher from "../../main/windows-paths/path-kind-launcher.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -63,7 +63,7 @@ describe("system executable admission", () => {
   it("requires OS directory proof for publisher and ACL verifiers instead of environment-selected roots", () => {
     for (const file of ["main/claude-code-authenticity.ts", "main/codex-executable-location.ts"]) {
       const source = readFileSync(resolve("src", file), "utf8");
-      expect(source, file).toContain('from "./windows-path-kind-launcher.js"');
+      expect(source, file).toContain('from "./windows-paths/path-kind-launcher.js"');
       expect(source, file).toContain("queryWindowsSystemDirectory()");
       expect(source, file).not.toContain("windows-system-path.js");
       expect(source, file).not.toMatch(/process\.env\.(?:SystemRoot|WINDIR|windir)/u);

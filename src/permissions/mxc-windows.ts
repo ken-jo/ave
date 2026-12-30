@@ -12,7 +12,7 @@ import { z } from "zod";
 import { redactHomePathsInText } from "../audit/dlp-filter.js";
 import { scrubDiagnosticSecrets } from "../shared/dlp.js";
 import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-path.js";
-import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
+import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
 import { WIN32_POWERSHELL_STARTUP_ARGS, WIN32_POWERSHELL_UTF8_CONSOLE } from "../shared/powershell-startup-policy.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_COMMAND_LINE_MARGIN, windowsCommandLineLength } from "../shared/windows-command-line.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
@@ -36,7 +36,7 @@ import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { MxcEarlyStartAnswer } from "./mxc-start-watch.js";
 import { compileGlobMatcher, globToRegExp } from "../lib/glob-matcher.js";
-import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
+import { isPlainWindowsPathComponent } from "../shared/windows-paths/spelling.js";
 import { createSensitivePathMatcher, protectedControlEntryFor } from "./sensitive-paths.js";
 import { GIT_CONTROL_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "./sandbox-write-policy.js";
 import type {

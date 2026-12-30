@@ -31,7 +31,7 @@ import { captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, startSeatbelt
 import { newHolderLabels } from "../permissions/holder-label-sweep.js";
 import { provenSeatbeltHolderRoute } from "../permissions/seatbelt-holder-boot.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
-import { classifyWindowsSpelling, isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
+import { classifyWindowsSpelling, isFullyQualifiedWindowsPath } from "../shared/windows-paths/spelling.js";
 import { getExtensionBackendPlan, getMcpHolderReadiness, getMacHolderCapability, getWindowsHolderBackendPlan, isPluginWorkerConfinementRequestedAtBoot, onSandboxStatusChanged } from "../permissions/sandbox-capability.js";
 import { listAuthorizedWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import type { SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";

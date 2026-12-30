@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, win32 } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { queryDosDevice } from "../main/windows-path-kind-launcher.js";
+import { queryDosDevice } from "../main/windows-paths/path-kind-launcher.js";
 import { createNodeFolderFs, type FolderStat } from "../marketplace/sources/folder-fs.js";
 import { FolderTree, isSkippedFolderEntry } from "../marketplace/sources/folder-tree.js";
 import { buildAgentPluginPackageRecord } from "../marketplace/sources/agent-plugin-package-record.js";

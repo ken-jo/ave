@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
+import { isWindowsPathAtOrUnder } from "../../shared/windows-paths/containment.js";
 import { indexMxcPaths } from "../mxc-path-index.js";
 
 describe("ranked path containment", () => {

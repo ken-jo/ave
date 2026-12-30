@@ -86,7 +86,7 @@ import { getCachedBashInterpreter, hostPathForShellPath, shellPathForHostPath, s
 import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
 import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABLE_REFUSAL_MESSAGE } from "./shell-executable-guard.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
-import { queryWindowsOemCodePage } from "../main/windows-path-kind-launcher.js";
+import { queryWindowsOemCodePage } from "../main/windows-paths/path-kind-launcher.js";
 import { isWindowsNativeHost } from "../shared/windows-native-host.js";
 import { resolveOemLabel } from "./windows-output-decoder.js";
 import { WindowsOutputTranscript } from "./windows-output-transcript.js";

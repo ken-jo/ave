@@ -5,7 +5,7 @@ import { win32 } from "node:path";
 import { routeLocality, withLocalityDecision } from "../shared/local-path-io.js";
 import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { assertWindowsGrantGrammar, expandWindowsGrantPath, pinWindowsGrantTargets, windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
-import { isPlainWindowsStampPath } from "../shared/windows-path-spelling.js";
+import { isPlainWindowsStampPath } from "../shared/windows-paths/spelling.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE, checkSandboxStampTargets } from "../shared/ave-home-test-guard.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 

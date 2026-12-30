@@ -9,7 +9,7 @@
   "overrides": [
     {
       "includes": [
-        "src/shared/shell-filesystem-path.ts", "src/shared/shell-native-path.ts", "src/shared/windows-path-spelling.ts",
+        "src/shared/shell-filesystem-path.ts", "src/shared/shell-native-path.ts", "src/shared/windows-paths/spelling.ts",
         "src/shared/windows-drive-locality.ts", "src/permissions/rules/shell-exfiltration.ts",
         "src/permissions/rules/powershell-exfiltration.ts", "src/tools/shell-path-policy.ts", "src/tools/invocation-runner.ts",
         "src/permissions/allowed-directories.ts", "src/permissions/windows-grant-targets.ts",

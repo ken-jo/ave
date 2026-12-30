@@ -8,7 +8,7 @@ import { getSystemErrorName } from "node:util";
 import { errorMessage } from "../../shared/error-message.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { forceKillManagedChildProcess, spawnManaged } from "../managed-child-processes.js";
-import { isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, windowsPathKindHelperIn, withWindowsPathKindHelper } from "../windows-path-kind-launcher.js";
+import { isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, windowsPathKindHelperIn, withWindowsPathKindHelper } from "../windows-paths/path-kind-launcher.js";
 
 import { machoImageDigest } from "../../../scripts/lib/macho-image-digest.mjs";
 

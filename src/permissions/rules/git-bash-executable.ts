@@ -2,7 +2,7 @@ import { win32 } from "node:path";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { analyzeShell } from "../../shared/shell-analysis.js";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
-import { isPlainWindowsPathComponent } from "../../shared/windows-path-spelling.js";
+import { isPlainWindowsPathComponent } from "../../shared/windows-paths/spelling.js";
 import { deriveSandboxWritePaths } from "../sandbox-write-jail.js";
 import { verifiedShellExecution, type VerifiedShellCommand } from "../verified-shell-command.js";
 import { literalShellWord } from "./shell-exfiltration.js";

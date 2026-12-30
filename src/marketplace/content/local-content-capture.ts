@@ -1,6 +1,6 @@
 import { basename, dirname, isAbsolute, relative } from "node:path";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
-import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
+import { queryDosDevice } from "../../main/windows-paths/path-kind-launcher.js";
 import { parsePortableSkill, selectAgentPluginSkillResources } from "../../main/skill-store.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { openWindowsStudioFolder } from "../../studio/package.js";

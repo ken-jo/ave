@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as native from "../../main/windows-folder-capture.js";
-import * as pathKind from "../../main/windows-path-kind-launcher.js";
+import * as pathKind from "../../main/windows-paths/path-kind-launcher.js";
 import { FakeVolume } from "../../marketplace/__tests__/fixtures/folder-fs.js";
 import * as adapter from "../../marketplace/sources/folder-fs.js";
 import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";

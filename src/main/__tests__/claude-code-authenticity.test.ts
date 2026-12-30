@@ -11,10 +11,10 @@ import {
 import * as artifacts from "../codex-executable-artifact.js";
 import * as locations from "../codex-executable-location.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import * as systemDirectory from "../windows-path-kind-launcher.js";
+import * as systemDirectory from "../windows-paths/path-kind-launcher.js";
 
 vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
-vi.mock("../windows-path-kind-launcher.js", () => ({ queryWindowsSystemDirectory: vi.fn() }));
+vi.mock("../windows-paths/path-kind-launcher.js", () => ({ queryWindowsSystemDirectory: vi.fn() }));
 vi.mock("../codex-executable-location.js", async () => {
   const { promises: fs } = await import("node:fs");
   return { assertCodexExecutableLocation: vi.fn(async () => undefined), createPrivateTempDirectory: vi.fn((prefix: string) => fs.mkdtemp(prefix)) };

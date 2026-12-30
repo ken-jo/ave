@@ -6,7 +6,7 @@ import { basename, delimiter, isAbsolute, sep } from "node:path";
 import { caseFoldForMatch, isSensitivePath } from "../permissions/sensitive-paths.js";
 import { admitWindowsLookupPaths, canSkipWindowsExecutableCandidate, observeWindowsShellDirectories, windowsObligationsApply, type AdmittedObligation } from "../permissions/admitted-obligation.js";
 import { staticShellWord } from "../shared/shell-analysis.js";
-import { isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
+import { isFullyQualifiedWindowsPath } from "../shared/windows-paths/spelling.js";
 import { stripCommandPath } from "../shared/shell-effective-command.js";
 import { inspectShellExecution, type ShellCommandEvent, type ShellExecutionFacts } from "../shared/shell-execution.js";
 import { inspectEmbeddedShellPrograms } from "./shell-path-policy.js";

@@ -3,11 +3,11 @@ import { expandWindowsEnvRefs, stripExtendedPathPrefix } from "./sandbox-path-sp
 import { createLogger } from "../lib/logger.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, decisionMemo, type LocalFilesystemFacts, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { isWindowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
+import { isWindowsPathKindHelperUnavailable } from "../main/windows-paths/path-kind-launcher.js";
 import { admitWindowsReparse, isWindowsPathFactsPathFailure, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { WINDOWS_COMMAND_LINE_LIMIT } from "../shared/windows-command-line.js";
-import { classifyWindowsSpelling, isPlainWindowsStampPath } from "../shared/windows-path-spelling.js";
-import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
+import { classifyWindowsSpelling, isPlainWindowsStampPath } from "../shared/windows-paths/spelling.js";
+import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
 import { SENSITIVE_PATH_ENTRIES } from "./sensitive-paths.js";
 
 const log = createLogger("admitted-obligation");

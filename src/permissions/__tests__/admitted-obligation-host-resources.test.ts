@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { getConfiguredHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { physicalReadTarget, pinSandboxLookups } from "../../sandbox/path-validator.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { admitObligations, type ObligationRow } from "../admitted-obligation.js";

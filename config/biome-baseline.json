@@ -4168,7 +4168,7 @@
       "count": 1
     },
     {
-      "file": "src/main/windows-path-kind-launcher.ts",
+      "file": "src/main/windows-paths/path-kind-launcher.ts",
       "category": "lint/suspicious/noControlCharactersInRegex",
       "count": 2
     },
@@ -8128,12 +8128,12 @@
       "count": 1
     },
     {
-      "file": "src/shared/windows-path-spelling.ts",
+      "file": "src/shared/windows-paths/spelling.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 4
     },
     {
-      "file": "src/shared/windows-path-spelling.ts",
+      "file": "src/shared/windows-paths/spelling.ts",
       "category": "lint/suspicious/noControlCharactersInRegex",
       "count": 2
     },

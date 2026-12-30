@@ -1,4 +1,4 @@
-import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
+import { isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
 import { readPluginDirectoryReadGrants } from "./plugin-directory-read-grant-store.js";
 import {
   PluginDirectoryReadGrantError,

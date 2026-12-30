@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import type { TerminalIntegrationUnavailableReason } from "../../shared/terminal-session.js";
 import type { ManualShellLaunch } from "./manual-shell.js";
 import { aveHome, readWindowsDirectoryDacls } from "../../shared/ave-home.js";
-import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "../../shared/windows-paths/path-kind-errors.js";
 import { isOwnerOnlyDacl } from "../../shared/windows-path-facts.js";
 import { generateHostShellHooks, generatePwshHostHooks, PWSH_PROFILE_STARTUP, pwshNoncePrologue, SHELL_INTEGRATION_NONCE_FILE, shellNoncePrologue } from "./shell-integration.js";
 

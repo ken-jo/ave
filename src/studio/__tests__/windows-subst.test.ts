@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { withVerifiedWindowsFixture } from "../../../scripts/lib/windows-native-test-fixture.mjs";
 import { registerSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as capture from "../../main/windows-folder-capture.js";
-import * as pathKind from "../../main/windows-path-kind-launcher.js";
+import * as pathKind from "../../main/windows-paths/path-kind-launcher.js";
 import * as manifestParser from "../../plugins/agent-plugin-manifest.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../plugins/public-contract.js";
 import { importStudioArchive } from "../import.js";

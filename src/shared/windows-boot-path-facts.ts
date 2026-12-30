@@ -4,43 +4,17 @@ import { getRuntimePaths } from "../main/runtime-paths.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
 import { toUSVString } from "node:util";
-import { isWindowsHelperReplyOverflow, isWindowsPathKindHelperUnavailable, WindowsHelperReplyOverflowError, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
+import { isWindowsHelperReplyOverflow, isWindowsPathKindHelperUnavailable, WindowsHelperReplyOverflowError, windowsPathKindHelperUnavailable } from "./windows-paths/path-kind-errors.js";
 import { raceWithAbort } from "./abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import {
-  startWindowsBootPathFactsProcess, type WindowsBootPathFactsHandles, type WindowsBootPathFactsProcess,
-} from "./windows-boot-path-facts-job.js";
-
-export interface WindowsBootPathFactsRequest {
-  readonly id: number;
-  readonly frame: Uint8Array;
-  readonly maxBytes: number;
-  readonly deadline: number;
-}
-
-export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | "retire";
-
-export type WindowsBootPathFactsFailure =
-  | { readonly kind: "startup" | "framing" | "overflow" | "timeout" }
-  | { readonly kind: "exit"; readonly status: number }
-  | { readonly kind: "native-refusal"; readonly status: number }
-  | { readonly kind: "invalid-reply"; readonly bytes: Uint8Array };
-
-export type WindowsBootPathFactsResult = { readonly kind: "facts"; readonly bytes: Uint8Array } | WindowsBootPathFactsFailure;
-type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly id: number };
-
-// A reply or refusal wakes the synchronous caller through shared state.
-export const WindowsBootPathFactsState = { waiting: 0, replied: 1, starting: 2, closed: -1, startupFailed: -2 } as const;
-
-export interface WindowsBootPathFactsWorkerData {
-  readonly port: MessagePort;
-  readonly handles: WindowsBootPathFactsHandles;
-  readonly state: Int32Array;
-  readonly runtime: boolean;
-  readonly drive?: true;
-}
-
-export const INVALID_WINDOWS_PATH_FACTS_RESPONSE = "Invalid Windows path facts response";
+  startWindowsBootPathFactsProcess, type WindowsBootPathFactsProcess,
+} from "../main/windows-paths/path-facts-job.js";
+import {
+  INVALID_WINDOWS_PATH_FACTS_RESPONSE, isWindowsDaclAccessFlag, WindowsBootPathFactsState,
+  type WindowsBootPathFactsCommand, type WindowsBootPathFactsFailure, type WindowsBootPathFactsReply,
+  type WindowsBootPathFactsRequest, type WindowsBootPathFactsResult, type WindowsBootPathFactsWorkerData,
+} from "./windows-paths/protocol.js";
 
 function requestFailure(result: Exclude<WindowsBootPathFactsFailure, { kind: "invalid-reply" }>): Error {
   switch (result.kind) {
@@ -589,10 +563,6 @@ export function withWindowsDesktopPathFacts<T>(read: () => T): T {
 
 export function windowsDesktopPathFactsHome(): DesktopHomeSeal | undefined {
   return desktopRead ? desktopLease?.seal : undefined;
-}
-
-export function isWindowsDaclAccessFlag(flag: string | undefined): boolean {
-  return flag === "--access" || flag === "--access-no-account";
 }
 
 export function readWindowsDesktopPathFacts<T>(executable: string, args: readonly string[], maxBytes: number,

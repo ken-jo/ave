@@ -6,9 +6,9 @@ import { createRequire } from "node:module";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { removeLinksUnder } from "../../__tests__/support/tmp-dir-teardown.js";
-import { isWindowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { isWindowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { ALIASES, UNPROVEN } from "../../__tests__/support/windows-device-spellings.js";
-import { localDriveAlias, isWindowsNetworkOrDevicePath } from "../windows-path-spelling.js";
+import { localDriveAlias, isWindowsNetworkOrDevicePath } from "../windows-paths/spelling.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { admitWindowsReparse, decodeWindowsPathFacts, isOwnerOnlyDacl, leadingWindowsDenies, mapWindowsGenericRights, pinWindowsPaths, readWindowsDacls, readWindowsFileDacls, windowsObjectKey, windowsOwnerRules, windowsPathKey, type WindowsDacl, type WindowsPathFacts } from "../windows-path-facts.js";
 

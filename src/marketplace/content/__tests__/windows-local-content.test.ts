@@ -124,8 +124,8 @@ vi.mock("node:fs/promises", async original => {
   };
 });
 
-vi.mock("../../../main/windows-path-kind-launcher.js", async original => ({
-  ...await original<typeof import("../../../main/windows-path-kind-launcher.js")>(),
+vi.mock("../../../main/windows-paths/path-kind-launcher.js", async original => ({
+  ...await original<typeof import("../../../main/windows-paths/path-kind-launcher.js")>(),
   queryDosDevice: async (drive: string) => drive === SUBST_DRIVE.slice(0, 2) ? `\\??\\${WORKSPACE}` : "\\Device\\HarddiskVolume1",
 }));
 

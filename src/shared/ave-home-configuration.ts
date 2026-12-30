@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
+import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-paths/path-kind-launcher.js";
 import { replaceStagedFile } from "../lib/atomic-file.js";
 import { parseConfigurationObject, parsePolicyDocument } from "./configuration-document.js";
 import { aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_CONFIGURATION_SOURCES, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationUntrustedError, isAveHomeConfigurationRefused, sealAveHomeHelperUnavailable, setAveHomeConfigurationRefusedAtBoot, verifyAveHomeConfiguration, type AveHomePrivacy } from "./ave-home.js";

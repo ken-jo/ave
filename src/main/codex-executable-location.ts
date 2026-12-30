@@ -7,7 +7,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { isRecord } from "../shared/is-record.js";
 import { createLogger } from "../lib/logger.js";
 import { spawnManaged } from "./managed-child-processes.js";
-import { queryWindowsSystemDirectory, withWindowsPathKindHelper, withWindowsOwnerClaimHelper } from "./windows-path-kind-launcher.js";
+import { queryWindowsSystemDirectory, withWindowsPathKindHelper, withWindowsOwnerClaimHelper } from "./windows-paths/path-kind-launcher.js";
 import {
   WindowsAclHost,
   WindowsAclHostError,

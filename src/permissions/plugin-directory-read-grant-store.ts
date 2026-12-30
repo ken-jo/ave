@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { replaceOwnerConfigurationFileIf, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
-import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
+import { isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
 import { ApprovalPersistenceError, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 import {
   assertWorkspaceAuthorityWritable,

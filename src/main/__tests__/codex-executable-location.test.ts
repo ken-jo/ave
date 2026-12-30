@@ -22,7 +22,7 @@ import {
   _resetWindowsAclHostForTest,
 } from "../codex-executable-location.js";
 import { getManagedChildProcessCount, spawnManaged } from "../managed-child-processes.js";
-import * as pathKindLauncher from "../windows-path-kind-launcher.js";
+import * as pathKindLauncher from "../windows-paths/path-kind-launcher.js";
 import {
   WINDOWS_ACL_HOST_IDLE_MS,
   WindowsAclHost,

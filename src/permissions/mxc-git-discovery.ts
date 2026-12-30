@@ -1,10 +1,10 @@
 import { win32 } from "node:path";
 import { t } from "../i18n/index.js";
-import { queryWindowsServicingValue } from "../main/windows-path-kind-launcher.js";
+import { queryWindowsServicingValue } from "../main/windows-paths/path-kind-launcher.js";
 import { admitLocalRoute } from "../shared/local-path-io.js";
 import { pinWindowsPaths, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
-import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
-import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
+import { isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
+import { isPlainWindowsPathComponent } from "../shared/windows-paths/spelling.js";
 import { captureShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 
 export interface MxcGitDiscoveryScope {

@@ -165,7 +165,7 @@ import { gitFixtureEnv } from "../../__tests__/support/git-fixture-env.mjs";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
-import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
+import { isWindowsPathAtOrUnder } from "../../shared/windows-paths/containment.js";
 import { localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import type { MxcConfinedChildSpawn, MxcConfinedChildSpec } from "../confined-child.js";
 import { admitMxcExtensionFilesystem, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getDefaultSensitiveWriteDenyPaths, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";

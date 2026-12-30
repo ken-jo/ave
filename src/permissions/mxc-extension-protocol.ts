@@ -1,7 +1,7 @@
 import { isAbsolute, win32 as winPath } from "node:path";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
-import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
+import { isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { isMxcBootstrapWin32Status, MxcProcessContractError, type MxcBootstrapRefusedError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";

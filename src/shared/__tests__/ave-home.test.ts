@@ -10,8 +10,8 @@ import { permissionSettingsPath } from "../../permissions/permission-settings-st
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { prepareHostShellIntegration } from "../../main/terminal/host-shell-integration.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import * as windowsPathKindLauncher from "../../main/windows-path-kind-launcher.js";
-import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
+import * as windowsPathKindLauncher from "../../main/windows-paths/path-kind-launcher.js";
+import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "../windows-paths/path-kind-errors.js";
 import * as windowsPathFacts from "../windows-path-facts.js";
 import * as windowsNativeHost from "../windows-native-host.js";
 

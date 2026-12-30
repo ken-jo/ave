@@ -4,7 +4,7 @@ import { hostPlatform } from "../shared/platform.js";
 import { BundledPathRefusalError } from "../plugins/plugin-bundled-command.js";
 import { verifyLocalFilesystemChain } from "../shared/shell-filesystem-path.js";
 import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
-import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
+import { isPlainWindowsPathComponent } from "../shared/windows-paths/spelling.js";
 import { expandPluginStdioValue, portableStdioCwd } from "./portable-stdio.js";
 
 function isWithin(root: string, path: string): boolean {

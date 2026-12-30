@@ -24,7 +24,7 @@ import { publishWindowsExtensionBootLauncher } from "../../permissions/windows-e
 import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
+import { isWindowsPathAtOrUnder } from "../../shared/windows-paths/containment.js";
 import { mcpSelectionPath } from "../windows-mcp-selection.js";
 
 vi.unmock("../../shared/windows-boot-path-facts.js");

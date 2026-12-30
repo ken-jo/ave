@@ -71,7 +71,7 @@ import {
 import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import type { FloorSessionGrant } from "./permission-manager.js";
 
-import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
+import { isWindowsNetworkOrDevicePath } from "../shared/windows-paths/spelling.js";
 import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
 import { type CommandText, patternNameTest } from "./command-pattern-names.js";

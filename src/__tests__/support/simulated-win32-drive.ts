@@ -8,7 +8,7 @@ import type * as SandboxProcessHome from "../../permissions/sandbox-process-home
 import type * as StampTargets from "../../permissions/windows-stamp-targets.js";
 import type * as ConfigurationHandles from "../../shared/windows-configuration-handles.js";
 import type * as PathFacts from "../../shared/windows-path-facts.js";
-import { isPlainWindowsStampPath } from "../../shared/windows-path-spelling.js";
+import { isPlainWindowsStampPath } from "../../shared/windows-paths/spelling.js";
 
 type Fn = (...args: unknown[]) => unknown;
 const DRIVE_PATH = /^[A-Za-z]:[\x5c/]/;

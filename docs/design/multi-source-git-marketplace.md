@@ -1464,7 +1464,7 @@ is contacted.
 2. **Network classification.** A UNC path is on another computer. A Windows
    drive letter is classified by its current mapping, which the helper
    `ave-path-kind.exe` (`native/windows-path-kind/`, launched by
-   `src/main/windows-path-kind-launcher.ts`) reads with `QueryDosDeviceW`: a
+   `src/main/windows-paths/path-kind-launcher.ts`) reads with `QueryDosDeviceW`: a
    volume, CD-ROM or floppy is local, a `subst` drive is its target's drive
    (followed a bounded number of times), and anything else — a redirector,
    an unknown device, a drive the OS has no mapping for (the helper's exit

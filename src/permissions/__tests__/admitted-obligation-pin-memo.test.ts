@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { localDrive } from "../../__tests__/support/windows-drive-locality.js";
 import { takeWindowsHelperLaunches } from "../../__tests__/support/windows-helper-spawns.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { admitObligations, admitWindowsLookupPaths } from "../admitted-obligation.js";

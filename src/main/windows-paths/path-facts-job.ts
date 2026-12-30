@@ -1,18 +1,9 @@
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import type * as Ffi from "koffi";
-import { windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
-import { windowsCommandLine } from "./windows-command-line.js";
-
-type Handle = number | bigint;
-
-export interface WindowsBootPathFactsHandles {
-  readonly input: Handle;
-  readonly output: Handle;
-  readonly process: Handle;
-  readonly stopEvent: Handle;
-  readonly ioEvent: Handle;
-}
+import { windowsPathKindHelperUnavailable } from "../../shared/windows-paths/path-kind-errors.js";
+import { windowsCommandLine } from "../../shared/windows-command-line.js";
+import type { WindowsBootPathFactsHandles, WindowsPathHandle as Handle } from "../../shared/windows-paths/protocol.js";
 
 const PIPE_CHUNK_BYTES = 64 * 1024;
 const WAIT_OBJECT_0 = 0;

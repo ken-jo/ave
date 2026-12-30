@@ -18,8 +18,8 @@ import { WindowsOutputTranscript } from "../windows-output-transcript.js";
 
 const { queryOemPage } = vi.hoisted(() => ({ queryOemPage: vi.fn(async () => 949) }));
 
-vi.mock("../../main/windows-path-kind-launcher.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../main/windows-path-kind-launcher.js")>(),
+vi.mock("../../main/windows-paths/path-kind-launcher.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../main/windows-paths/path-kind-launcher.js")>(),
   queryWindowsOemCodePage: queryOemPage,
 }));
 

@@ -1,7 +1,7 @@
 import { statSync, type Stats } from "node:fs";
 import { isAbsolute, win32 } from "node:path";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
-import { queryWindowsSystemDirectorySync } from "../windows-path-kind-launcher.js";
+import { queryWindowsSystemDirectorySync } from "../windows-paths/path-kind-launcher.js";
 
 export interface ManualShellLaunch { readonly command: string; readonly args: string[] }
 

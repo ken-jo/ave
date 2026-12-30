@@ -106,7 +106,7 @@ describe("native host capture", () => {
       expect(execFileSync).not.toHaveBeenCalled();
       expect(openSync).not.toHaveBeenCalled();
     }
-    const { isWindowsPathKindHelperUnavailable, RESTART } = await import("../windows-path-kind-errors.js");
+    const { isWindowsPathKindHelperUnavailable, RESTART } = await import("../windows-paths/path-kind-errors.js");
     const failure = captureError(() => owner.readWindowsDirectoryDacls([home], true));
     expect(isWindowsPathKindHelperUnavailable(failure)).toBe(true);
     expect(failure).toMatchObject({ message: expect.stringContaining(RESTART) });
@@ -115,7 +115,7 @@ describe("native host capture", () => {
     const access = await import("../ave-home-configuration-access.js");
     access.setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
     try {
-      const { isWindowsPathKindHelperUnavailable } = await import("../windows-path-kind-errors.js");
+      const { isWindowsPathKindHelperUnavailable } = await import("../windows-paths/path-kind-errors.js");
       expect(isWindowsPathKindHelperUnavailable(captureError(() => configuration.migrateAveHomeConfiguration(home)))).toBe(true);
       expect(isWindowsPathKindHelperUnavailable(captureError(() => owner.acknowledgeHomeBoundaryRepair(home, join(home, "secrets"))))).toBe(true);
       expect(spawnSync).not.toHaveBeenCalled();

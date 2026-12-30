@@ -24,7 +24,7 @@ import { WindowsSessionRepository } from "../../memory/session-repository-win32.
 import { loadHookRuntimePolicy, type HookRuntimePolicy } from "../../hooks/hook-source-policy.js";
 import { listHookTrustState } from "../../hooks/hook-trust-commands.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
-import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
+import { resolveWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { readWindowsAdminPolicy } from "../../shared/windows-admin-policy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
