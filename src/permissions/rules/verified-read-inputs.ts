@@ -1,8 +1,8 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, open, opendir, readlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { runBoundedProbe } from "../../lib/bounded-probe.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { verifiedFileIdentity } from "../../shared/verified-file-identity.js";
@@ -66,12 +66,9 @@ async function mountTable(signal: AbortSignal | undefined): Promise<readonly Mou
     } finally { await fd.close(); }
   }
   if (process.platform !== "darwin") return [];
-  const output = await new Promise<string>((done, reject) => {
-    execFile("/sbin/mount", [], { encoding: "utf8", env: { LANG: "C", LC_ALL: "C" },
-      timeout: TOOL_TIMEOUT_POLICY.verifiedReadInspectionMs, maxBuffer: MAX_MOUNT_TABLE_BYTES, signal }, (error, stdout) => {
-      if (error) reject(error);
-      else done(stdout);
-    });
+  const output = await runBoundedProbe("/sbin/mount", [], {
+    env: { LANG: "C", LC_ALL: "C" }, timeout: TOOL_TIMEOUT_POLICY.verifiedReadInspectionMs,
+    maxBytes: MAX_MOUNT_TABLE_BYTES, signal,
   });
   const mounts = output.trimEnd().split("\n").map(line => {
     const match = /^[^\n]+? on (\/.*) \(([^()]*)\)$/u.exec(line);

@@ -106,7 +106,7 @@ function darwinProcessStart(pid: number): string | null {
 export async function darwinRunnerStart(pid: number): Promise<string | null> {
   const out = await runBoundedProbe("/bin/ps", startArgs(pid), {
     env: START_ENV, timeout: TOOL_TIMEOUT_POLICY.mxcProcessStartMs, maxBytes: 1024 * 1024,
-  });
+  }).catch(() => null);
   return out?.trim() || null;
 }
 

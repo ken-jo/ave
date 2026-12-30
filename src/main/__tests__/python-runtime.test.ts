@@ -471,6 +471,12 @@ describe("PythonRuntimeBootstrapper", () => {
     expect(verifyEnv.HTTP_PROXY).toBeUndefined();
     expect(verifyEnv.HTTPS_PROXY).toBeUndefined();
     expect(verifyEnv.UV_SYSTEM_CERTS).toBeUndefined();
+    expect(verifyEnv.UV_CACHE_DIR).toBeUndefined();
+    expect(verifyEnv.UV_LINK_MODE).toBeUndefined();
+    for (const spawnOptions of [uvCall![2], verifyCall![2]]) {
+      expect(spawnOptions).toMatchObject({ windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      expect(spawnOptions?.detached).not.toBe(true);
+    }
 
     expect(resolveOsProxy).toHaveBeenCalledWith("https://releases.astral.sh/github/python-build-standalone/releases/download/");
     expect(resolveOsProxy).toHaveBeenCalledTimes(5);
