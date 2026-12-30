@@ -61,7 +61,7 @@ it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as con
         packages: "external",
         banner: { js: `import { createRequire as createFixtureRequire } from "node:module"; const require = createFixtureRequire(${JSON.stringify(resolve("package.json"))});` },
       });
-      const jobs = await import("../windows-boot-path-facts-job.js");
+      const jobs = await import("../../main/windows-paths/path-facts-job.js");
       const start = vi.spyOn(jobs, "startWindowsBootPathFactsProcess");
       const facts = await import("../windows-boot-path-facts.js");
       const args = ["--pin", directory];
@@ -72,7 +72,7 @@ it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as con
             () => { throw new Error("Expected the session helper"); }, () => helper);
           expect(reply).toBeInstanceOf(Buffer);
         }, () => ({ home: directory, rootIdentity: "fixture-root" }));
-        const child = start.mock.results[0]?.value as import("../windows-boot-path-facts-job.js").WindowsBootPathFactsProcess | undefined;
+        const child = start.mock.results[0]?.value as import("../../main/windows-paths/path-facts-job.js").WindowsBootPathFactsProcess | undefined;
         if (!child) throw new Error("Native path facts fixture could not start");
         processHandle = child.handles.process;
         inputHandle = child.handles.input;

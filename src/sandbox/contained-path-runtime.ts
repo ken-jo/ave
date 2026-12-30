@@ -11,8 +11,8 @@ import { findHostProgram } from "../shared/host-program-path.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../shared/windows-drive-type.js";
-import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
-import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
+import { isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
+import { classifyWindowsSpelling } from "../shared/windows-paths/spelling.js";
 
 const log = createLogger("contained-path-runtime");
 

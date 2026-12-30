@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperIn } from "../../main/windows-paths/path-kind-launcher.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 
 // A helper call that never returns, as on the #1075 host: the synchronous spawn blocks the thread far past its own bound.

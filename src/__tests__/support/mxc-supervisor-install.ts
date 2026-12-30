@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { recordMxcSupervisorRuntime } from "../../../scripts/lib/mxc-sdk-packaging.mjs";
-import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperIn } from "../../main/windows-paths/path-kind-launcher.js";
 import PINS from "../../permissions/mxc-launcher-pins.json" with { type: "json" };
 import { buildMainBoundaryBundle } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";

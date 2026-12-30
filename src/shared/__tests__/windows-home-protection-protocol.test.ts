@@ -1,7 +1,7 @@
 import * as childProcess from "node:child_process";
 import { resolve, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as launcher from "../../main/windows-path-kind-launcher.js";
+import * as launcher from "../../main/windows-paths/path-kind-launcher.js";
 import * as nativeHost from "../windows-native-host.js";
 import * as pathFacts from "../windows-path-facts.js";
 import { decodeWindowsHomeProtectionReply, encodeWindowsHomeProtectionRequest } from "../windows-home-protection.js";

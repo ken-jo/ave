@@ -75,7 +75,7 @@ vi.mock("../../shared/chat-origin.js", async (original) => {
 
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { endUnattendedStage, registerUnattendedStage } from "../../permissions/unattended-lane-registry.js";
 import { emptyStageEnvelope } from "../../work-board/workflow/__tests__/stage-fixtures.js";

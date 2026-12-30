@@ -7,7 +7,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../shared/ave-home.js";
 import { bindWindowsFileHandle, isWindowsReparseFreeHandle } from "../shared/verified-file-identity.js";
 import { matchesWindowsConfigurationFacts, openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries } from "../shared/windows-configuration-handles.js";
-import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
+import { isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
 import { admitWindowsReparse, pinWindowsPaths, readWindowsDacls, WINDOWS_ADMINISTRATORS_SID, WINDOWS_SYSTEM_SID, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { ManagedPythonUnverifiedError } from "./mxc-extension-errors.js";
 import { hasUntrustedAclWriters } from "./mxc-install-acl.js";

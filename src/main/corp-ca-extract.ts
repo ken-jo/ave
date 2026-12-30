@@ -9,7 +9,7 @@ import { createLogger } from "../lib/logger.js";
 import type { CorpCaConfig } from "../shared/corp-ca-config.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
-import { withWindowsPathKindHelper } from "./windows-path-kind-launcher.js";
+import { withWindowsPathKindHelper } from "./windows-paths/path-kind-launcher.js";
 
 const log = createLogger("corp-ca");
 const execFileAsync = promisify(execFile);

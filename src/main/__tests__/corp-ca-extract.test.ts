@@ -28,7 +28,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   mocks.execFile.mockImplementation(original.execFile);
   return { ...original, execFile: mocks.execFile };
 });
-vi.mock("../windows-path-kind-launcher.js", () => ({ withWindowsPathKindHelper: mocks.launch }));
+vi.mock("../windows-paths/path-kind-launcher.js", () => ({ withWindowsPathKindHelper: mocks.launch }));
 vi.mock("../../lib/logger.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../lib/logger.js")>();
   return { ...original, createLogger: (name: string) => name === "corp-ca"

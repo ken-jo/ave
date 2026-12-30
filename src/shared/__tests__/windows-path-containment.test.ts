@@ -1,6 +1,6 @@
 import { win32 as winPath } from "node:path";
 import { describe, expect, it } from "vitest";
-import { foldPath, isWindowsPathAtOrUnder } from "../windows-path-containment.js";
+import { foldPath, isWindowsPathAtOrUnder } from "../windows-paths/containment.js";
 
 describe("foldPath", () => {
   it.each([

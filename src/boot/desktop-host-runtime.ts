@@ -34,7 +34,7 @@ import { desktopPluginWindows } from "./desktop-plugin-windows.js";
 import type { BootHost } from "./host-runtime.js";
 import type { DesktopProxy } from "./desktop-proxy.js";
 import { desktopResourcePath } from "../main/desktop-resource-path.js";
-import { queryWindowsDocumentsDirectory } from "../main/windows-path-kind-launcher.js";
+import { queryWindowsDocumentsDirectory } from "../main/windows-paths/path-kind-launcher.js";
 import { relaunchDesktopHost } from "./desktop-relaunch.js";
 import { settingsFilePath } from "../data/settings-store.js";
 import { logStartStep } from "../main/start-step-log.js";

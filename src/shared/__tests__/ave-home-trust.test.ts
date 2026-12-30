@@ -40,6 +40,8 @@ import { guardAtomicWrite } from "../../lib/atomic-file.js";
 import { storedFileRulesLocation, updateProjectRulesFile } from "../../permissions/rules/project-rule-files.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
 import { registerAveHomeTrustFixture, SERVERS } from "./ave-home-trust-fixture.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import * as pathFacts from "../windows-path-facts.js";
 
 const { home, put, boot, manifestKey, manifest } = registerAveHomeTrustFixture();
 
@@ -380,6 +382,48 @@ describe("R4 write admission", () => {
     setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => false });
     await expect(Promise.resolve().then(() => write(dir))).rejects.toBeInstanceOf(AveHomeConfigurationNotOwnerError);
     expect(new AveHomeConfigurationNotOwnerError().message).toContain("Ave is running");
+  });
+});
+
+describe.runIf(process.platform === "win32")("direct home input admission", () => {
+  it("checks the root once before staging and afresh before writing", () => {
+    const fixture = bootWindowsHomeDriftFixture(home());
+    const path = join(fixture.home, "AGENTS.md");
+    const reads = vi.spyOn(pathFacts, "readWindowsDacls");
+    const persist = configurationAccess.writeAveHomeTrustManifestSync;
+    const staged = vi.spyOn(configurationAccess, "writeAveHomeTrustManifestSync").mockImplementationOnce((...args) => {
+      expect(reads.mock.calls).toEqual([[[fixture.home], { access: "sid-only" }]]);
+      persist(...args);
+      reads.mockClear();
+    });
+    try {
+      recordAveHomeInputWriteSync(path, "# input", () => {
+        expect(reads.mock.calls).toEqual([[[fixture.home], { access: "sid-only" }]]);
+        writeFileSync(path, "# input");
+      });
+      expect(staged).toHaveBeenCalledTimes(2);
+    } finally {
+      staged.mockRestore();
+      reads.mockRestore();
+      fixture.close();
+    }
+  });
+
+  it("still verifies the trusted root when the configured home differs", () => {
+    const fixture = bootWindowsHomeDriftFixture(home());
+    const path = join(fixture.home, "AGENTS.md");
+    const persist = vi.spyOn(configurationAccess, "writeAveHomeTrustManifestSync");
+    const write = vi.fn();
+    try {
+      vi.stubEnv("AVE_HOME", join(fixture.home, "other"));
+      fixture.restamp();
+      expect(() => recordAveHomeInputWriteSync(path, "# input", write)).toThrow(AveHomeConfigurationRefusedWriteError);
+      expect(persist).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      persist.mockRestore();
+      fixture.close();
+    }
   });
 });
 

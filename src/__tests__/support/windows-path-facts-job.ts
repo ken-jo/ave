@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { threadId } from "node:worker_threads";
-import type { WindowsBootPathFactsProcess } from "../../shared/windows-boot-path-facts-job.js";
+import type { WindowsBootPathFactsProcess } from "../../main/windows-paths/path-facts-job.js";
 
 export interface GrantObservation {
   threadId: number;

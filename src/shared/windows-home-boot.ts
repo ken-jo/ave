@@ -1,7 +1,7 @@
-import { withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
+import { withWindowsPathKindHelper } from "../main/windows-paths/path-kind-launcher.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply } from "./windows-native-host.js";
-import { RESTART, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
+import { RESTART, windowsPathKindHelperUnavailable } from "./windows-paths/path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
 import { spawnProcessSync } from "./sync-process.js";
 

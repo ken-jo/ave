@@ -467,7 +467,7 @@ describe("subscription launch policy", () => {
     const source = readFileSync(new URL("../claude-code-authenticity.ts", import.meta.url));
     expect(createHash("sha256").update(source).digest("hex"),
       "Publisher verifier changed; review fixed origins, subprocess commands, private public-metadata paths and credential isolation before updating this source freeze")
-      .toBe("bc05e0f64dcc1911f4b3c0e9e2988601b2cce54eb87e1e61fcbece68ea908eb0");
+      .toBe("81c0402c91994cc18b9b5637f30864a32ea573f20cac6a8e38fdd6fdb4bc3e99");
   });
 
   it.each([

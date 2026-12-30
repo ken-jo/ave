@@ -1,9 +1,9 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
-import { isWindowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable } from "../windows-paths/path-kind-errors.js";
 
-vi.mock("../../main/windows-path-kind-launcher.js", () => ({
+vi.mock("../../main/windows-paths/path-kind-launcher.js", () => ({
   withWindowsPathKindHelper: (launch: (path: string) => unknown) => launch("fixture-helper"),
 }));
 vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());

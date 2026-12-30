@@ -1,7 +1,7 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { openReadOnlyFile } from "../../shared/ave-home-authority.js";
-import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
+import { admitWindowsReparse, pinWindowsPathForRead } from "../../shared/windows-path-facts.js";
 import { treeDigest } from "../resolve/tree-digest.js";
 import type { ContentFile } from "./kinds.js";
 import { hostPlatform } from "../../shared/platform.js";
@@ -43,7 +43,7 @@ async function assertInstalledDirectory(dir: string): Promise<void> {
     if (!(await lstat(dir)).isDirectory()) throw new Error("Installed package root is not a directory");
     return;
   }
-  const [facts] = pinWindowsPaths([resolve(dir)]);
+  const facts = await pinWindowsPathForRead(resolve(dir));
   if (facts?.exists === true && (!facts.directory || facts.reparseTag === WINDOWS_JUNCTION_TAG || facts.reparseTag === WINDOWS_SYMLINK_TAG)) {
     throw new Error("Installed package root is not a directory");
   }

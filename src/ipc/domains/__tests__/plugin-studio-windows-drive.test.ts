@@ -9,7 +9,7 @@ import { setProcessPlatform } from "../../../__tests__/support/process-platform.
 import { registerSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
-import { windowsPathKindHelperIn } from "../../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperIn } from "../../../main/windows-paths/path-kind-launcher.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { registerPluginStudioHandlers } from "../plugin-studio.js";
 

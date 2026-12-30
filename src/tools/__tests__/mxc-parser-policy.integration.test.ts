@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
-import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
+import { isWindowsPathAtOrUnder } from "../../shared/windows-paths/containment.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi, type TestContext } from "vitest";

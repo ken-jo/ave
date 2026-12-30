@@ -1,0 +1,46 @@
+import type { MessagePort } from "node:worker_threads";
+
+export type WindowsPathHandle = number | bigint;
+
+export interface WindowsBootPathFactsHandles {
+  readonly input: WindowsPathHandle;
+  readonly output: WindowsPathHandle;
+  readonly process: WindowsPathHandle;
+  readonly stopEvent: WindowsPathHandle;
+  readonly ioEvent: WindowsPathHandle;
+}
+
+export interface WindowsBootPathFactsRequest {
+  readonly id: number;
+  readonly frame: Uint8Array;
+  readonly maxBytes: number;
+  readonly deadline: number;
+}
+
+export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | "retire";
+
+export type WindowsBootPathFactsFailure =
+  | { readonly kind: "startup" | "framing" | "overflow" | "timeout" }
+  | { readonly kind: "exit"; readonly status: number }
+  | { readonly kind: "native-refusal"; readonly status: number }
+  | { readonly kind: "invalid-reply"; readonly bytes: Uint8Array };
+
+export type WindowsBootPathFactsResult = { readonly kind: "facts"; readonly bytes: Uint8Array } | WindowsBootPathFactsFailure;
+export type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly id: number };
+
+// A reply or refusal wakes the synchronous caller through shared state.
+export const WindowsBootPathFactsState = { waiting: 0, replied: 1, starting: 2, closed: -1, startupFailed: -2 } as const;
+
+export interface WindowsBootPathFactsWorkerData {
+  readonly port: MessagePort;
+  readonly handles: WindowsBootPathFactsHandles;
+  readonly state: Int32Array;
+  readonly runtime: boolean;
+  readonly drive?: true;
+}
+
+export const INVALID_WINDOWS_PATH_FACTS_RESPONSE = "Invalid Windows path facts response";
+
+export function isWindowsDaclAccessFlag(flag: string | undefined): boolean {
+  return flag === "--access" || flag === "--access-no-account";
+}

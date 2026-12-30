@@ -19,7 +19,7 @@ vi.mock("../../shared/tool-timeout-policy.js", async original => {
   const actual = await original<typeof import("../../shared/tool-timeout-policy.js")>();
   return { ...actual, TOOL_TIMEOUT_POLICY: { ...actual.TOOL_TIMEOUT_POLICY, windowsPathKindQueryMs: 300 } };
 });
-import { isWindowsPathKindHelperUnavailable, queryDosDevice, queryWindowsDocumentsDirectory, queryWindowsSystemDirectory, resolveWindowsPathKindHelper, windowsSystemDirectorySpawnOptions } from "../windows-path-kind-launcher.js";
+import { isWindowsPathKindHelperUnavailable, queryDosDevice, queryWindowsDocumentsDirectory, queryWindowsSystemDirectory, resolveWindowsPathKindHelper, windowsSystemDirectorySpawnOptions } from "../windows-paths/path-kind-launcher.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { configureHostResources } from "../host-resources.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -365,7 +365,7 @@ it.skipIf(process.platform !== "win32").each([false, true])(
   async (fails) => {
     vi.resetModules();
     const { configureHostResources } = await import("../host-resources.js");
-    const { queryWindowsOemCodePage, windowsPathKindHelperIn } = await import("../windows-path-kind-launcher.js");
+    const { queryWindowsOemCodePage, windowsPathKindHelperIn } = await import("../windows-paths/path-kind-launcher.js");
     const resourcePath = resolve("trusted", "resources");
     configureHostResources({ resourcePath, isPackaged: false });
     const close = vi.fn();

@@ -369,8 +369,8 @@ vi.mock("../mxc-policy-pipe.js", async (original) => {
   };
   return { ...actual, openMxcPolicyPipe };
 });
-vi.mock("../../main/windows-path-kind-launcher.js", async (original) => {
-  const actual = await original<typeof import("../../main/windows-path-kind-launcher.js")>();
+vi.mock("../../main/windows-paths/path-kind-launcher.js", async (original) => {
+  const actual = await original<typeof import("../../main/windows-paths/path-kind-launcher.js")>();
   return { ...actual, withWindowsPathKindHelper: <T>(launch: (path: string) => T) => hostPlatform === "win32"
     ? actual.withWindowsPathKindHelper(launch) : launch(`${programRoot}\\app\\resources\\windows-path-kind\\ave-path-kind.exe`) };
 });

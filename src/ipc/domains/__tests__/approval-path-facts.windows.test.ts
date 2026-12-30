@@ -45,8 +45,8 @@ vi.mock("../../../main/runtime-paths.js", async (importOriginal) => {
 // Every identity question, the one-shot helpers among them and every program started, in order; `before` runs ahead of a question.
 const log = vi.hoisted(() => ({ entries: [] as Array<{ kind: "question" | "one-shot" | "start"; what: string }>, before: undefined as ((index: number) => void) | undefined }));
 const sessions = vi.hoisted(() => [] as Array<{ handles: { process: number | bigint } }>);
-vi.mock("../../../shared/windows-boot-path-facts-job.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../shared/windows-boot-path-facts-job.js")>();
+vi.mock("../../../main/windows-paths/path-facts-job.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../main/windows-paths/path-facts-job.js")>();
   return { ...actual, startWindowsBootPathFactsProcess: (...args: Parameters<typeof actual.startWindowsBootPathFactsProcess>) => {
     const started = actual.startWindowsBootPathFactsProcess(...args);
     if (started !== undefined && args[4] !== "drive") sessions.push(started);

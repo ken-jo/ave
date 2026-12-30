@@ -13,8 +13,8 @@ vi.mock("node:path", async original => {
   const paths = await original<typeof import("node:path")>();
   return { ...paths, isAbsolute: paths.win32.isAbsolute };
 });
-vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
-  ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(),
+vi.mock("../../main/windows-paths/path-kind-launcher.js", async original => ({
+  ...await original<typeof import("../../main/windows-paths/path-kind-launcher.js")>(),
   withWindowsPathKindHelper: <T>(launch: (file: string) => T) => launch("C:\\helper.exe"),
 }));
 vi.mock("../../shared/local-path-io.js", async original => ({

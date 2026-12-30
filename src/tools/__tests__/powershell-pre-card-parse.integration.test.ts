@@ -31,8 +31,8 @@ vi.mock("../../main/runtime-paths.js", async (importOriginal) => {
 
 // Every helper process a warm session starts, and every one-shot helper run, across the whole file.
 const helperUse = vi.hoisted(() => ({ sessions: [] as Array<{ handles: { process: number | bigint }; exited(deadline: number): boolean }>, oneShots: 0 }));
-vi.mock("../../shared/windows-boot-path-facts-job.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../shared/windows-boot-path-facts-job.js")>();
+vi.mock("../../main/windows-paths/path-facts-job.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../main/windows-paths/path-facts-job.js")>();
   return { ...actual, startWindowsBootPathFactsProcess: (...args: Parameters<typeof actual.startWindowsBootPathFactsProcess>) => {
     const started = actual.startWindowsBootPathFactsProcess(...args);
     // Path-facts sessions only; a drive session serves another purpose.

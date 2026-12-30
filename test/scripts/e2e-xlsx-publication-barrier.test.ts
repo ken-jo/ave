@@ -14,7 +14,7 @@ import { stageWindowsPathKindHelper } from "../../src/__tests__/support/bundled-
 import { configureHostResources } from "../../src/main/host-resources.js";
 import { hostScriptInvocationReadPaths, hostScriptRuntimePaths, hostScriptWriteDenyPaths, isVerifiedHostScript } from "../../src/main/host-script-runtime.js";
 import { resolveRuntimePathsFromModuleUrl } from "../../src/main/main-paths.js";
-import { windowsPathKindHelperIn } from "../../src/main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperIn } from "../../src/main/windows-paths/path-kind-launcher.js";
 import { rankMxcFilesystem } from "../../src/permissions/mxc-windows.js";
 import * as powerShellExecutable from "../../src/shared/powershell-executable.js";
 import { win32SystemBinary } from "../../src/shared/windows-system-path.js";

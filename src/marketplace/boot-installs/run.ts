@@ -1,7 +1,7 @@
 /** Boot installs absent requirements; upgrades and source switches wait in the idle apply queue.
  * Defaults are recorded once, except transient failures and held-back candidates are retried. */
 import { errorMessage } from "../../shared/error-message.js";
-import { windowsPathKindHelperTimeoutIn } from "../../shared/windows-path-kind-errors.js";
+import { windowsPathKindHelperTimeoutIn } from "../../shared/windows-paths/path-kind-errors.js";
 import { bootInstallNoticeIsEmpty, type BootInstallNoticeView, type PackageKeyView, type RevokedPackageView, type UnmetRequirementReason } from "../../shared/git-marketplace.js";
 import { MarketplaceError } from "../errors.js";
 import { extensionStartConsentCause, type ExtensionStartUnconfinedCause } from "../../permissions/extension-start-consent.js";

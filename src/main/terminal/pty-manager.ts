@@ -1,4 +1,4 @@
-import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-paths/path-kind-errors.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { killPty } from "./pty-kill.js";

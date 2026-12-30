@@ -1,5 +1,5 @@
 import { configureHostResources } from "../../main/host-resources.js";
-import * as pathKind from "../../main/windows-path-kind-launcher.js";
+import * as pathKind from "../../main/windows-paths/path-kind-launcher.js";
 import childProcess from "node:child_process";
 import * as fs from "node:fs";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";

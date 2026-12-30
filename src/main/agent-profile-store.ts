@@ -3,6 +3,7 @@ import type { LocalContentOrigin } from "../marketplace/content/local-content-or
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { resolve, join, relative, isAbsolute } from "node:path";
 import type { Dirent } from "node:fs";
+import { mapBoundedInOrder } from "../lib/bounded-map.js";
 import { createLogger } from "../lib/logger.js";
 import type { InstalledAgentPlugin } from "../marketplace/content/service.js";
 import { aveHome } from "../shared/ave-home.js";
@@ -18,6 +19,7 @@ const log = createLogger("ave");
 const AGENT_NAME_ALLOWLIST = /^[a-zA-Z0-9_-]+$/;
 export const AGENT_PROFILE_SELECTOR_ALLOWLIST = /^(?:[a-zA-Z0-9_-]+|(?:agent-plugin|local):[a-z][a-z0-9.-]{0,127}:[a-z][a-z0-9-]{0,62})$/u;
 const AGENT_PROFILE_MAX_BODY_BYTES = 16 * 1024;
+const PACKAGE_READ_CONCURRENCY = 4;
 
 export interface AgentProfileFrontmatter {
   name: string;
@@ -163,11 +165,11 @@ export class AgentProfileStore {
   async list(workspace?: string): Promise<LoadedAgentProfile[]> {
     const byName = new Map<string, LoadedAgentProfile>();
     for (const profile of await this.listUser()) byName.set(profile.name, profile);
-    for (const [name, dir] of this.packageDirs) {
-      if (byName.has(name)) continue;
-      const profile = await this.readPackageProfile(name, dir);
-      if (profile) byName.set(name, profile);
-    }
+    const packages = [...this.packageDirs].filter(([name]) => !byName.has(name));
+    const profiles = await mapBoundedInOrder(packages, PACKAGE_READ_CONCURRENCY, ([name, dir]) =>
+      this.readPackageProfile(name, dir),
+    );
+    for (const profile of profiles) if (profile) byName.set(profile.name, profile);
     return [...byName.values(), ...this.agentPluginProfiles.values(), ...[...this.localProfiles.values()].filter((profile) => profile.localOrigin?.isCurrent(workspace))];
   }
 

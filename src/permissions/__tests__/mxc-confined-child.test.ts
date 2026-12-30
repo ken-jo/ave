@@ -39,7 +39,7 @@ import { mxcPolicyModel as buildFixturePolicy } from "../../__tests__/support/mx
 import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
 import * as pathFacts from "../../shared/windows-boot-path-facts.js";
 import { type GrantObservation, startWindowsBootPathFactsProcess } from "../../__tests__/support/windows-path-facts-job.js";
-import * as pathFactsJob from "../../shared/windows-boot-path-facts-job.js";
+import * as pathFactsJob from "../../main/windows-paths/path-facts-job.js";
 import * as runtimePaths from "../../main/runtime-paths.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
@@ -143,7 +143,7 @@ vi.mock("../sandbox-capability.js", async (original) => {
   };
 });
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
-vi.mock("../../shared/windows-boot-path-facts-job.js", async () => ({
+vi.mock("../../main/windows-paths/path-facts-job.js", async () => ({
   ...await import("../../__tests__/support/windows-path-facts-job.js"),
 }));
 vi.mock("../mxc-holder-bootstrap.js", async (original) => ({
@@ -1447,7 +1447,7 @@ describe("native confined holder admission", () => {
         plugins: [{
           name: "fixture-pipe",
           setup(builder) {
-            builder.onResolve({ filter: /\/windows-boot-path-facts-job\.js$/ }, () => ({
+            builder.onResolve({ filter: /^\.\/path-facts-job\.js$/ }, () => ({
               path: join(import.meta.dirname, "../../__tests__/support/windows-path-facts-job.ts"),
             }));
           },

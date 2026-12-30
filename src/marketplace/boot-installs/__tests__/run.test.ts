@@ -9,7 +9,7 @@ import type { InstalledPackage } from "../../resolve/identity.js";
 import { EMPTY_MARKETPLACE_POLICY, type MarketplacePolicy, type PackageKey } from "../../sources/policy.js";
 import type { SourceOrigin } from "../../sources/registry.js";
 import { ExtensionStartConsentRequiredError } from "../../../permissions/extension-start-consent.js";
-import { windowsPathKindHelperUnavailable } from "../../../shared/windows-path-kind-errors.js";
+import { windowsPathKindHelperUnavailable } from "../../../shared/windows-paths/path-kind-errors.js";
 import { AppliedDefaults } from "../applied.js";
 import { DEFAULT_INSTALLS } from "../default-installs.js";
 import {

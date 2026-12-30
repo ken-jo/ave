@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { revokeWorkspaceRoot } from "../../engine/turn/session.js";

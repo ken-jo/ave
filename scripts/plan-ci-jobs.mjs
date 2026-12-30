@@ -16,6 +16,8 @@ const GLOBAL_JOB_INFRASTRUCTURE = [
 ];
 
 const ARM64_PATH_KIND_TRIGGERS = [
+  "src/main/windows-paths/",
+  "src/shared/windows-paths/",
   "native/",
   "rust-toolchain.toml",
   "scripts/build-windows-path-kind",

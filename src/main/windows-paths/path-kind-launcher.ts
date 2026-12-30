@@ -2,16 +2,16 @@ import { execFile } from "node:child_process";
 import { accessSync, readFileSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
-import { lockWindowsExecutable, lockWindowsExecutableAsync, WindowsExecutableError } from "../../scripts/lib/windows-locked-executable.mjs";
-import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-digest.mjs";
-import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { win32SystemBinary } from "../shared/windows-system-path.js";
-import { decodeWindowsNativeReply, runWindowsNative } from "../shared/windows-native-host.js";
-import { RESTART, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
-import { getHostResources } from "./host-resources.js";
-import { execProcessSync, spawnProcessSync } from "../shared/sync-process.js";
+import { lockWindowsExecutable, lockWindowsExecutableAsync, WindowsExecutableError } from "../../../scripts/lib/windows-locked-executable.mjs";
+import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { win32SystemBinary } from "../../shared/windows-system-path.js";
+import { decodeWindowsNativeReply, runWindowsNative } from "../../shared/windows-native-host.js";
+import { RESTART, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../../shared/windows-paths/path-kind-errors.js";
+import { getHostResources } from "../host-resources.js";
+import { execProcessSync, spawnProcessSync } from "../../shared/sync-process.js";
 
-export { isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
+export { isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../../shared/windows-paths/path-kind-errors.js";
 
 // The signing-stable image digest of the helper built with this bundle; packaging requires the shipped helper to match.
 declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;

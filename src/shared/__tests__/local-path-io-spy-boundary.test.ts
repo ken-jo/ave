@@ -7,7 +7,7 @@ import type { FilesystemPathEntry } from "../../permissions/sandbox-config-types
 import { admittedWindowsEntry, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, rankWindowsFsAccess } from "../../permissions/windows-fs-policy.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperIn } from "../../main/windows-paths/path-kind-launcher.js";
 import { hashHookCommandFiles } from "../../hooks/hook-config-trust.js";
 import { capturePluginSandboxGrant } from "../../plugins/isolation/out-of-process-plugin.js";
 import { isHostScriptReadPath } from "../../main/host-script-runtime.js";

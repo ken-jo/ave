@@ -10,7 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
+import { resolveWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../../shared/host-git-executable.js";
 import { isSupportedGitVersion } from "../rules/git-readonly-argv.js";
 import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-client.js";

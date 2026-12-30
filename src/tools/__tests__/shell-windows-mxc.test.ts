@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import * as nativeImageEvidence from "../../permissions/rules/windows-shell-executable.js";
 import * as imageHold from "../../permissions/mxc-supervisor-image-hold.js";
-import * as pathKindLauncher from "../../main/windows-path-kind-launcher.js";
+import * as pathKindLauncher from "../../main/windows-paths/path-kind-launcher.js";
 import { prepareWindowsNativeInvocation } from "../../permissions/windows-native-invocation.js";
 // Faked win32 on a POSIX host: no backend state to check here; a Windows host keeps its own.
 const { hostPlatform } = vi.hoisted(() => ({ hostPlatform: process.platform }));

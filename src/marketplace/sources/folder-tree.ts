@@ -7,7 +7,7 @@ import { canonicalZipEntryPathIdentity, sanitizeZipEntryPath } from "../../plugi
 import { CONDITIONAL_REVOCATIONS_FILE, MARKETPLACE_DESCRIPTOR_FILE, REVOCATIONS_FILE, REVOCATIONS_FILE_LIMIT, type PackageKind } from "../catalog/types.js";
 import { MarketplaceError } from "../errors.js";
 import { StudioCaptureError } from "../../shared/plugin-studio.js";
-import { isWindowsNetworkOrDevicePath } from "../../shared/windows-path-spelling.js";
+import { isWindowsNetworkOrDevicePath } from "../../shared/windows-paths/spelling.js";
 import type { ExportedFile, ExportLimits } from "../git/repo.js";
 import {
   fenceFolderFs,

@@ -424,7 +424,7 @@ describe("desktop host resource startup", () => {
 
   it("refuses path admission before lookup when the configured helper is unavailable", async () => {
     const { configureHostResources } = await import("../host-resources.js");
-    const { isWindowsPathKindHelperUnavailable } = await import("../windows-path-kind-launcher.js");
+    const { isWindowsPathKindHelperUnavailable } = await import("../windows-paths/path-kind-launcher.js");
     const { admitLocalRoute } = await import("../../shared/local-path-io.js");
     configureHostResources({ resourcePath: PACKAGED_RESOURCES, isPackaged: true });
     io.accessHelper.mockImplementationOnce(() => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); });

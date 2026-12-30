@@ -12,7 +12,7 @@ import { withTemporaryPolicyHome } from "../../../__tests__/support/temporary-po
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../../boot/steps/windows-sandbox-plan.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { configureHostResources } from "../../../main/host-resources.js";
-import { windowsPathKindHelperIn } from "../../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperIn } from "../../../main/windows-paths/path-kind-launcher.js";
 import { PermissionTestResources } from "../../../permissions/__tests__/test-resources.js";
 import { ApprovalGate, type ApprovalRequest, IPC_APPROVAL_REQUEST } from "../../../permissions/approval-gate.js";
 import * as shellPermits from "../../../permissions/host-shell-execution-permit.js";

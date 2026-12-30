@@ -7,9 +7,10 @@ import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows
 import * as nativeHost from "../windows-native-host.js";
 import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
 import { bootstrap } from "../../desktop-boot.js";
-import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
-import { serveWindowsBootPathFacts } from "../../main/windows-boot-path-facts-worker.js";
-import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts, type WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
+import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
+import { serveWindowsBootPathFacts } from "../../main/windows-paths/path-facts-worker.js";
+import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts } from "../windows-boot-path-facts.js";
+import type { WindowsBootPathFactsWorkerData } from "../windows-paths/protocol.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
@@ -84,12 +85,12 @@ vi.mock("node:worker_threads", async original => ({
   },
   receiveMessageOnPort: (port: BootPort) => port.messages.shift(),
 }));
-vi.mock("../windows-boot-path-facts-job.js", () => ({
+vi.mock("../../main/windows-paths/path-facts-job.js", () => ({
   startWindowsBootPathFactsProcess: startProcess,
   windowsBootPathFactsPipe: ({ process }: { process: number }) => children.get(process),
 }));
-vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
-  ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(),
+vi.mock("../../main/windows-paths/path-kind-launcher.js", async original => ({
+  ...await original<typeof import("../../main/windows-paths/path-kind-launcher.js")>(),
   withWindowsPathKindHelper: <T>(launch: (path: string, identify?: () => string) => T) => {
     openHelper();
     try {
@@ -764,7 +765,7 @@ describe("Windows path facts transport", () => {
 
   it("replays a failed runtime pipe staging without waiting for the staging process to exit", async () => {
     const koffi: typeof import("koffi") = createRequire(import.meta.url)("koffi");
-    const native = await vi.importActual<typeof import("../windows-boot-path-facts-job.js")>("../windows-boot-path-facts-job.js");
+    const native = await vi.importActual<typeof import("../../main/windows-paths/path-facts-job.js")>("../../main/windows-paths/path-facts-job.js");
     const path = resolve("partial startup");
     const read = () => pinWindowsPaths([path]);
     execute.mockReturnValue(Buffer.from(JSON.stringify([MISSING])));
@@ -1231,7 +1232,7 @@ describe("Windows path facts transport", () => {
   });
 
   it.each([["read", false], ["write", false], ["read", true]] as const)("drains a pending %s when cancellation throws %s", async (direction, throwOnCancel) => {
-    const { windowsBootPathFactsPipe } = await vi.importActual<typeof import("../windows-boot-path-facts-job.js")>("../windows-boot-path-facts-job.js");
+    const { windowsBootPathFactsPipe } = await vi.importActual<typeof import("../../main/windows-paths/path-facts-job.js")>("../../main/windows-paths/path-facts-job.js");
     const handles = { input: 1, output: 2, process: 3, stopEvent: 4, ioEvent: 5 };
     const handle = direction === "read" ? handles.output : handles.input;
     const frame = Buffer.from([0x12, 0x34]);
@@ -2394,7 +2395,7 @@ describe("Windows drive session", () => {
 
   it("rejects a matched success when the worker generation has closed", async () => {
     const facts = await setup();
-    const { WindowsBootPathFactsState } = await import("../windows-boot-path-facts.js");
+    const { WindowsBootPathFactsState } = await import("../windows-paths/protocol.js");
     const check = facts.createWindowsDriveOperation();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const wait = vi.spyOn(Atomics, "wait").mockImplementationOnce((state: Int32Array | BigInt64Array) => {

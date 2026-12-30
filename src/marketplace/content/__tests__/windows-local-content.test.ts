@@ -124,8 +124,8 @@ vi.mock("node:fs/promises", async original => {
   };
 });
 
-vi.mock("../../../main/windows-path-kind-launcher.js", async original => ({
-  ...await original<typeof import("../../../main/windows-path-kind-launcher.js")>(),
+vi.mock("../../../main/windows-paths/path-kind-launcher.js", async original => ({
+  ...await original<typeof import("../../../main/windows-paths/path-kind-launcher.js")>(),
   queryDosDevice: async (drive: string) => drive === SUBST_DRIVE.slice(0, 2) ? `\\??\\${WORKSPACE}` : "\\Device\\HarddiskVolume1",
 }));
 
@@ -154,6 +154,7 @@ vi.mock("../../../shared/windows-path-facts.js", async original => {
   }
   return {
     ...actual,
+    pinWindowsPathForRead: async (path: string) => ({ ...fact(path), ancestors: [fact(DRIVE)] }),
     pinWindowsPaths: (paths: string[]) => paths.map(path => ({ ...fact(path), ancestors: [fact(DRIVE)] })),
   };
 });

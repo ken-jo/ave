@@ -1,7 +1,7 @@
 import type { ShellCommandEvent } from "../shared/shell-execution.js";
 import { win32 } from "node:path";
 import { WINDOWS_VERIFIED_BASH_INSTALLATIONS } from "../shared/host-git-executable.js";
-import { queryWindowsSystemDirectorySync } from "../main/windows-path-kind-launcher.js";
+import { queryWindowsSystemDirectorySync } from "../main/windows-paths/path-kind-launcher.js";
 import { isWindowsNativeCommand, windowsNativeOperandRoles } from "../shared/windows-native-command-operands.js";
 import { proveLocalShellExecutable, sameShellExecutable, type ShellExecutableIdentity } from "./rules/windows-shell-executable.js";
 import { holdVerifiedWindowsImage } from "./mxc-supervisor-image-hold.js";

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { StudioCaptureError } from "../shared/plugin-studio.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWindowsNative } from "../shared/windows-native-host.js";
-import { withWindowsPathKindHelper } from "./windows-path-kind-launcher.js";
+import { withWindowsPathKindHelper } from "./windows-paths/path-kind-launcher.js";
 
 interface WindowsFolderIdentity {
   dev: bigint;

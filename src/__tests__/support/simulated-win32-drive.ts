@@ -8,7 +8,7 @@ import type * as SandboxProcessHome from "../../permissions/sandbox-process-home
 import type * as StampTargets from "../../permissions/windows-stamp-targets.js";
 import type * as ConfigurationHandles from "../../shared/windows-configuration-handles.js";
 import type * as PathFacts from "../../shared/windows-path-facts.js";
-import { isPlainWindowsStampPath } from "../../shared/windows-path-spelling.js";
+import { isPlainWindowsStampPath } from "../../shared/windows-paths/spelling.js";
 
 type Fn = (...args: unknown[]) => unknown;
 const DRIVE_PATH = /^[A-Za-z]:[\x5c/]/;
@@ -95,6 +95,7 @@ export async function simulatedWindowsPathFacts(actual: typeof PathFacts, native
             });
             return { verdict, stop: () => { child.kill(); return verdict; } };
           }, isHeld: () => true, onLoss: () => () => {}, async release() {} },
+    pinWindowsPathForRead: async path => process.platform !== "win32" ? actual.pinWindowsPathForRead(path) : walked(path),
     pinWindowsPaths: paths => process.platform !== "win32"
       ? actual.pinWindowsPaths(paths) : paths.map(walked),
     readWindowsDacls: (paths, options) => process.platform !== "win32"

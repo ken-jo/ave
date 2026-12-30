@@ -7,8 +7,8 @@ import { configureHostResources } from "../../host-resources.js";
 import { isLaunchableFile, resolveManualShell, windowsSystemDirectory } from "../manual-shell.js";
 
 const systemDirectoryQuery = vi.hoisted(() => ({ fails: false }));
-vi.mock("../../windows-path-kind-launcher.js", async (original) => {
-  const actual = await original<typeof import("../../windows-path-kind-launcher.js")>();
+vi.mock("../../windows-paths/path-kind-launcher.js", async (original) => {
+  const actual = await original<typeof import("../../windows-paths/path-kind-launcher.js")>();
   return { ...actual, queryWindowsSystemDirectorySync: () => {
     if (systemDirectoryQuery.fails) throw new Error("system directory query failed");
     return actual.queryWindowsSystemDirectorySync();

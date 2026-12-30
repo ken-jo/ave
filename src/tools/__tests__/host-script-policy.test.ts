@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperIn } from "../../main/windows-paths/path-kind-launcher.js";
 import { checkWindowsWorkbookAccess, hostScriptInvocationReadPaths, hostScriptRuntimePaths, isVerifiedHostScript } from "../../main/host-script-runtime.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { isSensitivePath } from "../../permissions/sensitive-paths.js";

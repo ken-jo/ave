@@ -8,7 +8,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { BashAstValidator } from "../../main/bash-ast-validator.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsJobLauncher } from "../../main/windows-job-launcher.js";
-import * as pathHelper from "../../main/windows-path-kind-launcher.js";
+import * as pathHelper from "../../main/windows-paths/path-kind-launcher.js";
 import { getCachedBashInterpreter, prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";

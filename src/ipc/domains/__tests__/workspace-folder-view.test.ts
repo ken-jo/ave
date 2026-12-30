@@ -39,8 +39,8 @@ vi.mock("../../../permissions/permission-settings-store.js", () => ({
 }));
 
 // Fixture host resources stand in for the script folders; the path-facts helper still runs from the source tree.
-vi.mock("../../../main/windows-path-kind-launcher.js", async (original) => {
-  const actual = await original<typeof import("../../../main/windows-path-kind-launcher.js")>();
+vi.mock("../../../main/windows-paths/path-kind-launcher.js", async (original) => {
+  const actual = await original<typeof import("../../../main/windows-paths/path-kind-launcher.js")>();
   const path = await vi.importActual<typeof import("node:path")>("node:path");
   const helper = actual.windowsPathKindHelperIn(path.resolve("resources"));
   return { ...actual, withWindowsPathKindHelper: <T>(launch: (path: string) => T) => launch(helper) };

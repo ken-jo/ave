@@ -8,7 +8,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
 import { hashExecutableFile, openExecutableFile } from "./codex-executable-artifact.js";
 import { assertCodexExecutableLocation, createPrivateTempDirectory } from "./codex-executable-location.js";
-import { queryWindowsSystemDirectory } from "./windows-path-kind-launcher.js";
+import { queryWindowsSystemDirectory } from "./windows-paths/path-kind-launcher.js";
 
 const PUBLISHER_IDENTITIES = Object.freeze({
   darwin: Object.freeze({

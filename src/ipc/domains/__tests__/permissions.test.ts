@@ -2185,7 +2185,7 @@ describe("home content review IPC", () => {
     const home = join(parent, ".ave");
     const privacy = await import("../../../shared/ave-home.js");
     const facts = await import("../../../shared/windows-path-facts.js");
-    const { RESTART } = await import("../../../shared/windows-path-kind-errors.js");
+    const { RESTART } = await import("../../../shared/windows-paths/path-kind-errors.js");
     privacy.setAveHomePrivacyAtBoot(ensureAveHomePrivate(home));
     try {
       await setup();

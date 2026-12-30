@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFil
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { AveHomeCreateRuntime, AveHomePrivacyRuntime, WindowsDirectoryDacl } from "../../shared/ave-home.js";
-import { windowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
+import { windowsPathKindHelperUnavailable } from "../../shared/windows-paths/path-kind-errors.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const USER = "S-1-5-21-1004336348-11-77-1417";

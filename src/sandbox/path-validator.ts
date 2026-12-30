@@ -9,7 +9,7 @@ import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, admitShareHop, localFs, type LocalPathVerdict, type LocalRoute,
   windowsSharePath, withLocalityDecision,
 } from "../shared/local-path-io.js";
-import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
+import { classifyWindowsSpelling } from "../shared/windows-paths/spelling.js";
 import { type AdmittedObligation, admitWindowsLookupPaths, windowsObligationsApply } from "../permissions/admitted-obligation.js";
 import { listAuthorizedWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import {

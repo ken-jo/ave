@@ -2,7 +2,7 @@ import type { TestContext } from "vitest";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { windowsPathKindCrateFiles } from "../../../scripts/lib/windows-path-kind-build.mjs";
-import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
+import { resolveWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { detectHostMxcPrerequisites, probeHostMxcPowerShellStart } from "../../permissions/mxc-windows.js";
 import type { MxcSupport } from "../../permissions/mxc-windows.js";
 

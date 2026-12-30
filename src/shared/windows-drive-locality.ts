@@ -1,11 +1,11 @@
 import {
   isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable,
   windowsPathKindHelperUnavailable, withWindowsPathKindHelper,
-} from "../main/windows-path-kind-launcher.js";
+} from "../main/windows-paths/path-kind-launcher.js";
 import {
   readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveSessionEntry,
-  type WindowsBootPathFactsFailure,
 } from "./windows-boot-path-facts.js";
+import type { WindowsBootPathFactsFailure } from "./windows-paths/protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { spawnProcessSync } from "./sync-process.js";

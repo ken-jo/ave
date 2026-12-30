@@ -59,7 +59,7 @@ try {
   const { createAveHomeIfAbsent, ensureAveHomePrivate, setAveHomePrivacyAtBoot, assertAveHomeRootWritable } = await import("../../src/shared/ave-home.js");
   const { writeAveHomeAuthorityFile } = await import("../../src/shared/ave-home-authority.js");
   const { prepareWindowsNativeInvocation, assertWindowsNativeInvocationCurrent } = await import("../../src/permissions/windows-native-invocation.js");
-  const { queryWindowsSystemDirectorySync, withWindowsPathKindHelper } = await import("../../src/main/windows-path-kind-launcher.js");
+  const { queryWindowsSystemDirectorySync, withWindowsPathKindHelper } = await import("../../src/main/windows-paths/path-kind-launcher.js");
   const { readWindowsDacls } = await import("../../src/shared/windows-path-facts.js");
   if (!probeOnly) {
     createAveHomeIfAbsent(home);

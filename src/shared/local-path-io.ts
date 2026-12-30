@@ -2,8 +2,8 @@ import { accessSync, type BigIntStats, constants, type Dir, type Dirent, existsS
 import { resolve, sep, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type DriveIdentity, queryDriveIdentity } from "./windows-drive-locality.js";
-import { windowsPathKindHelperTimeoutIn } from "./windows-path-kind-errors.js";
-import { classifyWindowsSpelling, normalizeWindowsPathSpelling, windowsVolumeRoot } from "./windows-path-spelling.js";
+import { windowsPathKindHelperTimeoutIn } from "./windows-paths/path-kind-errors.js";
+import { classifyWindowsSpelling, normalizeWindowsPathSpelling, windowsVolumeRoot } from "./windows-paths/spelling.js";
 
 /*
  * The one place the path boundary looks anything up. A lookup takes a verdict, and a verdict comes only from

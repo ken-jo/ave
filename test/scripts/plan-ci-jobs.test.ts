@@ -207,6 +207,16 @@ describe("CI job path selection", () => {
     }
   });
 
+  it("checks both the path helper transport and its shared protocol across architectures", () => {
+    for (const path of ["src/main/windows-paths/path-facts-job.ts", "src/shared/windows-paths/protocol.ts"]) {
+      expect(pr([path]), path).toMatchObject({ windows_arm64_path_kind: true, windows_nsis_smoke: true });
+      expect(pr([path], { platformChecks: false }), path).toMatchObject({
+        windows_arm64_path_kind: false,
+        windows_nsis_smoke: true,
+      });
+    }
+  });
+
   it("selects the hosted installer smoke for the packaged desktop startup path", () => {
     for (const path of [
       "src/app-entry.ts",

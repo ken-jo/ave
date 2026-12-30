@@ -706,15 +706,19 @@ it.each([
   expect((await fs.lstat(installed.dir)).isDirectory()).toBe(true);
 
   setProcessPlatform("win32");
-  const pin = windowsPathFacts.pinWindowsPaths;
+  const pin = windowsPathFacts.pinWindowsPathForRead;
   const tag = { attributes: 0x410, reparseTag };
-  const probe = vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths) =>
-    pin(paths).map((row, index) => paths[index] !== installed.dir ? row : at === "ancestor"
-      ? { ...row, ancestors: [...row.ancestors.slice(0, -1), { ...row, ...tag }] } : { ...row, ...tag }));
+  const probe = vi.spyOn(windowsPathFacts, "pinWindowsPathForRead").mockImplementation(async target => {
+    const row = await pin(target);
+    if (target !== installed.dir) return row;
+    return at === "ancestor"
+      ? { ...row, ancestors: [...row.ancestors.slice(0, -1), { ...row, ...tag }] } : { ...row, ...tag };
+  });
   vi.mocked(fs.readdir).mockClear();
   try {
     const result = await content.load();
     expect(result.loaded).toEqual([]);
+    expect(probe).toHaveBeenCalledWith(installed.dir);
     expect(result.broken).toEqual([expect.objectContaining({ problem })]);
     expect(fs.readdir).not.toHaveBeenCalled();
   } finally {

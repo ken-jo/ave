@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
+import { resolveWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { GIT_VERSION_FLOOR, isSupportedGitVersion, readOnlyGitArguments, gitReadOnlyEnvironment } from "../rules/git-readonly-argv.js";
 import { inspectGitStatusIndex } from "../rules/git-status-inputs.js";
 import { inspectGitRepository } from "../rules/git-repository-inputs.js";

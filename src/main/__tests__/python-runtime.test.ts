@@ -2,8 +2,8 @@ vi.mock("../../shared/windows-path-facts.js", async original => (await import(".
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 // Fixture host resources hold only uv metadata; the path-facts helper still runs from the source tree.
-vi.mock("../windows-path-kind-launcher.js", async (original) => {
-  const actual = await original<typeof import("../windows-path-kind-launcher.js")>();
+vi.mock("../windows-paths/path-kind-launcher.js", async (original) => {
+  const actual = await original<typeof import("../windows-paths/path-kind-launcher.js")>();
   const path = await vi.importActual<typeof import("node:path")>("node:path");
   const helper = actual.windowsPathKindHelperIn(path.resolve("resources"));
   return { ...actual, withWindowsPathKindHelper: <T>(launch: (path: string) => T) => launch(helper) };

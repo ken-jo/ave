@@ -37,7 +37,7 @@ import { AVE_HOME_BOUNDARY_UNVERIFIED_ERROR_CODE, aveHome, aveHomeBoundaryFailur
 import { isAveHomeTrustPendingAtBoot } from "../../shared/ave-home-trust.js";
 import type { ProcessRunStateProbe } from "../../permissions/windows-process-start-time.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { isWindowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable } from "../../shared/windows-paths/path-kind-errors.js";
 import { notifyHomeTrustPending } from "./home-privacy-notice.js";
 
 const log = createLogger("ave");

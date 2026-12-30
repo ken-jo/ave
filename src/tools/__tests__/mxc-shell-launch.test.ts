@@ -10,8 +10,8 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
-import * as helperPath from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
+import * as helperPath from "../../main/windows-paths/path-kind-launcher.js";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { closed, echoParentProxy, openTunnel, probePort, within } from "../../__tests__/support/proxy-tunnel-probe.js";
 import { deferWatchedReceipt, isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION, watchedProtectedRows } from "../../permissions/windows-watched-rows.js";
@@ -912,7 +912,7 @@ describe("prepareMxcShellLaunch", () => {
         await build({
           stdin: { resolveDir: process.cwd(), loader: "js", contents: `
             import { workerData } from "node:worker_threads";
-            import { serveWindowsBootPathFacts } from "./src/main/windows-boot-path-facts-worker.ts";
+            import { serveWindowsBootPathFacts } from "./src/main/windows-paths/path-facts-worker.ts";
             const { port } = workerData;
             serveWindowsBootPathFacts({ ...workerData, port: {
               postMessage: message => port.postMessage(message),

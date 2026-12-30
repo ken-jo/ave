@@ -42,7 +42,7 @@ import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot, ensureAveHomePriv
 import { shellExecutionEnvironmentLines } from "../../shared/shell-execution-environment.js";
 import { setWindowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
 import { __resetRunGrantsForTest, registerRunSession } from "../../permissions/run-grants.js";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { getLocale, setLocale, t } from "../../i18n/runtime.js";
 import { userPermissionContext as permissionContext } from "./tool-context-fixture.js";
 import { cardGate, defined, probe, sessionGate } from "../../__tests__/support/forced-shell-card.js";
