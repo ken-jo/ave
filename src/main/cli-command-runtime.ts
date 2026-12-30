@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, writeF
 import { homedir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import type { CliCommandDeps, CliCommandFs } from "./cli-command-install.js";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { writeUtf8FileAtomicWithRetry } from "../lib/atomic-file.js";
 import type { UserPathRecordFile } from "./user-path.js";
 import { mainDir } from "./main-paths.js";
 
@@ -51,7 +51,7 @@ function pathRecordFile(): UserPathRecordFile | undefined {
     readText: () => nodeCliCommandFs.readText(path),
     writeText(text) {
       mkdirSync(dirname(path), { recursive: true });
-      writeUtf8FileAtomicSync(path, text);
+      return writeUtf8FileAtomicWithRetry(path, text);
     },
     remove: () => nodeCliCommandFs.remove(path),
   };

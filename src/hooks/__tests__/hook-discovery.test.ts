@@ -196,12 +196,12 @@ describe("Permission policy P4 hook-discovery", () => {
   });
 
   describe("disableHook", () => {
-    it("moves a hook into .disabled/", () => {
+    it("moves a hook into .disabled/", async () => {
       const dir = join(tmpDir, "hooks");
       mkdirSync(dir);
       const path = writeHook(dir, "pre-bad.sh", "echo");
       const hooks = discoverHooks(dir);
-      const dest = disableHook(hooks[0], join(dir, ".disabled"), "user");
+      const dest = await disableHook(hooks[0], join(dir, ".disabled"), "user");
       expect(dest).toContain(".disabled");
       expect(dest).toContain("pre-bad.sh");
       const post = discoverHooks(dir);
@@ -209,7 +209,7 @@ describe("Permission policy P4 hook-discovery", () => {
       expect(() => readFileSync(path)).toThrow();
     });
 
-    it("appends timestamp suffix if destination already exists", () => {
+    it("appends timestamp suffix if destination already exists", async () => {
       const dir = join(tmpDir, "hooks");
       mkdirSync(dir);
       const disabledDir = join(dir, ".disabled");
@@ -217,7 +217,7 @@ describe("Permission policy P4 hook-discovery", () => {
       writeFileSync(join(disabledDir, "pre-bad.sh"), "old");
       writeHook(dir, "pre-bad.sh", "new");
       const hooks = discoverHooks(dir);
-      const dest = disableHook(hooks[0], disabledDir, "user");
+      const dest = await disableHook(hooks[0], disabledDir, "user");
       expect(dest).not.toBe(join(disabledDir, "pre-bad.sh"));
       expect(dest).toContain("pre-bad.sh.");
     });

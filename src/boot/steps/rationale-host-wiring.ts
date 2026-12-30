@@ -5,7 +5,7 @@ import { isMissingPathError } from "../../lib/atomic-file.js";
 import { logPermissionEvent } from "../../lib/permission-log.js";
 import { SafeStorageSecretStore } from "../../lib/protected-secret-store.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
-import { bindAveHomeAuthority, withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, replaceAveHomeAuthorityFileIfAsync, withAveHomeAuthorityLock } from "../../shared/ave-home-authority.js";
 import { getSandboxGeneration } from "../../permissions/sandbox-capability.js";
 import { FOREGROUND_RATIONALE_PRODUCTION_ENABLED } from "../../tools/pipeline/rationale-control.js";
 import {
@@ -84,14 +84,20 @@ async function openExecutionState(
       });
       if (existing) throw new Error("Invocation execution key is missing");
       executionKey = randomBytes(32).toString("hex");
-      checkpointStore.write(EXECUTION_KEY_NAME, executionKey);
+      await checkpointStore.writeAsync(EXECUTION_KEY_NAME, executionKey);
     }
     if (!/^[0-9a-f]{64}$/.test(executionKey)) throw new Error("Invalid invocation execution key");
     return {
       filePath,
       executionKey,
       checkpointStore,
-      ...(admitAuthorityWrite ? { writeFileAtomic: writeAveHomeAuthorityFile } : {}),
+      async writeFileAtomic(path, content, mode, validate) {
+        await replaceAveHomeAuthorityFileIfAsync(path, content, () => {
+          admitLifecycleWrite();
+          validate?.();
+          return true;
+        }, mode);
+      },
     };
   }, { createTarget: false });
 }

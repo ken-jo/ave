@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { type BigIntStats, chmodSync, closeSync, constants, fsyncSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { replaceStagedFile, syncDirectorySync, syncExistingFileSync } from "../../lib/atomic-file.js";
+import { replaceStagedFileAsync, syncDirectorySync, syncExistingFileSync } from "../../lib/atomic-file.js";
 
 /**
  * Every host change under a run folder goes through here. A folder is held by its device and file id, made one component at a time, and
@@ -190,12 +190,12 @@ export interface OwnedDir {
   /** A new regular file. With `replace`, a file or link of that name is unlinked first: the name, never what it points at. */
   createFile(name: string, options?: { replace?: boolean }): { fd: number; id: NodeId };
   /** Written beside the name and renamed over it, so a link planted at either name is replaced, not written through. */
-  writeFileAtomic(name: string, data: string, options?: { durable: boolean }): void;
+  writeFileAtomic(name: string, data: string, options?: { durable: boolean; beforeReplace?: () => void }): Promise<void>;
   /** Flush an owned file and its directory entry. */
   syncFile(name: string, expectedId?: NodeId): void;
   syncDirectory(): void;
   /** Publish an owned staging file by identity without writing through an existing destination. */
-  replaceFileFrom(name: string, staged: OwnedDir, stagedName: string, id: NodeId, canReplace?: () => void): void;
+  replaceFileFrom(name: string, staged: OwnedDir, stagedName: string, id: NodeId, canReplace?: () => void, onCommitted?: () => void): Promise<void>;
   /** A regular file with one name, verified by identity; undefined when nothing is there. */
   readFile(name: string): Buffer | undefined;
   /** Identity and change times of a regular file without following links. */
@@ -374,14 +374,14 @@ class Dir implements OwnedDir {
     }
   }
 
-  writeFileAtomic(name: string, data: string, options?: { durable: boolean }): void {
+  async writeFileAtomic(name: string, data: string, options?: { durable: boolean; beforeReplace?: () => void }): Promise<void> {
     const { fd, id } = this.createFile(`${name}.tmp`, { replace: true });
     try {
       writeFileSync(fd, data);
       if (options?.durable) fsyncSync(fd);
     } finally { closeSync(fd); }
-    this.replaceFileFrom(name, this, `${name}.tmp`, id);
-    if (options?.durable) this.syncDirectory();
+    await this.replaceFileFrom(name, this, `${name}.tmp`, id, options?.beforeReplace,
+      options?.durable ? () => this.syncDirectory() : undefined);
   }
 
   syncDirectory(): void {
@@ -399,13 +399,23 @@ class Dir implements OwnedDir {
     if (this.entryId(name, "single-link-file") !== id) throw new OwnedFsError("changed", "the file changed while it was synced");
   }
 
-  replaceFileFrom(name: string, staged: OwnedDir, stagedName: string, id: NodeId, canReplace?: () => void): void {
+  replaceFileFrom(name: string, staged: OwnedDir, stagedName: string, id: NodeId, canReplace?: () => void, onCommitted?: () => void): Promise<void> {
     const path = join(this.path, entryName(name));
-    replaceStagedFile(join(staged.path, entryName(stagedName)), path, undefined, () => {
+    const source = join(staged.path, entryName(stagedName));
+    let version: string | undefined;
+    return replaceStagedFileAsync(source, path, undefined, () => {
       this.check();
-      if (staged.entryId(stagedName, "single-link-file") !== id) throw new OwnedFsError("changed", "the file was replaced while it was written");
+      staged.check();
+      const current = stats(source);
+      staged.check();
+      const observed = current?.isFile() && current.nlink === 1n && idOf(current) === id
+        ? `${current.size}:${current.mtimeNs}:${current.ctimeNs}` : undefined;
+      if (observed === undefined || (version !== undefined && version !== observed)) {
+        throw new OwnedFsError("changed", "the file was replaced while it was written");
+      }
+      version = observed;
       canReplace?.();
-    });
+    }, onCommitted);
   }
 
   readFile(name: string): Buffer | undefined {

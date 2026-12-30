@@ -18,24 +18,25 @@ if (mode === "hold-lock") {
   process.disconnect?.();
 } else {
   if (mode === "fail-rename" || mode === "receipt-fail-rename" || mode === "pause-before-rename") {
-    fs.renameSync = (() => {
+    fs.promises.rename = async () => {
       if (mode === "fail-rename" || mode === "receipt-fail-rename") {
         throw new Error("injected pre-rename failure");
       }
       send("staged");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
       throw new Error("unreachable");
-    }) as typeof fs.renameSync;
+    };
     syncBuiltinESMExports();
   }
   if (mode === "committed-sync-error" || mode === "receipt-committed-sync-error" || mode === "raw-receipt-committed-sync-error") {
-    const realFsyncSync = fs.fsyncSync;
-    let fsyncCalls = 0;
-    fs.fsyncSync = ((fd: number) => {
-      fsyncCalls += 1;
-      if (fsyncCalls === 2) throw new Error("injected parent directory sync failure");
-      return realFsyncSync(fd);
-    }) as typeof fs.fsyncSync;
+    const open = fs.promises.open;
+    fs.promises.open = async (...args) => {
+      const handle = await open(...args);
+      if (args[1] === "r" && (await handle.stat()).isDirectory()) {
+        handle.sync = async () => { throw new Error("injected parent directory sync failure"); };
+      }
+      return handle;
+    };
     syncBuiltinESMExports();
   }
   if (mode === "raw-receipt-committed-sync-error") {

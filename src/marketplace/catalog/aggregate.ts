@@ -133,6 +133,14 @@ export function aggregateCatalog(inputs: readonly AggregateInput[], context: Ver
     if (snapshot.sourceId !== sourceId) {
       throw new Error(`snapshot of ${snapshot.sourceId} passed as source ${sourceId}`);
     }
+    if (snapshot.packages.every((pkg) => pkg.kind === "language")) continue;
+    // Narrow the scan by name only. findRevocation still checks kind, range and conflicting successors in order.
+    const byName = new Map<string, Revocation[]>();
+    for (const rule of effectiveRevocations(snapshot, context.appVersion)) {
+      const group = byName.get(rule.name);
+      if (group) group.push(rule);
+      else byName.set(rule.name, [rule]);
+    }
     for (const pkg of snapshot.packages) {
       if (pkg.kind === "language") continue;
       const key = `${sourceId}\u0000${pkg.kind}\u0000${pkg.name}`;
@@ -147,7 +155,7 @@ export function aggregateCatalog(inputs: readonly AggregateInput[], context: Ver
         kind: pkg.kind,
         name: pkg.name,
         package: pkg,
-        choice: chooseVersion(sourceId, pkg, effectiveRevocations(snapshot, context.appVersion), context),
+        choice: chooseVersion(sourceId, pkg, byName.get(pkg.name) ?? [], context),
       });
     }
   }

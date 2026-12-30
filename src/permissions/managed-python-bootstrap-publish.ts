@@ -11,7 +11,7 @@ import {
 import { ManagedPythonUnverifiedError } from "./mxc-extension-errors.js";
 
 /** Publish once inside the managed environment's existing Python read root. */
-export function prepareManagedPythonBootstrap(image: string): string {
+export async function prepareManagedPythonBootstrap(image: string): Promise<string> {
   const path = managedPythonBootstrapPath(image);
   const assertParent = () => {
     assertAveHomeRuntimeBoundary();
@@ -20,7 +20,7 @@ export function prepareManagedPythonBootstrap(image: string): string {
   try {
     assertParent();
     if (!lstatSync(path, { throwIfNoEntry: false })) {
-      createAveHomeAuthorityFileIf(path, SELF_PIPE_SOURCE, () => {
+      await createAveHomeAuthorityFileIf(path, SELF_PIPE_SOURCE, () => {
         assertParent();
         return true;
       });

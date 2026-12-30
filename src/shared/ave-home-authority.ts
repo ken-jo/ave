@@ -2,7 +2,7 @@ import { chmodSync, constants, copyFileSync, createReadStream, fchmodSync, mkdir
 import { chmod, copyFile, link, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { createRequire } from "node:module";
-import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, syncExistingFile, syncDirectorySync, withBoundAtomicWrite, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { createUtf8FileAtomicIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicIf, replaceUtf8FileAtomicSyncIf, syncExistingFile, syncDirectorySync, withBoundAtomicWrite, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
 import { assertAveHomeAuthorityEffect, aveHome, runAveHomeAuthorityEffect } from "./ave-home.js";
@@ -60,10 +60,16 @@ export function replaceAveHomeAuthorityFileIf(...args: Parameters<typeof replace
   return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => replaceUtf8FileAtomicSyncIf(...args));
 }
 
-export function createAveHomeAuthorityFileIf(...args: Parameters<typeof createUtf8FileAtomicSyncIf>): "written" | "skipped" | "cleanup-warning" {
+export function replaceAveHomeAuthorityFileIfAsync(...args: Parameters<typeof replaceUtf8FileAtomicIf>): Promise<boolean> {
+  const [path] = args;
+  return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => replaceUtf8FileAtomicIf(...args));
+}
+
+export async function createAveHomeAuthorityFileIf(...args: Parameters<typeof createUtf8FileAtomicIf>): Promise<"written" | "skipped" | "cleanup-warning"> {
   const [path] = args;
   try {
-    return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => createUtf8FileAtomicSyncIf(...args) ? "written" : "skipped");
+    const created = await withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => createUtf8FileAtomicIf(...args));
+    return created ? "written" : "skipped";
   } catch (error) {
     if (isCommittedAtomicStageCleanupError(error)) return "cleanup-warning";
     throw error;

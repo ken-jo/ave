@@ -159,7 +159,7 @@ it.each(["guarded writer", "atomic replacement"])("accepts a landed launch write
   let launches = 0;
   const h = await stageRunHarness({ observeRunWork: true, onSpawn: () => { launches += 1; } });
   const write = featureStorage.writeFileAtomicAtPathIf;
-  const replace = atomicFile.replaceUtf8FileAtomicSyncIf;
+  const replace = atomicFile.replaceUtf8FileAtomicIf;
   let injected = false;
   let launchesAfterReplacement: number | undefined;
   function directorySyncFault(): never {
@@ -172,9 +172,9 @@ it.each(["guarded writer", "atomic replacement"])("accepts a landed launch write
       expect(await write(path, body, check)).toBe(true);
       directorySyncFault();
     })
-    : vi.spyOn(atomicFile, "replaceUtf8FileAtomicSyncIf").mockImplementation((...args) => {
+    : vi.spyOn(atomicFile, "replaceUtf8FileAtomicIf").mockImplementation(async (...args) => {
       const [path, body] = args;
-      const committed = replace(...args);
+      const committed = await replace(...args);
       const row = path === h.boardPath ? rows(body)[0] : undefined;
       if (!committed || injected || row?.runId === undefined || row.remoteProvisional) return committed;
       queueMicrotask(() => { launchesAfterReplacement = launches; });

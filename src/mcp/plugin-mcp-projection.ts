@@ -47,21 +47,24 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
     this.store = new PluginContributionTrustStore("mcpServer", path);
   }
 
-  approve(projection: PreparedPluginMcpProjection, carriedFrom?: string): void {
-    if (projection.owner.localExecution) this.store.approveLocal(projection.owner, projection.approvalDigest, projection.declarationApprovalDigest ?? undefined);
-    else this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
+  approve(projection: PreparedPluginMcpProjection, carriedFrom?: string, current?: () => boolean): Promise<void> {
+    const local = projection.owner.localExecution;
+    const valid = () => (current?.() ?? true)
+      && (!local || (!local.signal.aborted && local.isCurrent(local.workspace)));
+    if (local) return this.store.approveLocal(projection.owner, projection.approvalDigest, projection.declarationApprovalDigest ?? undefined, valid);
+    return this.store.approve(projection.owner, projection.approvalDigest, carriedFrom, valid);
   }
 
   access(projection: PreparedPluginMcpProjection): string | undefined {
     return this.isApproved(projection) ? this.store.mcpAccess(projection.owner) : undefined;
   }
 
-  setAccess(projection: PreparedPluginMcpProjection, access: string): void {
-    this.store.setMcpAccess(projection.owner, access);
+  setAccess(projection: PreparedPluginMcpProjection, access: string, current?: () => boolean): Promise<void> {
+    return this.store.setMcpAccess(projection.owner, access, current);
   }
 
-  clearAccess(pluginId: string, localId?: string): void {
-    this.store.clearMcpAccess(pluginId, localId);
+  clearAccess(pluginId: string, localId?: string): Promise<void> {
+    return this.store.clearMcpAccess(pluginId, localId);
   }
 
   isApproved(projection: PreparedPluginMcpProjection): boolean {
@@ -72,9 +75,9 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
     return this.matchingRecord(projection);
   }
 
-  recordDigest(projection: PreparedPluginMcpProjection): void {
+  async recordDigest(projection: PreparedPluginMcpProjection): Promise<void> {
     if (projection.owner.localExecution) this.store.bindLocalGeneration(projection.owner, projection.approvalDigest);
-    else this.store.recordDigest(projection.owner, projection.approvalDigest);
+    else await this.store.recordDigest(projection.owner, projection.approvalDigest);
   }
 
   private matchingRecord(projection: Parameters<typeof this.record>[0]): Readonly<PluginContributionTrustRecord> | undefined {
@@ -89,14 +92,14 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
     this.store.reconcileLocalReceipts(keep);
   }
 
-  revoke(projection: PreparedPluginMcpProjection): void {
+  async revoke(projection: PreparedPluginMcpProjection): Promise<void> {
     if (projection.owner.localExecution) this.store.revokeLocal(projection.owner);
-    else this.store.revoke(projection.owner);
+    else await this.store.revoke(projection.owner);
   }
 
-  rollbackApproval(projection: PreparedPluginMcpProjection): void {
+  async rollbackApproval(projection: PreparedPluginMcpProjection): Promise<void> {
     if (projection.owner.localExecution) this.forgetLocalGeneration(projection);
-    else this.revoke(projection);
+    else await this.revoke(projection);
   }
 }
 

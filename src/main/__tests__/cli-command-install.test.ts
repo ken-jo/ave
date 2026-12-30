@@ -99,60 +99,78 @@ function storeOf(deps: CliCommandDeps): UserPathStore {
 }
 
 describe("ave command install on Windows", () => {
-  it("writes the shim, then adds Ave's PATH entry and broadcasts, and reports the location", () => {
+  it("rechecks the shim before updating PATH after a delayed record clear", async () => {
+    const { deps, disk, userPath } = windows();
+    const before = userPath.current();
+    const result = await installCliCommand({
+      ...deps,
+      pathRecord: {
+        readText: () => "null",
+        writeText: async () => {
+          await Promise.resolve();
+          disk.store.set(WIN_SHIM, "another command");
+        },
+        remove: () => {},
+      },
+    });
+    expect(result).toMatchObject({ ok: false, error: "write-failed", status: { state: "occupied" } });
+    expect(userPath.current()).toEqual(before);
+  });
+
+  it("writes the shim, then adds Ave's PATH entry and broadcasts, and reports the location", async () => {
     const { deps, disk, userPath } = windows();
     expect(cliCommandStatus(deps)).toEqual({ state: "not-installed", location: WIN_SHIM });
-    expect(installCliCommand(deps)).toEqual({ ok: true, broadcast: true, status: { state: "installed", location: WIN_SHIM } });
+    expect(await installCliCommand(deps)).toEqual({ ok: true, broadcast: true, status: { state: "installed", location: WIN_SHIM } });
     expect(disk.ops).toEqual([`write ${WIN_SHIM} 755`, `path C:\\tools;${AVE_USER_PATH_ENTRY}`, "broadcast"]);
     expect(disk.store.get(WIN_SHIM)).toBe(windowsCliShim(WIN_EXE, WIN_CLI));
     expect(userPath.current()).toEqual({ value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_EXPAND_SZ" });
-    expect(installCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "installed", location: WIN_SHIM } });
+    expect(await installCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "installed", location: WIN_SHIM } });
     expect(disk.ops).toHaveLength(3);
   });
 
-  it("keeps the shim and reports not-on-path when the PATH write fails", () => {
+  it("keeps the shim and reports not-on-path when the PATH write fails", async () => {
     const { deps, disk } = windows();
     storeOf(deps).write = () => {
       throw new Error("denied");
     };
-    expect(installCliCommand(deps)).toEqual({ ok: false, error: "write-failed", status: { state: "not-on-path", location: WIN_SHIM } });
+    expect(await installCliCommand(deps)).toEqual({ ok: false, error: "write-failed", status: { state: "not-on-path", location: WIN_SHIM } });
     expect(disk.store.has(WIN_SHIM)).toBe(true);
   });
 
-  it("never writes the PATH after a failed read", () => {
+  it("never writes the PATH after a failed read", async () => {
     const { deps, disk } = windows();
     storeOf(deps).read = () => {
       throw new Error("denied");
     };
-    expect(installCliCommand(deps)).toMatchObject({ ok: false, error: "read-failed" });
+    expect(await installCliCommand(deps)).toMatchObject({ ok: false, error: "read-failed" });
     expect(removeCliCommand(deps)).toMatchObject({ ok: false, error: "read-failed" });
     expect(disk.ops.filter((op) => op.startsWith("path") || op === "broadcast")).toEqual([]);
   });
 
-  it("leaves a file it did not write in place", () => {
+  it("leaves a file it did not write in place", async () => {
     const { deps, disk } = windows({ [WIN_SHIM]: "@echo off\r\nnode other.js %*\r\n" });
     expect(cliCommandStatus(deps)).toEqual({ state: "occupied", location: WIN_SHIM });
-    expect(installCliCommand(deps)).toEqual({ ok: false, error: "occupied", status: { state: "occupied", location: WIN_SHIM } });
+    expect(await installCliCommand(deps)).toEqual({ ok: false, error: "occupied", status: { state: "occupied", location: WIN_SHIM } });
     expect(removeCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "occupied", location: WIN_SHIM } });
     expect(disk.ops).toEqual([]);
   });
 
-  it("detects a shim that points at another executable and rewrites it on install", () => {
+  it("detects a shim that points at another executable and rewrites it on install", async () => {
     const old = windowsCliShim("D:\\Old\\Ave.exe", WIN_CLI);
     const { deps, disk } = windows({ [WIN_SHIM]: old }, { value: AVE_USER_PATH_ENTRY, type: "REG_EXPAND_SZ" });
     expect(cliCommandStatus(deps)).toEqual({ state: "stale", location: WIN_SHIM });
-    expect(installCliCommand(deps)).toMatchObject({ ok: true, status: { state: "installed" } });
+    expect(await installCliCommand(deps)).toMatchObject({ ok: true, status: { state: "installed" } });
     expect(disk.ops).toEqual([`write ${WIN_SHIM} 755`]);
   });
 
-  it("gives back the PATH it found, trailing separator and all, after install then remove", () => {
+  it("gives back the PATH it found, trailing separator and all, after install then remove", async () => {
     const before = { value: "C:\\tools;", type: "REG_EXPAND_SZ" } as const;
     const { deps, userPath } = windows({}, before);
-    expect(installCliCommand(deps)).toMatchObject({ ok: true });
+    expect(await installCliCommand(deps)).toMatchObject({ ok: true });
     expect(removeCliCommand(deps)).toMatchObject({ ok: true });
     expect(userPath.current()).toEqual(before);
     const absent = windows({}, { value: null });
-    installCliCommand(absent.deps);
+    await installCliCommand(absent.deps);
     removeCliCommand(absent.deps);
     expect(absent.userPath.current()).toEqual({ value: null });
     expect(absent.disk.ops).toContain("path deleted");
@@ -166,12 +184,12 @@ describe("ave command install on Windows", () => {
     expect(userPath.current()).toEqual({ value: "C:\\tools;%USERPROFILE%\\bin", type: "REG_EXPAND_SZ" });
   });
 
-  it("reports an app path the shim cannot carry instead of failing, and writes nothing", () => {
+  it("reports an app path the shim cannot carry instead of failing, and writes nothing", async () => {
     const { deps, disk } = windows();
     const odd = { ...deps, execPath: "C:\\Users\\example\\100%\\Ave\\Ave.exe" };
     const unusable = { state: "unusable-path", location: WIN_SHIM, leftover: false };
     expect(cliCommandStatus(odd)).toEqual(unusable);
-    expect(installCliCommand(odd)).toEqual({ ok: false, error: "unusable-path", status: unusable });
+    expect(await installCliCommand(odd)).toEqual({ ok: false, error: "unusable-path", status: unusable });
     expect(removeCliCommand(odd)).toEqual({ ok: true, broadcast: false, status: unusable });
     expect(disk.ops).toEqual([]);
   });
@@ -201,30 +219,30 @@ describe("ave command install on Windows", () => {
 
   const WIN_BIN = `${LOCAL}\\Ave\\bin`;
 
-  it("removes the command folder it created once it is empty", () => {
+  it("removes the command folder it created once it is empty", async () => {
     const { deps, disk } = windows();
-    installCliCommand(deps);
+    await installCliCommand(deps);
     expect(removeCliCommand(deps)).toMatchObject({ ok: true });
     expect(disk.ops).toContain(`rmdir ${WIN_BIN}`);
     expect(disk.dirs.has(WIN_BIN)).toBe(false);
   });
 
-  it("keeps the command folder while it holds another file, and Remove still succeeds", () => {
+  it("keeps the command folder while it holds another file, and Remove still succeeds", async () => {
     const { deps, disk } = windows();
-    installCliCommand(deps);
+    await installCliCommand(deps);
     disk.store.set(`${WIN_BIN}\\other.exe`, "x");
     expect(removeCliCommand(deps)).toMatchObject({ ok: true, status: { state: "not-installed" } });
     expect(disk.dirs.has(WIN_BIN)).toBe(true);
     expect(disk.store.has(`${WIN_BIN}\\other.exe`)).toBe(true);
   });
 
-  it("keeps a command folder it did not create, or one an older record does not vouch for", () => {
+  it("keeps a command folder it did not create, or one an older record does not vouch for", async () => {
     const existing = windows({}, undefined, [WIN_BIN]);
-    installCliCommand(existing.deps);
+    await installCliCommand(existing.deps);
     removeCliCommand(existing.deps);
     expect(existing.disk.ops.some((op) => op.startsWith("rmdir"))).toBe(false);
     const older = windows();
-    installCliCommand(older.deps);
+    await installCliCommand(older.deps);
     const record = older.deps.pathRecord;
     if (!record) throw new Error("fixture has no record");
     const { createdShimDir: _created, ...rest } = JSON.parse(record.readText() ?? "{}") as Record<string, unknown>;
@@ -234,41 +252,41 @@ describe("ave command install on Windows", () => {
     expect(older.disk.dirs.has(WIN_BIN)).toBe(true);
   });
 
-  it("keeps the created-folder note across a second install that writes the PATH again", () => {
+  it("keeps the created-folder note across a second install that writes the PATH again", async () => {
     const { deps, disk, userPath } = windows();
-    installCliCommand(deps);
+    await installCliCommand(deps);
     // The user takes Ave's entry out of PATH by hand; the next install finds the folder and shim already there.
     storeOf(deps).write("C:\\tools", "REG_EXPAND_SZ");
-    expect(installCliCommand(deps)).toMatchObject({ ok: true, broadcast: true });
+    expect(await installCliCommand(deps)).toMatchObject({ ok: true, broadcast: true });
     expect(userPath.current()).toEqual({ value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_EXPAND_SZ" });
     removeCliCommand(deps);
     expect(disk.dirs.has(WIN_BIN)).toBe(false);
   });
 
-  it("keeps a pre-existing folder's note false across a second install", () => {
+  it("keeps a pre-existing folder's note false across a second install", async () => {
     const { deps, disk } = windows({}, undefined, [WIN_BIN]);
-    installCliCommand(deps);
+    await installCliCommand(deps);
     storeOf(deps).write("C:\\tools", "REG_EXPAND_SZ");
-    installCliCommand(deps);
+    await installCliCommand(deps);
     removeCliCommand(deps);
     expect(disk.ops.some((op) => op.startsWith("rmdir"))).toBe(false);
     expect(disk.dirs.has(WIN_BIN)).toBe(true);
   });
 
-  it("notes a folder created again after a Remove that kept nothing", () => {
+  it("notes a folder created again after a Remove that kept nothing", async () => {
     const { deps, disk } = windows();
-    installCliCommand(deps);
+    await installCliCommand(deps);
     removeCliCommand(deps);
-    installCliCommand(deps);
+    await installCliCommand(deps);
     removeCliCommand(deps);
     expect(disk.ops.filter((op) => op.startsWith("rmdir"))).toEqual([`rmdir ${WIN_BIN}`, `rmdir ${WIN_BIN}`]);
     expect(disk.dirs.has(WIN_BIN)).toBe(false);
   });
 
-  it("refuses without a store or a location", () => {
+  it("refuses without a store or a location", async () => {
     const { deps, disk } = windows();
-    expect(installCliCommand({ ...deps, userPath: undefined })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
-    expect(installCliCommand({ ...deps, shimDir: "" })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
+    expect(await installCliCommand({ ...deps, userPath: undefined })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
+    expect(await installCliCommand({ ...deps, shimDir: "" })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
     expect(disk.ops).toEqual([]);
   });
 });
@@ -278,9 +296,9 @@ describe("ave command install on macOS", () => {
   // and the line to copy is offered with every installed state.
   const pathLine = 'export PATH="$HOME/.local/bin:$PATH"';
 
-  it("writes an executable shim to ~/.local/bin and offers the PATH line", () => {
+  it("writes an executable shim to ~/.local/bin and offers the PATH line", async () => {
     const { deps, disk } = mac();
-    expect(installCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "installed", location: `${MAC_HOME_BIN}/ave`, pathLine } });
+    expect(await installCliCommand(deps)).toEqual({ ok: true, broadcast: false, status: { state: "installed", location: `${MAC_HOME_BIN}/ave`, pathLine } });
     expect(disk.ops).toEqual([`write ${MAC_HOME_BIN}/ave 755`]);
     expect(disk.store.get(`${MAC_HOME_BIN}/ave`)).toBe(macCliShim(MAC_EXE, MAC_CLI));
   });
@@ -300,9 +318,9 @@ describe("ave command install on macOS", () => {
 });
 
 describe("ave command install on macOS keeps the shared folder", () => {
-  it("never removes ~/.local/bin", () => {
+  it("never removes ~/.local/bin", async () => {
     const { deps, disk } = mac();
-    installCliCommand(deps);
+    await installCliCommand(deps);
     removeCliCommand(deps);
     expect(disk.ops.some((op) => op.startsWith("rmdir"))).toBe(false);
     expect(disk.dirs.has(MAC_HOME_BIN)).toBe(true);
@@ -310,10 +328,10 @@ describe("ave command install on macOS keeps the shared folder", () => {
 });
 
 describe("ave command install elsewhere", () => {
-  it("is unsupported on other platforms", () => {
+  it("is unsupported on other platforms", async () => {
     const { deps, disk } = mac();
     expect(cliCommandStatus({ ...deps, platform: "linux" })).toEqual({ state: "unsupported", location: "" });
-    expect(installCliCommand({ ...deps, platform: "linux" })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
+    expect(await installCliCommand({ ...deps, platform: "linux" })).toMatchObject({ ok: false, error: "cli-command-unsupported" });
     expect(disk.ops).toEqual([]);
   });
 });

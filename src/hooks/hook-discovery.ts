@@ -8,7 +8,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve as pathResolve } from "node:path";
 import { createLogger } from "../lib/logger.js";
-import { bindAveHomeFilesSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { bindAveHomeFilesSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
 import type { ScriptHookType } from "./script-hook-types.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
@@ -325,17 +325,17 @@ export async function persistLockfile(
     if (current?.trustedProjects) next.trustedProjects = current.trustedProjects;
     next.hooks.push(...(current?.hooks.filter((entry) => entry.sourceId !== sourceId) ?? []));
     bindAveHomeFilesSync(lockfilePath).mkdir(dirname(lockfilePath), { recursive: true, mode: 0o700 });
-    writeAveHomeAuthorityFile(lockfilePath, JSON.stringify(next, null, 2), 0o600);
+    await writeAveHomeAuthorityFileAsync(lockfilePath, JSON.stringify(next, null, 2), 0o600);
   });
   return next;
 }
 
 // Move a hook into `.disabled/`, recording why it must not run. Collisions keep separate copies and separate cause records; only explicit user disables may clear matcher guards. A failed cause write leaves an unmarked, fail-closed file.
-export function disableHook(
+export async function disableHook(
   hook: DiscoveredHook,
   disabledDir: string = defaultDisabledDir(),
   cause: HookDisableCause,
-): string {
+): Promise<string> {
   const effects = bindAveHomeFilesSync(disabledDir);
   effects.mkdir(disabledDir, { recursive: true, mode: 0o700 });
   let dest = join(disabledDir, hook.fileName);
@@ -347,12 +347,8 @@ export function disableHook(
   clearHookDisableCause(dest);
   effects.rename(hook.path, dest);
   try {
-    writeHookDisableCause(dest, cause);
+    await writeHookDisableCause(dest, cause);
   } catch (err) {
-    // A stale or planted record must not outlive the failed write.
-    try {
-      clearHookDisableCause(dest);
-    } catch { /* Reported below through the resulting state. */ }
     log.warn("hook-discovery: disable cause not recorded for %s (%s); resulting cause: %s", dest, (err as Error).message, readHookDisableCause(dest));
   }
   return dest;

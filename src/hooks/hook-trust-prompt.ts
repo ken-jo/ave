@@ -144,7 +144,7 @@ export async function runHookTrustWorkflow(
       // Skip if the file already vanished between diff and decision.
       if (existsSync(d.hook.path)) {
         try {
-          disableHook(d.hook, options.disabledDir, promptCompleted && decision?.trust === false ? "user" : "system-quarantine");
+          await disableHook(d.hook, options.disabledDir, promptCompleted && decision?.trust === false ? "user" : "system-quarantine");
           disabled.push(d.hook);
         } catch (err) {
           log.warn(

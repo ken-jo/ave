@@ -14,14 +14,17 @@ import {
 } from "../plugin-background-effects.js";
 import type { PluginManifest, PluginRegistryEntryOrigin, PluginRegistryTrust } from "../types.js";
 
-const atomicWrites = vi.hoisted(() => ({ fail: false }));
+const atomicWrites = vi.hoisted(() => ({ fail: false, beforeRetry: undefined as (() => void) | undefined }));
 vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/atomic-file.js")>();
   return {
     ...actual,
-    writeUtf8FileAtomicSync: (...args: Parameters<typeof actual.writeUtf8FileAtomicSync>) => {
+    replaceUtf8FileAtomicIf: (...args: Parameters<typeof actual.replaceUtf8FileAtomicIf>) => {
       if (atomicWrites.fail) throw new Error("disk full");
-      return actual.writeUtf8FileAtomicSync(...args);
+      const retry = atomicWrites.beforeRetry;
+      atomicWrites.beforeRetry = undefined;
+      if (retry) return Promise.resolve().then(() => { retry(); return actual.replaceUtf8FileAtomicIf(...args); });
+      return actual.replaceUtf8FileAtomicIf(...args);
     },
   };
 });
@@ -260,6 +263,15 @@ describe("the background consent an install gives", () => {
 });
 
 describe("background effect approvals", () => {
+  it("does not grant a staged approval after its binding disappears", async () => {
+    const path = approvalsFile();
+    const approvals = new PluginBackgroundEffectApprovals(path);
+    const subject = backgroundEffectSubject(declaring(), marketplaceEntry());
+    atomicWrites.beforeRetry = approvals.bindSubject(subject.pluginId, async () => subject);
+    await expect(approvals.approve(subject)).rejects.toThrow("changed before publication");
+    expect(approvals.isApproved(subject)).toBe(false);
+    expect(new PluginBackgroundEffectApprovals(path).isApproved(subject)).toBe(false);
+  });
   it("bind the plugin, its install source and its scope hash", () => {
     const approvals = new PluginBackgroundEffectApprovals();
     const subject = backgroundEffectSubject(declaring(), marketplaceEntry());

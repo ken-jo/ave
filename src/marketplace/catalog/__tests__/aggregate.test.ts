@@ -203,6 +203,31 @@ describe("aggregateCatalog", () => {
       aggregateCatalog([{ sourceId: "a", sourceOrigin: "custom", snapshot: snapshot("a", [pkg([version("1.0.0")]), pkg([version("2.0.0")])]) }], context()),
     ).toThrow(/twice/u);
   });
+
+  it("indexes unconditional and conditional revocations per package while failing closed on malformed matching ranges", () => {
+    const conditional = [
+      { kind: "skill" as const, name: "beta", versions: ">=1.0.0", appVersions: "0.14.0", reason: "retired", at: AT, action: "disable" as const, successors: { plugins: [], hostKinds: [] } },
+      { kind: "skill" as const, name: "gamma", versions: ">=1.0.0", appVersions: "0.15.0", reason: "future", at: AT, action: "disable" as const, successors: { plugins: [], hostKinds: [] } },
+      { kind: "skill" as const, name: "unlisted", versions: "not-a-range", appVersions: "0.14.0", reason: "bad-range", at: AT, action: "disable" as const, successors: { plugins: [], hostKinds: [] } },
+    ];
+    const snap: SourceSnapshot = {
+      ...snapshot("ave", [pkg([version("1.0.0")], "alpha"), pkg([version("1.0.0")], "beta"), pkg([version("1.0.0")], "gamma")], [revocation("1.0.0", { name: "alpha" })]),
+      formatVersion: 2,
+      conditionalRevocations: conditional,
+    };
+    const rows = aggregateCatalog([{ sourceId: "ave", sourceOrigin: "official", snapshot: snap }], context({ appVersion: "0.14.0" }));
+    expect(rows.map((row) => [row.name, row.choice.state])).toEqual([
+      ["alpha", "unavailable"],
+      ["beta", "unavailable"],
+      ["gamma", "candidate"],
+    ]);
+
+    const matchingInvalid: SourceSnapshot = {
+      ...snap,
+      packages: [...snap.packages, pkg([version("1.0.0")], "unlisted")],
+    };
+    expect(() => aggregateCatalog([{ sourceId: "ave", sourceOrigin: "official", snapshot: matchingInvalid }], context({ appVersion: "0.14.0" }))).toThrow(/not a comparator/u);
+  });
 });
 
 describe("loadInstallationId", () => {

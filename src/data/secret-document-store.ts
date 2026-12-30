@@ -62,7 +62,7 @@ interface SecretStoreRuntime {
   read(path: string): string;
   exists(path: string): boolean;
   repairMode(path: string, mode: number): boolean;
-  writeAtomic(path: string, content: string, mode: number): void;
+  writeAtomic(path: string, content: string, mode: number): void | Promise<void>;
   lock<T>(anchorPath: string, callback: () => Promise<T>): Promise<T>;
   warn(event: SecretStoreReconciliationWarning): void;
 }
@@ -772,7 +772,7 @@ export class SecretDocumentStore {
             document.mutation = previousMutation + 1;
             const intended = canonicalBytes(document);
             try {
-              this.runtime.writeAtomic(this.path, intended, PRIVATE_FILE_MODE);
+              await this.runtime.writeAtomic(this.path, intended, PRIVATE_FILE_MODE);
             } catch (error) {
               if ((error as { committed?: unknown }).committed !== true
                 || this.runtime.read(this.path) !== intended) {

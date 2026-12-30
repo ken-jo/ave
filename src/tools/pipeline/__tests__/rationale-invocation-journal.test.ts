@@ -252,6 +252,56 @@ afterEach(() => {
 });
 
 describe("DurableHostInvocationStartCasStore", () => {
+  it("rechecks authorization before rename if the journal was locked", async () => {
+    const filePath = join(directory(), "delayed-start.json");
+    let now = 100;
+    const store = journalStore(filePath, {
+      now: () => now,
+      async writeFileAtomic(path, content, mode, validate) {
+        await Promise.resolve();
+        if (validate) now += 10_001;
+        validate?.();
+        writeUtf8FileAtomicSync(path, content, mode);
+      },
+    });
+    await store.recoverAfterCrash();
+    const before = readFileSync(filePath, "utf8");
+    const record = authorized(1, { now, ttlMs: 10_000 });
+    await expect(store.commitStart({
+      sessionId: controlFor(record).anchor.sessionId,
+      control: controlFor(record),
+      authorized: record,
+      expectedInvocationVersion: 0,
+      now,
+    })).rejects.toThrow(/invocation-start CAS/);
+    expect(readFileSync(filePath, "utf8")).toBe(before);
+  });
+
+  it("does not return a start lease if the asynchronous head write fails", async () => {
+    const filePath = join(directory(), "delayed-checkpoint.json");
+    const source = new SwitchableSecretStore();
+    const checkpointStore: SecretStore = {
+      read: source.read.bind(source),
+      write: () => { throw new Error("unexpected synchronous checkpoint"); },
+      async writeAsync(name, value) {
+        await Promise.resolve();
+        source.write(name, value);
+      },
+    };
+    const store = journalStore(filePath, { checkpointStore });
+    await store.recoverAfterCrash();
+    source.failNextName = JOURNAL_HEAD;
+    const record = authorized(1, { now: 100, ttlMs: 10_000 });
+    await expect(store.commitStart({
+      sessionId: controlFor(record).anchor.sessionId,
+      control: controlFor(record),
+      authorized: record,
+      expectedInvocationVersion: 0,
+      now: 100,
+    })).rejects.toThrow("checkpoint write unavailable");
+    await expect(store.recoverAfterCrash()).resolves.toEqual({ recovered: 1 });
+  });
+
   it("grants exactly one concurrent start across store instances", async () => {
     const root = directory();
     const filePath = join(root, "invocations.json");

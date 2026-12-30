@@ -146,6 +146,25 @@ describe("transcript window", () => {
     expect(tree.top(33)).toBe(33 * 300 + 100.5);
   });
 
+  it("mounts the painted margin at rest and extends only the moving edge without losing the anchor", () => {
+    const tree = new TranscriptHeights();
+    tree.resize(100);
+    for (let i = 0; i < 100; i++) tree.measure(i, 100);
+    const top = tree.top(40);
+    for (const ahead of [300, 150]) {
+      const idle = tree.range(top, 900, 0, 0, undefined, ahead);
+      expect(tree.top(idle.first)).toBeLessThanOrEqual(top - ahead);
+      expect(tree.top(idle.end)).toBeGreaterThanOrEqual(top + 900 + ahead);
+      expect(idle.end - idle.first).toBeLessThanOrEqual(16);
+      const up = tree.range(top, 900, 0, -2, undefined, ahead);
+      const down = tree.range(top, 900, 0, 2, undefined, ahead);
+      expect(up).toMatchObject({ first: 22, end: idle.end });
+      expect(down).toMatchObject({ first: idle.first, end: 68 });
+      expect(tree.range(top, 900, 0, 0, 27, ahead).first).toBe(27);
+      expect(tree.range(top, 900, 0, 0, 72, ahead).end).toBe(73);
+    }
+  });
+
   it("keeps strict schedule ties and skips timestamps inside consumed work", () => {
     const turns = [
       makeTurn(0, [{ kind: "user", text: "start", createdAt: 100 }, { kind: "reasoning", text: "work" },
@@ -871,6 +890,22 @@ describe("transcript window", () => {
       };
     }
 
+    it("releases the extra rows after a flick without replacing or moving the visible rows", () => {
+      const { host, around, scrollTo, settle, visible } = mountRows(rows(600), () => 120);
+      around(300);
+      scrollTo(host.scrollTop + 3200);
+      settle();
+      const moving = host.querySelectorAll("[data-window-turn]").length;
+      const before = visible();
+      expect(before.length).toBeGreaterThan(0);
+      fireEvent(host, new Event("scrollend"));
+      settle();
+      expect(host.querySelectorAll("[data-window-turn]").length).toBeLessThan(moving);
+      const after = visible();
+      expect(after.map(item => item.rect.top)).toEqual(before.map(item => item.rect.top));
+      before.forEach((item, i) => { expect(after[i]?.row).toBe(item.row); });
+    });
+
     it.each(["updated", "replaced"])("keeps the scroll position when the anchored text node is %s", change => {
       const entries = [user("long response")];
       const { host, scrollTo, settle, show } = mountRows(entries, () => 3400);
@@ -957,6 +992,19 @@ describe("transcript window", () => {
       show([header, ...(direction === "earlier" ? entries.slice(0, 130) : entries.slice(170))]);
       expect(placed()).toEqual(before);
       expect(navigation?.pinned()).toBe(false);
+    });
+
+    it("holds the first shared turn when an earlier page beats the scroll frame", () => {
+      const entries = rows(250);
+      const header: ChatEntry = { kind: "session_resume", preambleChars: 40 };
+      const { host, settle, scrollTo, visible, show } = mountRows([header, ...entries.slice(40)], () => 300);
+      settle();
+      scrollTo(0);
+      expect(visible()).toHaveLength(0);
+      expect(windowNavigation(host)?.preparePage?.(true, "earlier")).toBe(true);
+      show([header, ...entries.slice(0, 180)]);
+      expect(visible().map(row => row.id)).toContain("40");
+      expect(windowNavigation(host)?.pinned()).toBe(false);
     });
 
     it("holds the last shared turn when a later page arrives before the bottom rows mount", () => {

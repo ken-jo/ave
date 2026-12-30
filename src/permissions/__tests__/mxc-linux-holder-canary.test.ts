@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareBirthTimeProbe } from "../../lib/file-identity.js";
 import type { PosixFilesystemGrants, PosixPolicyLookups } from "../mxc-posix.js";
 import type { ProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { UNIX_SOCKET_PATH_MAX } from "../egress-invocation-listener.js";
@@ -112,9 +113,13 @@ vi.mock("../mxc-linux-raw-ip.js", async importOriginal => ({
 }));
 vi.mock("../mxc-linux-placeholders.js", async importOriginal => ({
   ...await importOriginal<typeof import("../mxc-linux-placeholders.js")>(),
-  holdMxcLinuxPlaceholders: async (lookups: PosixPolicyLookups, rank: (lookups: PosixPolicyLookups) => PosixFilesystemGrants) => ({
-    grants: rank(lookups), validate() {}, recordHolder: hooks.recordHolder, async recordLauncher() {}, release: hooks.release,
-  }),
+  holdMxcLinuxPlaceholders: async (lookups: PosixPolicyLookups, rank: (lookups: PosixPolicyLookups) => PosixFilesystemGrants) => {
+    // Preserve the real holder's precondition for ranking on filesystems that report birth times.
+    await prepareBirthTimeProbe();
+    return {
+      grants: rank(lookups), validate() {}, recordHolder: hooks.recordHolder, async recordLauncher() {}, release: hooks.release,
+    };
+  },
 }));
 vi.mock("../mxc-linux-holder-launch.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../mxc-linux-holder-launch.js")>();

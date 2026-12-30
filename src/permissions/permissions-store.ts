@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, isInRefusedAveHome } from "../shared/ave-home.js";
 import type { PermissionRule } from "./permission-manager.js";
 import { DEFAULT_EXECUTION_MODE, migrateStoredExecutionMode, type ExecutionMode } from "../shared/permission-mode.js";
-import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
 import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, unverifiedDenyRules, validateRuleList } from "./rules/rule-files.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
 import { withShellPolicyMutation } from "./shell-policy-handoff.js";
@@ -126,7 +126,7 @@ export async function updatePermissionsFile(
       if (authority) {
         await commitApprovalFile(filePath, `${JSON.stringify(file, null, 2)}\n`, authority, checkRoot);
       } else {
-        writeAveHomeAuthorityFile(filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
+        await writeAveHomeAuthorityFileAsync(filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
       }
     }, { createTarget: authority === undefined && !isWindowsHomeStore });
   }));

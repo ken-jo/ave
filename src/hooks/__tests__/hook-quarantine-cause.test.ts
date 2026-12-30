@@ -82,7 +82,7 @@ describe("disabled hook causes", () => {
     if (collision) writeFileSync(join(layout.disabledDir, fileName), content(fileName, "read_file"));
     writeFileSync(join(dir, fileName), content(fileName, "read_file"));
     const hook = discoverHookTrustFiles(dir).hooks.find((entry) => entry.fileName === fileName)!;
-    const stored = disableHook(hook, layout.disabledDir, "system-quarantine");
+    const stored = await disableHook(hook, layout.disabledDir, "system-quarantine");
     // Seed an existing record to exercise restoration independently of recording.
     writeFileSync(`${stored}.disable-cause`, "system-quarantine\n");
     expect(existsSync(`${stored}.disable-cause`)).toBe(true);

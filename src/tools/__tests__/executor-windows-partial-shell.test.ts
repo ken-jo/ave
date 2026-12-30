@@ -19,6 +19,7 @@ vi.mock("../../permissions/rules/windows-installation-proof-client.js", () => ({
   },
 }));
 vi.mock("../../shared/windows-drive-locality.js", () => ({
+  inspectLocalWindowsDrive: async () => windowsGitFacts.localDrive,
   queryDriveIdentity: () => windowsGitFacts.localDrive ? { local: true } : { local: false, root: String.raw`\\?\GLOBALROOT\??\C:\substituted`, absent: false },
   setWindowsDriveQueryForTest: () => undefined,
 }));

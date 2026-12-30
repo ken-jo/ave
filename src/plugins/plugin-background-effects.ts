@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
-import { writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
 import { createLogger } from "../lib/logger.js";
 import { normalizeHost, urlHostMatchesAllowList } from "../main/host-allow-list.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
@@ -267,6 +267,7 @@ export class PluginBackgroundEffectApprovals {
   /** Installs in progress whose page showed a review and whose person pressed Install: plugin id -> that review. */
   private readonly installConsents = new Map<string, string>();
   private unsaved = false;
+  private revocation = 0;
   /** Plugins whose record this process gave or matched to a live install, so an update may move it to the new stamp. */
   private readonly current = new Set<string>();
 
@@ -293,7 +294,7 @@ export class PluginBackgroundEffectApprovals {
 
   /** Each HostApi registers how its gate derives the subject, so a review reads the newest live one; the returned call unbinds it. */
   bindSubject(pluginId: string, read: () => Promise<PluginBackgroundEffectSubject>): () => void {
-    if (this.unsaved) this.save(this.approvals, "background effect approvals were not saved");
+    if (this.unsaved) void this.save(this.approvals, "background effect approvals were not saved");
     const reads = this.subjects.get(pluginId) ?? [];
     const own = () => read();
     this.subjects.set(pluginId, [...reads, own]);
@@ -353,7 +354,7 @@ export class PluginBackgroundEffectApprovals {
       const result = await install();
       try {
         const subject = await this.currentSubject(pluginId);
-        if (subject?.committed && subject.reviewSha256 === reviewSha256) this.approve(subject);
+        if (subject?.committed && subject.reviewSha256 === reviewSha256) await this.approve(subject);
         else log.warn({ pluginId }, "the installed background scope is not the one shown before the install; nothing new is approved");
       } catch (error) {
         log.warn({ pluginId, err: errorMessage(error) }, "the install consent was not recorded; nothing new is approved");
@@ -364,7 +365,7 @@ export class PluginBackgroundEffectApprovals {
     }
   }
 
-  approve(subject: PluginBackgroundEffectSubject): void {
+  approve(subject: PluginBackgroundEffectSubject): Promise<void> {
     if (!subject.pluginId || !subject.declared || subject.source === null || !SHA256.test(subject.scopeSha256)) {
       throw new Error("A background effect approval needs a declared scope from a pinned install source");
     }
@@ -373,30 +374,39 @@ export class PluginBackgroundEffectApprovals {
       ...approvalRecord(subject.pluginId, subject.source, subject.scopeSha256, subject.installedAt),
       allowed: mergeAllowed(this.savedEffects(subject), subject.effects),
     });
-    this.persist(next);
-    this.approvals = next;
-    this.unsaved = false;
-    this.current.add(subject.pluginId);
+    const previous = this.approvals;
+    const bound = this.subjects.get(subject.pluginId)?.at(-1);
+    const revocation = this.revocation;
+    // Retry only for the reviewed binding. A competing grant, removal or
+    // rebind must never be overwritten by an older staged document.
+    return this.persist(next, () => this.approvals === previous && revocation === this.revocation
+      && bound === this.subjects.get(subject.pluginId)?.at(-1), () => {
+      this.approvals = next;
+      this.unsaved = false;
+      this.current.add(subject.pluginId);
+    });
   }
 
   /** Uninstall drops the approval; a failed write is logged and retried at the next save, bind or boot prune. */
-  revoke(pluginId: string): void {
+  async revoke(pluginId: string): Promise<void> {
+    this.revocation++;
     this.current.delete(pluginId);
     if (!this.approvals.has(pluginId)) return;
     const next = new Map(this.approvals);
     next.delete(pluginId);
     this.approvals = next;
-    this.save(next, "background effect approval removal was not saved");
+    await this.save(next, "background effect approval removal was not saved");
   }
 
   /** Boot keeps only approvals for the install each plugin id has now (id -> install stamp); the kept ones may follow an update. */
-  retain(installs: ReadonlyMap<string, string | null>): void {
+  async retain(installs: ReadonlyMap<string, string | null>): Promise<void> {
+    this.revocation++;
     const next = new Map([...this.approvals].filter(([pluginId, record]) =>
       installs.has(pluginId) && record.installedAt === (installs.get(pluginId) ?? undefined)));
     for (const pluginId of next.keys()) this.current.add(pluginId);
     if (next.size === this.approvals.size) return;
     this.approvals = next;
-    this.save(next, "background effect approval prune was not saved");
+    await this.save(next, "background effect approval prune was not saved");
   }
 
   /** Re-reads the newest binding once its generation publishes, so an update's approval follows the stamp the registry committed. */
@@ -414,11 +424,11 @@ export class PluginBackgroundEffectApprovals {
       return;
     }
     if (this.subjects.get(pluginId)?.at(-1) !== read) return;
-    this.moveTo(subject);
+    await this.moveTo(subject);
   }
 
   /** `carry` calls this for a live binding; the update of a switched-off plugin, which binds none, calls it once it has committed. */
-  moveTo(subject: PluginBackgroundEffectSubject): void {
+  async moveTo(subject: PluginBackgroundEffectSubject): Promise<void> {
     const record = this.approvals.get(subject.pluginId);
     if (!record || record.source !== subject.source || !(record.allowed || record.scopeSha256 === subject.scopeSha256)) return;
     if (sameInstall(record, subject)) {
@@ -428,23 +438,25 @@ export class PluginBackgroundEffectApprovals {
     if (!this.current.has(subject.pluginId) || !subject.committed || !subject.installedAt) return;
     const next = new Map(this.approvals).set(subject.pluginId, { ...record, installedAt: subject.installedAt });
     this.approvals = next;
-    this.save(next, "background effect approval was not moved to the updated install");
+    await this.save(next, "background effect approval was not moved to the updated install");
   }
 
   /** A write that failed is retried when a plugin next binds, so a reinstall before restart cannot revive a removed approval. */
-  private save(approvals: ReadonlyMap<string, ApprovalRecord>, failure: string): void {
+  private async save(approvals: ReadonlyMap<string, ApprovalRecord>, failure: string): Promise<void> {
+    this.unsaved = true;
     try {
-      this.persist(approvals);
-      this.unsaved = false;
+      await this.persist(approvals, () => this.approvals === approvals, () => { this.unsaved = false; });
     } catch (error) {
-      this.unsaved = true;
+      if (this.approvals !== approvals) return;
       log.warn({ err: errorMessage(error) }, failure);
     }
   }
 
-  private persist(approvals: ReadonlyMap<string, ApprovalRecord>): void {
-    if (!this.path) return;
+  private async persist(approvals: ReadonlyMap<string, ApprovalRecord>, canCommit: () => boolean, committed: () => void): Promise<void> {
+    if (!this.path) return committed();
     const body: ApprovalsFile = { version: 2, approvals: [...approvals.values()] };
-    writeAveHomeAuthorityFile(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
+    if (!await replaceAveHomeAuthorityFileIfAsync(this.path, `${JSON.stringify(body, null, 2)}\n`, canCommit, 0o600, undefined, committed)) {
+      throw new Error("Background effect approval changed before publication");
+    }
   }
 }

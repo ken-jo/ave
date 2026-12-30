@@ -16,11 +16,12 @@ import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } fro
 import {
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
-  createUtf8FileAtomicSyncIf,
+  createUtf8FileAtomicIf,
   isCommittedAtomicWriteError,
   isMissingPathError,
   replaceStagedFile,
   replaceStagedFileAsync,
+  replaceUtf8FileAtomicIf,
   replaceUtf8FileAtomicSyncIf,
   setAtomicWriteGuard,
   syncExistingFileSync,
@@ -88,7 +89,7 @@ afterEach(async () => {
   await cleanupTmpDir(dir);
 });
 
-it.runIf(process.platform === "win32")("keeps a different file substituted for the published stage during cleanup", () => {
+it.runIf(process.platform === "win32")("keeps a different file substituted for the published stage during cleanup", async () => {
   const target = join(dir, "created.txt");
   let stagePath = "";
   let committed: unknown;
@@ -102,7 +103,7 @@ it.runIf(process.platform === "win32")("keeps a different file substituted for t
   };
   setAtomicWriteGuard(() => ticket);
   try {
-    createUtf8FileAtomicSyncIf(target, "Published bytes", () => true);
+    await createUtf8FileAtomicIf(target, "Published bytes", () => true);
   } catch (error) {
     committed = error;
   } finally {
@@ -114,6 +115,105 @@ it.runIf(process.platform === "win32")("keeps a different file substituted for t
   expect(committed).toMatchObject({ code: "ATOMIC_FILE_STAGE_CLEANUP_FAILED" });
   expect(readFileSync(target, "utf8")).toBe("Published bytes");
   expect(readFileSync(stagePath, "utf8")).toBe("Other writer's file");
+});
+
+describe.runIf(process.platform === "win32")("cooperative guarded writes", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    setAtomicWriteGuard(undefined);
+  });
+
+  it("keeps the original bytes and fails the ticket when authority expires during a lock delay", async () => {
+    vi.useFakeTimers();
+    const target = join(dir, "guarded.txt");
+    writeFileSync(target, "old");
+    const ticket = { committed: vi.fn(), failed: vi.fn() };
+    setAtomicWriteGuard(() => ticket);
+    const locked = Object.assign(new Error("sharing violation"), { code: "EBUSY" });
+    staging.beforeRename = vi.fn(() => { throw locked; });
+    let current = true;
+    const check = vi.fn(() => current);
+    const pending = replaceUtf8FileAtomicIf(target, "new", check);
+    expect(check).toHaveBeenCalledOnce();
+    expect(ticket.failed).not.toHaveBeenCalled();
+    current = false;
+    await vi.advanceTimersByTimeAsync(transientFsLockDelayMs(1));
+    await expect(pending).resolves.toBe(false);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(staging.beforeRename).toHaveBeenCalledOnce();
+    expect(ticket.failed).toHaveBeenCalledOnce();
+    expect(ticket.committed).not.toHaveBeenCalled();
+    expect(readFileSync(target, "utf8")).toBe("old");
+    expect(readdirSync(dir)).toEqual(["guarded.txt"]);
+  });
+
+  it.each(["new file", "new bytes"])("does not rename or delete a changed stage during retry (%s)", async (change) => {
+    vi.useFakeTimers();
+    const target = join(dir, "guarded.txt");
+    writeFileSync(target, "old");
+    const ticket = { committed: vi.fn(), failed: vi.fn() };
+    setAtomicWriteGuard(() => ticket);
+    staging.beforeRename = vi.fn(() => { throw Object.assign(new Error("locked"), { code: "EBUSY" }); });
+    const pending = replaceUtf8FileAtomicIf(target, "new", () => true);
+    const check = expect(pending).rejects.toThrow("stage changed during retry");
+    const name = readdirSync(dir).find((candidate) => candidate.endsWith(".tmp"));
+    if (!name) throw new Error("Expected pending stage");
+    const path = join(dir, name);
+    if (change === "new file") {
+      const locked = staging.beforeRename;
+      staging.beforeRename = undefined;
+      renameSync(path, join(dir, "moved.txt"));
+      staging.beforeRename = locked;
+    }
+    writeFileSync(path, change === "new file" ? "new" : "bad");
+    await vi.advanceTimersByTimeAsync(transientFsLockDelayMs(1));
+    await check;
+    expect(staging.beforeRename).toHaveBeenCalledOnce();
+    expect(ticket.failed).toHaveBeenCalledOnce();
+    expect(ticket.committed).not.toHaveBeenCalled();
+    expect(readFileSync(target, "utf8")).toBe("old");
+    expect(readFileSync(path, "utf8")).toBe(change === "new file" ? "new" : "bad");
+  });
+
+  it("keeps publication pending until the last cleanup attempt, then reports a committed failure", async () => {
+    vi.useFakeTimers();
+    const target = join(dir, "published.txt");
+    const ticket = { committed: vi.fn(), failed: vi.fn() };
+    const admission = vi.fn();
+    setAtomicWriteGuard(() => ticket, admission);
+    const locked = Object.assign(new Error("sharing violation"), { code: "EACCES" });
+    const unlink = vi.fn(() => { throw locked; });
+    staging.beforeUnlink = unlink;
+    const pending = createUtf8FileAtomicIf(target, "published", () => true);
+    const rejected = expect(pending).rejects.toMatchObject({ committed: true, cause: locked });
+    const first = admission.mock.calls.length;
+    expect(unlink).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(SYNC_UI_BLOCKING_BUDGET_MS - 1);
+    expect(unlink).toHaveBeenCalledTimes(SYNC_UI_BLOCKING_ATTEMPTS - 1);
+    expect(ticket.committed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(unlink).toHaveBeenCalledTimes(SYNC_UI_BLOCKING_ATTEMPTS);
+    expect(admission).toHaveBeenCalledTimes(first + SYNC_UI_BLOCKING_ATTEMPTS - 1);
+    expect(ticket.committed).toHaveBeenCalledOnce();
+    expect(ticket.failed).not.toHaveBeenCalled();
+    expect(readFileSync(target, "utf8")).toBe("published");
+  });
+
+  it("yields to an ordinary event-loop turn before retrying a locked rename", async () => {
+    const target = join(dir, "ordinary.txt");
+    const turns: string[] = [];
+    staging.beforeRename = () => {
+      staging.beforeRename = undefined;
+      turns.push("locked");
+      setTimeout(() => turns.push("timer"), 0);
+      throw Object.assign(new Error("sharing violation"), { code: "EPERM" });
+    };
+    const result = await replaceUtf8FileAtomicIf(target, "new", () => true, PRIVATE_FILE_MODE, undefined, () => turns.push("committed"));
+    expect(result).toBe(true);
+    expect(turns).toEqual(["locked", "timer", "committed"]);
+    expect(readFileSync(target, "utf8")).toBe("new");
+  });
 });
 
 it("refuses a guarded atomic write when authority expires between replacement attempts", async () => {
@@ -219,15 +319,23 @@ describe("replaceStagedFile", () => {
           write();
           events.push("publish");
         },
-      });
+      }, () => events.push("before"), () => events.push("committed"));
       expect(rename).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(transientFsLockDelayMs(1));
       await pending;
       expect(rename).toHaveBeenCalledTimes(2);
-      expect(events).toEqual(["validate", "tick", "validate", "publish", "tick"]);
+      expect(events).toEqual(["before", "validate", "tick", "before", "validate", "committed", "publish", "tick"]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("never retries a failed publication after a successful rename", async () => {
+    const error = Object.assign(new Error("post-rename failure"), { code: "EBUSY" });
+    const rename = vi.fn();
+    await expect(replaceStagedFileAsync("stage", "target", { platform: "win32", rename },
+      undefined, () => { throw error; })).rejects.toBe(error);
+    expect(rename).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the original lock budget on the asynchronous path", async () => {
@@ -332,7 +440,7 @@ it("refuses atomic creation if an entry appears at publication", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ave-create-exclusive-"));
   const target = join(dir, "instructions.md");
   try {
-    const created = createUtf8FileAtomicSyncIf(target, "Candidate", () => {
+    const created = await createUtf8FileAtomicIf(target, "Candidate", () => {
       writeFileSync(target, "Concurrent write", { flag: "wx" });
       return true;
     });

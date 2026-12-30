@@ -18,8 +18,8 @@ describe("PluginRetirementJournal", () => {
     const path = join(root, "journal.json");
     const generationId = "a".repeat(64);
     const journal = new PluginRetirementJournal(path);
-    journal.record("sampleportal", generationId, new Error("disconnect failed"));
-    journal.completePhase("sampleportal", generationId, "runtime");
+    await journal.record("sampleportal", generationId, new Error("disconnect failed"));
+    await journal.completePhase("sampleportal", generationId, "runtime");
 
     const reloaded = new PluginRetirementJournal(path);
     expect(reloaded.list()).toEqual([
@@ -32,7 +32,7 @@ describe("PluginRetirementJournal", () => {
       }),
     ]);
 
-    reloaded.complete("sampleportal", generationId);
+    await reloaded.complete("sampleportal", generationId);
     expect(JSON.parse(await readFile(path, "utf8")).retirements).toEqual([]);
   });
 });

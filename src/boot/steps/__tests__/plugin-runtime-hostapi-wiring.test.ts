@@ -1970,7 +1970,7 @@ describe("HostApi incarnation authority", () => {
     onTestFinished(() => {
       vi.unstubAllEnvs();
     });
-    prepareManagedPythonBootstrap(image);
+    await prepareManagedPythonBootstrap(image);
     const payloadArgument = scenario === "oversized payload" ? "x".repeat(SHELL_FLOOR_INPUT_LIMIT) : "ordinary payload";
     const effective = selectManagedPythonWorker({
       workerId: "managed-worker", command: launcher, control: "output-only-v1",

@@ -10,7 +10,7 @@ import { isWindowsPathKindHelperUnavailable } from "../../main/windows-paths/pat
 import { ALIASES, UNPROVEN } from "../../__tests__/support/windows-device-spellings.js";
 import { localDriveAlias, isWindowsNetworkOrDevicePath } from "../windows-paths/spelling.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
-import { admitWindowsReparse, decodeWindowsPathFacts, isOwnerOnlyDacl, leadingWindowsDenies, mapWindowsGenericRights, pinWindowsPathForRead, pinWindowsPaths, readWindowsDacls, readWindowsFileDacls, windowsObjectKey, windowsOwnerRules, windowsPathKey, type WindowsDacl, type WindowsPathFacts } from "../windows-path-facts.js";
+import { admitWindowsReparse, decodeWindowsPathFacts, isOwnerOnlyDacl, leadingWindowsDenies, mapWindowsGenericRights, pinWindowsPathForRead, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, readWindowsFileDacls, windowsObjectKey, windowsOwnerRules, windowsPathKey, type WindowsDacl, type WindowsPathFacts } from "../windows-path-facts.js";
 
 vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
@@ -200,6 +200,20 @@ describe.runIf(process.platform === "win32")("Windows path facts native boundary
     const sync = pinWindowsPaths(paths);
     expect(rows.map(row => row.fileId)).toEqual(sync.map(row => row.fileId));
     expect(rows.map(row => row.ancestors.map(a => a.reparseTag))).toEqual(sync.map(row => row.ancestors.map(a => a.reparseTag)));
+  });
+
+  it("reads the same image, folder and parent ACLs asynchronously and retains reparse evidence", async () => {
+    const paths = [join(fixture, "directory", "file"), join(fixture, "directory"), join(fixture, "junction", "file")];
+    const options = { parent: true, access: true };
+    const pending = readWindowsBootDacls(paths, options);
+    expect(await Promise.race([pending, new Promise<void>(resolve => setImmediate(resolve))])).toBeUndefined();
+    const rows = await pending;
+    expect(rows.map(row => admitWindowsReparse(row, "evidence"))).toEqual([true, true, false]);
+    const sync = readWindowsDacls(paths, options);
+    for (const [index, row] of rows.entries()) {
+      expect(row.dacl).toEqual(sync[index]?.dacl);
+      expect(row.parent).toEqual(sync[index]?.parent);
+    }
   });
 
   it("proves Node dev and ino use the legacy serial and file index for files and directories", () => {

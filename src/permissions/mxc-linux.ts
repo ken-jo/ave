@@ -7,7 +7,6 @@ import { posix } from "node:path";
 import { Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { prepareBirthTimeProbe } from "../lib/file-identity.js";
 import { createLogger } from "../lib/logger.js";
 import type { HostResources } from "../main/host-resources.js";
 import { containerTarget } from "../shared/container-platform.js";
@@ -719,8 +718,6 @@ async function runLinuxCanary(
     const protectedLeaf = posix.join(working, "control-parent", "locked");
     await mkdir(working);
     await mkdir(sealed);
-    // Rank under the placeholder lock only after the host clock has been probed.
-    if ((await stat(working, { bigint: true })).birthtimeNs !== 0n) await prepareBirthTimeProbe();
     await writeFile(posix.join(sealed, "secret"), "container-canary-secret");
     await writeFile(posix.join(working, "raw-ip.sh"), overrides.prober ?? LINUX_RAW_IP_PROBER, { flag: "wx", mode: 0o600 });
     const model = buildPolicyModel({

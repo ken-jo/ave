@@ -182,9 +182,9 @@ describe("Remove undoes Add", () => {
     ["an empty value", { value: "", type: "REG_SZ" }],
     ["a missing value", { value: null }],
     ["a REG_SZ value with a literal percent sign", { value: "C:\\100%\\bin;", type: "REG_SZ" }],
-  ])("restores %s byte for byte", (_name, initial) => {
+  ])("restores %s byte for byte", async (_name, initial) => {
     const m = machine(initial);
-    expect(add(m)).toMatchObject({ ok: true, changed: true });
+    expect(await add(m)).toMatchObject({ ok: true, changed: true });
     expect(m.record()).not.toBeNull();
     expect(remove(m)).toMatchObject({ ok: true, changed: true });
     expect(m.current()).toEqual(initial);
@@ -196,36 +196,36 @@ describe("Remove undoes Add", () => {
     throw new Error("locked");
   };
 
-  it("clears an old record when Add finds the entry already present", () => {
+  it("clears an old record when Add finds the entry already present", async () => {
     const m = machine({ value: null });
-    add(m);
-    expect(add(m)).toEqual({ ok: true, changed: false, broadcast: false });
+    await add(m);
+    expect(await add(m)).toEqual({ ok: true, changed: false, broadcast: false });
     expect(JSON.parse(m.record() ?? "null")).toBeNull();
     remove(m);
     expect(m.current()).toEqual({ value: "", type: "REG_EXPAND_SZ" });
   });
 
-  it("writes no PATH when it cannot clear an old record", () => {
+  it("writes no PATH when it cannot clear an old record", async () => {
     const m = machine({ value: "A;", type: "REG_EXPAND_SZ" });
-    add(m);
+    await add(m);
     m.records.remove = failing;
     remove(m);
     m.set({ value: "X", type: "REG_EXPAND_SZ" });
     m.records.writeText = failing;
-    expect(add(m)).toEqual({ ok: false, error: "path-record-failed" });
+    expect(await add(m)).toEqual({ ok: false, error: "path-record-failed" });
     expect(m.current()).toEqual({ value: "X", type: "REG_EXPAND_SZ" });
   });
 
-  it("never restores from a record this Add did not write", () => {
+  it("never restores from a record this Add did not write", async () => {
     const m = machine({ value: "A;", type: "REG_EXPAND_SZ" });
-    add(m);
+    await add(m);
     const removeRecord = m.records.remove;
     m.records.remove = failing;
     remove(m);
     expect(m.record()).not.toBeNull();
     m.records.remove = removeRecord;
     m.set({ value: "X", type: "REG_EXPAND_SZ" });
-    add(m);
+    await add(m);
     remove(m);
     expect(m.current()).toEqual({ value: "X", type: "REG_EXPAND_SZ" });
     // The new record fails to write after the old one was cleared: Remove takes out the exact entry.
@@ -236,65 +236,65 @@ describe("Remove undoes Add", () => {
       if (writes > 1) failing();
       writeRecord(text);
     };
-    add(m);
+    await add(m);
     remove(m);
     expect(m.current()).toEqual({ value: "X", type: "REG_EXPAND_SZ" });
     expect(m.noEmptyElement()).toBe(true);
   });
 
-  it("never deletes a value that existed before this Add from a leftover record", () => {
+  it("never deletes a value that existed before this Add from a leftover record", async () => {
     const m = machine({ value: null });
-    add(m);
+    await add(m);
     const removeRecord = m.records.remove;
     m.records.remove = failing;
     remove(m);
     expect(m.record()).not.toBeNull();
     m.records.remove = removeRecord;
     m.set({ value: AVE_USER_PATH_ENTRY, type: "REG_EXPAND_SZ" });
-    expect(add(m)).toMatchObject({ ok: true, changed: false });
+    expect(await add(m)).toMatchObject({ ok: true, changed: false });
     remove(m);
     expect(m.current()).toEqual({ value: "", type: "REG_EXPAND_SZ" });
   });
 
-  it("takes out only the exact entry without a record", () => {
+  it("takes out only the exact entry without a record", async () => {
     const m = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
-    add(m);
+    await add(m);
     m.records.remove();
     remove(m);
     expect(m.current()).toEqual({ value: "C:\\tools", type: "REG_EXPAND_SZ" });
     const bare = machine({ value: null });
-    add(bare);
+    await add(bare);
     bare.records.writeText("not json");
     remove(bare);
     expect(bare.current()).toEqual({ value: "", type: "REG_EXPAND_SZ" });
   });
 
-  it("ignores a stale record: a changed type or an entry that is no longer last", () => {
+  it("ignores a stale record: a changed type or an entry that is no longer last", async () => {
     const retyped = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
-    add(retyped);
+    await add(retyped);
     retyped.set({ value: `C:\\tools;${AVE_USER_PATH_ENTRY}`, type: "REG_SZ" });
     remove(retyped);
     expect(retyped.current()).toEqual({ value: "C:\\tools", type: "REG_SZ" });
     const moved = machine({ value: null });
-    add(moved);
+    await add(moved);
     moved.set({ value: `${AVE_USER_PATH_ENTRY};C:\\x`, type: "REG_EXPAND_SZ" });
     remove(moved);
     expect(moved.current()).toEqual({ value: "C:\\x", type: "REG_EXPAND_SZ" });
     expect(retyped.noEmptyElement() && moved.noEmptyElement()).toBe(true);
   });
 
-  it("keeps a user's entry added after Ave's and adds no separator", () => {
+  it("keeps a user's entry added after Ave's and adds no separator", async () => {
     const m = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
-    add(m);
+    await add(m);
     m.set({ value: `C:\\tools;${AVE_USER_PATH_ENTRY};C:\\x`, type: "REG_EXPAND_SZ" });
     remove(m);
     expect(m.current()).toEqual({ value: "C:\\tools;C:\\x", type: "REG_EXPAND_SZ" });
     expect(m.noEmptyElement()).toBe(true);
   });
 
-  it("keeps the record when Remove fails", () => {
+  it("keeps the record when Remove fails", async () => {
     const m = machine({ value: "C:\\tools;", type: "REG_EXPAND_SZ" });
-    add(m);
+    await add(m);
     m.store.write = () => {
       throw new Error("denied");
     };

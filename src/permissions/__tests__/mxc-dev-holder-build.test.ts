@@ -199,7 +199,7 @@ describe("development holder structure", () => {
     expect(referencing(/mxc-dev-holder\.js"/u)).toEqual(["src/permissions/mxc-extension-process.ts"]);
     expect(referencing(/mxc-dev-staged-image\.js"/u)).toEqual(["src/permissions/mxc-supervisor-bootstrap.ts"]);
     const process = readFileSync("src/permissions/mxc-extension-process.ts", "utf8");
-    expect(process).toMatch(/if \(typeof __AVE_MXC_DEV_HOLDER__ !== "undefined" && __AVE_MXC_DEV_HOLDER__ && !getHostResources\(\)\.isPackaged\) \{\s*const \{ prepareMxcDevHolder \} = await import\("\.\/mxc-dev-holder\.js"\);\s*prepareMxcDevHolder\(getHostResources\(\)\.isPackaged\);/u);
+    expect(process).toMatch(/if \(typeof __AVE_MXC_DEV_HOLDER__ !== "undefined" && __AVE_MXC_DEV_HOLDER__ && !getHostResources\(\)\.isPackaged\) \{\s*const \{ prepareMxcDevHolder \} = await import\("\.\/mxc-dev-holder\.js"\);\s*await prepareMxcDevHolder\(getHostResources\(\)\.isPackaged\);/u);
     const supervisor = readFileSync("src/permissions/mxc-supervisor-bootstrap.ts", "utf8");
     expect(supervisor).toMatch(/typeof __AVE_MXC_DEV_HOLDER__ !== "undefined" && __AVE_MXC_DEV_HOLDER__\s*\? \(await import\("\.\/mxc-dev-staged-image\.js"\)\)/u);
     expect(referencing(/\bsetMxcDevHolderHost\(/u)).toEqual(["src/permissions/mxc-dev-holder.ts", "src/permissions/mxc-holder-host.ts"]);

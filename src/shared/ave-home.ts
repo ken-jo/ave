@@ -699,7 +699,7 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
   return runChecksSync(directoryDaclChecks(paths, protect, claimableRuntimeRoot, bootRepair, timing, _writerForTest, terminalNonce));
 }
 
-function* bootDaclRead(paths: readonly string[], step: "read-root" | "read-boundaries", timing?: HomeProtectionTiming): Checks<readonly WindowsDaclFacts[]> {
+function* bootDaclRead(paths: readonly string[], step: "read-root" | "read-boundaries" | "read-workspace", timing?: HomeProtectionTiming): Checks<readonly WindowsDaclFacts[]> {
   const started = timing && performance.now();
   try {
     const options = { ...(step === "read-root" ? { access: true } : {}), onSpawnTiming: timing };
@@ -708,6 +708,16 @@ function* bootDaclRead(paths: readonly string[], step: "read-root" | "read-bound
     return rows;
   } finally {
     if (started !== undefined) timing?.(step, performance.now() - started);
+  }
+}
+
+// A boundary and the workspace are direct children. Their native walks each retain a handle
+// on the parent, even when the requested child is absent.
+function assertBootHomeParent(root: WindowsDaclFacts, child: WindowsDaclFacts): void {
+  const parent = child.ancestors.at(-1);
+  if (!parent?.exists || !parent.directory || windowsObjectKey(parent) !== windowsObjectKey(root)
+      || !root.changeTime || parent.changeTime !== root.changeTime) {
+    throw new Error("Home root protection changed during verification");
   }
 }
 
@@ -756,23 +766,15 @@ function* directoryDaclChecks(paths: readonly string[], protect: boolean, claima
     if (pending.length) {
       try {
         const [first, ...remaining] = pending;
-        const rows = bootRepair && first?.index === 0
-          ? [
-            ...(yield* bootDaclRead([resolve(first.path)], "read-root", timing)),
-            ...(yield* bootDaclRead(remaining.map(({ path }) => resolve(path)), "read-boundaries", timing)),
-          ]
-          : readWindowsDacls(pending.map(({ path }) => resolve(path)));
-        // Each boundary walk retains its parent handle. Reject a replaced root or changed security stamp between reads.
-        const root = rows[0];
-        if (bootRepair && first?.index === 0 && root?.exists && root.directory && !writes[0]?.rootRefused) {
-          for (const boundary of rows.slice(1)) {
-            const parent = boundary.ancestors.at(-1);
-            if (!parent?.exists || !parent.directory || windowsObjectKey(parent) !== windowsObjectKey(root)
-                || !root.changeTime || parent.changeTime !== root.changeTime) {
-              throw new Error("Home root protection changed during verification");
-            }
-          }
+        const readRoot = bootRepair && first?.index === 0;
+        const roots = readRoot ? yield* bootDaclRead([resolve(first.path)], "read-root", timing) : [];
+        const targets = (readRoot ? remaining : pending).map(({ path }) => resolve(path));
+        const boundaries = bootRepair ? yield* bootDaclRead(targets, "read-boundaries", timing) : readWindowsDacls(targets);
+        const root = roots[0];
+        if (root?.exists && root.directory && !writes[0]?.rootRefused) {
+          for (const boundary of boundaries) assertBootHomeParent(root, boundary);
         }
+        const rows = roots.concat(boundaries);
         pending.forEach(({ index }, position) => {
           const row = rows[position];
           if (!row) throw new Error("Directory DACL read-back is missing");
@@ -784,26 +786,39 @@ function* directoryDaclChecks(paths: readonly string[], protect: boolean, claima
       }
     }
   }
-  return paths.map((path, index) => {
+  const descriptors: WindowsDirectoryDacl[] = [];
+  for (const [index, path] of paths.entries()) {
     const write = writes[index]!;
-    if ("error" in write) return write;
+    if ("error" in write) {
+      descriptors.push(write);
+      continue;
+    }
     try {
       if (protectedReadError !== undefined) throw protectedReadError;
       const row = protect ? protectedRows.get(index) : readWindowsDacls([resolve(path)])[0];
       if (!row) throw new Error("Directory DACL read-back is missing");
-      if (!row.exists || !row.directory) return { path, category: "directory-failed", error: "Path is not a directory" };
+      if (!row.exists || !row.directory) {
+        descriptors.push({ path, category: "directory-failed", error: "Path is not a directory" });
+        continue;
+      }
       if (bootRepair && index === 0 && (write.rootIdentity !== windowsObjectKey(row) || (!write.rootRefused && !isStrictWindowsHomeRoot(row)))) {
-        return { path, category: "read-back-failed", error: "Home root protection changed during verification" };
+        descriptors.push({ path, category: "read-back-failed", error: "Home root protection changed during verification" });
+        continue;
       }
       const descriptor = { ...write, ...directoryDescriptor(path, row) };
-      return protect && index === 0 && !write.rootRefused && !("error" in descriptor)
-        ? { ...descriptor, ...timeHomeProtection(timing, "read-workspace", () => workspaceFacts(path, timing)) }
-        : descriptor;
+      if (protect && index === 0 && !write.rootRefused && !("error" in descriptor)) {
+        const [workspace] = yield* bootDaclRead([join(resolve(path), "workspace")], "read-workspace", timing);
+        if (!workspace) throw new Error("Workspace DACL read-back is missing");
+        if (bootRepair) assertBootHomeParent(row, workspace);
+        Object.assign(descriptor, workspaceFacts(workspace));
+      }
+      descriptors.push(descriptor);
     } catch (error) {
       const failure = protect && !bootRepair && !isWindowsPathKindHelperUnavailable(error) ? homeOperationUnavailable() : error;
-      return { path, category: readFailureCategory(failure), error: (failure as Error).message };
+      descriptors.push({ path, category: readFailureCategory(failure), error: (failure as Error).message });
     }
-  });
+  }
+  return descriptors;
 }
 
 function readFailureCategory(error: unknown): "helper-unavailable" | "read-back-failed" {
@@ -850,8 +865,7 @@ export function homeInheritanceDiagnostics(result: string | undefined): string[]
 }
 
 /** The workspace (cwd, default workspace root, in-project write scope) is read, not protected: its entries are checked at boot. */
-function workspaceFacts(home: string, timing?: HomeProtectionTiming): Pick<WindowsDirectoryDacl, "workspaceRules" | "workspaceLink"> {
-  const row = readWindowsDacls([join(resolve(home), "workspace")], { onSpawnTiming: timing })[0]!;
+function workspaceFacts(row: WindowsDaclFacts): Pick<WindowsDirectoryDacl, "workspaceRules" | "workspaceLink"> {
   if (!row.exists) return {};
   if (!admitWindowsReparse(row, "evidence")) return { workspaceLink: true };
   if (!row.directory || !row.dacl) throw new Error("Workspace DACL read-back is invalid");

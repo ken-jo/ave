@@ -34,11 +34,12 @@ export interface WindowsHandleMetadata {
   readonly nlink: bigint;
   readonly size: bigint;
   readonly attributes: number;
+  readonly changeTime?: string;
 }
 
-let windowsHandleMetadataReader: ((path: string) => WindowsHandleMetadata | undefined) | undefined;
+let windowsHandleMetadataReader: ((path: string, clock: boolean) => WindowsHandleMetadata | undefined) | undefined;
 
-function bindWindowsHandleMetadata(): (path: string) => WindowsHandleMetadata | undefined {
+function bindWindowsHandleMetadata(): (path: string, clock: boolean) => WindowsHandleMetadata | undefined {
   const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
   const ffi: typeof Ffi = requireNative("koffi");
   const kernel = ffi.load("kernel32.dll");
@@ -46,7 +47,7 @@ function bindWindowsHandleMetadata(): (path: string) => WindowsHandleMetadata | 
   const legacy = kernel.func("int __stdcall GetFileInformationByHandle(intptr_t, void *)");
   const query = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
-  return path => {
+  return (path, clock) => {
     // FILE_READ_ATTRIBUTES only, OPEN_EXISTING, no-follow and directory-capable: the object is never opened for its data.
     const handle = open(path, 0x80, 0x07, null, 3, 0x00200000 | 0x02000000, 0);
     if (BigInt(handle) === -1n) return undefined;
@@ -55,7 +56,10 @@ function bindWindowsHandleMetadata(): (path: string) => WindowsHandleMetadata | 
       const info = Buffer.alloc(52); // BY_HANDLE_FILE_INFORMATION
       const id = Buffer.alloc(24); // FILE_ID_INFO
       if (!legacy(handle, info) || !query(handle, 18, id, id.length)) return undefined;
+      const basic = clock ? Buffer.alloc(40) : undefined; // FILE_BASIC_INFO
+      if (basic && !query(handle, 0, basic, basic.length)) return undefined;
       observed = {
+        ...(basic && { changeTime: `0x${basic.readBigUInt64LE(24).toString(16).padStart(16, "0")}` }),
         volumeSerial: `0x${id.readBigUInt64LE(0).toString(16).padStart(16, "0")}`,
         fileId: `0x${Buffer.from(id.subarray(8)).reverse().toString("hex")}`,
         dev: BigInt(info.readUInt32LE(28)),
@@ -73,10 +77,10 @@ function bindWindowsHandleMetadata(): (path: string) => WindowsHandleMetadata | 
 }
 
 /** One no-follow, metadata-only handle observation of a Windows path; undefined when it cannot be taken. */
-export function windowsHandleMetadata(path: string): WindowsHandleMetadata | undefined {
+export function windowsHandleMetadata(path: string, clock = false): WindowsHandleMetadata | undefined {
   try {
     windowsHandleMetadataReader ??= bindWindowsHandleMetadata();
-    return windowsHandleMetadataReader(toNamespacedPath(path));
+    return windowsHandleMetadataReader(toNamespacedPath(path), clock);
   } catch {
     return undefined;
   }

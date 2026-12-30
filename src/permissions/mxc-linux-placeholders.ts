@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { z } from "zod";
 import { isMissingPathError, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
-import { reportedBirthTimeNs } from "../lib/file-identity.js";
+import { prepareBirthTimeProbe, reportedBirthTimeNs } from "../lib/file-identity.js";
 import { renameFileOnceSync } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock } from "../lib/with-file-lock.js";
 import { createLogger } from "../lib/logger.js";
@@ -281,6 +281,7 @@ export async function sweepMxcLinuxPlaceholders(
       recoveryNotice = t("sandboxPolicy.linuxPlaceholderJournalRecovered", { file: aside });
       return;
     }
+    if (registry.directories.length > 0) await prepareBirthTimeProbe();
     if (sweepDeadRuns(registry, host)) saveRegistry(journal, registry);
   }, { createTarget: false });
   // Boot, once exited processes' runs and holders are settled: their roots hold only per-run staging. A holder that
@@ -347,6 +348,8 @@ export async function holdMxcLinuxPlaceholders<Grants extends PosixFilesystemGra
   const journal = registryPath(host);
   const id = randomUUID();
   const lockOptions = { createTarget: false };
+  // Ranking and acquisition must stay together once the journal lock is held.
+  await prepareBirthTimeProbe();
   return withFileLock(journal, async () => {
     const registry = readRegistry(journal);
     if (sweepDeadRuns(registry, host)) saveRegistry(journal, registry);

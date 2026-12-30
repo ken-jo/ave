@@ -54,8 +54,9 @@ describe.runIf(process.platform === "win32")("Windows boot protection read-back"
     expect(read.mock.calls).toEqual([
       [[dir], { access: true, onSpawnTiming: timing }],
       [AVE_HOME_PROTECTED_DIRECTORIES.map(name => join(dir, name)), { onSpawnTiming: timing }],
+      [[join(dir, "workspace")], { onSpawnTiming: timing }],
     ]);
-    expect(sync).toHaveBeenCalledExactlyOnceWith([join(dir, "workspace")], { onSpawnTiming: timing });
+    expect(sync).not.toHaveBeenCalled();
     const stages = ["protect", "read-root", "read-boundaries", "read-workspace", "verify"];
     expect(steps.filter(step => stages.includes(step))).toEqual(stages);
     setAveHomePrivacyAtBoot(privacy);
@@ -63,7 +64,27 @@ describe.runIf(process.platform === "win32")("Windows boot protection read-back"
     expect(() => assertAveHomePrivacyForConfinement()).not.toThrow();
   });
 
-  it("preserves repair notices and cleanup warnings across both reads", async () => {
+  it.each(["missing", "fileId", "changeTime", "helper"] as const)("rejects %s failure at the final workspace read", async fault => {
+    const original = facts.readWindowsBootDacls;
+    const sync = vi.spyOn(facts, "readWindowsDacls");
+    const read = vi.spyOn(facts, "readWindowsBootDacls").mockImplementation(async (paths, options) => {
+      if (paths[0] !== join(aveHome(), "workspace")) return original(paths, options);
+      if (fault === "helper") throw windowsPathKindHelperUnavailable("workspace helper failed");
+      if (fault === "missing") return [];
+      const rows = await original(paths, options);
+      return rows.map(row => ({ ...row, ancestors: row.ancestors.map(parent => ({ ...parent, [fault]: "changed" })) }));
+    });
+    const steps: string[] = [];
+    const privacy = await ensureAveHomePrivateAtBoot(step => steps.push(step));
+    expect(privacy).toMatchObject({ enforcement: "none", failedPath: aveHome(),
+      category: fault === "helper" ? "helper-unavailable" : "read-back-failed" });
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(sync).not.toHaveBeenCalled();
+    expect(steps).toContain("read-workspace");
+    expect(isAveHomePrivacyVerifiedAtBoot()).toBe(false);
+  });
+
+  it("preserves repair notices and cleanup warnings through all reads", async () => {
     const original = protection.protectWindowsHome;
     vi.spyOn(protection, "protectWindowsHome").mockImplementation((paths, timing) =>
       original(paths, timing).map((row, index) => index === 1 ? { ...row, repaired: true, cleanupWarnings: ["cleanup warning"] } : row));

@@ -60,7 +60,7 @@ interface Harness {
 
 async function harness(): Promise<Harness> {
   const secrets = new MemorySecretStore();
-  const actorSecret = ensureTelegramPlatformActorSecret(secrets);
+  const actorSecret = await ensureTelegramPlatformActorSecret(secrets);
   const ownerActorDigest = actorDigestFor(actorSecret, OWNER_ID);
   const state = {
     ownerUserId: OWNER_ID as string | null,

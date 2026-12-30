@@ -325,7 +325,7 @@ export async function initPluginRuntime(
         const installedAt = registryInstallStamp(entry);
         installs.set(entry.id, installedAt).set(pluginId, installedAt);
       }
-      backgroundEffectApprovals.retain(installs);
+      await backgroundEffectApprovals.retain(installs);
     } catch (error) {
       log.warn("boot: background effect approvals were not pruned: %s", errorMessage(error));
     }

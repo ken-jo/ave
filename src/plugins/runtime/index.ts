@@ -215,7 +215,7 @@ interface PreparedArtifactRuntimeActivationInput<T> {
   /** The person switched this install off: commit the new version without starting it. */
   switchedOff?: boolean;
   /** Follow-up of a switched-off commit; its failure leaves the committed version in place. */
-  afterSwitchedOffCommit?(): void;
+  afterSwitchedOffCommit?(): void | Promise<void>;
   durableCommit(): Promise<T>;
 }
 
@@ -5077,8 +5077,9 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       const committed = Object.freeze({ result, retirement: settled, completion: settled, retirementDeferred: false });
       try {
         this.rememberSwitchedOffPlugin(manifest, installId, input.approvedPluginAccess);
-        input.afterSwitchedOffCommit?.();
-        this.onRuntimeUpdated?.(manifest.id);
+        const saved = input.afterSwitchedOffCommit?.();
+        try { this.onRuntimeUpdated?.(manifest.id); }
+        finally { if (saved) await saved; }
       } catch (error) {
         // The new files, receipt and registry entry are in place: nothing may be rolled back under them.
         throw new CommittedPluginGenerationPublicationError(manifest.id, undefined, error, {

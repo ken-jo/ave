@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareBirthTimeProbe } from "../../lib/file-identity.js";
 
 const roots = vi.hoisted(() => ({ base: "" }));
 // A host where a folder made again takes back the removed one's inode number (ext4 does this at once): lstat of
@@ -39,7 +40,8 @@ const { currentMxcRuntimeHost } = await import("../mxc-runtime-root.js");
 
 describe.runIf(process.platform === "linux")("Linux holder protected names: placeholder or watch", () => {
   let user: string;
-  beforeEach(() => {
+  beforeEach(async () => {
+    await prepareBirthTimeProbe();
     roots.base = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-holder-watch-")));
     user = join(roots.base, "project");
     // What Linux boot installs: a live run's placeholder at a watched name counts as absent.

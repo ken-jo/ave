@@ -197,9 +197,9 @@ describe("workspace-root settings mutations", () => {
     const project = join(root, "project");
     mkdirSync(project);
     await addAllowedDirectoryPersist(project, settings);
-    const realWrite = atomicFile.writeUtf8FileAtomicSync;
-    vi.spyOn(atomicFile, "writeUtf8FileAtomicSync").mockImplementationOnce((...args) => {
-      realWrite(...args);
+    const realWrite = atomicFile.replaceUtf8FileAtomicIf;
+    const write = vi.spyOn(atomicFile, "replaceUtf8FileAtomicIf").mockImplementationOnce(async (...args) => {
+      await realWrite(...args);
       throw Object.assign(new Error("parent fsync failed after rename"), { committed: true });
     });
 
@@ -209,6 +209,7 @@ describe("workspace-root settings mutations", () => {
       settings,
     );
 
+    expect(write).toHaveBeenCalledOnce();
     expect(begun).toMatchObject({ created: true, activeDirectories: [] });
     expect(readPermissionSettings(settings).permissions).toMatchObject({
       additionalDirectories: [],
@@ -222,15 +223,16 @@ describe("workspace-root settings mutations", () => {
     mkdirSync(project);
     await addAllowedDirectoryPersist(project, settings);
     const begun = await beginWorkspaceRootRemovalPersist(project, "workspace-remove-root", settings);
-    const realWrite = atomicFile.writeUtf8FileAtomicSync;
-    vi.spyOn(atomicFile, "writeUtf8FileAtomicSync").mockImplementationOnce((...args) => {
-      realWrite(...args);
+    const realWrite = atomicFile.replaceUtf8FileAtomicIf;
+    const write = vi.spyOn(atomicFile, "replaceUtf8FileAtomicIf").mockImplementationOnce(async (...args) => {
+      await realWrite(...args);
       throw Object.assign(new Error("parent fsync failed after rename"), { committed: true });
     });
 
     await expect(
       completeWorkspaceRootRemovalPersist(begun!.intent.operationId, settings),
     ).resolves.toBe(true);
+    expect(write).toHaveBeenCalledOnce();
     expect(readPermissionSettings(settings).permissions).toMatchObject({
       additionalDirectories: [],
       pendingWorkspaceRootRemovals: [],

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { isCommittedAtomicWriteError, writeUtf8FileAtomicWithRetry } from "../lib/atomic-file.js";
+import { createSerialQueue } from "../lib/with-file-lock.js";
 import { join, resolve } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
@@ -27,6 +28,7 @@ const FILE_NAME = "starred.json";
 export class StarredStore {
   private readonly filePath: string;
   private cache: StarredMessage[] = [];
+  private readonly enqueue = createSerialQueue();
 
   constructor(options?: StarredStoreOptions) {
     const defaultPath = resolve(join(aveHome(), FEATURE_ID, FILE_NAME));
@@ -74,8 +76,14 @@ export class StarredStore {
     }
   }
 
-  private persist(): void {
-    writeUtf8FileAtomicSync(this.filePath, JSON.stringify(this.cache, null, 2));
+  private async persist(next: StarredMessage[]): Promise<void> {
+    try {
+      await writeUtf8FileAtomicWithRetry(this.filePath, JSON.stringify(next, null, 2));
+    } catch (error) {
+      if (isCommittedAtomicWriteError(error)) this.cache = next;
+      throw error;
+    }
+    this.cache = next;
   }
 
   list(): StarredMessage[] {
@@ -86,50 +94,43 @@ export class StarredStore {
     return this.cache.filter((m) => m.sessionId === sessionId);
   }
 
-  add(entry: Omit<StarredMessage, "id" | "starredAt"> & { id?: string; starredAt?: string }): StarredMessage {
-    const id = entry.id ?? crypto.randomUUID();
-    const starredAt = entry.starredAt ?? new Date().toISOString();
-    const existing = this.cache.find(
-      (m) => m.sessionId === entry.sessionId && m.messageIndex === entry.messageIndex,
-    );
-    if (existing) return existing;
+  add(entry: Omit<StarredMessage, "id" | "starredAt"> & { id?: string; starredAt?: string }): Promise<StarredMessage> {
     const record: StarredMessage = {
-      id,
+      id: entry.id ?? crypto.randomUUID(),
       sessionId: entry.sessionId,
       messageIndex: entry.messageIndex,
       role: entry.role,
       text: entry.text,
-      starredAt,
+      starredAt: entry.starredAt ?? new Date().toISOString(),
     };
-    this.cache.push(record);
-    this.persist();
-    return record;
+    return this.enqueue(async () => {
+      const existing = this.cache.find(
+        (m) => m.sessionId === record.sessionId && m.messageIndex === record.messageIndex,
+      );
+      if (existing) return existing;
+      await this.persist([...this.cache, record]);
+      return record;
+    });
   }
 
-  remove(id: string): boolean {
-    const prev = this.cache.length;
-    this.cache = this.cache.filter((m) => m.id !== id);
-    if (this.cache.length !== prev) {
-      this.persist();
+  private removeMatching(matches: (record: StarredMessage) => boolean): Promise<boolean> {
+    return this.enqueue(async () => {
+      const next = this.cache.filter((record) => !matches(record));
+      if (next.length === this.cache.length) return false;
+      await this.persist(next);
       return true;
-    }
-    return false;
+    });
   }
 
-  removeBySessionAndIndex(sessionId: string, messageIndex: number): boolean {
-    const prev = this.cache.length;
-    this.cache = this.cache.filter(
-      (m) => !(m.sessionId === sessionId && m.messageIndex === messageIndex),
-    );
-    if (this.cache.length !== prev) {
-      this.persist();
-      return true;
-    }
-    return false;
+  remove(id: string): Promise<boolean> {
+    return this.removeMatching((m) => m.id === id);
   }
 
-  clear(): void {
-    this.cache = [];
-    this.persist();
+  removeBySessionAndIndex(sessionId: string, messageIndex: number): Promise<boolean> {
+    return this.removeMatching((m) => m.sessionId === sessionId && m.messageIndex === messageIndex);
+  }
+
+  clear(): Promise<void> {
+    return this.enqueue(() => this.persist([]));
   }
 }

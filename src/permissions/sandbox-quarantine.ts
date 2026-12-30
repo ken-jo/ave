@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { t } from "../i18n/index.js";
-import { replaceStagedFile } from "../lib/atomic-file.js";
+import { replaceStagedFileAsync } from "../lib/atomic-file.js";
 import { createLogger } from "../lib/logger.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -18,7 +18,7 @@ interface SandboxQuarantineMove {
 export interface SandboxQuarantine {
   readonly slot: string;
   readonly moved: readonly SandboxQuarantineMove[];
-  move(path: string, expectedParent?: { readonly dev: number | bigint; readonly ino: number | bigint }): void;
+  move(path: string, expectedParent?: { readonly dev: number | bigint; readonly ino: number | bigint }, beforeRetry?: () => void): Promise<void>;
   notice(): string | undefined;
 }
 
@@ -27,8 +27,8 @@ export function sandboxQuarantineRoot(): string {
   return namespace.dir;
 }
 
-function entryAt(path: string): ReturnType<typeof lstatSync> | undefined {
-  try { return lstatSync(path); }
+function entryAt(path: string): BigIntStats | undefined {
+  try { return lstatSync(path, { bigint: true }); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
@@ -41,7 +41,7 @@ function vanished(path: string): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
 }
 
-function sameEntry(path: string, identity: NonNullable<ReturnType<typeof lstatSync>>): boolean {
+function sameEntry(path: string, identity: BigIntStats): boolean {
   const current = entryAt(path);
   return current?.dev === identity.dev && current.ino === identity.ino;
 }
@@ -55,14 +55,14 @@ export async function createSandboxQuarantine(commandId: string): Promise<Sandbo
   const digest = createHash("sha256").update(commandId).digest("hex").slice(0, 12);
   const slotName = `${new Date().toISOString().replace(/[:.]/g, "-")}-${digest}-${randomUUID()}`;
   const slot = await namespace.childDir(slotName, { exclusive: true });
-  const logicalNamespaceIdentity = lstatSync(namespace.dir);
+  const logicalNamespaceIdentity = lstatSync(namespace.dir, { bigint: true });
   if (!logicalNamespaceIdentity.isDirectory() || logicalNamespaceIdentity.isSymbolicLink()) {
     throw new Error("Sandbox quarantine namespace identity changed");
   }
   const physicalNamespace = realpathSync.native(namespace.dir);
   const physicalSlot = join(physicalNamespace, slotName);
-  const namespaceIdentity = lstatSync(physicalNamespace);
-  const slotIdentity = lstatSync(slot);
+  const namespaceIdentity = lstatSync(physicalNamespace, { bigint: true });
+  const slotIdentity = lstatSync(slot, { bigint: true });
   if (!slotIdentity.isDirectory() || slotIdentity.isSymbolicLink() || realpathSync.native(slot) !== physicalSlot) {
     throw new Error("Sandbox quarantine slot identity changed");
   }
@@ -75,23 +75,30 @@ export async function createSandboxQuarantine(commandId: string): Promise<Sandbo
     slot: physicalSlot,
     moved,
     notice,
-    move(path, expectedParent): void {
+    async move(path, expectedParent, beforeRetry): Promise<void> {
       const original = resolve(path);
       let sourceDirectory: number | undefined;
       let targetDirectory: number | undefined;
       try {
         const parent = dirname(original);
-        const parentIdentity = lstatSync(parent);
-        if ((expectedParent && (parentIdentity.dev !== expectedParent.dev || parentIdentity.ino !== expectedParent.ino))
-          || !parentIdentity.isDirectory() || parentIdentity.isSymbolicLink()
-          || realpathSync.native(parent) !== parent
-          || !sameEntry(physicalNamespace, namespaceIdentity)
-          || !sameEntry(namespace.dir, logicalNamespaceIdentity)
-          || !sameEntry(physicalSlot, slotIdentity)
-          || realpathSync.native(namespace.dir) !== physicalNamespace
-          || realpathSync.native(physicalSlot) !== physicalSlot) {
+        const parentIdentity = lstatSync(parent, { bigint: true });
+        const matches = (actual: bigint, expected: bigint | number) =>
+          typeof expected === "number" ? Number(actual) === expected : actual === expected;
+        if (expectedParent && (!matches(parentIdentity.dev, expectedParent.dev) || !matches(parentIdentity.ino, expectedParent.ino))) {
           throw new Error("Sandbox quarantine directory identity changed");
         }
+        const checkDirectories = () => {
+          if (!parentIdentity.isDirectory() || parentIdentity.isSymbolicLink()
+            || realpathSync.native(parent) !== parent
+            || !sameEntry(physicalNamespace, namespaceIdentity)
+            || !sameEntry(namespace.dir, logicalNamespaceIdentity)
+            || !sameEntry(physicalSlot, slotIdentity)
+            || realpathSync.native(namespace.dir) !== physicalNamespace
+            || realpathSync.native(physicalSlot) !== physicalSlot) {
+            throw new Error("Sandbox quarantine directory identity changed");
+          }
+        };
+        checkDirectories();
         const quarantined = join(physicalSlot, `${moved.length + 1}-${basename(original)}`);
         let sourceEntry = original;
         let targetEntry = quarantined;
@@ -99,8 +106,8 @@ export async function createSandboxQuarantine(commandId: string): Promise<Sandbo
           const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
           sourceDirectory = openSync(parent, flags);
           targetDirectory = openSync(physicalSlot, flags);
-          const sourceIdentity = fstatSync(sourceDirectory);
-          const targetIdentity = fstatSync(targetDirectory);
+          const sourceIdentity = fstatSync(sourceDirectory, { bigint: true });
+          const targetIdentity = fstatSync(targetDirectory, { bigint: true });
           if (sourceIdentity.dev !== parentIdentity.dev || sourceIdentity.ino !== parentIdentity.ino
             || targetIdentity.dev !== slotIdentity.dev || targetIdentity.ino !== slotIdentity.ino) {
             throw new Error("Sandbox quarantine directory identity changed");
@@ -109,15 +116,28 @@ export async function createSandboxQuarantine(commandId: string): Promise<Sandbo
           sourceEntry = `/proc/self/fd/${sourceDirectory}/${basename(original)}`;
           targetEntry = `/proc/self/fd/${targetDirectory}/${basename(quarantined)}`;
         }
-        const identity = lstatSync(sourceEntry);
-        if (entryAt(targetEntry)) throw new Error("Sandbox quarantine destination already exists");
-        replaceStagedFile(sourceEntry, targetEntry);
-        // Record immediately: even a later identity failure must expose the restore location of every entry whose atomic rename already landed.
-        moved.push({ original, quarantined });
-        if (!sameEntry(parent, parentIdentity) || !sameEntry(targetEntry, identity)) {
-          throw new Error("Sandbox quarantine entry identity changed");
-        }
-        log.warn(`Quarantined protected Git entry: ${JSON.stringify(original)} -> ${JSON.stringify(quarantined)}`);
+        const identity = lstatSync(sourceEntry, { bigint: true });
+        let attempted = false;
+        await replaceStagedFileAsync(sourceEntry, targetEntry, undefined, () => {
+          if (attempted) {
+            beforeRetry?.();
+            checkDirectories();
+            // Preserve ENOENT for a concurrent removal. A replacement must still be refused.
+            const current = lstatSync(sourceEntry, { bigint: true });
+            if (!sameEntry(parent, parentIdentity) || current.dev !== identity.dev || current.ino !== identity.ino) {
+              throw new Error("Sandbox quarantine entry identity changed");
+            }
+          }
+          attempted = true;
+          if (entryAt(targetEntry)) throw new Error("Sandbox quarantine destination already exists");
+        }, () => {
+          // Record immediately, including when the post-rename identity check fails.
+          moved.push({ original, quarantined });
+          if (!sameEntry(parent, parentIdentity) || !sameEntry(targetEntry, identity)) {
+            throw new Error("Sandbox quarantine entry identity changed");
+          }
+          log.warn(`Quarantined protected Git entry: ${JSON.stringify(original)} -> ${JSON.stringify(quarantined)}`);
+        });
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         // A concurrent writer in a shared root (another process's repository in TMPDIR) may remove the entry, or its parent, before the sweep reaches it. Nothing remains to contain; any other failure, a replaced parent included, still fails the cleanup.

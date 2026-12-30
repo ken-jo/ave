@@ -181,8 +181,8 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
   const noLink = (error: unknown): boolean => error instanceof OwnedFsError && error.reason === "no-link";
   const devOf = (id: NodeId): string => id.slice(0, id.indexOf(":"));
 
-  function writeRunFile(at: Pick<Held, "run">, file: WorkspaceRecord, options?: { durable: boolean }): void {
-    at.run.writeFileAtomic(RUN_FILE, JSON.stringify(file), options);
+  function writeRunFile(at: Pick<Held, "run">, file: WorkspaceRecord, options?: { durable: boolean; beforeReplace?: () => void }): Promise<void> {
+    return at.run.writeFileAtomic(RUN_FILE, JSON.stringify(file), options);
   }
 
   const sealIdentity = (entry: StageEntry): string => resultHashOf(canonicalWorkflowJson(entry));
@@ -323,7 +323,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     }
     const registration: Registration = { admin: found.admin, id, gitdir: found.gitdir };
     at.file.registrations[key] = registration;
-    writeRunFile(at, at.file);
+    await writeRunFile(at, at.file);
     return registration;
   }
 
@@ -385,7 +385,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     await dropAdminPin(at, key);
     removalAbort.signal.throwIfAborted();
     delete at.file.registrations[key];
-    writeRunFile(at, at.file);
+    await writeRunFile(at, at.file);
   }
 
   const answered = (args: readonly string[], result: Awaited<ReturnType<HostGit["run"]>>): string => {
@@ -671,29 +671,29 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     const at: Held = { runRoot, file, ...chain, ...(project !== undefined ? { live: { root: project.root } } : {}) };
     let recorded = false;
     try {
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
       recorded = true;
       if (project === undefined || gitRun === undefined) {
         file.outDir = at.run.make(OUT_DIR).id;
-        writeRunFile(at, file);
+        await writeRunFile(at, file);
         roots.set(basename(runRoot), runRoot);
         return { ok: true, workspace: { kind: "folder", runRoot, outputDir: join(runRoot, OUT_DIR) } };
       }
       const { branch, baseCommit } = gitRun;
       const joined = at.run.make(JOIN_DIR);
       file.joinDir = joined.id;
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
       const ref = `refs/heads/${branch}`;
       await assertRepository(at);
       const creation = randomUUID();
       file.refs = [{ name: ref, creation }];
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
       // Git records the receipt as part of the create-only ref update, even when repository reflogs are disabled.
       const created = await git.run(project.root, ["update-ref", "--no-deref", "--create-reflog", "-m", creation, END_OF_OPTIONS, ref, baseCommit, ""],
         { drivers: ["-c", "committer.name=Ave", "-c", "committer.email=ave@localhost"], requiresFloor: true });
       if (created.code !== 0) throw new Error("the run's branch is taken");
       file.refs = [{ name: ref, oid: baseCommit }];
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
       await assertRepository(at);
       joined.check();
       const added = await git.run(project.root, ["worktree", "add", "--no-checkout", END_OF_OPTIONS, joined.path, branch], { drivers: [...gitRun.drivers.config, ...ABSOLUTE_LINKS], requiresFloor: true }).catch(() => undefined);
@@ -741,12 +741,12 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       entry.ready = false;
       delete entry.dir;
       delete entry.gitLfsPointerFiles;
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
     }
     if (repo) await removeRegistration(at, stageId);
     removalAbort.signal.throwIfAborted();
     delete file.stages[stageId];
-    writeRunFile(at, file);
+    await writeRunFile(at, file);
   }
 
   async function sourceGitIn(at: Held): Promise<SourceGit> {
@@ -874,7 +874,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         const init = ["init", "--bare", "--template=", `--object-format=${head.length === 64 ? "sha256" : "sha1"}`];
         answered(init, await runScanGit(scratch, scratch, scratch.make("objects"))(init));
         const emptyName = "empty-attributes";
-        scratch.writeFileAtomic(emptyName, "");
+        await scratch.writeFileAtomic(emptyName, "");
         const readTree = runScanGit(scratch, scratch, objectDirectory, held);
         const scan: ReturnType<typeof gitIn> = (args, call) => readTree(args, { ...call, committedAttributes: { emptyFile: join(scratch.path, emptyName) } });
         const list = ["ls-tree", "-r", "--name-only", "-z", END_OF_OPTIONS, head];
@@ -954,7 +954,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         ...(policyRemovedPaths.length > 0 && { policyRemovedPaths }),
         seedEvidence,
       });
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
       return null;
     } catch (error) {
       await removeStage(at, stage.id).catch(() => undefined);
@@ -1012,7 +1012,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
     if (root !== undefined && inputs.some(input => input.from === "project") && !isHostWorkspaceConsumable(root)) return "seed-unreadable";
     const entry = file.stages[stage.id];
     if (entry) Object.assign(entry, { ready: true, seeded, outputs: stage.outputs ?? ["**"] });
-    writeRunFile(at, file);
+    await writeRunFile(at, file);
     return null;
   }
 
@@ -1041,7 +1041,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (entry.gitLfsPointerFiles !== lfs.gitLfsPointerFiles) {
           if (lfs.gitLfsPointerFiles) entry.gitLfsPointerFiles = true;
           else delete entry.gitLfsPointerFiles;
-          writeRunFile(found, file);
+          await writeRunFile(found, file);
         }
         return { ok: true as const, workspace: {
           root: dir.path, kind: file.kind, ...(entry.base !== undefined && { baseCommit: entry.base }), ...lfs,
@@ -1061,7 +1061,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (!isCurrent()) return unavailable;
         if (existing.attempt !== attempt) {
           Object.assign(existing, { attempt, sealed: false, manifest: undefined });
-          writeRunFile(found, file);
+          await writeRunFile(found, file);
         }
         return ready(there, existing);
       }
@@ -1080,15 +1080,15 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (!isCurrent()) return unavailable;
         entry = { ready: false, attempt };
         file.stages[stage.id] = entry;
-        writeRunFile(found, file);
+        await writeRunFile(found, file);
         held = found.run.make(name);
         entry.dir = held.id;
-        writeRunFile(found, file);
+        await writeRunFile(found, file);
       } catch {
         // An entry that got no folder names nothing: what may hold its name is not the run's.
         if (entry !== undefined && entry.dir === undefined) {
           delete file.stages[stage.id];
-          try { writeRunFile(found, file); } catch { /* the next call reads what is on disk */ }
+          try { await writeRunFile(found, file); } catch { /* the next call reads what is on disk */ }
         }
         return unavailable;
       }
@@ -1164,9 +1164,9 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
           ...failure, path: failure.path === null ? null : maskWorkflowText(failure.path),
         })) }),
       };
-      publishIndex(() => {
+      await publishIndex(async (beforeReplace) => {
         at.file.stages[stageId] = record;
-        writeRunFile(at, at.file, { durable: true });
+        await writeRunFile(at, at.file, { durable: true, beforeReplace });
       }, sealIdentity(record));
       return {
         ok: true, ...(record.sealCommit !== undefined && { sealCommit: record.sealCommit }),
@@ -1212,7 +1212,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         if (!sealed.ok) return sealed;
         entry.sealed = true;
         if (sealed.sealCommit !== undefined) entry.sealCommit = sealed.sealCommit;
-        writeRunFile(found, found.file);
+        await writeRunFile(found, found.file);
         return sealed;
       } catch {
         return { ok: false as const, code: "workspace-unavailable" as const };
@@ -1253,7 +1253,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         answered(["merge"], await inJoin(["merge", "--abort"], { drivers }));
       }
       delete file.merging;
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
     };
     if (await merging()) {
       if (file.merging === undefined) {
@@ -1268,7 +1268,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       // Already on the run branch: an earlier call merged it, or the user did while resolving.
       if ((await inJoin(["merge-base", "--is-ancestor", END_OF_OPTIONS, sealCommit, "HEAD"])).code === 0) continue;
       file.merging = sealCommit;
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
       await assertRepository(at);
       // The run's authority goes to the launch itself, which checks it as it starts the process.
       const merged = await inJoin(["merge", "--no-edit", "--no-stat", "--no-verify", "--no-gpg-sign", "-m", `Collect stage ${stageId}\n\n${trailers(run, stageId)}`, END_OF_OPTIONS, sealCommit], { drivers, ...authority ? { signal: authority } : {} });
@@ -1294,7 +1294,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         return conflictOf(run, joinId, "merge-conflict", files, seals, files.length === 0 ? said : undefined);
       }
       delete file.merging;
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
     }
     return { ok: true };
   }
@@ -1404,7 +1404,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
           if (source === undefined) throw new Error("a staged copy is missing");
           prepared.push({ copy, source, version });
         }
-        // Publish without yielding. A failed rename leaves the last destination intact.
+        // Recheck authority and output edits on every attempt, including after lock contention.
         const keptUserOutput = Symbol();
         for (const { copy, source, version } of prepared) {
           const segments = copy.path.split("/");
@@ -1412,7 +1412,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
           assertAuthority();
           const destination = out.ensurePath(segments);
           try {
-            destination.replaceFileFrom(leaf, source.directory, leaf, source.id, () => {
+            await destination.replaceFileFrom(leaf, source.directory, leaf, source.id, () => {
               assertAuthority();
               if (destination.fileVersion(leaf) === version) return;
               let there: ReturnType<OwnedDir["hashFile"]>;
@@ -1436,13 +1436,13 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       assertAuthority();
       file.out = Object.fromEntries(next);
       file.joins[joinId] = true;
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
     } catch (error) {
       // Keep the identity of each completed copy so a later attempt can distinguish it from a user's edit.
       delete file.joins[joinId];
       if (published.size > 0) {
         file.out = Object.fromEntries([...Object.entries(file.out), ...published]);
-        writeRunFile(at, file);
+        await writeRunFile(at, file);
       }
       throw error;
     } finally {
@@ -1515,7 +1515,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
         continue;
       }
       file.refs = file.refs.filter(entry => entry !== ref);
-      writeRunFile(at, file);
+      await writeRunFile(at, file);
     }
   }
 
@@ -1579,7 +1579,7 @@ export function createStageWorkspaceProvider(options: StageWorkspaceOptions = {}
       removalAbort.signal.throwIfAborted();
       if (file.joinDir !== undefined) {
         delete file.joinDir;
-        writeRunFile(at, file);
+        await writeRunFile(at, file);
       }
       if (repo) {
         await removeRegistration(at, JOIN_DIR);

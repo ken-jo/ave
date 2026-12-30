@@ -30,13 +30,17 @@ type BirthStats = Pick<BigIntStats, "birthtimeNs" | "ctimeNs">;
  * statx is there, so the host's birth times are real where a filesystem has them; each entry's own zero is checked in
  * `reportedBirthTimeNs`. `stat` and `touch` are the probe's own file operations, replaceable by a unit test.
  */
-function* birthTimeChecks(stat: () => BirthStats, touch: () => void): Generator<number, boolean> {
+export async function probeBirthTimes(
+  stat: () => BirthStats,
+  touch: () => void,
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<boolean> {
   const before = stat();
   if (before.birthtimeNs === 0n) return true;
   // Try immediately on fine clocks. If creation and chmod share a tick, retain
   // all five delayed checks before falling back to device and inode alone.
   for (let attempt = 0; attempt <= 5; attempt += 1) {
-    if (attempt > 0) yield 10;
+    if (attempt > 0) await wait(10);
     touch();
     const after = stat();
     if (after.ctimeNs !== before.ctimeNs) return after.birthtimeNs === before.birthtimeNs;
@@ -45,22 +49,8 @@ function* birthTimeChecks(stat: () => BirthStats, touch: () => void): Generator<
   return false;
 }
 
-function runSync(checks: Generator<number, boolean>, wait: (ms: number) => void): boolean {
-  try {
-    for (let step = checks.next(); ; step = checks.next()) {
-      if (step.done) return step.value;
-      wait(step.value);
-    }
-  } finally {
-    checks.return(false);
-  }
-}
-
-export function probeBirthTimes(stat: () => BirthStats, touch: () => void, wait: (ms: number) => void): boolean {
-  return runSync(birthTimeChecks(stat, touch), wait);
-}
-
 let birthTimesReal: boolean | undefined;
+let preparing: Promise<void> | undefined;
 
 /** The probe could not make its file: named, never a raw errno out of a folder identity. */
 export class BirthTimeProbeError extends Error {
@@ -70,7 +60,7 @@ export class BirthTimeProbeError extends Error {
   }
 }
 
-function* hostBirthTimeChecks(): Generator<number, boolean> {
+async function probeHostBirthTimes(): Promise<boolean> {
   let folder: string;
   try {
     folder = mkdtempSync(join(tmpdir(), "ave-birth-probe-"));
@@ -92,7 +82,7 @@ function* hostBirthTimeChecks(): Generator<number, boolean> {
     fd = openSync(file, "wx", 0o600);
     const handle = fd;
     pinned = fstatSync(handle, { bigint: true });
-    return yield* birthTimeChecks(stat, () => {
+    return await probeBirthTimes(stat, () => {
       mode = mode === 0o600 ? 0o400 : 0o600;
       fchmodSync(handle, mode);
     });
@@ -110,35 +100,27 @@ function* hostBirthTimeChecks(): Generator<number, boolean> {
   }
 }
 
-/** Resolve a coarse host clock before Linux policy ranking enters the journal lock.
- * A concurrent synchronous decision takes precedence for the life of the process. */
-export async function prepareBirthTimeProbe(): Promise<void> {
-  if (birthTimesReal !== undefined) return;
-  const checks = hostBirthTimeChecks();
-  try {
-    for (let step = checks.next(); ; step = checks.next()) {
-      if (step.done) {
-        birthTimesReal ??= step.value;
-        return;
-      }
-      await sleep(step.value);
-    }
-  } finally {
-    checks.return(false);
-  }
+/** Complete the host probe before entering synchronous ranking or mutation. Concurrent
+ * launches share a single probe. Publish only after cleanup, and retry after errors. */
+export function prepareBirthTimeProbe(): Promise<void> {
+  if (birthTimesReal !== undefined) return Promise.resolve();
+  preparing ??= probeHostBirthTimes().then((real) => {
+    birthTimesReal = real;
+  }).finally(() => {
+    preparing = undefined;
+  });
+  return preparing;
 }
 
 /** @internal — tests only: probe again on the next read. */
 export function _forgetBirthTimeProbeForTest(): void {
+  preparing = undefined;
   birthTimesReal = undefined;
 }
 
-/** Synchronous callers outside Linux startup still require a final decision.
- * An unsupported birth time leaves only device and inode to detect replacement. */
+/** Never weaken an identity to device and inode while the host capability is unknown. */
 export function reportedBirthTimeNs(entry: BirthStats): bigint | undefined {
   if (entry.birthtimeNs === 0n) return undefined;
-  birthTimesReal ??= runSync(hostBirthTimeChecks(), (ms) => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  });
+  if (birthTimesReal === undefined) throw new Error("Prepare host birth times before reading a folder identity");
   return birthTimesReal ? entry.birthtimeNs : undefined;
 }

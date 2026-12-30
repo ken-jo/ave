@@ -7,7 +7,7 @@ import { getHostResources } from "../main/host-resources.js";
 import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome } from "../shared/ave-home.js";
 import { createLogger } from "../lib/logger.js";
-import { admitWindowsReparse, readWindowsDacls, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, readWindowsBootDacls, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
 import { createMxcDevHolderFiles, MxcDevHolderRefusedError, type MxcDevHolderFiles } from "./mxc-dev-holder-files.js";
 import { setMxcDevHolderHost } from "./mxc-holder-host.js";
 import { FILE_WRITE_RIGHTS, FOLDER_WRITE_RIGHTS, untrustedAclWriter } from "./mxc-install-acl.js";
@@ -47,10 +47,12 @@ export interface MxcDevHolderWrites {
   readonly rename: (from: string, to: string) => void;
 }
 
+type DevDacls = readonly (WindowsDaclFacts | undefined)[];
+
 export interface MxcDevHolderDependencies {
   readonly files: MxcDevHolderFiles;
   readonly writes: MxcDevHolderWrites;
-  readonly readDacls: (paths: readonly string[]) => readonly (WindowsDaclFacts | undefined)[];
+  readonly readDacls: (paths: readonly string[]) => DevDacls | Promise<DevDacls>;
   readonly checkout: string;
   readonly home: string;
   readonly arch: string;
@@ -60,20 +62,20 @@ export interface MxcDevHolderDependencies {
 
 /** The checkout's folders holding the staged packages (`modules` pins) take the same writer check as the SDK folders. */
 export function assertMxcDevPackageAcl(checkout: string, modules: Readonly<Record<string, string>>,
-  readDacls: MxcDevHolderDependencies["readDacls"]): void {
+  readDacls: MxcDevHolderDependencies["readDacls"]): Promise<void> {
   const packages = new Set(Object.keys(modules).map(relative => {
     const parts = relative.split("/");
     return parts.slice(0, parts[0]?.startsWith("@") ? 2 : 1).join("/");
   }));
   const scopes = new Set([...packages].filter(name => name.startsWith("@")).map(name => name.split("/")[0] as string));
-  assertTrustedWriters([...scopes, ...packages].sort()
+  return assertTrustedWriters([...scopes, ...packages].sort()
     .map(name => ({ path: winPath.join(checkout, "node_modules", ...name.split("/")), rights: FOLDER_WRITE_RIGHTS })), readDacls);
 }
 
 /** The checkout the development build runs from must not be writable by anyone but this user, SYSTEM and Administrators:
  * it supplies the pins and every staged byte. Its folders above may not be movable or relabelled by anyone else. */
 export function assertMxcDevCheckoutAcl(checkout: string, arch: string,
-  readDacls: MxcDevHolderDependencies["readDacls"]): void {
+  readDacls: MxcDevHolderDependencies["readDacls"]): Promise<void> {
   const checked = [
     ...[
       [], ["src"], ["scripts"], ["dist"], ["dist", "src"], ["dist", "src", "main"], ["dist", "src", "main", "chunks"], ["resources"],
@@ -87,12 +89,12 @@ export function assertMxcDevCheckoutAcl(checkout: string, arch: string,
   for (let parent = winPath.dirname(checkout); winPath.dirname(parent) !== parent; parent = winPath.dirname(parent)) {
     checked.push({ path: parent, rights: ANCESTOR_REPLACE_RIGHTS });
   }
-  assertTrustedWriters(checked, readDacls);
+  return assertTrustedWriters(checked, readDacls);
 }
 
-function assertTrustedWriters(checked: readonly { readonly path: string; readonly rights: number }[],
-  readDacls: MxcDevHolderDependencies["readDacls"]): void {
-  const facts = readDacls(checked.map(entry => entry.path));
+async function assertTrustedWriters(checked: readonly { readonly path: string; readonly rights: number }[],
+  readDacls: MxcDevHolderDependencies["readDacls"]): Promise<void> {
+  const facts = await readDacls(checked.map(entry => entry.path));
   for (const [index, { path, rights }] of checked.entries()) {
     const fact = facts[index];
     if (fact?.exists !== true || admitWindowsReparse(fact, "evidence") !== true || !fact.dacl || fact.dacl.nullDacl) {
@@ -303,25 +305,32 @@ function aveHomeWrites(root: string): MxcDevHolderWrites {
 }
 
 let retained: { release(): void }[] | undefined;
+let preparing: Promise<void> | undefined;
 
 /** The development route, loaded only by a development build that carries it. A packaged run is refused whatever the
  * build says. The checkout must pass its permission check, then the pinned payload is staged and held for the life of
  * this process and the holder runs from that copy. */
-export function prepareMxcDevHolder(isPackaged: boolean, deps?: Partial<MxcDevHolderDependencies>): void {
+export async function prepareMxcDevHolder(isPackaged: boolean, deps?: Partial<MxcDevHolderDependencies>): Promise<void> {
   if (isPackaged) throw new MxcDevHolderRefusedError("a packaged build never uses the development holder");
   if (retained !== undefined) return;
+  // Concurrent boot probes must not stage or retain a second set of handles.
+  preparing ??= prepareOnce(deps).finally(() => { preparing = undefined; });
+  await preparing;
+}
+
+async function prepareOnce(deps?: Partial<MxcDevHolderDependencies>): Promise<void> {
   const checkout = deps?.checkout ?? winPath.dirname(getHostResources().resourcePath);
   const arch = deps?.arch ?? process.arch;
   const jobSha256 = deps?.jobSha256 !== undefined ? deps.jobSha256
     : typeof __AVE_WINDOWS_JOB_SHA256__ === "undefined" ? null : __AVE_WINDOWS_JOB_SHA256__;
-  const readDacls = deps?.readDacls ?? ((paths: readonly string[]) => readWindowsDacls([...paths]));
-  assertMxcDevCheckoutAcl(checkout, arch, readDacls);
+  const readDacls = deps?.readDacls ?? readWindowsBootDacls;
+  await assertMxcDevCheckoutAcl(checkout, arch, readDacls);
   let text: string;
   try { text = readFileSync(winPath.join(checkout, "dist", "src", "main", MXC_DEV_HOLDER_PINS_FILE), "utf8"); } catch (cause) {
     throw new MxcDevHolderRefusedError("development holder pins are missing; start Ave with the development launcher", { cause });
   }
   const pins = parseMxcDevHolderPins(text, arch, jobSha256);
-  assertMxcDevPackageAcl(checkout, pins.modules, readDacls);
+  await assertMxcDevPackageAcl(checkout, pins.modules, readDacls);
   const home = deps?.home ?? aveHome();
   const staged = stageMxcDevHolder(pins, {
     files: deps?.files ?? createMxcDevHolderFiles(), readDacls, checkout, arch, jobSha256, home,

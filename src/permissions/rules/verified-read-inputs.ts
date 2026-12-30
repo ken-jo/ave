@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { verifiedFileIdentity } from "../../shared/verified-file-identity.js";
-import { queryDriveIdentity } from "../../shared/windows-drive-locality.js";
+import { inspectLocalWindowsDrive } from "../../shared/windows-drive-locality.js";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../../shared/windows-drive-type.js";
 import { createPermissionPathEvidence } from "../sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
@@ -87,28 +87,32 @@ async function mountTable(signal: AbortSignal | undefined): Promise<readonly Mou
  * redirector share or a substitute drive, whose backing path is not walked) and the OS reports a fixed disk, so
  * removable, optical and unknown drives do not. Any failure to ask is no proof.
  */
-function isLocalFixedWindowsDrive(drive: string): boolean {
+async function isLocalFixedWindowsDrive(drive: string, signal?: AbortSignal): Promise<boolean> {
   try {
-    return queryDriveIdentity(drive).local && windowsDriveType(`${drive}\\`) === WINDOWS_DRIVE_FIXED;
+    const local = await inspectLocalWindowsDrive(drive, signal);
+    signal?.throwIfAborted();
+    return local && windowsDriveType(`${drive}\\`) === WINDOWS_DRIVE_FIXED;
   } catch {
     return false;
   }
 }
 
 /** Local-filesystem proof for one inspection; undefined when the platform has none. */
-async function localFilesystem(signal: AbortSignal | undefined): Promise<{ local: (path: string) => boolean; mountPoints: ReadonlySet<string> } | undefined> {
+async function localFilesystem(signal: AbortSignal | undefined): Promise<{ local: (path: string) => boolean | Promise<boolean>; mountPoints: ReadonlySet<string> } | undefined> {
   if (process.platform === "win32") {
-    const drives = new Map<string, boolean>();
+    const drives = new Map<string, boolean | Promise<boolean>>();
     return {
       local: (path) => {
         if (!WINDOWS_DRIVE_ROOT.test(path)) return false;
         const drive = path.slice(0, 2).toUpperCase();
-        let local = drives.get(drive);
-        if (local === undefined) {
-          local = isLocalFixedWindowsDrive(drive);
+        const known = drives.get(drive);
+        if (known !== undefined) return known;
+        const pending = isLocalFixedWindowsDrive(drive, signal).then(local => {
           drives.set(drive, local);
-        }
-        return local;
+          return local;
+        });
+        drives.set(drive, pending);
+        return pending;
       },
       mountPoints: new Set(),
     };
@@ -170,7 +174,9 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     const admittedEntries = captureEntries ? new Map<string, string>() : undefined;
     const statPath = async (path: string): Promise<BigIntStats | undefined> => {
       signal?.throwIfAborted();
-      if (!filesystem.local(path)) throw new Error("Verified read requires a local filesystem");
+      const local = filesystem.local(path);
+      if (!(typeof local === "boolean" ? local : await local)) throw new Error("Verified read requires a local filesystem");
+      signal.throwIfAborted();
       try {
         return await lstat(path, { bigint: true });
       } catch (error) {

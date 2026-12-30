@@ -36,68 +36,68 @@ const CHILDREN = ["plugin-child-main.js", "memory-map-child.js", "browser-code-s
 const ownerOnly = (paths: readonly string[]) => paths.map(() => facts());
 
 describe("checkout permission gate", () => {
-  it("accepts a checkout only the user, SYSTEM and Administrators can write", () => {
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", ownerOnly)).not.toThrow();
+  it("accepts a checkout only the user, SYSTEM and Administrators can write", async () => {
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", ownerOnly)).resolves.toBeUndefined();
   });
 
-  it("refuses a checkout another principal can write", () => {
+  it("refuses a checkout another principal can write", async () => {
     const readDacls = (paths: readonly string[]) => paths.map(path => path === CHECKOUT
       ? facts({ aces: [allow(USER, 0x1f01ff), allow(AUTHENTICATED_USERS, 0x1301bf)] }) : facts());
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", readDacls)).toThrow(`${CHECKOUT} is writable by ${AUTHENTICATED_USERS}`);
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", readDacls)).rejects.toThrow(`${CHECKOUT} is writable by ${AUTHENTICATED_USERS}`);
   });
 
-  it("refuses a pins file another principal can write and a folder owned by another principal", () => {
+  it("refuses a pins file another principal can write and a folder owned by another principal", async () => {
     const pins = winPath.join(CHECKOUT, "dist", "src", "main", "mxc-dev-holder-pins.json");
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === pins
-      ? facts({ aces: [allow("S-1-15-3-1024-1", 0x2)] }) : facts()))).toThrow(/writable by S-1-15-3-1024-1/u);
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path.endsWith("node_modules")
-      ? facts({ owner: AUTHENTICATED_USERS }) : facts()))).toThrow(/owned by S-1-5-11/u);
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === pins
+      ? facts({ aces: [allow("S-1-15-3-1024-1", 0x2)] }) : facts()))).rejects.toThrow(/writable by S-1-15-3-1024-1/u);
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path.endsWith("node_modules")
+      ? facts({ owner: AUTHENTICATED_USERS }) : facts()))).rejects.toThrow(/owned by S-1-5-11/u);
   });
 
-  it("lets others create beside an ancestor but not move or relabel it", () => {
+  it("lets others create beside an ancestor but not move or relabel it", async () => {
     const ancestor = "C:\\Users\\alice";
     const withAncestor = (mask: number) => (paths: readonly string[]) => paths.map(path => path === ancestor
       ? facts({ aces: [allow(USER, 0x1f01ff), allow(AUTHENTICATED_USERS, mask)] }) : facts());
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x4))).not.toThrow();
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x10000))).toThrow(/C:\\Users\\alice is writable/u);
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x40000))).toThrow(MxcDevHolderRefusedError);
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x4))).resolves.toBeUndefined();
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x10000))).rejects.toThrow(/C:\\Users\\alice is writable/u);
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x40000))).rejects.toThrow(MxcDevHolderRefusedError);
   });
 
-  it("checks the sources the development watcher rebuilds from", () => {
+  it("checks the sources the development watcher rebuilds from", async () => {
     const checked: string[] = [];
-    assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => { checked.push(...paths); return ownerOnly(paths); });
+    await assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => { checked.push(...paths); return ownerOnly(paths); });
     for (const relative of [["src"], ["scripts"], ["package.json"], ["dist", "src", "main"], ["dist", "src", "main", "chunks"]]) {
       expect(checked).toContain(winPath.join(CHECKOUT, ...relative));
     }
     const source = winPath.join(CHECKOUT, "src");
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === source
-      ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2)] }) : facts()))).toThrow(`${source} is writable by S-1-5-11`);
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === source
+      ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2)] }) : facts()))).rejects.toThrow(`${source} is writable by S-1-5-11`);
   });
 
-  it("checks the checkout folders of the staged packages", () => {
+  it("checks the checkout folders of the staged packages", async () => {
     const checked: string[] = [];
     const modules = { "pino/index.js": "a".repeat(64), "pino/node_modules/sonic-boom/index.js": "a".repeat(64), "@pinojs/redact/index.js": "a".repeat(64) };
-    assertMxcDevPackageAcl(CHECKOUT, modules, paths => { checked.push(...paths); return ownerOnly(paths); });
+    await assertMxcDevPackageAcl(CHECKOUT, modules, paths => { checked.push(...paths); return ownerOnly(paths); });
     expect(checked).toEqual(["@pinojs", "@pinojs/redact", "pino"].map(name => winPath.join(CHECKOUT, "node_modules", ...name.split("/"))));
     const pino = winPath.join(CHECKOUT, "node_modules", "pino");
-    expect(() => assertMxcDevPackageAcl(CHECKOUT, modules, paths => paths.map(path => path === pino
-      ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2, 0x01)] }) : facts()))).toThrow(`${pino} is writable by S-1-5-11`);
+    await expect(assertMxcDevPackageAcl(CHECKOUT, modules, paths => paths.map(path => path === pino
+      ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2, 0x01)] }) : facts()))).rejects.toThrow(`${pino} is writable by S-1-5-11`);
   });
 
-  it("counts an inheritable entry on a checked folder as a writer of what is inside it", () => {
+  it("counts an inheritable entry on a checked folder as a writer of what is inside it", async () => {
     const main = winPath.join(CHECKOUT, "dist", "src", "main");
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === main
-      ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2, 0x01 | 0x08)] }) : facts()))).toThrow(`${main} is writable by S-1-5-11`);
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === main
+      ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2, 0x01 | 0x08)] }) : facts()))).rejects.toThrow(`${main} is writable by S-1-5-11`);
   });
 
-  it("ignores non-inheriting inherit-only and deny entries and refuses a link or unreadable permissions", () => {
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(() => facts({
+  it("ignores non-inheriting inherit-only and deny entries and refuses a link or unreadable permissions", async () => {
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(() => facts({
       aces: [allow(USER, 0x1f01ff), allow(AUTHENTICATED_USERS, 0x1301bf, 0x08), { type: 1, flags: 0, mask: 0x1301bf, sid: AUTHENTICATED_USERS }],
-    })))).not.toThrow();
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === CHECKOUT
-      ? { ...facts(), reparseTag: 0xa000000c, attributes: 0x410 } : facts()))).toThrow(/a link/u);
-    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === CHECKOUT
-      ? { ...facts(), dacl: null } : facts()))).toThrow(/unreadable/u);
+    })))).resolves.toBeUndefined();
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === CHECKOUT
+      ? { ...facts(), reparseTag: 0xa000000c, attributes: 0x410 } : facts()))).rejects.toThrow(/a link/u);
+    await expect(assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === CHECKOUT
+      ? { ...facts(), dacl: null } : facts()))).rejects.toThrow(/unreadable/u);
   });
 });
 
@@ -315,38 +315,45 @@ describe.runIf(process.platform === "win32")("development holder staging", () =>
 });
 
 describe("the packaged gate", () => {
-  it("refuses a packaged run before reading the checkout", () => {
+  it("refuses a packaged run before reading the checkout", async () => {
     const { deps } = fixture();
     let read = false;
-    expect(() => prepareMxcDevHolder(true, { ...deps, readDacls: (paths) => { read = true; return ownerOnly(paths); } }))
-      .toThrow("Development extension host refused: a packaged build never uses the development holder");
+    await expect(prepareMxcDevHolder(true, { ...deps, readDacls: (paths) => { read = true; return ownerOnly(paths); } }))
+      .rejects.toThrow("Development extension host refused: a packaged build never uses the development holder");
     expect(read).toBe(false);
     expect(getMxcDevHolderHost()).toBeUndefined();
   });
 
-  it.runIf(process.platform === "win32")("runs an unpackaged development build from its staged copy", () => {
+  it.runIf(process.platform === "win32")("runs an unpackaged development build from its staged copy", async () => {
     const { pins, deps } = fixture();
     writeFileSync(join(checkout, "dist", "src", "main", "mxc-dev-holder-pins.json"), JSON.stringify({ version: 2, ...pins }));
-    prepareMxcDevHolder(false, deps);
+    let reads = 0;
+    const probe = () => prepareMxcDevHolder(false, {
+      ...deps, readDacls: async paths => { reads++; return ownerOnly(paths); },
+    });
+    const first = probe();
+    expect(getMxcDevHolderHost()).toBeUndefined();
+    await Promise.all([first, probe()]);
+    expect(reads).toBe(2); // One checkout and one package walk shared by both callers.
     const host = getMxcDevHolderHost();
     expect(host?.executable).toMatch(/[\\/]runtime[\\/]mxc-dev-holder[\\/][0-9a-f]{32}[\\/]electron\.exe$/u);
     expect(mxcHolderWorkloadCommand(process.execPath)).toBe(host?.executable);
     expect(mxcHolderWorkloadCommand("C:\\Tools\\other.exe")).toBe("C:\\Tools\\other.exe");
   });
 
-  it.runIf(process.platform === "win32")("refuses an unpackaged run whose staged package folder another principal can write", () => {
+  it.runIf(process.platform === "win32")("refuses an unpackaged run whose staged package folder another principal can write", async () => {
     const { pins, deps } = fixture();
     writeFileSync(join(checkout, "dist", "src", "main", "mxc-dev-holder-pins.json"), JSON.stringify({ version: 2, ...pins }));
     const pino = join(checkout, "node_modules", "pino");
-    expect(() => prepareMxcDevHolder(false, { ...deps, readDacls: paths => paths.map(path => path === pino
-      ? facts({ aces: [allow(AUTHENTICATED_USERS, 0x1301bf)] }) : facts()) })).toThrow(`${pino} is writable by S-1-5-11`);
+    await expect(prepareMxcDevHolder(false, { ...deps, readDacls: paths => paths.map(path => path === pino
+      ? facts({ aces: [allow(AUTHENTICATED_USERS, 0x1301bf)] }) : facts()) })).rejects.toThrow(`${pino} is writable by S-1-5-11`);
     expect(getMxcDevHolderHost()).toBeUndefined();
   });
 
-  it.runIf(process.platform === "win32")("refuses an unpackaged run from a checkout another principal can write", () => {
+  it.runIf(process.platform === "win32")("refuses an unpackaged run from a checkout another principal can write", async () => {
     const { deps } = fixture();
-    expect(() => prepareMxcDevHolder(false, { ...deps, readDacls: paths => paths.map(path => path === checkout
-      ? facts({ aces: [allow(AUTHENTICATED_USERS, 0x1301bf)] }) : facts()) })).toThrow(/is writable by S-1-5-11/u);
+    await expect(prepareMxcDevHolder(false, { ...deps, readDacls: paths => paths.map(path => path === checkout
+      ? facts({ aces: [allow(AUTHENTICATED_USERS, 0x1301bf)] }) : facts()) })).rejects.toThrow(/is writable by S-1-5-11/u);
     expect(getMxcDevHolderHost()).toBeUndefined();
   });
 });

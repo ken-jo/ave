@@ -3,8 +3,7 @@ import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
-import { withFileLock } from "../lib/with-file-lock.js";
-import { writeUtf8FileAtomicSync, isMissingPathError } from "../lib/atomic-file.js";
+import { isMissingPathError } from "../lib/atomic-file.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { projectRootKey } from "../shared/project-identity.js";
 import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "./session-search-index.js";
@@ -14,7 +13,7 @@ import type { SessionSearchUnanswered } from "../shared/session-search.js";
 import { parseStrictJsonText } from "../shared/strict-json.js";
 import { removeTurnInflightRecord, turnInflightPath, writeTurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
 import {
-  SessionRepository, liveTurnJournals, statPathIfPresent, detachProjectBinding, applyDetachedWireTerminalTombstone,
+  SessionRepository, liveTurnJournals, statPathIfPresent,
   normalizeSessionKind, normalizeSessionMetadata, sessionMetadataInProject, MAX_PROJECT_ROOT_CHARS,
   type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata,
 } from "./session-repository.js";
@@ -136,11 +135,16 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
+    await this.mutateSessionSearchSource(sessionId, () =>
+      this.commitSessionLocked(sessionId, targetPath, messages, schedules), messages);
+  }
+
+  protected override async mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, messages?: unknown[]): Promise<void> {
     // Keep reads inadmissible across every await, including directory sync and journal retirement.
     this.beginSearchMutation();
     this.searchSourceWrites += 1;
     try {
-      await this.commitSessionLocked(sessionId, targetPath, messages, schedules);
+      await write();
     } catch (error) {
       this.searchIndexState = "stale";
       throw error;
@@ -253,7 +257,7 @@ export class WindowsSessionRepository extends SessionRepository {
     if (!this.searchSourceWrites) this.scheduleSearchWrites();
   }
 
-  protected override mutateSessionSearchSource(sessionId: string, write: () => void): void {
+  protected override deleteSessionSearchSource(sessionId: string, write: () => void): void {
     this.beginSearchMutation();
     try {
       write();
@@ -283,8 +287,13 @@ export class WindowsSessionRepository extends SessionRepository {
     this.pendingSearchWrites.set(sessionId, this.pendingSearchWrites.get(sessionId) ?? false);
   }
 
-  private async withSearchSourceWrite<T>(sessionId: string, write: () => Promise<T>): Promise<T> {
-    this.markSessionChanged(sessionId);
+  protected override withSearchSourceChange(write: () => Promise<void>): Promise<void> {
+    return this.withSearchSourceWrite(undefined, write);
+  }
+
+  private async withSearchSourceWrite<T>(sessionId: string | undefined, write: () => Promise<T>): Promise<T> {
+    if (sessionId === undefined) this.markSearchSourceChanged();
+    else this.markSessionChanged(sessionId);
     this.searchSourceWrites += 1;
     try {
       return await write();
@@ -447,9 +456,10 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
-  protected override writeCheckpointSnapshotLocked(targetPath: string, lines: string): void {
-    this.markSearchSourceChanged();
-    writeUtf8FileAtomicSync(targetPath, lines);
+  protected override writeCheckpointSnapshotLocked(targetPath: string, lines: string): Promise<void> {
+    return this.withSearchSourceChange(async () => {
+      await this.replaceSessionFile(targetPath, lines);
+    });
   }
 
   protected override beforeMetadataWrite(path: string): void {
@@ -474,77 +484,12 @@ export class WindowsSessionRepository extends SessionRepository {
     return count;
   }
 
-  override async detachSessionsFromProject(projectRoot: string): Promise<number> {
-    const key = projectRootKey(projectRoot);
-    if (!key) return 0;
-    this.bumpProjectRootGeneration(key);
-    this.detachedProjectRoots.add(key);
+  protected override readProjectDetachMetadata(targetPath: string): Record<string, unknown> | null {
+    return readSessionMetadataObject(targetPath);
+  }
 
-    type DetachPlan = {
-      sessionId: string;
-      targetPath: string;
-      normalized: SessionMetadata;
-      next: Record<string, unknown>;
-    };
-    const metadataTargets = this.sessionMetadataTargets();
-
-    let detachedCount = 0;
-    const withAllMetadataLocks = async <T>(
-      index: number,
-      action: () => Promise<T>,
-    ): Promise<T> => {
-      const target = metadataTargets[index];
-      if (!target) return await action();
-      return await withFileLock(
-        this.sessionMetadataLockPath(target.sessionId),
-        async () => await withAllMetadataLocks(index + 1, action),
-      );
-    };
-
-    await withAllMetadataLocks(0, async () => {
-      const plans: DetachPlan[] = [];
-      // Preflight every candidate while all locks are held before rewriting any metadata.
-      for (const { sessionId, targetPath } of metadataTargets) {
-        try {
-          const parsed = readSessionMetadataObject(targetPath);
-          if (parsed === null || !sessionMetadataInProject(parsed, projectRoot)) continue;
-          const normalized = normalizeSessionMetadata(parsed);
-          const terminalTombstone = this.detachedWireTerminalTombstones.get(sessionId);
-          const next = terminalTombstone
-            ? applyDetachedWireTerminalTombstone(parsed, terminalTombstone)
-            : detachProjectBinding(parsed);
-          plans.push({ sessionId, targetPath, normalized, next });
-        } catch (error) {
-          // Return stable retryable errors; parser diagnostics may echo private source text.
-          const errorName = error instanceof Error ? error.name : "UnknownError";
-          log.warn("detachSessionsFromProject: invalid metadata for %s (%s)", sessionId, errorName);
-          throw Object.assign(new Error("workspace session metadata detach incomplete"), {
-            code: "SESSION_METADATA_INVALID",
-            cause: error,
-          });
-        }
-      }
-
-      // Persist projection repair before detaching metadata so it survives workspace removal completion.
-      this.markSearchSourceChanged();
-      for (const { sessionId, targetPath, normalized, next } of plans) {
-        writeUtf8FileAtomicSync(targetPath, JSON.stringify(next, null, 2));
-        const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId)
-          ?? new Set<string>();
-        sessionTombstones.add(key);
-        this.detachedProjectRootsBySession.set(sessionId, sessionTombstones);
-        if (!this.detachedWireTerminalTombstones.has(sessionId)) {
-          this.rememberDetachedWireTerminal(sessionId, {
-            ...normalized,
-            subAgentTaskState: (next as Partial<SessionMetadata>).subAgentTaskState,
-          });
-        }
-        detachedCount += 1;
-      }
-    });
-
+  protected override repairAllSessionSearchRowsForProjectDetach(): void {
     this.withSearchIndexPolicy((admit) => this.repairAdmittedSearchRowsForProjectDetach(admit));
-    return detachedCount;
   }
 
   protected override beforeTranscriptBump(): void {
@@ -588,9 +533,5 @@ export class WindowsSessionRepository extends SessionRepository {
 
   protected override beforeCheckpointPrune(): void {
     this.markSearchSourceChanged();
-  }
-
-  protected override deleteSessionSearchSource(sessionId: string, remove: () => void): void {
-    this.mutateSessionSearchSource(sessionId, remove);
   }
 }

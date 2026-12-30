@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { replaceStagedFile } from "../lib/atomic-file.js";
+import { replaceStagedFileAsync } from "../lib/atomic-file.js";
 import { XLSX_EDIT_LIMITS } from "../shared/xlsx-edit.js";
 
 export interface WorkbookFileSnapshot { data: Buffer; identity: fs.BigIntStats }
@@ -140,8 +140,8 @@ function writeRecoveryCopy(path: string, bytes: Buffer, io: WorkbookEditIo, veri
 
 /** Callers validate the output package before publication. A completed recovery copy remains on later failure.
  * The final path check and rename still have a same-user race; this is not a power-loss transaction. */
-export function publishWorkbookEdit(path: string, snapshot: WorkbookFileSnapshot, output: Buffer,
-  editedCells: number, io: WorkbookEditIo = {}): WorkbookEditResult {
+export async function publishWorkbookEdit(path: string, snapshot: WorkbookFileSnapshot, output: Buffer,
+  editedCells: number, io: WorkbookEditIo = {}, onCommitted?: () => void): Promise<WorkbookEditResult> {
   path = resolve(path);
   const location = snapshotLocations.get(snapshot);
   requireCondition(location, "Workbook snapshot has no bound parent identity.");
@@ -170,13 +170,24 @@ export function publishWorkbookEdit(path: string, snapshot: WorkbookFileSnapshot
   }
   checkSource(requestedPath, snapshot, location);
   const staged = temporaryFile(path);
+  let written: fs.BigIntStats | undefined;
   try {
-    try { writeAndSync(staged.descriptor, output, io); } finally { fs.closeSync(staged.descriptor); }
-    verifyStagedBytes(staged.path, output, "Output verification failed.");
-    fs.chmodSync(staged.path, Number(snapshot.identity.mode & 0o7777n));
-    replaceStagedFile(staged.path, path, undefined, () => {
+    try {
+      writeAndSync(staged.descriptor, output, io);
+      fs.fchmodSync(staged.descriptor, Number(snapshot.identity.mode & 0o7777n));
+      written = fs.fstatSync(staged.descriptor, { bigint: true });
+    } finally { fs.closeSync(staged.descriptor); }
+    const identity = written;
+    await replaceStagedFileAsync(staged.path, path, undefined, () => {
+      const entry = fs.lstatSync(staged.path, { bigint: true });
+      requireCondition(entry.dev === identity.dev && entry.ino === identity.ino && entry.isFile() && entry.nlink === 1n
+        && entry.mode === identity.mode, "Output staging file changed.");
+      verifyStagedBytes(staged.path, output, "Output verification failed.");
       checkSource(requestedPath, snapshot, location);
-    });
-  } finally { if (fs.existsSync(staged.path)) fs.unlinkSync(staged.path); }
+    }, onCommitted);
+  } finally {
+    const entry = fs.lstatSync(staged.path, { bigint: true, throwIfNoEntry: false });
+    if (entry && (!written || (entry.dev === written.dev && entry.ino === written.ino))) fs.unlinkSync(staged.path);
+  }
   return { editedCells, needsRecalculation: true, backup };
 }

@@ -45,7 +45,7 @@ async function harness() {
   const blocked = new Set<string>();
   const predecessorBlocks = vi.fn(async (id: string) => blocked.has(id));
   const journal = new PluginUninstallCleanupJournal(join(dir, "journal.json"));
-  journal.prepare({ pluginId: PREDECESSOR, installPluginId: PREDECESSOR, secretKeys: [], authPartitions: [], cleanupCache: false });
+  await journal.prepare({ pluginId: PREDECESSOR, installPluginId: PREDECESSOR, secretKeys: [], authPartitions: [], cleanupCache: false });
   const warn = vi.fn();
   const restart = vi.fn();
   const writes: string[] = [];
@@ -305,28 +305,28 @@ describe("retirement record retention", () => {
   it("requires all successors, absent predecessor, and no journal record before removal", async () => {
     const h = await harness(); h.put(retirement({ successors: { plugins: [{ pluginId: PLUGIN }, { pluginId: "later" }], hostKinds: [] } }));
     await h.service.register(PLUGIN, manifest());
-    h.journal.complete(PREDECESSOR); await h.service.reconcileMigration(); expect(h.records[PREDECESSOR]).toBeDefined();
+    await h.journal.complete(PREDECESSOR); await h.service.reconcileMigration(); expect(h.records[PREDECESSOR]).toBeDefined();
     h.installed.push({ pluginId: "later", sourceId: "trusted" }, { pluginId: PREDECESSOR, sourceId: "trusted" });
     await h.service.register("later", manifest()); expect(h.records[PREDECESSOR]!.consumedBy).toEqual([PLUGIN, "later"]);
     h.installed.pop();
-    h.journal.prepare({ pluginId: PREDECESSOR, installPluginId: PREDECESSOR, secretKeys: [], authPartitions: [], cleanupCache: false });
+    await h.journal.prepare({ pluginId: PREDECESSOR, installPluginId: PREDECESSOR, secretKeys: [], authPartitions: [], cleanupCache: false });
     await h.service.reconcileMigration(); expect(h.records[PREDECESSOR]).toBeDefined();
     await h.service.register(PLUGIN, manifest(undefined, [{ pluginId: PREDECESSOR, to: "late", value: true }]));
     expect(h.configs[PLUGIN]).toBeUndefined();
-    h.journal.complete(PREDECESSOR); await h.service.reconcileMigration(); expect(h.records).toEqual({});
+    await h.journal.complete(PREDECESSOR); await h.service.reconcileMigration(); expect(h.records).toEqual({});
     h.warn.mockClear(); await h.service.register(PLUGIN, manifest()); expect(h.warn).not.toHaveBeenCalled();
   });
 
   it("applies host mappings when a record arrives without a host consumedBy entry", async () => {
     const h = await harness(); h.settings.kinds["@host:due-soon"] = { enabled: false, osNotification: false, visibility: "user-visible", seenByUser: false };
     h.put(retirement({ successors: { plugins: [], hostKinds: [{ kind: "@host:due-soon", enabled: { key: "disabled", listed: "disabled", values: ["due"] } }] } }));
-    h.journal.complete(PREDECESSOR); await h.service.reconcileMigration();
+    await h.journal.complete(PREDECESSOR); await h.service.reconcileMigration();
     expect(h.settings.kinds["@host:due-soon"]!.enabled).toBe(true); expect(h.records).toEqual({});
   });
 
   it("retains a mapping for a host kind whose registration has not arrived", async () => {
     const h = await harness(); h.put(retirement({ successors: { plugins: [], hostKinds: [{ kind: "@host:due-soon", enabled: { key: "disabled", listed: "disabled", values: ["due"] } }] } }));
-    h.journal.complete(PREDECESSOR); await h.service.reconcileMigration(); expect(h.records[PREDECESSOR]).toBeDefined();
+    await h.journal.complete(PREDECESSOR); await h.service.reconcileMigration(); expect(h.records[PREDECESSOR]).toBeDefined();
   });
 });
 

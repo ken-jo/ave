@@ -1,7 +1,8 @@
 import { chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as atomicFile from "../../../lib/atomic-file.js";
 import { holdDir, nodeIdOf, OwnedFsError, openSource, realWithin } from "../owned-fs.js";
 
 let base: string;
@@ -48,7 +49,27 @@ describe("owned folders", () => {
     expect(existsSync(run.path)).toBe(true);
   });
 
-  it("a level swapped after the chain was held stops every later make", () => {
+  it("refuses a staging file edited in place while the destination was locked", async () => {
+    const run = holdDir(join(base, "home")).ensure("run");
+    const destination = join(run.path, "record");
+    writeFileSync(destination, "original");
+    const original = atomicFile.replaceStagedFileAsync;
+    const rename = vi.fn((source: string) => {
+      queueMicrotask(() => writeFileSync(source, "another writer changed these bytes"));
+      throw Object.assign(new Error("Locked"), { code: "EBUSY" });
+    });
+    const spy = vi.spyOn(atomicFile, "replaceStagedFileAsync").mockImplementationOnce(
+      (from, to, _runtime, check, commit) => original(from, to, { platform: "win32", rename }, check, commit));
+    try {
+      await expect(run.writeFileAtomic("record", "new")).rejects.toMatchObject({ reason: "changed" });
+      expect(rename).toHaveBeenCalledOnce();
+      expect(readFileSync(destination, "utf8")).toBe("original");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a level swapped after the chain was held stops every later make", async () => {
     const run = holdDir(join(base, "home")).ensure("run");
     const stage = run.make("s1");
     renameSync(run.path, join(base, "home", "away"));
@@ -57,7 +78,7 @@ describe("owned folders", () => {
     expect(reasonOf(() => run.make("s2"))).toBe("moved");
     expect(reasonOf(() => stage.make("src"))).toBe("moved");
     expect(reasonOf(() => stage.createFile("a.txt"))).toBe("moved");
-    expect(reasonOf(() => run.writeFileAtomic("_run.json", "{}"))).toBe("moved");
+    await expect(run.writeFileAtomic("_run.json", "{}")).rejects.toMatchObject({ reason: "moved" });
     expect(readdirSync(outside).sort()).toEqual(["s1", "victim.txt"]);
     expect(readdirSync(join(outside, "s1"))).toEqual([]);
   });
@@ -103,10 +124,10 @@ describe("owned folders", () => {
     expect(reasonOf(() => run.createFile("dir", { replace: true }))).toBe("not-plain");
   });
 
-  it("writeFileAtomic ignores a planted tmp link, and readFile takes no file with a second name", () => {
+  it("writeFileAtomic ignores a planted tmp link, and readFile takes no file with a second name", async () => {
     const run = holdDir(join(base, "home")).ensure("run");
     linkSync(join(outside, "victim.txt"), join(run.path, "_run.json.tmp"));
-    run.writeFileAtomic("_run.json", "{\"v\":2}");
+    await run.writeFileAtomic("_run.json", "{\"v\":2}");
     expect(readFileSync(join(outside, "victim.txt"), "utf8")).toBe("outside\n");
     expect(run.readFile("_run.json")?.toString("utf8")).toBe("{\"v\":2}");
     expect(run.list()).toEqual(["_run.json"]);

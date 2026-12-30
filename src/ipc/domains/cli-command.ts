@@ -22,7 +22,7 @@ function intentOf(payload: unknown): unknown {
 }
 
 export function registerCliCommandHandlers(createDeps: () => Promise<CliCommandDeps> = desktopCliCommandDeps): void {
-  const withDeps = async <T>(run: (deps: CliCommandDeps) => T, fallback: T): Promise<T> => {
+  const withDeps = async <T>(run: (deps: CliCommandDeps) => T | Promise<T>, fallback: T): Promise<T> => {
     let deps: CliCommandDeps;
     try {
       deps = await createDeps();
@@ -37,13 +37,17 @@ export function registerCliCommandHandlers(createDeps: () => Promise<CliCommandD
     return withDeps(cliCommandStatus, UNSUPPORTED);
   });
 
-  const mutation = (channel: string, run: (deps: CliCommandDeps) => CliCommandResult) => {
+  // The account's PATH and its rollback record are one operation across lock retries.
+  let pending = Promise.resolve();
+  const mutation = (channel: string, run: (deps: CliCommandDeps) => CliCommandResult | Promise<CliCommandResult>) => {
     ipcMain.handle(channel, async (event, payload: unknown) => {
       if (!admitTopFrame(event, channel)) return UNAUTHORIZED_FRAME;
       if (!hasUserKeyboardIntent(intentOf(payload)) || !securitySettingsGestures.consume(event.sender, { channel, payload: null })) {
         return USER_KEYBOARD_REQUIRED;
       }
-      return withDeps<CliCommandResult>(run, { ok: false, error: "cli-command-unsupported", status: UNSUPPORTED });
+      const result = pending.then(() => withDeps<CliCommandResult>(run, { ok: false, error: "cli-command-unsupported", status: UNSUPPORTED }));
+      pending = result.then(() => undefined, () => undefined);
+      return result;
     });
   };
   mutation(CHANNELS.cliCommand.install, installCliCommand);

@@ -236,7 +236,7 @@ describe("telegram actor key rotation", () => {
     const secrets = await encryptedSecrets();
     const directory = tempDirectory("ave-telegram-rotation-store-");
     const store = await openStore(directory);
-    const actorSecret = ensureTelegramPlatformActorSecret(secrets.store);
+    const actorSecret = await ensureTelegramPlatformActorSecret(secrets.store);
     const digester = await createTelegramActorDigester({
       botFingerprint: BOT_FINGERPRINT,
       secretStore: secrets.store,

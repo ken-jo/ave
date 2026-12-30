@@ -56,7 +56,7 @@ export interface TelegramPlatformRuntime {
 
 // Malformed decrypted key data throws; unreadable quarantined ciphertext mints a fresh key.
 // Callers must reconcile actorKeyDigest so keychain reset or machine restore retires durable pairings.
-export function ensureTelegramPlatformActorSecret(secretStore: SecretStore): string {
+export async function ensureTelegramPlatformActorSecret(secretStore: SecretStore): Promise<string> {
   if (!isSecretStore(secretStore)) {
     throw new Error("telegram-platform-runtime-secret-store-invalid");
   }
@@ -71,8 +71,15 @@ export function ensureTelegramPlatformActorSecret(secretStore: SecretStore): str
   if (!ACTOR_SECRET_PATTERN.test(generated)) {
     throw new Error("telegram-platform-runtime-actor-secret-generation-invalid");
   }
-  secretStore.write(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, generated);
-  return generated;
+  if (!secretStore.createIfAbsent) {
+    secretStore.write(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, generated);
+    return generated;
+  }
+  if (await secretStore.createIfAbsent(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, generated)) return generated;
+  // A concurrent opener won the atomic create. Use only its validated identity.
+  const winner = secretStore.read(TELEGRAM_PLATFORM_ACTOR_SECRET_NAME, 128);
+  if (!winner || !ACTOR_SECRET_PATTERN.test(winner)) throw new Error("telegram-platform-runtime-actor-secret-invalid");
+  return winner;
 }
 
 // resolveActiveApproval must stay synchronous: awaiting between authorization and delivery bind permits a conversation-switch race.
@@ -124,7 +131,7 @@ export async function createTelegramActorDigester(options: {
   }
   const secretStore = options.secretStore
     ?? await createHostSecretStore(options.encryption);
-  const actorSecret = ensureTelegramPlatformActorSecret(secretStore);
+  const actorSecret = await ensureTelegramPlatformActorSecret(secretStore);
   return Object.freeze({
     actorKeyDigest: actorKeyDigestFor(actorSecret),
     digestFor: (senderId: string): string | null =>
@@ -159,7 +166,7 @@ export async function createTelegramPairedPlatformRuntime(
   const { authority, botFingerprint, activationEpoch } = options;
   const secretStore = options.secretStore
     ?? await createHostSecretStore(options.encryption);
-  const actorSecret = ensureTelegramPlatformActorSecret(secretStore);
+  const actorSecret = await ensureTelegramPlatformActorSecret(secretStore);
   const bridgeId = deterministicUuid(actorSecret, "bridge", [botFingerprint]);
   const routesByChatId = new Map<string, TelegramPlatformRoute>();
   const guardsByRoute = new Map<TelegramPlatformRoute, PlatformBridgeGuard>();

@@ -4,7 +4,7 @@ import { computeLineChanges, MAX_LINE_DIFF_LINES, splitLinesKeepingEnds } from "
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { FileLockReleaseError } from "../lib/with-file-lock.js";
-import { createAveHomeAuthorityFileIf, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "./ave-home-authority.js";
+import { createAveHomeAuthorityFileIf, replaceAveHomeAuthorityFileIf, replaceAveHomeAuthorityFileIfAsync, withAveHomeAuthorityLock } from "./ave-home-authority.js";
 import { AVE_HOME_INPUT_MAX_BYTES, AveHomeInputSizeLimitError, readAveHomeInputSync } from "./ave-home-trust.js";
 
 type AgentsMdWriteResult = "written" | Extract<AgentsMdRefreshStatus, "changed" | "read-only" | "blocked" | "durability-warning" | "cleanup-warning" | "too-large">;
@@ -51,19 +51,22 @@ export async function writeAgentsMdSnapshot(path: string, snapshot: AgentsMdSnap
   if (Buffer.byteLength(next, "utf8") > AVE_HOME_INPUT_MAX_BYTES) return "too-large";
   if (isReadOnly(snapshot.entry)) return "read-only";
   try {
-    return await withAveHomeAuthorityLock(path, async () => publishAgentsMdSnapshot(path, snapshot, next), { createTarget: false });
+    return await withAveHomeAuthorityLock(path, async (): Promise<AgentsMdWriteResult> => {
+      const guard = snapshotGuard(path, snapshot);
+      if (!guard.current()) return guard.refusal;
+      if (snapshot.entry) return await replaceAveHomeAuthorityFileIfAsync(path, next, guard.current) ? "written" : guard.refusal;
+      const result = await createAveHomeAuthorityFileIf(path, next, guard.current);
+      return result === "skipped" ? guard.refusal : result;
+    }, { createTarget: false });
   } catch (error) {
     if (error instanceof FileLockReleaseError) {
       return error.result === "written" ? "durability-warning" : error.result;
     }
-    return "blocked";
+    return isCommittedAtomicWriteError(error) ? "durability-warning" : "blocked";
   }
 }
 
-/** Caller holds the authority lock. Check the captured document again after staging. */
-export function publishAgentsMdSnapshot(path: string, snapshot: AgentsMdSnapshot, next: string, approvedHash?: string): AgentsMdWriteResult {
-  if (Buffer.byteLength(next, "utf8") > AVE_HOME_INPUT_MAX_BYTES) return "too-large";
-  if (isReadOnly(snapshot.entry)) return "read-only";
+function snapshotGuard(path: string, snapshot: AgentsMdSnapshot, approvedHash?: string) {
   let refusal: "changed" | "read-only" = "changed";
   const precondition = () => {
     const current = readAgentsMdSnapshot(path, approvedHash);
@@ -72,11 +75,17 @@ export function publishAgentsMdSnapshot(path: string, snapshot: AgentsMdSnapshot
     refusal = "read-only";
     return false;
   };
+  return { current: precondition, get refusal() { return refusal; } };
+}
+
+/** The trust review authorizes an existing pending edit, only inside its synchronous callback. */
+export function publishAgentsMdSnapshot(path: string, snapshot: AgentsMdSnapshot, next: string, approvedHash: string): AgentsMdWriteResult {
+  if (!snapshot.entry) return "changed";
+  if (Buffer.byteLength(next, "utf8") > AVE_HOME_INPUT_MAX_BYTES) return "too-large";
+  if (isReadOnly(snapshot.entry)) return "read-only";
+  const guard = snapshotGuard(path, snapshot, approvedHash);
   try {
-    if (!precondition()) return refusal;
-    if (snapshot.entry) return replaceAveHomeAuthorityFileIf(path, next, precondition) ? "written" : refusal;
-    const result = createAveHomeAuthorityFileIf(path, next, precondition);
-    return result === "skipped" ? refusal : result;
+    return guard.current() && replaceAveHomeAuthorityFileIf(path, next, guard.current) ? "written" : guard.refusal;
   } catch (error) {
     if (isCommittedAtomicWriteError(error)) return "durability-warning";
     return "blocked";

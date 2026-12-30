@@ -73,7 +73,7 @@ export interface CreateTailnetPairedShareAuthorizerOptions {
 }
 
 // Load or mint the domain-specific HMAC key. Production must pass a SafeStorageSecretStore (not a plaintext file store); failure must prevent paired sharing from starting.
-export function ensureTailnetPairedShareActorSecret(secretStore: SecretStore): string {
+export async function ensureTailnetPairedShareActorSecret(secretStore: SecretStore): Promise<string> {
   const existing = secretStore.read(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, 128);
   if (existing !== null) {
     if (!ACTOR_SECRET_PATTERN.test(existing)) {
@@ -85,8 +85,15 @@ export function ensureTailnetPairedShareActorSecret(secretStore: SecretStore): s
   if (!ACTOR_SECRET_PATTERN.test(generated)) {
     throw new Error("tailnet-paired-share-actor-secret-generation-invalid");
   }
-  secretStore.write(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, generated);
-  return generated;
+  if (!secretStore.createIfAbsent) {
+    secretStore.write(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, generated);
+    return generated;
+  }
+  if (await secretStore.createIfAbsent(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, generated)) return generated;
+  // A concurrent opener won the atomic create. Use only its validated identity.
+  const winner = secretStore.read(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, 128);
+  if (!winner || !ACTOR_SECRET_PATTERN.test(winner)) throw new Error("tailnet-paired-share-actor-secret-invalid");
+  return winner;
 }
 
 export function createTailnetPairedShareAuthorizer(

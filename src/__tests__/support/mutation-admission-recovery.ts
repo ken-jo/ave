@@ -168,9 +168,14 @@ export async function checkRecoverySource(
   const before = existsSync(path) ? readFileSync(path) : undefined;
   if (source === "W") {
     const fail = new Error("Settings publication failed");
-    const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
+    const replaceSync = homeAuthority.replaceAveHomeAuthorityFileIf;
+    const replace = homeAuthority.replaceAveHomeAuthorityFileIfAsync;
+    const recovery = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
+      if (args[0] === path) throw fail;
+      return replaceSync(...args);
+    });
     const write = homeAuthority.writeAveHomeAuthorityFile;
-    const guarded = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
+    const guarded = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIfAsync").mockImplementation(async (...args) => {
       if (args[0] === path) throw fail;
       return replace(...args);
     });
@@ -183,6 +188,7 @@ export async function checkRecoverySource(
       expect(readFileSync(path)).toEqual(before);
       assertRecord(keys);
     } finally {
+      recovery.mockRestore();
       guarded.mockRestore();
       ordinary.mockRestore();
     }

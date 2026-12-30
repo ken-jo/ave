@@ -116,7 +116,7 @@ describe("uninstallPluginWithLifecycle", () => {
       const record: RetiredPluginConfigRecord = { config: { choice: true }, enabled: true, sourceId: null,
         retiredAtAppVersion: "0.12.0", successors: { plugins: [], hostKinds: [] }, consumedBy: [] };
       const path = pluginUninstallCleanupJournalPath(deps.pluginPaths.cacheRoot);
-      new PluginUninstallCleanupJournal(path).prepare({ pluginId, installPluginId: pluginId, secretKeys: [], authPartitions: [], cleanupCache: false, retirement: record });
+      await new PluginUninstallCleanupJournal(path).prepare({ pluginId, installPluginId: pluginId, secretKeys: [], authPartitions: [], cleanupCache: false, retirement: record });
       await expect(recoverPendingPluginUninstallCleanups({ ...deps, retirement } as unknown as PluginUninstallLifecycleDeps)).resolves.toEqual([]);
       expect(retirement.capture).not.toHaveBeenCalled();
       expect(retirement.writeIfAbsent).toHaveBeenCalledWith(pluginId, record);

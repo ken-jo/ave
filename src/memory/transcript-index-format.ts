@@ -42,7 +42,11 @@ export function check(valid: unknown, code: IndexCode = "corrupt"): asserts vali
   if (!valid) throw new TranscriptIndexError(code);
 }
 export const digest = (data: Uint8Array) => hash("sha256", data, "hex");
-export const fingerprint = (id: string) => hash("sha256", Buffer.from(id, "utf16le"), "buffer").readBigUInt64LE();
+const fingerprintBytes = (id: string) => hash("sha256", Buffer.from(id, "utf16le"), "buffer");
+export const fingerprint = (id: string) => fingerprintBytes(id).readBigUInt64LE();
+export function writeFingerprint(bytes: Buffer, id: string) {
+  fingerprintBytes(id).copy(bytes, 0, 0, 8);
+}
 export const randomId = () => randomBytes(16).toString("hex");
 export const segmentName = (generation: string, id: string) => `s-${generation}-${id}`;
 
@@ -50,11 +54,16 @@ function safe(n: number) {
   check(Number.isSafeInteger(n) && n >= 0);
   return n;
 }
+// Counts and positions are safe integers. Encode their two little-endian words
+// directly, retaining the same unsigned 64-bit format for existing indexes.
+const WORD = 2 ** 32;
 export function put(bytes: Buffer, offset: number, value: number) {
-  bytes.writeBigUInt64LE(BigInt(safe(value)), offset);
+  safe(value);
+  bytes.writeUInt32LE(value >>> 0, offset);
+  bytes.writeUInt32LE(Math.floor(value / WORD), offset + 4);
 }
 export function get(bytes: Buffer, offset: number) {
-  return safe(Number(bytes.readBigUInt64LE(offset)));
+  return safe(bytes.readUInt32LE(offset) + WORD * bytes.readUInt32LE(offset + 4));
 }
 export function version(s: BigIntStats, live = false): SourceVersion {
   check(s.isFile() && s.nlink === 1n, "unavailable");
@@ -265,12 +274,19 @@ function counts(b: Buffer, kind: number, level: number, width: number) {
     get(b, 16) === b.length && HEADER + count * width === b.length);
   return count;
 }
-function tie(table: Table, b: Buffer) {
-  return table === "ids" || table === "tools" || table === "schedules" || table === "claims" || table === "navigation" ? b.readBigUInt64LE(8) : 0n;
+function hasTie(table: Table) {
+  return table === "ids" || table === "tools" || table === "schedules" || table === "claims" || table === "navigation";
 }
-function compare(a: bigint, b: bigint) { return a < b ? -1 : a === b ? 0 : 1; }
+function tie(table: Table, b: Buffer) {
+  return hasTie(table) ? b.readBigUInt64LE(8) : 0n;
+}
+// A fingerprint may use all 64 bits, so compare unsigned words high first.
+export function compareKey(a: Buffer, b: Buffer, left: number, right = left) {
+  return Math.sign(a.readUInt32LE(left + 4) - b.readUInt32LE(right + 4)
+    || a.readUInt32LE(left) - b.readUInt32LE(right));
+}
 export function order(table: Table, a: Buffer, b: Buffer) {
-  return compare(a.readBigUInt64LE(), b.readBigUInt64LE()) || compare(tie(table, a), tie(table, b));
+  return compareKey(a, b, 0) || (hasTie(table) ? compareKey(a, b, 8) : 0);
 }
 function combine(children: Branch[]) {
   const first = children[0], last = children[children.length - 1];

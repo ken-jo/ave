@@ -280,7 +280,7 @@ export async function savePolicy(
       updatedAt: new Date().toISOString(),
     };
 
-    writeOwnerConfigurationFile(userPath, `${JSON.stringify(updated, null, 2)}\n`, 0o600);
+    await writeOwnerConfigurationFile(userPath, `${JSON.stringify(updated, null, 2)}\n`, 0o600);
 
     return updated;
   });

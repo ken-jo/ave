@@ -7,7 +7,7 @@ import type { PluginAccessSpec, PluginRegistry, PluginRegistryEntry, PluginRegis
 import { logPluginLifecycle, PluginPhase } from "./lifecycle-log.js";
 import { AVE_HOME_INPUT_MAX_BYTES, assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
-import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
 import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { assertSafeArtifactSlug } from "./plugin-id.js";
@@ -527,7 +527,7 @@ async function withRegistryTransaction<T>(
           const canonical = canonicalizePluginRegistry(registry);
           const content = `${JSON.stringify(canonical, null, 2)}\n`;
           try {
-            writeAveHomeAuthorityFile(key, content, 0o600);
+            await writeAveHomeAuthorityFileAsync(key, content, 0o600);
           } catch (error) {
             if (!isCommittedAtomicWriteError(error)) throw error;
             const persisted = await readFile(key, "utf-8");

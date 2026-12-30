@@ -89,14 +89,29 @@ export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?:
 }
 
 /**
- * Async form of `withWindowsPathKindHelper`: the pinned image is locked off the main thread, and the lock stays held until `launch` settles.
+ * Hold a fresh image lock until `launch` settles. Open it off-thread by default. Drive inspections
+ * can synchronously reopen a matching idle pin without extending the previous lock's lifetime.
  * `signal` abandons a lock that has not returned; a lock that completes later is closed at once.
  */
 export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string, identify?: () => string) => Promise<T>, signal: AbortSignal,
-  resourcePath = getHostResources().resourcePath): Promise<T> {
+  resourcePath = getHostResources().resourcePath, mode: "async" | "overlap-idle" = "async"): Promise<T> {
   signal.throwIfAborted();
   if (!pinned()) return withWindowsPathKindHelper(launch, resourcePath);
-  const locking = lockWindowsExecutableAsync(windowsPathKindHelperIn(resourcePath), () => signal.throwIfAborted());
+  const binary = windowsPathKindHelperIn(resourcePath);
+  const previous = pathKindPin;
+  if (mode === "overlap-idle" && previous?.idle && previous.binary === binary && previous.digest === __AVE_WINDOWS_PATH_KIND_SHA256__) {
+    // The drive query already owns a verified image. Take a separate, fresh lock on every
+    // component while the old image is still held. Only identical locked images omit a rehash.
+    let current: ReturnType<typeof lockWindowsExecutable>;
+    try { current = lockWindowsExecutable(binary, previous); }
+    catch (error) { throw helperOpenFailure(error); }
+    try {
+      if (current.bytes !== undefined) assertBuiltHelper(current.bytes);
+      signal.throwIfAborted();
+      return await launch(current.path, current.identity);
+    } finally { current.close(); }
+  }
+  const locking = lockWindowsExecutableAsync(binary, () => signal.throwIfAborted());
   const abandoned = new Promise<never>((_, reject) => {
     const abort = () => reject(signal.reason);
     if (signal.aborted) abort();

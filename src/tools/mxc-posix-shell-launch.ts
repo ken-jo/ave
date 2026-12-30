@@ -282,7 +282,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
             violation = t("sandboxPolicy.linuxPlaceholderChanged", { path: error.path });
           }
           try { await held.release(); } finally {
-            try { cleanupNotice = cleanupGit?.(); } finally { releaseGit?.(); }
+            try { cleanupNotice = await cleanupGit?.(); } finally { releaseGit?.(); }
           }
           // A boot that set an unreadable placeholder journal aside tells the user once, with the next command.
           const recovered = takeMxcLinuxPlaceholderRecoveryNotice();

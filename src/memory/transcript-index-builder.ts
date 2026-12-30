@@ -8,8 +8,8 @@ import { hasTranscriptUser, messageId, scanCheckpointSteps, scanSessionSteps, ty
 import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
 import { RangeReader, ROW_FLAGS, toolIds, type TranscriptSource } from "./transcript-cursor.js";
 import {
-  BLOCK, check, digest, Directory, fingerprint, get, type IndexRoot, manifest, order, put, randomId, readAt,
-  Segments, type Table, TABLES, TranscriptIndexError, TreeWriter,
+  BLOCK, check, compareKey, digest, Directory, fingerprint, get, type IndexRoot, manifest, order, put, randomId, readAt,
+  Segments, type Table, TABLES, TranscriptIndexError, TreeWriter, writeFingerprint,
 } from "./transcript-index-format.js";
 
 export interface BuildJob {
@@ -29,12 +29,13 @@ export function emptyStats(): BuildStats {
 
 function record(table: Table, ...values: number[]) {
   const b = Buffer.alloc(TABLES[table]);
-  values.forEach((v, i) => { put(b, i * 8, v); });
+  for (let i = 0; i < values.length; i++) put(b, i * 8, values[i]);
   return b;
 }
 function posting(table: "tools" | "ids" | "claims" | "navigation", id: string, index: number) {
-  const b = record(table, 0, index);
-  b.writeBigUInt64LE(fingerprint(id));
+  const b = Buffer.alloc(TABLES[table]);
+  writeFingerprint(b, id);
+  put(b, 8, index);
   return b;
 }
 
@@ -173,8 +174,7 @@ class Runs {
     const indices = new Uint32Array(this.used / width);
     for (let i = 0; i < indices.length; i++) indices[i] = i * width;
     // Equal fingerprints retain normalized ordinal order.
-    indices.sort((a, b) => this.bytes.readUInt32LE(a + 4) - this.bytes.readUInt32LE(b + 4)
-      || this.bytes.readUInt32LE(a) - this.bytes.readUInt32LE(b));
+    indices.sort((a, b) => compareKey(this.bytes, this.bytes, a, b));
     for (const i of indices) yield this.bytes.subarray(i, i + width);
   }
   *finish(tree: TreeWriter, pause: () => boolean) {

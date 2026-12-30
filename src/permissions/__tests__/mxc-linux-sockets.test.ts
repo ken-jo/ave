@@ -52,6 +52,7 @@ vi.mock("../os-sandbox.js", async (importOriginal) => ({
  * mocked: a mocked module outlives the registry reset, and its state with it. */
 async function aveProcess() {
   vi.resetModules();
+  await (await import("../../lib/file-identity.js")).prepareBirthTimeProbe();
   const runtimeRoot = await import("../mxc-runtime-root.js");
   runtimeRoot.establishMxcRuntimeRoot();
   paths.runtime = runtimeRoot.requireMxcContainerStartRoot();

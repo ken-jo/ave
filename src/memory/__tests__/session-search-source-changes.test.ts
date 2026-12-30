@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
@@ -7,6 +7,7 @@ import { SessionSearchIndex, type SessionSearchIndexPolicy } from "../session-se
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { liveTurnJournals } from "../session-repository.js";
 import * as journal from "../session-turn-journal.js";
+import * as atomic from "../../lib/atomic-file.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
 const OTHER = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -103,6 +104,75 @@ describe("conversation search while conversations change", () => {
     checks.refresh = refresh;
     return { repository, aveDir, marker: join(aveDir, "sessions", ".search-repair.json") };
   }
+
+  function holdRename() {
+    const entered = deferred<string>();
+    const release = deferred<void>();
+    const replace = atomic.replaceUtf8FileAtomicIf;
+    vi.spyOn(atomic, "replaceUtf8FileAtomicIf").mockImplementationOnce(async (path, body, canCommit, ...options) => {
+      expect(canCommit()).toBe(true);
+      entered.resolve(path);
+      await release.promise;
+      return replace(path, body, canCommit, ...options);
+    });
+    return { entered: entered.promise, release: () => release.resolve() };
+  }
+
+  it("keeps search busy and detaches a new sidecar when its project is removed and re-added during a retry", async () => {
+    const { repository } = await indexed();
+    const lock = holdRename();
+    const write = repository.saveSessionMetadata(OTHER, { projectRoot: PROJECT, title: "new" });
+    await lock.entered;
+    try {
+      expect(await repository.searchSessionsWithCurrentPolicy("needle")).toEqual(BUSY);
+      await repository.detachSessionsFromProject(PROJECT);
+      repository.allowProjectRoot(PROJECT);
+    } finally {
+      lock.release();
+    }
+    await write;
+    const saved = repository.loadSessionMetadata(OTHER);
+    expect(saved?.title).toBe("new");
+    expect(saved?.projectRoot).toBeUndefined();
+    await repository.searchIndexIdle();
+    expect(await repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT })).toHaveLength(0);
+  });
+
+  it("does not apply a stale detach plan to a later file while an earlier rename waits", async () => {
+    const { repository, aveDir } = await indexed();
+    await repository.saveSessionMetadata(OTHER, { projectRoot: PROJECT, title: "previous" });
+    await repository.searchIndexIdle();
+    const lock = holdRename();
+    const removal = repository.detachSessionsFromProject(PROJECT);
+    await lock.entered;
+    try {
+      expect(await repository.searchSessionsWithCurrentPolicy("needle")).toEqual(BUSY);
+      const path = join(aveDir, "sessions", `${OTHER}.meta.json`);
+      writeFileSync(path, JSON.stringify({ projectRoot: PROJECT, title: "replacement" }));
+    } finally {
+      lock.release();
+    }
+    await expect(removal).rejects.toThrow("Session source changed during replacement");
+    expect(repository.loadSessionMetadata(OTHER)?.title).toBe("replacement");
+    expect(await repository.detachSessionsFromProject(PROJECT)).toBe(1);
+    expect(repository.loadSessionMetadata(OTHER)?.title).toBe("replacement");
+    expect(repository.loadSessionMetadata(OTHER)?.projectRoot).toBeUndefined();
+  });
+
+  it("does not overwrite a checkpoint replaced while waiting for a retry", async () => {
+    const { repository } = await indexed();
+    const lock = holdRename();
+    const write = repository.saveCheckpointSnapshot(ID, 1, [ROW]);
+    const path = await lock.entered;
+    try {
+      expect(await repository.searchSessionsWithCurrentPolicy("needle")).toEqual(BUSY);
+      writeFileSync(path, `${JSON.stringify(NEXT)}\n`);
+    } finally {
+      lock.release();
+    }
+    await expect(write).rejects.toThrow("Session source changed during replacement");
+    expect(repository.loadCheckpointSnapshot(ID, 1)).toEqual([NEXT]);
+  });
 
   it("avoids native work for short or cancelled requests and still checks the next search", async () => {
     const refresh = vi.fn(async () => live);

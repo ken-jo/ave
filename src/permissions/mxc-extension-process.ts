@@ -483,7 +483,7 @@ declare const __AVE_MXC_DEV_HOLDER__: boolean;
 export async function assertMxcHolderRuntime(): Promise<void> {
   if (typeof __AVE_MXC_DEV_HOLDER__ !== "undefined" && __AVE_MXC_DEV_HOLDER__ && !getHostResources().isPackaged) {
     const { prepareMxcDevHolder } = await import("./mxc-dev-holder.js");
-    prepareMxcDevHolder(getHostResources().isPackaged);
+    await prepareMxcDevHolder(getHostResources().isPackaged);
     resolveMxcHolderBootstrap();
     assertMxcSupervisorPayloadStatic();
     return;
@@ -494,7 +494,7 @@ export async function assertMxcHolderRuntime(): Promise<void> {
   assertMxcExtensionSupervisorArtifacts();
   const { resourcePath } = resolveMxcExtensionSupervisor();
   if (winPath.relative(winPath.join(installRoot, "resources"), resourcePath) !== "") throw new MxcImagePathUnverifiedError();
-  assertMxcInstallAcl(hostExecutable(), resourcePath);
+  await assertMxcInstallAcl(hostExecutable(), resourcePath);
   resolveMxcHolderBootstrap();
   assertMxcSupervisorPayloadStatic();
 }

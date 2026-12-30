@@ -7,8 +7,8 @@ const { atomicWriteMock, readFileMock } = vi.hoisted(() => ({
 
 vi.mock("../../lib/atomic-file.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/atomic-file.js")>()),
-  writeUtf8FileAtomicSync: atomicWriteMock,
-  replaceUtf8FileAtomicSyncIf: (filePath: string, body: string, canCommit: () => boolean) => {
+  writeUtf8FileAtomic: atomicWriteMock,
+  replaceUtf8FileAtomicIf: async (filePath: string, body: string, canCommit: () => boolean) => {
     if (!canCommit()) return false;
     atomicWriteMock(filePath, body, 0o600);
     return true;

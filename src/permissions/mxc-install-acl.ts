@@ -1,7 +1,7 @@
 import type * as Ffi from "koffi";
 import { win32 as winPath } from "node:path";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
-import { admitWindowsReparse, readWindowsDacls, type WindowsDacl } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, readWindowsBootDacls, type WindowsDacl } from "../shared/windows-path-facts.js";
 
 // The per-machine install's own writers: SYSTEM, Administrators and TrustedInstaller. A standard user, the installing
 // user included, cannot write the payload under Program Files, including its executable and resources.
@@ -43,9 +43,8 @@ export function untrustedAclWriter(dacl: Pick<WindowsDacl, "aces">, rights: numb
 }
 
 /** Verify the executable, its resources, and the parent that can replace the resources directory. */
-export function assertMxcInstallAcl(executablePath: string, resourcesPath: string): void {
-  const [executable] = readWindowsDacls([executablePath], { access: true });
-  const [resources] = readWindowsDacls([resourcesPath], { parent: true, access: true });
+export async function assertMxcInstallAcl(executablePath: string, resourcesPath: string): Promise<void> {
+  const [executable, resources] = await readWindowsBootDacls([executablePath, resourcesPath], { parent: true, access: true });
   if (executable?.exists !== true || executable.directory || admitWindowsReparse(executable, "evidence") !== true
     || resources?.exists !== true || !resources.directory || admitWindowsReparse(resources, "evidence") !== true
     || hasUntrustedInstallWriters(executable.dacl, false) || hasUntrustedInstallWriters(resources.dacl, true)

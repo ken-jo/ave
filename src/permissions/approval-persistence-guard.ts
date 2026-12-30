@@ -1,4 +1,4 @@
-import { replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite } from "../lib/atomic-file.js";
+import { replaceUtf8FileAtomicIf, withBoundAtomicWrite } from "../lib/atomic-file.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import {
   isRemoteControllerBoundToSession,
@@ -51,8 +51,11 @@ export async function commitApprovalFile(
 ): Promise<void> {
   await refreshApprovalPersistence(authority);
   assertWritable?.();
-  const committed = withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () =>
-    replaceUtf8FileAtomicSyncIf(filePath, body, () => authority.isCurrent()));
+  const committed = await withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () =>
+    replaceUtf8FileAtomicIf(filePath, body, () => {
+      assertWritable?.();
+      return authority.isCurrent();
+    }));
   if (!committed) {
     throw new ApprovalPersistenceError();
   }

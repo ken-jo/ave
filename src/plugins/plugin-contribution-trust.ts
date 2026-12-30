@@ -3,7 +3,7 @@ import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { dirname, isAbsolute, join } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
-import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { bindAveHomeFilesSync, replaceAveHomeAuthorityFileIfAsync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import type { RetainedLocalCapture } from "./plugin-artifact-store.js";
 
@@ -143,6 +143,8 @@ function validLocalScope(scope: LocalReceiptScope): boolean {
 /** Load trust versions strictly; only explicit approval or validated carry-forward authorizes a new generation. */
 export class PluginContributionTrustStore {
   private approvals = new Map<string, Readonly<PluginContributionTrustRecord>>();
+  private readonly revoking = new Map<string, Promise<void>>();
+  private revision = 0;
   private readonly inputUntrusted: boolean = false;
 
   private readonly localGenerations = new Map<string, Readonly<PluginContributionTrustRecord>>();
@@ -189,8 +191,8 @@ export class PluginContributionTrustStore {
     }
   }
 
-  approve(identity: PluginContributionTrustIdentity, approvalDigest: string | null, carriedFrom?: string): void {
-    this.save({ ...identityOf(identity), approvalDigest, ...(carriedFrom ? { carriedFrom } : {}) });
+  approve(identity: PluginContributionTrustIdentity, approvalDigest: string | null, carriedFrom?: string, current?: () => boolean): Promise<void> {
+    return this.save({ ...identityOf(identity), approvalDigest, ...(carriedFrom ? { carriedFrom } : {}) }, current);
   }
 
   mcpAccessReceipts(): string[] {
@@ -203,7 +205,7 @@ export class PluginContributionTrustStore {
     return [...this.approvals.values()].find(record => record.pluginId === pluginId && record.localId === localId && record.mcpAccess)?.mcpAccess;
   }
 
-  setMcpAccess(owner: LocalContributionOwner, access: string): void {
+  setMcpAccess(owner: LocalContributionOwner, access: string, canCommit?: () => boolean): Promise<void> {
     const identity = localContributionReceiptIdentity(owner);
     const current = this.record(identity);
     if (this.kind !== "mcpServer" || !current || (owner.localExecution && !this.localRecord(owner))) {
@@ -211,17 +213,15 @@ export class PluginContributionTrustStore {
     }
     const next = this.withoutMcpAccess(record => record.pluginId === identity.pluginId && record.localId === identity.localId);
     next.set(key(current), Object.freeze({ ...current, mcpAccess: access }));
-    this.persist(next);
-    this.approvals = next;
+    return this.publish(next, canCommit);
   }
 
-  clearMcpAccess(pluginId: string, localId?: string): void {
+  async clearMcpAccess(pluginId: string, localId?: string): Promise<void> {
     if (this.kind !== "mcpServer") throw new Error("Expected MCP contribution trust");
     const selects = (record: PluginContributionTrustRecord) => record.pluginId === pluginId && (localId === undefined || record.localId === localId);
     if (![...this.approvals.values()].some(record => selects(record) && record.mcpAccess)) return;
     const next = this.withoutMcpAccess(selects);
-    this.persist(next);
-    this.approvals = next;
+    await this.publish(next);
   }
 
   private withoutMcpAccess(selects: (record: PluginContributionTrustRecord) => boolean): typeof this.approvals {
@@ -231,47 +231,61 @@ export class PluginContributionTrustStore {
     }));
   }
 
-  private save(record: PluginContributionTrustRecord): void {
+  private save(record: PluginContributionTrustRecord, current?: () => boolean, committed?: () => void): Promise<void> {
     const next = new Map(this.approvals);
     const mcpAccess = next.get(key(record))?.mcpAccess;
     next.set(key(record), Object.freeze({ ...record, ...(mcpAccess ? { mcpAccess } : {}) }));
-    this.persist(next);
-    this.approvals = next;
+    return this.publish(next, current, committed);
   }
 
   isApproved(identity: PluginContributionTrustIdentity): boolean {
-    return this.approvals.has(key(identity));
+    return this.record(identity) !== undefined;
   }
 
   record(identity: PluginContributionTrustIdentity): Readonly<PluginContributionTrustRecord> | undefined {
-    return this.approvals.get(key(identity));
+    const id = key(identity);
+    return this.revoking.has(id) ? undefined : this.approvals.get(id);
   }
 
   /** Backfill a missing digest only from its exact running generation; never replace a recorded digest. */
-  recordDigest(identity: PluginContributionTrustIdentity, approvalDigest: string | null): void {
+  async recordDigest(identity: PluginContributionTrustIdentity, approvalDigest: string | null): Promise<void> {
     const current = this.approvals.get(key(identity));
     if (!current || current.approvalDigest !== null || approvalDigest === null) return;
     const next = new Map(this.approvals);
     next.set(key(identity), Object.freeze({ ...current, approvalDigest }));
-    this.persist(next);
-    this.approvals = next;
+    await this.publish(next);
   }
 
-  revoke(identity: PluginContributionTrustIdentity): void {
-    if (!this.approvals.has(key(identity))) return;
+  revoke(identity: PluginContributionTrustIdentity): Promise<void> {
+    const id = key(identity);
+    const pending = this.revoking.get(id);
+    if (pending) return pending;
+    this.revision++;
+    if (!this.approvals.has(id)) return Promise.resolve();
     const next = new Map(this.approvals);
-    next.delete(key(identity));
-    this.persist(next);
+    next.delete(id);
+    // Deny dispatch while a locked file is being retried. If persistence
+    // fails, the previous approval remains the committed state.
+    const write = this.publish(next).finally(() => this.revoking.delete(id));
+    this.revoking.set(id, write);
+    return write;
+  }
+
+  /** A synchronous definition check must durably invalidate trust before returning. */
+  revokeInvalidDefinition(identity: PluginContributionTrustIdentity): void {
+    this.revision++;
+    const next = new Map(this.approvals);
+    if (!next.delete(key(identity))) return;
+    if (this.path) writeAveHomeAuthorityFile(this.path, this.encode(this.path, next), 0o600);
     this.approvals = next;
   }
 
-  approveLocal(owner: LocalContributionOwner, digest: string | null, declarationDigest?: string): void {
+  approveLocal(owner: LocalContributionOwner, digest: string | null, declarationDigest?: string, current?: () => boolean): Promise<void> {
     if (digest === null) throw new Error("Local component definition cannot be verified");
     const scope = owner.localExecution?.receiptScope;
     if (!scope || !validLocalScope(scope)) throw new Error("Local component admission scope is invalid");
-    this.save({ ...localContributionReceiptIdentity(owner), approvalDigest: digest, localScope: Object.freeze({ ...scope }),
-      ...(declarationDigest === undefined ? {} : { declarationDigest }) });
-    this.bindLocalGeneration(owner, digest);
+    return this.save({ ...localContributionReceiptIdentity(owner), approvalDigest: digest, localScope: Object.freeze({ ...scope }),
+      ...(declarationDigest === undefined ? {} : { declarationDigest }) }, current, () => this.bindLocalGeneration(owner, digest));
   }
 
   // The package id seals the source, physical child and workspace identities.
@@ -337,6 +351,7 @@ export class PluginContributionTrustStore {
   }
 
   reconcileLocalReceipts(keep: LocalReceiptSelector): void {
+    this.revision++;
     if (this.inputUntrusted) throw new Error("Local component receipts need Home Trust review");
     const next = new Map(this.approvals);
     for (const [id, record] of next) {
@@ -351,31 +366,43 @@ export class PluginContributionTrustStore {
       })) next.delete(id);
     }
     if (next.size === this.approvals.size) return;
-    this.persist(next, true);
+    this.removeReceipts(next);
     this.approvals = next;
   }
 
-  private persist(approvals: ReadonlyMap<string, PluginContributionTrustRecord>, removing = false): void {
-    if (!this.path) return;
-    const path = this.path;
+  private encode(path: string, approvals: ReadonlyMap<string, PluginContributionTrustRecord>): string {
     bindAveHomeFilesSync(path).mkdir(dirname(path), { recursive: true, mode: 0o700 });
     const body: TrustFileV3 = {
       version: 3,
       kind: this.kind,
       approvals: [...approvals.values()],
     };
-    const encoded = `${JSON.stringify(body, null, 2)}\n`;
-    if (removing) {
-      const before = readAveHomeInputSync(path, { requireRegularFile: true });
-      const approvalsBefore = this.approvals;
-      const replaced = before.status === "trusted" && replaceContentDocumentIf(path, encoded, () => {
-        const current = readAveHomeInputSync(path, { requireRegularFile: true });
-        return this.approvals === approvalsBefore && current.status === "trusted" && current.bytes.equals(before.bytes);
-      });
-      if (!replaced) throw new Error("Local component receipts changed before removal");
-    } else {
-      writeAveHomeAuthorityFile(path, encoded, 0o600);
-    }
+    return `${JSON.stringify(body, null, 2)}\n`;
+  }
+
+  private async publish(next: typeof this.approvals, current?: () => boolean, committed?: () => void): Promise<void> {
+    const previous = this.approvals;
+    const revision = this.revision;
+    const valid = () => (current?.() ?? true) && this.approvals === previous && this.revision === revision;
+    const commit = () => { this.approvals = next; committed?.(); };
+    if (this.path) {
+      if (await replaceAveHomeAuthorityFileIfAsync(this.path, this.encode(this.path, next), valid, 0o600, undefined, commit)) return;
+    } else if (valid()) return commit();
+    throw new Error("Plugin contribution changed before trust publication");
+  }
+
+  private removeReceipts(next: typeof this.approvals): void {
+    if (!this.path) return;
+    const path = this.path;
+    const encoded = this.encode(path, next);
+    const before = readAveHomeInputSync(path, { requireRegularFile: true });
+    const approvalsBefore = this.approvals;
+    const replaced = before.status === "trusted" && replaceContentDocumentIf(path, encoded, () => {
+      const current = readAveHomeInputSync(path, { requireRegularFile: true });
+      return this.approvals === approvalsBefore && current.status === "trusted" && current.bytes.equals(before.bytes);
+    });
+    if (!replaced) throw new Error("Local component receipts changed before removal");
+
   }
 }
 
@@ -385,29 +412,38 @@ export interface ApprovableProjection {
 }
 
 export interface ProjectionTrust<P extends ApprovableProjection> {
-  approve(projection: P, carriedFrom?: string): void;
+  approve(projection: P, carriedFrom?: string, current?: () => boolean): Promise<void>;
   isApproved(projection: P): boolean;
   record(projection: P): Readonly<PluginContributionTrustRecord> | undefined;
-  revoke(projection: P): void;
+  revoke(projection: P): Promise<void>;
 }
 
 /** Carry only matching non-null component digests; revalidate source approvals before publishing and revoke failed candidates. */
-export function carryApprovals<P extends ApprovableProjection>(
+export async function carryApprovals<P extends ApprovableProjection>(
   trust: ProjectionTrust<P>,
   previous: readonly P[],
   next: readonly P[],
-): Array<{ from: P; to: P }> {
+): Promise<Array<{ from: P; to: P }>> {
   const carried: Array<{ from: P; to: P }> = [];
-  for (const to of next) {
-    if (to.approvalDigest === null || trust.isApproved(to)) continue;
-    const from = previous.find((item) => item.owner.pluginId === to.owner.pluginId && item.owner.localId === to.owner.localId);
-    if (!from) continue;
-    const record = trust.record(from);
-    if (!record || record.approvalDigest === null || record.approvalDigest !== to.approvalDigest) continue;
-    trust.approve(to, from.owner.generationId);
-    carried.push({ from, to });
+  try {
+    for (const to of next) {
+      if (to.approvalDigest === null || trust.isApproved(to)) continue;
+      const from = previous.find((item) => item.owner.pluginId === to.owner.pluginId && item.owner.localId === to.owner.localId);
+      if (!from) continue;
+      const record = trust.record(from);
+      if (!record || record.approvalDigest === null || record.approvalDigest !== to.approvalDigest) continue;
+      await trust.approve(to, from.owner.generationId, () => trust.record(from)?.approvalDigest === to.approvalDigest);
+      carried.push({ from, to });
+    }
+    return carried;
+  } catch (error) {
+    const failures: unknown[] = [error];
+    for (const { to } of carried.reverse()) {
+      try { await trust.revoke(to); } catch (cleanup) { failures.push(cleanup); }
+    }
+    if (failures.length > 1) throw new AggregateError(failures, "Could not roll back carried plugin approvals");
+    throw error;
   }
-  return carried;
 }
 
 /** Recheck source approval and digest under publication serialization so concurrent revocation cannot be undone. */

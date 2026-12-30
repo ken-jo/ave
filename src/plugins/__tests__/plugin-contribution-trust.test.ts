@@ -6,6 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginContributionTrustStore } from "../plugin-contribution-trust.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { deferred } from "../../__tests__/support/deferred.js";
+import * as authority from "../../shared/ave-home-authority.js";
+
+vi.mock("../../shared/ave-home-authority.js", async original => ({ ...await original<typeof authority>() }));
 
 const roots: string[] = [];
 withSourceHostResources();
@@ -23,11 +27,11 @@ describe("PluginContributionTrustStore", () => {
     fingerprint: "a".repeat(64),
   };
 
-  it("restores only the exact owner/version/generation/local-id/fingerprint tuple", () => {
+  it("restores only the exact owner/version/generation/local-id/fingerprint tuple", async () => {
     const root = mkdtempSync(join(tmpdir(), "ave-contribution-trust-"));
     roots.push(root);
     const path = join(root, "hooks.json");
-    new PluginContributionTrustStore("hook", path).approve(approved, "c".repeat(64));
+    await new PluginContributionTrustStore("hook", path).approve(approved, "c".repeat(64));
 
     const restored = new PluginContributionTrustStore("hook", path);
     expect(restored.isApproved(approved)).toBe(true);
@@ -36,7 +40,7 @@ describe("PluginContributionTrustStore", () => {
     expect(restored.isApproved({ ...approved, fingerprint: "b".repeat(64) })).toBe(false);
   });
 
-  it("does not expose an approval in memory when durable persistence fails", () => {
+  it("does not expose an approval in memory when durable persistence fails", async () => {
     const root = mkdtempSync(join(tmpdir(), "ave-contribution-trust-fail-"));
     roots.push(root);
     const trustDir = join(root, "trust");
@@ -45,21 +49,21 @@ describe("PluginContributionTrustStore", () => {
     rmSync(trustDir, { recursive: true });
     writeFileSync(trustDir, "not-a-directory");
 
-    expect(() => store.approve(approved, "c".repeat(64))).toThrow();
+    await expect(store.approve(approved, "c".repeat(64))).rejects.toThrow();
     expect(store.isApproved(approved)).toBe(false);
   });
 
-  it("does not revoke an in-memory approval when durable persistence fails", () => {
+  it("does not revoke an in-memory approval when durable persistence fails", async () => {
     const root = mkdtempSync(join(tmpdir(), "ave-contribution-trust-revoke-fail-"));
     roots.push(root);
     const trustDir = join(root, "trust");
     mkdirSync(trustDir);
     const store = new PluginContributionTrustStore("hook", join(trustDir, "hooks.json"));
-    store.approve(approved, "c".repeat(64));
+    await store.approve(approved, "c".repeat(64));
     rmSync(trustDir, { recursive: true });
     writeFileSync(trustDir, "not-a-directory");
 
-    expect(() => store.revoke(approved)).toThrow();
+    await expect(store.revoke(approved)).rejects.toThrow();
     expect(store.isApproved(approved)).toBe(true);
   });
 
@@ -71,23 +75,56 @@ describe("PluginContributionTrustStore", () => {
     return path;
   }
 
-  it("loads a version-2 file with no approval digests and fills one only for the exact identity", () => {
+  it("blocks dispatch during a delayed revoke and refuses an approval superseded while staged", async () => {
+    const path = trustFile({ version: 3, kind: "hook", approvals: [] });
+    const store = new PluginContributionTrustStore("hook", path);
+    const digest = "c".repeat(64);
+    const replace = authority.replaceAveHomeAuthorityFileIfAsync;
+    const writer = vi.spyOn(authority, "replaceAveHomeAuthorityFileIfAsync");
+    const delayed = deferred<void>();
+    try {
+      await store.approve(approved, digest);
+      writer.mockImplementationOnce(async (...args) => {
+        await delayed.promise;
+        return replace(...args);
+      });
+      const revocation = store.revoke(approved);
+      expect(store.isApproved(approved)).toBe(false);
+      expect(new PluginContributionTrustStore("hook", path).isApproved(approved)).toBe(true);
+      delayed.resolve();
+      await revocation;
+      expect(new PluginContributionTrustStore("hook", path).isApproved(approved)).toBe(false);
+
+      writer.mockImplementationOnce(async (...args) => {
+        await store.revoke(approved);
+        return replace(...args);
+      });
+      await expect(store.approve(approved, digest)).rejects.toThrow("changed before trust publication");
+      expect(store.isApproved(approved)).toBe(false);
+      expect(new PluginContributionTrustStore("hook", path).isApproved(approved)).toBe(false);
+    } finally {
+      delayed.resolve();
+      writer.mockRestore();
+    }
+  });
+
+  it("loads a version-2 file with no approval digests and fills one only for the exact identity", async () => {
     const path = trustFile({ version: 2, kind: "hook", approvals: [approved] });
     const store = new PluginContributionTrustStore("hook", path);
     expect(store.record(approved)).toEqual({ ...approved, approvalDigest: null });
-    store.recordDigest({ ...approved, generationId: "2".repeat(64) }, "d".repeat(64));
+    await store.recordDigest({ ...approved, generationId: "2".repeat(64) }, "d".repeat(64));
     expect(store.record(approved)?.approvalDigest).toBeNull();
-    store.recordDigest(approved, null);
+    await store.recordDigest(approved, null);
     expect(store.record(approved)?.approvalDigest).toBeNull();
-    store.recordDigest(approved, "d".repeat(64));
+    await store.recordDigest(approved, "d".repeat(64));
     // A digest once recorded is never replaced.
-    store.recordDigest(approved, "e".repeat(64));
+    await store.recordDigest(approved, "e".repeat(64));
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 3, kind: "hook", approvals: [{ ...approved, approvalDigest: "d".repeat(64) }] });
   });
 
-  it("round-trips version 3 with its carried source, and refuses malformed records", () => {
+  it("round-trips version 3 with its carried source, and refuses malformed records", async () => {
     const path = trustFile({ version: 3, kind: "hook", approvals: [] });
-    new PluginContributionTrustStore("hook", path).approve(approved, "c".repeat(64), "9".repeat(64));
+    await new PluginContributionTrustStore("hook", path).approve(approved, "c".repeat(64), "9".repeat(64));
     expect(new PluginContributionTrustStore("hook", path).record(approved)).toEqual({ ...approved, approvalDigest: "c".repeat(64), carriedFrom: "9".repeat(64) });
 
     for (const body of [
@@ -103,7 +140,7 @@ describe("PluginContributionTrustStore", () => {
     }
   });
 
-  it("reads local admission scope from saved receipts and requires review for older unscoped receipts", () => {
+  it("reads local admission scope from saved receipts and requires review for older unscoped receipts", async () => {
     const path = trustFile({ version: 3, kind: "hook", approvals: [] });
     const digest = "c".repeat(64);
     const pluginId = "linked/local-agent-plugin/package";
@@ -114,13 +151,13 @@ describe("PluginContributionTrustStore", () => {
       localExecution: { sourceId: "linked", receiptScope: { child: "package", physicalPath: tmpdir() } },
     };
     const store = new PluginContributionTrustStore("hook", path);
-    store.approve(receipt, digest);
+    await store.approve(receipt, digest);
     const legacy = new PluginContributionTrustStore("hook", path);
     legacy.bindLocalGeneration(owner, digest);
     expect(legacy.localRecord(owner)).toBeUndefined();
     expect(legacy.record(receipt)?.approvalDigest).toBe(digest);
 
-    legacy.approveLocal(owner, digest);
+    await legacy.approveLocal(owner, digest);
     const reopened = new PluginContributionTrustStore("hook", path);
     const visited: unknown[] = [];
     reopened.reconcileLocalReceipts((item) => {
@@ -133,7 +170,7 @@ describe("PluginContributionTrustStore", () => {
     expect(new PluginContributionTrustStore("hook", path).record(receipt)).toBeUndefined();
   });
 
-  it("reconciles an explicit local revoke even after its generation binding was retired", () => {
+  it("reconciles an explicit local revoke even after its generation binding was retired", async () => {
     const path = trustFile({ version: 3, kind: "hook", approvals: [] });
     const owner = {
       ...approved, pluginId: "local-agent-plugin/package",
@@ -142,8 +179,8 @@ describe("PluginContributionTrustStore", () => {
     const sibling = { ...owner, localId: "sibling" };
     const digest = "c".repeat(64);
     const store = new PluginContributionTrustStore("hook", path);
-    store.approveLocal(owner, digest);
-    store.approveLocal(sibling, digest);
+    await store.approveLocal(owner, digest);
+    await store.approveLocal(sibling, digest);
     store.forgetLocalGeneration(owner);
     const reconcile = vi.spyOn(store, "reconcileLocalReceipts");
     store.revokeLocal(owner);
@@ -155,7 +192,7 @@ describe("PluginContributionTrustStore", () => {
     expect(reopened.localRecord(sibling)).toBeDefined();
   });
 
-  it("keeps source reconciliation evidence separate from local MCP launch approval", () => {
+  it("keeps source reconciliation evidence separate from local MCP launch approval", async () => {
     const path = trustFile({ version: 3, kind: "mcpServer", approvals: [] });
     const owner = {
       ...approved, pluginId: "local-agent-plugin/package",
@@ -164,7 +201,7 @@ describe("PluginContributionTrustStore", () => {
     const launchDigest = "c".repeat(64);
     const declarationDigest = "d".repeat(64);
     const store = new PluginContributionTrustStore("mcpServer", path);
-    store.approveLocal(owner, launchDigest, declarationDigest);
+    await store.approveLocal(owner, launchDigest, declarationDigest);
 
     const reopened = new PluginContributionTrustStore("mcpServer", path);
     reopened.reconcileLocalReceipts(receipt => receipt.declarationDigest === declarationDigest);

@@ -19,7 +19,8 @@ vi.mock("../../shared/tool-timeout-policy.js", async original => {
   const actual = await original<typeof import("../../shared/tool-timeout-policy.js")>();
   return { ...actual, TOOL_TIMEOUT_POLICY: { ...actual.TOOL_TIMEOUT_POLICY, windowsPathKindQueryMs: 300 } };
 });
-import { isWindowsPathKindHelperUnavailable, queryDosDevice, queryWindowsDocumentsDirectory, queryWindowsSystemDirectory, resolveWindowsPathKindHelper, windowsSystemDirectorySpawnOptions } from "../windows-paths/path-kind-launcher.js";
+import * as locked from "../../../scripts/lib/windows-locked-executable.mjs";
+import { _releaseWindowsHelperPinsForTest, withWindowsPathKindHelper, withWindowsPathKindHelperAsync, isWindowsPathKindHelperUnavailable, queryDosDevice, queryWindowsDocumentsDirectory, queryWindowsSystemDirectory, resolveWindowsPathKindHelper, windowsSystemDirectorySpawnOptions } from "../windows-paths/path-kind-launcher.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { configureHostResources } from "../host-resources.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -71,6 +72,33 @@ describe("Windows folder classifier launcher", () => {
 
   it("resolves the packaged asset under the host resources", () => {
     expect(resolveWindowsPathKindHelper()).toBe(join("/trusted/resources", "windows-path-kind", "x64", "ave-path-kind.exe"));
+  });
+
+  it("holds a fresh overlapping drive lock only for its own request and rejects a changed image", async () => {
+    const image = helperImage("verified");
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(image));
+    mocks.readFileSync.mockReturnValue(image);
+    const lock = vi.spyOn(locked, "lockWindowsExecutable");
+    const done = deferred<void>();
+    const signal = new AbortController().signal;
+    try {
+      withWindowsPathKindHelper(() => {});
+      const task = withWindowsPathKindHelperAsync(() => done.promise, signal, undefined, "overlap-idle");
+      const held = lock.mock.results[1]?.value;
+      expect(held.close).not.toHaveBeenCalled();
+      expect(mocks.lockWindowsExecutableAsync).not.toHaveBeenCalled();
+      done.resolve();
+      await task;
+      expect(held.close).toHaveBeenCalledOnce();
+      mocks.readFileSync.mockReturnValue(helperImage("changed"));
+      const launch = vi.fn();
+      await expect(withWindowsPathKindHelperAsync(launch, signal, undefined, "overlap-idle")).rejects.toSatisfy(isWindowsPathKindHelperUnavailable);
+      expect(launch).not.toHaveBeenCalled();
+      expect(lock.mock.results[2]?.value.close).toHaveBeenCalledOnce();
+    } finally {
+      _releaseWindowsHelperPinsForTest();
+      lock.mockRestore();
+    }
   });
 
   it("refuses changed checkout bytes before any drive, Documents or system directory spawn", async () => {

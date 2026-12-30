@@ -19,10 +19,10 @@ const BINDING = Object.freeze({
 });
 
 describe("TailnetPairedShareAuthorizer", () => {
-  it("creates a stable opaque actor id from an encrypted-store secret", () => {
+  it("creates a stable opaque actor id from an encrypted-store secret", async () => {
     const secrets = new MemorySecretStore();
-    const first = ensureTailnetPairedShareActorSecret(secrets);
-    const second = ensureTailnetPairedShareActorSecret(secrets);
+    const first = await ensureTailnetPairedShareActorSecret(secrets);
+    const second = await ensureTailnetPairedShareActorSecret(secrets);
     expect(first).toBe(second);
     expect(secrets.read(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, 128)).toBe(first);
 
@@ -97,11 +97,11 @@ describe("TailnetPairedShareAuthorizer", () => {
     expect(authorizer.authorize("owner@example.test", "conversation-a", "observe", await authorizer.probeOwnerIdentity())).toBeNull();
   });
 
-  it("rejects a corrupted persisted actor secret rather than silently rotating it", () => {
+  it("rejects a corrupted persisted actor secret rather than silently rotating it", async () => {
     const secrets = new MemorySecretStore();
     secrets.write(TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME, "short");
-    expect(() => ensureTailnetPairedShareActorSecret(secrets))
-      .toThrow("tailnet-paired-share-actor-secret-invalid");
+    await expect(ensureTailnetPairedShareActorSecret(secrets))
+      .rejects.toThrow("tailnet-paired-share-actor-secret-invalid");
   });
 });
 

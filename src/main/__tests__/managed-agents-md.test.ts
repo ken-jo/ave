@@ -108,7 +108,7 @@ describe("managed home instructions", () => {
     writeFileSync(path, current);
     const before = statSync(path, { bigint: true });
     const create = vi.spyOn(authority, "createAveHomeAuthorityFileIf");
-    const replace = vi.spyOn(authority, "replaceAveHomeAuthorityFileIf");
+    const replace = vi.spyOn(authority, "replaceAveHomeAuthorityFileIfAsync");
     await seedAveHomeDocs();
     expect(create).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
@@ -169,9 +169,9 @@ describe("managed home instructions", () => {
 
   it("refuses the final publication after a competing write", async () => {
     writeFileSync(path, "Original user text.\n");
-    const replace = authority.replaceAveHomeAuthorityFileIf;
+    const replace = authority.replaceAveHomeAuthorityFileIfAsync;
     const replacement = "Competing user text.\n";
-    vi.spyOn(authority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce(
+    vi.spyOn(authority, "replaceAveHomeAuthorityFileIfAsync").mockImplementationOnce(
       (file, content, precondition, mode) => replace(file, content, precondition, mode, () => {
         writeFileSync(path, replacement);
       }),
@@ -217,8 +217,8 @@ describe("managed home instructions", () => {
   it("keeps the original and drops the candidate when the post-flush hook fails", async () => {
     const original = "User instructions.\n";
     writeFileSync(path, original);
-    const replace = authority.replaceAveHomeAuthorityFileIf;
-    vi.spyOn(authority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce(
+    const replace = authority.replaceAveHomeAuthorityFileIfAsync;
+    vi.spyOn(authority, "replaceAveHomeAuthorityFileIfAsync").mockImplementationOnce(
       (name, text, precondition, mode) => replace(name, text, precondition, mode, () => {
         throw new Error("Injected staging failure");
       }),
@@ -231,10 +231,10 @@ describe("managed home instructions", () => {
   it("maps a tagged directory-sync error to a durability warning after replacement", async () => {
     const original = "User instructions.\n";
     writeFileSync(path, original);
-    const replace = authority.replaceAveHomeAuthorityFileIf;
-    vi.spyOn(authority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce(
-      (name, text, precondition, mode) => {
-        replace(name, text, precondition, mode);
+    const replace = authority.replaceAveHomeAuthorityFileIfAsync;
+    vi.spyOn(authority, "replaceAveHomeAuthorityFileIfAsync").mockImplementationOnce(
+      async (name, text, precondition, mode) => {
+        await replace(name, text, precondition, mode);
         throw committedDirectorySyncError(new Error("Injected directory sync failure"));
       },
     );

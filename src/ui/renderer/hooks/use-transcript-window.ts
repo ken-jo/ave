@@ -63,13 +63,12 @@ const PAINTED_AHEAD = 300;
 
 // The browser draws a scroll before any script hears of it, so a long step can show space where no row is mounted or painted
 // yet. The rows follow such a step only as far as they are painted, and stick there until the next layout.
-function stick(root: HTMLElement) {
+function stick(root: HTMLElement, ahead: number) {
   const rows = root.querySelector<HTMLElement>("[data-window-rows]");
   if (!rows) return;
   const view = root.getBoundingClientRect();
   const { top, bottom, height } = rows.getBoundingClientRect();
   const shift = stuck(root);
-  const ahead = PAINTED_AHEAD / (root.ownerDocument.defaultView?.devicePixelRatio || 1);
   const inset = (gap: number) => `${Math.min(0, Math.max(view.height - height, gap - ahead))}px`;
   rows.style.top = inset(top - shift - view.top);
   rows.style.bottom = inset(view.bottom - bottom + shift);
@@ -109,7 +108,7 @@ function windowState() {
     copy: (_part?: [first: number, end?: number]) => ({ text: "", html: "" }),
     reveal: undefined as number | undefined,
     notice: undefined as TransferResult | undefined,
-    origin: 0, top: 0, height: 800, lead: 0, pinned: true, layout: "", dragging: false,
+    origin: 0, top: 0, height: 800, lead: 0, ahead: PAINTED_AHEAD, pinned: true, layout: "", dragging: false,
     page: undefined as Direction | undefined,
     anchor: undefined as Anchor | undefined, target: undefined as number | undefined,
     frame: 0, restoring: true, locked: false,
@@ -118,8 +117,14 @@ function windowState() {
   };
 }
 
-function rangeOf(state: ReturnType<typeof windowState>, count: number, keep?: number) {
-  const range = state.heights.range(state.pinned ? state.heights.top(count) : state.top, state.height, state.origin, state.lead, keep);
+function rangeOf(state: ReturnType<typeof windowState>, count: number) {
+  // The find bar can push a visible anchor outside the estimated paint margin.
+  // Rendering and the layout check must agree on keeping that same row.
+  const keep = state.pinned ? undefined : state.anchor?.index;
+  // A targeted jump needs the original full measurement window to place an
+  // unmeasured row that may itself be several viewports tall.
+  const margin = state.target !== undefined || state.lead ? state.height : state.ahead;
+  const range = state.heights.range(state.pinned ? state.heights.top(count) : state.top, state.height, state.origin, state.lead, keep, margin);
   const span = count <= WHOLE_TURNS ? { first: 0, last: count } : state.span;
   if (!span) return { ...range, held: false };
   const first = Math.min(range.first, span.first);
@@ -167,13 +172,19 @@ export function useTranscriptWindow(
     if (state.page && turns !== state.turns) {
       // An oversized page can leave no shared row. Open its edge next to the page just left.
       if (!state.anchor) {
-        state.pinned = state.page === "earlier";
-        // A jump can reach the later edge before its rows mount. Keep the old
-        // boundary in view if it survived, without pinning the newly loaded end.
-        const edge = state.page === "later" ? state.turns.at(-1)?.entries[0] : undefined;
-        const shared = edge && edge.kind !== "session_resume"
-          ? turns.findLastIndex(turn => turn.entries[0] === edge) : -1;
-        state.top = shared < 0 ? 0 : Math.max(0, state.heights.top(shared + 1) - state.height);
+        // A jump may beat the frame mounting the requested edge. Anchor on the
+        // first surviving message, never the resume divider shared by all pages.
+        const earlier = state.page === "earlier";
+        const edge = earlier
+          ? state.turns.find(turn => turn.entries[0] && turn.entries[0].kind !== "session_resume")
+          : state.turns.at(-1);
+        const entry = edge?.entries[0];
+        const shared = entry && entry.kind !== "session_resume"
+          ? turns.findLastIndex(turn => turn.entries[0] === entry) : -1;
+        state.pinned = earlier && shared < 0;
+        state.top = shared < 0 ? 0 : earlier
+          ? state.heights.top(shared)
+          : Math.max(0, state.heights.top(shared + 1) - state.height);
       }
       state.page = undefined;
     }
@@ -186,7 +197,7 @@ export function useTranscriptWindow(
   const enabled = state?.snapshot.supported;
   const range = enabled && state
     ? ((state.locked || hidden) && state.previous && state.previous.end <= turns.length ? state.previous
-      : rangeOf(state, turns.length, state.pinned ? undefined : state.anchor?.index))
+      : rangeOf(state, turns.length))
     : undefined;
 
   useLayoutEffect(() => {
@@ -256,11 +267,12 @@ export function useTranscriptWindow(
       const held = state.anchor && { ...state.anchor, y: state.anchor.y - delta, top: root.scrollTop };
       state.anchor = state.top <= 0 && state.previous?.first !== 0 ? undefined : capture(root, state.turns)
         ?? (held && !state.dragging && Math.abs(held.y) <= HOLD_VIEWS * state.height ? held : undefined);
-      state.lead = Math.sign(delta) * Math.min(2, Math.floor(34 * Math.abs(delta) / Math.max(1, now - time) / state.height));
+      const travel = 34 * Math.abs(delta) / Math.max(1, now - time);
+      state.lead = travel <= state.ahead ? 0 : Math.sign(delta) * Math.min(3, Math.ceil(travel / state.height));
       time = now;
       if (!revealed && !state.dragging && !state.selection.dragging && state.previous && !state.frame) {
         const next = rangeOf(state, state.turns.length);
-        if (next.first === state.previous.first && next.end === state.previous.end && next.base === state.origin) return stick(root);
+        if (next.first === state.previous.first && next.end === state.previous.end && next.base === state.origin) return stick(root, state.ahead);
       }
       frame();
     };
@@ -312,8 +324,14 @@ export function useTranscriptWindow(
       state.locked = event.type === "compositionstart" || event.type === "dragstart";
       frame();
     };
+    const settled = () => {
+      if (!state.lead || state.dragging || state.locked || state.selection.dragging || root.contains(root.ownerDocument.activeElement)) return;
+      state.lead = 0;
+      frame();
+    };
     const container = root.parentElement;
     root.addEventListener("scroll", scroll, { passive: true });
+    root.addEventListener("scrollend", settled);
     for (const name of ["keydown", "wheel", "pointerdown"]) win.addEventListener(name, key, { passive: true });
     container?.addEventListener("pointerdown", drag, true);
     win.addEventListener("pointerup", drag);
@@ -331,6 +349,7 @@ export function useTranscriptWindow(
       column?.removeAttribute("aria-live");
       root.style.overflowAnchor = old;
       root.removeEventListener("scroll", scroll);
+      root.removeEventListener("scrollend", settled);
       for (const name of ["keydown", "wheel", "pointerdown"]) win.removeEventListener(name, key);
       container?.removeEventListener("pointerdown", drag, true);
       win.removeEventListener("pointerup", drag);
@@ -352,6 +371,7 @@ export function useTranscriptWindow(
     const win = root.ownerDocument.defaultView;
     if (!win) return;
     const css = win.getComputedStyle(column);
+    state.ahead = PAINTED_AHEAD / (win.devicePixelRatio || 1);
     const layout = [style, column.clientWidth, css.font, css.lineHeight, win.devicePixelRatio, win.visualViewport?.scale].join(":");
     if (layout !== state.layout) {
       state.layout = layout;
@@ -424,7 +444,7 @@ export function useTranscriptWindow(
     // A long step leaves its line far outside the view. The next range would drop that row and a redraw would mount it again.
     state.anchor = held?.line && Math.abs(held.y) < state.height ? { ...held, top: root.scrollTop }
       : capture(root, turns, 0, rows, root.scrollTop - top, !state.pinned) ?? (held && { ...held, top: root.scrollTop });
-    if (range.first > 0 || range.end < turns.length) stick(root);
+    if (range.first > 0 || range.end < turns.length) stick(root, state.ahead);
     // Rows that a scroll mounts are not news. Rows that arrive while the end is in view are.
     state.live = state.pinned && ((state.live && !grown) || turns !== state.shown);
     state.shown = turns;

@@ -219,15 +219,15 @@ async function editConversationRow(
 }
 
 /** A pinned conversation is a session-level star (`messageIndex: -1`), the same record the sidebar's Pin writes. */
-function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): RouteResult {
+async function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): Promise<RouteResult> {
   const refused = sidebarConversation(ipc, id);
   if (refused) return refused;
   const store = ipc.starredStore;
   if (!store) return { ok: false, error: "unavailable" };
   if (pinned) {
-    store.add({ sessionId: id, messageIndex: -1, role: "session", text: sessionStarText(id, ipc.memoryManager.sessions.loadSessionMetadata(id)?.title) });
+    await store.add({ sessionId: id, messageIndex: -1, role: "session", text: sessionStarText(id, ipc.memoryManager.sessions.loadSessionMetadata(id)?.title) });
   } else {
-    store.removeBySessionAndIndex(id, -1);
+    await store.removeBySessionAndIndex(id, -1);
   }
   sessionsChanged(ipc);
   return { ok: true, target: { sessionId: permissionLogId(id, "session") }, data: { id, pinned } };

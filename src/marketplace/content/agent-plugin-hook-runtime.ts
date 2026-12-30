@@ -78,7 +78,7 @@ export class AgentPluginHookRuntime {
       const projection = current?.projections.find(({ owner }) => owner.localId === localId);
       if (!current || !projection?.owner.localExecution) throw new Error("Local hook is unavailable");
       const trust = await this.trustStore();
-      trust.revoke(projection);
+      await trust.revoke(projection);
       this.manager.publishPluginGeneration(current.projections, trust);
     });
   }
@@ -201,12 +201,12 @@ export class AgentPluginHookRuntime {
     const projections = await this.projections(item, activationId);
     const trust = await this.trustStore();
     // Bind legacy approvals to the exact running generation bytes.
-    for (const projection of projections) trust.recordDigest(projection);
+    for (const projection of projections) await trust.recordDigest(projection);
     const newlyApproved = projections.filter((projection, index) => selected.has(index) && !trust.isApproved(projection));
     try {
-      for (const projection of newlyApproved) trust.approve(projection);
+      for (const projection of newlyApproved) await trust.approve(projection);
       // Carry approval only when the active generation has identical hook bytes.
-      const carried = this.options.local ? [] : carryApprovals(trust, old?.projections ?? [], projections);
+      const carried = this.options.local ? [] : await carryApprovals(trust, old?.projections ?? [], projections);
       for (const { to } of carried) newlyApproved.push(to);
       const publication = this.manager.preparePluginGeneration(projections, trust,
         { pluginId: `${this.ownerPrefix}${item.name}`, generationId: activationId });
@@ -225,7 +225,7 @@ export class AgentPluginHookRuntime {
       if (old) this.active.set(item.name, old);
       else this.active.delete(item.name);
       for (const projection of newlyApproved) {
-        try { trust.rollbackApproval(projection); }
+        try { await trust.rollbackApproval(projection); }
         catch (rollbackError) {
           if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw rollbackError;
         }
@@ -235,7 +235,7 @@ export class AgentPluginHookRuntime {
     return {
       rollback: async () => {
         await this.removeOne(item.name);
-        for (const projection of newlyApproved) trust.rollbackApproval(projection);
+        for (const projection of newlyApproved) await trust.rollbackApproval(projection);
         if (old) await this.restore(old);
       },
       retired: old ? this.waitForDrain(old) : Promise.resolve(),

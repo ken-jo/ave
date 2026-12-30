@@ -20,8 +20,8 @@ export function createHookTrustValidator(options: {
       if (!current) return false;
       if (current.sha256 !== options.expectedSha256
         || options.fileName === HOOKS_CONFIG_FILENAME && discovered.config.errors.length > 0) {
-        try { disableHook(current, options.disabledDir ?? join(options.hooksDir, ".disabled"), "system-quarantine"); }
-        catch { /* A refused quarantine still denies execution. */ }
+        // Deny immediately, including while the quarantine cause is pending.
+        void disableHook(current, options.disabledDir ?? join(options.hooksDir, ".disabled"), "system-quarantine").catch(() => undefined);
         return false;
       }
       return true;

@@ -71,10 +71,10 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
     await cleanupTmpDir(root);
   });
 
-  it("selects the base with a fixed bootstrap and keeps payload arguments separate", () => {
+  it("selects the base with a fixed bootstrap and keeps payload arguments separate", async () => {
     const worker = { workerId: "indexer", control: "stdio-control-v1", command: launcher,
       args: [script, "one two", "--flag"], allowReadPaths: [dirname(script)] } as const;
-    const bootstrapPath = prepareManagedPythonBootstrap(image);
+    const bootstrapPath = await prepareManagedPythonBootstrap(image);
     const assertCurrent = () => assertManagedPythonBootstrap(image);
     const sitePackages = join(dirname(dirname(launcher)), "Lib", "site-packages");
     const binding = { launcher, image, sitePackages, assertCurrent };
@@ -103,8 +103,8 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
     expect(selectManagedPythonWorker(ordinary)).toBe(ordinary);
   });
 
-  it("installs the event proactor before loading any managed worker payload", () => {
-    const path = prepareManagedPythonBootstrap(image);
+  it("installs the event proactor before loading any managed worker payload", async () => {
+    const path = await prepareManagedPythonBootstrap(image);
     const binding = { image, launcher, sitePackages: dirname(launcher), assertCurrent: () => assertManagedPythonBootstrap(image) };
     const worker = { workerId: "fixture", control: "stdio-control-v1", command: launcher,
       args: [script], allowReadPaths: [dirname(script)] } as const;
@@ -136,7 +136,7 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
     const build = join(source, "python", selection.build);
     if (!source || !existsSync(join(build, "python.exe"))) throw new Error(`AVE_TEST_MXC_MANAGED_PYTHON_ENV has no pinned interpreter: ${build}`);
     await cp(build, dirname(image), { recursive: true });
-    const path = prepareManagedPythonBootstrap(image);
+    const path = await prepareManagedPythonBootstrap(image);
     writeFileSync(script, payload);
     const effective = selectManagedPythonWorker({
       workerId: "interpreter", control: "stdio-control-v1", command: launcher,
@@ -427,7 +427,7 @@ finally:
   it("fails before the payload when the verified bootstrap is replaced or removed", async (context) => {
     const runPython = await pinnedInterpreter(context, 'print("payload ran", flush=True)');
     if (!runPython) return;
-    const path = prepareManagedPythonBootstrap(image);
+    const path = await prepareManagedPythonBootstrap(image);
     const original = readFileSync(path);
     const substitute = Buffer.from('print("substitute ran", flush=True)\n');
     const changed = Buffer.alloc(original.length, 0x20);
@@ -444,8 +444,8 @@ finally:
     }
   });
 
-  it("allows an AppContainer read ACE and refuses an extra writer even with matching bytes", () => {
-    const path = prepareManagedPythonBootstrap(image);
+  it("allows an AppContainer read ACE and refuses an extra writer even with matching bytes", async () => {
+    const path = await prepareManagedPythonBootstrap(image);
     const contents = readFileSync(path);
     const addGrant = (sid: string, rights: string) => {
       const script = "$ErrorActionPreference='Stop'; "
@@ -460,14 +460,14 @@ finally:
     };
     addGrant("S-1-15-2-1", "ReadAndExecute"); // All Application Packages
     expect(() => assertManagedPythonBootstrap(image)).not.toThrow();
-    expect(prepareManagedPythonBootstrap(image)).toBe(path);
+    expect(await prepareManagedPythonBootstrap(image)).toBe(path);
     const cleanDacl = windowsPathFacts.readWindowsDacls([path])[0]?.dacl;
     if (!cleanDacl) throw new Error("Expected a readable fixture DACL");
 
     addGrant("S-1-1-0", "WriteData"); // Everyone
     const unverified = expect.objectContaining({ code: "managed-python-unverified", reason: expect.stringContaining("untrusted writer") });
     expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
-    expect(() => prepareManagedPythonBootstrap(image)).toThrow(unverified);
+    await expect(prepareManagedPythonBootstrap(image)).rejects.toThrow(unverified);
     expect(readFileSync(path)).toEqual(contents);
 
     // Report the earlier clean DACL with fresh path metadata so the retained handle decides admission.
@@ -482,14 +482,14 @@ finally:
     }
   });
 
-  it.each([true, false])("verifies a competing publisher after a create-only collision (valid=%s)", (valid) => {
+  it.each([true, false])("verifies a competing publisher after a create-only collision (valid=%s)", async (valid) => {
     const path = managedPythonBootstrapPath(image);
     expect(existsSync(path)).toBe(false);
     const create = aveHomeAuthority.createAveHomeAuthorityFileIf;
     let winner: { contents: string; ino: bigint; mtimeNs: bigint } | undefined;
     const publisher = vi.spyOn(aveHomeAuthority, "createAveHomeAuthorityFileIf")
-      .mockImplementationOnce((destination, source, precondition) => {
-        const result = create(destination, source, () => {
+      .mockImplementationOnce(async (destination, source, precondition) => {
+        const result = await create(destination, source, () => {
           const allowed = precondition();
           expect(allowed).toBe(true);
           expect(existsSync(path)).toBe(false);
@@ -503,8 +503,8 @@ finally:
         return result;
       });
     try {
-      if (valid) expect(prepareManagedPythonBootstrap(image)).toBe(path);
-      else expect(() => prepareManagedPythonBootstrap(image)).toThrow(expect.objectContaining({
+      if (valid) expect(await prepareManagedPythonBootstrap(image)).toBe(path);
+      else await expect(prepareManagedPythonBootstrap(image)).rejects.toThrow(expect.objectContaining({
         code: "managed-python-unverified", reason: "self-pipe bootstrap digest mismatch",
       }));
       expect(publisher).toHaveBeenCalledTimes(1);
@@ -516,15 +516,15 @@ finally:
     }
   });
 
-  it("refuses a bootstrap with a leaf or ancestor reparse point even when the target has matching bytes", () => {
-    const path = prepareManagedPythonBootstrap(image);
+  it("refuses a bootstrap with a leaf or ancestor reparse point even when the target has matching bytes", async () => {
+    const path = await prepareManagedPythonBootstrap(image);
     const pythonDir = dirname(path);
     const realPythonDir = join(dirname(pythonDir), "ordinary-python");
     renameSync(pythonDir, realPythonDir);
     symlinkSync(realPythonDir, pythonDir, "junction");
     const unverified = expect.objectContaining({ code: "managed-python-unverified", reason: expect.any(String) });
     expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
-    expect(() => prepareManagedPythonBootstrap(image)).toThrow(unverified);
+    await expect(prepareManagedPythonBootstrap(image)).rejects.toThrow(unverified);
     unlinkSync(pythonDir);
     renameSync(realPythonDir, pythonDir);
 
@@ -533,7 +533,7 @@ finally:
     if (canCreateSymlinks()) symlinkSync(target, path, "file");
     else symlinkSync(pythonDir, path, "junction");
     expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
-    expect(() => prepareManagedPythonBootstrap(image)).toThrow(unverified);
+    await expect(prepareManagedPythonBootstrap(image)).rejects.toThrow(unverified);
   });
 
   it("requires a parsed marker matching the selected build and full lock digest", () => {

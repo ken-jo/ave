@@ -360,7 +360,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         record.pluginId,
         record.generationId,
       );
-      this.retirementJournal.complete(record.pluginId, record.generationId);
+      await this.retirementJournal.complete(record.pluginId, record.generationId);
     }
     const cacheEntries = await readdir(this.deps.receiptCacheRoot, { withFileTypes: true }).catch((error) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -460,8 +460,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       if (!projection) throw new Error(`plugin Hook '${pluginId}:${localId}' is not active`);
       if (approve) assertReviewedBinding(pluginId, localId, projection, binding);
       const wasApproved = this.hookTrust.isApproved(projection);
-      if (approve) this.hookTrust.approve(projection);
-      else this.hookTrust.revoke(projection);
+      if (approve) await this.hookTrust.approve(projection);
+      else await this.hookTrust.revoke(projection);
       try {
         const preparedHooks = this.deps.hookManager.preparePluginGeneration(
           generation.state.hooks,
@@ -475,8 +475,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
           () => preparedHooks.publish(),
         );
       } catch (error) {
-        if (wasApproved) this.hookTrust.approve(projection);
-        else this.hookTrust.revoke(projection);
+        if (wasApproved) await this.hookTrust.approve(projection);
+        else await this.hookTrust.revoke(projection);
         throw error;
       }
     });
@@ -490,14 +490,14 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       if (!projection) throw new Error(`plugin MCP '${pluginId}:${localId}' is not active`);
       if (approve) assertReviewedBinding(pluginId, localId, projection, binding);
       const wasApproved = this.mcpTrust.isApproved(projection);
-      if (approve) this.mcpTrust.approve(projection);
-      else this.mcpTrust.revoke(projection);
-      await this.republishMcpLocked(pluginId, generation, () => {
-        if (wasApproved) this.mcpTrust.approve(projection);
-        else this.mcpTrust.revoke(projection);
+      if (approve) await this.mcpTrust.approve(projection);
+      else await this.mcpTrust.revoke(projection);
+      await this.republishMcpLocked(pluginId, generation, async () => {
+        if (wasApproved) await this.mcpTrust.approve(projection);
+        else await this.mcpTrust.revoke(projection);
       });
       // An update leaves the reviewed scope on the older version's record, which revoke() does not touch.
-      if (!approve) this.mcpTrust.clearAccess(pluginId, localId);
+      if (!approve) await this.mcpTrust.clearAccess(pluginId, localId);
     });
   }
 
@@ -505,7 +505,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
   private async republishMcpLocked(
     pluginId: string,
     generation: ActivePluginGeneration<HostPluginGenerationState>,
-    rollback?: () => void,
+    rollback?: () => void | Promise<void>,
   ): Promise<void> {
     let prepared: PreparedBundledMcpGeneration | undefined;
     try {
@@ -524,7 +524,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       );
     } catch (error) {
       if (prepared?.published) {
-        this.recordPostCommitFault(
+        await this.recordPostCommitFault(
           pluginId,
           generation.generationId,
           "mcp-publication",
@@ -533,7 +533,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         this.trackPublishedMcpRetirement(pluginId, generation.generationId, prepared);
         return;
       }
-      rollback?.();
+      await rollback?.();
       if (prepared) await this.deps.mcpManager.discardBundledGeneration(prepared);
       throw error;
     }
@@ -563,11 +563,11 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
   }
 
   /** Approve only the candidate components whose digests match the install consent. */
-  private approveConsented(
+  private async approveConsented(
     pluginId: string,
     candidate: ActivePluginGeneration<HostPluginGenerationState>,
-    provisional: Array<() => void>,
-  ): void {
+    provisional: Array<() => Promise<void>>,
+  ): Promise<void> {
     for (const consent of this.pendingConsents.get(pluginId) ?? []) {
       const trust = consent.kind === "hook" ? this.hookTrust : this.mcpTrust;
       const projections: readonly (PreparedPluginHookProjection | PreparedPluginMcpProjection)[] =
@@ -577,7 +577,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         throw new Error(`plugin '${pluginId}' component consent does not match the installed ${consent.kind} ${consent.localId}`);
       }
       if (trust.isApproved(projection as never)) continue;
-      trust.approve(projection as never);
+      await trust.approve(projection as never, undefined, () => this.pendingConsents.get(pluginId)?.includes(consent) === true);
       provisional.push(() => trust.revoke(projection as never));
     }
   }
@@ -720,18 +720,18 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     const removePayload = () => localCapture?.release()
       ?? removeRetainedPluginGeneration(this.deps.receiptCacheRoot, pluginId, generationId);
     // Revoke preparation-written approvals if the candidate never publishes.
-    const provisional: Array<() => void> = [];
-    const revokeProvisional = (cleanupErrors: unknown[]) => {
+    const provisional: Array<() => Promise<void>> = [];
+    const revokeProvisional = async (cleanupErrors: unknown[]) => {
       for (const revoke of provisional.splice(0).reverse()) {
         try {
-          revoke();
+          await revoke();
         } catch (cleanupError) {
           cleanupErrors.push(cleanupError);
         }
       }
     };
-    let carriedHooks: ReturnType<typeof carryApprovals<PreparedPluginHookProjection>> = [];
-    let carriedMcp: ReturnType<typeof carryApprovals<PreparedPluginMcpProjection>> = [];
+    let carriedHooks: Awaited<ReturnType<typeof carryApprovals<PreparedPluginHookProjection>>> = [];
+    let carriedMcp: Awaited<ReturnType<typeof carryApprovals<PreparedPluginMcpProjection>>> = [];
     const prepared = await (async () => {
       let candidate:
         | ActivePluginGeneration<HostPluginGenerationState>
@@ -778,16 +778,16 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         };
         const prepared = candidate;
         // Backfill legacy approval digests only from the exact running generation bytes.
-        for (const projection of prepared.state.hooks) this.hookTrust.recordDigest(projection);
-        for (const projection of prepared.state.mcpServers) this.mcpTrust.recordDigest(projection);
+        for (const projection of prepared.state.hooks) await this.hookTrust.recordDigest(projection);
+        for (const projection of prepared.state.mcpServers) await this.mcpTrust.recordDigest(projection);
         // Carry approval only when component coverage is unchanged.
         if (approvalSource && approvalSource.artifactGenerationId !== prepared.artifactGenerationId) {
-          carriedHooks = carryApprovals(this.hookTrust, approvalSource.state.hooks, prepared.state.hooks);
+          carriedHooks = await carryApprovals(this.hookTrust, approvalSource.state.hooks, prepared.state.hooks);
           for (const { to } of carriedHooks) provisional.push(() => this.hookTrust.revoke(to));
-          carriedMcp = carryApprovals(this.mcpTrust, approvalSource.state.mcpServers, prepared.state.mcpServers);
+          carriedMcp = await carryApprovals(this.mcpTrust, approvalSource.state.mcpServers, prepared.state.mcpServers);
           for (const { to } of carriedMcp) provisional.push(() => this.mcpTrust.revoke(to));
         }
-        this.approveConsented(pluginId, prepared, provisional);
+        await this.approveConsented(pluginId, prepared, provisional);
         extensionRoutineTemplates(candidate);
         candidate.state.runtime.hostEffects?.bindGeneration(
           this,
@@ -826,7 +826,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         };
       } catch (error) {
         const cleanupErrors: unknown[] = [];
-        revokeProvisional(cleanupErrors);
+        await revokeProvisional(cleanupErrors);
         try {
           candidate?.state.runtime.hostEffects?.discard();
         } catch (cleanupError) {
@@ -910,7 +910,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
             ),
           });
           const committedError = error.withCommitted(committed);
-          this.recordPostCommitFault(
+          await this.recordPostCommitFault(
             pluginId,
             candidate.generationId,
             "runtime-post-publish",
@@ -923,7 +923,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
           published.markDispatchUnavailable(error);
           this.trackRetirement(published.retired);
         }
-        this.recordPostCommitFault(
+        await this.recordPostCommitFault(
           pluginId,
           candidate.generationId,
           "runtime-post-publish",
@@ -932,7 +932,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         throw error;
       }
       const cleanupErrors: unknown[] = [];
-      revokeProvisional(cleanupErrors);
+      await revokeProvisional(cleanupErrors);
       try {
         candidate.state.runtime.hostEffects?.discard();
       } catch (cleanupError) {
@@ -981,7 +981,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         } catch (error) {
           dispatchReady = false;
           published.markDispatchUnavailable(error);
-          this.recordPostCommitFault(
+          await this.recordPostCommitFault(
             pluginId,
             candidate.generationId,
             "runtime-post-publish",
@@ -1006,14 +1006,14 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
           if (stoppedByShutdown()) return;
           dispatchReady = false;
           published.markDispatchUnavailable(error);
-          this.recordPostCommitFault(pluginId, candidate.generationId, "runtime-post-publish", error);
+          await this.recordPostCommitFault(pluginId, candidate.generationId, "runtime-post-publish", error);
         }
       }
       if (stoppedByShutdown()) return;
       try {
         this.deps.loopbackManager.postPublishGeneration(preparedLoopback);
       } catch (error) {
-        this.recordPostCommitFault(pluginId, candidate.generationId, "loopback-post-publish", error);
+        await this.recordPostCommitFault(pluginId, candidate.generationId, "loopback-post-publish", error);
       }
       try {
         // Provider connection failures already have typed degraded records; this catch records internal publication faults.
@@ -1021,14 +1021,14 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       } catch (error) {
         // Refusal after admission closes is shutdown, not an internal fault.
         if (stoppedByShutdown()) return;
-        this.recordPostCommitFault(pluginId, candidate.generationId, "mcp-publication", error);
+        await this.recordPostCommitFault(pluginId, candidate.generationId, "mcp-publication", error);
       }
       if (dispatchReady) {
         try {
           await published.markDispatchReady();
         } catch (error) {
           published.markDispatchUnavailable(error);
-          this.recordPostCommitFault(pluginId, candidate.generationId, "runtime-post-publish", error);
+          await this.recordPostCommitFault(pluginId, candidate.generationId, "runtime-post-publish", error);
         }
       }
     };
@@ -1119,7 +1119,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
           ),
         });
         const committedError = error.withCommitted(committed);
-        this.recordPostCommitFault(
+        await this.recordPostCommitFault(
           pluginId,
           active.generationId,
           "runtime-post-publish",
@@ -1179,7 +1179,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
   }
 
   private async retire(generation: ActivePluginGeneration<HostPluginGenerationState>, finalAttempt: boolean): Promise<void> {
-    this.retirementJournal.record(generation.pluginId, generation.generationId);
+    await this.retirementJournal.record(generation.pluginId, generation.generationId);
     const progressKey = `${generation.pluginId}\0${generation.generationId}`;
     const completed = this.retirementProgress.get(progressKey) ?? new Set<RetirementPhase>();
     this.retirementProgress.set(progressKey, completed);
@@ -1193,7 +1193,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         await operation();
         // Checkpoint memory before journal writes so a failed journal cannot repeat non-idempotent stop phases.
         completed.add(phase);
-        this.retirementJournal.completePhase(
+        await this.retirementJournal.completePhase(
           generation.pluginId,
           generation.generationId,
           phase,
@@ -1232,7 +1232,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     }
     if (errors.length > 0) {
       const aggregate = new AggregateError(errors, `plugin '${generation.pluginId}' generation retirement failed`);
-      this.retirementJournal.record(generation.pluginId, generation.generationId, aggregate);
+      await this.retirementJournal.record(generation.pluginId, generation.generationId, aggregate);
       throw aggregate;
     }
     await runPhase("payload", () =>
@@ -1241,26 +1241,24 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         generation.pluginId,
         generation.generationId,
       ));
-    await runPhase("health", () => {
-      this.healthJournal.clearGeneration(generation.pluginId, generation.generationId);
-    });
+    await runPhase("health", () => this.healthJournal.clearGeneration(generation.pluginId, generation.generationId));
     if (errors.length > 0) {
       const aggregate = new AggregateError(errors, `plugin '${generation.pluginId}' generation retirement failed`);
-      this.retirementJournal.record(generation.pluginId, generation.generationId, aggregate);
+      await this.retirementJournal.record(generation.pluginId, generation.generationId, aggregate);
       throw aggregate;
     }
-    this.retirementJournal.complete(generation.pluginId, generation.generationId);
+    await this.retirementJournal.complete(generation.pluginId, generation.generationId);
     this.retirementProgress.delete(progressKey);
   }
 
-  private recordPostCommitFault(
+  private async recordPostCommitFault(
     pluginId: string,
     generationId: string,
     phase: PluginGenerationHealthFault["phase"],
     error: unknown,
-  ): void {
+  ): Promise<void> {
     try {
-      this.healthJournal.record(pluginId, generationId, phase, error);
+      await this.healthJournal.record(pluginId, generationId, phase, error);
     } catch (journalError) {
       const journalFault = opaqueHealthError(journalError);
       log.error(
@@ -1317,7 +1315,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
           return;
         } catch (error) {
           if (attempt === MAX_RETIREMENT_ATTEMPTS) {
-            this.recordPostCommitFault(
+            await this.recordPostCommitFault(
               pluginId,
               generationId,
               "mcp-predecessor-retirement",

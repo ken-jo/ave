@@ -76,7 +76,7 @@ describe("hook matcher safety", () => {
       writeFileSync(join(disabledDir, fileName), kind === "script" ? "#!/bin/sh\nexit 0\n" : "{}");
       writeFileSync(join(dir, fileName), content);
       const hook = kind === "script" ? hookDiscovery.discoverHooks(dir)[0] : { path: join(dir, fileName), fileName, hookType: "pre" as const, sha256: "hash", size: 1 };
-      const forensic = hookDiscovery.disableHook(hook, disabledDir, "user");
+      const forensic = await hookDiscovery.disableHook(hook, disabledDir, "user");
       expect(forensic).not.toBe(join(disabledDir, fileName));
       const manager = new ScriptHookManager();
       let diagnostics = collectHookMatcherDiagnostics(dir, disabledDir);

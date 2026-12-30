@@ -46,7 +46,7 @@ export interface PluginUninstallLifecycleDeps {
   forgetPluginAuthPartitionsService: (pluginId: string) => void | Promise<void>;
   drainPluginInstallLockOperationsService: (pluginId: string) => Promise<void>;
   emitHostEvent?: (type: "plugin.uninstalled", payload: { pluginId: string }) => void;
-  onRegistryRemovalCommitted?: (pluginId: string) => void;
+  onRegistryRemovalCommitted?: (pluginId: string) => void | Promise<void>;
   log?: WarnLogger;
 }
 
@@ -137,7 +137,7 @@ async function cleanupRecordedPluginState(
   journal: PluginUninstallCleanupJournal,
 ): Promise<void> {
   const failures: Error[] = [];
-  journal.beginAttempt(record.pluginId);
+  await journal.beginAttempt(record.pluginId);
 
   const attemptPhase = async (
     phase: PluginUninstallCleanupPhase,
@@ -147,7 +147,7 @@ async function cleanupRecordedPluginState(
     if (!current || current.completedPhases.includes(phase)) return;
     try {
       await operation();
-      journal.completePhase(record.pluginId, phase);
+      await journal.completePhase(record.pluginId, phase);
     } catch (error) {
       failures.push(
         new Error(`${phase}: ${errorMessage(error)}`, { cause: error }),
@@ -177,7 +177,7 @@ async function cleanupRecordedPluginState(
     try {
       if (!deps.pluginWindows) throw new Error("Desktop partition service unavailable");
       await deps.pluginWindows.clear(partition, undefined, () => {});
-      journal.completeAuthPartition(record.pluginId, partition);
+      await journal.completeAuthPartition(record.pluginId, partition);
     } catch (error) {
       failures.push(
         new Error(
@@ -202,7 +202,7 @@ async function cleanupRecordedPluginState(
     await attemptPhase("cache", () =>
       cleanupRecordedPluginCaches(record, deps.pluginPaths.cacheRoot));
   } else {
-    journal.completePhase(record.pluginId, "cache");
+    await journal.completePhase(record.pluginId, "cache");
   }
 
   // Runtime dependency roots are host install state; the plugin's data/ lives elsewhere and stays.
@@ -222,7 +222,7 @@ async function cleanupRecordedPluginState(
       `plugin uninstall cleanup pending: ${record.pluginId}`,
     );
   }
-  journal.complete(record.pluginId);
+  await journal.complete(record.pluginId);
 }
 
 async function finishCommittedPluginCleanup(
@@ -235,11 +235,11 @@ async function finishCommittedPluginCleanup(
     cleanupCache?: boolean;
   },
 ): Promise<void> {
-  journal.markRegistryRemovalCommitted(record.pluginId, {
+  await journal.markRegistryRemovalCommitted(record.pluginId, {
     cleanupCache: options.cleanupCache,
   });
   if (options.assumeRuntimeQuiescent) {
-    journal.markRuntimeRetirementComplete(record.pluginId);
+    await journal.markRuntimeRetirementComplete(record.pluginId);
   }
   if (!journal.find(record.pluginId)?.runtimeRetirementComplete) {
     throw new Error(
@@ -249,7 +249,7 @@ async function finishCommittedPluginCleanup(
   if (options.drainRuntimeOperations) {
     await deps.drainPluginInstallLockOperationsService(record.pluginId);
   }
-  const merged = journal.mergeAuthPartitions(
+  const merged = await journal.mergeAuthPartitions(
     record.pluginId,
     deps.listPluginAuthPartitionsService(record.pluginId),
   );
@@ -276,7 +276,7 @@ async function reconcilePendingPluginCleanup(
         `Plugin install is blocked by committed uninstall cleanup: ${record.pluginId}`,
       );
     }
-    journal.cancel(record.pluginId);
+    await journal.cancel(record.pluginId);
     return "cancelled";
   }
   await finishCommittedPluginCleanup(record, deps, journal, options);
@@ -423,7 +423,7 @@ export async function uninstallPluginWithLifecycle(
       await deps.pluginMarketplace.getInstalledVersion(installPluginId);
     if (retain && !deps.retirement) throw new Error("Plugin retirement services are not wired");
     const retirement = retain ? await deps.retirement!.capture(canonicalPluginId, retain) : undefined;
-    const cleanupRecord = journal.prepare({
+    const cleanupRecord = await journal.prepare({
       ...(retirement ? { retirement } : {}),
       pluginId: canonicalPluginId,
       installPluginId,
@@ -451,17 +451,17 @@ export async function uninstallPluginWithLifecycle(
             };
           }
           durableCommitCompleted = true;
-          journal.markRegistryRemovalCommitted(canonicalPluginId, {
+          await journal.markRegistryRemovalCommitted(canonicalPluginId, {
             cleanupCache: marketplaceRemoved,
           });
-          deps.onRegistryRemovalCommitted?.(canonicalPluginId);
+          await deps.onRegistryRemovalCommitted?.(canonicalPluginId);
           return result;
         },
       );
-      journal.markRuntimeRetirementComplete(canonicalPluginId);
+      await journal.markRuntimeRetirementComplete(canonicalPluginId);
     } catch (error) {
       if (!durableCommitCompleted) {
-        journal.cancel(canonicalPluginId);
+        await journal.cancel(canonicalPluginId);
         throw error;
       }
       removalError = error;

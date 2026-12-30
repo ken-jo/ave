@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readSync, renameSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readSync, renameSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -428,13 +428,81 @@ it("reuses capture ownership until a transcript or checkpoint changes", async ()
   expect(sessions.loadToolOutputArtifact(ID, "first", outputArtifact)).toBeNull();
 });
 
-it("replaces the starred file atomically", () => {
+it("keeps the transcript intact until the deletion marker lands and rejects failed publication", async () => {
+  await sessions.saveSession(ID, ROWS);
+  const transcript = join(dir, "sessions", `${ID}.jsonl`);
+  const marker = join(dir, "sessions", `.${ID}.deleted`);
+  const before = readFileSync(transcript);
+  const failure = new Error("marker still locked");
+  const write = vi.spyOn(atomic, "replaceUtf8FileAtomicIf").mockImplementationOnce(async (path, body, current) => {
+    expect(path).toBe(marker);
+    expect(body).toBe("true\n");
+    expect(current()).toBe(true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(readFileSync(transcript)).toEqual(before);
+    throw failure;
+  });
+  await expect(sessions.deleteSession(ID)).rejects.toBe(failure);
+  expect(write).toHaveBeenCalledOnce();
+  expect(readFileSync(transcript)).toEqual(before);
+  expect(existsSync(marker)).toBe(false);
+  await sessions.deleteSession(ID);
+  expect(readFileSync(marker, "utf8")).toBe("true\n");
+  expect(existsSync(transcript)).toBe(false);
+});
+
+it("refuses deletion if the sessions directory is replaced while the marker is waiting", async () => {
+  await sessions.saveSession(ID, ROWS);
+  const parent = join(dir, "sessions");
+  const old = join(dir, "original");
+  const transcript = join(parent, `${ID}.jsonl`);
+  const before = readFileSync(transcript);
+  vi.spyOn(atomic, "replaceUtf8FileAtomicIf").mockImplementationOnce(async (_path, _body, current) => {
+    expect(current()).toBe(true);
+    await Promise.resolve();
+    renameSync(parent, old);
+    try {
+      mkdirSync(parent);
+      return current();
+    } finally {
+      renameSync(parent, join(dir, "substitute"));
+      renameSync(old, parent);
+    }
+  });
+  await expect(sessions.deleteSession(ID)).rejects.toThrow("Session directory changed");
+  expect(readFileSync(transcript)).toEqual(before);
+  expect(existsSync(join(parent, `.${ID}.deleted`))).toBe(false);
+});
+
+it("replaces the starred file atomically", async () => {
   const filePath = join(dir, "starred.json");
   const store = new StarredStore({ filePath });
-  const write = vi.spyOn(atomic, "writeUtf8FileAtomicSync");
-  store.add({ sessionId: ID, messageIndex: 0, role: "user", text: "saved" });
+  const write = vi.spyOn(atomic, "writeUtf8FileAtomicWithRetry");
+  await store.add({ sessionId: ID, messageIndex: 0, role: "user", text: "saved" });
   expect(write).toHaveBeenCalledWith(filePath, expect.any(String));
   expect(new StarredStore({ filePath }).list()).toEqual(store.list());
+});
+
+it("serializes stars and publishes only committed changes even when a writer fails", async () => {
+  const filePath = join(dir, "starred.json");
+  const store = new StarredStore({ filePath });
+  const entry = { sessionId: ID, messageIndex: 0, role: "user", text: "saved" };
+  const failure = new Error("pre-rename lock");
+  const write = vi.spyOn(atomic, "writeUtf8FileAtomicWithRetry").mockRejectedValueOnce(failure);
+  const first = store.add({ ...entry, text: "uncommitted" });
+  const second = store.add(entry);
+  const duplicate = store.add(entry);
+  expect(store.list()).toEqual([]);
+  await expect(first).rejects.toBe(failure);
+  const saved = await second;
+  expect(saved.text).toBe("saved");
+  expect(await duplicate).toEqual(saved);
+  expect(write).toHaveBeenCalledTimes(2);
+  write.mockRejectedValueOnce(failure);
+  await expect(store.remove(saved.id)).rejects.toBe(failure);
+  expect(store.list()).toEqual([saved]);
+  expect(await store.removeBySessionAndIndex(ID, 0)).toBe(true);
+  expect(new StarredStore({ filePath }).list()).toEqual([]);
 });
 
 it("extends cached ownership when progress appends a tool result", async () => {

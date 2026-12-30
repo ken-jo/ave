@@ -1,6 +1,7 @@
+import { createSerialQueue } from "../lib/with-file-lock.js";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { writeUtf8FileAtomicSync, isMissingPathError } from "../lib/atomic-file.js";
+import { isCommittedAtomicWriteError, isMissingPathError, writeUtf8FileAtomicWithRetry } from "../lib/atomic-file.js";
 
 export interface PluginGenerationHealthFault {
   pluginId: string;
@@ -22,7 +23,8 @@ interface HealthJournalFile {
 }
 
 export class PluginGenerationHealthJournal {
-  private readonly records = new Map<string, PluginGenerationHealthFault>();
+  private readonly enqueue = createSerialQueue();
+  private records = new Map<string, PluginGenerationHealthFault>();
 
   constructor(private readonly path: string) {
     try {
@@ -50,37 +52,50 @@ export class PluginGenerationHealthJournal {
     generationId: string,
     phase: PluginGenerationHealthFault["phase"],
     error: unknown,
-  ): void {
-    const fault: PluginGenerationHealthFault = {
-      pluginId,
-      generationId,
-      phase,
-      recordedAt: new Date().toISOString(),
-      ...opaqueHealthError(error),
-    };
-    this.records.set(this.key(pluginId, generationId, phase), Object.freeze(fault));
-    this.persist();
+  ): Promise<void> {
+    return this.enqueue(async () => {
+      const records = new Map(this.records);
+      const fault: PluginGenerationHealthFault = {
+        pluginId,
+        generationId,
+        phase,
+        recordedAt: new Date().toISOString(),
+        ...opaqueHealthError(error),
+      };
+      records.set(this.key(pluginId, generationId, phase), Object.freeze(fault));
+      await this.persist(records);
+    });
   }
 
-  clearGeneration(pluginId: string, generationId: string): void {
-    let changed = false;
-    for (const [key, record] of this.records) {
-      if (record.pluginId === pluginId && record.generationId === generationId) {
-        this.records.delete(key);
-        changed = true;
+  clearGeneration(pluginId: string, generationId: string): Promise<void> {
+    return this.enqueue(async () => {
+      const records = new Map(this.records);
+      let changed = false;
+      for (const [key, record] of records) {
+        if (record.pluginId === pluginId && record.generationId === generationId) {
+          records.delete(key);
+          changed = true;
+        }
       }
-    }
-    if (changed) this.persist();
+      if (!changed) return;
+      await this.persist(records);
+    });
   }
 
   private key(pluginId: string, generationId: string, phase: string): string {
     return `${pluginId}\0${generationId}\0${phase}`;
   }
 
-  private persist(): void {
+  private async persist(records: typeof this.records): Promise<void> {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    const body: HealthJournalFile = { version: 1, faults: [...this.records.values()] };
-    writeUtf8FileAtomicSync(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
+    const body: HealthJournalFile = { version: 1, faults: [...records.values()] };
+    try {
+      await writeUtf8FileAtomicWithRetry(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
+    } catch (error) {
+      if (isCommittedAtomicWriteError(error)) this.records = records;
+      throw error;
+    }
+    this.records = records;
   }
 }
 
