@@ -16,7 +16,7 @@ import { MIN_TOOL_RESULT_TOKENS, toolResultCaps, toolResultTokenCap } from "../.
 import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import { createWebFetchTool, fenceWebContent } from "../../tools/web-fetch.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
-import { MAX_AGENT_SPAWNS_PER_ROUND, MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
+import { MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { SkillOverlay } from "../../main/skill-overlay.js";
 import { SkillStore } from "../../main/skill-store.js";
@@ -837,8 +837,57 @@ describe("ConversationLoop queryLoop", () => {
   });
 
   // Cap persisted tool calls with execution; every persisted call must have a matching result.
+  it.each([
+    ["read_file", 5, 262_144, 5],
+    ["read_file", 6, 262_144, 6],
+    ["read_file", 32, 262_144, 32],
+    ["read_file", 31, 262_144, 31],
+    ["move_file", 24, 262_144, 24],
+    ["read_file", 33, 262_144, 32],
+    ["read_file", 24, 32_000, 5],
+    ["mixed", 24, 262_144, 5],
+    ["overwrite", 24, 262_144, 5],
+    ["unmetered", 24, 262_144, 5],
+    ["external", 24, 262_144, 5],
+  ] as const)("pairs each result with its call for %s × %i in a %i-token window", async (kind, count, window, expected) => {
+    const toolRegistry = new ToolRegistry();
+    for (const name of ["read_file", "move_file"]) {
+      toolRegistry.register(createDynamicTool({
+        name, description: name, category: name === "read_file" ? "read" : "write",
+        source: kind === "external" ? "mcp" : "builtin",
+        ...(kind === "external" ? { mcpServerId: "files" } : {}),
+        jsonSchema: { type: "object", properties: {} },
+        isReadOnly: () => name === "read_file",
+        execute: async () => ({ output: "ok", isError: false }),
+      }));
+    }
+    const llm = fakeLlmSettings();
+    llm.vendors.openai.contextWindow = window;
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      toolRegistry, disableSessionPersistence: true, settingsService: { get: () => llm, getSecret: () => null },
+    }));
+    const calls = Array.from({ length: count }, (_, i) => {
+      const move = kind === "move_file" || kind === "overwrite" || (kind === "mixed" && i === count - 1);
+      return {
+        type: "tool_call" as const, id: `file-${i}`, name: move ? "move_file" : "read_file",
+        input: move ? { sourcePath: `src/${i}`, destinationPath: `dest/${i}`, overwrite: kind === "overwrite" && i === 0 } : { path: `src/${i}` },
+      };
+    });
+    (loop as { provider: LLMProvider | null }).provider = new FakeProvider([
+      [...calls, { type: "message_complete", stopReason: "tool_use",
+        ...(kind === "unmetered" ? {} : { usage: { inputTokens: 12_000, outputTokens: 2_000 } }) }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    await loop.runTurn("process files", undefined, undefined, userKeyboardTurn());
+    const rows = loop.getHistory().getMessages();
+    const ids = calls.slice(0, expected).map(call => call.id);
+    expect(rows.flatMap(row => row.role === "assistant" ? row.toolCalls?.map(call => call.id) ?? [] : [])).toEqual(ids);
+    expect(rows.flatMap(row => row.role === "tool_result" ? [row.toolUseId] : []).sort()).toEqual(ids.sort());
+    if (expected < count) expect(JSON.stringify(rows)).toContain(`capped at ${expected} of ${count}`);
+  });
+
   it("R2-CR-1: per-round fan-out cap persists only the capped slice (5) so tool_use/tool_result counts match", async () => {
-    expect(MAX_AGENT_SPAWNS_PER_ROUND).toBe(5);
+    expect(MAX_TOOL_CALLS_PER_ROUND).toBe(5);
 
     const toolRegistry = new ToolRegistry();
     toolRegistry.register(createDynamicTool({
@@ -886,15 +935,15 @@ describe("ConversationLoop queryLoop", () => {
     ) as { toolCalls: Array<{ id: string }> } | undefined;
     expect(assistantWithTools).toBeDefined();
     expect(assistantWithTools!.toolCalls).toHaveLength(
-      MAX_AGENT_SPAWNS_PER_ROUND,
+      MAX_TOOL_CALLS_PER_ROUND,
     );
 
     const toolResults = messages.filter((m) => m.role === "tool_result");
-    expect(toolResults).toHaveLength(MAX_AGENT_SPAWNS_PER_ROUND);
+    expect(toolResults).toHaveLength(MAX_TOOL_CALLS_PER_ROUND);
 
     const persistedIds = assistantWithTools!.toolCalls.map((tc) => tc.id);
     expect(persistedIds).toEqual(
-      Array.from({ length: MAX_AGENT_SPAWNS_PER_ROUND }).map(
+      Array.from({ length: MAX_TOOL_CALLS_PER_ROUND }).map(
         (_, i) => `tu-${i}`,
       ),
     );

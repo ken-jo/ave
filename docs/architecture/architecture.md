@@ -1631,9 +1631,14 @@ request sends the same bounded head/tail stub with its original size and
 (below). Before the next request carries a round, the history stubs the round's
 largest results (those over the floor) until the round fits its budget. The
 choice depends only on the results, not on the order they finished, and those
-rows have not been sent, so the request prefix stays append-only. The host runs
-at most `MAX_TOOL_CALLS_PER_ROUND` calls per round, and five cap-sized results
-pass the room on every window. A round of results under the floor is not
+rows have not been sent, so the request prefix stays append-only. The host admits
+up to five ordinary calls and ten built-in agent spawns in order per round.
+A batch of direct built-in reads alone (`read_file`) or non-overwriting moves
+alone (`move_file`) can admit up to 32 calls instead. Each extra slot requires
+room for a floor-sized result and framing before preflight, based on the
+round's reported input and output. Without usable counts the ordinary limit
+applies. The executor still authorizes each call, bounds parallel reads and
+runs moves in order. A round of results under the floor is not
 stubbed here and can pass the budget, and rounds add up across a turn; the
 compaction check before every request covers both (below). The stub and every
 chunk page fit under the

@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 describe("ConversationLoop after a refusal for want of an approver", () => {
-  it("pairs the refused call once and goes on with the turn", async () => {
+  it.each([1, 6])("counts only admitted calls when all are refused out of %i attempts", async (count) => {
     const registry = new ToolRegistry();
     const execute = vi.fn(async () => ({ output: "should not execute", isError: false }));
     registry.register(createDynamicTool({
@@ -53,7 +53,7 @@ describe("ConversationLoop after a refusal for want of an approver", () => {
           return;
         }
         yield { type: "text_delta", text: "preparing" };
-        yield { type: "tool_call", id: "blocked-write", name: "write_probe", input: {} };
+        for (let i = 0; i < count; i++) yield { type: "tool_call", id: `blocked-write-${i}`, name: "write_probe", input: {} };
         yield { type: "message_complete", stopReason: "tool_use" };
       },
     };
@@ -83,14 +83,17 @@ describe("ConversationLoop after a refusal for want of an approver", () => {
       { ...userKeyboardTurn() },
     );
 
-    expect(result).toMatchObject({ stopReason: "end_turn", text: "unable to write it", allToolCallsRefused: true });
-    expect(providerCalls).toBe(2);
+    expect(result).toMatchObject({ stopReason: "end_turn", allToolCallsRefused: true });
+    if (count === 1) {
+      expect(result.text).toBe("unable to write it");
+      expect(providerCalls).toBe(2);
+    }
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(onTurnSummary).toHaveBeenCalledOnce();
     expect(loop.getHistory().getMessages().filter((message) =>
-      message.role === "tool_result" && message.toolUseId === "blocked-write"
-    )).toHaveLength(1);
+      message.role === "tool_result" && message.toolUseId.startsWith("blocked-write-")
+    )).toHaveLength(Math.min(count, 5));
   });
 
   it("routes a headless turn through unattended policy when the host issued that authority", async () => {
