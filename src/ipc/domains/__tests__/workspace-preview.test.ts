@@ -54,14 +54,19 @@ vi.mock("electron", () => ({
   shell: { showItemInFolder: showItemInFolderMock },
 }));
 
-vi.mock("../../../permissions/permission-settings-store.js", async (importOriginal) => ({
-  PermissionSettingsUnreadableError: (await importOriginal<typeof import("../../../permissions/permission-settings-store.js")>()).PermissionSettingsUnreadableError,
-  readPermissionSettings: () => ({
+function permissionSnapshot() {
+  return {
     permissions: {
       additionalDirectories: additionalDirectories.value,
       pendingWorkspaceRootRemovals: pendingWorkspaceRootRemovals.value,
     },
-  }),
+  };
+}
+
+vi.mock("../../../permissions/permission-settings-store.js", async (importOriginal) => ({
+  PermissionSettingsUnreadableError: (await importOriginal<typeof import("../../../permissions/permission-settings-store.js")>()).PermissionSettingsUnreadableError,
+  readPermissionSettings: permissionSnapshot,
+  inspectPermissionSettings: async () => permissionSnapshot(),
   addAllowedDirectoryPersist: addAllowedDirectoryPersistMock,
   removeAllowedDirectoryPersist: removeAllowedDirectoryPersistMock,
   beginWorkspaceRootRemovalPersist: beginWorkspaceRootRemovalPersistMock,

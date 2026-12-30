@@ -37,7 +37,7 @@ export function windowsRustTestIdentity(root, arch = "x64") {
       ...["intrinsic", "liballoc", "libcore", "libstd"].map(name => win32.join(rustlib, "etc", `${name}.natvis`)),
     ]),
     libraries: files([
-      ...["advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib", "oleaut32.lib",
+      ...["advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "iphlpapi.lib", "kernel32.lib", "ntdll.lib", "ole32.lib", "oleaut32.lib",
         "shell32.lib", "user32.lib", "userenv.lib", "ws2_32.lib"].map(name => win32.join(sdkImports, name)),
       ...staticCrt,
     ]),
