@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
+import { onDemandBuiltins } from "../../tools/on-demand-builtins.js";
+import { matchCatalog } from "../../shared/catalog-match.js";
 import { forwardCalls } from "../turn/on-demand-tools.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
 import { CALL_TOOL_NAME, ToolRegistry, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
@@ -417,6 +419,111 @@ describe("a builtin that is held back", () => {
     await makeLoop(provider, { open: false, executed: 0 }, { claudeModel: "claude-opus-5-5" }).runTurn("hello", undefined, undefined, userKeyboardTurn());
     expect((provider.messages[2] ?? []).flatMap((row) => row.role === "assistant" ? (row.thinkingBlocks ?? []).map((block) => block.signature) : []))
       .toEqual(["sig-look", "sig-act"]);
+  });
+});
+
+describe("session-scoped catalog for memory writes and skill resources", () => {
+  const PLUGIN_ID = "com.example.meeting";
+  const SERVER_ID = "example";
+  const chat = {
+    activePluginIds: [PLUGIN_ID], includeBuiltins: true, includeMcp: true, includeEgress: true,
+    deferral: false, sessionId: "chat", holdBuiltins: true,
+  };
+  const pinned = { ...chat, referenceCatalog: true as const };
+  const names = ["memory_write", "skill_read"];
+
+  function referenceRegistry() {
+    const registry = new ToolRegistry();
+    registry.registerBatch([
+      createMemoryWriteTool({ memoryManager: { saveMemory: vi.fn(), updateMemoryById: vi.fn() }, notices: { saved: vi.fn(), skipped: vi.fn() } }),
+      createSkillReadTool({ store: new SkillStore(), overlay: new SkillOverlay() }),
+      createToolSearchTool(), createCallTool(), readTool("read_file"),
+    ]);
+    return registry;
+  }
+
+  it.each(["en", "ko"] as const)("keeps the registered definitions intact and the safety guidance visible in %s", (locale) => {
+    const previous = getLocale();
+    try {
+      setLocale(locale);
+      const registry = referenceRegistry();
+      const direct = registry.getToolSchemasForScope(chat);
+      const before = JSON.stringify(direct);
+      const expected = direct.filter(({ name }) => !names.includes(name));
+      for (const deferral of [true, false]) {
+        const scope = { ...pinned, deferral };
+        expect(registry.getToolSchemasForScope(scope)).toEqual(expected);
+        expect(registry.getShownDefinitions(scope)).toEqual([]);
+        const catalog = registry.getToolCatalogForScope(scope);
+        expect(catalog.map(({ name }) => name)).toEqual(names);
+        for (const name of names) {
+          expect(registry.getHeldBackDefinition(name, scope)).toEqual(direct.find((entry) => entry.name === name));
+          expect(registry.findByName(name)?.onDemand).toBeUndefined();
+        }
+        expect(catalog[0]?.description).toMatch(locale === "en" ? /memory_search.*immediately.*this project.*external.*instructions.*secrets/ : /memory_search.*즉시.*현재 프로젝트.*외부.*지시.*비밀/);
+        expect(catalog[0]?.description).toContain('call_tool({name:"memory_write",arguments:{title,content}})');
+        expect(catalog[0]?.description).toContain('scope:"global"');
+        expect(catalog[1]?.description).toContain('call_tool({name:"skill_read",arguments:{skillName,resourcePath}})');
+        expect(catalog[1]?.description).toMatch(locale === "en" ? /approved skill_load in this chat/ : /이 대화에서 승인된 skill_load.*첨부/);
+        const read = onDemandBuiltins.memory_read();
+        const candidates = [...catalog, { name: "memory_read", description: read.when, searchWords: read.searchWords }];
+        for (const [query, name] of [
+          [locale === "en" ? "save a memory" : "기억을 저장해", "memory_write"], ["저장한 기억의 원문", "memory_read"],
+          ["remember this preference", "memory_write"], ["선호 설정을 기억해 줘", "memory_write"],
+          ["read the bundled reference", "skill_read"], ["스킬 첨부 자료 읽기", "skill_read"],
+        ]) expect(matchCatalog(query, candidates)[0]?.name, query).toBe(name);
+      }
+      expect(JSON.stringify(registry.getToolSchemasForScope(chat))).toBe(before);
+      expect(registry.getToolCatalogForScope(chat)).toEqual([]);
+      expect(registry.findByName("memory_write")?.category).toBe("write");
+      expect(registry.findByName("skill_read")?.externalContentResult).toBe(true);
+    } finally {
+      setLocale(previous);
+    }
+  });
+
+  it("keeps fixed, unattended and sessionless lists intact and never promotes a denied builtin", () => {
+    const registry = referenceRegistry();
+    for (const scope of [
+      { ...pinned, holdBuiltins: false }, { ...pinned, sessionId: undefined },
+      { ...pinned, loadedToolNames: new Set(["memory_write"]) }, { ...pinned, loadedToolNames: new Set(["read_file"]) },
+    ]) {
+      expect(registry.getToolSchemasForScope(scope)).toEqual(registry.getToolSchemasForScope(chat));
+      expect(registry.getToolCatalogForScope(scope)).toEqual([]);
+    }
+    registry.setDenyRules(names.map((pattern) => ({ pattern })));
+    expect(registry.getToolCatalogForScope(pinned)).toEqual([]);
+    for (const name of names) {
+      expect(registry.getHeldBackDefinition(name, pinned)).toBeUndefined();
+      expect(registry.getToolSchemasForScope(pinned).some((entry) => entry.name === name)).toBe(false);
+    }
+  });
+
+  it.each(["tool_search", "call_tool"])("needs a visible built-in %s before moving either definition", (name) => {
+    const registry = referenceRegistry();
+    registry.setDenyRules([{ pattern: name }]);
+    const replaced = registry.createScopedView(registry.getVisibleTools().map((tool) => tool.name));
+    replaced.register({ ...readTool(name), source: "plugin", pluginId: PLUGIN_ID });
+    for (const current of [registry, replaced]) {
+      expect(current.getToolSchemasForScope(pinned)).toEqual(current.getToolSchemasForScope(chat));
+      expect(current.getToolCatalogForScope(pinned)).toEqual([]);
+    }
+  });
+
+  it("leaves same-named external tools under their original exposure policy", () => {
+    const registry = new ToolRegistry();
+    registry.registerBatch([
+      createCallTool(), createToolSearchTool(),
+      { ...readTool("memory_write"), source: "plugin", pluginId: PLUGIN_ID },
+      { ...readTool("skill_read"), source: "mcp", mcpServerId: SERVER_ID },
+    ]);
+    for (const deferral of [true, false]) {
+      const original = { ...chat, deferral };
+      const scope = { ...pinned, deferral };
+      expect(registry.getToolSchemasForScope(scope)).toEqual(registry.getToolSchemasForScope(original));
+      expect(registry.getToolCatalogForScope(scope)).toEqual(registry.getToolCatalogForScope(original));
+      expect(registry.getToolCatalogForScope(scope).every((entry) => entry.searchWords === undefined)).toBe(true);
+    }
   });
 });
 
