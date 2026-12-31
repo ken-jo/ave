@@ -79,6 +79,34 @@ describe("a finished answer that moves to its own row", () => {
     expect(blocks.every((block) => !block.hasAttribute("style"))).toBe(true);
   });
 
+  it("keeps the line being read in place when texts above it wrap differently in the wider row", () => {
+    const page = (streaming: boolean) => <div data-radix-scroll-area-viewport="">{chat(TEXT, streaming)}</div>;
+    const view = render(page(true));
+    const viewport = view.container.querySelector("[data-radix-scroll-area-viewport]") as HTMLElement;
+    const height = (block: Element) => {
+      const given = (block as HTMLElement).style.getPropertyValue("contain-intrinsic-block-size");
+      return given ? parseFloat(given) : block.nodeName === "P" && !block.closest("section") ? 14 : 21;
+    };
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      if (this === viewport) return new DOMRect(0, 0, 100, 200);
+      let top = -viewport.scrollTop;
+      for (let block = this.previousElementSibling; block; block = block.previousElementSibling) top += height(block);
+      return new DOMRect(0, top, 100, height(this));
+    });
+    viewport.scrollTop = 1_000;
+    view.rerender(page(false));
+    const line = [...body(view).children].find((block) => block.getBoundingClientRect().bottom > 0) as Element;
+    // What is on screen has its final layout before the first paint.
+    expect(skipped(view)).not.toContain(line);
+    expect(skipped(view).length).toBeGreaterThan(0);
+    const top = line.getBoundingClientRect().top;
+    while (skipped(view).length) {
+      nextFrame();
+      expect(line.getBoundingClientRect().top).toBe(top);
+    }
+    expect(viewport.scrollTop).toBeLessThan(1_000);
+  });
+
   it("takes nothing over for another text, a short answer or an answer that stays in its card", async () => {
     const other = render(<>{chat(TEXT, true)}{chat(`Other. ${TEXT}`, false)}</>);
     expect(parser.texts).toContain(`Other. ${TEXT}`);

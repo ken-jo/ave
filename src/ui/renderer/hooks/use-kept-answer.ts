@@ -52,21 +52,35 @@ function skipOffScreen(body: HTMLElement, known: readonly Block[]): () => void {
     block.style.containIntrinsicBlockSize = `${known[i].height}px`;
     block.style.contentVisibility = "auto";
   });
-  let left = blocks.length;
-  let frame = 0;
-  const release = (count: number) => {
-    for (const block of blocks.slice(Math.max(0, left - count), left)) {
+  const release = (some: readonly HTMLElement[]) => {
+    for (const block of some) {
       block.style.removeProperty("content-visibility");
       block.style.removeProperty("contain-intrinsic-block-size");
       if (!block.getAttribute("style")) block.removeAttribute("style");
     }
-    left = Math.max(0, left - count);
   };
+  // Containment keeps the margins of a list or quote inside it. The blocks around the ones on screen get their final layout before the first paint.
+  const scroller = body.closest("[data-radix-scroll-area-viewport]");
+  const view = scroller?.getBoundingClientRect();
+  const near = view ? blocks.filter((block) => {
+    const { top, bottom } = block.getBoundingClientRect();
+    return bottom > view.top - view.height && top < view.bottom + view.height;
+  }) : [];
+  release(near);
+  const settled = new Set(near);
+  const left = blocks.filter((block) => !settled.has(block));
+  let frame = 0;
   const next = () => {
-    release(BLOCKS_PER_FRAME);
-    if (left > 0) frame = requestAnimationFrame(next);
+    // The row is a little wider than the group: a text above that wraps differently must not move the line being read.
+    const edge = scroller?.getBoundingClientRect().top ?? 0;
+    const line = scroller && all.find((block) => block.getBoundingClientRect().bottom > edge);
+    const top = line?.getBoundingClientRect().top ?? 0;
+    release(left.splice(-BLOCKS_PER_FRAME));
+    const moved = line ? line.getBoundingClientRect().top - top : 0;
+    if (scroller && moved) scroller.scrollTop += moved;
+    if (left.length > 0) frame = requestAnimationFrame(next);
   };
-  frame = requestAnimationFrame(next);
+  if (left.length > 0) frame = requestAnimationFrame(next);
   return () => {
     cancelAnimationFrame(frame);
     release(left);
