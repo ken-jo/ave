@@ -6057,6 +6057,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxPolicy.containerShellTimedOut": "셸 명령이 {seconds}초 후 시간 초과되었습니다.",
   "sandboxPolicy.containerShellNoExitCode": "셸이 신호를 받았거나 시작 전에 끝나 종료 코드를 보고하지 않았습니다.",
   "sandboxPolicy.absentGitMarker": "Ave: 이 폴더는 git 저장소가 아니며, 격리된 셸은 상위 폴더에서 저장소를 찾을 수 없습니다. 여기서 `git init` 또는 `git clone`은 승인 후 샌드박스 밖에서 실행됩니다.",
+  "sandboxPolicy.installedRuntimeClosedByRule": "Ave: {program}은(는) 이 컴퓨터에 설치되어 있지만 읽기 차단 규칙 {rule} 때문에 격리된 셸에서 열 수 없습니다. 다시 설치하지 마세요.",
   "sandboxPolicy.installedRuntimeNotStarted": "Ave: {program}은(는) 이 컴퓨터에 설치되어 있지만 격리된 셸에서 시작할 수 없었습니다. 다시 설치하지 마세요.",
   "sandboxPolicy.containerStartRefused": "macOS 샌드박스 컨테이너가 셸 명령 시작을 거부했습니다.",
   "sandboxPolicy.linuxContainerStartRefused": "Linux 샌드박스 컨테이너가 셸 명령 시작을 거부했습니다.",

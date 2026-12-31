@@ -691,9 +691,6 @@ describe("installed node, bun and python for the isolated shell", () => {
     ["keeps the folder open around a denied path that exists", { denyRead: [`${NODE}\\private`] }, true],
     ["leaves the folder closed for a denied path that is absent", { denyRead: [`${NODE}\\absent`] }, false],
     ["leaves the folder closed for a denied settings file that is absent", { denyRead: [`${NODE}\\etc\\npmrc`] }, false],
-    ["leaves the folder closed for a pattern anywhere", { denyRead: ["**/*.pem"] }, false],
-    ["leaves the folder closed for a pattern inside it", { denyRead: ["E:\\tools\\**\\*.pem"] }, false],
-    ["ignores a pattern elsewhere", { denyRead: ["F:\\other\\**\\*.pem"] }, true],
     ["leaves a folder closed that holds a protected file", { userDataDir: `${NODE}\\data` }, false],
     ["leaves the folder closed when it is denied itself", { denyRead: ["E:\\tools"] }, false],
   ])("%s", async (_case, settings, open) => {

@@ -1074,19 +1074,32 @@ function userDenyInside(entry: string, root: string): "certain" | "maybe" | unde
   return /[[\]]/u.test(spelling) ? "maybe" : "certain";
 }
 
-/** The user's read denies inside a program folder from the host's PATH, home references expanded. Undefined when one is a
- * pattern that may match there: which files it names is not known. */
-export function literalUserReadDeniesInside(folder: string): readonly string[] | undefined {
-  const paths: string[] = [];
+export interface UserReadDeniesInside {
+  /** Rules that name one path in the folder, with that path. */
+  readonly literals: readonly { readonly rule: string; readonly path: string }[];
+  /** Every pattern among the user's rules, wherever it may match. */
+  readonly patterns: readonly string[];
+}
+
+/** The user's read deny at or above a path, or matching it. */
+export function userReadDenyOver(path: string): string | undefined {
+  return userReadDenyCovering(getUserReadDenies())(canonicalizePathForMatch(path))?.rule;
+}
+
+/** The user's read denies as they concern a program folder from the host's PATH, home references expanded. `closedBy` is a
+ * pattern with a character class that may match in the folder: what such a class names is not known. */
+export function userReadDeniesInside(folder: string): UserReadDeniesInside | { readonly closedBy: string } {
+  const literals: { rule: string; path: string }[] = [];
+  const patterns: string[] = [];
   for (const rule of getUserReadDenies()) {
     const path = expandLeadingTilde(expandWindowsEnvRefs(rule));
-    const pattern = isMxcReadPattern(rule);
-    if (pattern && !/^[a-z]:[\\/]/iu.test(path)) return undefined;
-    if (userDenyInside(rule, folder) === undefined) continue;
-    if (pattern) return undefined;
-    paths.push(path);
+    const reaches = userDenyInside(rule, folder) !== undefined;
+    if (isMxcReadPattern(rule)) {
+      if ((reaches || !/^[a-z]:[\\/]/iu.test(path)) && /[[\]]/u.test(rule)) return { closedBy: rule };
+      patterns.push(rule);
+    } else if (reaches) literals.push({ rule, path });
   }
-  return paths;
+  return { literals, patterns };
 }
 
 export function getUnattendedPathReadRoots(homes: readonly string[], path: string, floor = getProtectedReadDenyPaths()): string[] {

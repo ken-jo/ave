@@ -1301,14 +1301,24 @@ They re-open nothing else in the home folder that is closed to it.
 
 These folders bring the one read deny this section adds: settings files that
 can hold a sign-in (`npmrc`, `bunfig.toml`, `pip.ini` and the like) are denied
-inside an opened folder when they exist. A folder stays closed when it cannot
-be checked, when one of these files is a link, or when a read-deny pattern of
-the user's may match in it: the container expands patterns by walking every
-read root under one limit and refuses the start above it. The shell then
-starts as it does without the folder. The parser and a variable read that Ave
-scans before it runs never get these folders. When a command fails because one
-of the three could not be started, its result says that the program is
-installed and must not be installed again.
+inside an opened folder when they exist. The user's read denies hold there too.
+The container takes paths, not patterns, so Ave looks up which existing files
+in the folder a pattern names and denies those; the folder stays open. That
+lookup runs once per start and is apart from the 20,000 entries that patterns
+may walk in all other read roots together, past which a start is refused: a
+Python install alone holds more. The whole folder stays closed when
+
+- a read deny names or covers it, or names one path in it that is absent;
+- the names of the matching files pass 256 KiB, a quarter of what one container
+  request holds, or the folder holds more than 100,000 entries;
+- a pattern has a character class or a short name that may match in it;
+- it cannot be checked, or one of its settings files is a link.
+
+The shell then starts as it does without the folder. The parser and a variable
+read that Ave scans before it runs never get these folders. When a command
+fails because one of the three could not be started, its result says that the
+program is installed, names the read rule when one keeps it closed, and says
+not to install it again.
 
 On every system an isolated shell sets `npm_config_update_notifier=false`,
 or hands on the value the person set, so `npm test` does not ask for a network

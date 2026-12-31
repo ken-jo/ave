@@ -5,7 +5,8 @@ import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { baseAllowedDirectories } from "../permissions/base-allowed-directories.js";
-import { literalUserReadDeniesInside, pathRuntimeFolderBoundary } from "../permissions/os-sandbox.js";
+import { matchReadPatterns, type MxcMatchedFolder } from "../permissions/mxc-windows.js";
+import { pathRuntimeFolderBoundary, userReadDeniesInside, userReadDenyOver } from "../permissions/os-sandbox.js";
 import { savedWriteFolders } from "../permissions/saved-write-folders.js";
 import { listAuthorizedWorkspaceRoots, registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -109,9 +110,10 @@ export async function resolveContainedPathRuntime(command: string, holderRoots: 
 }
 
 export interface ShellPathRuntimes {
-  /** The programs PATH finds, whether or not their folder may be opened. */
-  readonly installed: readonly { readonly name: string; readonly image: string }[];
-  readonly folders: readonly { readonly folder: string; readonly denyRead: readonly string[] }[];
+  /** The programs PATH finds, whether or not their folder may be opened, and the person's read rule that keeps one closed. */
+  readonly installed: readonly { readonly name: string; readonly image: string; readonly closedBy?: string }[];
+  /** `matched` holds the files that the person's read patterns name in the folder. */
+  readonly folders: readonly { readonly folder: string; readonly denyRead: readonly string[]; readonly matched?: MxcMatchedFolder }[];
 }
 
 const SHELL_RUNTIMES = ["node", "bun", "python"];
@@ -159,27 +161,35 @@ function isInstallFolder(name: string, folder: string): boolean {
   return name === "bun" ? isBunFolder(folder) : holds(name === "node" ? "node_modules\\npm" : "Lib");
 }
 
+/** A read rule of the person's that keeps the whole folder closed. */
+class ClosedByReadRule extends Error {
+  constructor(readonly rule: string) {
+    super(`the read rule ${rule} reaches it`);
+  }
+}
+
 function shellRuntimeFolder(name: string, found: string, reserved: () => ReservedFolders): ShellPathRuntimes["folders"][number] | undefined {
   const image = admitProgram(name, found, reserved);
   if (image === undefined) return undefined;
   const folder = winPath.dirname(image);
   if (!isInstallFolder(name, folder)) return undefined;
-  const userDenies = literalUserReadDeniesInside(folder);
-  // The container expands a pattern by walking every read root under one cap, and refuses the start above it.
-  if (userDenies === undefined) return undefined;
+  const userDenies = userReadDeniesInside(folder);
+  if ("closedBy" in userDenies) throw new ClosedByReadRule(userDenies.closedBy);
   const settings = RUNTIME_SETTINGS.map(file => winPath.join(folder, file));
-  const observed = admitWindowsLookupPaths([...settings, ...userDenies], "mxc-launch");
-  const denyRead: string[] = [];
-  for (const path of [...settings, ...userDenies]) {
+  const observed = admitWindowsLookupPaths([...settings, ...userDenies.literals.map(({ path }) => path)], "mxc-launch");
+  // The container cannot start with a read deny on an absent path, or on one spelled through a link.
+  const deniable = (path: string): boolean => {
     const entry = observed.get(path);
-    if (entry?.kind === "missing" && !userDenies.includes(path)) continue;
-    // The container cannot start with a read deny on an absent path, or on one spelled through a link.
-    if (entry === undefined || entry.kind === "missing" || entry.target.toLowerCase() !== winPath.normalize(path).toLowerCase()) {
-      throw new Error("a file to keep closed in it cannot be denied");
-    }
-    if (settings.includes(path)) denyRead.push(path);
-  }
-  return { folder, denyRead };
+    return entry !== undefined && entry.kind !== "missing" && entry.target.toLowerCase() === winPath.normalize(path).toLowerCase();
+  };
+  const unheld = userDenies.literals.find(({ path }) => !deniable(path));
+  if (unheld !== undefined) throw new ClosedByReadRule(unheld.rule);
+  const denyRead = settings.filter(path => observed.get(path)?.kind !== "missing");
+  if (!denyRead.every(deniable)) throw new Error("a settings file in it cannot be denied");
+  if (userDenies.patterns.length === 0) return { folder, denyRead };
+  const matched = matchReadPatterns(folder, userDenies.patterns);
+  if ("closedBy" in matched) throw new ClosedByReadRule(matched.closedBy);
+  return { folder, denyRead, matched };
 }
 
 /**
@@ -202,13 +212,17 @@ export async function resolveShellPathRuntimes(roots: readonly string[]): Promis
     const staging = [winPath.join(homedir(), "Downloads"), winPath.join(local, "Temp")];
     return withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
       const reserved = reservedFolders([...roots, ...staging], saved, true);
-      return { installed, folders: installed.flatMap(({ name, image }) => {
+      const folders: ShellPathRuntimes["folders"][number][] = [];
+      return { folders, installed: installed.map(({ name, image }) => {
+        let closedBy = userReadDenyOver(image);
         try {
-          return shellRuntimeFolder(name, image, () => reserved) ?? [];
+          const opened = shellRuntimeFolder(name, image, () => reserved);
+          if (opened !== undefined) folders.push(opened);
         } catch (error) {
           closed(name, error);
-          return [];
+          if (error instanceof ClosedByReadRule) closedBy ??= error.rule;
         }
+        return { name, image, ...(closedBy === undefined ? {} : { closedBy }) };
       }) };
     }));
   } catch (error) {
@@ -233,13 +247,15 @@ export function installedRuntimeNotStartedNote(output: string, exitCode: number 
   for (const target of targets) {
     const program = winPath.basename(target).toLowerCase().replace(/\.(?:exe|cmd)$/u, "");
     const companion = Object.hasOwn(RUNTIME_COMPANIONS, program) ? RUNTIME_COMPANIONS[program] : undefined;
-    const image = installed.find(({ name }) => name === (companion?.runtime ?? program))?.image;
-    if (image === undefined) continue;
+    const runtime = installed.find(({ name }) => name === (companion?.runtime ?? program));
+    if (runtime === undefined) continue;
+    const { image, closedBy } = runtime;
     const file = companion === undefined ? image : winPath.join(winPath.dirname(image), companion.file);
     if (companion !== undefined && !existsSync(file)) continue;
     // The report shortens a long path, so a spelled path is looked for in the whole of it.
     if (/[\\/]/u.test(target) && !report.toLowerCase().includes(file.toLowerCase())) continue;
-    return t("sandboxPolicy.installedRuntimeNotStarted", { program });
+    return closedBy === undefined ? t("sandboxPolicy.installedRuntimeNotStarted", { program })
+      : t("sandboxPolicy.installedRuntimeClosedByRule", { program, rule: closedBy });
   }
   return undefined;
 }

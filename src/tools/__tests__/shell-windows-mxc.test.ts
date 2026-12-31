@@ -1654,7 +1654,8 @@ describe("builtin shell — Windows MXC containers", () => {
     mkdirSync(join(folder, "etc"), { recursive: true });
     mkdirSync(project);
     writeFileSync(npmrc, "");
-    const resolve = vi.spyOn(pathRuntimes, "resolveShellPathRuntimes").mockResolvedValue({ installed: [], folders: [{ folder, denyRead: [npmrc] }] });
+    const matched = { folder, patterns: ["**/*.pem"], matches: [] };
+    const resolve = vi.spyOn(pathRuntimes, "resolveShellPathRuntimes").mockResolvedValue({ installed: [], folders: [{ folder, denyRead: [npmrc], matched }] });
     const release = run === "attended" ? () => {} : holdJobShellProfile("ps-mxc-runtimes", { readRoots: [project], writeRoots: [project], toolchainReadRoots: [], readDenyRoots: [base] });
     try {
       const result = await executePowerShell({ ...context("ps-mxc-runtimes"), cwd: project, extraAllowedDirectories: [project], metadata: { toolUseId: "ps-mxc-runtimes", sessionId: "ps-mxc-runtimes" } });
@@ -1665,6 +1666,7 @@ describe("builtin shell — Windows MXC containers", () => {
       expect(launch.filesystem.allowRead).toContain(folder);
       expect(launch.filesystem.denyRead).toContain(npmrc);
       expect(launch.filesystem.allowWrite).not.toContain(folder);
+      expect([parser.matchedFolders, launch.matchedFolders]).toEqual([[], [matched]]);
     } finally {
       release();
       resolve.mockRestore();
@@ -1682,7 +1684,7 @@ describe("builtin shell — Windows MXC containers", () => {
 
     const note = (program: string): string => t("sandboxPolicy.installedRuntimeNotStarted", { program });
 
-    async function run(output: string, code: number, installed = [{ name: "node", image: NODE }]): Promise<string> {
+    async function run(output: string, code: number, installed: pathRuntimes.ShellPathRuntimes["installed"] = [{ name: "node", image: NODE }]): Promise<string> {
       bootMxcShells();
       const resolve = vi.spyOn(pathRuntimes, "resolveShellPathRuntimes").mockResolvedValue({ installed, folders: [] });
       childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) =>
@@ -1708,6 +1710,12 @@ describe("builtin shell — Windows MXC containers", () => {
       } finally {
         setLocale(previous);
       }
+    });
+
+    it("names the read rule of the person's that keeps it closed", async () => {
+      const output = await run(missing("node"), 1, [{ name: "node", image: NODE, closedBy: "**/nodejs" }]);
+      expect(output).toContain(t("sandboxPolicy.installedRuntimeClosedByRule", { program: "node", rule: "**/nodejs" }));
+      expect(output).not.toContain(note("node"));
     });
 
     it("names npm when it came with the installed node", async () => {
