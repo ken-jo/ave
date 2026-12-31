@@ -18,7 +18,7 @@ import { isUserTurnMessage, serializeMessageForEstimation, type GenericMessage }
 import {
   callSummaryLLM, collectPinned, IncompleteSummaryError, partialSummary, reportMissingSections, statesSomething, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
   parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage, keepPersonMessages,
-  SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_HEADERS_V1, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, transcriptByteRoom, withArchivedText, withSummaryBoundary,
+  SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_RULES_AFTER, SUMMARY_TEMPLATE_HEADERS_V1, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, transcriptByteRoom, withArchivedText, withSummaryBoundary,
   type CompactBoundary,
 } from "../structured-compact.js";
 import { compactionInputBudget, compactionReviewer, contextBudgetForCurrentRuntime, wireEstimateRoute } from "./compaction.js";
@@ -242,11 +242,11 @@ function resumeInputs(self: ConversationLoop) {
   const { summaryInputTokens = budget.preflight, summaryMaxTokens, summaryPriceSteps, summaryMaxPromptBytes } = compactionInputBudget(self, budget);
   const compactNum = self.compactNum + 1;
   const fence = (text: string) => renderCompactSummaryMessage(compactNum, text);
-  const capacity = Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1)
+  const capacity = Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(SUMMARY_RULES_AFTER)
     - estimateTokens(t("be_structuredCompact.callSummarySystemPrompt")) - estimateTokens(fence("")) - 128;
   const limits = {
     fixedTokens: Math.floor(summaryInputTokens * 0.9) - capacity, priceSteps: summaryPriceSteps,
-    maxBytes: transcriptByteRoom(summaryMaxPromptBytes, SUMMARY_TEMPLATE_PROMPT_V1 + fence("")),
+    maxBytes: transcriptByteRoom(summaryMaxPromptBytes, SUMMARY_TEMPLATE_PROMPT_V1 + SUMMARY_RULES_AFTER + fence("")),
   };
   const keptTokens = keptMessagesBudget(budget.contextWindow ?? budget.usableContext, budget.preflight);
   return { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity, limits, keptTokens };

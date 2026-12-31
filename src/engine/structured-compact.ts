@@ -702,6 +702,7 @@ export async function compactWithBoundary(
   // sections is none, so it is asked for once more, whichever request the first answer came from.
   let unusableAnswers = 0;
   let partial: PartialSummary | null = null;
+  let missing: SummarySectionName[] = [];
   let summaryInput: CompactSummaryInput | undefined;
   // The cached-prefix request first: the rows the prefix carries are read from the cache, the rest as digest lines.
   const prefixPlan = cachedPrefix ? planCachedPrefixSummary(cachedPrefix, projected, buildProviderMessages(toPreserve), previewed) : undefined;
@@ -733,7 +734,7 @@ export async function compactWithBoundary(
         } else {
           partial = partialSummary(parsed, input);
           unusableAnswers += 1;
-          reportMissingSections(parsed, "cached-prefix");
+          missing = reportMissingSections(parsed, "cached-prefix");
         }
       } catch (error) {
         if (abortSignal?.aborted) throw error;
@@ -748,7 +749,8 @@ export async function compactWithBoundary(
 
   // Shorten excess combined input before summary generation, even when each message fits individually. A summary written
   // on the cached prefix read every row there, so nothing is archived for it.
-  const emptyPrompt = summaryPrompt({ conversationText: "", compactNum, focus });
+  // The room is that of the second request, which also says what the first answer lacked.
+  const emptyPrompt = summaryPrompt({ conversationText: "", compactNum, focus, missing: SUMMARY_TEMPLATE_HEADERS_V1 });
   const promptTokens = estimateTokens(emptyPrompt);
   const inputLimit = summaryInputTokens !== undefined && summaryInputTokens > 0 ? summaryInputTokens : preflightTokens;
   const llmInputBudget = inputLimit > 0 ? Math.max(1, Math.floor(inputLimit * 0.9) - promptTokens) : Infinity;
@@ -776,6 +778,7 @@ export async function compactWithBoundary(
           ...(focus !== undefined ? { focus } : {}),
           ...(summaryMaxTokens !== undefined ? { summaryMaxTokens } : {}),
           ...(summaryInputTokens !== undefined ? { summaryInputTokens } : {}),
+          missing,
         });
       } catch (error) {
         if (args.requireStructuredSummary || !(error instanceof CutOffAnswerError)) {
@@ -800,7 +803,7 @@ export async function compactWithBoundary(
         break;
       }
       unusableAnswers += 1;
-      const missing = reportMissingSections(parsed, "digest");
+      missing = reportMissingSections(parsed, "digest");
       partial = betterSummary(partial, partialSummary(parsed));
       if (unusableAnswers < maxUnusable) continue;
       if (args.requireStructuredSummary || !partial) throw new IncompleteSummaryError(missing);
@@ -1147,7 +1150,15 @@ export function transcriptByteRoom(maxPromptBytes: number | undefined, prompt: s
     : maxPromptBytes - promptBytes(prompt) - promptBytes(t("be_structuredCompact.callSummarySystemPrompt")) - SUBSCRIPTION_ENVELOPE_BYTES;
 }
 
-function summaryPrompt(args: { conversationText: string; compactNum: number; focus?: string; cachedPrefix?: { instruction: string } }): string {
+const sectionNames = (sections: readonly SummarySectionName[]) => ({ sections: sections.join("; ") });
+
+/** The task again, after the transcript: a long one ends with somebody's request, and a small model answers that instead.
+ * It is the last text of the request, so nothing before it changes for the provider's cache. */
+export const SUMMARY_RULES_AFTER = t("be_structuredCompact.summaryRulesAfter", sectionNames(SUMMARY_TEMPLATE_HEADERS_V1));
+
+function summaryPrompt(args: {
+  conversationText: string; compactNum: number; focus?: string; cachedPrefix?: { instruction: string }; missing?: readonly SummarySectionName[];
+}): string {
   const isoTime = new Date().toISOString();
   const templateValues: Record<string, string> = {
     conversationText: args.conversationText,
@@ -1160,7 +1171,8 @@ function summaryPrompt(args: { conversationText: string; compactNum: number; foc
   );
   const focus = args.focus?.trim().slice(0, MAX_COMPACT_FOCUS_CHARS);
   const prompt = args.cachedPrefix ? `${args.cachedPrefix.instruction}\n\n${templatePrompt}` : templatePrompt;
-  return focus
+  const rules = args.missing?.length ? `${SUMMARY_RULES_AFTER}\n\n${t("be_structuredCompact.summaryLacked", sectionNames(args.missing))}` : SUMMARY_RULES_AFTER;
+  const task = focus
     ? [
         prompt,
         "",
@@ -1170,6 +1182,7 @@ function summaryPrompt(args: { conversationText: string; compactNum: number; foc
         "</compact-focus>",
       ].join("\n")
     : prompt;
+  return `${task}\n\n${rules}`;
 }
 
 export async function callSummaryLLM(args: {
@@ -1182,6 +1195,8 @@ export async function callSummaryLLM(args: {
   summaryMaxTokens?: number;
   /** Prefix the prompt with this instruction and send it after the cached prefix (see CompactionCachedPrefix). */
   cachedPrefix?: { instruction: string; request: unknown };
+  /** What the answer before this request lacked. */
+  missing?: readonly SummarySectionName[];
 }): Promise<string> {
   const filledPrompt = summaryPrompt(args);
   if (args.summaryInputTokens !== undefined && estimateTokens(filledPrompt) > args.summaryInputTokens * 0.9) {
