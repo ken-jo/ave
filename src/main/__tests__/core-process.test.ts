@@ -62,7 +62,9 @@ describe("private core lifetime", () => {
     await core.windowsProfile(1, "reserve");
     await core.windowsProfile(1, "confirm");
     await expect(core.windowsPolicy(1, "{}")).resolves.toBe("reviewer-allow");
-    await expect(core.windowsPolicy(1, "a".repeat(513))).rejects.toThrow("Invalid policy evidence");
+    await expect(core.windowsPolicy(1, "a".repeat(2048))).resolves.toBe("reviewer-allow");
+    await expect(core.windowsPolicy(1, "a".repeat(2049))).rejects.toThrow("Invalid policy evidence");
+    await expect(core.windowsPolicy(1, "한".repeat(683))).rejects.toThrow("Invalid policy evidence");
     children[0].exit(1);
     await setImmediate();
     expect(core.state).toBe("failed");
@@ -85,14 +87,18 @@ describe("private core lifetime", () => {
     const state = vi.spyOn(CoreProcess.prototype, "state", "get").mockReturnValue("ready");
     const epoch = vi.spyOn(CoreProcess.prototype, "epoch", "get").mockReturnValue(1);
     const stop = vi.spyOn(CoreProcess.prototype, "shutdown").mockResolvedValue();
-    const send = vi.spyOn(CoreProcess.prototype, "windowsConfiguration").mockImplementation(async (_, { transaction }) => {
+    const send = vi.spyOn(CoreProcess.prototype, "windowsConfiguration").mockImplementation(async (_, { transaction, operation }) => {
+      if (operation === "cancel") return { transaction, status: "cancelled" };
       await owner.shutdown();
       return { transaction, status: "ready" };
     });
     try {
       await expect(owner.replaceConfiguration("message", grant, new AbortController().signal, performance.now() + 5000)).rejects.toThrow("owner changed");
       expect(grant).not.toHaveBeenCalled();
-      expect(send).toHaveBeenCalledOnce();
+      const transaction = send.mock.calls[0]?.[1].transaction;
+      expect(transaction).toEqual(expect.any(String));
+      expect(send.mock.calls.map(([epoch, request]) => [epoch, request.operation, request.transaction]))
+        .toEqual([[1, "prepare", transaction], [1, "cancel", transaction]]);
     } finally {
       for (const spy of [send, stop, state, epoch, start]) spy.mockRestore();
     }
