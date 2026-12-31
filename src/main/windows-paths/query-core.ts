@@ -2,6 +2,7 @@
 import { dirname, resolve } from "node:path";
 import { withVerifiedWindowsExecutable } from "../../../scripts/lib/windows-locked-executable.mjs";
 import type { CoreWindowsQueryParams } from "../../core-protocol/messages.js";
+import { readDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import type { CoreProcess } from "../core-process.js";
 import { getHostResources } from "../host-resources.js";
@@ -68,7 +69,7 @@ let owner: WindowsQueryCore | undefined;
 export function configureWindowsQueryCore(): void {
   if (process.platform !== "win32" || typeof __AVE_WINDOWS_QUERY_CORE__ === "undefined" || !__AVE_WINDOWS_QUERY_CORE__) return;
   const { resourcePath, isPackaged } = getHostResources();
-  if (isPackaged || process.env.AVE_NATIVE_WINDOWS_QUERIES !== "1") return;
+  if (readDevelopmentOnlyEnvVar("AVE_NATIVE_WINDOWS_QUERIES", process.env, isPackaged) !== "1") return;
   const { relativePath, sha256 } = __AVE_WINDOWS_QUERY_CORE__;
   owner ??= new WindowsQueryCore(resolve(resourcePath, "..", relativePath), sha256);
 }

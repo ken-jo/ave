@@ -652,7 +652,7 @@ setIsPackaged(app.isPackaged);
 exposeBrowserE2eHooks(browserTabRegistry, app.isPackaged);
 declare const __AVE_WINDOWS_QUERY_CORE__: unknown;
 if (typeof __AVE_WINDOWS_QUERY_CORE__ !== "undefined" && __AVE_WINDOWS_QUERY_CORE__ &&
-  !app.isPackaged && (process.env.AVE_E2E === "1" || process.env.AVE_CI_REQUIRE_EMPTY_JOB === "1")) {
+  !app.isPackaged && (readDevelopmentEnvVar("AVE_E2E") === "1" || process.env.AVE_CI_REQUIRE_EMPTY_JOB === "1")) {
   Object.defineProperty(globalThis, Symbol.for("ave.e2e.windowsQuery"), {
     value: (requireOwner = false) => {
       if (requireOwner && !windowsQueryCore()) throw new Error("Windows query service not selected");
