@@ -170,6 +170,10 @@ function NetworkApprovalCard({
           <p role="note" className="min-w-0 break-words text-micro font-medium text-warning" data-testid={`egress-approval-${payload.network}-warning`}>
             {banner}
           </p>
+        ) : payload.mayBeUnchecked ? (
+          <p role="note" className="min-w-0 break-words text-micro text-muted-foreground" data-testid="egress-approval-may-be-unchecked">
+            {t("egressApprovalCard.mayBeUnchecked")}
+          </p>
         ) : null}
         <p className="min-w-0 break-words text-micro text-muted-foreground">
           {t("egressApprovalCard.conversation", { conversation: conversationLabel })}

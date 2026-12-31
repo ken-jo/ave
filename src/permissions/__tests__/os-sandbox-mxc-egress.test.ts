@@ -198,9 +198,10 @@ describe.skipIf(process.platform !== "win32")("contained shell egress identity",
     expect(await request(launch.proxyPort, "Basic forged", method)).toBe(403);
     expect(observed).toHaveLength(2);
     expect(observed.every(({ context }) => context?.attributionKey === invocation.token)).toBe(true);
+    expect(observed[1]?.context?.connection).toBe(observed[0]?.context?.connection);
     expect(observed.map(({ context, decision }) => ({ ...context, attributionKey: undefined, decision }))).toEqual([
-      { attributionKey: undefined, identity: "listener", phase: "name", decision: true },
-      { attributionKey: undefined, identity: "listener", phase: "resolved", addresses: [PUBLIC_ADDRESS], resolution: "pinned", decision: true },
+      { attributionKey: undefined, identity: "listener", connection: expect.any(Object), phase: "name", decision: true },
+      { attributionKey: undefined, identity: "listener", connection: expect.any(Object), phase: "resolved", addresses: [PUBLIC_ADDRESS], resolution: "pinned", decision: true },
     ]);
   });
 

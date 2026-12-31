@@ -154,6 +154,8 @@ interface EgressHostApproval {
   readonly scopes: readonly EgressGrantScope[];
   // For a local address or a name resolved only by the upstream proxy, the card warns and limits grants to once or the requesting conversation.
   readonly network: EgressGrantNetwork;
+  // Asked before the address is known: the card says that a once answer also covers this connection when only the proxy can look the name up.
+  readonly mayBeUnchecked?: true;
   // The exact `Network(<host>:<port>)` host rule "Always deny" stores unless edited (owner 2026-10-25), host-derived; null for a destination the rule grammar cannot name (an address literal).
   readonly rule: string | null;
   // A shell call's working directory: where a project host rule is saved. Set only when This project is offered.

@@ -276,9 +276,12 @@ describe("egress relay parity", () => {
 
     await openTunnel(relay, "asked.example:8443");
 
+    // Both looks name the same connection.
+    const connection = expect.any(Object);
+    expect(ask.mock.calls[1]?.[1].connection).toBe(ask.mock.calls[0]?.[1].connection);
     expect(ask.mock.calls).toEqual([
-      [{ host: "asked.example", port: 8443 }, { attributionKey: token, identity: "listener", phase: "name" }],
-      [{ host: "asked.example", port: 8443 }, { attributionKey: token, identity: "listener", phase: "resolved", addresses: [PUBLIC], resolution: "pinned" }],
+      [{ host: "asked.example", port: 8443 }, { attributionKey: token, identity: "listener", connection, phase: "name" }],
+      [{ host: "asked.example", port: 8443 }, { attributionKey: token, identity: "listener", connection, phase: "resolved", addresses: [PUBLIC], resolution: "pinned" }],
     ]);
   });
 
