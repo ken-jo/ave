@@ -219,8 +219,13 @@ async function observeNativeSession(providerError: ProviderErrorDiagnostics) {
 }
 
 beforeAll(async () => {
-  // The SDK wire loads lazily; load it before the clock is faked.
-  await import("../llm/vercel/adapter.js");
+  // Module loading runs on real time. Load the adapter and both lazy wires
+  // before advancing the fake clock through the retry deadlines.
+  await Promise.all([
+    import("../llm/vercel/adapter.js"),
+    import("@ai-sdk/openai-compatible"),
+    import("@ai-sdk/openai"),
+  ]);
 });
 
 beforeEach(() => {

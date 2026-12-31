@@ -1307,6 +1307,8 @@ export type AvePreloadApi = {
     >;
     /** Present only in the E2E runtime: an empty renderer -> main round trip for the IPC latency bench. */
     perfNoop?: () => Promise<{ ok: true } | { ok: false; error: string }>;
+    /** Same E2E probe through main's core command transport. */
+    perfCoreNoop?: () => Promise<{ ok: true } | { ok: false; error: string }>;
   };
 };
 

@@ -199,7 +199,13 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
 
     const resumed = new ScriptedProvider(endTurnScript("ok"));
     restore = patchProvider(resumed);
-    await runner.resume(spawned.childSessionId, "Continue the summary", "Inspect the fixture").finally(restore);
+    const continuation = await runner.resume(spawned.childSessionId, "Continue the summary", "Inspect the fixture").finally(restore);
+
+    // A continuation reuses the child and starts a fresh counter for each turn segment.
+    expect(spawned).toMatchObject({ ok: true, stopReason: "round-cap", turnCount: 2, toolCallCount: 2 });
+    expect(continuation).toMatchObject({
+      ok: true, childSessionId: spawned.childSessionId, stopReason: "end_turn", turnCount: 1, toolCallCount: 0,
+    });
 
     expect(fresh.observedSystemPrompts.length).toBeGreaterThan(0);
     expect(resumed.observedSystemPrompts.length).toBeGreaterThan(0);

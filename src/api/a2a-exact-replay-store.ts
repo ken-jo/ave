@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import {
   createCipheriv,
   createDecipheriv,
@@ -115,7 +116,7 @@ export class A2AExactReplayStore {
   private readonly random: (size: number) => Buffer;
   private readonly retentionMs: number;
   private state: ReplayStateFile | undefined;
-  private queue: Promise<void> = Promise.resolve();
+  private readonly queue = createSerialQueue();
   private keySession?: DataKeySession;
 
   constructor(private readonly options: CreateA2AExactReplayStoreOptions) {
@@ -128,15 +129,13 @@ export class A2AExactReplayStore {
   }
 
   private async withLock<T>(operation: (state: ReplayStateFile) => Promise<T> | T): Promise<T> {
-    const run = this.queue.then(async () => {
+    return await this.queue(async () => {
       try {
         return await operation(await this.load());
       } finally {
         this.keySession?.close();
       }
     });
-    this.queue = run.then(() => undefined, () => undefined);
-    return await run;
   }
 
   private session(): DataKeySession {

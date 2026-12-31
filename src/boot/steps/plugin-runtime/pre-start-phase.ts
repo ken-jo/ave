@@ -1,3 +1,5 @@
+import { createSerialQueue } from "../../../lib/serial-queue.js";
+
 export type PluginRuntimeStartupState =
   | "accepting_pre_start_operations"
   | "starting"
@@ -6,7 +8,7 @@ export type PluginRuntimeStartupState =
 /** Seal admission synchronously when start is called; failed startup stays sealed and shares its rejection. */
 export class PluginRuntimePreStartPhase {
   private state: PluginRuntimeStartupState = "accepting_pre_start_operations";
-  private tail: Promise<void> = Promise.resolve();
+  private readonly enqueue = createSerialQueue();
   private startPromise: Promise<void> | null = null;
 
   getState(): PluginRuntimeStartupState {
@@ -20,12 +22,7 @@ export class PluginRuntimePreStartPhase {
       );
     }
 
-    const result = this.tail.then(operation);
-    this.tail = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
+    return this.enqueue(operation);
   }
 
   start(startPlugins: () => Promise<void>): Promise<void> {
@@ -34,7 +31,7 @@ export class PluginRuntimePreStartPhase {
     // Seal before awaiting so even an unawaited start call closes durable-operation admission.
     this.state = "starting";
     this.startPromise = (async () => {
-      await this.tail;
+      await this.enqueue.flush();
       await startPlugins();
       this.state = "started";
     })();

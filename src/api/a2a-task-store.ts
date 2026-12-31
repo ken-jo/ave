@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -454,7 +455,7 @@ export class A2ATaskStore {
   private readonly now: () => string;
   private records: A2ATaskRecord[] = [];
   private loaded = false;
-  private queue: Promise<void> = Promise.resolve();
+  private readonly queue = createSerialQueue();
   private initialAdmission:
     | { id: string; handlerId: string; message: A2AMessage }
     | undefined;
@@ -477,12 +478,10 @@ export class A2ATaskStore {
   }
 
   private async withLock<T>(operation: () => Promise<T> | T): Promise<T> {
-    const run = this.queue.then(async () => {
+    return await this.queue(async () => {
       await this.loadUnlocked();
       return await operation();
     });
-    this.queue = run.then(() => undefined, () => undefined);
-    return await run;
   }
 
   private async loadUnlocked(): Promise<void> {

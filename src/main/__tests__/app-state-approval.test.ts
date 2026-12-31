@@ -9,7 +9,7 @@ import { approvalSurfaceResolver } from "../../boot/approval-surface.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, IPC_APPROVAL_SETTLED, isHostApprovalRejectedDecision, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
-import { getMainWindow, getMainWindows, markMainWindowFocused, registerMainWindow, resetMainWindowsForTests, unregisterMainWindow } from "../app-state.js";
+import { findSessionSurface, getMainWindow, getMainWindows, markMainWindowFocused, registerMainWindow, resetMainWindowsForTests, setSessionContentsLookup, unregisterMainWindow } from "../app-state.js";
 
 
 function mainWindow(id: number) {
@@ -58,6 +58,44 @@ function fixture(trace?: string[]) {
   };
   return { first, second, gate, pending, request, answer };
 }
+
+describe("session-bound desktop authority", () => {
+  it("follows the current holder and never borrows the focused window for an absent session", () => {
+    const first = mainWindow(101);
+    const second = mainWindow(102);
+    registerMainWindow(first.window, "primary");
+    registerMainWindow(second.window, "secondary");
+    markMainWindowFocused(first.window);
+    let holder = second.contents;
+    setSessionContentsLookup((id) => id === "active" ? holder : null);
+    expect(findSessionSurface(undefined)).toBeNull();
+    expect(findSessionSurface("missing")).toBeNull();
+    expect(findSessionSurface("active")).toBe(registeredOwner(second.contents));
+    holder = first.contents;
+    expect(findSessionSurface("active")).toBe(registeredOwner(first.contents));
+    first.state.destroyed = true;
+    expect(findSessionSurface("active")).toBeNull();
+  });
+
+  it("requires a live registration and rejects a detached holder after window ID reuse", () => {
+    const old = mainWindow(101);
+    registerMainWindow(old.window, "primary");
+    let holder = old.contents;
+    setSessionContentsLookup(() => holder);
+    const original = registeredOwner(old.contents);
+    old.contents.emit("render-process-gone");
+    expect(findSessionSurface("active")).toBeNull();
+    old.contents.emit("dom-ready");
+    expect(findSessionSurface("active")).toBe(original);
+    unregisterMainWindow(old.window);
+    const next = mainWindow(101);
+    registerMainWindow(next.window, "primary");
+    expect(findSessionSurface("active")).toBeNull();
+    holder = next.contents;
+    expect(findSessionSurface("active")).toBe(registeredOwner(next.contents));
+    expect(findSessionSurface("active")?.generation).not.toBe(original.generation);
+  });
+});
 
 describe("main-window lifecycle for unattributed approvals", () => {
   it("uses published process state across renderer loss and recovery", () => {

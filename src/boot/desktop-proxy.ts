@@ -1,4 +1,5 @@
 // Puts the proxy setting on every Electron session and answers a proxy that asks for the stored password.
+import { createSerialQueue } from "../lib/serial-queue.js";
 import type { AuthInfo, ProxyConfig, Session } from "electron";
 import { createLogger } from "../lib/logger.js";
 import { canonicalRelayHost } from "../permissions/egress-relay/destination.js";
@@ -26,7 +27,7 @@ export class DesktopProxy {
   private config: ProxyConfig | undefined;
   private applied: string | undefined;
   private onRouteChange: () => void = () => undefined;
-  private applying: Promise<void> = Promise.resolve();
+  private readonly enqueue = createSerialQueue();
   /** Counts the times the sessions forgot their sign-ins; a sign-in belongs to one of them. */
   version = 0;
 
@@ -71,8 +72,7 @@ export class DesktopProxy {
 
   /** One change after the other, so the last one saved is the one that stays. */
   private applyNext(): Promise<void> {
-    this.applying = this.applying.catch(() => undefined).then(() => this.apply());
-    return this.applying;
+    return this.enqueue(() => this.apply());
   }
 
   private async apply(): Promise<void> {

@@ -1,0 +1,21 @@
+[package]
+name = "ave-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+build = false
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.150", features = ["raw_value"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.177"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[profile.release]
+strip = "symbols"
+panic = "abort"

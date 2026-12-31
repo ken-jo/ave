@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import { isRationaleHumanApprovalActive } from "./rationale-control.js";
 import { createHmac } from "node:crypto";
 import { isAbsolute } from "node:path";
@@ -539,7 +540,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
   readonly #genesisMac: string;
   readonly #checkpointStore: SecretStore;
   readonly #writeFileAtomic: JournalWriter;
-  #tail: Promise<void> = Promise.resolve();
+  readonly #enqueue = createSerialQueue();
 
   constructor(options: DurableHostInvocationStartCasStoreOptions) {
     if (!isRecord(options) || typeof options.filePath !== "string" ||
@@ -937,7 +938,7 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
   }
 
   async #withLock<T>(operation: () => Promise<T>): Promise<T> {
-    const run = this.#tail.then(async () => {
+    return this.#enqueue(async () => {
       await preparePrivateFileDirectory(this.#filePath);
       return withFileLock(
         this.#lockTargetPath,
@@ -945,7 +946,5 @@ export class DurableHostInvocationStartCasStore implements HostInvocationStartCa
         { stale: 30_000, retries: 8, createTarget: false },
       );
     });
-    this.#tail = run.then(() => undefined, () => undefined);
-    return run;
   }
 }

@@ -13,6 +13,7 @@ core/work-board-engine.ts#failRun: store.setRunResult().catch(), recorder.flush(
 core/work-board-engine.ts#guarded: body()
 core/work-board-engine.ts#planPhase: runner.spawn(), planLinkedPersist, store.setRunResult(), recorder.flush(), store.setPlanAwaitingApproval(), recorder.flush()
 core/work-board-engine.ts#projectTemplateRuns: recover()
+core/work-board-engine.ts#record: transcript.append()
 core/work-board-engine.ts#recover: store.recoverRuns()
 core/work-board-engine.ts#refuse: stageRuns.reconsider()
 core/work-board-engine.ts#resolveProfile: getAgentProfile()

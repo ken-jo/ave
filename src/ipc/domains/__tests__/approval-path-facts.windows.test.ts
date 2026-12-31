@@ -133,7 +133,7 @@ describe.runIf(process.platform === "win32")("path questions after a person's an
     setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
     setShellSandboxRequestedAtBoot(true);
     if (shell === "bash") {
-      shellResolver.prepareWindowsBashAtBoot();
+      await shellResolver.prepareWindowsBashAtBoot();
       const interpreter = shellResolver.getCachedBashInterpreter();
       if (interpreter === undefined) return skip("Git Bash is not installed");
       git = resolve(dirname(interpreter.cmd), "..", "usr", "bin");

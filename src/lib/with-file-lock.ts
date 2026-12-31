@@ -4,6 +4,9 @@ import { mkdir as createLockDirectory, realpath, rmdir, rmdirSync, stat, utimes 
 import { mkdir, open } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { errorMessage } from "../shared/error-message.js";
+import { createSerialQueue, type SerialQueue } from "./serial-queue.js";
+
+export { createSerialQueue, type SerialQueue };
 
 interface FileQueue {
   run: SerialQueue;
@@ -44,19 +47,6 @@ async function withQueuedFileWork<T>(
     if (queue.pending === 0) queues.delete(key);
   }
 }
-
-export type SerialQueue = <T>(work: () => Promise<T>) => Promise<T>;
-
-/** Keep FIFO order within one module instance; a rejected task must not wedge later tasks. */
-export function createSerialQueue(): SerialQueue {
-  let tail: Promise<void> = Promise.resolve();
-  return <T>(work: () => Promise<T>): Promise<T> => {
-    const next = tail.then(() => work());
-    tail = next.then(() => undefined, () => undefined);
-    return next;
-  };
-}
-
 
 export interface FileLockOptions {
   stale?: number;

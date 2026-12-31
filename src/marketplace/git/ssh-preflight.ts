@@ -1,7 +1,7 @@
 /** SSH preflight preserves host-key identity and checks all effective-host answers before git.
  * SSH resolves again, so rebinding after preflight remains possible; configured proxies resolve their own targets. */
-import { execFile } from "node:child_process";
 import { isIP } from "node:net";
+import { runBoundedProbe } from "../../lib/bounded-probe.js";
 import { selectAnswers, type AddressPolicy } from "../../core/network-guard.js";
 import { MarketplaceError } from "../errors.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
@@ -9,12 +9,9 @@ import type { NormalizedSourceUrl } from "../net/source-url.js";
 
 export type SshConfigReader = (args: readonly string[], env: Readonly<Record<string, string>>) => Promise<string>;
 
-export const readSshConfig: SshConfigReader = (args, env) =>
-  new Promise<string>((resolve, reject) => {
-    execFile(resolveHostProgram("ssh", env), [...args], { env: { ...env }, windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(String(stdout));
-    });
+export const readSshConfig: SshConfigReader = async (args, env) =>
+  runBoundedProbe(resolveHostProgram("ssh", env), args, {
+    env: { ...env }, windowsHide: true, timeout: 10_000, maxBytes: 1024 * 1024,
   });
 
 export interface EffectiveSshConfig {

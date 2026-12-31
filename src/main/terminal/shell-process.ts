@@ -1,8 +1,8 @@
 // Verify shell markers against OS foreground process state before terminal_run trusts them.
 // On macOS, lsof reads cwd without a native addon; unsupported platforms fail closed.
-import { execFile } from "node:child_process";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { basename } from "node:path";
+import { runBoundedProbe } from "../../lib/bounded-probe.js";
 import { parseProcStat, type ProcEntry } from "../../lib/proc-stat.js";
 
 interface TerminalForeground {
@@ -29,11 +29,9 @@ export interface TerminalForegroundOptions {
 const PROBE_TIMEOUT_MS = 3_000;
 
 function run(file: string, args: readonly string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(file, [...args], { timeout: PROBE_TIMEOUT_MS, encoding: "utf-8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" } }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout);
-    });
+  return runBoundedProbe(file, args, {
+    timeout: PROBE_TIMEOUT_MS, maxBytes: 1024 * 1024,
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" },
   });
 }
 

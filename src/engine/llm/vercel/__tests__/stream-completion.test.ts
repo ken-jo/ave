@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { TOOL_TIMEOUT_POLICY } from "../../../../shared/tool-timeout-policy.js";
 import type { StreamEvent, StreamTurnParams } from "../../types.js";
 import { fullStreamToStreamEvent, VercelUnifiedProvider, type VercelVendor } from "../adapter.js";
@@ -129,6 +129,11 @@ afterEach(() => {
 });
 
 describe("provider stream completion", () => {
+  beforeAll(async () => {
+    // Finish loading the streaming fixture's wire before advancing the idle clock.
+    await import("@ai-sdk/openai-compatible");
+  });
+
   it("keeps a response active while tool arguments continue streaming", async () => {
     vi.useFakeTimers();
     const fixture = createResponseFixture();

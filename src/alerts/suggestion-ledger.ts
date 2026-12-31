@@ -1,4 +1,5 @@
 /** Persist one acceptance per declared source per 30 days. Acceptance means gate admission, regardless of whether the user clicks. */
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { join } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -42,7 +43,7 @@ function hydrate(parsed: unknown): Acceptances {
 export class SuggestionLedger {
   private acceptances: Acceptances | null = null;
   private loading: Promise<void> | null = null;
-  private writes: Promise<void> = Promise.resolve();
+  private readonly writes = createSerialQueue();
 
   constructor(
     private readonly dir: () => string = () => openFeatureNamespace("alerts", undefined, { role: "ordinary" }).dir,
@@ -97,13 +98,13 @@ export class SuggestionLedger {
         [...acceptances].map(([id, sources]) => [id, Object.fromEntries(sources)]),
       ),
     };
-    this.writes = this.writes.then(() => writeJsonAtomic(this.dir(), LEDGER_FILE, file)).catch((err: unknown) => {
+    void this.writes(() => writeJsonAtomic(this.dir(), LEDGER_FILE, file)).catch((err: unknown) => {
       log.warn(`could not persist suggestion acceptances: ${errorMessage(err)}`);
     });
   }
 
   flush(): Promise<void> {
-    return this.writes;
+    return this.writes.flush();
   }
 }
 

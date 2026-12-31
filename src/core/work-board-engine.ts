@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { withoutWorkflowProjection, type WorkflowRunReadSurface } from "../work-board/workflow/run-read-projection.js";
 /** Sequence isolated plan and execution children around the user's work approval of each plan; persist their output and execution session
  * id on the board. The approval is a decision stored on the item (permission-decision-tree.md "Work approvals"), not a tool-approval card. */
@@ -527,15 +528,19 @@ export function createWorkBoardEngine(
     const transcript: RunTranscriptWriter | null = transcriptStorage
       ? createRunTranscript(transcriptStorage, itemId, runId)
       : null;
-    let chain: Promise<void> = Promise.resolve();
+    const writes = createSerialQueue();
     return {
       record: (e) => {
         if (!transcript) return;
-        chain = chain
-          .then(() => transcript.append(e))
-          .catch((err) => log.warn("run transcript append failed (id=%d): %s", itemId, (err as Error).message));
+        void writes(async () => {
+          try {
+            await transcript.append(e);
+          } catch (err) {
+            log.warn("run transcript append failed (id=%d): %s", itemId, (err as Error).message);
+          }
+        });
       },
-      flush: () => chain,
+      flush: writes.flush,
     };
   }
 

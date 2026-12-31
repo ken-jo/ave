@@ -305,7 +305,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
     try {
       registerEveryHandler();
       const e2e = new Set(channels);
-      expect([...e2e].filter((channel) => !normal.has(channel)).sort()).toEqual(["ave:dev:perfNoop"]);
+      expect([...e2e].filter((channel) => !normal.has(channel)).sort()).toEqual(["ave:dev:perfCoreNoop", "ave:dev:perfNoop"]);
       expect([...normal].filter((channel) => !e2e.has(channel))).toEqual([]);
     } finally {
       vi.unstubAllEnvs();

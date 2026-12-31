@@ -76,8 +76,13 @@ async function chatProvider(llm: LLMSettings, modelOverride?: string): Promise<F
 }
 
 beforeAll(async () => {
-  // The SDK wire loads lazily; load it before the clock is faked.
-  await import("../llm/vercel/adapter.js");
+  // Load both primary routes and the fallback before advancing retry time.
+  await Promise.all([
+    import("../llm/vercel/adapter.js"),
+    import("@ai-sdk/openai-compatible"),
+    import("@ai-sdk/openai"),
+    import("@ai-sdk/google"),
+  ]);
 });
 
 beforeEach(() => {

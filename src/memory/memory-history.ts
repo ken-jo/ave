@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeUtf8FileAtomic } from "../lib/atomic-file.js";
@@ -144,7 +145,7 @@ export class MemoryHistory {
   private readonly path: string;
   private readonly statePath: string;
   private readonly maxBytes: number;
-  private tail: Promise<unknown> = Promise.resolve();
+  private readonly enqueue = createSerialQueue();
   /** Failures whose state write also failed; kept so this process still reports them. */
   private readonly unrecordedFailures = new Map<string, string>();
 
@@ -169,7 +170,7 @@ export class MemoryHistory {
   }
 
   async read(memoryId: string): Promise<MemoryHistoryRead> {
-    await this.tail.catch(() => undefined);
+    await this.enqueue.flush();
     const id = memoryId.toLowerCase();
     const state = await this.readState();
     let incomplete = state.invalid || state.incomplete[id] !== undefined || this.unrecordedFailures.has(id);
@@ -204,7 +205,7 @@ export class MemoryHistory {
    * reported as unsure: its newest row cannot vouch for it.
    */
   async readNewestRows(): Promise<{ newest: Map<string, MemoryHistoryRow>; unsure: (memoryId: string) => boolean }> {
-    await this.tail.catch(() => undefined);
+    await this.enqueue.flush();
     const state = await this.readState();
     let raw = "";
     const unreadable = state.invalid;
@@ -233,12 +234,6 @@ export class MemoryHistory {
       return unreadable || brokenUnowned || broken.has(id) || state.incomplete[id] !== undefined || this.unrecordedFailures.has(id);
     };
     return { newest, unsure };
-  }
-
-  private enqueue(job: () => Promise<void>): Promise<void> {
-    const run = this.tail.catch(() => undefined).then(job);
-    this.tail = run;
-    return run;
   }
 
   private async appendLocked(row: MemoryHistoryRow): Promise<void> {

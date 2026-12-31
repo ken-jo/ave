@@ -19,8 +19,14 @@ describe("presentation ownership", () => {
   it("types, waits and acts in pages through the desktop protocol", () => {
     const stores = source("../steps/workflow-stores.ts");
     expect(stores).toContain("...desktopTerminalCommands(");
-    expect(stores).toContain("return desktopBrowserActions(browserTabRegistry,");
+    expect(stores).toContain("loadActions: desktop.loadBrowserActions");
+    expect(source("../desktop-host-runtime.ts")).toContain("return desktopBrowserActions(browserTabRegistry,");
     expect(stores).toContain("requestTabOp: desktopBrowserTabOp(browserTabRegistry)");
     expect(source("../../tools/browser-tools-execute.ts")).not.toMatch(/\.settle\(|pickFiles|awaitBrowserPopupNavigation|deps\.tabs\.requestTabOp/);
+  });
+
+  it("keeps native renderer identity inside the desktop host", () => {
+    expect(source("../host-runtime.ts")).not.toContain("WebContents");
+    expect(source("../steps/plugin-tool-executor.ts")).not.toContain("surfaceForContents");
   });
 });

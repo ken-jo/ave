@@ -1,0 +1,244 @@
+//! The lifecycle subset of src/core-protocol. Each line is one UTF-8
+//! JSON-RPC object. Bound the read even if a peer never supplies the LF.
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
+use std::io::{self, BufRead, ErrorKind::InvalidData, Read, Write};
+
+// Serde structs also accept positional arrays. Every envelope and parameter group
+// in the core protocol must be an object, including nested launch facts.
+fn object<'de, T: Deserialize<'de>>(text: &'de str) -> io::Result<T> {
+    if !text.trim_start().starts_with('{') {
+        return Err(InvalidData.into());
+    }
+    Ok(serde_json::from_str(text)?)
+}
+
+fn nested_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> Result<T, D::Error> {
+    let raw = <&RawValue>::deserialize(de)?;
+    object(raw.get()).map_err(serde::de::Error::custom)
+}
+
+const VERSION: &str = "2";
+const LIMIT: usize = 16 * 1024 * 1024;
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frame<'a> {
+    jsonrpc: String,
+    #[serde(default)]
+    id: Id,
+    method: String,
+    #[serde(borrow)]
+    params: &'a RawValue,
+}
+
+#[derive(Default, Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum Id {
+    Text(String),
+    Number(i64),
+    // The only notification is initialized. An explicit null is invalid.
+    #[default]
+    #[serde(skip)]
+    Missing,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Initialize {
+    protocol_version: Value,
+    nonce: String,
+    deadline_ms: u64,
+    epoch: u64,
+    #[serde(deserialize_with = "nested_object")]
+    host: Host,
+    #[serde(deserialize_with = "nested_object")]
+    capabilities: Capabilities,
+    latched_boot_verdict: Value,
+}
+
+// Validate the host contract even though this process owns no app services yet.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code, reason = "Host facts are checked for shape only")]
+struct Host {
+    user_data_path: String,
+    resource_path: String,
+    system_locale: String,
+    is_packaged: bool,
+    exec_path: String,
+    app_version: String,
+    secret_backend: String,
+    single_instance_lock: bool,
+    #[serde(deserialize_with = "nested_object")]
+    corp_ca: CorpCa,
+    launch: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code, reason = "Host facts are checked for shape only")]
+struct CorpCa {
+    enabled: bool,
+    common_name: String,
+    debug_log: bool,
+}
+
+#[derive(Deserialize)]
+#[allow(
+    dead_code,
+    reason = "Capabilities are additive, but no callbacks are enabled"
+)]
+struct Capabilities {
+    browser: bool,
+    dialogs: bool,
+    terminal: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Initialized {
+    epoch: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Deadline {
+    deadline_ms: u64,
+}
+
+fn read(input: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<()> {
+    buf.clear();
+    input.take((LIMIT + 1) as u64).read_until(b'\n', buf)?;
+    if buf.pop() != Some(b'\n') || buf.is_empty() {
+        return Err(InvalidData.into());
+    }
+    Ok(())
+}
+
+fn parse(buf: &[u8]) -> io::Result<Frame<'_>> {
+    let text = std::str::from_utf8(buf).map_err(|_| InvalidData)?;
+    if text.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
+        return Err(InvalidData.into());
+    }
+    let frame: Frame = object(text)?;
+    let valid = match &frame.id {
+        Id::Text(s) => !s.is_empty(),
+        Id::Number(n) => n.unsigned_abs() <= MAX_SAFE_INTEGER,
+        Id::Missing => frame.method == "initialized",
+    };
+    if frame.jsonrpc != "2.0" || !valid {
+        return Err(InvalidData.into());
+    }
+    Ok(frame)
+}
+
+fn send(out: &mut impl Write, value: Value) -> io::Result<()> {
+    let mut text = serde_json::to_string(&value)?;
+    // Match the TS encoder, including ids containing escaped separators.
+    if text.contains(['\u{2028}', '\u{2029}']) {
+        text = text
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+    }
+    if text.len() > LIMIT {
+        return Err(InvalidData.into());
+    }
+    out.write_all(text.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Result<u64> {
+    if frame.method != "initialize" {
+        return Err(InvalidData.into());
+    }
+    let params: Initialize = object(frame.params.get())?;
+    let expected = key.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    if params.nonce != expected {
+        return Err(InvalidData.into());
+    }
+    if params.protocol_version != VERSION {
+        send(
+            out,
+            json!({
+                "jsonrpc":"2.0", "id":frame.id, "error":{
+                    "code":-32000, "message":"Incompatible core protocol version",
+                    "data":{"code":"protocol-version-mismatch"}
+                }
+            }),
+        )?;
+        return Err(InvalidData.into());
+    }
+    if !(1..=MAX_SAFE_INTEGER).contains(&params.epoch)
+        || !(1..=MAX_SAFE_INTEGER).contains(&params.deadline_ms)
+        || params.host.single_instance_lock
+        || !matches!(params.host.launch.as_str(), "interactive" | "headless")
+        || !matches!(params.capabilities.terminal.as_str(), "main" | "core")
+        || !params.latched_boot_verdict.is_null()
+    {
+        return Err(InvalidData.into());
+    }
+    send(
+        out,
+        json!({
+            "jsonrpc":"2.0", "id":frame.id,
+            "result":{
+                "protocolVersion":VERSION, "coreVersion":env!("CARGO_PKG_VERSION"),
+                "capabilities":{"lifecycle":true}, "instanceLock":"refused:not-requested"
+            }
+        }),
+    )?;
+    Ok(params.epoch)
+}
+
+pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io::Result<()> {
+    let mut buf = Vec::new();
+    read(&mut input, &mut buf)?;
+    let epoch = initialize(parse(&buf)?, key, &mut out)?;
+    buf.fill(0);
+    read(&mut input, &mut buf)?;
+    let frame = parse(&buf)?;
+    if frame.method != "initialized"
+        || !matches!(frame.id, Id::Missing)
+        || object::<Initialized>(frame.params.get())?.epoch != epoch
+    {
+        return Err(InvalidData.into());
+    }
+    send(
+        &mut out,
+        json!({
+            "jsonrpc":"2.0", "method":"core/ready",
+            "params":{"services":"ready","bootStatus":{"lifecycleOnly":true}}
+        }),
+    )?;
+
+    loop {
+        read(&mut input, &mut buf)?;
+        let frame = parse(&buf)?;
+        let deadline = object::<Deadline>(frame.params.get())?;
+        if !(1..=MAX_SAFE_INTEGER).contains(&deadline.deadline_ms) {
+            return Err(InvalidData.into());
+        }
+        match frame.method.as_str() {
+            "core/ping" => send(
+                &mut out,
+                json!({
+                    "jsonrpc":"2.0", "id":frame.id, "result":null
+                }),
+            )?,
+            "core/shutdown" => {
+                return send(
+                    &mut out,
+                    json!({
+                        "jsonrpc":"2.0", "id":frame.id, "result":{"receipt":{"stopped":true}}
+                    }),
+                );
+            }
+            _ => return Err(InvalidData.into()),
+        }
+    }
+}

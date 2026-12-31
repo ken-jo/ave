@@ -207,7 +207,7 @@ describe("installed content bounded parallel reads", () => {
     );
   });
 
-  it("closes all in-flight handles, skips queued reads, and reports the first error in sorted order", async () => {
+  it.each(["a.txt", "b.txt"])("closes in-flight handles, skips queued reads and reports the first sorted error when %s opens first", async first => {
     const pkgDir = join(root, "pkg-errors");
     mkdirSync(pkgDir, { recursive: true });
     for (const name of ["a.txt", "b.txt", "c.txt", "d.txt"]) {
@@ -217,6 +217,8 @@ describe("installed content bounded parallel reads", () => {
     const aGate = deferred<Error>();
     const bGate = deferred<Error>();
     const bothOpened = deferred<void>();
+    const firstOpened = deferred<void>();
+    const expectedOrder = first === "a.txt" ? ["a.txt", "b.txt"] : ["b.txt", "a.txt"];
     const openedNames: string[] = [];
     const closedNames: string[] = [];
     let openHandles = 0;
@@ -225,6 +227,9 @@ describe("installed content bounded parallel reads", () => {
       const name = basename(path);
       const handle = await actual(path);
       openHandles += 1;
+      // Parallel opens can finish in either order. The reported error must still follow the sorted input.
+      if (name === first) firstOpened.resolve();
+      else await firstOpened.promise;
       openedNames.push(name);
       if (openedNames.length === 2) bothOpened.resolve();
       return createTrackedHandle(handle, {
@@ -258,7 +263,7 @@ describe("installed content bounded parallel reads", () => {
     await afterQueuedCallbacks();
 
     expect(settled).toBe(false);
-    expect(openedNames).toEqual(["a.txt", "b.txt"]);
+    expect(openedNames).toEqual(expectedOrder);
 
     aGate.resolve(new Error("a-failed"));
     const outcome = await outcomePromise;
@@ -269,7 +274,7 @@ describe("installed content bounded parallel reads", () => {
     }
     expect(openHandles).toBe(0);
     expect([...closedNames].sort()).toEqual(["a.txt", "b.txt"]);
-    expect(openedNames).toEqual(["a.txt", "b.txt"]);
+    expect(openedNames).toEqual(expectedOrder);
   });
 
   it("refuses an unsafe subdirectory before opening later siblings", async () => {
