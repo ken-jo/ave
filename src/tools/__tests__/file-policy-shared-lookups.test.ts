@@ -50,6 +50,7 @@ import { getRuntimeSensitiveKeyPaths, allowKeyMaterialInspection } from "../../p
 import { admitLocalPath, admitLocalRoute, localFs, withLiveLookups, withLocalityDecision, withSharedLookups } from "../../shared/local-path-io.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../file-access-policy.js";
 import { GlobFilesTool, GrepFilesTool, ListFilesTool } from "../file-tools.js";
+import { createInvocationContext } from "../pipeline/invocation-context.js";
 
 const windows = process.platform === "win32";
 const savedHome = process.env.AVE_HOME;
@@ -326,5 +327,37 @@ describe("file search with shared lookups", () => {
     expect(await search(true, prepare)).toEqual(live);
     expect(swaps).toBeGreaterThanOrEqual(4);
     expect(`${live.glob}${live.list}`).not.toContain("id_rsa");
+  });
+});
+
+describe("folders of a tool call with shared lookups", () => {
+  const folders = (shared: boolean) => {
+    probe.shared = shared;
+    probe.asked = [];
+    const additionalDirectories = ["a", "to-inside", "to-outside", "to-protected", "to-home", "dangling", "loop-a", ".ssh", "never-made"].map(name => at(name)).concat(join(home, "secrets"));
+    const { allowedScope, runtimeAllowedDirectories } = createInvocationContext({ additionalDirectories, trustOrigin: "user-keyboard" }, root, "call");
+    return { answer: { allowedScope, runtimeAllowedDirectories }, asked: probe.asked };
+  };
+
+  it("allows the same folders as with live lookups, and resolves each path once", () => {
+    const live = folders(false);
+    const shared = folders(true);
+    expect(shared.answer).toEqual(live.answer);
+    expect(shared.answer.runtimeAllowedDirectories.join("\n")).not.toContain("secrets");
+    const resolved = shared.asked.filter(call => call.startsWith("realpath "));
+    expect(resolved.length).toBeGreaterThan(0);
+    expect(new Set(resolved).size).toBe(resolved.length);
+  });
+
+  it("looks again for the next tool call", () => {
+    const before = folders(true).answer;
+    unlinkSync(at("to-inside"));
+    link(join(outside, ".ssh"), at("to-inside"));
+    expect(folders(true).answer).toEqual(folders(false).answer);
+    renameSync(at("a"), at("moved"));
+    link(outside, at("a"));
+    const after = folders(true).answer;
+    expect(after).toEqual(folders(false).answer);
+    expect(after).not.toEqual(before);
   });
 });

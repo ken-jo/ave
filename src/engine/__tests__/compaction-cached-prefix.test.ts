@@ -33,7 +33,7 @@ import { noRetirementEvidence } from "../llm/model-wire-gate.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
-import { SessionRepository } from "../../memory/session-repository.js";
+import type { SessionRepository } from "../../memory/session-repository.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
@@ -42,6 +42,7 @@ import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js"
 import { forbidAmbientFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { UnsearchedSessionRepository } from "../../__tests__/support/unsearched-session-repository.js";
 import { promptCacheLifetimeMs } from "../llm/vercel/prompt-cache.js";
 
 const PROMPT_CACHE_LIFETIME_MS = promptCacheLifetimeMs(undefined);
@@ -204,7 +205,7 @@ describe("compaction summary request on the cached prefix", () => {
   beforeEach(() => {
     forbidAmbientFetch();
     dir = mkdtempSync(join(tmpdir(), "ave-cached-prefix-"));
-    repository = new SessionRepository({ aveDir: dir });
+    repository = new UnsearchedSessionRepository({ aveDir: dir });
     provider = new RecordingProvider();
     routing.separateModel = false;
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -531,7 +532,7 @@ describe("compaction summary request on the cached prefix, through buildProvider
         ? answer(SUMMARY, { input_tokens: 300, cache_read_input_tokens: 5_000, cache_creation_input_tokens: 200 })
         : answer(`Noted, pass ${bodies.length}. ${RESULT}`, { input_tokens: 400, cache_read_input_tokens: 1_000, cache_creation_input_tokens: 600 });
     });
-    const memory = { ...makePromptMemorySource(), sessions: new SessionRepository({ aveDir: dir }), getMemoryIndex: () => "", getUserPreferences: () => "", listMemoryEntries: () => [], getMemoryContext: () => "" };
+    const memory = { ...makePromptMemorySource(), sessions: new UnsearchedSessionRepository({ aveDir: dir }), getMemoryIndex: () => "", getUserPreferences: () => "", listMemoryEntries: () => [], getMemoryContext: () => "" };
     const settings = {
       get: (key: string) => {
         if (key === "chat") return { systemPrompt: "", autoCompact: false, progressNudgeRounds: 0 };
@@ -597,7 +598,7 @@ describe("preflight compaction fit inside a turn, per route (compaction changed 
   beforeEach(() => {
     forbidAmbientFetch();
     dir = mkdtempSync(join(tmpdir(), "ave-compaction-fit-"));
-    repository = new SessionRepository({ aveDir: dir });
+    repository = new UnsearchedSessionRepository({ aveDir: dir });
     process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "2000";
   });
   afterEach(async () => {
