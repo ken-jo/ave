@@ -1579,6 +1579,35 @@ function gitSubcommandIndex(argv: readonly (string | undefined)[]): number {
   return start;
 }
 
+/** The values of git's `-C` options in order; git enters each folder from the one before. An unknown value is undefined. */
+function gitFolderOptions(argv: readonly (string | undefined)[]): (string | undefined)[] {
+  const folders: (string | undefined)[] = [];
+  for (let index = 1; index < argv.length; index++) {
+    const option = argv[index];
+    if (!option?.startsWith("-")) break;
+    if (option === "-C") folders.push(argv[++index]);
+    else if (option.startsWith("-C")) folders.push(option.slice(2));
+    else if (["-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"].includes(option)) index++;
+  }
+  return folders;
+}
+
+function isGitOutputOperand(argv: readonly (string | undefined)[], index: number): boolean {
+  return argv[index - 1] === "--output" || argv[index]?.startsWith("--output=") === true;
+}
+
+/** The file git writes for an output operand, spelled from the folder git was started in, or undefined when a `-C` folder is unknown. */
+function gitOutputPath(argv: readonly (string | undefined)[], path: string): string | undefined {
+  let target: string | undefined = "";
+  for (const next of [...gitFolderOptions(argv), path]) {
+    // A drive-relative name keeps its own spelling, so the path check sees it.
+    if (next !== undefined && (isAbsolute(next) || process.platform === "win32" && /^[A-Za-z]:/u.test(next))) target = next;
+    else if (next === undefined || target === undefined) target = undefined;
+    else target = target && next ? `${target}/${next}` : target || next;
+  }
+  return target;
+}
+
 // A network URL operand, left to the egress proxy, skips the path checks. Any command may still open it as a Win32 path
 // (`curl -o`, `tar -xf`): `cwd\https:\host\...`, which cannot be opened through its `scheme:` component unless a segment collapses it.
 export function isNetworkUrlOperand(value: string): boolean {
@@ -2150,7 +2179,6 @@ export function inspectImplicitGitWriteTargets(
   };
   const joinPath = inspectionOptions.inspectHostFiles === false ? posix.join : join;
   let index = 1;
-  let directory = cwd;
   let gitDirectory: string | undefined = environment.GIT_DIR;
   let unknownGitDirectory = false;
   let bare = false;
@@ -2162,16 +2190,8 @@ export function inspectImplicitGitWriteTargets(
     const arg = argv[index];
     if (["--help", "-h", "--version"].includes(arg ?? "")) return undefined;
     if (arg === "--bare") { bare = true; everyday = false; index++; continue; }
-    if (arg === "-C") {
-      const value = argv[++index];
-      if (value === undefined || directory === null) directory = null;
-      else directory = resolveDirectory(value, directory);
-      index++; continue;
-    }
-    if (arg?.startsWith("-C") && arg.length > 2) {
-      directory = directory === null ? null : resolveDirectory(arg.slice(2), directory);
-      index++; continue;
-    }
+    if (arg === "-C") { index += 2; continue; }
+    if (arg?.startsWith("-C")) { index++; continue; }
     if (arg === "--git-dir" || arg?.startsWith("--git-dir=")) {
       gitDirectory = arg === "--git-dir" ? argv[++index] : arg.slice("--git-dir=".length);
       if (gitDirectory === undefined) unknownGitDirectory = true;
@@ -2183,6 +2203,7 @@ export function inspectImplicitGitWriteTargets(
     if (arg?.startsWith("-")) { index++; continue; }
     break;
   }
+  const directory = gitFolderOptions(argv).reduce<string | null>((base, folder) => folder === undefined || base === null ? null : resolveDirectory(folder, base), cwd);
   const verb = argv[index];
   if (verb === undefined || IMPLICIT_GIT_WRITE_TARGETS[verb] === undefined) return undefined;
   let metadataTarget = IMPLICIT_GIT_WRITE_TARGETS[verb]!;
@@ -2704,7 +2725,8 @@ function findShellPathPolicyViolationInDecision(
         }
       }
       let implicitGitCommand: string | undefined;
-      if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
+      const isGit = verb.toLowerCase().replace(/\.exe$/u, "") === "git";
+      if (evidence && isGit) {
         let gitWork = isProvenGitRead(argv);
         const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; },
           { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: holdsNoRepositoryNow(event.removedFolders ?? []), everydayGit: facts.everydayGit, written: words.map((word) => word.source.raw), repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; },
@@ -2843,7 +2865,8 @@ function findShellPathPolicyViolationInDecision(
               || knownArgv.some((value) => value === "-t" || value.startsWith("--target-directory") || /^-[^-]*t/.test(value)));
             const inputFile = evidence && verb === "dd" && argument.startsWith("if=");
             const operandEffect = evidence ? isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index]) ? "write" : "read" : effect;
-            checkPath(path, words[index]!.source.raw, projectedCwd,
+            const target = isGit && isGitOutputOperand(argv, index) ? gitOutputPath(argv, path) : path;
+            checkPath(target ?? path, words[index]!.source.raw, target === undefined ? null : projectedCwd,
               copySource || inputFile || (index === 1 && hostScriptReads.includes(path)) ? "read" : operandEffect,
               ["rm", "rmdir", "unlink"].includes(verb),
               path === argument && gitRevisions?.has(index) ? "git-revision" : undefined);

@@ -562,6 +562,24 @@ describe("shell target operand roles", () => {
     expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: join(project, ".git", "config"), effect: "write", protectedControl: ".git" }));
   });
 
+  const gitOutputs = [
+    "git -C .git/hooks diff --output=x", "git -C .git/hooks log --output x", "git -C .git -C hooks diff --output=x",
+    "git -c a.b=c -C .git diff --output=hooks/x", "git -C sub diff --output=../.git/hooks/x",
+  ];
+  it.each([
+    ...gitOutputs.map((command) => ["bash", command]), ["bash", "cd .git && git -C hooks diff --output=x"],
+    ...gitOutputs.map((command) => ["powershell", command]), ["powershell", "Set-Location .git; git -C hooks diff --output=x"],
+  ])("judges git's output file in the folder git works in (%s): %s", (shell, command) => {
+    mkdirSync(join(project, ".git", "hooks"), { recursive: true });
+    mkdirSync(join(project, "sub"));
+    const facts = shell === "bash" ? inspectShellPermissionPaths(command, project) : inspectPowerShellPermissionPaths(command, project);
+    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: join(project, ".git", "hooks", "x"), effect: "write", protectedControl: ".git" }));
+  });
+
+  it("leaves git's output file unresolved when the folder git works in is unknown", () => {
+    expect(inspectShellPermissionPaths('git -C "$FOLDER" diff --output=x', project).unknownProtectedWrite).toBeDefined();
+  });
+
   it.each(["python3 opaque.py .git/config", "unknown-tool .git/config", "python3 -c 'print(1)' .git/config", "./.git/helper"])("does not infer a mutation from opaque program data or loading: %s", command => {
     const facts = inspectShellPermissionPaths(command, project);
     expect(facts.unknownProtectedWrite).toBeUndefined();
