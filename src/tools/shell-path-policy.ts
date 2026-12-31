@@ -962,6 +962,8 @@ function transferStructuredPaths(verb: string, option: string, value: string): s
   return ambiguousTransferPath();
 }
 
+const CURL_OWN_NAME_OPTIONS = new Set(["-O", "--remote-name", "--remote-name-all", "-J", "--remote-header-name"]);
+
 function classifyTransferOperandSlots(argv: readonly string[], verb: string, table: ShellOptionTable): OperandSlotClassification {
   const nonPathIndices = new Set<number>();
   const programIndices = new Set<number>();
@@ -978,6 +980,14 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       }
     }
   }
+  // A curl transfer that names its own file writes into --output-dir, a path option judged on its own, or else into the current folder.
+  let ownNameIndex: number | undefined;
+  let outputDirectory = false;
+  const endTransfer = (): void => {
+    if (ownNameIndex !== undefined && !outputDirectory) extraCandidates.push({ value: ".", index: ownNameIndex, effect: "write" });
+    ownNameIndex = undefined;
+    outputDirectory = false;
+  };
   for (let i = 1; i < argv.length; i += 1) {
     const token = argv[i]!;
     if (!optionsEnded && token === "--") {
@@ -1005,6 +1015,8 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       if (role === "flag") {
         if (equals >= 0 && (verb !== "wget" || !/^(on|off|yes|no|0|1)$/i.test(token.slice(equals + 1)))) ambiguousTransferPath();
         if (verb === "wget" && option === "--no-config" && (equals < 0 || /^(on|yes|1)$/i.test(token.slice(equals + 1)))) defaultConfigDisabled = true;
+        if (verb === "curl" && CURL_OWN_NAME_OPTIONS.has(option)) ownNameIndex = i;
+        if (verb === "curl" && (option === "--next" || option === "-:")) endTransfer();
         if (j === options.length - 1) nonPathIndices.add(i);
         continue;
       }
@@ -1022,6 +1034,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       const fileFormat = writeOut && value.startsWith("@");
       if (fileFormat && (value === "@" || value === "@-" || /[\0\r\n]/.test(value))) ambiguousTransferPath();
       const rcCommand = verb === "wget" && ["-e", "--execute"].includes(option) ? readWgetrcCommand(value) : undefined;
+      if (option === "--output-dir") outputDirectory = true;
       const fileOutput = role === "writePath" || rcCommand !== undefined
         && WGETRC_COMMAND_TABLE.writePath.some(command => command.replaceAll("_", "") === rcCommand.name);
       const config = role === "config" || (rcCommand !== undefined
@@ -1041,6 +1054,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       break;
     }
   }
+  endTransfer();
   return { nonPathIndices, programIndices, extraCandidates, nestedCommands: [], dynamicExecution: null, defaultConfigDisabled };
 }
 

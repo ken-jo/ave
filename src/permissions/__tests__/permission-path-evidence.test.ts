@@ -580,6 +580,33 @@ describe("shell target operand roles", () => {
     expect(inspectShellPermissionPaths('git -C "$FOLDER" diff --output=x', project).unknownProtectedWrite).toBeDefined();
   });
 
+  const url = "https://example.invalid/x";
+  it.each([
+    ["bash", `cd .vscode && curl -O ${url}`], ["bash", `cd .vscode && curl -sSLO ${url}`], ["bash", `cd .vscode && curl --remote-name ${url}`],
+    ["bash", `cd .vscode && curl --remote-name-all ${url}`], ["bash", `cd .vscode && curl -OJ ${url}`], ["bash", `curl --output-dir .vscode -O ${url}`],
+    ["bash", `cd .vscode && curl --output-dir ../sub -O ${url} --next -O ${url}`], ["powershell", `Set-Location .vscode; curl.exe -sSLO ${url}`],
+  ])("judges the folder curl writes its own file name into (%s): %s", (shell, command) => {
+    mkdirSync(join(project, ".vscode"));
+    mkdirSync(join(project, "sub"));
+    const facts = shell === "bash" ? inspectShellPermissionPaths(command, project) : inspectPowerShellPermissionPaths(command, project);
+    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: join(project, ".vscode"), effect: "write", protectedControl: ".vscode" }));
+  });
+
+  it("judges only the output folder when curl is given one", () => {
+    for (const folder of ["sub", ".vscode"]) mkdirSync(join(project, folder));
+    const facts = inspectShellPermissionPaths(`cd .vscode && curl --output-dir '${join(project, "sub")}' -O ${url}`, project);
+    expect(facts.paths.filter((path) => path.effect === "write").map((path) => path.canonical)).toEqual([join(project, "sub")]);
+  });
+
+  it.each([
+    "git -C sub diff", "git -C sub log", "git -C sub diff --output=x.patch", `curl -O ${url}`, `curl -sSLO ${url}`,
+    `cd .vscode && curl ${url}`, "tar -xf a.tar",
+  ])("finds no protected write in %s", (command) => {
+    for (const folder of ["sub", ".vscode"]) mkdirSync(join(project, folder));
+    const facts = inspectShellPermissionPaths(command, project);
+    expect(facts.paths.filter((path) => path.effect === "write" && path.protectedControl !== undefined)).toEqual([]);
+  });
+
   it.each(["python3 opaque.py .git/config", "unknown-tool .git/config", "python3 -c 'print(1)' .git/config", "./.git/helper"])("does not infer a mutation from opaque program data or loading: %s", command => {
     const facts = inspectShellPermissionPaths(command, project);
     expect(facts.unknownProtectedWrite).toBeUndefined();
