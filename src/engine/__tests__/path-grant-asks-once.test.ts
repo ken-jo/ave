@@ -170,7 +170,7 @@ describe("a path that one shell call was granted", () => {
     // Read by the parser only; none of these is run.
     const drive = parse(project).root.replaceAll("\\", "/");
     const { paths } = inspectShellPermissionPaths(command.replace("/", drive), project);
-    expect(allowedDirectories.writesFilesystemRoot(allowedDirectories.localFilesystemRootKey(drive)!, paths)).toBe(writes);
+    expect(allowedDirectories.writesFilesystemRoot(allowedDirectories.localFilesystemRootKey(drive) ?? "", paths)).toBe(writes);
   });
 
   it.each(cases)("judges a protected path beside a root as without the root (%s, %s)", async (mode, tool) => {
