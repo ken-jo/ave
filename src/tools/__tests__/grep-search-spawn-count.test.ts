@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const spawned = vi.hoisted(() => ({ args: [] as string[][], child: undefined as EventEmitter | undefined }));
@@ -69,13 +70,21 @@ describe("grep_files search processes", () => {
     expect(trees[0]).not.toContain("rareNeedle");
   });
 
-  it("reports a search program that could not be started, and signals nothing for it", async () => {
-    // As Node returns it when no descriptor is left: no pid and no streams; its `error` follows.
+  it.each(["EMFILE", "ENFILE", "EACCES", "EAGAIN", "ENOENT"])("reports a search program that could not be started (%s), and signals nothing for it", async (code) => {
+    // As Node returns it: never a pid, and no streams when no descriptor is left. Its `error` follows.
     const kill = vi.fn(() => { throw new Error("signalled a child that never started"); });
-    spawned.child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill });
+    const streams = /^E[MN]FILE$/u.test(code) ? {} : { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() };
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill, ...streams });
+    spawned.child = child;
+    const failed = new Promise<void>((resolve) => setImmediate(() => {
+      child.emit("error", new Error(`spawn ${code}`));
+      for (const stream of Object.values(streams)) stream.end();
+      child.emit("close", -1, null);
+      resolve();
+    }));
     const result = await searchWithRipgrep(workDir, GrepFilesInputSchema.parse({ pattern: "rareNeedle" }), undefined);
-    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("could not start ripgrep") });
-    expect(() => spawned.child?.emit("error", new Error("spawn EMFILE"))).not.toThrow();
+    await failed;
+    expect(result).toMatchObject({ isError: true, output: expect.stringMatching(/could not start ripgrep|spawn E/u) });
     expect(kill).not.toHaveBeenCalled();
   });
 });

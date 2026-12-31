@@ -1,4 +1,7 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 vi.mock("../../shared/windows-path-facts.js", async (original) =>
   (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
@@ -566,7 +569,7 @@ describe("Background Bash availability at handoff", () => {
       if (!available) throw unavailable;
     });
     const child = Object.assign(new EventEmitter(), {
-      pid: 2_147_483_647, exitCode: null, signalCode: null, kill: vi.fn(),
+      pid: MADE_UP_PID, exitCode: null, signalCode: null, kill: vi.fn(),
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
     }) as unknown as ReturnType<typeof windowsJob.spawnWindowsJobProcess>;
     const preparedCommand = preparedShell.preparedShellCommand;

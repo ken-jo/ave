@@ -91,6 +91,9 @@ import {
   buildPolicy,
   FakeChildProcess,
 } from "./test-helpers.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 function httpApproval(
   id: string,
@@ -1202,7 +1205,7 @@ describe("StdioTransport — regression", () => {
     try {
       const killCalls: string[] = [];
       class StubbornChild extends EventEmitter {
-        pid = 2_000_000_000;
+        pid = MADE_UP_PID;
         stdout = new PassThrough();
         stderr = new PassThrough();
         stdin = {
@@ -1272,7 +1275,7 @@ describe("StdioTransport — regression", () => {
     try {
       const killCalls: string[] = [];
       class BrokenStdinChild extends EventEmitter {
-        pid = 2_000_000_000;
+        pid = MADE_UP_PID;
         stdout = new PassThrough();
         stderr = new PassThrough();
         stdin = {

@@ -4,6 +4,9 @@ import { spawn } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { terminateChildProcess } from "../terminate-child-process.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 function fakeChild(): {
   pid: number;
@@ -14,8 +17,7 @@ function fakeChild(): {
 } {
   const kill = vi.fn<(signal?: NodeJS.Signals | number) => boolean>();
   const child = {
-    // No system hands out a number this high.
-    pid: 2_000_000_000,
+    pid: MADE_UP_PID,
     exitCode: null,
     signalCode: null,
     killed: false,
@@ -40,11 +42,11 @@ describe("terminateChildProcess", () => {
     setProcessPlatform("linux");
     const killGroup = vi.spyOn(process, "kill").mockReturnValue(true);
     try {
-      const child = { ...fakeChild(), pid: 4242 };
+      const child = { ...fakeChild(), pid: MADE_UP_PID };
       terminateChildProcess(child, 25, { processGroup: true });
-      expect(killGroup).toHaveBeenCalledWith(-4242, "SIGTERM");
+      expect(killGroup).toHaveBeenCalledWith(-MADE_UP_PID, "SIGTERM");
       vi.advanceTimersByTime(25);
-      expect(killGroup).toHaveBeenLastCalledWith(-4242, "SIGKILL");
+      expect(killGroup).toHaveBeenLastCalledWith(-MADE_UP_PID, "SIGKILL");
       expect(child.kill).not.toHaveBeenCalled();
     } finally { killGroup.mockRestore(); setProcessPlatform(platform); }
   });
@@ -55,7 +57,7 @@ describe("terminateChildProcess", () => {
     setProcessPlatform("linux");
     const killGroup = vi.spyOn(process, "kill").mockImplementation(() => { throw new Error("missing process group"); });
     try {
-      const child = { ...fakeChild(), pid: 4242 };
+      const child = { ...fakeChild(), pid: MADE_UP_PID };
       terminateChildProcess(child, 25, { processGroup: true });
       expect(child.kill).toHaveBeenCalledWith("SIGTERM");
       vi.advanceTimersByTime(25);
@@ -69,7 +71,7 @@ describe("terminateChildProcess", () => {
     setProcessPlatform("win32");
     const killGroup = vi.spyOn(process, "kill").mockReturnValue(true);
     try {
-      const child = { ...fakeChild(), pid: 4242 };
+      const child = { ...fakeChild(), pid: MADE_UP_PID };
       terminateChildProcess(child, 25, { processGroup: true });
       expect(killGroup).not.toHaveBeenCalled();
       expect(child.kill).toHaveBeenCalledWith("SIGTERM");
@@ -148,14 +150,14 @@ describe("terminateChildProcess", () => {
       while (alive(grandchild) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
       expect(alive(grandchild)).toBe(false);
     } finally {
-      if (alive(grandchild)) process.kill(grandchild, "SIGKILL");
+      if (alive(grandchild)) process.kill(-(child.pid as number), "SIGKILL");
     }
   });
 
   it("signals only the child when the group option is off", () => {
     const groupKill = vi.spyOn(process, "kill");
     try {
-      const child = { ...fakeChild(), pid: 4242 };
+      const child = { ...fakeChild(), pid: MADE_UP_PID };
       terminateChildProcess(child, 25);
       expect(groupKill).not.toHaveBeenCalled();
       expect(child.kill).toHaveBeenCalledWith("SIGTERM");

@@ -3,6 +3,9 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -43,7 +46,7 @@ describe("controlled shell startup", () => {
   it("retains live-child configuration after an operation error until close", () => {
     const plan = preparePowerShellLaunch("Get-Date", {});
     const child = new ChildProcess();
-    Object.assign(child, { pid: 42, exitCode: null, signalCode: null });
+    Object.assign(child, { pid: MADE_UP_PID, exitCode: null, signalCode: null });
     retainPowerShellLaunchUntilExit(plan, child);
     child.emit("error", new Error("signal operation refused"));
     expect(existsSync(plan.args[4]!)).toBe(true);
@@ -71,7 +74,7 @@ describe("controlled shell startup", () => {
   ] as const)("cleans on an error after definite termination: $exitCode/$signalCode", (termination) => {
     const plan = preparePowerShellLaunch("Get-Date", {});
     const child = new ChildProcess();
-    Object.assign(child, { pid: 42, ...termination });
+    Object.assign(child, { pid: MADE_UP_PID, ...termination });
     retainPowerShellLaunchUntilExit(plan, child);
     child.emit("error", new Error("operation after termination"));
     expect(existsSync(plan.args[4]!)).toBe(false);
@@ -82,7 +85,7 @@ describe("controlled shell startup", () => {
   it("does not confuse unavailable termination observations with an exit", () => {
     const plan = preparePowerShellLaunch("Get-Date", {});
     const child = new ChildProcess();
-    Object.assign(child, { pid: 42, exitCode: undefined, signalCode: undefined });
+    Object.assign(child, { pid: MADE_UP_PID, exitCode: undefined, signalCode: undefined });
     retainPowerShellLaunchUntilExit(plan, child);
     child.emit("error", new Error("operation failed before exit"));
     expect(profiles[0]!.cleanup).not.toHaveBeenCalled();

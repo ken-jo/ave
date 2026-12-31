@@ -17,6 +17,9 @@ import { requireMxcPolicyPipeHelper } from "../../__tests__/support/mxc-capabili
 import { createPolicyPipeHelper } from "../../__tests__/support/policy-pipe-helper.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
+import { withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const PIPE = String.raw`\\.\pipe\ave-mxc-0123456789abcdef0123456789abcdef`;
 

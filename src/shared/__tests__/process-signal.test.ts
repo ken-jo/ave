@@ -79,7 +79,7 @@ it("keeps every other signal in src behind the helper", () => {
     const text = readFileSync(file, "utf8");
     // `manager.kill` stops a shell by its id, `ops.kill` is an injected step that ends in the helper, `terminal.kill` and `mcp.kill` are the
     // renderer's calls to the host. Signal 0 only asks.
-    for (const { 0: found, index } of text.matchAll(/process\.kill\b|\w+[)\]!]*\??\.kill(?:\?\.)?\(/gu)) {
+    for (const { 0: found, index } of text.matchAll(/process\s*\.\s*kill\b|\w+[)\]!]*\s*\??\.\s*kill(?:\?\.|\.(?:call|apply|bind))?\(|\[\s*["'`]kill["'`]\s*\]/gu)) {
       if (/^process\.kill\([^()]*, 0\)/u.test(text.slice(index))) continue;
       if (!/^(?:manager|ops|terminal|mcp)\b/u.test(found)) direct.push(`${name}:${text.slice(0, index).split("\n").length} ${found}`);
     }

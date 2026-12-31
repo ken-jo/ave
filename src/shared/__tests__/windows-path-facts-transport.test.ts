@@ -29,6 +29,9 @@ import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-read
 import * as confinementPaths from "../../permissions/confinement-state-paths.js";
 import * as extensionIntegrity from "../../permissions/windows-extension-start-integrity.js";
 import { listAuthorizedWorkspaceProjects } from "../../main/project-root-authorization.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const localFacts = vi.hoisted(() => vi.fn<(executable: string, args: readonly string[], maxBytes: number) => Uint8Array>());
 vi.mock("../windows-paths/local-facts.js", () => ({ readLocalWindowsFacts: localFacts }));
@@ -316,7 +319,7 @@ describe("Windows path facts transport", () => {
 
     it.for(["valid", "reordered", "pipe failure", "timeout"])("checks parent ACLs in one bounded async frame (%s)", async (reply, { onTestFinished }) => {
       const child = Object.assign(new EventEmitter(), {
-        pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
+        pid: MADE_UP_PID, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
       });
       const spawn = vi.spyOn(childProcess, "spawn").mockReturnValue(child as unknown as ReturnType<typeof childProcess.spawn>);
       onTestFinished(() => { spawn.mockRestore(); });
@@ -681,7 +684,7 @@ describe("Windows path facts transport", () => {
 
     it("cancels a pending parent descriptor read and its one-shot under the owner signal", async ({ onTestFinished }) => {
       const child = Object.assign(new EventEmitter(), {
-        pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
+        pid: MADE_UP_PID, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
       });
       const spawn = vi.spyOn(childProcess, "spawn").mockReturnValue(child as unknown as ReturnType<typeof childProcess.spawn>);
       onTestFinished(() => spawn.mockRestore());

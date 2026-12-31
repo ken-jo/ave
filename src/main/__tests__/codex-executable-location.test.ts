@@ -32,6 +32,9 @@ import {
   type WindowsAclLimits,
   type WindowsAclRequest,
 } from "../windows-acl-host.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
@@ -1342,7 +1345,7 @@ function aclHostFixture(fixture: ReturnType<typeof windowsFixture>, configureFir
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const child = Object.assign(new EventEmitter(), {
-      pid: 4100 + hosts.length, stdin, stdout, stderr: new PassThrough(),
+      pid: MADE_UP_PID + hosts.length, stdin, stdout, stderr: new PassThrough(),
       exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
       unref: vi.fn(), kill: vi.fn<() => boolean>(),
     });

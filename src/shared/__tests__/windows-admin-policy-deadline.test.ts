@@ -8,6 +8,9 @@ import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-ima
 import { configureHostResources } from "../../main/host-resources.js";
 import { windowsPathKindHelperIn } from "../../main/windows-paths/path-kind-launcher.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 // A helper call that never returns, as on the #1075 host: the synchronous spawn blocks the thread far past its own bound.
 const SYNC_HANG_MS = 60_000;
@@ -30,7 +33,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   },
   spawn: (executable: string) => {
     native.spawned.push(executable);
-    const child = Object.assign(new EventEmitter(), { pid: 2_000_000_000, stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true) });
+    const child = Object.assign(new EventEmitter(), { pid: MADE_UP_PID, stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true) });
     native.children.push(child);
     return child;
   },

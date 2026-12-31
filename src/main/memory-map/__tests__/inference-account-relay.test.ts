@@ -8,6 +8,9 @@ import { setProcessPlatform } from '../../../__tests__/support/process-platform.
 import { afterQueuedCallbacks } from '../../../__tests__/support/deferred.js';
 import { bindInferenceAccountJob, runInferenceAccountTarget, serveInferenceAccountRelay } from '../inference-account-relay.js';
 import { INFERENCE_ACCOUNT_EXIT_RECEIPT } from '../inference-request.js';
+import { MADE_UP_PID, withoutRealSignals } from "../../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const { query, spawn, open, close, imageName, systemDirectory, accept } = vi.hoisted(() => ({
   query: vi.fn(), spawn: vi.fn(), open: vi.fn(), close: vi.fn(), imageName: vi.fn(), systemDirectory: vi.fn(),
@@ -182,7 +185,7 @@ describe('account relay job evidence', () => {
   it.each(['stop failed', 'process still in job'] as const)('produces no verified exit when %s', async failure => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const [socket, peer] = duplexPair();
-    const child = Object.assign(new EventEmitter(), { pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), kill: vi.fn() });
+    const child = Object.assign(new EventEmitter(), { pid: MADE_UP_PID, stdin: new PassThrough(), stdout: new PassThrough(), kill: vi.fn() });
     if (failure === 'stop failed') child.kill.mockImplementation(() => { throw new Error('Stop failed'); });
     spawn.mockReturnValue(child);
     const targetTreeGone = vi.fn(() => false);

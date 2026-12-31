@@ -15,12 +15,11 @@ import { shellQuote } from "../../lib/shell-resolver.js";
 import { backgroundShellManager, createBashKillTool } from "../shell-tools.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { withoutRealSignals } from "../../__tests__/support/made-up-child.js";
 
-// The made-up child has no tree; its tree kill is the direct signal.
-vi.mock("../../main/managed-child-processes.js", async original => ({
-  ...await original<typeof import("../../main/managed-child-processes.js")>(),
-  forceKillManagedChildProcess: async (child: ChildProcess) => { child.kill("SIGKILL"); },
-}));
+withoutRealSignals();
+
+vi.mock("../../main/managed-child-processes.js", async original => (await import("../../__tests__/support/made-up-child.js")).withDirectTreeKill(await original()));
 
 withSourceHostResources();
 

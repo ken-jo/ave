@@ -48,6 +48,9 @@ import {
   _spawnPowerShellForTest,
 } from "../shell-tools.js";
 import { ShellOutputTail } from "../shell-output-tail.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 withSourceHostResources();
 
@@ -1247,7 +1250,7 @@ describe("background shells", () => {
     const stderr = new EventEmitter();
     const emitter = new EventEmitter() as unknown as import("node:child_process").ChildProcess;
     const kill = vi.fn(() => true);
-    Object.assign(emitter, { pid: 2_000_000_000, stdout, stderr, kill, exitCode: null });
+    Object.assign(emitter, { pid: MADE_UP_PID, stdout, stderr, kill, exitCode: null });
     return {
       child: emitter,
       stdout,
