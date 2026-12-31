@@ -154,6 +154,17 @@ describe("a path that one shell call was granted", () => {
     expect(decide(`${command}; cp x.json ${join(root, "state", "config", "ave-secrets.json").replaceAll("\\", "/")}`)).toBe("sensitive-path");
   });
 
+  it.each(cases)("judges a protected path beside a root as without the root (%s, %s)", async (mode, tool) => {
+    const drive = parse(project).root.replaceAll("\\", "/");
+    const secret = join(root, "state", "config", "ave-secrets.json").replaceAll("\\", "/");
+    const write = tool === "bash" ? `cp x.json ${secret}` : `Copy-Item x.json ${secret}`;
+    const alone = await run(tool, write, mode);
+    const beside = await run(tool, `git -C ${drive} status; ${write}`, mode);
+    expect(alone.ran).toEqual([]);
+    expect(beside.ran).toEqual([]);
+    expect(beside.grants).toEqual([]);
+  });
+
   it.each(shells)("never records a root that is the working directory of a call (%s)", async (tool) => {
     const { ran, grants } = await run(tool, "git status", "allow", parse(project).root);
     expect(ran).toEqual([]);

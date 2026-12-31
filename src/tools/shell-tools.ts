@@ -102,6 +102,8 @@ import {
   isNonPathColonOperand,
   nativeArchiveWriteTargets,
   type FolderListings,
+  findProgramTextViolation,
+  isWindowsProgramText,
   protectedFilesFound,
   wildcardFilePattern,
   type ShellPathPolicyViolation,
@@ -5267,6 +5269,7 @@ function checkPowerShellAstPaths(
       return null;
     }
     const path = argument.value;
+    if (isWindowsProgramText(path)) return findProgramTextViolation(path, cwd, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, enclosingReadRoot, answeredRoots);
     // A wildcard in a written folder is a file of that folder, and each protected name it finds there. A native program reads it in its own way.
     const pattern = (effect === "read" || providerPath) && !literalPath && !/^(?:~|[a-z][a-z0-9_-]*:(?![\\/]))/i.test(path) ? wildcardFilePattern(path) : undefined;
     if (pattern && !(networkUrls && isNetworkUrlOperand(path))) {
@@ -5291,8 +5294,7 @@ function checkPowerShellAstPaths(
         return { kind: "invalid-path", reason: "PowerShell path cannot be resolved", candidate: argument.text };
       }
       if (effect === "read") onReadPath?.(absolute);
-      const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots,
-        { text: reading, cwd });
+      const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots);
       if (violation) return writesOperands && effect === "write" && violation.kind === "sandbox-boundary" ? { ...violation, outsideWrite: true } : violation;
     }
     return null;
