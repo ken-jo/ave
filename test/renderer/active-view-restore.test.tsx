@@ -105,7 +105,7 @@ describe("restoring activeView on launch", () => {
     const first = await renderApp({ hasApiKey: true, settings: settingsWithActiveView(view) });
     await waitFor(() => expect(atHome(first.container)).toBe(false));
 
-    const newChat = first.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-new-chat"]')!;
+    const newChat = first.container.querySelector('[data-testid="sidebar-new-chat"]') as HTMLButtonElement;
     await waitFor(() => expect(newChat.disabled).toBe(false));
     first.api.chatGetHistory.mockResolvedValueOnce({ sessionId: "sess-new", messages: [] });
     await act(async () => { fireEvent.click(newChat); });
@@ -121,12 +121,12 @@ describe("restoring activeView on launch", () => {
   it("saves the chat a new chat opened beside Settings and leaves Settings in its pane", async () => {
     const { container, api, emitViewActivate } = await renderApp({ hasApiKey: true, shellWidth: 1600, canvasWidth: 1600 });
     const views = () => [...container.querySelectorAll("[data-view]")].map((pane) => pane.getAttribute("data-view"));
-    fireEvent.change(container.querySelector(testIdSelector(TEST_IDS.composerTextarea))!, { target: { value: "unsent" } });
+    fireEvent.change(container.querySelector(testIdSelector(TEST_IDS.composerTextarea)) as HTMLTextAreaElement, { target: { value: "unsent" } });
     await act(async () => { emitViewActivate("settings"); });
     await waitFor(() => expect(views()).toEqual(["settings"]));
     api.updateSettings.mockClear();
 
-    await act(async () => { fireEvent.click(container.querySelector('[data-testid="sidebar-new-chat"]')!); });
+    await act(async () => { fireEvent.click(container.querySelector('[data-testid="sidebar-new-chat"]') as HTMLButtonElement); });
     await waitFor(() => expect(atHome(container)).toBe(true));
     await settle();
     expect(views()).toEqual(["settings"]);
