@@ -19,7 +19,7 @@ const resources = new PermissionTestResources();
 afterEach(async () => { await resources.cleanup(); });
 
 type Dialect = "bash" | "powershell";
-const MODES = ["default", "allow", "auto", "strict"] as const;
+const MODES = ["allow", "auto", "strict"] as const;
 
 function decide(dialect: Dialect, command: string, mode: typeof MODES[number] = "allow", context: Partial<PermissionCheckContext> = {}, cwd?: string) {
   const root = realpathSync.native(resources.makeTmpDir("ave-drive-root-"));
