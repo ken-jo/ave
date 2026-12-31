@@ -1,4 +1,4 @@
-import { ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { afterAll, beforeAll } from "vitest";
 
 /** Above 4,194,304, the highest process number Linux gives out (macOS stops at 99,998): a signal that slips through reaches nobody. */
@@ -12,7 +12,8 @@ export const MADE_UP_PID = 2_000_000_000;
 export function withoutRealSignals(): void {
   const started = new Set<number>();
   const kill = process.kill;
-  const prototype = ChildProcess.prototype as unknown as { spawn(this: ChildProcess, options: unknown): unknown };
+  // The real module, also where a test file replaces it.
+  const prototype = process.getBuiltinModule("node:child_process").ChildProcess.prototype as unknown as { spawn(this: ChildProcess, options: unknown): unknown };
   const spawn = prototype.spawn;
   beforeAll(() => {
     prototype.spawn = function (options) {
