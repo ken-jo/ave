@@ -82,6 +82,9 @@ describe.runIf(process.platform === "win32")("read rules of the person in an ins
   it.each<[string, () => string]>([
     ["a pattern that names the folder", () => "**/nodejs"],
     ["a bare name for the folder", () => "nodejs"],
+    ["a pattern that names a folder above it", () => "**/tools"],
+    ["a bare name for a folder above it", () => "TOOLS"],
+    ["a wildcard that names a folder above it", () => "**/too*"],
     ["a pattern over everything in it", () => join(root, "tools", "**")],
     ["the folder's own path", () => node],
     ["a path in it that is absent", () => join(node, "absent.txt")],

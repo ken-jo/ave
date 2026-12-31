@@ -1308,7 +1308,7 @@ lookup runs once per start and is apart from the 20,000 entries that patterns
 may walk in all other read roots together, past which a start is refused: a
 Python install alone holds more. The whole folder stays closed when
 
-- a read deny names or covers it, or names one path in it that is absent;
+- a read deny names it or a folder above it, or one path in it that is absent;
 - the names of the matching files pass 256 KiB, a quarter of what one container
   request holds, or the folder holds more than 100,000 entries;
 - a pattern has a character class or a short name that may match in it;

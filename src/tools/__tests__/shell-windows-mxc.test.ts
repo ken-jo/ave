@@ -138,6 +138,7 @@ import { pinWindowsPaths, type WindowsHoldVerdict } from "../../shared/windows-p
 import * as bootPathFacts from "../../shared/windows-boot-path-facts.js";
 import { isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION } from "../../permissions/windows-watched-rows.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
+import { registerSavedWriteFolderSource } from "../../permissions/saved-write-folders.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
 import * as sandboxWriteJail from "../../permissions/sandbox-write-jail.js";
 import { endUnattendedStage, holdJobShellProfile, registerUnattendedStage, UnattendedShellIsolationError } from "../../permissions/unattended-lane-registry.js";
@@ -1672,6 +1673,40 @@ describe("builtin shell — Windows MXC containers", () => {
     } finally {
       release();
       resolve.mockRestore();
+      await cleanupTmpDir(base);
+    }
+  });
+
+  it.runIf(ORIGINAL_PLATFORM === "win32").each([
+    ["attended", "**/tools", false], ["unattended", "**/tools", false],
+    ["attended", "**/*.none", true], ["unattended", "**/*.none", true],
+  ] as const)("decides on an install folder for an %s run with the read rule %s: open %s", async (run, rule, open) => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-mxc-runtimes-")));
+    const folder = join(base, "tools", "nodejs");
+    const project = join(base, "project");
+    for (const path of [folder, project, join(base, "user", "temp")]) mkdirSync(path, { recursive: true });
+    writeFileSync(join(folder, "node.exe"), "");
+    mkdirSync(join(folder, "node_modules", "npm"), { recursive: true });
+    // No program in the person's own temp folder counts as installed.
+    for (const name of ["USERPROFILE", "HOME", "LOCALAPPDATA"]) vi.stubEnv(name, join(base, "user"));
+    for (const name of ["TEMP", "TMP"]) vi.stubEnv(name, join(base, "user", "temp"));
+    vi.stubEnv("PATH", folder);
+    registerSavedWriteFolderSource(async () => []);
+    setProcessPlatform("darwin");
+    await osSandbox.initializeOsSandbox({ denyRead: [rule] }, async () => false);
+    bootMxcShells();
+    const release = run === "attended" ? () => {} : holdJobShellProfile("ps-mxc-rule", { readRoots: [project], writeRoots: [project], toolchainReadRoots: [], readDenyRoots: [base] });
+    try {
+      const result = await executePowerShell({ ...context("ps-mxc-rule"), cwd: project, extraAllowedDirectories: [project], metadata: { toolUseId: "ps-mxc-rule", sessionId: "ps-mxc-rule" } });
+      expect(result.isError, result.output).toBe(false);
+      const launch = mxcLaunchMock.prepare.mock.calls.at(-1)?.[0] as PrepareMxcShellLaunchInput;
+      expect(launch.filesystem.allowRead.includes(folder)).toBe(open);
+    } finally {
+      release();
+      vi.unstubAllEnvs();
+      registerSavedWriteFolderSource(async () => { throw new Error("No source"); });
+      setProcessPlatform("darwin");
+      await osSandbox.resetOsSandbox();
       await cleanupTmpDir(base);
     }
   });

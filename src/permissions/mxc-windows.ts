@@ -1156,7 +1156,7 @@ const patternSpelling = (rule: string): string => stripExtendedPathPrefix(expand
 
 /**
  * The existing files in one readable folder that these read-deny patterns name. An error, or `closedBy`, means the folder
- * cannot be opened: a pattern names the folder itself, matches more than a container request holds, or cannot be judged there.
+ * cannot be opened: a pattern names it or a folder above it, matches more than a container request holds, or cannot be judged there.
  */
 export function matchReadPatterns(folder: string, rules: readonly string[]): MxcMatchedFolder | { readonly closedBy: string } {
   const ruleOf = new Map(rules.map(rule => [patternSpelling(rule), rule]));
@@ -1169,10 +1169,13 @@ export function matchReadPatterns(folder: string, rules: readonly string[]): Mxc
       requireEnforceable(admitted);
       const grants = consumeObligations(admitted, "mxc-launch");
       const patterns = canonicalPatternSpellings(requested, grants);
+      // The walk below sees only what is in the folder, not a pattern that names the folder itself or one above it.
+      const over = patterns.find(({ pattern }) => grants.some(({ target }) => userPatternCovers(pattern, target)));
+      if (over !== undefined) return { closedBy: ruleOf.get(over.requested) ?? over.requested };
       const present = (path: string): boolean => localFs.lstat(admitLocalRoute(path, { projectMissing: true }).verdict) !== undefined;
       const { matches } = expandPatternDenies(patterns, grants.map(({ target }) => ({ path: target, kind: "readonly" as const })),
         present, listMxcPatternDirectory, true, present, undefined, [], MXC_FOLDER_WALK_LIMIT);
-      if (matches.some(path => foldPath(path) === foldPath(folder)) || JSON.stringify(matches).length > MXC_FOLDER_MATCH_CHARACTERS) {
+      if (JSON.stringify(matches).length > MXC_FOLDER_MATCH_CHARACTERS) {
         return { closedBy: ruleOf.get(broadestPattern(patterns, matches)) ?? "" };
       }
       return { folder, patterns: requested, matches };
