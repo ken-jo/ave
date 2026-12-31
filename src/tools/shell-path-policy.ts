@@ -2467,15 +2467,18 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
   if (name !== "cmd") return [];
   const body = args.slice(args.findIndex((arg) => /^\/{1,2}[ck]$/iu.test(arg)) + 1).join(" ");
   let entered = "";
+  let named = "";
   return body.split(/[&|]+/u).flatMap((command) => {
     // cmd takes switches joined to the command and to each other: `rd/s/q D:\`.
     const [, head = "", rest = ""] = /^[\s@(]*([a-z]+)(.*?)[\s)]*$/iu.exec(command.replaceAll('"', "")) ?? [];
     const words = rest.trim().split(/\s+/u);
     const switches = words.filter((word) => /^(?:\/{1,2}[a-z](?::[a-z-]*)?)+$/iu.test(word));
     const operands = words.filter((word) => word !== "" && !switches.includes(word));
-    if (/^(?:cd|chdir|pushd)$/iu.test(head)) entered = operands.slice(0, 1).find(isDriveRoot) ?? "";
+    if (/^(?:cd|chdir|pushd)$/iu.test(head)) entered = named = operands[0] ?? "";
+    // `D:` alone goes to the folder last entered on that drive, or to its root.
+    if (/^[a-z]$/iu.test(head) && rest.trim() === ":") entered = named.toLowerCase().startsWith(`${head.toLowerCase()}:`) ? named : `${head}:\\`;
     return /^(?:rd|rmdir|del|erase)$/iu.test(head) && switches.some((word) => /\/s(?:\/|$)/iu.test(word)) || /^format$/iu.test(head)
-      ? operands.map((operand) => entered !== "" && /^(?:\.[\\/]*)?(?:\*(?:\.\*)?)?$/u.test(operand) ? entered : operand) : [];
+      ? operands.map((operand) => isDriveRoot(entered) && /^(?:\.[\\/]*)?(?:\*(?:\.\*)?)?$/u.test(operand) ? entered : operand) : [];
   });
 }
 
