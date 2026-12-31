@@ -15,6 +15,7 @@ import type { PermissionCheckResult } from "../../permissions/permission-manager
 import type { ToolExecutionAuditMetadata } from "./permission-decision.js";
 import { t } from "../../i18n/index.js";
 import { isOwnComputerJob } from "../../shared/chat-origin.js";
+import { withSharedLookups } from "../../shared/local-path-io.js";
 import type { ToolSource, TrustLevel, ToolCategory } from "../types.js";
 import type {
   ToolCallMeta,
@@ -68,12 +69,11 @@ export function createInvocationContext(
     ?? permissionContext.additionalDirectories
     ?? [];
   const jobFolderOnly = isOwnComputerJob(permissionContext.remoteControllerAuthority);
-  const allowedScope = buildAllowedScope(baseAdditionalDirectories, executionCwd, jobFolderOnly);
-  const runtimeAllowedDirectories = buildRuntimeAllowedDirectories(
-    baseAdditionalDirectories,
-    executionCwd,
-    jobFolderOnly,
-  );
+  // Both lists check the same folders against the same protected rows, so each path is looked up once for the pair.
+  const { allowedScope, runtimeAllowedDirectories } = withSharedLookups(() => ({
+    allowedScope: buildAllowedScope(baseAdditionalDirectories, executionCwd, jobFolderOnly),
+    runtimeAllowedDirectories: buildRuntimeAllowedDirectories(baseAdditionalDirectories, executionCwd, jobFolderOnly),
+  }));
   // Capture the parent ledger first so delegated mutations propagate to wrappers and cannot appear read-only.
   const parentEffectLedger = currentEffectLedger();
   const effectLedger = createEffectLedger(correlationId, parentEffectLedger);
