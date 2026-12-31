@@ -64,7 +64,7 @@ describe("a path that one shell call was granted", () => {
   });
   afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
 
-  async function run(tool: "bash" | "powershell", command: string, mode: "allow" | "strict") {
+  async function run(tool: "bash" | "powershell", command: string, mode: "allow" | "strict", cwd?: string) {
     // An isolated PowerShell on Windows is judged by its own parser, so it runs here as a host shell.
     const plan = process.platform !== "win32" ? { platform: process.platform, requestedSandbox: false, activeCapability: {
           kind: "none" as const, confidence: "verified" as const, platform: process.platform, reason: "inactive",
@@ -81,7 +81,7 @@ describe("a path that one shell call was granted", () => {
     const permissionManager = new PermissionManager(join(root, "permissions.json"));
     permissionManager.setMode(mode);
     const script: StreamEvent[][] = [
-      [{ type: "tool_call", id: randomUUID(), name: tool, input: { command } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "tool_call", id: randomUUID(), name: tool, input: { command, ...(cwd === undefined ? {} : { cwd }) } }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
     ];
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({
@@ -139,6 +139,12 @@ describe("a path that one shell call was granted", () => {
     expect(decide(command)).toBeUndefined();
     expect(decide(`cp x.json ${drive}elsewhere`)).toBe("sandbox-boundary");
     expect(decide(`${command}; cp x.json ${join(root, "state", "config", "ave-secrets.json").replaceAll("\\", "/")}`)).toBe("sensitive-path");
+  });
+
+  it.each(shells)("never records a root that is the working directory of a call (%s)", async (tool) => {
+    const { ran, grants } = await run(tool, "git status", "allow", parse(project).root);
+    expect(ran).toEqual([]);
+    expect(grants).toEqual([]);
   });
 
   it("keeps the answer of a protected path beside an answered root", async () => {

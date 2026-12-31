@@ -123,6 +123,7 @@ import {
   buildRuntimeAllowedDirectories,
   directoryKey,
   isFilesystemRootPath,
+  localFilesystemRootKey,
   isPathAllowed,
   pickClosestParent,
   validateDirectoryAddition,
@@ -2812,12 +2813,12 @@ async function runToolInvocationAttempt(
           const realPath = resolvePathForPolicy(shellPathViolation.path);
           const canonicalPath = caseFoldForMatch(foldCanonicalPathSeparators(realPath));
           const named = shellPathViolation.candidate ?? shellPathViolation.path;
-          const { localRoot } = shellPathViolation;
+          const isRoot = isFilesystemRootPath(canonicalPath);
           const spent = answeredPaths.has(canonicalPath)
             ? `${named} was already allowed for this command, but it still does not resolve to a place inside an allowed folder. Use a plain path, or keep text that is not a path out of this argument.`
             : answeredPaths.size >= MAX_PATH_QUESTIONS_PER_CALL
               ? `this command names too many folders outside the allowed ones; ${named} was not asked for. Split the command.`
-              : localRoot !== undefined && jobFolderOnly ? shellPathViolation.reason : undefined;
+              : isRoot && jobFolderOnly ? shellPathViolation.reason : undefined;
           if (spent !== undefined) return await refuseShellPath({ kind: "sandbox-boundary", reason: spent, candidate: named });
           answeredPaths.add(canonicalPath);
           const dirLayerResult: PermissionCheckResult = {
@@ -2842,9 +2843,10 @@ async function runToolInvocationAttempt(
             directoryAuthorization = { permission: resolution.permissionResult, humanApproved: resolution.humanApproved,
               ...(resolution.pendingRationale ? { pendingRationale: true, requestHumanApproval: resolution.requestHumanApproval } : {}) };
           }
-          if (localRoot !== undefined) {
+          if (isRoot) {
             // No folder scope may hold a root, so the answer covers this operand of this call and records no grant.
-            answeredRoots.add(localRoot);
+            const localRoot = localFilesystemRootKey(realPath);
+            if (localRoot !== undefined) answeredRoots.add(localRoot);
             continue;
           }
            if (isWindows) {

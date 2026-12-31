@@ -52,8 +52,6 @@ export interface ShellPathPolicyViolation {
   fromVariable?: true;
   /** The command was never judged: its parser could not run. */
   parserFailed?: true;
-  /** The local filesystem root this path was proven to be. No folder grant covers a root; an answer covers it for its own call. */
-  localRoot?: string;
   /** The path lies outside the allowed folders and the command certainly writes it. Never decides admission. */
   outsideWrite?: true;
 }
@@ -237,7 +235,6 @@ function checkShellPathBoundary(
       reason: `Sandbox: ${check.reason}`,
       candidate: label,
       path: absolute,
-      ...(localRoot === undefined ? {} : { localRoot }),
     };
   }
   return null;
