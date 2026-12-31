@@ -24,6 +24,7 @@ vi.mock("../structured-compact.js", async (importOriginal) => {
   return { ...actual, compactWithBoundary: vi.fn(actual.compactWithBoundary) };
 });
 
+import { t } from "../../i18n/index.js";
 import { compactWithBoundary, SUMMARY_TEMPLATE_HEADERS_V1, summaryInputKey } from "../structured-compact.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
@@ -469,7 +470,10 @@ describe("compaction summary request on the cached prefix", () => {
     const before = structuredClone(loop.history.getMessages());
     expect((await loop.manualCompact()).compacted).toBe(false);
     expect(provider.summaries).toHaveLength(1);
+    const rules = t("be_structuredCompact.summaryRulesAfter", { sections: SUMMARY_TEMPLATE_HEADERS_V1.join("; ") });
+    expect(String(provider.summaries[0]?.messages.at(-1)?.content).endsWith(rules)).toBe(true);
     expect(digest).toHaveBeenCalledTimes(1);
+    expect(digest.mock.calls[0]?.[0].endsWith(t("be_structuredCompact.summaryLacked", { sections: SUMMARY_TEMPLATE_HEADERS_V1.join("; ") }))).toBe(true);
     expect(loop.history.getMessages()).toEqual(before);
   });
 

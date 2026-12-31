@@ -968,6 +968,28 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     }
   });
 
+  it("repeats the task after the transcript, and says in the second request what the first answer lacked", async () => {
+    const prompts: string[] = [];
+    const answers = [makeFullSummaryText().replace("## Next Steps\n", ""), makeFullSummaryText()];
+    await compactWithBoundary({
+      prefixCheckedThinking: true,
+      wireRoute: { imageRoute: { kind: "openai" } },
+      buildProviderMessages,
+      messages: [...makeLongHistory(50), { role: "user", content: "Reply with OK only." }, { role: "assistant", content: "OK" }],
+      memoryReviewer: { review: async (_task, prompt) => { prompts.push(prompt); return requiredFixture(answers.shift()); } },
+      focus: "the deployment",
+      preserveRecentTokens: 0,
+      preserveRecentTurns: 0,
+      sessionId: "test-sess",
+      preflightTokens: 100_000,
+      compactNum: 1,
+    });
+    const [first, second] = prompts.map((prompt) => prompt.slice(prompt.lastIndexOf("</compact-focus>")));
+    for (const header of SUMMARY_TEMPLATE_HEADERS_V1) expect(first).toContain(header);
+    expect(first).toContain(t("be_structuredCompact.summaryRulesAfter", { sections: SUMMARY_TEMPLATE_HEADERS_V1.join("; ") }));
+    expect(second).toBe(`${first}\n\n${t("be_structuredCompact.summaryLacked", { sections: "Next Steps" })}`);
+  });
+
   it("recovers when 1st attempt malformed but 2nd succeeds", async () => {
     const memoryReviewer = makeMockReviewer(["malformed", makeFullSummaryText()]);
     const messages = makeLongHistory(50);

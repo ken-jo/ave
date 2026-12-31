@@ -29,7 +29,7 @@ import * as autoCompact from "../../src/engine/auto-compact.js";
 import { prepareMarkedToolResultsForWire } from "../../src/engine/wire-serialize.js";
 import { TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../../src/tools/tool-result-chunk.js";
 import { getPreflightThreshold } from "../../src/shared/context-budget.js";
-import { SUMMARY_TEMPLATE_PROMPT_V1 } from "../../src/engine/structured-compact.js";
+import { SUMMARY_RULES_AFTER, SUMMARY_TEMPLATE_PROMPT_V1 } from "../../src/engine/structured-compact.js";
 import { estimateTokens } from "../../src/shared/token-estimate.js";
 import { disposeSessionFileReads } from "../../src/tools/file-read-state.js";
 import type { GenericMessage } from "../../src/engine/llm/types.js";
@@ -99,7 +99,7 @@ function compacted(history: ConversationHistory): { history: ConversationHistory
   }).join("\n");
   const next = new ConversationHistory();
   next.restore([{ role: "user", content: SUMMARY }, ...rows.slice(keepFrom)]);
-  return { history: next, summaryInputTokens: estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) + estimateTokens(digest) };
+  return { history: next, summaryInputTokens: estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) + estimateTokens(SUMMARY_RULES_AFTER) + estimateTokens(digest) };
 }
 
 async function runOnce(dir: string, shape: Shape, mode: Mode, window: number, iteration: number): Promise<Sample> {
