@@ -1,7 +1,9 @@
 //! The native owner serializes admission on the pinned instance file. This
 //! byte is beyond SQLite's locking page. It closes the gap between probing
 //! for old readers and taking the writer reservation, even across sessions.
-use super::{admission, configuration, handles::*, identity::Identity, replace};
+use super::{
+    admission, configuration, descriptor::Dacl, handles::*, identity::Identity, replace, root::Root,
+};
 use crate::windows::*;
 
 #[link(name = "kernel32")]
@@ -22,7 +24,17 @@ impl<'a> ProfilePin<'a> {
         }
         let user = Identity::current().ok()?;
         let chain = admission::pin_existing(path, &user).ok()?;
-        let root_acl = replace::private(chain.home(), &user).ok()?;
+        // The lifetime lock precedes boot ACL repair. Only the same user-owned
+        // legacy layout recognized by that repair may still inherit SYSTEM
+        // and Administrators here. This exception is for the empty mutex only.
+        let (_, snapshot) = admission::read(chain.home()).ok()?;
+        let root_acl = match Root::classify(&snapshot, &user.sid) {
+            Root::Legacy { .. } => match snapshot.dacl {
+                Dacl::Present(acl) => acl,
+                _ => return None,
+            },
+            _ => replace::private_acl(snapshot, &user, None).ok()?,
+        };
         let creation = Creation::new(&user.sid).ok()?;
         let open = |parent, name: &str, directory| {
             creation

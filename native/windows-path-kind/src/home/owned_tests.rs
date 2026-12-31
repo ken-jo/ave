@@ -85,6 +85,7 @@ fn owner_binding_holds_across_recovery_commit_and_revocation() -> std::io::Resul
         .unwrap();
     drop(config);
     drop(root);
+    check_pre_repair_lock(&path)?;
     let home = hex(path.as_os_str().encode_wide().flat_map(u16::to_le_bytes));
     let wrong = format!("{home}4100");
     let marker = path.join("config").join(".ave-config-migrated");
@@ -257,6 +258,30 @@ fn owner_binding_holds_across_recovery_commit_and_revocation() -> std::io::Resul
     crate::faults::remove_fixture_tree(&path)
 }
 
+fn check_pre_repair_lock(parent: &std::path::Path) -> std::io::Result<()> {
+    use super::profile::ProfilePin;
+
+    let path = parent.join("inherited");
+    let runtime = path.join("host-runtime");
+    fs::create_dir(&path)?;
+    fs::create_dir(&runtime)?;
+    let mutex = runtime.join("instance.sqlite");
+    fs::write(&mutex, b"")?;
+    let units = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let root = home_hex(path.to_str().unwrap());
+    let pin = ProfilePin::acquire(&root, &units).expect("admit inherited lock before boot repair");
+    assert!(pin.valid());
+    assert!(ProfilePin::acquire(&root, &units).is_none());
+    drop(pin);
+    assert!(ProfilePin::acquire(&root, &units).is_some());
+    fs::write(&mutex, b"unexpected")?;
+    assert!(ProfilePin::acquire(&root, &units).is_none());
+    fs::write(&mutex, b"")?;
+    crate::faults::link_fixture_entry(&mutex, &runtime.join("alias"))?;
+    assert!(ProfilePin::acquire(&root, &units).is_none());
+    crate::faults::remove_fixture_tree(&path)
+}
+
 fn session_replacement(
     path: &std::path::Path,
     home: &str,
@@ -368,7 +393,7 @@ fn session_replacement(
     assert_eq!(replace_configuration(home, &empty(""), || true), b'C');
     assert_eq!(fs::read(&target)?, b"\n");
     let alias = directory.join("alias");
-    fs::hard_link(&target, &alias)?;
+    crate::faults::link_fixture_entry(&target, &alias)?;
     assert_eq!(
         replace_configuration(home, &request(&stamp()), || panic!("linked transcript")),
         b'X'

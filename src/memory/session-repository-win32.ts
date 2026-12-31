@@ -1,15 +1,6 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
-import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { guardAtomicWriteAsync, guardAtomicWritePhase, withBoundAtomicWrite } from "../lib/atomic-file.js";
-import { isTransientFsLockError, retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
-import { windowsQueryCore } from "../main/windows-paths/query-core.js";
-import { aveHome, getWindowsConfigurationWriteSeal, runAveHomeAuthorityEffect, trackWindowsConfigurationRename } from "../shared/ave-home.js";
-import { bindAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
-import { commitWindowsCoreReplacement } from "../shared/ave-home-configuration-rename.js";
-import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { windowsHandleMetadata } from "../shared/verified-file-identity.js";
-import { windowsObjectKey } from "../shared/windows-path-facts.js";
+import { bindWindowsSessionWrite } from "../shared/ave-home-configuration-access.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -144,75 +135,9 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }
 
-  // Capture identities under the transcript lock, before reading schedules or
-  // preparing artifacts. A different document must never inherit this grant.
   protected override bindTranscriptReplacement(sessionId: string, targetPath: string): TranscriptReplacement {
     const local = super.bindTranscriptReplacement(sessionId, targetPath);
-    const core = windowsQueryCore();
-    const home = this.aveDir;
-    if (!core) return local;
-    const seal = getWindowsConfigurationWriteSeal();
-    const primary = aveHome();
-    if (home.toLowerCase() !== primary.toLowerCase() && home.toLowerCase() !== seal?.home.toLowerCase()) return local;
-    if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary || !isValidSessionId(sessionId)
-      || sessionId.length + ".jsonl".length > 255 || targetPath !== join(home, "sessions", `${sessionId}.jsonl`)) throw new Error("Unverified session destination");
-    const owner = bindAveHomeConfigurationOwner();
-    const current = () => {
-      owner();
-      const live = getWindowsConfigurationWriteSeal();
-      if (core !== windowsQueryCore() || !core.ownsProfile || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
-        || live.rootIdentity !== seal.rootIdentity || live.sid !== seal.sid) throw new Error("Session owner changed");
-      this.assertSessionWritable(sessionId);
-    };
-    owner();
-    const stamp = () => {
-      const directory = windowsHandleMetadata(this.sessionsDir);
-      if (!directory || (directory.attributes & 0x410) !== 0x10) throw new Error("Unverified sessions directory");
-      const file = windowsHandleMetadata(targetPath, true);
-      if (file ? !file.changeTime || file.nlink !== 1n || (file.attributes & 0x410) !== 0
-        : lstatSync(targetPath, { throwIfNoEntry: false })) throw new Error("Unverified session transcript");
-      return { directory: windowsObjectKey(directory), target: file ? `${windowsObjectKey(file)}:${file.changeTime}` : "" };
-    };
-    const expected = stamp();
-    const verifyUnchanged = () => {
-      current();
-      const actual = stamp();
-      if (actual.directory !== expected.directory || actual.target !== expected.target) throw new Error("Session source changed during sync");
-    };
-    const replace = (lines: string) => {
-      const bytes = Buffer.byteLength(lines);
-      // Select once, before submitting anything. Oversize transcripts retain
-      // the established writer and never enter the bounded control channel.
-      if (bytes > 1024 * 1024) {
-        verifyUnchanged();
-        return local.replace(lines);
-      }
-      current();
-      if (!bytes || !lines.endsWith("\n")) throw new Error("Invalid transcript framing");
-      const message = ["session-v1", seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
-        String(bytes), createHash("sha256").update(lines).digest("base64"), lines].join("\n");
-      // One fresh no-follow chain per attempt, held across prepare and grant.
-      // The core checks the session directory and file again on retained handles.
-      const attempt = async () => {
-        const claim = new Int32Array(new SharedArrayBuffer(4));
-        const release = trackWindowsConfigurationRename(home, claim);
-        try {
-          await runAveHomeAuthorityEffect(home, targetPath, () => guardAtomicWritePhase(targetPath, () => {
-            const timeout = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
-            return commitWindowsCoreReplacement(core, message, claim, performance.now() + timeout, current, AbortSignal.timeout(timeout));
-          }));
-        } catch (cause) {
-          const state = Atomics.compareExchange(claim, 0, 0, 2);
-          if (state === 3) return;
-          if (state === 1) throw Object.assign(new Error("Session commit unconfirmed", { cause }), { code: "AVE_RENAME_UNCONFIRMED" });
-          if (state === 4 || !isTransientFsLockError(cause)) throw cause;
-          throw new Error("Session commit was not admitted", { cause });
-        } finally { release(); }
-      };
-      return withBoundAtomicWrite(targetPath, owner, () =>
-        guardAtomicWriteAsync(targetPath, lines, () => retryOnFileLock(attempt, SYNC_UI_BLOCKING_ATTEMPTS)));
-    };
-    return { verifyUnchanged, replace };
+    return bindWindowsSessionWrite(this.aveDir, sessionId, targetPath, () => this.assertSessionWritable(sessionId), local.replace) ?? local;
   }
 
   protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal"): Promise<void> {
