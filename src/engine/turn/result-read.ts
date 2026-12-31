@@ -21,7 +21,7 @@ export function combineResultRead(schemas: ToolSchema[]): ToolSchema[] {
   const reader: ToolSchema = {
     name: file.name,
     get description() {
-      return file.description + " For a previous large tool result in this chat, pass only result. Continue at result.offset=nextOffset.";
+      return `${file.description} For a previous large tool result in this chat, pass only result. Continue at result.offset=nextOffset.`;
     },
     inputSchema: {
       ...file.inputSchema, required: [],
