@@ -3115,7 +3115,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       expect(checkDetailed).toHaveBeenCalledTimes(2);
       const [initial, recheck] = checkDetailed.mock.calls;
       expect(initial).toHaveLength(6);
-      expect(initial?.[5]).toEqual({ signal: expect.any(AbortSignal) });
+      expect(initial?.slice(5)).toEqual([{ signal: expect.any(AbortSignal) }]);
       expect(recheck).toHaveLength(5);
       expect(recheck).toEqual(initial?.slice(0, 5));
       expect(checkDetailed.mock.calls[0]?.[4]?.paths).toEqual(expect.arrayContaining([expect.objectContaining({ canonical: caseFoldForMatch(canonicalizePathForMatch(target)), lexical: target, effect: "write" })]));
