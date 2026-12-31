@@ -77,6 +77,21 @@ describe("core protocol schema", () => {
     }
   });
 
+  it("permits a drive argument only on the Windows device query", () => {
+    const method = entryOf(SCHEMA.$defs.mainToCore.requests, "core/windowsQuery");
+    const query = compile(method.params);
+    expect(query({ operation: "dosDevice", drive: "D:", deadlineMs: 500 })).toBe(true);
+    expect(query({ operation: "dosDevice", deadlineMs: 500 })).toBe(false);
+    expect(query({ operation: "systemDirectory", deadlineMs: 500 })).toBe(true);
+    expect(query({ operation: "oemCodePage", deadlineMs: 500, drive: "D:" })).toBe(false);
+    expect(query({ operation: "unknown", deadlineMs: 500 })).toBe(false);
+    if (!method.result) throw new Error("Missing Windows query result");
+    const result = compile(method.result);
+    expect(result({ ok: true, value: null })).toBe(true);
+    expect(result({ ok: false, value: null })).toBe(true);
+    expect(result({ ok: false, value: "partial" })).toBe(false);
+  });
+
   it("uses one wire field for each piece of presentation state", () => {
     const main = SCHEMA.$defs.mainToCore;
     const core = SCHEMA.$defs.coreToMain;

@@ -62,6 +62,7 @@ const LAUNCH_FILES = [
   "main/windows-folder-capture.ts", // The same verified absolute classifier path as other folder queries.
   "main/windows-job-launcher.ts",
   "main/windows-paths/path-kind-launcher.ts",
+  "main/windows-paths/query-core.ts", // Absolute build-selected image and parents locked through digest verification and spawn.
   "marketplace/git/global-config.ts",
   "marketplace/git/run-git.ts",
   "marketplace/git/ssh-preflight.ts",

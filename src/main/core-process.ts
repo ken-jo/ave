@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { Duplex } from "node:stream";
 import { CoreSession } from "../core-protocol/core-session.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
+import type { CoreWindowsQueryParams } from "../core-protocol/messages.js";
 import type { CoreCloseReason } from "../core-protocol/transport.js";
 import { StdioTransport } from "./core-stdio-transport.js";
 
@@ -16,7 +17,7 @@ interface Instance {
   armDeadline: () => void;
 }
 
-/** One private, lifecycle-only development core. Never starts from app boot.
+/** One private core. The host chooses its executable and owns its lifetime.
  * A restart replaces the whole session, including pending calls and credentials. */
 export class CoreProcess {
   readonly #restarts: number[] = [];
@@ -68,7 +69,14 @@ export class CoreProcess {
       };
       const session = new CoreSession(new StdioTransport(child.stdout, child.stdin), closed => {
         reason = closed;
-        if (this.#state === "ready") this.#state = "lost";
+        if (this.#state === "ready") {
+          this.#state = "lost";
+          if (closed.code === "timeout") {
+            // The channel watchdog already expired. Do not wait a second deadline.
+            child.kill("SIGKILL");
+            return;
+          }
+        }
         armDeadline();
       });
       const closed = new Promise<number | null>(resolve => {
@@ -101,7 +109,8 @@ export class CoreProcess {
         this.#active = undefined;
         const now = performance.now();
         while (this.#restarts.length && now - this.#restarts[0] >= 300_000) this.#restarts.shift();
-        if (code === 0 || reason?.code !== "peer-lost" || this.#restarts.length >= 3) {
+        const recoverable = reason?.code === "timeout" || (code !== 0 && reason?.code === "peer-lost");
+        if (!recoverable || this.#restarts.length >= 3) {
           this.#state = "failed";
           return;
         }
@@ -123,6 +132,13 @@ export class CoreProcess {
       return Promise.reject(new CoreProtocolError("channel-closed", "Core is not ready"));
     }
     return this.#active.session.ping(this.deadlineMs);
+  }
+
+  windowsQuery(operation: CoreWindowsQueryParams["operation"], drive: string | undefined, deadlineMs: number): Promise<string | null> {
+    if (this.#state !== "ready" || !this.#active) {
+      return Promise.reject(new CoreProtocolError("channel-closed", "Core is not ready"));
+    }
+    return this.#active.session.windowsQuery(operation, drive, deadlineMs);
   }
 
   shutdown(): Promise<void> {

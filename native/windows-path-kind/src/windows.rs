@@ -1,3 +1,7 @@
+#[path = "os_queries.rs"]
+mod os_queries;
+pub(crate) use os_queries::*;
+
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -106,14 +110,10 @@ struct IoStatus(usize, usize);
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    pub fn GetOEMCP() -> u32;
-    pub fn GetLastError() -> u32;
     pub fn GetStdHandle(index: u32) -> Raw;
-    pub(crate) fn QueryDosDeviceW(name: *const u16, text: *mut u16, len: u32) -> u32;
     fn FindFirstVolumeW(name: *mut u16, len: u32) -> Raw;
     fn FindNextVolumeW(search: Raw, name: *mut u16, len: u32) -> i32;
     fn FindVolumeClose(search: Raw) -> i32;
-    pub fn GetSystemDirectoryW(text: *mut u16, len: u32) -> u32;
     pub fn GetFullPathNameW(path: *const u16, len: u32, out: *mut u16, part: *mut *mut u16) -> u32;
     pub fn GetFinalPathNameByHandleW(handle: Raw, out: *mut u16, len: u32, flags: u32) -> u32;
     pub fn GetVolumeInformationByHandleW(
@@ -275,20 +275,6 @@ pub fn ascii(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
-pub fn c_wide(text: &[u16]) -> Vec<u16> {
-    let mut out = Vec::with_capacity(text.len() + 1);
-    out.extend_from_slice(text);
-    out.push(0);
-    out
-}
-
-pub fn before_nul(text: &[u16]) -> &[u16] {
-    &text[..text
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(text.len())]
-}
-
 /// The pointer must refer to a live NUL-terminated wide string.
 pub unsafe fn wide_z(text: *const u16) -> Vec<u16> {
     let mut length = 0;
@@ -300,9 +286,6 @@ pub unsafe fn wide_z(text: *const u16) -> Vec<u16> {
     }
 }
 
-pub fn last_error() -> u32 {
-    unsafe { GetLastError() }
-}
 pub fn check(ok: i32) -> Result<(), u32> {
     if ok == 0 { Err(last_error()) } else { Ok(()) }
 }
@@ -457,22 +440,6 @@ pub fn legacy(handle: Raw) -> Result<Legacy, u32> {
     let mut value = Legacy::default();
     check(unsafe { GetFileInformationByHandle(handle, &mut value) })?;
     Ok(value)
-}
-
-pub fn dos_device_mapping(name: &[u16]) -> Result<Vec<u16>, u32> {
-    let name = c_wide(name);
-    let mut buffer = vec![0; 1024];
-    loop {
-        if unsafe { QueryDosDeviceW(name.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) } != 0 {
-            buffer.truncate(before_nul(&buffer).len());
-            return Ok(buffer);
-        }
-        let error = last_error();
-        if error != 122 || buffer.len() >= 1 << 20 {
-            return Err(error);
-        }
-        buffer.resize(buffer.len() * 4, 0);
-    }
 }
 
 pub fn volume_guid(device: &[u16]) -> Option<Vec<u16>> {

@@ -4,8 +4,10 @@ import { PassThrough } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { CoreProcess } from "../core-process.js";
+import { WindowsQueryCore } from "../windows-paths/query-core.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
-function fixture() {
+function fixture(windowsQuery = false) {
   const children: {
     owner: PassThrough;
     stdout: PassThrough;
@@ -33,15 +35,15 @@ function fixture() {
         peer.nonce = params.nonce;
         send({ id, result: {
           protocolVersion: params.protocolVersion, coreVersion: "test",
-          capabilities: { lifecycle: true }, instanceLock: "refused:not-requested",
+          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1 }, instanceLock: "refused:not-requested",
         } });
       } else if (method === "initialized") {
-        send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: true } } });
+        send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !windowsQuery || children.length > 1 } } });
       } else if (method === "core/shutdown") {
         send({ id, result: { receipt: { stopped: true } } });
         queueMicrotask(() => exit(0));
       }
-      // Leave pings pending to verify that the next process never receives them.
+      // Leave pings and queries pending to verify that the next process never receives them.
     });
     return Object.assign(child, { stdin, stdout, stdio: [stdin, stdout, null, owner], kill }) as unknown as ChildProcess;
   });
@@ -73,6 +75,69 @@ describe("private core lifetime", () => {
     await core.shutdown();
     expect(core.state).toBe("stopped");
     await expect(core.start()).rejects.toThrow();
+  });
+
+  it("never replays a read or transfers a capability to a replacement", async () => {
+    const { core, children } = fixture(true);
+    await expect(core.windowsQuery("dosDevice", "D:", 500)).rejects.toMatchObject({ code: "channel-closed" });
+    await core.start();
+    const pending = expect(core.windowsQuery("dosDevice", "D:", 500)).rejects.toMatchObject({ code: "peer-lost" });
+    expect(children[0].methods).toEqual(["initialize", "initialized", "core/windowsQuery"]);
+    children[0].exit(1);
+    await pending;
+    await setImmediate();
+    expect(core.state).toBe("ready");
+    await expect(core.windowsQuery("dosDevice", "D:", 500)).rejects.toMatchObject({ code: "method-unknown" });
+    expect(children[1].methods).toEqual(["initialize", "initialized"]);
+    await core.shutdown();
+  });
+
+  it("isolates a short caller budget from siblings and consumes the late read", async () => {
+    const start = vi.spyOn(CoreProcess.prototype, "start").mockResolvedValue();
+    let answer!: (value: string) => void;
+    const delayed = new Promise<string>(resolve => { answer = resolve; });
+    const query = vi.spyOn(CoreProcess.prototype, "windowsQuery").mockResolvedValue("fresh");
+    const owner = new WindowsQueryCore(process.execPath, "");
+    const expired = () => new Error("expired");
+    try {
+      // Resolve the dynamic import before starting the simulated clock.
+      await owner.query("dosDevice", "C:", 5000, expired);
+      query.mockReturnValueOnce(delayed);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const short = expect(owner.query("dosDevice", "D:", 5, expired)).rejects.toThrow("expired");
+      const sibling = owner.query("dosDevice", "X:", 1000, expired);
+      await vi.advanceTimersByTimeAsync(5);
+      await short;
+      await expect(sibling).resolves.toBe("fresh");
+      answer("stale");
+      await expect(owner.query("dosDevice", "D:", 1000, expired)).resolves.toBe("fresh");
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(query).toHaveBeenCalledTimes(4);
+      expect(query.mock.calls[1]).toEqual(["dosDevice", "D:", TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs]);
+    } finally {
+      vi.useRealTimers();
+      start.mockRestore();
+      query.mockRestore();
+      await owner.shutdown();
+    }
+  });
+
+  it("replaces a timed out read channel once without a second watchdog or replay", async () => {
+    const { core, children } = fixture(true);
+    await core.start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = expect(core.windowsQuery("dosDevice", "X:", 500)).rejects.toMatchObject({ code: "timeout" });
+      await vi.advanceTimersByTimeAsync(500);
+      await pending;
+      await setImmediate();
+      expect(children[0].kill).toHaveBeenCalledTimes(1);
+      expect(core.state).toBe("ready");
+      expect(children[1].methods).toEqual(["initialize", "initialized"]);
+      await core.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("allows three replacements per rolling five minutes and stops on a fourth loss", async () => {

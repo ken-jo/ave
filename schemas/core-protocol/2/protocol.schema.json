@@ -2579,6 +2579,95 @@
             "type": "object"
           }
         },
+        "core/windowsQuery": {
+          "description": "Reads one Windows OS fact after the core advertises windowsQuery for this epoch.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "drive": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "dosDevice",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "drive",
+                  "operation"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "operation": {
+                    "enum": [
+                      "systemDirectory",
+                      "oemCodePage"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "operation"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ok": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "ok",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ok": {
+                    "const": false,
+                    "type": "boolean"
+                  },
+                  "value": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "ok",
+                  "value"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
         "effect/check": {
           "description": "Rechecks the core authority of a pending private presentation.",
           "params": {

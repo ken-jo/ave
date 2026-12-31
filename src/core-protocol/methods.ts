@@ -12,6 +12,8 @@ export interface MainToCoreRequests {
   initialize: { params: M.InitializeParams; result: M.InitializeResult };
   /** Liveness probe; three missed probes mean the peer is lost. */
   "core/ping": { params: M.CorePingParams; result: null };
+  /** Reads one Windows OS fact after the core advertises windowsQuery for this epoch. */
+  "core/windowsQuery": { params: M.CoreWindowsQueryParams; result: M.CoreWindowsQueryResult };
   /** Runs the core's teardown and answers with its receipt before the core exits. */
   "core/shutdown": { params: M.CoreShutdownParams; result: M.CoreShutdownResult };
   /** Lists threads, as today's session channel does. */
@@ -216,6 +218,7 @@ type NameTable<T> = { readonly [K in keyof T]: true };
 const MAIN_TO_CORE_REQUESTS = {
   initialize: true,
   "core/ping": true,
+  "core/windowsQuery": true,
   "core/shutdown": true,
   "thread/list": true,
   "thread/read": true,

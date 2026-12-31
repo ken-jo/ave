@@ -8,6 +8,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "../../shared/windows-native-host.js";
 import { RESTART, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../../shared/windows-paths/path-kind-errors.js";
+import { windowsQueryCore } from "./query-core.js";
 import { getHostResources } from "../host-resources.js";
 import { execProcessSync, spawnProcessSync } from "../../shared/sync-process.js";
 
@@ -56,6 +57,11 @@ export function queryWindowsOemCodePage(): Promise<number | undefined> {
 
 async function readWindowsOemCodePage(): Promise<number> {
   runWindowsNative(() => undefined);
+  const owner = windowsQueryCore();
+  if (owner) {
+    const ms = TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs;
+    return Number(await owner.query("oemCodePage", undefined, ms, () => helperTimeout("The Windows OEM code page query", ms)));
+  }
   const binary = windowsPathKindHelperIn(getHostResources().resourcePath);
   const signal = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs);
   const executable = pinned() ? await lockWindowsExecutableAsync(binary, () => signal.throwIfAborted()) : undefined;
@@ -262,6 +268,11 @@ export async function queryWindowsDocumentsDirectory(signal?: AbortSignal): Prom
 export async function queryDosDevice(drive: string): Promise<string | null> {
   if (process.platform !== "win32") throw new Error("the folder classifier requires Windows");
   if (!/^[A-Za-z]:$/u.test(drive)) throw new Error(`not a drive letter: ${drive}`);
+  const owner = windowsQueryCore();
+  if (owner) {
+    const ms = TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs;
+    return owner.query("dosDevice", drive, ms, () => helperTimeout(`the Windows folder classifier for ${drive}`, ms));
+  }
   return withWindowsPathKindHelper(helper => new Promise((resolve, reject) => {
     execFile(helper, [drive], { windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, encoding: "buffer" }, (error, stdout, stderr) => {
       try {
@@ -316,6 +327,12 @@ export async function queryWindowsSystemDirectory(timeout: number = TOOL_TIMEOUT
     return Math.ceil(ms);
   };
   const budget = remaining();
+  const owner = windowsQueryCore();
+  if (owner) {
+    const directory = await owner.query("systemDirectory", undefined, budget, expired);
+    if (directory === null) throw new Error("Windows system directory unavailable");
+    return validateWindowsSystemDirectory(directory);
+  }
   const launch = (helper: string, childTimeout: number) => new Promise<string>((resolve, reject) => {
     execFile(helper, ["--system-directory"], {
       ...windowsSystemDirectorySpawnOptions(helper), timeout: childTimeout, encoding: "buffer",
@@ -411,6 +428,10 @@ export function windowsSystemDirectorySpawnOptions(helper: string) {
 
 function parseWindowsSystemDirectory(stdout: Uint8Array): string {
   const directory = decodeWindowsNativeReply(stdout).replace(/\r?\n$/u, "");
+  return validateWindowsSystemDirectory(directory);
+}
+
+function validateWindowsSystemDirectory(directory: string): string {
   const root = win32.dirname(directory);
   if (directory.length > 32767 || !/^[a-z]:\\/iu.test(directory)
     || /[\u0000-\u001f\u007f<>"|?*]/u.test(directory) || directory.slice(2).includes(":")

@@ -176,7 +176,7 @@ function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, spl
     openNewMainWindow: vi.fn(), onLocaleChange: vi.fn(), readStartupLaunchState: () => ({}),
     createWindow: () => win, getMainWindow: () => win, getAppWindows: () => [win], showStartupSplash: vi.fn(() => splash),
     updateSplashStatus: vi.fn(), logStartStep: vi.fn(), ensureCorporateCaInjected: vi.fn(), readPersistedCorpCaConfigSync: vi.fn(),
-    registerShutdownHook: vi.fn(), setServices: vi.fn(), configureAppZoom: vi.fn(), SPLASH_HANDOFF_STATUS_KEY: "",
+    configureWindowsQueryCore: vi.fn(), registerShutdownHook: vi.fn(), setServices: vi.fn(), configureAppZoom: vi.fn(), SPLASH_HANDOFF_STATUS_KEY: "",
     installTurnEventLoopTrace: vi.fn(), readDevelopmentEnvVar: vi.fn(), installSecuritySettingsGestureTracking: vi.fn(),
     desktopSecretEncryption: {}, refreshApplicationMenu: vi.fn(), ensureTray: vi.fn(),
     setRendererReloadReady, reconcileOsIntegrationOnBoot: vi.fn(), isPendingRendererReload: () => recovery,
@@ -214,6 +214,8 @@ describe("deferred desktop startup", () => {
     const boot = startDesktopStartup({ hostReady: hostReady.promise, servicesReady: servicesReady.promise });
     await afterQueuedCallbacks();
     expect(boot.bootstrap).toHaveBeenCalledOnce();
+    expect(boot.context.configureWindowsQueryCore).toHaveBeenCalledOnce();
+    expect(boot.context.configureWindowsQueryCore).toHaveBeenCalledBefore(boot.bootstrap);
     expect(boot.context.loadModule.mock.calls).toEqual([[DESKTOP_BOOT]]);
     hostReady.resolve();
     await afterQueuedCallbacks();
