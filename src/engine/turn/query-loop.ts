@@ -884,6 +884,7 @@ export async function queryLoop(
           const displayText = groups.length === 1 && group.every((entry) => entry.displayText === undefined)
             ? joined : group.map((entry) => entry.displayText ?? entry.text).join("\n\n");
           const first = group[0];
+          const typedText = group.flatMap((entry) => isUserTypedGuidance(entry) ? entry.displayText ?? entry.text : entry.typedText ?? []);
           const steeringText = first?.steering && parseStagedEnvelope(first.text) === null ? first.text : undefined;
           const historyMessage = self.history.append({
             role: "user",
@@ -895,7 +896,7 @@ export async function queryLoop(
               hostInputKind: "guidance",
               displayText,
               ...(steeringText === undefined ? {} : { steering: true as const }),
-              ...(group.every(isUserTypedGuidance) ? { userGuidance: true as const } : {}),
+              ...(group.every(isUserTypedGuidance) ? { userGuidance: true as const } : typedText.length ? { typedText } : {}),
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);

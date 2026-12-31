@@ -2,18 +2,20 @@ import { CutOffAnswerError } from "../shared/cut-off-answer.js";
 import * as fs from "node:fs/promises";
 import { errorMessage } from "../shared/error-message.js";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
-import type { GenericMessage } from "./llm/types.js";
+import { createHash, randomUUID } from "node:crypto";
+import type { GenericMessage, MessageMeta } from "./llm/types.js";
 import { userContentText } from "./llm/types.js";
 import { estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens, type WireEstimateRoute } from "./auto-compact.js";
 import { aveHome } from "../shared/ave-home.js";
 import { createLogger } from "../lib/logger.js";
+import { readStableRegularFileUtf8 } from "../lib/stable-regular-file.js";
 import {
   CompressionStatus,
   TRUNCATION_THRESHOLD_TOKENS,
   TRUNCATION_PRESERVED_LINES,
 } from "../shared/compact-status.js";
 import { t } from "../i18n/index.js";
+import { fitKeptMessages, fitTranscript, keptMessagesBudget, keptMessageBlock, personMessages, promptBytes, shortenTranscript, transcriptLines, type KeptMessage, transcriptText, type SummaryInputLimits } from "./summary-transcript.js";
 import { assistantRowReachesWire } from "./llm/assistant-wire-content.js";
 import { neutralizeFenceClose } from "../shared/fence-sanitizer.js";
 
@@ -154,10 +156,11 @@ export function freezeBoundary(boundary: CompactBoundary): Readonly<CompactBound
 
 /** Keep summaries in history so compaction preserves the cached system prefix.
  * Fence prior content as context; only messages outside that fence may direct action. */
-export function renderCompactSummaryMessage(compactNum: number, summary: string): string {
+export function renderCompactSummaryMessage(compactNum: number, summary: string, kept: readonly KeptMessage[] = []): string {
   return [
     t("be_structuredCompact.boundaryStub", { n: String(compactNum) }),
     "",
+    ...(kept.length ? [t("be_structuredCompact.keptMessages"), "", ...kept.map(keptMessageBlock), ""] : []),
     t("be_structuredCompact.summaryMessageUseContext"),
     "",
     t("be_structuredCompact.summaryMessageSecurityGuard"),
@@ -166,6 +169,31 @@ export function renderCompactSummaryMessage(compactNum: number, summary: string)
     neutralizeFenceClose(summary, "prior-context-summary"),
     "</prior-context-summary>",
   ].join("\n");
+}
+
+/** Put the person's messages into a boundary row. They cost no recent turn (the forced drop starts at 0.8 of the threshold)
+ * and, where the rest is already above that, take at most half of what is left under the threshold. */
+export function keepPersonMessages(
+  row: { content: string; meta: { compactNum: number; keptMessages?: KeptMessage[] } },
+  summary: string,
+  messages: readonly KeptMessage[],
+  budget: number,
+  size: () => number,
+  threshold: number,
+): void {
+  const render = (kept: KeptMessage[]) => {
+    row.content = renderCompactSummaryMessage(row.meta.compactNum, summary, kept);
+    row.meta.keptMessages = kept;
+  };
+  render([]);
+  if (!messages.length) return;
+  const bare = size();
+  const line = threshold <= 0 ? Infinity : bare <= threshold * 0.8 ? threshold * 0.8 : (bare + threshold) / 2;
+  for (let room = budget; room >= 100; room = Math.floor(room / 2)) {
+    render(fitKeptMessages(messages, room));
+    if (size() <= line) return;
+  }
+  render([]);
 }
 
 /** Migrate metadata-only summaries into their existing boundary row without rewriting populated rows. */
@@ -300,13 +328,20 @@ export interface CompactWithBoundaryArgs {
   sessionId: string;
 
   preflightTokens: number;
+  /** The chat route's window; absent, the preflight threshold stands for it. */
+  contextWindow?: number;
   /** The chat route's vendor and image tokenizer, so every size this pass measures matches the request projection. */
   wireRoute: WireEstimateRoute;
   /** The digest budget and tokenizer belong to the summarizer. Fit and preservation use the chat route. */
   summaryInputTokens?: number;
   /** The summary's output limit on the route that writes it (getSummaryOutputLimit); absent, the recap limit applies. */
   summaryMaxTokens?: number;
-  summaryWireRoute?: WireEstimateRoute;
+  /** Prompt sizes above which the model that writes the summary costs more per token. */
+  summaryPriceSteps?: number[];
+  /** Bytes the whole prompt may take where the summary's route limits them. */
+  summaryMaxPromptBytes?: number;
+  /** Keep the summary request small, for a route that just refused one for its rate. */
+  smallSummary?: boolean;
   requireStructuredSummary?: boolean;
   /** Keep the accepted question and its following guidance in the current turn. */
   preserveFromMessageId?: string;
@@ -358,6 +393,45 @@ function archivedMessagePreview(text: string, filePath: string): string {
   ].join("\n");
 }
 
+const ARCHIVED_FILE = /^compact-\d+-msg-\d+-\d+-[0-9a-f-]{36}\.txt$/u;
+const ARCHIVED_TEXT_BYTES = 16 * 1024 * 1024;
+const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** What a preview stands for, and its length. Only a file of this conversation that still holds what was archived counts. */
+function readArchived(text: string, { file, sha256 }: NonNullable<MessageMeta["archivedText"]>, sessionId: string): { whole: string; shown: number } | undefined {
+  try {
+    if (!ARCHIVED_FILE.test(file)) return undefined;
+    const filePath = path.join(aveHome(), "sessions", sessionId, "truncated", file);
+    const whole = readStableRegularFileUtf8(filePath, ARCHIVED_TEXT_BYTES, "archived message");
+    if (whole === null || textHash(whole) !== sha256) return undefined;
+    const preview = archivedMessagePreview(whole, filePath);
+    return text.startsWith(preview) ? { whole, shown: preview.length } : undefined;
+  } catch (error) {
+    log.warn(`compact: archived message not read (${errorMessage(error)})`);
+    return undefined;
+  }
+}
+
+/** A row that stands in the conversation as its preview, with its whole text again. Without its file the row says what is
+ * missing and stays nobody's own words. */
+export function withArchivedText(row: GenericMessage, sessionId: string): GenericMessage {
+  if (row.role !== "user" || !row.meta?.archivedText) return row;
+  const { archivedText, ...meta } = row.meta;
+  const preview = userContentText(row.content);
+  const read = readArchived(preview, archivedText, sessionId);
+  if (!read) {
+    if (meta.displayText === undefined) delete meta.typedByUser;
+    return { ...row, meta: { ...meta, archivedText }, content: `[The archived text of this message could not be read; everything before its last lines is missing here.]\n${preview}` };
+  }
+  const { whole, shown } = read;
+  // An edit or a retry can put further text behind the preview. Where the app added some of it, the display text ends what was typed.
+  if (archivedText.typed && (meta.displayText === undefined || meta.displayText.startsWith(preview.slice(0, shown)))) {
+    meta.typedByUser = true;
+    if (meta.displayText !== undefined) meta.displayText = whole + meta.displayText.slice(shown);
+  }
+  return { ...row, content: whole + preview.slice(shown), meta };
+}
+
 async function truncateOversizeMessages(
   messages: GenericMessage[],
   sessionId: string,
@@ -370,11 +444,21 @@ async function truncateOversizeMessages(
   let dirCreated = false;
 
   for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
+    let msg = messages[i];
     const msgTokens = estimateMessageTokensForWire(msg, wireRoute);
-    if (msgTokens <= TRUNCATION_THRESHOLD_TOKENS) {
+    // A boundary is bounded by what it keeps, and its preview would lose that.
+    if (msgTokens <= TRUNCATION_THRESHOLD_TOKENS || msg.meta?.compactBoundary) {
       result.push(msg);
       continue;
+    }
+    if (msg.role === "user" && msg.meta?.archivedText) {
+      // A preview can be large by itself; only text behind it is worth another file.
+      const text = userContentText(msg.content);
+      if ((readArchived(text, msg.meta.archivedText, sessionId)?.shown ?? text.length) === text.length) {
+        result.push(msg);
+        continue;
+      }
+      msg = withArchivedText(msg, sessionId);
     }
 
     if (!dirCreated) {
@@ -388,7 +472,18 @@ async function truncateOversizeMessages(
     const fullText = extractMessageText(msg);
     await fs.writeFile(filePath, fullText, { mode: 0o600 });
 
-    result.push(rebuildMessageWithText(msg, archivedMessagePreview(fullText, filePath)));
+    const previewText = archivedMessagePreview(fullText, filePath);
+    const preview = rebuildMessageWithText(msg, previewText);
+    if (msg.role === "user") {
+      // The preview is the app's text: only a separate display text still holds the person's.
+      const typed = msg.meta?.typedByUser && msg.meta.displayText === undefined;
+      const { typedByUser, ...meta } = msg.meta ?? {};
+      preview.meta = {
+        ...meta, ...(typedByUser && !typed ? { typedByUser } : {}),
+        archivedText: { file: fileName, sha256: textHash(fullText), shown: previewText.length, ...(typed ? { typed } : {}) },
+      };
+    }
+    result.push(preview);
     truncatedCount++;
   }
 
@@ -435,54 +530,27 @@ async function archiveDroppedMessages(
   return truncatedDir;
 }
 
-/** Archive oldest messages until their combined input fits; per-message limits cannot bound their sum. */
-async function dropOldestUntilUnderBudget(
-  toCompact: GenericMessage[],
-  budget: number,
+/** Shorten the summary's input to its budget (see shortenTranscript) and archive every row that lost text. */
+async function fitSummaryInput(
+  rows: GenericMessage[],
+  limits: SummaryInputLimits,
   sessionId: string,
   compactNum: number,
-  wireRoute: WireEstimateRoute,
-  clipSingleton = false,
-): Promise<{ messages: GenericMessage[]; droppedCount: number; clippedCount: number; truncatedDir: string }> {
-  if (budget <= 0 || toCompact.length === 0) {
-    return { messages: toCompact, droppedCount: 0, clippedCount: 0, truncatedDir: "" };
-  }
-  // Maintain a running token total to avoid quadratic serialization while compaction holds its lock.
-  const perMessageTokens = toCompact.map((message) => estimateMessageTokensForWire(message, wireRoute));
-  let currentTotal = perMessageTokens.reduce((a, b) => a + b, 0);
-  if (currentTotal <= budget) {
-    return { messages: toCompact, droppedCount: 0, clippedCount: 0, truncatedDir: "" };
-  }
-  const dropped: GenericMessage[] = [];
-  // Keep schedule records intact while archiving transcript rows to make room.
-  let remainingHistory = toCompact.filter((message) => message.meta?.scheduleRunId === undefined).length;
-  let surviving = toCompact.filter((message, index) => {
-    if (currentTotal <= budget || remainingHistory <= 1 || message.meta?.scheduleRunId !== undefined) return true;
-    dropped.push(message);
-    currentTotal -= perMessageTokens[index];
-    remainingHistory--;
-    return false;
+): Promise<{ messages: GenericMessage[]; text: string; droppedCount: number; clippedCount: number; truncatedDir: string }> {
+  const parts = rows.map(transcriptLines);
+  const fitted = fitTranscript(parts.flat(), limits);
+  let at = 0;
+  const lines = parts.map((part) => {
+    const kept = fitted.lines.slice(at, at + part.length);
+    at += part.length;
+    return { gone: kept.every((line) => line === undefined), whole: kept.every((line, i) => line === part[i]) };
   });
+  const messages = rows.filter((_row, i) => !lines[i]?.gone);
   // A small recap route may have to leave runs out of the summary; the boundary still covers them, so none returns.
-  surviving = surviving.filter((message) => {
-    if (currentTotal <= budget || message.meta?.scheduleRunId === undefined) return true;
-    currentTotal -= estimateMessageTokensForWire(message, wireRoute);
-    return false;
-  });
-  const droppedCount = dropped.length;
-  let clippedCount = 0;
-  const last = surviving.at(-1);
-  if (clipSingleton && currentTotal > budget && last) {
-    dropped.push(last);
-    // Leave room for the intact records and the archive marker.
-    const recordTokens = currentTotal - estimateMessageTokensForWire(last, wireRoute);
-    const maxChars = Math.max(0, Math.floor((budget - recordTokens - 64) * 3));
-    const tail = maxChars > 0 ? extractMessageText(last).slice(-maxChars) : "";
-    surviving[surviving.length - 1] = rebuildMessageWithText(last, `[earlier content archived]\n${tail}`);
-    clippedCount = 1;
-  }
-  const truncatedDir = await archiveDroppedMessages(dropped, sessionId, compactNum, "precompact-drop");
-  return { messages: surviving, droppedCount, clippedCount, truncatedDir };
+  const dropped = rows.filter((row, i) => lines[i]?.gone && row.meta?.scheduleRunId === undefined);
+  const clipped = rows.filter((_row, i) => !lines[i]?.gone && !lines[i]?.whole);
+  const truncatedDir = await archiveDroppedMessages([...dropped, ...clipped], sessionId, compactNum, "precompact-drop");
+  return { messages, text: transcriptText(fitted), droppedCount: dropped.length, clippedCount: clipped.length, truncatedDir };
 }
 
 /** Preserve safe recent boundaries, summarize through the reviewer, and freeze the resulting checkpoint.
@@ -500,12 +568,15 @@ export async function compactWithBoundary(
     compactNum,
     sessionId,
     preflightTokens,
+    contextWindow = preflightTokens,
     wireRoute,
     abortSignal,
     focus,
     summaryInputTokens,
     summaryMaxTokens,
-    summaryWireRoute = wireRoute,
+    summaryPriceSteps,
+    summaryMaxPromptBytes,
+    smallSummary,
     keepRecentScheduleRuns = SCHEDULE_RUNS_KEPT_VERBATIM,
     cachedPrefix,
     prefixCheckedThinking,
@@ -525,6 +596,14 @@ export async function compactWithBoundary(
   );
   const { protectedPreserveCount } = split;
   let { toCompact, toPreserve } = split;
+  // The rows that go are summarized from their whole text; only a row that stays is sent as its archived preview.
+  if (truncatedCount > 0) {
+    const whole = new Map(workingMessages.map((message, i) => [message, messages[i] ?? message]));
+    toCompact = toCompact.map((message) => whole.get(message) ?? message);
+  }
+  // The chat's prefix holds only the preview of these, so their whole text goes behind it.
+  const previewed = new Set(toCompact.filter((message) => message.meta?.archivedText).map(summaryInputKey));
+  toCompact = toCompact.map((message) => withArchivedText(message, sessionId));
 
   // Schedule runs are history, so a run older than the last compacted row is summarized with it. But runs arrive on
   // their own clock, and a routine can record hundreds after the last answer, where no transcript row is old enough to
@@ -580,15 +659,16 @@ export async function compactWithBoundary(
   let wasCutOff = false;
   let summaryInput: CompactSummaryInput | undefined;
   // The cached-prefix request first: the rows the prefix carries are read from the cache, the rest as digest lines.
-  const prefixPlan = cachedPrefix ? planCachedPrefixSummary(cachedPrefix, projected, buildProviderMessages(toPreserve)) : undefined;
+  const prefixPlan = cachedPrefix ? planCachedPrefixSummary(cachedPrefix, projected, buildProviderMessages(toPreserve), previewed) : undefined;
   if (cachedPrefix && prefixPlan) {
-    const conversationText = renderConversation(prefixPlan.digestRows);
     const instruction = prefixPlan.boundaryQuote === undefined
       ? t("be_structuredCompact.cachedPrefixInstruction")
       : t("be_structuredCompact.cachedPrefixInstructionWithBoundary", { boundary: prefixPlan.boundaryQuote });
-    const promptTokens = estimateTokens(instruction) + estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) + estimateTokens(conversationText)
-      + estimateTokens(focus ?? "") + CACHED_PREFIX_REVIEWER_MARGIN_TOKENS;
-    if (cachedPrefix.prefixTokens + promptTokens <= cachedPrefix.maxInputTokens) {
+    const fixedTokens = cachedPrefix.prefixTokens + CACHED_PREFIX_REVIEWER_MARGIN_TOKENS
+      + estimateTokens(summaryPrompt({ conversationText: "", compactNum, focus, cachedPrefix: { instruction } }));
+    const digest = shortenTranscript(prefixPlan.digestRows.flatMap(transcriptLines), cachedPrefix.maxInputTokens - fixedTokens, "rows");
+    if (fixedTokens + digest.tokens <= cachedPrefix.maxInputTokens) {
+      const conversationText = transcriptText(digest);
       try {
         const text = await callSummaryLLM({
           memoryReviewer,
@@ -616,30 +696,24 @@ export async function compactWithBoundary(
     }
   }
 
-  // Archive excess combined input before summary generation, even when each message fits individually. A summary written
+  // Shorten excess combined input before summary generation, even when each message fits individually. A summary written
   // on the cached prefix read every row there, so nothing is archived for it.
-  const summaryBudget = summaryInputTokens !== undefined && summaryInputTokens > 0
-    ? Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(focus ?? "")
-    : Infinity;
-  const llmInputBudget = Math.max(1, summaryInputTokens === undefined
-    ? preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity
-    : summaryBudget);
+  const emptyPrompt = summaryPrompt({ conversationText: "", compactNum, focus });
+  const promptTokens = estimateTokens(emptyPrompt);
+  const inputLimit = summaryInputTokens !== undefined && summaryInputTokens > 0 ? summaryInputTokens : preflightTokens;
+  const llmInputBudget = inputLimit > 0 ? Math.max(1, Math.floor(inputLimit * 0.9) - promptTokens) : Infinity;
   const reverseBudgetResult = summary
-    ? { messages: projected, droppedCount: 0, clippedCount: 0, truncatedDir: "" }
-    : await dropOldestUntilUnderBudget(
-      projected,
-      llmInputBudget,
-      sessionId,
-      compactNum,
-      summaryWireRoute,
-      summaryInputTokens !== undefined,
-    );
+    ? { messages: projected, text: "", droppedCount: 0, clippedCount: 0, truncatedDir: "" }
+    : await fitSummaryInput(projected, {
+      budget: llmInputBudget, fixedTokens: promptTokens, priceSteps: summaryPriceSteps,
+      maxBytes: transcriptByteRoom(summaryMaxPromptBytes, emptyPrompt), small: smallSummary,
+    }, sessionId, compactNum);
   const finalToCompact = reverseBudgetResult.messages.filter((message) => message.meta?.scheduleRunId === undefined);
   const reverseBudgetDir = reverseBudgetResult.truncatedDir;
   const totalTruncatedCount = truncatedCount + reverseBudgetResult.droppedCount + reverseBudgetResult.clippedCount;
 
   if (!summary) {
-    const conversationText = renderConversation(reverseBudgetResult.messages);
+    const conversationText = reverseBudgetResult.text;
     lastRawText = "";
     const parseRetries = args.requireStructuredSummary ? 0 : MAX_PARSE_RETRY;
     for (let attempt = 0; attempt <= parseRetries; attempt++) {
@@ -696,14 +770,7 @@ export async function compactWithBoundary(
 
   // Persist checkpoint metadata so reload renders a divider rather than a raw user bubble.
   // Use the same pre/post token delta as the live compact notice.
-  const boundaryContent = renderCompactSummaryMessage(compactNum, renderBoundaryAsPreamble(boundary));
-  const stubEstimatedAfter = estimateMessagesTokens([
-    { role: "user" as const, content: boundaryContent },
-  ], wireRoute);
-  const stubFreedTokens = Math.max(
-    0,
-    estimateMessagesTokens(finalToCompact, wireRoute) - stubEstimatedAfter,
-  );
+  const preamble = renderBoundaryAsPreamble(boundary);
   const stubRemovedMessages = finalToCompact.length + reverseBudgetResult.droppedCount;
   const summaryCounts = { summarized: finalToCompact.length, dropped: reverseBudgetResult.droppedCount };
   const boundaryCreatedAtMs = new Date(boundary.createdAt).getTime();
@@ -715,9 +782,10 @@ export async function compactWithBoundary(
   }
   const stubMessage = {
     role: "user",
-    content: boundaryContent,
+    content: "",
     meta: {
       compactBoundary: true,
+      keptMessages: [] as KeptMessage[],
       compactedScheduleRunIds: [...compactedScheduleRunIds],
       // A cutoff from the rolling window older sessions used still applies to the runs before it.
       ...(priorBoundary?.meta?.omittedScheduleRunsThrough !== undefined
@@ -731,7 +799,7 @@ export async function compactWithBoundary(
       checkpointMeta: {
         removedMessages: stubRemovedMessages,
         summaryCounts,
-        freedTokens: stubFreedTokens,
+        freedTokens: 0,
         compactNum,
         trigger: "auto-compact",
         ...(summary.raw ? { summary: summary.raw.slice(0, 200) } : {}),
@@ -742,7 +810,14 @@ export async function compactWithBoundary(
   // as its prefix, so it no longer matches the conversation it would be replayed
   // in. Text and tool calls stay; only an open tool round on an extended-thinking route keeps its reasoning.
   let newHistory: GenericMessage[] = [stubMessage, ...withoutReplayedReasoning(toPreserve, prefixCheckedThinking)];
+  const keep = (rows: GenericMessage[]) => keepPersonMessages(
+    stubMessage, preamble, rows.flatMap(personMessages), keptMessagesBudget(contextWindow, preflightTokens),
+    () => estimateMessagesTokens(newHistory, wireRoute), preflightTokens,
+  );
+  keep(toCompact);
   let estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
+  stubMessage.meta.checkpointMeta.freedTokens = Math.max(0, estimateMessagesTokens(finalToCompact, wireRoute)
+    - estimateMessagesTokens([{ role: "user", content: stubMessage.content }], wireRoute));
 
   // If summarized history still exceeds budget, archive an older preserve slice while protecting recent turns.
   const forcedDropCap = Math.max(0, toPreserve.length - protectedPreserveCount);
@@ -762,6 +837,7 @@ export async function compactWithBoundary(
         "forced-drop",
       );
       newHistory = [stubMessage, ...withoutReplayedReasoning(survivingPreserve, prefixCheckedThinking)];
+      keep([...toCompact, ...droppedSlice]);
       estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
       const finalTruncDir = forcedArchiveDir || reverseBudgetDir || perMessageTruncDir || "";
       const finalTruncCount = totalTruncatedCount + dropCount;
@@ -808,14 +884,16 @@ function planCachedPrefixSummary(
   cachedPrefix: CompactionCachedPrefix,
   projected: GenericMessage[],
   preservedProjected: GenericMessage[],
+  previewed: ReadonlySet<string | undefined>,
 ): { prefixRows: GenericMessage[]; digestRows: GenericMessage[]; boundaryQuote?: string } | undefined {
   const covered = (row: GenericMessage) => {
     const key = summaryInputKey(row);
     return key !== undefined && cachedPrefix.coveredKeys.has(key);
   };
-  const prefixRows = projected.filter(covered);
+  const inPrefix = (row: GenericMessage) => covered(row) && !previewed.has(summaryInputKey(row));
+  const prefixRows = projected.filter(inPrefix);
   if (prefixRows.length === 0) return undefined;
-  const digestRows = projected.filter((row) => !covered(row));
+  const digestRows = projected.filter((row) => !inPrefix(row));
   const firstVerbatim = preservedProjected.find(covered);
   if (firstVerbatim === undefined) return { prefixRows, digestRows };
   const text = firstVerbatim.role === "user" ? userContentText(firstVerbatim.content) : firstVerbatim.content;
@@ -1004,24 +1082,38 @@ function clampDropBeforeLatestRenderableUser(messages: GenericMessage[], dropCou
   return dropCount;
 }
 
-export function renderConversation(messages: GenericMessage[], clip = true): string {
-  const lines: string[] = [];
-  for (const msg of messages) {
-    if (msg.role === "user") {
-      const text = userContentText(msg.content);
-      // Keep schedule result envelopes intact, including their provenance and closing fence.
-      lines.push(msg.meta?.scheduleRunId !== undefined ? text : `[user] ${clip ? text.slice(0, 800) : text}`);
-    } else if (msg.role === "assistant") {
-      const tool = msg.toolCalls && msg.toolCalls.length > 0
-        ? ` (called: ${msg.toolCalls.map((t) => t.name).join(", ")})`
-        : "";
-      lines.push(`[assistant${tool}] ${clip ? msg.content.slice(0, 800) : msg.content}`);
-    } else {
-      const errFlag = msg.isError ? " [error]" : "";
-      lines.push(`[tool_result ${msg.toolName ?? "?"}${errFlag}] ${clip ? msg.content.slice(0, 400) : msg.content}`);
-    }
-  }
-  return lines.join("\n");
+/** The sign-in runtime's own instructions around the request. */
+const SUBSCRIPTION_ENVELOPE_BYTES = 8 * 1024;
+
+/** What a prompt of limited bytes leaves for the transcript beside `prompt`. */
+export function transcriptByteRoom(maxPromptBytes: number | undefined, prompt: string): number | undefined {
+  return maxPromptBytes === undefined ? undefined
+    : maxPromptBytes - promptBytes(prompt) - promptBytes(t("be_structuredCompact.callSummarySystemPrompt")) - SUBSCRIPTION_ENVELOPE_BYTES;
+}
+
+function summaryPrompt(args: { conversationText: string; compactNum: number; focus?: string; cachedPrefix?: { instruction: string } }): string {
+  const isoTime = new Date().toISOString();
+  const templateValues: Record<string, string> = {
+    conversationText: args.conversationText,
+    timestamp: isoTime,
+    compactNum: String(args.compactNum),
+  };
+  const templatePrompt = SUMMARY_TEMPLATE_PROMPT_V1.replace(
+    /\{\{(\w+)\}\}/g,
+    (_match, key) => templateValues[key] ?? _match,
+  );
+  const focus = args.focus?.trim().slice(0, MAX_COMPACT_FOCUS_CHARS);
+  const prompt = args.cachedPrefix ? `${args.cachedPrefix.instruction}\n\n${templatePrompt}` : templatePrompt;
+  return focus
+    ? [
+        prompt,
+        "",
+        t("be_structuredCompact.summaryFocusInstruction"),
+        "<compact-focus>",
+        neutralizeFenceClose(focus, "compact-focus"),
+        "</compact-focus>",
+      ].join("\n")
+    : prompt;
 }
 
 export async function callSummaryLLM(args: {
@@ -1035,29 +1127,7 @@ export async function callSummaryLLM(args: {
   /** Prefix the prompt with this instruction and send it after the cached prefix (see CompactionCachedPrefix). */
   cachedPrefix?: { instruction: string; request: unknown };
 }): Promise<string> {
-  const isoTime = new Date().toISOString();
-  const templateValues: Record<string, string> = {
-    conversationText: args.conversationText,
-    timestamp: isoTime,
-    compactNum: String(args.compactNum),
-  };
-  const templatePrompt = SUMMARY_TEMPLATE_PROMPT_V1.replace(
-    /\{\{(\w+)\}\}/g,
-    (_match, key) => templateValues[key] ?? _match,
-  );
-  const focus = args.focus?.trim().slice(0, MAX_COMPACT_FOCUS_CHARS);
-  const prompt = args.cachedPrefix ? `${args.cachedPrefix.instruction}\n\n${templatePrompt}` : templatePrompt;
-  const filledPrompt = focus
-    ? [
-        prompt,
-        "",
-        t("be_structuredCompact.summaryFocusInstruction"),
-        "<compact-focus>",
-        neutralizeFenceClose(focus, "compact-focus"),
-        "</compact-focus>",
-      ].join("\n")
-    : prompt;
-
+  const filledPrompt = summaryPrompt(args);
   if (args.summaryInputTokens !== undefined && estimateTokens(filledPrompt) > args.summaryInputTokens * 0.9) {
     throw new Error("Compaction model input exceeds its context budget");
   }

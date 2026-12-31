@@ -83,6 +83,7 @@
       "src/api/app-command-cards.ts",
       "src/api/app-command-runner.ts",
       "src/engine/__tests__/conversation-loop-work-after-reading.test.ts",
+      "src/engine/__tests__/image-and-document-after-read.test.ts",
       "src/engine/safety-filter.ts",
       "src/engine/turn/trust-origin.ts",
       "src/permissions/__tests__/decision-pipeline-cartesian.test.ts",

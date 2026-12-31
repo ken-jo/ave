@@ -22,9 +22,12 @@ const state = vi.hoisted(() => ({
   dirs: new Set<string>(),
   replacedDirs: new Set<string>(),
   links: new Map<string, string>(),
+  /** A path whose object cannot be told. */
+  unresolved: undefined as string | undefined,
   removed: [] as string[],
   readonly: new Set<string>(),
   ops: [] as string[],
+  asked: [] as string[],
   stagingRefusal: undefined as Error | undefined,
   unlinkFail: new Set<string>(),
   contents: new Map<string, string>(),
@@ -58,6 +61,7 @@ vi.mock("../../permissions/workspace-authorized-roots.js", () => ({
 vi.mock("../../permissions/admitted-obligation.js", async original => ({
   ...await original<typeof import("../../permissions/admitted-obligation.js")>(),
   admitWindowsLookupPaths: (paths: readonly string[]) => new Map(paths.flatMap(path => {
+    if (path === state.unresolved) return [];
     const normalized = winPath.normalize(path);
     const fold = (value: string) => winPath.normalize(value).toLowerCase();
     const link = [...state.links].find(([key]) => fold(normalized) === fold(key) || fold(normalized).startsWith(`${fold(key)}\\`));
@@ -120,9 +124,15 @@ vi.mock("node:fs", async (original) => {
   return {
     ...actual,
     existsSync: (path: unknown) => isDrive(path) ? exists(path) : actual.existsSync(path as string),
-    statSync: ((path: unknown, options?: unknown) => isDrive(path)
-      ? { isFile: () => has(state.files, canonical(path)) }
-      : actual.statSync(path as string, options as never)) as typeof actual.statSync,
+    statSync: ((path: unknown, options?: unknown) => {
+      if (!isDrive(path)) return actual.statSync(path as string, options as never);
+      state.asked.push(canonical(path));
+      // Windows cannot follow an app execution alias.
+      if (canonical(path).startsWith("P:\\Packages\\")) throw Object.assign(new Error(`EACCES: ${path}`), { code: "EACCES" });
+      return { isFile: () => has(state.files, canonical(path)) };
+    }) as typeof actual.statSync,
+    readlinkSync: ((path: unknown, options?: unknown) => (isDrive(path) ? linkOf(path) : undefined)
+      ?? actual.readlinkSync(path as string, options as never)) as typeof actual.readlinkSync,
     realpathSync: Object.assign((path: unknown) => isDrive(path) ? realpath(path) : actual.realpathSync(path as string), {
       native: (path: unknown) => isDrive(path) ? realpath(path) : actual.realpathSync.native(path as string),
     }),
@@ -230,7 +240,8 @@ const { PluginChildTerminationUnverifiedError } = await import("../../plugins/is
 const { ConfinementStateWriteGrantError } = await import("../../permissions/confinement-state-paths.js");
 const { getLocale, setLocale, t } = await import("../../i18n/runtime.js");
 
-const { resolveContainedPathRuntime } = await import("../contained-path-runtime.js");
+const { resolveContainedPathRuntime, resolveShellPathRuntimes } = await import("../contained-path-runtime.js");
+const { initializeOsSandbox, resetOsSandbox } = await import("../../permissions/os-sandbox.js");
 const { registerSavedWriteFolderSource } = await import("../../permissions/saved-write-folders.js");
 const { setWindowsDriveTypeForTest } = await import("../../shared/windows-drive-type.js");
 
@@ -558,6 +569,144 @@ describe("node or bun from PATH for an approved local extension", () => {
     expect(await resolveContainedPathRuntime("node", [TOOLS])).toBeUndefined();
     expect(await resolveContainedPathRuntime("node", [])).toMatchObject({ image: IMAGE });
   });
+});
+
+describe("installed node, bun and python for the isolated shell", () => {
+  withSourceHostResources();
+  const NODE = "E:\\tools\\nodejs";
+  const BUN = "E:\\tools\\.bun\\bin";
+  const PYTHON = "E:\\tools\\Python314";
+  const PROJECT = "F:\\project";
+  const PROFILE = "C:\\Users\\me";
+  const folders = async (roots: readonly string[] = [PROJECT]) => (await resolveShellPathRuntimes(roots)).folders;
+  const opened = async (roots?: readonly string[]) => (await folders(roots)).map(({ folder }) => folder);
+
+  beforeEach(() => {
+    vi.stubEnv("PATH", [NODE, BUN, PYTHON].join(";"));
+    vi.stubEnv("USERPROFILE", PROFILE);
+    vi.stubEnv("HOME", PROFILE);
+    state.registered = [];
+    state.unresolved = undefined;
+    state.asked = [];
+    for (const dir of ["E:\\", "E:\\tools", NODE, `${NODE}\\node_modules\\npm`, "E:\\tools\\.bun", BUN, PYTHON, `${PYTHON}\\Lib`]) state.dirs.add(dir);
+    for (const file of [`${NODE}\\node.exe`, `${BUN}\\bun.exe`, `${PYTHON}\\python.exe`]) state.files.add(file);
+    setWindowsDriveTypeForTest(() => 3);
+    registerSavedWriteFolderSource(async () => []);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    setWindowsDriveTypeForTest();
+    registerSavedWriteFolderSource(async () => { throw new Error("No source"); });
+    setProcessPlatform("darwin");
+    await resetOsSandbox();
+    setProcessPlatform("win32");
+  });
+
+  it("opens the three install folders and denies only settings files that exist", async () => {
+    // A read deny for an absent file stops every container start (0x80070003).
+    expect(await folders()).toEqual([NODE, BUN, PYTHON].map(folder => ({ folder, denyRead: [] })));
+    const settings = [`${NODE}\\etc\\npmrc`, `${NODE}\\node_modules\\npm\\npmrc`, `${BUN}\\bunfig.toml`, `${PYTHON}\\pip.ini`];
+    for (const file of settings) state.files.add(file);
+    expect((await folders()).flatMap(({ denyRead }) => denyRead)).toEqual(settings);
+  });
+
+  it.each<[string, () => string]>([
+    ["a folder that links to a network share", () => { state.links.set("E:\\nas", "\\\\nas\\tools"); return "E:\\nas"; }],
+    ["a program that links to a network share", () => {
+      state.dirs.add("E:\\shim");
+      state.links.set("E:\\shim\\node.exe", "\\\\nas\\tools\\node.exe");
+      return "E:\\shim";
+    }],
+    ["a network share", () => "\\\\nas\\tools"],
+    ["a device path", () => "\\\\?\\E:\\tools\\nodejs"],
+    ["a relative folder", () => "nodejs"],
+    ["an absent folder", () => "E:\\gone"],
+  ])("passes over %s on PATH", async (_case, arrange) => {
+    vi.stubEnv("PATH", arrange());
+    expect(await resolveShellPathRuntimes([PROJECT])).toEqual({ installed: [], folders: [] });
+    // An offline share holds up the app for as long as Windows waits for it.
+    expect(state.asked.filter(path => path.startsWith("\\\\"))).toEqual([]);
+    vi.stubEnv("PATH", `${process.env.PATH};${NODE}`);
+    expect(await opened()).toEqual([NODE]);
+  });
+
+  it("opens the folder a short PATH name stands for", async () => {
+    state.links.set("E:\\TOOLS~1", "E:\\tools");
+    vi.stubEnv("PATH", "E:\\TOOLS~1\\nodejs");
+    expect(await opened()).toEqual([NODE]);
+  });
+
+  it("compares with every folder that can be resolved, not with a project on a drive that is gone", async () => {
+    state.registered = ["Z:\\old"];
+    state.unresolved = "Z:\\old";
+    setWindowsDriveTypeForTest(root => root.startsWith("Z") ? 1 : 3);
+    expect(await opened()).toEqual([NODE, BUN, PYTHON]);
+    // On a drive that is there, a folder that cannot be resolved may be the program's own.
+    setWindowsDriveTypeForTest(() => 3);
+    expect(await opened()).toEqual([]);
+  });
+
+  it.each<[string, () => unknown]>([
+    ["inside the project", () => ["E:\\tools"]],
+    ["that holds the project", () => [`${NODE}\\work`]],
+    ["a registered project can write", () => { state.registered = ["E:\\tools"]; }],
+    ["saved as a write folder", () => { registerSavedWriteFolderSource(async () => ["E:\\tools"]); }],
+    ["when the saved write folders cannot be read", () => { registerSavedWriteFolderSource(async () => { throw new Error("unreadable"); }); }],
+    ["in the temp folder", () => { vi.stubEnv("LOCALAPPDATA", "E:\\local"); moveNode("E:\\local\\Temp\\nodejs"); }],
+    ["in Downloads", () => { moveNode(`${PROFILE}\\Downloads\\nodejs`); }],
+    ["that is the whole profile", () => { moveNode(PROFILE); }],
+    ["at a drive root", () => { moveNode("E:\\"); }],
+    ["on a removable or network drive", () => { setWindowsDriveTypeForTest(() => 4); }],
+    ["in the Ave home", () => { moveNode("C:\\ave\\bin"); }],
+    ["reached through a link in the project", () => {
+      state.links.set(`${PROJECT}\\node`, NODE);
+      vi.stubEnv("PATH", `${PROJECT}\\node`);
+    }],
+    ["that only holds a copy of the program", () => { state.dirs.delete(`${NODE}\\node_modules\\npm`); }],
+    ["of a Conda base install", () => { state.dirs.add(`${NODE}\\conda-meta`); }],
+    ["whose settings file is a link", () => { state.links.set(`${NODE}\\.npmrc`, "E:\\else\\npmrc"); state.files.add("E:\\else\\npmrc"); }],
+  ])("does not open a node folder %s", async (_case, arrange) => {
+    vi.stubEnv("PATH", NODE);
+    expect(await opened()).toEqual([NODE]);
+    expect(await opened((arrange() ?? undefined) as readonly string[] | undefined)).toEqual([]);
+  });
+
+  it("opens a bun folder that Bun or a package manager made for it, and no other", async () => {
+    vi.stubEnv("BUN_INSTALL", "E:\\own");
+    const own = ["E:\\own\\bin", "E:\\apps\\bun\\1.3.2", "E:\\apps\\bun-windows-x64", "E:\\npm\\node_modules\\bun\\bin"];
+    for (const folder of [...own, "E:\\bin"]) {
+      for (let dir = folder; winPath.dirname(dir) !== dir; dir = winPath.dirname(dir)) state.dirs.add(dir);
+      state.files.add(`${folder}\\bun.exe`);
+      vi.stubEnv("PATH", folder);
+      expect(await opened(), folder).toEqual(own.includes(folder) ? [folder] : []);
+    }
+  });
+
+  it("does not open a python without its own library, such as a virtual environment", async () => {
+    state.dirs.delete(`${PYTHON}\\Lib`);
+    expect(await opened()).toEqual([NODE, BUN]);
+  });
+
+  it.each<[string, { denyRead?: string[]; userDataDir?: string }, boolean]>([
+    ["keeps the folder open around a denied path that exists", { denyRead: [`${NODE}\\private`] }, true],
+    ["leaves the folder closed for a denied path that is absent", { denyRead: [`${NODE}\\absent`] }, false],
+    ["leaves the folder closed for a denied settings file that is absent", { denyRead: [`${NODE}\\etc\\npmrc`] }, false],
+    ["leaves a folder closed that holds a protected file", { userDataDir: `${NODE}\\data` }, false],
+    ["leaves the folder closed when it is denied itself", { denyRead: ["E:\\tools"] }, false],
+  ])("%s", async (_case, settings, open) => {
+    vi.stubEnv("PATH", NODE);
+    state.dirs.add(`${NODE}\\private`);
+    setProcessPlatform("darwin");
+    await initializeOsSandbox(settings, async () => false);
+    setProcessPlatform("win32");
+    expect(await opened()).toEqual(open ? [NODE] : []);
+  });
+
+  function moveNode(folder: string): void {
+    for (let dir = winPath.join(folder, "node_modules\\npm"); winPath.dirname(dir) !== dir; dir = winPath.dirname(dir)) state.dirs.add(dir);
+    state.files.add(winPath.join(folder, "node.exe"));
+    vi.stubEnv("PATH", folder);
+  }
 });
 
 describe("workspace concurrency", () => {
@@ -1164,4 +1313,29 @@ describe("plugin child start resources", () => {
     }
     expect(stagingExists()).toBe(false);
   });
+});
+
+// Last in the file: it loads the modules a second time.
+it("finds python behind the Windows app alias, which is no install", async () => {
+  // The alias folder is taken when the module loads.
+  vi.stubEnv("LOCALAPPDATA", "E:\\local");
+  const alias = "E:\\local\\Microsoft\\WindowsApps";
+  for (const dir of ["E:\\", "E:\\local", "E:\\local\\Microsoft", alias, "E:\\Python314", "P:\\", "P:\\Packages"]) state.dirs.add(dir);
+  state.links.set(`${alias}\\python.exe`, "P:\\Packages\\python.exe");
+  for (const file of ["P:\\Packages\\python.exe", "E:\\Python314\\python.exe"]) state.files.add(file);
+  vi.resetModules();
+  const drives = await import("../../shared/windows-drive-type.js");
+  const { findHostProgram } = await import("../../shared/host-program-path.js");
+  const fresh = await import("../contained-path-runtime.js");
+  drives.setWindowsDriveTypeForTest(() => 3);
+  try {
+    expect(findHostProgram("python", { PATH: alias }, "win32")).toBe(`${alias}\\python.exe`);
+    vi.stubEnv("PATH", `${alias};E:\\Python314`);
+    expect((await fresh.resolveShellPathRuntimes([])).installed).toEqual([{ name: "python", image: "E:\\Python314\\python.exe" }]);
+    vi.stubEnv("PATH", alias);
+    expect(await fresh.resolveShellPathRuntimes([])).toEqual({ installed: [], folders: [] });
+  } finally {
+    drives.setWindowsDriveTypeForTest();
+    vi.unstubAllEnvs();
+  }
 });

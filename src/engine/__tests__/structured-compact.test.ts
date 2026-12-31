@@ -577,7 +577,7 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     expect(called).toBe(false);
   });
 
-  it("archives and clips a singleton that exceeds the separate summarizer input budget", async () => {
+  it("archives a message it had to cut to the separate summarizer's input budget", async () => {
     const source = "older detailed context ".repeat(4_000);
     const messages: GenericMessage[] = [{ role: "user", content: "original task" }, { role: "assistant", content: source }, ...makeLongHistory(5)];
     const prompts: string[] = [];
@@ -585,7 +585,7 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     const result = await compactWithBoundary({ prefixCheckedThinking: true, wireRoute: { imageRoute: { kind: "openai" } }, buildProviderMessages, messages, memoryReviewer, preserveRecentTokens: 200,
       sessionId: "singleton-summary", preflightTokens: 100_000, summaryInputTokens: 8_000, compactNum: 1 });
     expect(prompts.every((prompt) => estimateTokens(prompt) <= 7_200)).toBe(true);
-    expect(prompts.some((prompt) => prompt.includes("[earlier content archived]"))).toBe(true);
+    expect(prompts.some((prompt) => /\[… \d+ characters left out …\]/.test(prompt))).toBe(true);
     expect(result.truncatedCount).toBeGreaterThan(0);
     expect(result.truncatedDir).toBeTruthy();
     const archived = readdirSync(result.truncatedDir!).map((name) => readFileSync(join(result.truncatedDir!, name), "utf8")).join("\n");

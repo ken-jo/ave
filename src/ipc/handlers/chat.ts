@@ -269,6 +269,7 @@ export function parseChatSendPayload(
     userActivation?: unknown;
     personaPromptId?: unknown;
     pluginPromptId?: unknown;
+    suggested?: unknown;
   };
   if (typeof candidate.input !== "string") {
     return { ok: false, error: "invalid-input" };
@@ -311,6 +312,7 @@ export function parseChatSendPayload(
     payload: {
       input: candidate.input,
       ...(typeof candidate.sendRequestId === "string" ? { sendRequestId: candidate.sendRequestId } : {}),
+      ...(candidate.suggested === true ? { suggested: true as const } : {}),
       ...(candidate.expectedSessionId === undefined ? {} : { expectedSessionId: candidate.expectedSessionId }),
       attachments: candidate.attachments,
       inputOrigin: candidate.inputOrigin,
@@ -398,6 +400,8 @@ export interface ChatSendContext {
   /** Host-owned remote-controller authority; external payloads cannot supply it. */
   remoteControllerAuthority?: RemoteControllerAuthority;
   queueAdmission?: ConversationInputAdmission;
+  /** The owner typed this text in a window of their own computer that shows this one. */
+  typedAfar?: boolean;
   /** Host-owned cancellation from admission and, when present, the public-turn owner. */
   abortSignal?: AbortSignal;
 }
@@ -482,6 +486,7 @@ export async function handleChatSend(
       }
       abortSignal?.throwIfAborted();
       turnEntered = true;
+      const typedText = ctx.queueAdmission?.typedText ?? (parsed.payload.suggested ? [] : ctx.typedAfar ? [displayText ?? input] : undefined);
       const result = await runStreamedTurn(
         conversationLoop,
         expanded.input,
@@ -492,6 +497,7 @@ export async function handleChatSend(
         {
           settingsService: deps.settingsService,
           ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
+          ...(typedText ? { typedText: typedText.map(text => redactOutgoingDisplayText(deps.settingsService, text)) } : {}),
           attachments: validated,
           inputOrigin,
           ...(inputOrigin === "user-keyboard" ? {

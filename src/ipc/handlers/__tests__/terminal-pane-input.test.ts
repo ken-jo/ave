@@ -120,6 +120,19 @@ describe("terminal pane input", () => {
     }
   });
 
+  it("gives a typed row without a proof no keyboard authority over the running command", () => {
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({}));
+    vi.spyOn(loop, "hasActiveTurn").mockReturnValue(true);
+    const steer = vi.spyOn(loop, "queueGuidanceWithDisposition").mockReturnValue("queued");
+    const user = vi.spyOn(loop, "queueUserGuidance");
+    const { binding, generation } = pane(loop);
+    start(loop, "turn", vi.fn());
+    binding.command({ generation, kind: "add", mode: "steer", text: "typed row" }, false, undefined, true);
+    expect(steer).toHaveBeenCalledWith("typed row", expect.objectContaining({ typedText: ["typed row"] }));
+    expect(user).not.toHaveBeenCalled();
+    binding.retire();
+  });
+
   it("rejects replay and removes keyboard provenance on edit", async () => {
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({}));
     vi.spyOn(loop, "hasActiveTurn").mockReturnValue(true);

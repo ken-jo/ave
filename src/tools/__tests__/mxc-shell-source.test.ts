@@ -75,6 +75,8 @@ describe("stage workspace session contract", () => {
     expect(powershellSection).toContain("protectedRead.sessionId !== boundarySessionOf(ctx)");
     const windowsRunner = powershellSection.slice(powershellSection.indexOf("async function spawnPowerShellInMxc("), powershellSection.indexOf("async function spawnPowerShell("));
     expect(windowsRunner).toContain("protectedReadScan: protectedRead.scan, preparedReadPolicy: protectedRead.policy");
+    // The scan covers a fixed list of roots, so the installed runtimes' folders are not added to it.
+    expect(windowsRunner).toContain("const runtimeFolders = protectedRead === undefined ? pathRuntimes?.folders ?? [] : [];");
   });
 });
 

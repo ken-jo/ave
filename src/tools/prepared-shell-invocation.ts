@@ -9,7 +9,7 @@ import type { HostShellExecutionPlan } from "../permissions/host-shell-execution
 import { isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import { assertVerifiedShellExecutableCurrent, verifiedShellEnvironment, verifiedShellExecution, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { withHostCdFaults, type ShellExecutionFacts } from "../shared/shell-execution.js";
-import { buildHostShellChildEnv, buildSafeChildEnv, captureSandboxEnvironmentBaseline, FORWARD_ENV_KEYS, overlaySandboxChildEnv } from "./safe-env.js";
+import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv, captureSandboxEnvironmentBaseline, FORWARD_ENV_KEYS, overlaySandboxChildEnv } from "./safe-env.js";
 import { collectShellExecutableReadPaths } from "./shell-executable-read-paths.js";
 import { createShellCwdProbe, type ShellCwdProbe } from "./shell-cwd-probe.js";
 
@@ -77,7 +77,7 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
       home = createSandboxProcessHome();
       // The profile may already own a temp root. Atomically create our own directory rather than trusting any existing entry at a fixed name.
       const temporary = mkdtempSync(join(home.path, "shell-tmp-"));
-      Object.assign(safe, home.env, { TMPDIR: temporary, TMP: temporary, TEMP: temporary });
+      Object.assign(safe, home.env, isolatedShellNpmEnv(), { TMPDIR: temporary, TMP: temporary, TEMP: temporary });
     }
     // Bash initializes PWD from its actual cwd. Pin the same initial value for analysis and the final inner shell, independently of the parent's alias.
     safe.PWD = shellPathForHostPath(shell, identity.resolvedCwd);

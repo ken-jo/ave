@@ -12,7 +12,7 @@ import {
   type ChatSendContext,
 } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
-import { bindRemoteControllerToSession, isRemoteControllerAuthorityCurrent } from "../shared/chat-origin.js";
+import { bindRemoteControllerToSession, isRemoteConnection, isRemoteControllerAuthorityCurrent } from "../shared/chat-origin.js";
 import type {
   PlatformBridgeBinding,
   PlatformBridgeGuard,
@@ -151,6 +151,8 @@ type ConversationCommand =
       readonly payload: unknown;
       readonly keyboardIntent?: ChatSendContext["keyboardIntent"];
       readonly publicTurn?: HostOwnedPublicTurn;
+      /** Counts for the owner's own remote connection only. */
+      readonly typedAfar?: boolean;
       /** The draft and conversation a tile of this app sent it from; an outside transport has neither. */
       readonly tile?: { readonly sendRequestId?: unknown; readonly expectedSessionId?: unknown };
       /** Ends the turn, wherever its conversation is shown by then. */
@@ -235,7 +237,7 @@ export function createConversationCommandPort(
           command.tile && payload ? { ...payload, ...command.tile } : payload,
           remoteControllerAuthority === undefined
             ? { ...abortableContext, keyboardIntent: actor.kind === "desktop-owner" ? command.keyboardIntent : undefined }
-            : { ...abortableContext, remoteControllerAuthority: bindRemoteControllerToSession(remoteControllerAuthority, deps.conversationLoop.getSessionId()) },
+            : { ...abortableContext, typedAfar: command.typedAfar === true && isRemoteConnection(remoteControllerAuthority), remoteControllerAuthority: bindRemoteControllerToSession(remoteControllerAuthority, deps.conversationLoop.getSessionId()) },
         );
       }
       case "turn.cancel-own": {

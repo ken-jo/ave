@@ -481,7 +481,7 @@ describe("preload — plugin webview asset URLs", () => {
     }]]);
   });
 
-  it.each(["queue", "immediate"] as const)("consumes one gesture only for the terminal command input (%s)", async mode => {
+  it.each(["queue", "immediate"] as const)("spends a gesture on the one queue command it was handed to (%s)", async mode => {
     const api = await loadAveApi();
     const capture = api.captureUserKeyboardIntent as () => UserKeyboardIntentSnapshot;
     const sideChat = api.sideChat as NonNullable<AveApi["sideChat"]>;
@@ -490,12 +490,20 @@ describe("preload — plugin webview asset URLs", () => {
     mockUserActivation.isActive = true;
     try {
       const token = capture();
+      await sideChat.queueInput(request, "pane");
+      await sideChat.queueInput(terminal, "pane", token);
+      await sideChat.queueInput(terminal, "pane", token);
+      // A plain row needs its own gesture: it says that the person typed the words.
       await sideChat.queueInput(request, "pane", token);
-      await sideChat.queueInput(terminal, "pane", token);
-      await sideChat.queueInput(terminal, "pane", token);
+      const next = capture();
+      await sideChat.queueInput(request, "pane", next);
+      await sideChat.queueInput(terminal, "pane", next);
       expect(mockInvoke.mock.calls).toEqual([
         [CHANNELS.sidechat.queueInput, request, "pane"],
         [CHANNELS.sidechat.queueInput, terminal, "pane", true],
+        [CHANNELS.sidechat.queueInput, terminal, "pane", false],
+        [CHANNELS.sidechat.queueInput, request, "pane", false],
+        [CHANNELS.sidechat.queueInput, request, "pane", true],
         [CHANNELS.sidechat.queueInput, terminal, "pane", false],
       ]);
     } finally {

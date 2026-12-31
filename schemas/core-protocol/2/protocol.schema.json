@@ -3380,6 +3380,9 @@
               },
               "side": {
                 "$ref": "#/$defs/types/CoreSideTurnOwner"
+              },
+              "typedAfar": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -3862,6 +3865,9 @@
               },
               "payload": {
                 "$ref": "#/$defs/types/JsonObject"
+              },
+              "typedAfar": {
+                "type": "boolean"
               }
             },
             "required": [
