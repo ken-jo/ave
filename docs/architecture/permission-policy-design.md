@@ -1304,7 +1304,7 @@ of the three could not be started, its result says that the program is
 installed and must not be installed again.
 
 On every system an isolated shell sets `npm_config_update_notifier=false`,
-unless the person set that variable, so `npm test` does not ask for a network
+or hands on the value the person set, so `npm test` does not ask for a network
 connection to look for a newer npm. `npm install` still asks.
 
 Sandboxed shell network traffic must pass through the local egress proxy.

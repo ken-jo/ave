@@ -91,9 +91,10 @@ export function buildHostShellChildEnv(
 }
 
 /** npm asks its registry for a newer npm after a run, which in an isolated shell is a network question nobody asked for.
- * A setting of the person's own is left alone; npm reads its name in any letter case. */
+ * A value the person set is handed on; npm reads the name in any letter case, and an empty value as not set. */
 export function isolatedShellNpmEnv(host: Readonly<NodeJS.ProcessEnv> = process.env): Record<string, string> {
-  return Object.keys(host).some(name => name.toLowerCase() === "npm_config_update_notifier") ? {} : { npm_config_update_notifier: "false" };
+  const own = Object.entries(host).find(([name, value]) => value && name.toLowerCase().replaceAll("-", "_") === "npm_config_update_notifier")?.[1];
+  return { npm_config_update_notifier: own ?? "false" };
 }
 
 /*
