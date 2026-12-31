@@ -78,7 +78,8 @@ export class WindowsQueryCore {
   async #write<T>(run: (core: CoreProcess, epoch: number, transaction: string) => Promise<T>): Promise<T> {
     if (this.#closed || !this.home) throw new Error("No Windows configuration owner");
     const epoch = this.#core?.epoch ?? 1;
-    const ready = this.#ready ??= this.#start();
+    this.#ready ??= this.#start();
+    const ready = this.#ready;
     const next = this.#writes.then(async () => {
       const core = await ready;
       if (this.#closed || core.state !== "ready" || core.epoch !== epoch) throw new Error("Windows configuration owner changed");
