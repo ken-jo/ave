@@ -62,8 +62,8 @@ export function withFileReadInstructions(content: string, toolUseId: string): st
     return content.endsWith(ending) ? content.slice(0, -ending.length) + ending.replace("read_tool_result_chunk", "read_file") : content;
   }
   if (!content.startsWith("[tool_result truncated by host:")) return content;
-  const note = content.endsWith(PARTIAL_RECOVERY_NOTE + "]") ? PARTIAL_RECOVERY_NOTE : "";
-  const suffix = recoveryInstructions(JSON.stringify(toolUseId)) + note + "]";
+  const note = content.endsWith(`${PARTIAL_RECOVERY_NOTE}]`) ? PARTIAL_RECOVERY_NOTE : "";
+  const suffix = `${recoveryInstructions(JSON.stringify(toolUseId))}${note}]`;
   return content.endsWith(suffix)
     ? content.slice(0, -suffix.length) + suffix.replace("Call read_tool_result_chunk", "Call read_file")
     : content;
