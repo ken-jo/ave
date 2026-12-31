@@ -7,16 +7,16 @@ import { Composer, type ComposerHandle } from "../Composer.js";
 
 const SITE = "http://localhost:3000";
 
-interface Setup { prefilled?: string; suggestion?: string; history?: string[] }
+interface Setup { conversation?: string; prefilled?: string; suggestion?: string; history?: string[] }
 
-function Harness({ prefilled = "", suggestion, history, composer, onSet }: Setup & {
+function Harness({ conversation = "one", prefilled = "", suggestion, history, composer, onSet }: Setup & {
   composer: RefObject<ComposerHandle | null>; onSet: (set: (text: string) => void) => void;
 }) {
   const [text, setText] = useState(prefilled);
   onSet(setText);
   return (
     <Composer
-      ref={composer} text={text} onTextChange={setText} attachments={[]} onAttachmentsChange={() => undefined} allocateN={() => 1}
+      ref={composer} conversationId={conversation} text={text} onTextChange={setText} attachments={[]} onAttachmentsChange={() => undefined} allocateN={() => 1}
       saveClipboardImage={vi.fn(async () => ({ ok: false }))} onSend={vi.fn()} promptHistory={history}
       suggestedReplies={suggestion === undefined ? undefined : { text: suggestion, isDismissed: false, onAccept: vi.fn(), onDismiss: vi.fn() }}
     />
@@ -26,12 +26,20 @@ function Harness({ prefilled = "", suggestion, history, composer, onSet }: Setup
 function open(setup: Setup = {}) {
   const composer = createRef<ComposerHandle>();
   let set: (text: string) => void = () => undefined;
-  const { unmount } = render(<Harness {...setup} composer={composer} onSet={(next) => { set = next; }} />);
+  const view = (conversation?: string) => <Harness {...setup} {...(conversation ? { conversation } : {})} composer={composer} onSet={(next) => { set = next; }} />;
+  const { unmount, rerender } = render(view());
   const field = screen.getByRole<HTMLTextAreaElement>("textbox");
   const enter = (inputType: string) => (text: string, at = field.value.length) =>
     fireEvent.input(field, { target: { value: field.value.slice(0, at) + text + field.value.slice(at) }, inputType });
   return {
-    field, unmount, paste: enter("insertFromPaste"), drop: enter("insertFromDrop"), compose: enter("insertCompositionText"),
+    field, unmount, paste: enter("insertFromPaste"),
+    visit: (conversation: string) => rerender(view(conversation)),
+    pasteOver: (selected: string, text: string) => {
+      const at = field.value.indexOf(selected);
+      field.setSelectionRange(at, at + selected.length);
+      fireEvent.paste(field, { clipboardData: { items: [], files: [], types: ["text/plain"], getData: () => text } });
+      fireEvent.input(field, { target: { value: field.value.replace(selected, text) }, inputType: "insertFromPaste" });
+    }, drop: enter("insertFromDrop"), compose: enter("insertCompositionText"),
     type: (text: string) => { for (const key of text) enter("insertText")(key); },
     cut: (text: string) => fireEvent.input(field, { target: { value: field.value.replace(text, "") }, inputType: "deleteContentBackward" }),
     prefill: (text: string) => act(() => set(text)),
@@ -59,6 +67,7 @@ describe("the addresses that a composer reports as typed", () => {
     ["a typed port behind a pasted host", ({ type, paste }) => { paste("http://localhost"); type(":3000"); }],
     ["a typed scheme before a pasted host", ({ type, paste }) => { type("http://"); paste("localhost:3000"); }],
     ["typed parts around a paste", ({ type, paste }) => { type("http://localhost:30"); paste("0"); type("0"); }],
+    ["an address pasted over a longer typed one", ({ type, pasteOver }) => { type("open localhost:40031"); pasteOver("localhost:40031", "localhost:4003"); }],
     ["a message recalled from another conversation", ({ field }) => { fireEvent.keyDown(field, { key: "ArrowUp" }); expect(field.value).toBe("see http://localhost:4000"); },
       { history: ["see http://localhost:4000"] }],
   ])("does not report %s", (_name, act, options) => {
@@ -86,5 +95,18 @@ describe("the addresses that a composer reports as typed", () => {
     expect(composer.addresses()).toEqual(["localhost 5000"]);
     composer.unmount();
     expect(open({ prefilled: "see http://localhost:5000" }).addresses()).toEqual(["localhost 5000"]);
+  });
+
+  it("does not know in another conversation what was typed in this one", () => {
+    const composer = open();
+    composer.type("see http://localhost:6000");
+    composer.visit("two");
+    composer.prefill("");
+    composer.prefill("see http://localhost:6000");
+    expect(composer.addresses()).toEqual([]);
+    composer.visit("one");
+    expect(composer.addresses()).toEqual(["localhost 6000"]);
+    composer.unmount();
+    expect(open({ conversation: "two", prefilled: "see http://localhost:6000" }).addresses()).toEqual([]);
   });
 });

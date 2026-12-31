@@ -97,7 +97,7 @@ describe.runIf(process.platform === "darwin" && !shouldSkipNativeSandboxTests())
   const typedHere = (url: string) => ({ ...userKeyboardTurn(), typedAddresses: ownAddressesIn(url) });
 
   const NOBODY = { approvalSurface: "unavailable" };
-  const commandLineRun = () => ({ inputOrigin: "user-keyboard" as const, unattendedAuthority: issueUnattendedTurnAuthority() });
+  const commandLineRun = () => ({ inputOrigin: "user-keyboard" as const, unattendedAuthority: issueUnattendedTurnAuthority(), typedAddresses: ownAddressesIn(typed()) });
   const task = () => `The site is running at ${typed()}, use the form there`;
   const REFUSED_FETCH = /Web access to this computer is blocked/;
   const REFUSED_CONNECTION = /loopback destination/;

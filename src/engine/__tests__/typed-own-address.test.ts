@@ -9,6 +9,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { isTypedOwnAddress, releaseEgressSessions } from "../../permissions/egress-runtime.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
@@ -133,6 +134,7 @@ describe("web_fetch to an address of this computer", () => {
 
   it.each([
     ["the composer reported nothing typed", () => userKeyboardTurn()],
+    ["a command-line run read it from its input", () => ({ inputOrigin: "user-keyboard" as const, unattendedAuthority: issueUnattendedTurnAuthority(), typedAddresses: [] })],
     ["another agent sent it", () => ({ inputOrigin: "agent-message" as const, typedAddresses: [ADDRESS] })],
     ["a phone sent it", (id: string) => ({ inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) })],
   ])("stays closed when %s", async (_name, options) => {

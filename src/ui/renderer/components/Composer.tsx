@@ -189,6 +189,8 @@ export interface ComposerProps {
   /** Prompts the user typed earlier, oldest first. Up on an empty composer recalls them; Down walks back to the draft.
    * Omitted → no recall. */
   promptHistory?: readonly string[];
+  /** The conversation of the draft: what was typed is remembered for it alone. */
+  conversationId?: string;
 }
 
 /**
@@ -262,7 +264,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     commandActions = EMPTY_ACTIONS,
     inlinePlugins = EMPTY_PLUGINS,
     onSelectPlugin,
-    promptHistory = EMPTY_PROMPT_HISTORY,
+    conversationId = "",
+  promptHistory = EMPTY_PROMPT_HISTORY,
   },
   ref,
 ) {
@@ -279,7 +282,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const typedDraftRef = useRef<TypedDraft>(null as never);
   typedDraftRef.current ??= new TypedDraft();
   // A draft parked by leaving its conversation keeps what was typed.
-  useEffect(() => () => { typedDraftRef.current.addresses(textRef.current); }, []);
+  const conversationIdRef = useRef(conversationId);
+  conversationIdRef.current = conversationId;
+  const pastedOverRef = useRef<{ start: number; end: number } | undefined>(undefined);
+  useEffect(() => () => { typedDraftRef.current.addresses(conversationIdRef.current, textRef.current); }, []);
   const promptHistoryCursorRef = useRef<PromptHistoryCursor>(IDLE_PROMPT_HISTORY);
 
   // because `e.nativeEvent.isComposing` is only available inside keydown — the ghost render path needs the value at render
@@ -576,7 +582,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       insertFileMention,
       dropZone,
       textarea() { return taRef.current; },
-      typedAddresses() { return typedDraftRef.current.addresses(textRef.current); },
+      typedAddresses() { return typedDraftRef.current.addresses(conversationIdRef.current, textRef.current); },
     }),
     [insertAtCursor, insertFileReference, insertFileMention, dropZone],
   );
@@ -613,6 +619,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       // flag set for a later one that never asked for plain text — a
       // context-menu paste carries no keydown to clear it.
       const plainPasteRequested = plainPasteRequestedRef.current;
+      pastedOverRef.current = { start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd };
       plainPasteRequestedRef.current = false;
       // When the composer is disabled (no API key, context overflow, etc.)
       // the action-bar attach button is also disabled. Without this
@@ -1026,7 +1033,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           aria-label={t("composer.inputLabel")}
           onChange={(e) => {
             if (isInputLocked?.()) return;
-            typedDraftRef.current.input(text, e.target.value, (e.nativeEvent as Partial<InputEvent>).inputType);
+            typedDraftRef.current.input(conversationId, text, e.target.value, (e.nativeEvent as Partial<InputEvent>).inputType, pastedOverRef.current);
+            pastedOverRef.current = undefined;
             onTextChange(e.target.value);
             syncCaret();
           }}

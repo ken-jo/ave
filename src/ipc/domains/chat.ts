@@ -1722,7 +1722,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const effective = sanitizeOutgoingInput(settingsService, buildSink(), guidance);
     // Only a guide carrying the composer gesture's consumed keyboard intent is the user's own words; anything else (a queue flush, a
     // replayed or forged call) is queued as another principal's, which ends host terminal typing for the rest of the turn.
-    const outcome = typed && !parseStagedEnvelope(effective) ? loop.queueUserGuidance(effective, { typedAddresses }) : loop.queueGuidance(effective);
+    const outcome = typed && !parseStagedEnvelope(effective) ? loop.queueUserGuidance(effective, ...(typedAddresses ? [{ typedAddresses }] : [])) : loop.queueGuidance(effective);
     // Audit guide acceptance as a mutation, recording metadata without user text.
     if (outcome === "queued") logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
     return { outcome };
