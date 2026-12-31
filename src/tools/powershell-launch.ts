@@ -40,11 +40,27 @@ export const POWERSHELL_MODULE_PRELUDE = [
 export const POWERSHELL_HOST_MODULE_PRELUDE = POWERSHELL_MODULE_PRELUDE.replace("} catch {",
   "Microsoft.PowerShell.Core\\Import-Module -Name ([System.IO.Path]::Combine($PSHOME, 'Modules', 'CimCmdlets', 'CimCmdlets.psd1')) -Global -ErrorAction Stop; } catch {");
 
+// .NET Framework never sends a request for a loopback address to a proxy, not even to one whose IsBypassed says false, and the container
+// has no other way out. It goes by a mark on the address object, so requests to loopback are created here with that mark taken off,
+// and the relay judges them like any other. The mark is set when IsLoopback is first read. If it cannot be taken off, the request fails.
+const POWERSHELL_LOOPBACK_REQUESTS = [
+  "class AveLoopbackRequest : System.Net.IWebRequestCreate { [System.Net.WebRequest] Create([uri] $address) {",
+  "if ($address.IsLoopback) { $field = [uri].GetField('m_Flags', 'NonPublic,Instance'); $type = $field.FieldType;",
+  "$field.SetValue($address, [enum]::ToObject($type, [uint64]$field.GetValue($address) -band -bnot [uint64][enum]::Parse($type, 'LoopbackHost'))) };",
+  "return ([System.Net.IWebRequestCreate][System.Activator]::CreateInstance([uri].Assembly.GetType('System.Net.HttpRequestCreator'), $true)).Create($address) } };",
+  "foreach ($scheme in 'http', 'https') { foreach ($name in 'localhost', '127.', '[') { $null = [System.Net.WebRequest]::RegisterPrefix($scheme + '://' + $name, [AveLoopbackRequest]::new()) } }",
+].join(" ");
+// The code travels in the environment: on the command line it would take room from the command (contained-command-length.ts).
+const POWERSHELL_LOOPBACK_REQUESTS_ENV = "AVE_POWERSHELL_LOOPBACK";
+
 // The web cmdlets and HTTP clients use the system proxy by default. Route them to the invocation proxy when set.
-// These clients omit proxy URL credentials and receive a 407 when authentication is required. They send loopback directly.
-// A host shell keeps the user's proxy.
+// These clients omit proxy URL credentials and receive a 407 when authentication is required.
+// The web cmdlets send loopback there too. HttpClient, and a redirect to loopback, still try it directly and fail in the container.
+// Building the class takes time, so the first web cmdlet does it: a default for `-Proxy` runs only when one starts, and an empty one leaves
+// `-Proxy` unset. A host shell keeps the user's proxy.
 export const POWERSHELL_EGRESS_PROXY_PRELUDE =
-  "& { $proxy = $env:HTTPS_PROXY; if (-not $proxy) { $proxy = $env:HTTP_PROXY }; if ($proxy) { [System.Net.WebRequest]::DefaultWebProxy = [System.Net.WebProxy]::new($proxy) } };\n";
+  "& { $p = $env:HTTPS_PROXY; if (-not $p) { $p = $env:HTTP_PROXY }; if ($p) { [Net.WebRequest]::DefaultWebProxy = [Net.WebProxy]::new($p); "
+  + `$global:PSDefaultParameterValues['Invoke-[WR]e*:Proxy'] = { $c = $env:${POWERSHELL_LOOPBACK_REQUESTS_ENV}; if ($c) { $env:${POWERSHELL_LOOPBACK_REQUESTS_ENV} = ''; $null = & ([scriptblock]::Create($c)) } } } };\n`;
 
 /** The script a Windows container runs for a command; the console prelude comes from its container command line. */
 export function containedPowerShellScript(command: string): string {
@@ -73,6 +89,7 @@ export function preparePowerShellLaunch(
       // Windows host execution independently requires per-invocation consent;
       // installation admission still supplies image and module integrity.
       env.PSModulePath = "";
+      if (options.hostShell !== true) env[POWERSHELL_LOOPBACK_REQUESTS_ENV] = POWERSHELL_LOOPBACK_REQUESTS;
     } else {
       const configurationProfile = profile ?? (ownedProfile = createSandboxProcessHome());
       const configurationRoot = mkdtempSync(join(configurationProfile.path, "powershell-config-"));
