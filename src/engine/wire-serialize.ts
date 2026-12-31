@@ -2,7 +2,7 @@
  * Portions adapted from microsoft/vscode extensions/copilot/src/extension/prompts/node/panel/toolCalling.tsx @ 916c9fa0604499ab53ea75c4794423f10933b9ab, Copyright (c) Microsoft Corporation, MIT License.
  */
 import { CALL_TOOL_NAME } from "../tools/registry.js";
-import type { GenericMessage } from "./llm/types.js";
+import type { GenericMessage, ToolCallBlock } from "./llm/types.js";
 import { restoreFileBatches } from "./file-batch-wire.js";
 import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub, withFileReadInstructions } from "../shared/tool-result-stub.js";
 
@@ -95,6 +95,22 @@ function withForwardedCallsAsWritten(messages: GenericMessage[]): GenericMessage
   return out ?? messages;
 }
 
+/** Derive a provider reply from existing result rows after applying their individual stubs and image rules. */
+function projectBatchResult(parent: ToolCallBlock, results: readonly ToolResult[]): ToolResult {
+  if (parent.name === "shell") return { ...results[0], toolUseId: parent.id, toolName: parent.name };
+  const items = results.map((result, index) => ({
+    index, ok: !result.isError, content: result.content, ...(result.image && { image: true }),
+  }));
+  const images = results.filter(result => result.image);
+  if (images.length > 1) throw new Error("file-batch:invalid-history");
+  return {
+    role: "tool_result", toolUseId: parent.id, toolName: parent.name,
+    content: JSON.stringify({ items }),
+    ...(items.some(item => !item.ok) && { isError: true }),
+    ...(images.length > 0 && { image: images[0].image }),
+  };
+}
+
 function visibleResultIds(messages: GenericMessage[]): Set<string> {
   const ids = new Set<string>();
   for (const row of messages) {
@@ -109,7 +125,7 @@ export function prepareMarkedToolResultsForWire(history: GenericMessage[], resul
   const messages = withForwardedCallsAsWritten(history);
   const firstEligibleIdx = messages.findIndex((msg) =>
     (msg.role === "tool_result" && msg.meta !== undefined) || thinkingWithheld(msg));
-  if (firstEligibleIdx === -1) return restoreFileBatches(messages);
+  if (firstEligibleIdx === -1) return restoreFileBatches(messages, projectBatchResult);
 
   // Most requests have no read pointers. Build the complete target index
   // only on the first pointer, including results later in the same request.
@@ -157,5 +173,5 @@ export function prepareMarkedToolResultsForWire(history: GenericMessage[], resul
       out.push({ ...wireMessage, content: toolResultWireText(msg, content) } as GenericMessage);
     }
   }
-  return restoreFileBatches(out);
+  return restoreFileBatches(out, projectBatchResult);
 }

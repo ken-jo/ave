@@ -62,23 +62,11 @@ export function makeFileBatchPart(parent: ToolCallBlock, index: number, child: C
   return part;
 }
 
-function restoredResult(parent: ToolCallBlock, results: Result[]): Result {
-  if (parent.name === "shell") return { ...results[0], toolUseId: parent.id, toolName: parent.name };
-  const items = results.map((result, index) => ({
-    index, ok: !result.isError, content: result.content, ...(result.image && { image: true }),
-  }));
-  const images = results.filter(result => result.image);
-  check(images.length <= 1);
-  return {
-    role: "tool_result", toolUseId: parent.id, toolName: parent.name,
-    content: JSON.stringify({ items }),
-    ...(items.some(item => !item.ok) && { isError: true }),
-    ...(images.length > 0 && { image: images[0].image }),
-  };
-}
-
 /** The journal pairs children individually. Only the provider sees one result per original call. */
-export function restoreFileBatches(messages: GenericMessage[]): GenericMessage[] {
+export function restoreFileBatches(
+  messages: GenericMessage[],
+  projectResult: (parent: ToolCallBlock, children: readonly Result[]) => Result,
+): GenericMessage[] {
   let out: GenericMessage[] | undefined;
   for (let i = 0; i < messages.length; i++) {
     const row = messages[i];
@@ -134,7 +122,7 @@ export function restoreFileBatches(messages: GenericMessage[]): GenericMessage[]
       const input = batch.name === "shell" ? items[0] : { items };
       const parent = { id: batch.id, name: batch.name, input };
       calls.push(parent);
-      replies.push(restoredResult(parent, children));
+      replies.push(projectResult(parent, children));
     }
     check(results.size === 0);
     // Keep text, signed blocks and their offsets in model-call coordinates.
