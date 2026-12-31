@@ -141,7 +141,15 @@ export function findResolvedShellPathViolation(
   missingRevision?: string,
   enclosingReadRoot?: string,
   answeredRoots?: ReadonlySet<string>,
+  operand?: { readonly text: string; readonly cwd: string },
 ): ShellPathPolicyViolation | null {
+  if (process.platform === "win32" && operand !== undefined && NO_WINDOWS_NAME.test(operand.text)) {
+    return findProgramTextViolation(operand.text, operand.cwd, label, effect, (path) => findResolvedShellPathViolation(path, label, sandboxRoot,
+      extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision, enclosingReadRoot, answeredRoots), (path) => {
+        const evidence = createPermissionPathEvidence(sandboxRoot, canonicalize)({ lexical: path, canonical: canonicalize(path), effect });
+        return evidence.secret !== null || evidence.protectedControl !== undefined || evidence.projectEscape;
+      });
+  }
   const admission = checkResolvedShellPathAdmission(absolute, label, effect, canonicalize, missingRevision);
   if (admission !== undefined) return admission;
   if (!pathEffectIsConfined(effect, blockReadsOutsideWorkingDirectories)) return null;
@@ -151,6 +159,43 @@ export function findResolvedShellPathViolation(
 }
 
 // A null result admits an exempt read; undefined leaves containment to the caller.
+/** Characters no Windows file name can hold. An argument with one is program text such as a jq filter, but its program may still find a path in it. */
+const NO_WINDOWS_NAME = /[<>|"]/u;
+const MAX_PROGRAM_TEXT_PARTS = 64;
+
+/** Admit program text only when no path it could lead to is refused: a path written in it, the file an MSYS program opens by it, or one a Win32 search finds. */
+function findProgramTextViolation(text: string, cwd: string, label: string, effect: PathEffect,
+  judge: (absolute: string) => ShellPathPolicyViolation | null, isProtected: (absolute: string) => boolean): ShellPathPolicyViolation | null {
+  const refused = (why: string): ShellPathPolicyViolation => ({ kind: "invalid-path", candidate: label,
+    reason: `Shell path policy: ${label} holds characters a Windows file name cannot have, and ${why}` });
+  // A program splits text at its own signs, and a shell joins what quotes and escapes divide, so both readings count.
+  const parts = new Set([text, text.replace(/["'^`]/gu, "")].flatMap((reading) => reading.split(/[\s<>|"'`;&(),=]+/u)).filter(Boolean));
+  if (parts.size > MAX_PROGRAM_TEXT_PARTS) return refused("it is too long to check for paths");
+  for (const part of parts) {
+    if (/[$%!]/u.test(part) && /[\\/]/u.test(part)) return refused(`the path '${part}' in it is not known`);
+    let paths: readonly string[];
+    try { paths = part.startsWith("~") ? expandShellTildePaths(part) : [resolveShellFilesystemPath(part, cwd), ...(part.startsWith("/") ? [resolveShellFilesystemPath(part, cwd, { dialect: "bash" })] : [])]; }
+    catch { return refused(`'${part}' in it cannot be resolved`); }
+    for (const path of paths) {
+      const violation = judge(path);
+      if (violation) return violation.kind === "sandbox-boundary" ? refused(`'${part}' in it is outside the allowed folders`) : violation;
+      if (isProtected(path)) return refused(`'${part}' in it is a protected or secret file`);
+    }
+  }
+  // MSYS programs store these characters in a file name as private ones.
+  const stored = judge(resolveShellFilesystemPath(text.replace(/[<>|"]/gu, (sign) => String.fromCharCode(0xf000 + sign.charCodeAt(0))), cwd));
+  if (stored) return stored.kind === "sandbox-boundary" ? refused("it is outside the allowed folders") : stored;
+  // A Win32 search reads `<`, `>` and `"` in the last name as wildcards, and also matches short names, which have at most 12 characters and no space.
+  const start = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\")) + 1;
+  const folder = text.slice(0, start);
+  const name = text.slice(start);
+  if (NO_WINDOWS_NAME.test(folder) || !/[<>"]/u.test(name)) return null;
+  const pattern = new RegExp(`^${name.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&").replace(/[<>"]/gu, ".*")}$`, "siu");
+  const mayBeShort = name.length <= 12 && !/\s/u.test(name);
+  const found = protectedFilesFound({ folder, name, tail: "", matches: (candidate) => mayBeShort || pattern.test(candidate) }, cwd, new Map(), effect === "write");
+  return found.length > 0 ? refused(`it could be read as a pattern that finds '${found[0]}'`) : null;
+}
+
 function checkResolvedShellPathAdmission(
   absolute: string,
   label: string,
@@ -2634,20 +2679,21 @@ function findShellPathPolicyViolationInDecision(
       });
       return;
     }
-    if (pending) { pending.push({ absolute, label, effect, missingRevision }); return; }
-    const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots);
+    if (pending) { pending.push({ absolute, label, effect, missingRevision, operand: cwd === null ? undefined : { text: path, cwd } }); return; }
+    const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots,
+      cwd === null ? undefined : { text: path, cwd });
     if (violation) throw new PathPolicyError(violation);
   };
   // On Windows the resolved operands of every cwd state are judged after the walk, in walk order, so their lookups share one
   // batched pin (pinAll chunks argv at 32,767 - 4,096 command-line units per launch). The first deferred violation still wins over anything the walk raised
   // after it, so outcomes match judging each operand as it is reached.
-  const pending: { absolute: string; label: string; effect: PathEffect; missingRevision: string | undefined }[] | undefined = !evidence && process.platform === "win32" ? [] : undefined;
+  const pending: { absolute: string; label: string; effect: PathEffect; missingRevision: string | undefined; operand: { text: string; cwd: string } | undefined }[] | undefined = !evidence && process.platform === "win32" ? [] : undefined;
   const firstPendingViolation = (): ShellPathPolicyViolation | null => {
     if (!pending?.length) return null;
     const confined = pending.filter(entry => pathEffectIsConfined(entry.effect, blockReadsOutsideWorkingDirectories));
     if (confined.length > 0) pinSandboxLookups([...confined.map(entry => entry.absolute), sandboxRoot, ...extraAllowedDirectories]);
-    for (const { absolute, label, effect, missingRevision } of pending.splice(0)) {
-      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision, enclosingReadRoot, answeredRoots);
+    for (const { absolute, label, effect, missingRevision, operand } of pending.splice(0)) {
+      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision, enclosingReadRoot, answeredRoots, operand);
       if (violation) return violation;
     }
     return null;

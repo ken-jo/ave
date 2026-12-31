@@ -5291,7 +5291,8 @@ function checkPowerShellAstPaths(
         return { kind: "invalid-path", reason: "PowerShell path cannot be resolved", candidate: argument.text };
       }
       if (effect === "read") onReadPath?.(absolute);
-      const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots);
+      const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots,
+        { text: reading, cwd });
       if (violation) return writesOperands && effect === "write" && violation.kind === "sandbox-boundary" ? { ...violation, outsideWrite: true } : violation;
     }
     return null;
