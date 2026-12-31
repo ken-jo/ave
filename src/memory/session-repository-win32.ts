@@ -55,7 +55,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private removingRepair?: Promise<void>;
   private readonly liveSearchRecovery = new Set<string>();
   private livePartialWrites = 0;
-  private searchIndexState: "current" | "stale" | "discarded" = "current";
+  private searchIndexState: "current" | "publishing" | "stale" | "discarded" = "current";
   private searchIndexChecked = false;
   /** Conversations whose last save failed, and whether the person was told. */
   private readonly unsaved = new Map<string, boolean>();
@@ -133,7 +133,7 @@ export class WindowsSessionRepository extends SessionRepository {
       const owner = scope;
       if (owner && policy === "paused") {
         return runWindowsIndex(async (): Promise<SessionSearchUnanswered> => {
-          try { await this.syncNativeIndex(owner, policy, assertLive); } catch { return { unanswered: "unavailable" }; }
+          try { await this.syncNativeIndex(owner, policy, assertLive, readPolicy); } catch { return { unanswered: "unavailable" }; }
           return { unanswered: "off" };
         });
       }
@@ -142,7 +142,7 @@ export class WindowsSessionRepository extends SessionRepository {
       const filter = owner ? { ...options } : options;
       return this.searchAdmittedHistory(query, filter, assertLive, signal, owner ? () => runWindowsIndex(async () => {
         assertLive();
-        if (this.needsNativeSync(policy)) await this.syncNativeIndex(owner, policy, assertLive);
+        if (this.needsNativeSync(policy)) await this.syncNativeIndex(owner, policy, assertLive, readPolicy);
         assertLive();
         return readWindowsSearchIndex(owner.read, query, filter);
       }) : undefined);
@@ -360,7 +360,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private scheduleSearchWrites(savedId?: string, messages?: unknown[]): void {
     this.withSearchIndexPolicy((admit, readPolicy) => {
       try {
-        const native = this.scheduleNativeSync(admit);
+        const native = this.scheduleNativeSync(admit, readPolicy);
         if (native) {
           void native.catch(error => log.warn({ error }, "Session projection remains pending"));
         } else this.flushSearchWrites(admit, readPolicy, savedId, messages);
@@ -420,7 +420,8 @@ export class WindowsSessionRepository extends SessionRepository {
       || (policy === "enabled-with-recovery" && !this.searchIndexChecked);
   }
 
-  private scheduleNativeSync(admit: () => SessionSearchIndexPolicy, reason: "write" | "detach" | "boot" = "write"): Promise<void> | undefined {
+  private scheduleNativeSync(admit: () => SessionSearchIndexPolicy, readPolicy: () => SessionSearchIndexPolicy,
+    reason: "write" | "detach" | "boot" = "write"): Promise<void> | undefined {
     const policy = admit();
     if (policy === "inactive") return;
     const owner = bindWindowsSessionSearch(this.aveDir);
@@ -433,19 +434,21 @@ export class WindowsSessionRepository extends SessionRepository {
     return runWindowsIndex(async () => {
       current();
       if (reason !== "write" || policy === "paused" || this.needsNativeSync(policy)) {
-        await this.syncNativeIndex(owner, policy, current, reason);
+        await this.syncNativeIndex(owner, policy, current, readPolicy, reason);
       }
     });
   }
 
-  private *pendingProjections() {
-    for (const id of this.pendingSearchWrites.keys()) {
+  private *pendingProjections(ids: Iterable<string>) {
+    for (const id of ids) {
       yield this.sessionSearchInput(id, this.readSessionMetadataForSearch(id)) ?? { remove: id };
     }
   }
 
   private async clearNativeRepair(owner: SearchOwner, current: () => void): Promise<void> {
-    if (this.searchSourceWrites || this.livePartialWrites || this.liveSearchRecovery.size) return;
+    // Rows owed by a save that landed meanwhile still need the marker after a crash.
+    if (this.searchSourceWrites || this.livePartialWrites || this.liveSearchRecovery.size
+      || this.pendingSearchWrites.size || this.searchIndexState !== "publishing") return;
     const stamp = owner.repairStamp();
     if (!stamp) return;
     current();
@@ -456,17 +459,17 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   private async syncNativeIndex(owner: SearchOwner, policy: SessionSearchIndexPolicy, current: () => void,
-    reason: "write" | "detach" | "boot" = "write"): Promise<void> {
+    readPolicy: () => SessionSearchIndexPolicy, reason: "write" | "detach" | "boot" = "write"): Promise<void> {
     current();
     this.lastProjection = undefined;
     if (policy === "paused") {
       if (this.searchIndexState === "discarded" && !this.hasSearchRepairIntent()) return;
-      this.searchIndexState = "stale";
-      if (await owner.update('{"op":"discard"}') !== "ok") throw new Error("Session index discard refused");
-      current();
-      await this.clearNativeRepair(owner, current);
-      current();
-      this.pendingSearchWrites.clear();
+      await this.publishOwed(async () => {
+        if (await owner.update('{"op":"discard"}') !== "ok") throw new Error("Session index discard refused");
+        current();
+        await this.clearNativeRepair(owner, current);
+        current();
+      });
       this.searchIndexState = "discarded";
       return;
     }
@@ -480,32 +483,53 @@ export class WindowsSessionRepository extends SessionRepository {
         || (reason === "boot" && this.listSessionJsonlFiles().length > 0)));
     }
     if (rebuild || this.pendingSearchWrites.size) {
-      this.searchIndexState = "stale";
-      // A crash before the final receipt must force recovery, even if the
-      // directory already contained a valid older index when repair began.
-      this.markSearchRepair();
-      if (!rebuild && this.pendingSearchWrites.size === 1) {
-        const rows = [...this.pendingProjections()];
-        const row = rows[0];
-        let matches = false;
-        if (row && "content" in row && row.content.length < 256 * 1024) {
-          current();
-          const state = await owner.update(JSON.stringify({ op: "matches", row }));
-          current();
-          if (state !== "same" && state !== "changed") throw new Error("Unverified search row");
-          matches = state === "same";
-        }
-        if (!matches) await publishWindowsIndex(owner, current, false, rows);
-      } else {
-        await publishWindowsIndex(owner, current, rebuild, rebuild ? this.sessionSearchInputs() : this.pendingProjections());
-      }
-      current();
-      await this.clearNativeRepair(owner, current);
-      current();
-      this.pendingSearchWrites.clear();
-      this.searchIndexState = "current";
+      // The stage stays private until it is committed. A save that lands in the
+      // meantime is owed to the next update and does not start this one over.
+      const live = () => {
+        owner.current();
+        if (readPolicy() !== policy) throw new Error("Session search policy changed");
+      };
+      await this.publishOwed(owed => this.publishNativeRows(owner, live, rebuild, owed));
     }
     this.searchIndexChecked = true;
+  }
+
+  private async publishOwed(publish: (owed: string[]) => Promise<void>): Promise<void> {
+    const owed = new Map(this.pendingSearchWrites);
+    this.pendingSearchWrites.clear();
+    this.searchIndexState = "publishing";
+    try {
+      await publish([...owed.keys()]);
+      if (this.searchIndexState === "publishing") this.searchIndexState = "current";
+    } catch (error) {
+      for (const [id, due] of owed) this.pendingSearchWrites.set(id, due || this.pendingSearchWrites.get(id) === true);
+      this.searchIndexState = "stale";
+      throw error;
+    }
+  }
+
+  private async publishNativeRows(owner: SearchOwner, current: () => void, rebuild: boolean, owed: string[]): Promise<void> {
+    // A crash before the final receipt must force recovery, even if the
+    // directory already contained a valid older index when repair began.
+    this.markSearchRepair();
+    if (!rebuild && owed.length === 1) {
+      const rows = [...this.pendingProjections(owed)];
+      const row = rows[0];
+      let matches = false;
+      if (row && "content" in row && row.content.length < 256 * 1024) {
+        current();
+        const state = await owner.update(JSON.stringify({ op: "matches", row }));
+        current();
+        if (state !== "same" && state !== "changed") throw new Error("Unverified search row");
+        matches = state === "same";
+      }
+      if (!matches) await publishWindowsIndex(owner, current, false, rows);
+    } else {
+      await publishWindowsIndex(owner, current, rebuild, rebuild ? this.sessionSearchInputs() : this.pendingProjections(owed));
+    }
+    current();
+    await this.clearNativeRepair(owner, current);
+    current();
   }
 
   private flushSearchWrites(admit: Parameters<SearchIndexWork>[0], readPolicy: Parameters<SearchIndexWork>[1],
@@ -540,7 +564,8 @@ export class WindowsSessionRepository extends SessionRepository {
     if (this.publishingRepair) return this.publishingRepair;
     if (this.hasSearchRepairIntent()) {
       // The caller has already counted itself. A pre-existing marker with no other owner means crash recovery.
-      if (this.searchSourceWrites + this.livePartialWrites === 1 && !this.pendingSearchWrites.size && !this.liveSearchRecovery.size) {
+      if (this.searchSourceWrites + this.livePartialWrites === 1 && !this.pendingSearchWrites.size && !this.liveSearchRecovery.size
+        && this.searchIndexState !== "publishing") {
         this.searchIndexState = "stale";
       }
       return undefined;
@@ -636,8 +661,8 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override verifyOrRebuildSearchIndex(): Promise<void> {
-    return this.answerFromSearchIndex((admit) => {
-      const native = this.scheduleNativeSync(admit, "boot");
+    return this.answerFromSearchIndex((admit, readPolicy) => {
+      const native = this.scheduleNativeSync(admit, readPolicy, "boot");
       if (native) return native;
       if (this.canUseSearchIndex("read", admit) && !this.hasUsableIndex("boot")) this.rebuildSessionSearchRows();
     });
@@ -676,8 +701,8 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   protected override repairAllSessionSearchRowsForProjectDetach(): void {
-    this.withSearchIndexPolicy((admit) => {
-      const native = this.scheduleNativeSync(admit, "detach");
+    this.withSearchIndexPolicy((admit, readPolicy) => {
+      const native = this.scheduleNativeSync(admit, readPolicy, "detach");
       if (native) void native.catch(error => log.warn({ error }, "Detached session index repair remains pending"));
       else this.repairAdmittedSearchRowsForProjectDetach(admit);
     });

@@ -248,6 +248,52 @@ describe("SessionRepository", () => {
       expect(readFileSync(source, "utf8")).toBe(raw);
     });
 
+    it.runIf(process.platform === "win32")("finishes a rebuild although a save lands during it, then adds only that conversation", async () => {
+      const [quiet, busy] = ["aaaaaaaa", "bbbbbbbb"].map(head => `${head}-1111-2222-3333-444444444444`);
+      const row = (content: string) => ({ role: "user", content, meta: { messageId: content } });
+      const file = (id: string) => join(dir, "sessions", `${id}.jsonl`);
+      for (const id of [quiet, busy]) writeFileSync(file(id), `${JSON.stringify(row("before"))}\n`);
+      const marker = join(dir, "sessions", ".search-repair.json");
+      writeFileSync(marker, "true");
+      repository = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: async () => () => "enabled" });
+      vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
+        const fields = message.split("\n");
+        grant();
+        writeFileSync(file(fields[4]), fields.slice(8).join("\n"));
+        return "C";
+      });
+      const commands: { op: string; rebuild?: boolean; rows?: { sessionId: string; content: string }[] }[] = [];
+      let saved = false;
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const command = JSON.parse(request);
+        commands.push(command);
+        if (command.op === "seal" && !saved) {
+          saved = true;
+          await repository.saveSession(busy, [row("during")]);
+        }
+        return command.op === "check" ? "present" : command.op === "matches" ? "changed" : "ok";
+      });
+      await repository.verifyOrRebuildSearchIndex();
+      await repository.searchIndexIdle();
+      expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit", "check", "matches", "begin", "rows", "seal", "commit", "clear"]);
+      expect(commands.filter(({ op }) => op === "begin").map(({ rebuild }) => rebuild)).toEqual([true, false]);
+      expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
+    });
+
+    it.runIf(process.platform === "win32")("asks the core for one search at a time when searches overlap", async () => {
+      const answers: ((reply: string) => void)[] = [];
+      const read = vi.spyOn(core, "searchSessions").mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+      const searches = ["first", "second"].map(query => repository.searchSessionsIncludingHistory(query));
+      await vi.waitFor(() => { expect(read).toHaveBeenCalled(); });
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(read).toHaveBeenCalledTimes(1);
+      answers[0]('{"hits":[],"gaps":[]}');
+      await vi.waitFor(() => { expect(read).toHaveBeenCalledTimes(2); });
+      answers[1]('{"hits":[],"gaps":[]}');
+      expect(await Promise.all(searches)).toEqual([[], []]);
+      expect(read.mock.calls.map(([request]) => JSON.parse(request).query)).toEqual(["first", "second"]);
+    });
+
     it.runIf(process.platform === "win32")("passes only search text and scope to the active owner and preserves UTF-16 excerpt boundaries", async () => {
       const read = vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify({
         hits: [{ sessionId: id, timestamp: "2026-12-30", title: "", sessionKind: "subagent", matchedMessage: [0xdc00, 37, 95] }],
