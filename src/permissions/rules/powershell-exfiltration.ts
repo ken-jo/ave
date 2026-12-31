@@ -1924,6 +1924,12 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const listedBefore = listsRoot;
     listsRoot = false;
     if (uncertainLocation) currentDirectory = null;
+    // A literal path in the pipeline: `'D:\' | Remove-Item -Recurse`.
+    if (parsedStage.command.tokens[0]?.kind === "word" && parsedStage.command.tokens[0].quoted) {
+      listsRoot = parsedStage.command.tokens.some((token) => reachesDriveRoot(literalWordValue(token) ?? "-", currentDirectory, !inspectHostFiles));
+    }
+    // These always take a whole volume or disk.
+    deletesDriveRoot ||= parsedStage.name === "format-volume" || parsedStage.name === "clear-disk";
     for (const redirect of redirectFacts ?? []) {
       if (redirect.commandTokens !== (assignmentStage.get(parsedStage.command) ?? parsedStage.command).tokens) continue;
       const binding = permissionArgumentBinding(redirect.target, stageEnvironment);
@@ -2019,8 +2025,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
     // `Get-ChildItem <root> | Remove-Item -Recurse` deletes what the stage before it lists.
     const removes = stage.name === "remove-item" && stage.raw.some((word) => /^-r[a-z]*(?::\$true)?$/iu.test(word));
-    const lists = stage.name === "get-childitem" && bindings.positional.length <= 1
-      && stage.raw.slice(1).every((word) => !word.startsWith("-") || /^-(?:fo[a-z]*|r[a-z]*|s|p[a-z]*|lp|literalpath)$/iu.test(word));
+    const lists = (stage.name === "get-childitem" || stage.name === "get-item") && bindings.positional.length <= 1
+      && !stage.raw.some((word) => /^-(?:fi|in(?!f)|ex|di|h|sy|reado|at|a[dfhrs]$)/iu.test(word));
     if (removes || lists) {
       const targets = [...bindings.named.get("path") ?? [], ...bindings.named.get("literalpath") ?? [], ...bindings.positional.flat()];
       const reaches = targets.some((target) => !target.dynamic && reachesDriveRoot(target.value.replace(/^(?:Microsoft\.PowerShell\.Core\\)?FileSystem::/iu, ""), currentDirectory, !inspectHostFiles));
