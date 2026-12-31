@@ -116,7 +116,7 @@ function readSections(text: string, headingOf: (line: string) => SectionHeading 
   let lines: string[] = [];
   const flush = (): void => {
     const body = lines.join("\n").trim();
-    if (current !== null && body.length > 0) sections[current] = body;
+    if (current !== null && body.length > 0) sections[current] = [sections[current], body].filter(Boolean).join("\n");
   };
   for (const line of text.split("\n")) {
     const heading = headingOf(line);
@@ -158,19 +158,21 @@ export function reportMissingSections({ sections }: ParsedCompactSummary, reques
 
 /** The model answered, but without enough of the sections to be a summary, so nothing may be replaced by it. */
 export class IncompleteSummaryError extends Error {
-  constructor(readonly missing: readonly SummarySectionName[]) {
-    super("The summary is missing required sections");
+  constructor(readonly missing: readonly SummarySectionName[], message = "The summary is missing required sections") {
+    super(message);
     this.name = "IncompleteSummaryError";
   }
 }
 
 interface PartialSummary { summary: ParsedCompactSummary; filled: number; input?: CompactSummaryInput }
 
+/** Whether a section says more than that there is nothing to record. */
+export const statesSomething = (body = "") => !/^(?:tbd|미정)?$/i.test(body.replace(/[\p{P}\p{S}\s]/gu, ""));
+
 /** An answer that lacks sections is a summary when it states the goal and holds at least half of them. */
-function partialSummary({ sections }: ParsedCompactSummary, input?: CompactSummaryInput): PartialSummary | null {
+export function partialSummary({ sections }: ParsedCompactSummary, input?: CompactSummaryInput): PartialSummary | null {
   const filled = sectionCount(sections);
-  const goal = (sections.Goal ?? "").replace(/[\p{P}\p{S}\s]/gu, "");
-  if (/^(?:tbd|미정)?$/i.test(goal) || filled * 2 < SUMMARY_TEMPLATE_HEADERS_V1.length) return null;
+  if (!statesSomething(sections.Goal) || filled * 2 < SUMMARY_TEMPLATE_HEADERS_V1.length) return null;
   // A gap would read as "there is none", above all for open blockers and unsafe actions.
   const notStated = t("be_structuredCompact.sectionNotStated");
   const whole = Object.fromEntries(SUMMARY_TEMPLATE_HEADERS_V1.map((header) => [header, sections[header] ?? notStated]));

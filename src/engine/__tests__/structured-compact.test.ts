@@ -162,6 +162,12 @@ describe("parseSummary heading forms", () => {
     expect(parseSummary("# Goal\nship it\n# Notes\nchat").sections).toEqual({ Goal: "ship it" });
   });
 
+  it("keeps both texts of a section that comes twice", () => {
+    const text = `${summaryWith(SUMMARY_TEMPLATE_HEADERS_V1.slice(0, 11))}\n**Open Blockers:** see above`;
+    expect(parseSummary(text).sections["Open Blockers"]).toBe("recorded");
+    expect(parseSummary(`${text}\n**Last Tool Boundary**: none`).sections["Open Blockers"]).toBe("recorded\nsee above");
+  });
+
   it("leaves a summary in the asked form as it is, whatever its sections quote", () => {
     const text = SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nabout ${header}\n**Goal**\n# Progress`).join("\n\n");
     expect(parseSummary(text)).toMatchObject({ sections: { Goal: "about Goal\n**Goal**\n# Progress", Progress: "about Progress\n**Goal**\n# Progress" } });

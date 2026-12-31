@@ -17,6 +17,7 @@ import type { ConversationLoop } from "../../conversation-loop.js";
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type StreamTurnParams } from "../../llm/types.js";
 import { FallbackProvider } from "../../llm/vercel/fallback-chain.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1, withSummaryBoundary, type CompactRecapReviewer } from "../../structured-compact.js";
+import { t } from "../../../i18n/index.js";
 import { compactLargeResume, draftLargeResume, resumeTokenCounter } from "../resume-compaction.js";
 import { projectScheduleRunHistory } from "../schedule-run-context.js";
 
@@ -179,6 +180,50 @@ describe("first send after opening a large session without a summary", () => {
     expect(self.compactNum).toBe(0);
     expect(rows).toEqual(original);
     expect(Object.isFrozen(recent[0])).toBe(false);
+  });
+
+  describe("with sections missing", () => {
+    const NOT_STATED = t("be_structuredCompact.sectionNotStated");
+    const answer = (stated: Partial<Record<string, string>>, missing: string[] = []) => SUMMARY_TEMPLATE_HEADERS_V1
+      .filter((heading) => !missing.includes(heading)).map((heading) => `## ${heading}\n${stated[heading] ?? "recorded"}`).join("\n");
+    // The parts are asked for newest first, the last answer merges them.
+    const openWith = async (answers: string[]) => {
+      const { self, rows, review } = fixture();
+      for (const text of answers) review.mockResolvedValueOnce(text);
+      const history = await compactLargeResume(self, replayRows(rows), undefined, [], scan(rows));
+      expect(review).toHaveBeenCalledTimes(4);
+      const content = String(history[0]?.content);
+      return (heading: string) => content.split(`## ${heading}\n`)[1]?.split("\n\n")[0];
+    };
+    const gap = answer({}, ["Open Blockers"]);
+
+    it("opens, and marks a section that no part and no merge states", async () => {
+      expect((await openWith([gap, gap, gap, gap]))("Open Blockers")).toBe(NOT_STATED);
+    });
+
+    it("takes what the parts state, oldest first, when the merge leaves the section out", async () => {
+      const section = await openWith([answer({ "Open Blockers": "newer blocker" }), gap, answer({ "Open Blockers": "older blocker" }), gap]);
+      expect(section("Open Blockers")).toBe("older blocker\nnewer blocker");
+    });
+
+    it("does not let the merge call a gap in a part empty, and leaves what it states", async () => {
+      const none = answer({ "Open Blockers": "(TBD)" });
+      expect((await openWith([gap, none, none, none]))("Open Blockers")).toBe(NOT_STATED);
+      expect((await openWith([none, none, none, none]))("Open Blockers")).toBe("(TBD)");
+      expect((await openWith([gap, none, none, answer({ "Open Blockers": "the key" })]))("Open Blockers")).toBe("the key");
+    });
+
+    it.each([
+      ["without the goal", answer({}, ["Goal"])],
+      ["with fewer than half", answer({}, [...SUMMARY_TEMPLATE_HEADERS_V1.slice(5)])],
+    ])("fails with a reason for the person on an answer %s", async (_case, bad) => {
+      const { self, rows, review } = fixture();
+      review.mockResolvedValueOnce(bad);
+      await expect(compactLargeResume(self, replayRows(rows), undefined, [], scan(rows)))
+        .rejects.toThrow(t("be_conversationLoop.largeResumeSummaryIncomplete"));
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(self.history).toEqual([]);
+    });
   });
 
   it.each([false, true])("matches verified replay without a second scan (pending prompt: %s)", async pending => {

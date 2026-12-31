@@ -1036,6 +1036,7 @@ export const en = {
   "be_conversationLoop.hookAccepted": "Hook trust registered: {fileName}\ntrusted={count}",
   "be_conversationLoop.hookDisabled": "Hook disabled: {fileName}\ntrusted={count}",
   "be_conversationLoop.hookRejected": "Hook permanently rejected: {fileName}\ntrusted={count}",
+  "be_conversationLoop.largeResumeSummaryIncomplete": "This conversation is too long to open without a summary, and the model's summary was not usable. The stored conversation is unchanged. Try again, or choose another model for summaries.",
   "be_conversationLoop.largeResumeOmitted": "The {count} oldest messages were excluded from this summary. The complete original conversation is preserved in a checkpoint.",
   "be_conversationLoop.userPromptBlocked": "This prompt was blocked by a trusted hook: {reason}",
   "be_conversationLoop.hostExitToolResultUnknown": "Interrupted: Ave closed before this tool call returned. Its outcome is unknown and it was not run again.",

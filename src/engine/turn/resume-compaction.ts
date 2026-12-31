@@ -15,9 +15,9 @@ import {
 import type { ConversationLoop } from "../conversation-loop.js";
 import { isUserTurnMessage, serializeMessageForEstimation, type GenericMessage } from "../llm/types.js";
 import {
-  callSummaryLLM, collectPinned, IncompleteSummaryError, reportMissingSections, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
+  callSummaryLLM, collectPinned, IncompleteSummaryError, partialSummary, reportMissingSections, statesSomething, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
   parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage, keepPersonMessages,
-  SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, transcriptByteRoom, withArchivedText, withSummaryBoundary,
+  SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_HEADERS_V1, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, transcriptByteRoom, withArchivedText, withSummaryBoundary,
   type CompactBoundary,
 } from "../structured-compact.js";
 import { compactionInputBudget, compactionReviewer, contextBudgetForCurrentRuntime, wireEstimateRoute } from "./compaction.js";
@@ -428,18 +428,29 @@ export async function compactLargeResume(
       });
       check();
       const parsed = parseSummary(text);
-      if (parsed.raw !== undefined) throw new IncompleteSummaryError(reportMissingSections(parsed, "resume"));
-      return text;
+      if (parsed.raw !== undefined) {
+        const missing = reportMissingSections(parsed, "resume");
+        if (!partialSummary(parsed)) throw new IncompleteSummaryError(missing, t("be_conversationLoop.largeResumeSummaryIncomplete"));
+      }
+      return { text, sections: parsed.sections };
     };
     // Bound each response so all independent digests fit into the final request.
     const outputLimit = Math.min(summaryMaxTokens ?? Infinity, Math.floor((capacity - 16) / blocks.length));
-    const digests: string[] = [];
+    const digests: Awaited<ReturnType<typeof recap>>[] = [];
     for (const block of blocks) {
       onProgress?.("summarizing", digests.length + 1, blocks.length);
       digests.push(await recap(block, outputLimit));
     }
     onProgress?.("merging");
-    const structuredSummary = parseSummary(await recap(digests.reverse().join("\n\n"), summaryMaxTokens));
+    const { sections: merged } = await recap(digests.reverse().map(({ text }) => text).join("\n\n"), summaryMaxTokens);
+    const structuredSummary: CompactBoundary["structuredSummary"] = { templateVersion: 1, sections: {} };
+    for (const header of SUMMARY_TEMPLATE_HEADERS_V1) {
+      const parts = digests.map(({ sections }) => sections[header]);
+      const stated = parts.filter(statesSomething).join("\n");
+      // A gap is neither "nothing to record" nor a reason to lose what a part states.
+      const gap = merged[header] === undefined || (!statesSomething(merged[header]) && !stated && parts.includes(undefined));
+      structuredSummary.sections[header] = gap ? stated || t("be_structuredCompact.sectionNotStated") : merged[header];
+    }
     if (notice) structuredSummary.sections["Critical Context"] = `${notice}\n${structuredSummary.sections["Critical Context"]}`;
     const boundary = freezeBoundary({
       templateVersion: 1, structuredSummary, recentVerbatim: structuredClone(tail),
