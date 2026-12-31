@@ -209,7 +209,7 @@ describe("native PowerShell AST facts", () => {
     "node -e 'log(6*7)'", "node -p '6*7'", "node -pe '6*7'", "node --eval '6*7'", "node --eval='6*7'", "node --print '6*7'", "node.exe -e '6*7'", "node -r ./hook.js -e '6*7'",
     "node -e 'a?b'", "node -e '[1,2].length'", "node -e '[...a.keys()]'", "node -e '~x'", "node -e 'a*b' -p 'c*d'", "bun -e '6*7'", "bun -p '6*7'", "tsx -e '6*7'",
     "python -c 'print(6*7)'", "python -c 'from os import *'", "python -Bc 'print(2**8)'", "python '-cprint(6*7)'", "py -3 -c 'print(6*7)'",
-    "deno eval '6*7'", "deno eval --ext=ts '6*7'", "perl -pe 's/a*/b/'", "ruby -e 'puts 6*7'", "php -r 'echo 6*7;'", "npx tsx -e '6*7'", "uv run python -c 'print(6*7)'",
+    "deno eval '6*7'", "deno eval --ext=ts '6*7'", "perl -pe 's/a*/b/'", "perl -ne 'print *2'", "python -ic '6*7'", "ruby -e 'puts 6*7'", "php -r 'echo 6*7;'", "npx tsx -e '6*7'", "uv run python -c 'print(6*7)'",
   ])("reads code for an interpreter as text: %s", (words) => { expect(check(native(words))).toBeNull(); });
 
   it.each(["node -e '/a*b/.test(1)'", "python -c 'x/../../../a*b'", "node -e 'log(a ? b : c*d)'", "node -e '6*7' ../../outside"])(
@@ -222,7 +222,9 @@ describe("native PowerShell AST facts", () => {
 
   it.each([
     // Patterns of files, and what a script gets behind its own name.
-    "node src/*.js", "node ~/x.js", "node -r ./*.js -e '1'", "python x*.py", "python -m pytest tests/test_*.py", "node x.js -e 'a*b'", "python x.py -c 'a*b'", "ruby -Ke '.e*'", "perl -ie 'a*b'",
+    "node src/*.js", "node ~/x.js", "node -r ./*.js -e '1'", "python x*.py", "python -m pytest tests/test_*.py", "node x.js -e 'a*b'", "python x.py -c 'a*b'", "ruby -Ke '.e*'", "perl -ie 'a*b'", "php --define -r '.e*'",
+    // The first code letter owns the rest of its word, so the next word is a file.
+    "perl -pee k.p*", "perl -neE k.p*", "python -cc k.p*", "ruby -ee k.p*", "php -rr k.p*", "bun -ee k.p*", "npm exec -- ruby -pee k.p*",
     // An option that may take the next word, or one that names a file.
     "node --test x.js -e 'a*b'", "node run -e 'a*b'", "deno run -c den*.json x.js", "deno eval --config d*.json '1'", "gdb -e pro*", "node --check 'a*b'",
     // Shell text, a server's statement and an unknown program.
