@@ -69,11 +69,11 @@ function generatedBindingFlag(flag: "ave_edit" | "ave_keymap", binding: string):
   const home = makeHome();
   installShellIntegration(home, TERMINAL_TEST_MODERN_BASH!, { nonce: NONCE, sandboxEnv: sandboxEnvFor(home) });
   const checks = readFileSync(join(home, ".bash_profile"), "utf-8").split("\n")
-    .filter((line) => line.includes('"$ave_binding"') && line.trimEnd().endsWith("&& " + flag + "=1"));
+    .filter((line) => line.includes('"$ave_bindings"') && line.trimEnd().endsWith("&& " + flag + "=1"));
   expect(checks).toHaveLength(1);
   const result = spawnSync(TERMINAL_TEST_MODERN_BASH!, ["--noprofile", "--norc", "-c", [
     flag + "=0",
-    "ave_binding=$1",
+    "ave_bindings=$'\\n'\"$1\"$'\\n'",
     checks[0],
     'printf "%s" "$' + flag + '"',
   ].join("\n"), "binding-check", binding], { encoding: "utf-8" });
@@ -137,9 +137,8 @@ describe("installShellIntegration", () => {
       if (shell.endsWith("bash")) {
         expect(script).toContain("! alias __ave_report_edit_line >/dev/null 2>&1");
         expect(script).toContain("&& builtin bind -m emacs-standard -x");
-        expect(script).toContain("done < <(builtin bind -m emacs-standard -X");
-        expect(script).toContain("done < <(builtin bind -v 2>/dev/null)");
-        expect(script).toContain('"$ave_binding" == "set keymap emacs" || "$ave_binding" == "set keymap emacs-standard"');
+        expect(script).toContain('"$(builtin bind -m emacs-standard -X');
+        expect(script).toContain('"$(builtin bind -v 2>/dev/null)"');
       }
     }
   });
