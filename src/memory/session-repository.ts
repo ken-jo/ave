@@ -1576,28 +1576,33 @@ export class SessionRepository {
 
   /** Rows to write when their turn ends, with the transcript version a search during the turn already wrote. */
   private readonly owedSearchRows = new Map<string, string | undefined>();
-  private owedSearchWrites = 0;
-  /** This store wrote the repair marker for owed rows alone, so writing them all may remove it. */
+  /** Saves on their way to disk, by conversation; their rows are owed as soon as they land. */
+  private readonly savingSearchRows = new Map<string, number>();
+  /**
+   * The repair marker names the owed conversations only, so the next start brings those up to date and nothing else. False
+   * while the marker stands for a whole rebuild, which only that rebuild may end.
+   */
   private ownsRepairMarker = false;
+  /** The conversations the marker on disk names, valid while no marker write is running. */
+  private namedInMarker: ReadonlySet<string> = new Set();
+  private markerWrites = 0;
+  private markerWritten: Promise<unknown> = Promise.resolve();
   /** Boot checks this store's index, so a marker left behind is acted on at the next start. */
   private bootChecksIndex = false;
 
   /**
    * Save now and write the search row once the turn's journal has closed, as Windows does: indexing a long conversation then
-   * holds up neither its model request nor the answer, and a turn writes its row once. The repair marker is durable before
-   * the save and stays until the turn's row is written, so an app that ends in between rebuilds the index at its next start;
-   * within this run every search, and closing the index, brings the row up to date first.
+   * holds up neither its model request nor the answer, and a turn writes its row once. The repair marker names the
+   * conversation durably before the save and until its row is written, so after an app that ends in between the next start
+   * writes that row; within this run every search, and closing the index, brings the row up to date first.
    * False, with nothing written, when boot does not check this store or the marker could not be published.
    */
   private async indexAfterTurn(sessionId: string, write: () => Promise<void>): Promise<boolean> {
     if (!this.bootChecksIndex) return false;
-    this.owedSearchWrites += 1;
+    this.savingSearchRows.set(sessionId, (this.savingSearchRows.get(sessionId) ?? 0) + 1);
     try {
-      if (!this.hasSearchRepairIntent()) {
-        // Without a marker the row is written with the save, as for any other one.
-        if (!await this.publishSearchRepair().catch(() => false)) return false;
-        this.ownsRepairMarker = true;
-      }
+      // Without a marker the row is written with the save, as for any other one.
+      if (!await this.nameInRepairMarker(sessionId)) return false;
       try {
         await write();
       } finally {
@@ -1606,8 +1611,60 @@ export class SessionRepository {
       }
       return true;
     } finally {
-      this.owedSearchWrites -= 1;
+      const saving = (this.savingSearchRows.get(sessionId) ?? 1) - 1;
+      if (saving > 0) this.savingSearchRows.set(sessionId, saving);
+      else this.savingSearchRows.delete(sessionId);
       this.settleOwedSearchRows();
+    }
+  }
+
+  private async nameInRepairMarker(sessionId: string): Promise<boolean> {
+    // A marker for a whole rebuild covers every conversation.
+    if (!this.ownsRepairMarker && this.hasSearchRepairIntent()) return true;
+    this.ownsRepairMarker = true;
+    if (this.markerWrites === 0 && this.namedInMarker.has(sessionId)) return true;
+    try {
+      await this.writeOwedMarker();
+    } catch {
+      return false;
+    }
+    return this.ownsRepairMarker ? this.namedInMarker.has(sessionId) : this.hasSearchRepairIntent();
+  }
+
+  /** One at a time, each with the names owed when it starts, so that a late write cannot drop a newer name. */
+  private writeOwedMarker(): Promise<void> {
+    this.markerWrites += 1;
+    const written = this.markerWritten.then(async () => {
+      try {
+        if (!this.ownsRepairMarker) return;
+        const names = new Set([...this.owedSearchRows.keys(), ...this.savingSearchRows.keys()]);
+        if (names.size === 0) this.removeOwedMarker();
+        else if (await this.sessionNamespace.writeExistingJson(SEARCH_REPAIR_INTENT, { owed: [...names] }, () => this.ownsRepairMarker)) {
+          this.namedInMarker = names;
+        }
+      } finally {
+        this.markerWrites -= 1;
+      }
+    });
+    this.markerWritten = written.catch(() => {});
+    return written;
+  }
+
+  private removeOwedMarker(): void {
+    this.ownsRepairMarker = false;
+    this.namedInMarker = new Set();
+    this.clearSearchRepairIntent();
+  }
+
+  /** The conversations a marker names, or undefined for one that asks for a whole rebuild or cannot be read. */
+  private readOwedMarker(): string[] | undefined {
+    try {
+      const marker: unknown = JSON.parse(readFileSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT), "utf8"));
+      if (!isRecord(marker) || !Array.isArray(marker.owed) || marker.owed.length === 0) return undefined;
+      const ids = marker.owed.filter((id): id is string => typeof id === "string" && isValidSessionId(id));
+      return ids.length === marker.owed.length ? ids : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -1620,7 +1677,7 @@ export class SessionRepository {
       try {
         if (!this.withOpenIndex(() => this.writeSessionSearchRow(sessionId))) continue;
       } catch (error) {
-        // The marker stays, so the next start rebuilds the index.
+        // The marker keeps its name, so the next start tries again.
         log.warn("search row for a saved conversation was not written: %s", (error as Error).message);
         continue;
       }
@@ -1630,10 +1687,20 @@ export class SessionRepository {
     this.settleOwedSearchRows();
   }
 
+  /** Keeps the names in the marker to those still owed; a name left too long costs one more row at the next start, never a missing one. */
   private settleOwedSearchRows(): void {
-    if (!this.ownsRepairMarker || this.owedSearchWrites > 0 || this.owedSearchRows.size > 0) return;
-    this.ownsRepairMarker = false;
-    this.clearSearchRepairIntent();
+    if (!this.ownsRepairMarker) return;
+    if (this.markerWrites === 0) {
+      if (this.owedSearchRows.size === 0 && this.savingSearchRows.size === 0) {
+        this.removeOwedMarker();
+        return;
+      }
+      const names = new Set([...this.owedSearchRows.keys(), ...this.savingSearchRows.keys()]);
+      if (names.size === this.namedInMarker.size && [...names].every((id) => this.namedInMarker.has(id))) return;
+    }
+    void this.writeOwedMarker().catch((error: unknown) => {
+      log.warn("search repair marker was not updated: %s", (error as Error).message);
+    });
   }
 
   protected hasSearchRepairIntent(): boolean {
@@ -1641,9 +1708,10 @@ export class SessionRepository {
   }
 
   protected markSearchRepair(): void {
-    // From here the marker stands for a whole rebuild, which only that rebuild may end.
+    // Names are not enough while the index is replaced: from here the marker stands for a whole rebuild.
+    if (!this.hasSearchRepairIntent() || this.readOwedMarker() !== undefined) this.sessionNamespace.writeExistingJsonSync(SEARCH_REPAIR_INTENT, true);
     this.ownsRepairMarker = false;
-    if (!this.hasSearchRepairIntent()) this.sessionNamespace.writeExistingJsonSync(SEARCH_REPAIR_INTENT, true);
+    this.namedInMarker = new Set();
   }
 
   protected publishSearchRepair(): Promise<boolean> {
@@ -1651,9 +1719,10 @@ export class SessionRepository {
   }
 
   protected clearSearchRepairIntent(): void {
-    if (this.owedSearchWrites > 0 || this.owedSearchRows.size > 0) {
-      // A rebuild that ends during such a save may not have read it; the marker then stays for the owed rows.
+    if (this.owedSearchRows.size > 0 || this.savingSearchRows.size > 0) {
+      // A rebuild that ends during a turn may not have read its last save: the marker goes on with the owed names.
       this.ownsRepairMarker = true;
+      this.settleOwedSearchRows();
       return;
     }
     try {
@@ -1709,7 +1778,17 @@ export class SessionRepository {
     const rows = this.withOpenIndex(index => index.rowCount());
     // A save after an interrupted rebuild can populate an incomplete index.
     const pending = this.hasSearchRepairIntent();
-    if (!pending && rows !== undefined && rows > 0) return;
+    if (rows !== undefined && rows > 0) {
+      const owed = pending ? this.readOwedMarker() : undefined;
+      if (owed) {
+        log.info("search index: bringing %d conversation(s) of an interrupted run up to date", owed.length);
+        this.ownsRepairMarker = true;
+        this.namedInMarker = new Set(owed);
+        for (const id of owed) if (!this.owedSearchRows.has(id)) this.owedSearchRows.set(id, undefined);
+        this.writeOwedSearchRows();
+      }
+      if (owed || !pending) return;
+    }
     const sessionFiles = this.listSessionJsonlFiles();
     if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
     if (!pending && rows === 0 && !sessionFiles.length) return;

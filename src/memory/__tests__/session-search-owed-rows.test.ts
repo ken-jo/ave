@@ -1,6 +1,6 @@
 // A turn writes its search row once, when its journal closes. No search may miss a save, and no crash may lose one.
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -49,6 +49,19 @@ describe("search rows of a running turn", () => {
     await nextTick();
   }
 
+  const named = (): string[] => (JSON.parse(readFileSync(marker, "utf8")) as { owed: string[] }).owed;
+  /** The process that ran the turn is gone, and with it the turn's claim on its journal. */
+  const dieWithin = (id: string) => liveTurnJournals.delete(journal.turnInflightPath(join(aveDir, "sessions"), id));
+  async function restart(check: (restarted: SessionRepository) => void): Promise<void> {
+    const restarted = new SessionRepository({ aveDir });
+    try {
+      await restarted.verifyOrRebuildSearchIndex();
+      check(restarted);
+    } finally {
+      restarted.closeSearchIndex();
+    }
+  }
+
   it("writes one row for a turn, after its journal closed", async () => {
     await accept();
     await sessions.saveSession(ID, [NEW, ANSWER]);
@@ -91,8 +104,7 @@ describe("search rows of a running turn", () => {
     await accept();
     expect(sessions.searchSessions("accepted")).toHaveLength(1);
     await sessions.appendSessionProgress(ID, [NEW, ANSWER]);
-    // The process that ran the turn is gone, and with it the turn's claim on the journal.
-    journal.removeTurnInflightRecord(journal.turnInflightPath(join(aveDir, "sessions"), ID));
+    dieWithin(ID);
     const restarted = new SessionRepository({ aveDir });
     try {
       await restarted.verifyOrRebuildSearchIndex();
@@ -165,18 +177,107 @@ describe("search rows of a running turn", () => {
     expect(sessions.searchSessions("accepted")).toEqual([]);
   });
 
-  it("keeps the marker of an unfinished rebuild and of a row that could not be written", async () => {
+  it("names the owed conversations in the marker and drops each when its row is written", async () => {
     await accept();
+    await accept(OTHER);
+    expect(named().sort()).toEqual([ID, OTHER].sort());
+    await finish(ID);
+    await vi.waitFor(() => expect(named()).toEqual([OTHER]));
+    // Its next turn names it again, whatever a write of the shorter list is doing.
+    const again = accept(ID);
+    await finish(OTHER);
+    await again;
+    await vi.waitFor(() => expect(named()).toEqual([ID]));
+    await finish(ID);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("brings only the interrupted conversations up to date at the next start", async () => {
+    for (let i = 0; i < 20; i++) await sessions.saveSession(`cccccccc-1111-4222-8333-${String(i).padStart(12, "0")}`, [OLD]);
+    await accept();
+    await accept(OTHER);
+    dieWithin(ID);
+    dieWithin(OTHER);
+    upserts.mockClear();
+    const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+    await restart((restarted) => {
+      expect(upserts.mock.calls.map(([row]) => row.sessionId).sort()).toEqual([ID, OTHER].sort());
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(existsSync(marker)).toBe(false);
+      expect(restarted.searchSessions("accepted")).toHaveLength(2);
+      expect(restarted.searchSessions("needle")).toHaveLength(20);
+    });
+  });
+
+  it("leaves no row for an interrupted conversation whose file is gone at the next start", async () => {
+    await accept();
+    dieWithin(ID);
+    rmSync(join(aveDir, "sessions", `${ID}.jsonl`));
+    await restart((restarted) => {
+      expect(restarted.searchSessions("needle")).toEqual([]);
+      expect(restarted.searchSessions("accepted")).toEqual([]);
+      expect(existsSync(marker)).toBe(false);
+    });
+  });
+
+  it("tries again at each start until the row is written, without a rebuild", async () => {
+    await accept();
+    dieWithin(ID);
+    const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+    // The first start ends before the row is written.
     upserts.mockReturnValueOnce(false);
+    await new SessionRepository({ aveDir }).verifyOrRebuildSearchIndex();
+    expect(named()).toEqual([ID]);
+    await restart((restarted) => expect(restarted.searchSessions("accepted")).toHaveLength(1));
+    expect(existsSync(marker)).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+  });
+
+  it.each([["without names", "true"], ["that cannot be read", "{\"owed\":["], ["with a name that is no conversation", "{\"owed\":[\"../x\"]}"]])(
+    "rebuilds the whole index for a marker %s, again after a rebuild that did not finish", async (_case, body) => {
+      writeFileSync(marker, body);
+      const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+      rebuild.mockImplementationOnce(() => { throw new Error("killed"); });
+      const interrupted = new SessionRepository({ aveDir });
+      await expect(interrupted.verifyOrRebuildSearchIndex()).rejects.toThrow("killed");
+      // Only a rebuild may end this marker: a turn neither removes it nor puts its own name in its place.
+      await interrupted.saveSession(OTHER, [NEW], "before-journal");
+      expect(readFileSync(marker, "utf8")).toBe(body);
+      interrupted.closeSearchIndex();
+      expect(readFileSync(marker, "utf8")).toBe(body);
+      await restart((restarted) => {
+        expect(rebuild).toHaveBeenCalledTimes(2);
+        expect(restarted.searchSessions("needle")).toHaveLength(1);
+        expect(restarted.searchSessions("accepted")).toHaveLength(1);
+      });
+      expect(existsSync(marker)).toBe(false);
+    });
+
+  it("rebuilds the whole index when the interrupted run's index is gone too", async () => {
+    await sessions.saveSession(OTHER, [OLD]);
+    await accept();
+    dieWithin(ID);
+    new SessionSearchIndex(aveDir).discard();
+    // The names no longer say enough: a start that dies in the rebuild must rebuild again, also after later saves.
+    vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions").mockImplementationOnce(() => { throw new Error("killed"); });
+    const interrupted = new SessionRepository({ aveDir });
+    await expect(interrupted.verifyOrRebuildSearchIndex()).rejects.toThrow("killed");
+    await interrupted.saveSession("dddddddd-1111-4222-8333-444444444444", [ANSWER]);
+    interrupted.closeSearchIndex();
+    await restart((restarted) => {
+      expect(restarted.searchSessions("needle")).toHaveLength(1);
+      expect(restarted.searchSessions("accepted")).toHaveLength(1);
+    });
+  });
+
+  it("goes on with the names of running turns after a whole rebuild", async () => {
+    await accept();
+    writeFileSync(marker, "true");
+    new SessionSearchIndex(aveDir).discard();
+    await sessions.verifyOrRebuildSearchIndex();
+    await vi.waitFor(() => expect(named()).toEqual([ID]));
     await finish();
-    expect(existsSync(marker)).toBe(true);
-    // As after a boot check that could not rebuild: only a rebuild may remove a marker this run did not write.
-    const restarted = new SessionRepository({ aveDir });
-    vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions").mockImplementationOnce(() => { throw new Error("busy"); });
-    await expect(restarted.verifyOrRebuildSearchIndex()).rejects.toThrow("busy");
-    await restarted.saveSession(OTHER, [NEW], "before-journal");
-    restarted.closeSearchIndex();
-    expect(existsSync(marker)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("indexes with the save in a store whose index boot does not check, where a marker would be left unread", async () => {
