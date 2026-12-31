@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { win32 as winPath } from "node:path";
+import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { baseAllowedDirectories } from "../permissions/base-allowed-directories.js";
@@ -183,4 +185,31 @@ export async function resolveShellPathRuntimes(roots: readonly string[]): Promis
     closed("The installed runtimes", error);
     return { installed, folders: [] };
   }
+}
+
+/** Programs that come with a runtime, by the file that shows they did. */
+const RUNTIME_COMPANIONS: Readonly<Record<string, { readonly runtime: string; readonly file: string }>> = {
+  npm: { runtime: "node", file: "npm.cmd" }, npx: { runtime: "node", file: "npx.cmd" }, bunx: { runtime: "bun", file: "bunx.exe" },
+};
+
+/** The note for a failed PowerShell command that named an installed runtime the isolated shell could not start. Without it
+ * the shell's "not recognized" reads as a missing program, and the model sets out to install it. */
+export function installedRuntimeNotStartedNote(output: string, exitCode: number | null | undefined, installed: ShellPathRuntimes["installed"]): string | undefined {
+  if (exitCode === 0 || exitCode === null || exitCode === undefined || installed.length === 0) return undefined;
+  // PowerShell wraps its report at the console width, in separate CLIXML records when its error stream is redirected.
+  const report = output.replace(/(?:_x000D__x000A_<\/S><S S="Error">|\r?\n) */gu, "").replaceAll("&amp;", "&");
+  const targets = [...report.matchAll(/ObjectNotFound: \(([^()]+):String\) \[\], CommandNotFoundException/gu)].map(match => match[1] ?? "");
+  if (report.includes("ApplicationFailedException")) targets.push(...[...report.matchAll(/'([\w.]+\.(?:exe|cmd))'/giu)].map(match => match[1] ?? ""));
+  for (const target of targets) {
+    const program = winPath.basename(target).toLowerCase().replace(/\.(?:exe|cmd)$/u, "");
+    const companion = Object.hasOwn(RUNTIME_COMPANIONS, program) ? RUNTIME_COMPANIONS[program] : undefined;
+    const image = installed.find(({ name }) => name === (companion?.runtime ?? program))?.image;
+    if (image === undefined) continue;
+    const file = companion === undefined ? image : winPath.join(winPath.dirname(image), companion.file);
+    if (companion !== undefined && !existsSync(file)) continue;
+    // The report shortens a long path, so a spelled path is looked for in the whole of it.
+    if (/[\\/]/u.test(target) && !report.toLowerCase().includes(file.toLowerCase())) continue;
+    return t("sandboxPolicy.installedRuntimeNotStarted", { program });
+  }
+  return undefined;
 }

@@ -28,7 +28,7 @@ import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { t } from "../../i18n/index.js";
+import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
@@ -1668,6 +1668,65 @@ describe("builtin shell — Windows MXC containers", () => {
       resolve.mockRestore();
       await cleanupTmpDir(base);
     }
+  });
+
+  describe("an installed runtime the isolated shell could not start", () => {
+    const TOOLS = "E:\\Program Tools & more\\nodejs";
+    const NODE = `${TOOLS}\\node.exe`;
+    /** Windows PowerShell's own report, in records it wraps at the console width. */
+    const missing = (target: string, said = target): string => `#< CLIXML\n<Objs><S S="Error">'${said.replaceAll("&", "&amp;")}' is not recogni_x000D__x000A_</S><S S="Error">zed_x000D__x000A_</S>`
+      + `<S S="Error">    + CategoryInfo          : ObjectNotFound: (${target}:String) [], CommandNotFo_x000D__x000A_</S><S S="Error">   undException_x000D__x000A_</S></Objs>`;
+    const refused = (image: string): string => `Program '${image}' failed to run: Access is denied\n    + CategoryInfo          : ResourceUnavailable: (:) [], ApplicationFailedException\n`;
+
+    const note = (program: string): string => t("sandboxPolicy.installedRuntimeNotStarted", { program });
+
+    async function run(output: string, code: number, installed = [{ name: "node", image: NODE }]): Promise<string> {
+      bootMxcShells();
+      const resolve = vi.spyOn(pathRuntimes, "resolveShellPathRuntimes").mockResolvedValue({ installed, folders: [] });
+      childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) =>
+        args.includes(PARSER_REQUEST) ? fakeChild(PARSED, 0) : fakeChild(output, code));
+      try {
+        return (await executePowerShell(context("ps-mxc-not-started"))).output;
+      } finally {
+        resolve.mockRestore();
+      }
+    }
+
+    it.each<[string, string]>([
+      ["by name", missing("node")],
+      ["by its path", missing("E:\\Program Tools &amp; ...odejs\\node.exe", NODE)],
+      ["when Windows refuses the image", refused("node.exe")],
+    ])("is named %s, with what not to do", async (_case, output) => {
+      const previous = getLocale();
+      try {
+        for (const locale of ["en", "ko"] as const) {
+          setLocale(locale);
+          expect(await run(output, 1)).toContain(note("node"));
+        }
+      } finally {
+        setLocale(previous);
+      }
+    });
+
+    it("names npm when it came with the installed node", async () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-npm-")));
+      try {
+        writeFileSync(join(base, "npm.cmd"), "");
+        expect(await run(missing("npm"), 1, [{ name: "node", image: win32.join(base, "node.exe") }])).toContain(note("npm"));
+      } finally {
+        await cleanupTmpDir(base);
+      }
+    });
+
+    it.each<[string, () => Promise<string>]>([
+      ["one that is not installed", () => run(missing("node"), 1, [])],
+      ["another program", () => run(missing("deno"), 1)],
+      ["another file of that name", () => run(missing("F:\\work\\node.exe"), 1)],
+      ["npm, when only node is there", () => run(missing("npm"), 1)],
+      ["a command that ended with 0", () => run(missing("node"), 0)],
+    ])("says nothing about %s", async (_case, output) => {
+      expect(await output()).not.toContain(note("|").split("|")[1]);
+    });
   });
 
   it("reports a launch that cannot be prepared as unsandboxed and spawns nothing", async () => {
