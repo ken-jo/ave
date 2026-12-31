@@ -36,6 +36,8 @@ export interface BashCapabilities {
 const bashCapabilities = new WeakMap<ResolvedShellCommand, Map<string, Readonly<BashCapabilities>>>();
 let bootBashCapabilities: { path: string; stamp: string; locale: string; facts: Readonly<BashCapabilities> } | undefined;
 let bootBashInterpreter: Readonly<ResolvedShellCommand> | undefined;
+// Set only by the boot check itself: an error from an ordinary lookup must not end it.
+let bootBashRefused = false;
 
 export function shellInterpreterStamp(path: string): string {
   const stat = statSync(path, { bigint: true });
@@ -61,7 +63,7 @@ function capabilityEnvironment(shell: ResolvedShellCommand) {
 
 /** Publish only after the same executable and sandbox route survive both asynchronous checks. */
 export async function prepareWindowsBashAtBoot(signal?: AbortSignal, current = () => true): Promise<void> {
-  if (bootBashInterpreter || cachedErrors.has("bash") || signal?.aborted) return;
+  if (bootBashInterpreter || bootBashRefused || signal?.aborted) return;
   const epoch = resolverEpoch;
   const valid = () => epoch === resolverEpoch && !signal?.aborted && current();
   const cwd = dirname(hostExecutable());
@@ -114,15 +116,17 @@ export async function prepareWindowsBashAtBoot(signal?: AbortSignal, current = (
         cwd, env, timeout: SHELL_PROBE_TIMEOUT_MS, maxBytes: 4096, windowsHide: true, signal,
       }).then(parseCapabilities).catch(() => undefined);
     }
-    if (!valid() || bootBashInterpreter || cachedErrors.has("bash")) return;
-    if (cachedShells.has("bash") && cachedShells.get("bash") !== shell) return;
+    if (!valid() || bootBashInterpreter || bootBashRefused) return;
     if (shellInterpreterStamp(shell.cmd) !== stamp) throw new ShellMismatchError("Bash changed during verification.");
+    // A call that stopped waiting may have cached its own result meanwhile; the checked shell replaces it.
+    cachedErrors.delete("bash");
     cachedShells.set("bash", shell);
     bootBashInterpreter = Object.freeze({ ...shell, fileStamp: stamp });
     bashCapabilities.delete(shell);
     if (facts) bootBashCapabilities = { path: shell.cmd, stamp, locale, facts };
   } catch (error) {
     if (!valid() || bootBashInterpreter) return;
+    bootBashRefused = true;
     cachedShells.delete("bash");
     cachedErrors.set("bash", error instanceof ShellMismatchError ? error
       : new ShellMismatchError("The selected Bash executable could not be verified."));
@@ -363,4 +367,5 @@ export function __resetShellResolverCache(): void {
   cachedErrors.clear();
   bootBashCapabilities = undefined;
   bootBashInterpreter = undefined;
+  bootBashRefused = false;
 }

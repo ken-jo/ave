@@ -122,7 +122,7 @@ it("hands over a typing proof with a composer message and an edit, and none with
 });
 
 it.each([
-  ["insertText", { typedAddresses: ["localhost 3000"] }], ["insertFromPaste", {}],
+  ["insertText", { typedAddresses: ["localhost 3000"] }], ["insertFromDrop", {}],
 ] as const)("hands over the address of this computer that the composer took with %s", async (inputType, reported) => {
   const text = `open http://localhost:3000 ${inputType}`;
   const composer = await renderBusyComposer(async () => undefined);

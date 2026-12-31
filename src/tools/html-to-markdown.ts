@@ -15,6 +15,8 @@ type HtmlNode = ElementNode | TextNode;
 export interface HtmlMarkdown {
   readonly title?: string;
   readonly markdown: string;
+  /** The body holds elements, but none of them gave text or a form. */
+  readonly noText?: true;
 }
 
 /** Elements whose content is never page text. */
@@ -22,6 +24,7 @@ const OMITTED = new Set([
   "script", "style", "noscript", "template", "svg", "math", "canvas", "iframe", "object", "embed",
   "head", "meta", "link", "button", "select", "option", "input", "textarea", "dialog", "nav",
 ]);
+const FORM_FIELDS = new Set(["input", "select", "textarea", "button"]);
 /** Content is raw text up to the matching close tag (not parsed as markup). */
 const RAW_TEXT = new Set(["script", "style", "textarea", "title", "noscript", "xmp"]);
 const VOID = new Set([
@@ -37,6 +40,8 @@ const CLOSES_P = new Set([
 ]);
 
 const HEAD_CONTENT = new Set(["title", "meta", "link", "style", "script", "base", "noscript", "template"]);
+
+const NO_BODY = new Set(["html", "head", "body", "title", "meta", "link", "style", "base"]);
 
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…",
@@ -92,7 +97,13 @@ function scanTagEnd(html: string, lt: number): number {
   return -1;
 }
 
-function parseHtml(html: string): ElementNode {
+interface ParsedHtml {
+  readonly root: ElementNode;
+  /** Each form with its fields in document order, also those that name it by `form="id"`. */
+  readonly forms: ReadonlyMap<ElementNode, readonly ElementNode[]>;
+}
+
+function parseHtml(html: string): ParsedHtml {
   const root: ElementNode = { kind: "element", name: "#root", attrs: new Map(), children: [] };
   const stack: ElementNode[] = [root];
   const current = (): ElementNode => stack[stack.length - 1];
@@ -110,7 +121,13 @@ function parseHtml(html: string): ElementNode {
   const ROW_BOUNDARY = new Set(["table"]);
   const CELL_BOUNDARY = new Set(["tr", "table"]);
   const P_BOUNDARY = new Set(["table", "li", "blockquote", "td", "th"]);
+  const SELECT_BOUNDARY = new Set(["select", "datalist"]);
   const NO_BOUNDARY = new Set<string>();
+
+  const owned: { field: ElementNode; form: ElementNode | undefined }[] = [];
+  const forms = new Map<ElementNode, ElementNode[]>();
+  // As in a browser, a form owns the fields up to its end tag, wherever the elements between them close.
+  let openForm: ElementNode | undefined;
 
   const lower = html.toLowerCase();
   let index = 0;
@@ -149,6 +166,7 @@ function parseHtml(html: string): ElementNode {
     const name = tag[2].toLowerCase();
 
     if (closing) {
+      if (name === "form") openForm = undefined;
       for (let open = stack.length - 1; open > 0; open -= 1) {
         if (stack[open].name === name) {
           popTo(open);
@@ -172,8 +190,14 @@ function parseHtml(html: string): ElementNode {
       popTo(hasOpen("th", CELL_BOUNDARY));
     }
 
+    if (name === "option" || name === "optgroup") popTo(hasOpen("option", SELECT_BOUNDARY));
+
     const element: ElementNode = { kind: "element", name, attrs: parseAttributes(tag[3]), children: [] };
     current().children.push(element);
+    if (name === "form") {
+      openForm = element;
+      forms.set(element, []);
+    } else if (FORM_FIELDS.has(name)) owned.push({ field: element, form: openForm });
     if (RAW_TEXT.has(name)) {
       const close = lower.indexOf(`</${name}`, index);
       const end = close === -1 ? html.length : close;
@@ -187,7 +211,17 @@ function parseHtml(html: string): ElementNode {
     if (stack.length >= MAX_NESTING_DEPTH) continue;
     stack.push(element);
   }
-  return root;
+  const byId = new Map<string, ElementNode>();
+  for (const form of forms.keys()) {
+    const id = form.attrs.get("id");
+    if (id && !byId.has(id)) byId.set(id, form);
+  }
+  for (const { field, form } of owned) {
+    const id = field.attrs.get("form");
+    const owner = id === undefined ? form : byId.get(id);
+    if (owner) forms.get(owner)?.push(field);
+  }
+  return { root, forms };
 }
 
 // Layout markers survive whitespace normalization and become text at the end.
@@ -197,6 +231,8 @@ const CODE = "\u0003";
 
 interface RenderContext {
   readonly baseUrl: URL | undefined;
+  readonly pageUrl: URL | undefined;
+  readonly forms: ParsedHtml["forms"];
   readonly codeBlocks: string[];
   // Cap cumulative rendered characters across levels; re-indentation otherwise grows with depth times size.
   budget: number;
@@ -256,6 +292,82 @@ function codeLanguage(element: ElementNode): string {
     if (match) return match[1];
   }
   return "";
+}
+
+const MAX_FIELD_VALUE_CHARS = 2_000;
+const MAX_FORM_FIELDS = 200;
+const MAX_CHOICES = 50;
+
+/** Page text as one quoted word: line breaks and control characters stay visible and cannot start a line of their own. */
+function quoted(text: string): string {
+  return text.length <= MAX_FIELD_VALUE_CHARS ? JSON.stringify(text) : `${JSON.stringify(text.slice(0, MAX_FIELD_VALUE_CHARS))} (cut, ${text.length} characters)`;
+}
+
+function fieldName(name: string): string {
+  return /^[\w.:$[\]-]{1,200}$/.test(name) ? name : quoted(name);
+}
+
+function optionsOf(select: ElementNode): ElementNode[] {
+  return select.children.flatMap((child) => child.kind !== "element" ? [] : child.name === "option" ? [child] : child.name === "optgroup" ? optionsOf(child) : []);
+}
+
+function holdsPassword(type: string, name: string, attrs: ReadonlyMap<string, string>): boolean {
+  return type === "password" || /password/i.test(attrs.get("autocomplete") ?? "") || /(?:password|passwd|pwd)\]?$/i.test(name);
+}
+
+/** One line for a field that is sent, or for a button that sends; nothing for any other. */
+function renderField(field: ElementNode, ctx: RenderContext): string | undefined {
+  const { attrs } = field;
+  const name = attrs.get("name") ?? "";
+  const type = field.name === "select" || field.name === "textarea" ? field.name : (attrs.get("type")?.trim().toLowerCase() || (field.name === "button" ? "submit" : "text"));
+  const disabled = attrs.has("disabled") ? ", disabled" : "";
+  if (type === "submit" || type === "image") {
+    const text = field.name === "button" ? inlineText(field.children.map(textContent).join("")) : attrs.get(type === "image" ? "alt" : "value") ?? "";
+    const target = attrs.get("formaction");
+    const value = field.name === "button" ? attrs.get("value") : undefined;
+    return `- button ${quoted(text || "Submit")}${name ? `, name ${fieldName(name)}` : ""}${name && value !== undefined ? ` = ${quoted(value)}` : ""}${target ? `, sends to ${webAddress(target, ctx)}` : ""}${disabled}`;
+  }
+  if (!name || type === "button" || type === "reset") return undefined;
+  const head = `- ${fieldName(name)} (${/^[a-z-]{1,20}$/.test(type) ? type : "text"})`;
+  const state = `${attrs.has("required") ? ", required" : ""}${disabled}${attrs.has("multiple") ? ", multiple" : ""}`;
+  if (type === "select") {
+    const options = optionsOf(field);
+    const choices = options.slice(0, MAX_CHOICES).map((option) => {
+      const label = inlineText(option.children.map(textContent).join("").replace(/\s+/g, " "));
+      const value = option.attrs.get("value") ?? label;
+      const notes = [...(value === label || !label ? [] : [quoted(label)]), ...(option.attrs.has("selected") ? ["selected"] : [])];
+      return `${quoted(value)}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`;
+    });
+    const more = options.length > MAX_CHOICES ? `, and ${options.length - MAX_CHOICES} more` : "";
+    return `${head}${state}: ${choices.join(", ")}${more}`;
+  }
+  const checkable = type === "checkbox" || type === "radio";
+  const value = type === "textarea" ? decodeHtmlEntities(field.children.map((child) => child.kind === "text" ? child.text : "").join("")).replace(/^\r?\n/, "")
+    : type === "file" ? "" : attrs.get("value") ?? (checkable ? "on" : "");
+  const placeholder = attrs.get("placeholder");
+  const shown = !value ? "" : holdsPassword(type, name, attrs) ? ", has a value that is not shown" : ` = ${quoted(value)}`;
+  return `${head}${shown}${checkable && attrs.has("checked") ? ", checked" : ""}${state}${placeholder ? `, placeholder ${quoted(placeholder)}` : ""}`;
+}
+
+/** Where a form sends. An empty action means the page itself, whatever its base address is. */
+function webAddress(raw: string | undefined, ctx: RenderContext): string {
+  const action = raw?.trim();
+  try {
+    const url = action ? new URL(action, ctx.baseUrl) : ctx.pageUrl;
+    if (url?.protocol === "http:" || url?.protocol === "https:") return url.href;
+  } catch {
+    // An address that does not parse sends nowhere.
+  }
+  return "(no web address)";
+}
+
+function renderForm(form: ElementNode, ctx: RenderContext): string {
+  const fields = (ctx.forms.get(form) ?? []).map((field) => renderField(field, ctx)).filter((line) => line !== undefined);
+  const method = form.attrs.get("method")?.trim().toLowerCase();
+  if (fields.length === 0 || method === "dialog") return "";
+  const files = form.attrs.get("enctype")?.trim().toLowerCase() === "multipart/form-data" ? " (multipart/form-data)" : "";
+  const more = fields.length > MAX_FORM_FIELDS ? [`- and ${fields.length - MAX_FORM_FIELDS} more fields`] : [];
+  return `\n\nForm: ${method === "post" ? "POST" : "GET"} ${webAddress(form.attrs.get("action"), ctx)}${files}\n\n${[...fields.slice(0, MAX_FORM_FIELDS), ...more].join("\n")}\n\n`;
 }
 
 function renderList(element: ElementNode, ctx: RenderContext): string {
@@ -364,6 +476,8 @@ function renderNode(node: HtmlNode, ctx: RenderContext): string {
       if (!body) return "";
       return `\n\n${body.split("\n").map((line) => `${QUOTE}${line}`).join("\n")}\n\n`;
     }
+    case "form":
+      return block(children()) + renderForm(node, ctx);
     case "table":
       return renderTable(node, ctx);
     case "dt":
@@ -384,7 +498,7 @@ function renderChildren(nodes: readonly HtmlNode[], ctx: RenderContext): string 
 }
 
 // Beyond the render budget, collect document-order text iteratively.
-function plainText(tree: ElementNode): string {
+function plainText(tree: ElementNode, ctx: RenderContext): string {
   const parts: string[] = [];
   const pending: HtmlNode[] = [tree];
   while (pending.length > 0) {
@@ -395,6 +509,7 @@ function plainText(tree: ElementNode): string {
     }
     if (OMITTED.has(node.name) || node.name === "title") continue;
     if (BLOCK.has(node.name) || node.name === "br" || node.name === "li") parts.push("\n");
+    if (node.name === "form") pending.push({ kind: "text", text: renderForm(node, ctx) });
     for (let i = node.children.length - 1; i >= 0; i -= 1) pending.push(node.children[i]);
   }
   return parts.join("").replace(/[ \t\f\v\r]+/g, " ").replace(/ *\n[\s]*/g, "\n\n").trim();
@@ -421,17 +536,20 @@ function linkDestination(url: string): string {
 
 export function htmlToMarkdown(html: string, baseUrl?: string): HtmlMarkdown {
   // The layout markers must not occur in page text.
-  const tree = parseHtml(html.replace(/[\u0001-\u0003]/g, ""));
+  const { root: tree, forms } = parseHtml(html.replace(/[\u0001-\u0003]/g, ""));
   let base: URL | undefined;
   try {
     base = baseUrl ? new URL(baseUrl) : undefined;
   } catch {
     base = undefined;
   }
+  const pageUrl = base;
   let title: string | undefined;
+  let hasBody = false;
   const findHeadData = (node: ElementNode): void => {
     for (const child of node.children) {
       if (child.kind !== "element") continue;
+      hasBody ||= !NO_BODY.has(child.name);
       if (child.name === "title" && title === undefined) title = inlineText(textContent({ ...child, name: "span" }));
       if (child.name === "base" && child.attrs.get("href")) {
         try {
@@ -444,18 +562,18 @@ export function htmlToMarkdown(html: string, baseUrl?: string): HtmlMarkdown {
     }
   };
   findHeadData(tree);
-  const ctx: RenderContext = { baseUrl: base, codeBlocks: [], budget: Math.max(4_000_000, html.length * 8) };
+  const ctx: RenderContext = { baseUrl: base, pageUrl, forms, codeBlocks: [], budget: Math.max(4_000_000, html.length * 8) };
   let rendered: string;
   try {
     rendered = renderChildren(tree.children, ctx);
   } catch (error) {
     if (!(error instanceof RenderBudgetExceeded)) throw error;
-    return { ...(title ? { title } : {}), markdown: plainText(tree) };
+    return { ...(title ? { title } : {}), markdown: plainText(tree, ctx) };
   }
   const markdown = normalizeMarkdown(rendered)
     .replace(/\u0002/g, "> ")
     .replace(/\u0001/g, " ")
     .replace(/[ \t]+$/gm, "")
     .replace(new RegExp(`${CODE}(\\d+)${CODE}`, "g"), (_match, index: string) => ctx.codeBlocks[Number(index)] ?? "");
-  return { ...(title ? { title } : {}), markdown };
+  return { ...(title ? { title } : {}), markdown, ...(markdown === "" && hasBody ? { noText: true as const } : {}) };
 }

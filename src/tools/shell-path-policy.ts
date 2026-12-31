@@ -962,6 +962,16 @@ function transferStructuredPaths(verb: string, option: string, value: string): s
   return ambiguousTransferPath();
 }
 
+const CURL_OWN_NAME_OPTIONS = new Set(["-O", "--remote-name", "--remote-name-all", "-J", "--remote-header-name"]);
+
+/** The file name curl takes from a URL, or undefined when the text does not show one. */
+function curlUrlFileName(url: string): string | undefined {
+  // A path that ends in a folder gives that folder's name.
+  const place = url.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "").replace(/[?#].*$/su, "").replace(/(?:\/\.?)+$/u, "");
+  const name = /^[^/]+\/(?:.*[\\/])?([^\\/]+)$/su.exec(place)?.[1];
+  return name === undefined || /^\.+$|["'$`*:<>|[\]{}\0\r\n]/u.test(name) ? undefined : name;
+}
+
 function classifyTransferOperandSlots(argv: readonly string[], verb: string, table: ShellOptionTable): OperandSlotClassification {
   const nonPathIndices = new Set<number>();
   const programIndices = new Set<number>();
@@ -978,13 +988,33 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       }
     }
   }
+  // A curl transfer that names its own file writes into --output-dir, or else into the current folder. The file is judged where a URL
+  // shows its name, and the folder where none does or the server may choose it.
+  let ownNameIndex: number | undefined;
+  let serverNames = false;
+  let outputDirectory = "";
+  let urls: string[] = [];
+  const endTransfer = (): void => {
+    if (ownNameIndex !== undefined) {
+      const folder = outputDirectory || ".";
+      const names = [...urls.map(curlUrlFileName), ...(serverNames || urls.length === 0 ? [undefined] : [])];
+      for (const name of new Set(names)) extraCandidates.push({ value: name === undefined ? folder : `${folder}/${name}`, index: ownNameIndex, effect: "write" });
+    }
+    ownNameIndex = undefined;
+    serverNames = false;
+    outputDirectory = "";
+    urls = [];
+  };
   for (let i = 1; i < argv.length; i += 1) {
     const token = argv[i]!;
     if (!optionsEnded && token === "--") {
       optionsEnded = true;
       continue;
     }
-    if (optionsEnded || !token.startsWith("-") || token === "-") continue;
+    if (optionsEnded || !token.startsWith("-") || token === "-") {
+      urls.push(token);
+      continue;
+    }
     const long = token.startsWith("--");
     const equals = long ? token.indexOf("=") : -1;
     const name = equals >= 0 ? token.slice(0, equals) : token;
@@ -1005,6 +1035,9 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       if (role === "flag") {
         if (equals >= 0 && (verb !== "wget" || !/^(on|off|yes|no|0|1)$/i.test(token.slice(equals + 1)))) ambiguousTransferPath();
         if (verb === "wget" && option === "--no-config" && (equals < 0 || /^(on|yes|1)$/i.test(token.slice(equals + 1)))) defaultConfigDisabled = true;
+        if (verb === "curl" && CURL_OWN_NAME_OPTIONS.has(option)) ownNameIndex = i;
+        if (option === "-J" || option === "--remote-header-name") serverNames = true;
+        if (verb === "curl" && (option === "--next" || option === "-:")) endTransfer();
         if (j === options.length - 1) nonPathIndices.add(i);
         continue;
       }
@@ -1022,6 +1055,8 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       const fileFormat = writeOut && value.startsWith("@");
       if (fileFormat && (value === "@" || value === "@-" || /[\0\r\n]/.test(value))) ambiguousTransferPath();
       const rcCommand = verb === "wget" && ["-e", "--execute"].includes(option) ? readWgetrcCommand(value) : undefined;
+      if (option === "--output-dir") outputDirectory = value;
+      if (option === "--url") urls.push(value);
       const fileOutput = role === "writePath" || rcCommand !== undefined
         && WGETRC_COMMAND_TABLE.writePath.some(command => command.replaceAll("_", "") === rcCommand.name);
       const config = role === "config" || (rcCommand !== undefined
@@ -1041,6 +1076,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       break;
     }
   }
+  endTransfer();
   return { nonPathIndices, programIndices, extraCandidates, nestedCommands: [], dynamicExecution: null, defaultConfigDisabled };
 }
 
@@ -1577,6 +1613,35 @@ function gitSubcommandIndex(argv: readonly (string | undefined)[]): number {
     else break;
   }
   return start;
+}
+
+/** The values of git's `-C` options in order; git enters each folder from the one before. An unknown value is undefined. */
+function gitFolderOptions(argv: readonly (string | undefined)[]): (string | undefined)[] {
+  const folders: (string | undefined)[] = [];
+  for (let index = 1; index < argv.length; index++) {
+    const option = argv[index];
+    if (!option?.startsWith("-")) break;
+    if (option === "-C") folders.push(argv[++index]);
+    else if (option.startsWith("-C")) folders.push(option.slice(2));
+    else if (["-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"].includes(option)) index++;
+  }
+  return folders;
+}
+
+function isGitOutputOperand(argv: readonly (string | undefined)[], index: number): boolean {
+  return argv[index - 1] === "--output" || argv[index]?.startsWith("--output=") === true;
+}
+
+/** The file git writes for an output operand, spelled from the folder git was started in, or undefined when a `-C` folder is unknown. */
+function gitOutputPath(argv: readonly (string | undefined)[], path: string): string | undefined {
+  let target: string | undefined = "";
+  for (const next of [...gitFolderOptions(argv), path]) {
+    // A drive-relative name keeps its own spelling, so the path check sees it.
+    if (next !== undefined && (isAbsolute(next) || process.platform === "win32" && /^[A-Za-z]:/u.test(next))) target = next;
+    else if (next === undefined || target === undefined) target = undefined;
+    else target = target && next ? `${target}/${next}` : target || next;
+  }
+  return target;
 }
 
 // A network URL operand, left to the egress proxy, skips the path checks. Any command may still open it as a Win32 path
@@ -2150,7 +2215,6 @@ export function inspectImplicitGitWriteTargets(
   };
   const joinPath = inspectionOptions.inspectHostFiles === false ? posix.join : join;
   let index = 1;
-  let directory = cwd;
   let gitDirectory: string | undefined = environment.GIT_DIR;
   let unknownGitDirectory = false;
   let bare = false;
@@ -2162,16 +2226,8 @@ export function inspectImplicitGitWriteTargets(
     const arg = argv[index];
     if (["--help", "-h", "--version"].includes(arg ?? "")) return undefined;
     if (arg === "--bare") { bare = true; everyday = false; index++; continue; }
-    if (arg === "-C") {
-      const value = argv[++index];
-      if (value === undefined || directory === null) directory = null;
-      else directory = resolveDirectory(value, directory);
-      index++; continue;
-    }
-    if (arg?.startsWith("-C") && arg.length > 2) {
-      directory = directory === null ? null : resolveDirectory(arg.slice(2), directory);
-      index++; continue;
-    }
+    if (arg === "-C") { index += 2; continue; }
+    if (arg?.startsWith("-C")) { index++; continue; }
     if (arg === "--git-dir" || arg?.startsWith("--git-dir=")) {
       gitDirectory = arg === "--git-dir" ? argv[++index] : arg.slice("--git-dir=".length);
       if (gitDirectory === undefined) unknownGitDirectory = true;
@@ -2183,6 +2239,14 @@ export function inspectImplicitGitWriteTargets(
     if (arg?.startsWith("-")) { index++; continue; }
     break;
   }
+  const directory = gitFolderOptions(argv).reduce<string | null>((base, folder) => {
+    if (folder === undefined || base === null) return null;
+    try { return resolveDirectory(folder, base); }
+    catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EUNRESOLVEDSHELLPATH") return null;
+      throw error;
+    }
+  }, cwd);
   const verb = argv[index];
   if (verb === undefined || IMPLICIT_GIT_WRITE_TARGETS[verb] === undefined) return undefined;
   let metadataTarget = IMPLICIT_GIT_WRITE_TARGETS[verb]!;
@@ -2704,7 +2768,8 @@ function findShellPathPolicyViolationInDecision(
         }
       }
       let implicitGitCommand: string | undefined;
-      if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
+      const isGit = verb.toLowerCase().replace(/\.exe$/u, "") === "git";
+      if (evidence && isGit) {
         let gitWork = isProvenGitRead(argv);
         const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; },
           { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: holdsNoRepositoryNow(event.removedFolders ?? []), everydayGit: facts.everydayGit, written: words.map((word) => word.source.raw), repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; },
@@ -2849,7 +2914,8 @@ function findShellPathPolicyViolationInDecision(
               || knownArgv.some((value) => value === "-t" || value.startsWith("--target-directory") || /^-[^-]*t/.test(value)));
             const inputFile = evidence && verb === "dd" && argument.startsWith("if=");
             const operandEffect = evidence ? isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index]) ? "write" : "read" : effect;
-            checkPath(path, words[index]!.source.raw, projectedCwd,
+            const target = isGit && isGitOutputOperand(argv, index) ? gitOutputPath(argv, path) : path;
+            checkPath(target ?? path, words[index]!.source.raw, target === undefined ? null : projectedCwd,
               copySource || inputFile || (index === 1 && hostScriptReads.includes(path)) ? "read" : operandEffect,
               ["rm", "rmdir", "unlink"].includes(verb),
               path === argument && gitRevisions?.has(index) ? "git-revision" : undefined);

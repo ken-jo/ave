@@ -5,9 +5,6 @@ import { isLoopbackUrlHostname } from "./loopback-url.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "./mcp-resource-bounds.js";
 import { parseStagedEnvelope } from "./staged-origins.js";
 
-/** Whether a paste that is nothing but one address counts as written. The owner decides; until then no paste counts. */
-const PASTED_ADDRESS_COUNTS: boolean = false;
-
 /** Stands for text the user did not type. An address that touches it is not whole. */
 export const NOT_TYPED = "\uFFFC";
 
@@ -20,6 +17,8 @@ const OWN_ADDRESS_RE = new RegExp(
   String.raw`${NOT_INSIDE}(?:https?://|(?<!\w:))${HOST}:\d{1,5}${END}(?!\.\w)|${NOT_INSIDE}https?://${HOST}${END}(?![.。．｡][\p{L}\p{N}_${NOT_TYPED}])`,
   "giu",
 );
+
+const ONE_ADDRESS_RE = new RegExp(String.raw`^(?:https?://)?${HOST}(?::\d{1,5})?(?:[/?#]\S*)?$`, "iu");
 
 /** The part of a sent message that its sender wrote: without attached or pasted text, server resources and quoted lines. */
 function writtenPart(text: string): string {
@@ -50,10 +49,9 @@ export function ownAddressesIn(text: string): string[] {
   return [...addresses];
 }
 
-/** Whether pasted text counts as typed. */
-export function pasteCounts(text: string): boolean {
-  const pasted = text.trim();
-  return PASTED_ADDRESS_COUNTS && !/\s/.test(pasted) && ownAddressesIn(pasted).length === 1;
+/** Whether the text is one address of this computer, with its path, and nothing else (owner decision 2026-12-31 on pasted addresses). */
+export function isOneOwnAddress(text: string): boolean {
+  return ONE_ADDRESS_RE.test(text) && ownAddressesIn(text).length === 1;
 }
 
 /** What a composer reports as typed, from outside the host: it only ever narrows what the message itself holds. */

@@ -290,6 +290,7 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
           status: response.status,
           contentType: mime || "unknown",
           format: kind === "html" ? "markdown" : "text",
+          ...("noText" in converted && converted.noText ? { note: "The page has a body, but no text could be read from it; a script may build the page." } : {}),
           // The page title is page-authored too, so it travels inside the frame.
           content: fenceWebContent(
             "title" in converted && converted.title ? `Title: ${converted.title}\n\n${converted.markdown}` : converted.markdown,

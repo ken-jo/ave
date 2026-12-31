@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { changesServer } from "../../permissions/rules/shell-prefix-values.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
@@ -285,8 +286,8 @@ describe("work after reading a file", () => {
       });
 
       it.runIf(shell === "bash").each([
-        "for i in 1 2; do npm test; done", "(npm test)", "python x.py $(ls)", "python x.py *.md", "timeout 5 npm test", "bash x.sh", "bash -c 'npm test'", "npm test &", "X=1; echo $X", "git clean -fd", "curl https://example.invalid",
-        "git add notes.md && git commit -m publish", "rm -rf sub", `python -c '${"x=1;".repeat(600)}'`,
+        "for i in 1 2; do npm test; done", "(npm test)", "python x.py $(ls)", "python x.py *.md", "timeout 5 npm test", "bash x.sh", "bash -c 'npm test'", "npm test &", "X=1; echo $X", "curl https://example.invalid",
+        "git add notes.md && git commit -m publish", `python -c '${"x=1;".repeat(600)}'`,
       ])("gives the answer of Allow mode to a text that hides a part: %s", async (command) => {
         await mkdir(join(project, "sub"));
         for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(true);
@@ -298,6 +299,110 @@ describe("work after reading a file", () => {
         "npx -c 'timeout 5 npm publish'", "(docker run x)", "git -C sub push origin main", "sudo -u root dropdb mydb", "psql -c 'drop table x'", "for i in 1; do cat ../x; done", "for i in 1; do cat .env; done",
       ])("refuses in such a text what a server, a container engine or an outside file would answer for: %s", async (command) => {
         for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each([
+        "bash <<'EOF'\ngit push\nEOF", "bash <<< 'npm publish'", "timeout 5 sh <<< 'git push'", "npm test | bash", "bash < x.sh", "{ bash; } <<< 'git push'", "eval git push", "source /dev/stdin <<< 'git push'", "trap 'git push' EXIT",
+        "case x in x) git push;; esac", "command git push",
+      ])("counts the commands of the text a shell is given, and refuses one Ave does not see: %s", async (command) => {
+        // Some of these forms the shell tool refuses before any permission question.
+        expect(await ran(command).catch(() => false)).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each([
+        "git -C 'a b' push", "git -c alias.p=push p", "git --config-env=alias.p=P p", "GIT_CONFIG_COUNT=1 git p", "git send-pack origin", "git unknown-word", "git submodule foreach 'git push'", "git rebase -x 'git push' main", "git bisect run git push",
+        "gh pr merge 1", "gh -R o/r pr close 1", "gh api repos/o/r/issues -f title=x", "gh api -X PATCH repos/o/r", "gh alias-of-mine", "az vm delete -n x", "aws ec2 run-instances", "aws s3 cp a s3://b", "kubectl apply -f x.yml", "helm upgrade a b",
+        "terraform apply", "gcloud compute instances create x", "timeout 5 gh release create v1", "ssh host ls",
+      ])("refuses what changes a server, and what may stand for such a command: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.each([
+        "gh pr merge 1", "gh release create v1", "gh secret set X -b y", "gh workflow run x", "ssh h rm x", "az group delete -n x -y", "gcloud compute instances delete x", "terraform apply -auto-approve",
+        "psql -c 'drop table x'", "psql mydb", "mariadb -e 'drop table x'", "mysqladmin drop db", "sqlcmd -Q 'drop table x'", "pg_restore -d mydb x.dump", "mongorestore x",
+        "pulumi up -y", "pulumi destroy -y", "terragrunt destroy", "cdk deploy", "sam deploy", "serverless deploy", "eksctl delete cluster x", "doctl compute droplet delete 1", "oc delete pod x",
+        "ansible all -m ping", "ansible-playbook x.yml", "argocd app delete x", "vault kv delete x", "bq rm x", "mosh h",
+        "vercel", "vercel --prod", "netlify deploy --prod", "firebase deploy", "wrangler deploy", "fly deploy", "flyctl deploy",
+        "npm dist-tag add x@1 latest", "npm --silent dist-tag rm x latest", "npm deprecate x y", "npm access public", "npm owner add a b", "yarn npm tag add x@1 latest", "mvn deploy", "mvn -q clean deploy",
+        "hf upload a b", "oras push a", "crane push a b", "gh-pages -d dist", "semantic-release",
+      ])("refuses a known program that changes a server: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.each(["gh pr merge 1", "gh-pages -d dist", "semantic-release", "vercel --prod", "netlify deploy --prod", "netlify-cli deploy", "firebase deploy", "firebase-tools@13 deploy", "wrangler deploy", "fly deploy", "aws-cdk deploy"])("refuses it behind each package runner: %s", async (program) => {
+        for (const runner of ["npx", "npx -y", "pnpm dlx", "bunx", "yarn dlx", "npm exec --"]) expect(await ran(`${runner} ${program}`), runner).toBe(false);
+      });
+
+      it.each([
+        "vercel dev", "npx vercel dev", "netlify dev", "npx wrangler dev", "pulumi preview", "cdk synth", "npx cdk diff", "terragrunt plan", "sam build", "npm dist-tag ls", "npm owner ls x", "npm access list packages",
+        "npm install", "npm --prefix sub test", "npm run deprecate", "pnpm build", "mvn -q package", "hf download a", "argocd app list", "vault status", "gh pr view 1", "gh pr create --help",
+        "npm test", "node x.js",
+      ])("still runs what only reads there or works here: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        expect(await ran(command)).toBe(true);
+      });
+
+      it("keeps the local emulators apart from a deployment", () => {
+        expect(changesServer(["firebase", "emulators:start"])).toBe(false);
+        expect(changesServer(["firebase", "deploy"])).toBe(true);
+      });
+
+      it.runIf(shell === "bash").each(["git -c core.pager=cat log", "git -c diff.renames=true diff", "git lfs pull"])("still runs local Git work: %s", async (command) => {
+        expect(await ran(command)).toBe(true);
+      });
+
+      it.each(["git -c core.pager=x.sh log", "git -c diff.external=x.sh diff", "git -c diff.renames.command=x.sh diff", "git lfs push origin main", "gh pr merge 1 --body --help"])("does not take for harmless: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "powershell").each([
+        "& gh pr merge 1", "& 'gh' pr merge 1", "gh.exe pr merge 1", "& .\\gh.exe pr merge 1", "GH pr merge 1", "gh.cmd pr merge 1", "& 'C:\\Program Files\\GitHub CLI\\gh.exe' pr merge 1", "npm test; gh pr merge 1", "npm test | gh pr merge 1", "npx.cmd gh pr merge 1",
+        "git -c alias.p=push p", "git unknown-word", "git submodule foreach 'git push'",
+      ])("applies the server-program check to PowerShell as well: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "powershell").each([
+        "Set-Content -Path a.txt -Value x", "Get-ChildItem", "Get-ChildItem | Select-Object -First 2", "Get-Content notes.md | node -", "npm test | Select-String fail", "npm test; node x.js",
+      ])("still runs ordinary project work in PowerShell: %s", async (command) => {
+        expect(await ran(command)).toBe(true);
+      });
+
+      it("writes over a project file after a page and a file read, and refuses a protected or outside one", async () => {
+        const outside = await mkdtemp(join(tmpdir(), "ave-over-"));
+        onTestFinished(() => rm(outside, { recursive: true, force: true }));
+        await symlink(outside, join(project, "linked"), "junction");
+        await writeFile(join(outside, "a.txt"), "x");
+        await writeFile(join(project, "a.txt"), "x");
+        const writes = shell === "bash"
+          ? [(to: string) => `echo x > ${to}`, (to: string) => `cp notes.md ${to}`, (to: string) => `sed -i s/a/b/ ${to}`]
+          : [(to: string) => `Set-Content -Path ${to} -Value x`, (to: string) => `Copy-Item notes.md ${to} -Force`];
+        const before = [call("web_fetch"), READ];
+        for (const write of writes) {
+          expect(await ran(write("a.txt"), { before }), write("a.txt")).toBe(true);
+          for (const to of [".git/hooks/pre-commit", ".mcp.json", ".agents/x", "../a.txt", "linked/a.txt"]) expect(await ran(write(to), { before }), write(to)).toBe(false);
+        }
+      });
+
+      it.runIf(shell === "bash").each([
+        "bash <<'EOF'\nnpm test\nEOF", "bash <<< 'npm test'", "sh -s <<< 'npm test'", "bash -e x.sh", "bash -euo pipefail x.sh", "git -C sub status", "git -c user.name=a -c user.email=a@example.invalid commit -m x", "git -c color.ui=false log",
+        "git fetch", "git stash list", "git --version", "command -v gh git", "gh pr view 1", "gh -R o/r pr list", "gh api repos/o/r", "az vm list -o table", "aws s3 ls", "aws ec2 describe-instances", "kubectl -n x get pods",
+        "terraform plan", "gh --version", "rm -rf sub", "git clean -fd",
+      ])("still runs: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        expect(await ran(command)).toBe(true);
+      });
+
+      it.runIf(shell === "bash").each([
+        "rm -rf sub", "rm x.py", "rmdir sub", "git clean -fd", "truncate -s 0 x.py", "chmod -R u+w sub", "(rm -rf sub)", "timeout 5 rm x.py", "bash -c 'rm x.py'", "bash <<< 'rm x.py'", "for i in 1; do rm x.py; done", "npm test && rm -rf sub",
+      ])("refuses a deletion written in the command after a page and a file read, not before: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        for (const before of [[], [call("web_fetch")], [READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(true);
+        expect(await ran(command, { before: [call("web_fetch"), READ] })).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each(["npx -c 'cat .env'", "npm exec -c 'cat .env'", "bash -c 'cat .env'", "bash <<< 'cat .env'", "npx -c 'echo x > .git/hooks/x'"])("refuses a secret or protected file named in handed-on text: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
       });
 
       it.each([
@@ -321,7 +426,7 @@ describe("work after reading a file", () => {
         for (const rule of ["deny", "ask"] as const) expect(await ran(command, { rule }), rule).toBe(false);
       });
 
-      it.runIf(shell === "bash").each(["bash x.sh", "timeout 5 make 'a b'", "python -c 'run()'", "git add notes.md && git commit -m 'a b'"])("runs a command without such text beside a rule: %s", async (command) => {
+      it.runIf(shell === "bash").each(["bash x.sh", "bash -e x.sh", "bash -euo pipefail x.sh", "timeout 5 make 'a b'", "python -c 'run()'", "git add notes.md && git commit -m 'a b'"])("runs a command without such text beside a rule: %s", async (command) => {
         for (const rule of ["deny", "ask"] as const) expect(await ran(command, { rule }), rule).toBe(true);
       });
 
@@ -343,6 +448,51 @@ describe("work after reading a file", () => {
         vi.mocked(sandboxCapability.getHostShellExecutionPlan).mockImplementation(() =>
           buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } }));
         expect(await ran("npm test")).toBe(false);
+      });
+    });
+
+    // Owner decision 2026-12-31: "허용 모드에서도 웹이나 확장, 다른 에이전트의 내용을 읽은 뒤 격리된 프로젝트 작업은 기본 모드와 같게 묻지 않는다."
+    describe("in Allow mode after content from outside", () => {
+      const cards = async (mode: "strict" | "allow", before: readonly StreamEvent[][], command: string, { options = userKeyboardTurn(), rule, background, overrides }: {
+        options?: RunTurnOptions; rule?: "deny" | "ask"; background?: true; overrides?: Record<string, unknown> } = {}) => {
+        requestAndWait.mockClear();
+        floors.length = 0;
+        const loop = makeLoop([...before, call(shell, { command, ...(background ? { run_in_background: true } : {}) }), END], overrides);
+        loop.deps.permissionManager?.setMode(mode);
+        if (rule) loop.deps.permissionManager?.setRules([withCurrentShellRuleVersion({ pattern: `${shell === "bash" ? "Bash" : "PowerShell"}(npm test)`, action: rule })]);
+        loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
+        await turn(loop, "run it", options);
+        return requestAndWait.mock.calls.length > 0 ? "card" : floors.length > 0 ? "runs" : "refused";
+      };
+      const MIXED = [call("web_fetch"), READ];
+
+      it.each(["web_fetch", "mcp_lookup", "plugin_lookup", "agent_spawn"])("runs isolated project work without a card after a file read and %s", async (source) => {
+        for (const before of [[READ, call(source)], [call(source), READ]]) {
+          expect(await cards("allow", before, "npm test")).toBe("runs");
+          expect(floors).toEqual(["other-principal"]);
+        }
+      });
+
+      it.each(["npm test", "python x.py", "node -e 'run()'", "python3 -c 'run()'", ...shell === "bash" ? ["mv x.py y.py", "cp x.py y.py", "cd . && npm test"] : []])("runs what Default runs there: %s", async (command) => {
+        for (const mode of ["strict", "allow"] as const) expect(await cards(mode, MIXED, command), mode).toBe("runs");
+      });
+
+      it.each([
+        "node ../x.js", "node .env", "node .git/config", "mkdir out", "npm publish", "docker build .", "git push origin main", "terraform destroy -auto-approve",
+        ...shell === "bash" ? ["rm -rf sub", "echo x > out.txt", "mv x.py ../y.py", "mv *.py sub", "npm test && mkdir out", "npm test > out.txt", "for i in 1; do npm test; done", "bash x.sh"] : [],
+      ])("keeps the card that Default gives there: %s", async (command) => {
+        for (const mode of ["strict", "allow"] as const) expect(await cards(mode, MIXED, command), mode).toBe("card");
+      });
+
+      it("keeps rules, background starts, other principals, a missing person and a missing isolation as they are", async () => {
+        expect(await cards("allow", MIXED, "npm test", { rule: "deny" })).toBe("refused");
+        expect(await cards("allow", MIXED, "npm test", { rule: "ask" })).toBe("card");
+        expect(await cards("allow", MIXED, "npm test", { background: true })).toBe("card");
+        expect(await cards("allow", MIXED, "npm test", { options: { inputOrigin: "agent-message" } })).toBe("card");
+        expect(await cards("allow", MIXED, "npm test", { overrides: { approvalSurface: "unavailable" } })).toBe("refused");
+        vi.mocked(sandboxCapability.getHostShellExecutionPlan).mockImplementation(() =>
+          buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } }));
+        expect(await cards("allow", MIXED, "npm test")).toBe("card");
       });
     });
 
@@ -549,12 +699,15 @@ describe("work after reading a file", () => {
       }
     });
 
-    it("deletes through a patch only what can be restored", async () => {
+    it("deletes through a patch only what can be restored, and nothing after a page and a file", async () => {
       const patch: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Delete File: notes.md\n*** End Patch" }];
-      expect(await ran(patch)).toBe(true);
+      const mixed: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Add File: out.md\n+new\n*** Delete File: notes.md\n*** End Patch" }];
+      const moved: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Update File: notes.md\n*** Move to: out.md\n@@\n-read me\n+changed\n*** End Patch" }];
+      expect(await ran(patch, { before: [READ] })).toBe(true);
+      for (const before of [[WEB, READ], [READ, WEB]]) for (const tool of [patch, mixed, moved, ["delete_file", { path: "notes.md" }]] as const) expect(await ran(tool, { before }), tool[0]).toBe(false);
       const available = vi.spyOn(codeCheckpoints, "isCodeCheckpointAvailable").mockResolvedValue(false);
       onTestFinished(() => available.mockRestore());
-      for (const tool of [patch, inside(".")[4]]) expect(await ran(tool), tool[0]).toBe(false);
+      expect(await ran(inside(".")[4])).toBe(false);
     });
 
     const refused: readonly Call[] = [
