@@ -198,8 +198,10 @@ function grantRename(claim: Int32Array, deadline: number, signal: AbortSignal, a
 /** A core-owned stage may be created only after a fresh check in the queue.
  * Recheck the same grant at publication, then accept only a matching receipt. */
 export async function commitWindowsCoreReplacement(owner: WindowsQueryCore, message: string, claim: Int32Array,
-  deadline: number, assertCurrent: () => void, signal: AbortSignal, transcript?: string, receipt?: (text: string) => void): Promise<void> {
+  limit: number | (() => number), assertCurrent: () => void, signal: AbortSignal, transcript?: string, receipt?: (text: string) => void): Promise<void> {
   let active = true;
+  let deadline = typeof limit === "number" ? limit : Infinity;
+  const begin = typeof limit === "number" ? limit : () => deadline = limit();
   const beforePrepare = () => {
     if (!active) refused();
     assertCurrent();
@@ -217,7 +219,7 @@ export async function commitWindowsCoreReplacement(owner: WindowsQueryCore, mess
     const result = await owner.replaceConfiguration(message, () => {
       if (!active) refused();
       grantRename(claim, deadline, signal, assertCurrent);
-    }, signal, deadline, beforePrepare, transcript, accept);
+    }, signal, begin, beforePrepare, transcript, accept);
     // A granted append can never be retried, including on a lock-like error.
     if (receipt && (result !== "C" || !acknowledged)) refused();
     settleRename(claim, result);

@@ -8,7 +8,11 @@ use ave_windows_effects::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, ErrorKind::InvalidData};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, SyncSender},
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -86,9 +90,42 @@ impl Pending {
     }
 }
 
+// Comparing a journal reads the whole transcript. The handle it holds would
+// refuse a save, so the next writer stops the comparison first.
+struct Settlement {
+    transaction: String,
+    stop: Arc<AtomicBool>,
+    worker: JoinHandle<bool>,
+}
+
+impl Settlement {
+    fn start(
+        transaction: &str,
+        settle: impl FnOnce(&dyn Fn() -> bool) -> bool + Send + 'static,
+        until: Instant,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let worker = thread::Builder::new()
+            .name("journal".into())
+            .spawn(move || settle(&|| !flag.load(Ordering::Relaxed) && Instant::now() < until))?;
+        Ok(Self {
+            transaction: transaction.to_owned(),
+            stop,
+            worker,
+        })
+    }
+
+    fn end(self) -> bool {
+        self.stop.store(true, Ordering::Relaxed);
+        self.worker.join().unwrap_or(false)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Configuration {
     pending: Option<Pending>,
+    settlement: Option<Settlement>,
 }
 
 impl Drop for Configuration {
@@ -110,6 +147,7 @@ impl Configuration {
     }
 
     pub(crate) fn cancel(&mut self) -> io::Result<()> {
+        self.settlement.take().map(Settlement::end);
         if let Some(pending) = self.pending.take() {
             pending.finish(false)?;
         }
@@ -196,13 +234,38 @@ impl Configuration {
         {
             self.cancel()?;
         }
+        // The same settlement asks for its answer. Anything else ends it.
+        if !matches!(&request, Request::SettleJournal { .. })
+            || self
+                .settlement
+                .as_ref()
+                .is_some_and(|s| s.transaction != transaction)
+        {
+            self.settlement.take().map(Settlement::end);
+        }
         match request {
             Request::SettleJournal { message, .. } if self.pending.is_none() => {
-                Ok(reply(if crate::journal::settle(root, &message) {
-                    "retired"
-                } else {
-                    "retained"
-                }))
+                if self.settlement.is_none() {
+                    let home = root.to_owned();
+                    self.settlement = Some(Settlement::start(
+                        &transaction,
+                        move |live| crate::journal::settle(&home, &message, live),
+                        Instant::now() + Duration::from_millis(ms),
+                    )?);
+                }
+                let answer = Instant::now() + Duration::from_millis(10);
+                while self
+                    .settlement
+                    .as_ref()
+                    .is_some_and(|s| !s.worker.is_finished())
+                {
+                    if Instant::now() >= answer {
+                        return Ok(reply("settling"));
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+                let retired = self.settlement.take().is_some_and(Settlement::end);
+                Ok(reply(if retired { "retired" } else { "retained" }))
             }
             Request::TranscriptPart { message, .. } => {
                 if let Some(upload) = self
@@ -251,6 +314,9 @@ impl Configuration {
             Request::Prepare { message, .. } | Request::PrepareUpload { message, .. }
                 if self.pending.is_none() =>
             {
+                if message.starts_with("active-v1\n") && !valid_active_document(&message) {
+                    return Ok(reply("refused"));
+                }
                 if message.starts_with("permissions-v1\n") && !valid_permissions_document(&message)
                 {
                     return Ok(reply("refused"));
@@ -265,10 +331,16 @@ impl Configuration {
                 if append && !valid_append(&message) {
                     return Ok(reply("refused"));
                 }
+                let artifact = message.starts_with("tool-result-v1\n");
+                if artifact && !binary {
+                    return Ok(reply("refused"));
+                }
                 let journal = message.starts_with("journal-stream-v1\n");
                 let append_stream = message.starts_with("append-stream-v1\n");
-                let streaming =
-                    journal || append_stream || message.starts_with("session-stream-v1\n");
+                let streaming = artifact
+                    || journal
+                    || append_stream
+                    || message.starts_with("session-stream-v1\n");
                 if binary && !streaming {
                     return Ok(reply("refused"));
                 }
@@ -293,6 +365,21 @@ impl Configuration {
                                         .is_ok()
                                     && Instant::now() < until
                             };
+                            if artifact {
+                                return (
+                                    upload::artifact(&home, &message, input, until, authorize)
+                                        .unwrap_or(b'X'),
+                                    None,
+                                );
+                            }
+                            if message.starts_with("archive-v1\n") {
+                                return match ave_windows_effects::archive_session(
+                                    &home, &message, until, authorize,
+                                ) {
+                                    Some(receipt) => (b'C', Some(receipt.to_owned())),
+                                    None => (b'X', None),
+                                };
+                            }
                             if append || append_stream {
                                 let output = if append_stream {
                                     ave_windows_effects::append_session_stream(
@@ -376,6 +463,37 @@ fn valid_permissions_document(message: &str) -> bool {
         && super::protocol::object::<&serde_json::value::RawValue>(body).is_ok()
 }
 
+fn valid_active_document(message: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Active {
+        main_active_mode: String,
+        main_active_session_id: Value,
+        updated_at: String,
+    }
+    let Some(body) = message.splitn(8, '\n').nth(7) else {
+        return false;
+    };
+    if body.len() > 1024 * 1024 {
+        return false;
+    }
+    let Ok(state) = super::protocol::object::<Active>(body) else {
+        return false;
+    };
+    !state.updated_at.contains('\0')
+        && match state.main_active_mode.as_str() {
+            "fresh" => state.main_active_session_id.is_null(),
+            "resume" => {
+                state.main_active_session_id.is_null()
+                    || state
+                        .main_active_session_id
+                        .as_str()
+                        .is_some_and(ave_windows_effects::valid_session_id)
+            }
+            _ => false,
+        }
+}
+
 fn valid_append(message: &str) -> bool {
     let Some(body) = message.splitn(10, '\n').nth(9) else {
         return false;
@@ -423,11 +541,29 @@ mod tests {
                 worker,
                 upload: None,
             }),
+            settlement: None,
         }
     }
 
     fn command(operation: &str, digit: &str) -> String {
         json!({"operation":operation,"deadlineMs":500,"transaction":digit.repeat(32)}).to_string()
+    }
+
+    #[test]
+    fn active_session_requires_a_single_safe_state() {
+        let valid = |mode, id| {
+            let body = json!({"mainActiveMode":mode,"mainActiveSessionId":id,"updatedAt":"now"});
+            valid_active_document(&format!("active-v1\ns\nr\nd\n\n1\nh\n{body}"))
+        };
+        let session = json!("5a660e57-0000-4000-8000-000000000001");
+        assert!(valid("fresh", Value::Null));
+        assert!(valid("resume", Value::Null));
+        assert!(valid("resume", session.clone()));
+        assert!(!valid("fresh", session));
+        assert!(!valid("unknown", Value::Null));
+        assert!(!valid("resume", json!("../outside")));
+        assert!(!valid("resume", json!(false)));
+        assert!(!valid_active_document("active-v1\ns\nr\nd\n\n1\nh\n{}"));
     }
 
     #[test]
@@ -494,5 +630,38 @@ mod tests {
                 "refused"
             );
         }
+    }
+
+    #[test]
+    fn a_long_journal_comparison_never_holds_up_the_next_request() {
+        let id = "a".repeat(32);
+        let started = Instant::now();
+        let mut configuration = Configuration {
+            pending: None,
+            settlement: Some(
+                Settlement::start(
+                    &id,
+                    |live| {
+                        while live() {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        true
+                    },
+                    started + Duration::from_secs(60),
+                )
+                .unwrap(),
+            ),
+        };
+        let mut ask = |operation: &str, id: &str, more: &str| {
+            let text = format!(
+                r#"{{"operation":"{operation}","transaction":"{id}","deadlineMs":60000{more}}}"#
+            );
+            configuration.request("", &text).unwrap()["status"].clone()
+        };
+        assert_eq!(ask("settleJournal", &id, r#","message":"""#), "settling");
+        assert_eq!(ask("cancel", &"b".repeat(32), ""), "refused");
+        // The first comparison is gone. This one finds nothing to retire.
+        assert_eq!(ask("settleJournal", &id, r#","message":"""#), "retained");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

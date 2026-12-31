@@ -149,6 +149,7 @@ export function createApprovalGateEgressRequester(
         port,
         scopes: forced ? ["once"] : [...request.scopes],
         network: request.network,
+        ...(request.byName ? { mayBeUnchecked: true as const } : {}),
         rule: directAsk ? null : exactNetworkRule(host, port),
         ...(!forced && request.scopes.includes("project") && request.workspaceRoot !== undefined ? { projectCwd: request.workspaceRoot } : {}),
       },
@@ -184,7 +185,8 @@ export function createApprovalGateEgressRequester(
       }
       const { refusal } = await saveStandingAnswerRule(card, decision);
       if (refusal !== undefined) return { allow: false, reason: refusal };
-      return { allow: true, scope: decision.egressScope, ...(forced ? { oneConnection: true as const } : {}) };
+      return { allow: true, scope: decision.egressScope, ...(forced ? { oneConnection: true as const } : {}),
+        ...(request.byName && decision.egressScope === "once" ? { coversUnchecked: true as const } : {}) };
     }
     if (outcome === "expired") return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.timeout, settledRefusal: true };
     if (outcome === "cancelled") {

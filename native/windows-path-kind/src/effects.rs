@@ -16,9 +16,15 @@ mod security;
 #[allow(dead_code)]
 mod windows;
 pub use home::append::{append_session, append_session_stream};
+pub use home::archive::archive_session;
+pub use home::artifact::publish_tool_result;
 
 pub use home::boot::recover_configuration_marker;
 pub use home::configuration::commit_configuration;
 pub use home::journal::settle_journal;
 pub use home::profile::{ProfilePin, SearchIndexPin};
+pub use home::search_index::SearchStage;
+pub fn valid_session_id(id: &str) -> bool {
+    home::replace::valid_session_id(id)
+}
 pub use home::replace::{replace_configuration, replace_session_stream};

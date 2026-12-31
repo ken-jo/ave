@@ -215,7 +215,7 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 // Keep in sync with src/shared/session-id.ts. The suffix is added here,
 // never supplied as a Windows path component by the host.
-pub(super) fn valid_session_id(id: &str) -> bool {
+pub(crate) fn valid_session_id(id: &str) -> bool {
     if id.len() + ".jsonl".len() > 255 {
         return false;
     }
@@ -306,17 +306,106 @@ enum Source<'a> {
     Stream(u64),
 }
 
+// A touch never opens an existing transcript for data writes. The owner
+// pins the exact entry through the grant, or creates a new, empty file
+// exclusively after approval. There is no replace-on-collision fallback.
+fn touch(home: &str, message: &str, grant: impl FnOnce() -> bool) -> Result<u8> {
+    const WRITE_ATTRIBUTES: u32 = 0x100;
+    require(message.len() <= 2048)?;
+    let fields: [&str; 7] = message
+        .split('\n')
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| REFUSED)?;
+    let [_, sid, root_stamp, sessions_stamp, id, expected, operation] = fields;
+    require(valid_session_id(id) && matches!(operation, "bump" | "ensure"))?;
+    let (path, user) = home_and_user(Some(home), home, sid)?;
+    let chain = admission::pin_existing(&path, &user)?;
+    let root = chain.home();
+    let creation = Creation::new(&user.sid)?;
+    let sessions = open_directory(&creation, root, "sessions", false)?;
+    let verify = || {
+        chain.verify()?;
+        verify_sessions(root, root_stamp, &sessions, sessions_stamp, &user)
+    };
+    let leaf = ascii(&format!("{id}.jsonl"));
+    let open = |disposition, access| {
+        creation.relative(
+            &HomeOpen {
+                // READ_DATA participates in share checks. Attribute-only access
+                // would let another process rename the document mid-grant.
+                access: READ_ONLY | access,
+                share: SHARE_READ,
+                disposition,
+                directory: false,
+                no_reparse: true,
+            },
+            &sessions,
+            &leaf,
+            true,
+            REFUSED,
+        )
+    };
+    let parent = verify()?;
+    let bump = operation == "bump";
+    let target = open(OPEN, if bump { WRITE_ATTRIBUTES } else { 0 })?;
+    if let Some(target) = target {
+        let check = |acl: &RawAcl| -> Result<()> {
+            regular(&target)?;
+            private_acl(read_descriptor(&target)?.1, &user, Some((acl, false)))?;
+            require(stamp(&target)? == expected)
+        };
+        check(&parent)?;
+        require(grant())?;
+        check(&verify()?)?;
+        if bump {
+            let now = std::time::SystemTime::now();
+            let times = std::fs::FileTimes::new()
+                .set_accessed(now)
+                .set_modified(now);
+            borrowed_file(&target)
+                .set_times(times)
+                .map_err(|_| REFUSED)?;
+        }
+    } else {
+        require(expected.is_empty() && grant())?;
+        verify()?;
+        let target = open(CREATE, WRITE_DATA)?.ok_or(REFUSED)?;
+        regular(&target)?;
+        private_acl(read_descriptor(&target)?.1, &user, None)?;
+        flush(target.raw()).map_err(Error::system(REFUSED))?;
+    }
+    Ok(b'C')
+}
+
 fn replace(
     home_hex: Option<&str>,
     message: &str,
     chunks: Option<&mut dyn Iterator<Item = Vec<u8>>>,
     grant: impl FnOnce() -> bool,
 ) -> Result<u8> {
+    if message.starts_with("checkpoint-publish-v1\n") {
+        require(chunks.is_none())?;
+        return super::archive_publish::publish(home_hex.ok_or(REFUSED)?, message, grant);
+    }
+    if message.starts_with("session-delete-v1\n") {
+        require(chunks.is_none())?;
+        return super::session_delete::retire_session(home_hex.ok_or(REFUSED)?, message, grant);
+    }
+    if message.starts_with("checkpoint-retire-v1\n") {
+        require(chunks.is_none())?;
+        return super::checkpoint_retirement::retire(home_hex.ok_or(REFUSED)?, message, grant);
+    }
+    if message.starts_with("touch-v1\n") {
+        require(chunks.is_none())?;
+        return touch(home_hex.ok_or(REFUSED)?, message, grant);
+    }
+    let active = message.starts_with("active-v1\n");
     let streamed_journal = message.starts_with("journal-stream-v1\n");
     let stream = streamed_journal || message.starts_with("session-stream-v1\n");
     require(stream == chunks.is_some())?;
     let journal = streamed_journal || message.starts_with("journal-v1\n");
-    let session = stream || message.starts_with("session-v1\n") || journal;
+    let session = stream || message.starts_with("session-v1\n") || journal || active;
     let mut journal_proof = None;
     let session_name;
     let (
@@ -336,6 +425,8 @@ fn replace(
         let home = home_hex.ok_or(REFUSED)?;
         let count = if journal {
             10
+        } else if active {
+            8
         } else if session {
             9
         } else {
@@ -344,7 +435,9 @@ fn replace(
         let mut fields = message.splitn(count, '\n').skip(1);
         let mut next = || fields.next().ok_or(REFUSED);
         let (sid, root) = (next()?, next()?);
-        let (directory, name) = if session {
+        let (directory, name) = if active {
+            (next()?, ".active-session.json")
+        } else if session {
             let (sessions, id) = (next()?, next()?);
             require(valid_session_id(id))?;
             if journal {
@@ -371,7 +464,7 @@ fn replace(
         } else {
             let body = next()?;
             validate_body(message, body, length, hash)?;
-            require(if session && !journal {
+            require(if session && !journal && !active {
                 body.ends_with('\n')
             } else {
                 body.trim().starts_with('{') && body.trim().ends_with('}')
@@ -451,7 +544,7 @@ fn replace(
         .as_ref()
         .map_or(boundary, |folder| &folder.handle);
     let (target_stamp, archive) = match target_stamp.split_once('@') {
-        Some((stamp, number)) if session && !journal && !stamp.is_empty() => (
+        Some((stamp, number)) if session && !journal && !active && !stamp.is_empty() => (
             stamp,
             Some(ArchivePair::pin(directory, name, number, &creation)?),
         ),

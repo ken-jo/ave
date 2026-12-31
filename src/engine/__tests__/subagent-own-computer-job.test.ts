@@ -17,6 +17,10 @@ import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { CopyPathTool, GlobFilesTool, GrepFilesTool, ListFilesTool, ReadDocumentTool, ReadFileTool, ViewImageTool, WriteFileTool } from "../../tools/file-tools.js";
+import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
+import * as sandboxCapability from "../../permissions/sandbox-capability.js";
+import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
+import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import type { StreamEvent } from "../llm/types.js";
 import { SubAgentRunner } from "../subagent-runner.js";
@@ -35,7 +39,8 @@ afterEach(async () => {
 });
 
 /** One call of a tool that always needs an answer in the default mode, on a computer set to `mode`. */
-async function runJob({ mode, window, current = () => true, onCard }: {
+async function runJob({ mode, window, current = () => true, onCard, calls = [["web_fetch", {}]] }: {
+  calls?: readonly (readonly [name: string, input: Record<string, unknown>])[];
   mode: "strict" | "auto" | "allow"; window: boolean; current?: () => boolean; onCard?: (gate: ApprovalGate, contents: ReturnType<typeof makeMockWebContents>) => void;
 }) {
   const called = vi.fn(async () => ({ output: "sent", isError: false }));
@@ -43,6 +48,7 @@ async function runJob({ mode, window, current = () => true, onCard }: {
   for (const name of ["web_fetch", ...NOT_OFFERED]) {
     registry.register(createDynamicTool({ name, description: name, source: "builtin", category: "network", jsonSchema: { type: "object", properties: {} }, isReadOnly: () => false, execute: called }));
   }
+  for (const tool of [new BashTool(), new PowerShellTool(), new ReadFileTool()]) registry.register(tool);
   const contents = makeMockWebContents();
   const surface = testSurface(contents);
   updateApprovalSurface({ kind: "surface/focused", surface: window ? surface : null });
@@ -51,7 +57,7 @@ async function runJob({ mode, window, current = () => true, onCard }: {
   manager.setMode(mode);
   const offered: string[][] = [];
   const turns: StreamEvent[][] = [
-    [{ type: "tool_call", id: "call", name: "web_fetch", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
+    ...calls.map(([name, input], index): StreamEvent[] => [{ type: "tool_call", id: `call-${index}`, name, input }, { type: "message_complete", stopReason: "tool_use" }]),
     [{ type: "text_delta", text: "Finished" }, { type: "message_complete", stopReason: "end_turn" }],
   ];
   patchLoopProvider({ vendor: "openai", async *streamTurn({ tools }) { offered.push((tools ?? []).map(({ name }) => name)); yield* turns[offered.length - 1] ?? []; } });
@@ -296,3 +302,29 @@ it("takes the instructions of its folder only, though a repository lies around i
   for (const text of ["INSIDE rules", "INSIDE import", "INSIDE june", "INSIDE deeper"]) expect(sent[1]).toContain(text);
   expect(sent.join()).not.toContain("OUTSIDE");
 });
+
+it.each(["bash", "powershell"] as const)("runs isolated project programs of a job in %s, and asks or refuses every other command as before", async (shell) => {
+  vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() =>
+    buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }));
+  let ran = 0;
+  for (const tool of [BashTool, PowerShellTool]) vi.spyOn(tool.prototype, "execute").mockImplementation(async () => { ran += 1; return { output: "ok", isError: false }; });
+  writeFileSync(join(dir, "notes.md"), "read me");
+  const job = async (window: boolean, command: string, read = false) => {
+    ran = 0;
+    const { cards, refused } = await runJob({
+      mode: "allow", window, calls: [...(read ? [["read_file", { path: "notes.md" }] as const] : []), [shell, { command }]],
+      ...(window && { onCard: (gate: ApprovalGate, contents: ReturnType<typeof makeMockWebContents>) => {
+        const [card] = sentApprovalCards<ApprovalRequest>(contents);
+        if (card) gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(contents));
+      } }),
+    });
+    return { cards: cards.length, refused: refused.length > 0, ran };
+  };
+  for (const window of [true, false]) {
+    for (const read of [false, true]) expect(await job(window, "npm test", read), `${window} ${read}`).toEqual({ cards: 0, refused: false, ran: 1 });
+    expect(await job(window, "node ../x.js"), `${window}`).toMatchObject({ refused: true, ran: 0 });
+    for (const command of ["node .git/config.js", "node .env", "node -e 'run()'", "git clean -fd", "curl https://example.invalid", "kubectl delete ns prod", "npm test; dropdb mydb", "npx dropdb mydb", "uvx terraform destroy"]) {
+      expect(await job(window, command), `${window} ${command}`).toMatchObject({ cards: window ? 1 : 0, ran: 0 });
+    }
+  }
+}, 120_000);

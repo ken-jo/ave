@@ -1,8 +1,10 @@
 import { closeSync, fstatSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { openNonblockingReadOnlyFileSync, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
+import { openNonblockingReadOnlyFileSync } from "../shared/ave-home-authority.js";
+import { type ArchiveMarkerWriter, writeArchiveMarker } from "../shared/ave-home-configuration-access.js";
 import { isRecord } from "../shared/is-record.js";
+import { parseStrictJson } from "../shared/strict-json.js";
 import { mergeScheduleRunRecords, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { regularTranscript } from "./large-session-resume.js";
 import { type ArchivedHistory, historyRevision } from "./session-history-page.js";
@@ -21,20 +23,21 @@ function seal(compactNum: number, archive: ArchivedHistory, start: number, row: 
   return sha256Hex([compactNum, archive.source, archive.copy, archive.end, start, sha256Hex(row)].join(":"));
 }
 
-export function stageArchiveLink(path: string, compactNum: number, archive: ArchivedHistory,
-  first: unknown, schedules: ScheduleRunRecord[]) {
+export async function stageArchiveLink(path: string, compactNum: number, archive: ArchivedHistory,
+  first: unknown, schedules: ScheduleRunRecord[], write?: ArchiveMarkerWriter) {
   let start = 0;
   for (const row of mergeScheduleRunRecords([first], schedules, record => record)) {
     if (row === first) break;
     start += Buffer.byteLength(JSON.stringify(row)) + 1;
   }
   const bytes = Buffer.from(`${JSON.stringify(first)}\n`);
-  const link = JSON.stringify({
+  const link = {
     compactNum, archive, start, length: bytes.length, seal: seal(compactNum, archive, start, bytes),
-  });
+  };
   // The transcript lock spans publication. Keep its retry budget but yield
   // the main thread while a Windows reader briefly holds the prior link.
-  return writeAveHomeAuthorityFileAsync(path, link);
+  await writeArchiveMarker(path, link, write);
+  return link;
 }
 
 function readRange(path: string, start: number, length: number) {
@@ -55,7 +58,7 @@ function readRange(path: string, start: number, length: number) {
 export function readLink(path: string, latest = 0) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size > 1024) return;
-  const link: unknown = JSON.parse(readRange(path, 0, stat.size).toString("utf8"));
+  const link = parseStrictJson(readRange(path, 0, stat.size), { maxBytes: 1024 });
   if (!isRecord(link)) return;
   const { compactNum, start, length } = link;
   const archive = parseArchivedHistory(link.archive);
@@ -67,13 +70,14 @@ export function readLink(path: string, latest = 0) {
 
 // Only a verified handoff can become a normal history link. Bind it to the
 // exact first row, including when a later turn has already appended messages.
-export async function finishArchiveLink(path: string, transcript: string, link: NonNullable<ReturnType<typeof readLink>>, copy: string) {
+export async function finishArchiveLink(path: string, transcript: string, link: NonNullable<ReturnType<typeof readLink>>, copy: string, write?: ArchiveMarkerWriter) {
   const { compactNum, start, length } = link;
   const row = readRange(transcript, start, length);
   if (link.seal !== seal(compactNum, link.archive, start, row)) throw new Error("Archive boundary changed");
   const archive = { ...link.archive, copy };
-  await writeAveHomeAuthorityFileAsync(path, JSON.stringify({ compactNum, archive, start, length, seal: seal(compactNum, archive, start, row) }));
-  return archive;
+  const marker = { compactNum, archive, start, length, seal: seal(compactNum, archive, start, row) };
+  await writeArchiveMarker(path, marker, write);
+  return marker;
 }
 
 export function pendingArchiveLink(root: string, sessionId: string, transcript: string, latest: number) {

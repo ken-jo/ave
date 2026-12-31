@@ -125,7 +125,7 @@ export type CoreWindowsConfigurationParams = CoreRequestParams & { readonly tran
 
 /** A committed append carries its new file stamp and length. Migration and recovery return their own data. */
 export type CoreWindowsConfigurationResult =
-  | { readonly transaction: string; readonly status: "uploading" | "retained" | "retired" | "ready" | "cancelled" | "refused" | "C" | "B" | "A" | "F" | "X" }
+  | { readonly transaction: string; readonly status: "uploading" | "settling" | "retained" | "retired" | "ready" | "cancelled" | "refused" | "C" | "B" | "A" | "F" | "X" }
   | { readonly transaction: string; readonly status: "migrated" | "recovered" | "C"; readonly output: string };
 
 export type CoreShutdownParams = CoreRequestParams;

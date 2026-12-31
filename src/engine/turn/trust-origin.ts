@@ -247,7 +247,7 @@ export class RunTrustCell {
     executeReplay: (use: ToolUseBlock, options: ReplayOptions) => Promise<ToolResult>,
   ): Promise<ToolResult> {
     // A script's calls may include pages and extensions, so what it reads is never "file reads only".
-    const { onlyFileReads: _onlyFileReads, floorFromFileReads: _floorFromFileReads, ...base } = options.permissionContext;
+    const { onlyFileReads: _onlyFileReads, readInPersonsTurn: _readInPersonsTurn, floorFromFileReads: _floorFromFileReads, ...base } = options.permissionContext;
     const trustOrigin = this.#current;
     const pending = executeReplay(use, {
       ...options,

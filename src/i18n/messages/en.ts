@@ -924,6 +924,8 @@ export const en = {
   "be_conversationLoop.notificationTurnEndTitle": "Response complete",
   "be_conversationLoop.notificationTurnFailedBody": "Open the conversation to see what happened.",
   "be_conversationLoop.notificationTurnFailedTitle": "Response failed",
+  "be_conversationLoop.notificationUnsavedBody": "Your latest messages are only in the open window. Copy what you need, then restart Ave.",
+  "be_conversationLoop.notificationUnsavedTitle": "This conversation is not being saved",
   "be_conversationLoop.llmProviderNotConfigured": "LLM provider is not configured. Please check the vendor and API key in settings.",
   "be_conversationLoop.rateLimitWaitKnown": " After approximately {seconds} seconds, sending the same request again",
   "be_conversationLoop.rateLimitWaitUnknown": " After a moment, sending the same request again",
@@ -2636,6 +2638,7 @@ export const en = {
   "egressApprovalCard.localWarningConversation": "This is this computer or a private network (local services, intranet hosts, routers). You can allow it for this conversation.",
   "egressApprovalCard.localWarningConnection": "This is this computer or a private network (local services, intranet hosts, routers). Allow once covers one connection.",
   "egressApprovalCard.localDestination": "This destination is on this computer or a private network.",
+  "egressApprovalCard.mayBeUnchecked": "If your network's proxy server looks up this name, Ave can't check where it leads. Allowing it once then covers this one connection only.",
   "egressApprovalCard.unverifiedWarning": "Your network's proxy server looks up this name, so Ave could not check where it leads.",
 
   // errorBoundary

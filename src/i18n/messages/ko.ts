@@ -926,6 +926,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_conversationLoop.notificationTurnEndTitle": "응답 완료",
   "be_conversationLoop.notificationTurnFailedBody": "대화를 열어 무슨 일이 있었는지 확인하세요.",
   "be_conversationLoop.notificationTurnFailedTitle": "응답 실패",
+  "be_conversationLoop.notificationUnsavedBody": "최근 메시지는 지금 열린 창에만 있습니다. 필요한 내용을 복사한 뒤 Ave를 다시 시작하세요.",
+  "be_conversationLoop.notificationUnsavedTitle": "이 대화가 저장되지 않고 있습니다",
   "be_conversationLoop.llmProviderNotConfigured": "LLM 프로바이더가 설정되지 않았습니다. 설정에서 벤더와 API 키를 확인해 주세요.",
   "be_conversationLoop.rateLimitWaitKnown": " 약 {seconds}초 후 같은 요청을 다시 보내면",
   "be_conversationLoop.rateLimitWaitUnknown": " 잠시 후 같은 요청을 다시 보내면",
@@ -2638,6 +2640,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "egressApprovalCard.localWarningConversation": "이 컴퓨터 또는 사설 네트워크(로컬 서비스, 내부망 호스트, 공유기)입니다. 이번 대화 동안 허용할 수 있습니다.",
   "egressApprovalCard.localWarningConnection": "이 컴퓨터 또는 사설 네트워크(로컬 서비스, 내부망 호스트, 공유기)입니다. 이번 한 번 허용은 연결 한 번에 적용됩니다.",
   "egressApprovalCard.localDestination": "이 컴퓨터 또는 사설 네트워크에 있는 연결 대상입니다.",
+  "egressApprovalCard.mayBeUnchecked": "네트워크의 프록시 서버가 이 이름을 직접 찾으면 Ave 가 연결 대상을 확인할 수 없습니다. 그때 이번 한 번 허용은 이 연결 하나에만 적용됩니다.",
   "egressApprovalCard.unverifiedWarning": "이 이름은 네트워크의 프록시 서버가 직접 찾기 때문에 Ave 가 연결 대상을 확인하지 못했습니다.",
 
   // errorBoundary

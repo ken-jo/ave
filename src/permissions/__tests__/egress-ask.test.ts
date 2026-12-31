@@ -95,7 +95,8 @@ const listener = (
 function bothPhases(raw: SandboxAskCallback) {
   return async (params: { host: string; port: number | undefined }, connection: Connection | undefined) => {
     if (connection === undefined) return raw(params, undefined);
-    const { addresses, resolution, ...who } = connection;
+    const { addresses, resolution, ...identity } = connection;
+    const who = { ...identity, connection: {} };
     const byName = await raw(params, { ...who, phase: "name" });
     if (byName !== true) return byName;
     return raw(params, { ...who, phase: "resolved", addresses, resolution });
@@ -460,6 +461,7 @@ describe("egress ask callback — shell calls", () => {
       destination: { host: "github.com", port: 443 },
       scopes: ["once", "session", "project", "always"],
       network: "public",
+      byName: true,
       abortSignal: undefined,
     }]);
     expect(audit.at(-1)).toMatchObject({
@@ -1379,6 +1381,103 @@ describe("egress ask callback — local, private and reserved destinations", () 
     expect(asked.map((request) => request.destination.host)).toEqual(["nas.example", "nas.example", "meta.example"]);
     expect(await grants.matchingScope({ token: SHELL_TOKEN, sessionId: "session-1", projectRoot: PROJECT, origin: "shell" as const }, { host: "meta.example", port: 80 }, matchingScopes))
       .toBeUndefined();
+  });
+
+  describe("one yes, once, for one connection whose address only the proxy can look up", () => {
+    const destination = { host: "only-proxy.example", port: 80 };
+    const yesOnce = async (request: EgressApprovalRequest): Promise<EgressApprovalAnswer> =>
+      ({ allow: true, scope: "once", ...(request.byName ? { coversUnchecked: true as const } : {}) });
+    const cards = () => asked.map((request) => request.network);
+
+    it("shows one card, leaves no grant, and asks again for the next connection and another port", async () => {
+      answer = yesOnce;
+      const ask = callback();
+      expect(await ask(destination, listener(SHELL_TOKEN, [], "upstream"))).toBe(true);
+      expect(cards()).toEqual(["public"]);
+      expect(asked[0]).toMatchObject({ byName: true });
+      expect(audit.map((row) => [row.decision, row.basis, row.scope])).toEqual([["allow", "prompt", "once"]]);
+      const subject = { token: SHELL_TOKEN, sessionId: "session-1", projectRoot: PROJECT, origin: "shell" as const };
+      for (const network of ["public", "unverified"] as const) expect(await grants.matchingScope(subject, { ...destination, network }, matchingScopes)).toBeUndefined();
+      expect(await ask(destination, listener(SHELL_TOKEN, [], "upstream"))).toBe(true);
+      expect(await ask({ ...destination, port: 443 }, listener(SHELL_TOKEN, [], "upstream"))).toBe(true);
+      expect(cards()).toEqual(["public", "public", "public"]);
+    });
+
+    it("lets only one of two connections that share the card go on unchecked", async () => {
+      let release: () => void = () => {};
+      answer = async (request) => { if (request.byName) await new Promise<void>((resolve) => { release = resolve; }); return yesOnce(request); };
+      const ask = callback();
+      const both = [ask(destination, listener(SHELL_TOKEN, [], "upstream")), ask(destination, listener(SHELL_TOKEN, [], "upstream"))];
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      release();
+      expect(await Promise.all(both)).toEqual([true, true]);
+      expect(cards()).toEqual(["public", "unverified"]);
+    });
+
+    it.each([["10.20.30.40", "pinned"], ["10.20.30.40", "upstream"], ["127.0.0.1", "upstream"]] as const)("does not let the yes pass %s (%s)", async (address, resolution) => {
+      answer = async (request) => request.byName ? yesOnce(request) : { allow: false, reason: "denied by the user" };
+      expect(await callback()(destination, listener(SHELL_TOKEN, [address], resolution))).toEqual({ allow: false, reason: "denied by the user" });
+      expect(cards()).toEqual(["public", "local"]);
+    });
+
+    it("refuses a link-local address after the yes without a card", async () => {
+      answer = yesOnce;
+      expect(await callback()(destination, listener(SHELL_TOKEN, ["169.254.169.254"], "upstream"))).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.reserved });
+      expect(cards()).toEqual(["public"]);
+    });
+
+    it("is not used by another connection when its own never came to the second look", async () => {
+      answer = yesOnce;
+      const raw = rawCallback();
+      const who = { attributionKey: SHELL_TOKEN, identity: "listener" as const };
+      expect(await raw(destination, { ...who, connection: {}, phase: "name" })).toBe(true);
+      expect(await raw(destination, { ...who, connection: {}, phase: "resolved", addresses: [], resolution: "upstream" })).toBe(true);
+      expect(cards()).toEqual(["public", "unverified"]);
+    });
+
+    it.each(["no", "a reviewer's allow", "this conversation"] as const)("keeps today's answer for %s", async (given) => {
+      answer = async (request) => given === "no" || !request.byName ? { allow: false, reason: "denied by the user" }
+        : given === "this conversation" ? { allow: true, scope: "session" } : { allow: true, scope: "once", oneConnection: true };
+      expect(await callback()(destination, listener(SHELL_TOKEN, [], "upstream"))).toEqual({ allow: false, reason: "denied by the user" });
+      expect(cards()).toEqual(given === "no" ? ["public"] : ["public", "unverified"]);
+    });
+  });
+
+  describe("an address of this computer that the user typed, beside a yes, once", () => {
+    const own = { host: "127.0.0.1", port: 3000 };
+    const who = { attributionKey: SHELL_TOKEN, identity: "listener" as const };
+    const typed = (...addresses: string[]) => grants.setTypedOwnAddresses("session-1", addresses);
+    const local = { addresses: ["127.0.0.1"], resolution: "pinned" as const };
+
+    it("leaves the yes to the connection that it was given for", async () => {
+      answer = async () => ({ allow: true, scope: "once", oneConnection: true });
+      const raw = rawCallback();
+      const waiting = { ...who, connection: {} };
+      expect(await raw(own, { ...waiting, phase: "name" })).toBe(true);
+      expect(asked).toHaveLength(1);
+      typed("127.0.0.1 3000");
+      expect(await bothPhases(raw)(own, listener(SHELL_TOKEN, local.addresses))).toBe(true);
+      typed();
+      answer = async () => ({ allow: false, reason: "denied by the user" });
+      expect(await raw(own, { ...waiting, ...local, phase: "resolved" })).toBe(true);
+      expect(asked).toHaveLength(1);
+      expect(await bothPhases(raw)(own, listener(SHELL_TOKEN, local.addresses))).toMatchObject({ allow: false });
+      expect(asked).toHaveLength(2);
+    });
+
+    it("opens nothing more after a yes for another connection, and does not lend itself to a name that leads there", async () => {
+      typed("127.0.0.1 3000");
+      answer = async (request) => request.byName ? { allow: true, scope: "once", coversUnchecked: true } : { allow: false, reason: "denied by the user" };
+      const ask = callback();
+      expect(await ask({ host: "only-proxy.example", port: 3000 }, listener(SHELL_TOKEN, [], "upstream"))).toBe(true);
+      expect(await ask(own, listener(SHELL_TOKEN, local.addresses))).toBe(true);
+      expect(asked).toHaveLength(1);
+      expect(await ask({ host: "only-proxy.example", port: 3000 }, listener(SHELL_TOKEN, local.addresses, "upstream"))).toMatchObject({ allow: false });
+      expect(asked.map((request) => [request.destination.host, request.network])).toEqual([
+        ["only-proxy.example", "public"], ["only-proxy.example", "public"], ["only-proxy.example", "local"]]);
+      expect(await ask({ ...own, port: 3001 }, listener(SHELL_TOKEN, local.addresses))).toMatchObject({ allow: false });
+      expect(asked.at(-1)?.destination).toEqual({ ...own, port: 3001 });
+    });
   });
 
   it("turns an answer given by name into the grant it chose when the name resolves to what the card said", async () => {

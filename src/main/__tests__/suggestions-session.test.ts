@@ -24,9 +24,9 @@ afterEach(async () => {
 });
 
 describe("the dedicated Suggestions conversation", () => {
-  it("is created on demand as an empty, listed main conversation, with no stored name", () => {
+  it("is created on demand as an empty, listed main conversation, with no stored name", async () => {
     expect(mm.sessions.hasSessionTranscript(SUGGESTIONS_SESSION_ID)).toBe(false);
-    stageInSuggestionsSession(mm);
+    await stageInSuggestionsSession(mm);
     expect(mm.sessions.loadSession(SUGGESTIONS_SESSION_ID)).toEqual([]);
     const row = mm.sessions.listSessions().find((session) => session.id === SUGGESTIONS_SESSION_ID);
     expect(row?.sessionKind).toBe("main");
@@ -35,29 +35,29 @@ describe("the dedicated Suggestions conversation", () => {
   });
 
   it("opens through the real session-history read, with no metadata yet", async () => {
-    mm.sessions.touchSessionTranscript(SUGGESTIONS_SESSION_ID, { bump: false });
+    await mm.sessions.touchSessionTranscript(SUGGESTIONS_SESSION_ID, { bump: false });
     const history = handleChatSessionHistory({ memoryManager: mm } as never, SUGGESTIONS_SESSION_ID);
     expect(history).toMatchObject({ ok: true, sessionKind: "main", messages: [] });
   });
 
   it("never replaces a transcript the user already has there", async () => {
     await mm.sessions.saveSession(SUGGESTIONS_SESSION_ID, [{ role: "user", content: "kept" }]);
-    stageInSuggestionsSession(mm);
-    ensureSuggestionsSession(mm);
+    await stageInSuggestionsSession(mm);
+    await ensureSuggestionsSession(mm);
     expect(mm.sessions.loadSession(SUGGESTIONS_SESSION_ID)).toEqual([
       expect.objectContaining({ role: "user", content: "kept" }),
     ]);
   });
 
-  it("rises in the list when a suggestion arrives, and stays put on a snapshot pull", () => {
-    ensureSuggestionsSession(mm);
+  it("rises in the list when a suggestion arrives, and stays put on a snapshot pull", async () => {
+    await ensureSuggestionsSession(mm);
     const past = new Date("2026-01-01T00:00:00.000Z");
     utimesSync(transcript(), past, past);
 
-    ensureSuggestionsSession(mm);
+    await ensureSuggestionsSession(mm);
     expect(statSync(transcript()).mtime.getTime()).toBe(past.getTime());
 
-    stageInSuggestionsSession(mm);
+    await stageInSuggestionsSession(mm);
     expect(statSync(transcript()).mtime.getTime()).toBeGreaterThan(past.getTime());
   });
 

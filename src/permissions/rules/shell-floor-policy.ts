@@ -28,7 +28,10 @@ export interface ShellFloorSignals {
   ordinaryAsk?: string;
   analysisLimited?: true;
   exactLiteralEvaluation?: true;
-  /** Only the direct executable lacks a grammar. This is still unproven for rules and host execution. */
+  /**
+   * What is unproven is only what an unknown program does, or how parts Ave read are joined. Rules and host execution still
+   * treat the command as unproven; only isolated project work may run on it.
+   */
   unregisteredProgramOnly?: true;
   /** Limited only by the protected-write backstop: the path reading still runs, so a protected write it resolves keeps its own floor. */
   protectedWriteBackstop?: true;

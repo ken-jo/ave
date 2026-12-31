@@ -2,6 +2,7 @@ import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtim
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBootHostFixture, createDesktopHostFixture, createPluginWindowsFixture } from "../../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,6 +104,21 @@ afterEach(async () => {
 });
 
 describe("setupAlerts", () => {
+  it("does not send a card withdrawn during Suggestions transcript creation", async () => {
+    const { ctx, send, touchSessionTranscript } = context();
+    disposers.push(await setupAlerts(ctx));
+    const touch = deferred<boolean>();
+    touchSessionTranscript.mockReturnValueOnce(touch.promise);
+    const raising = raiseReply(ctx);
+    await vi.waitFor(() => expect(touchSessionTranscript).toHaveBeenCalledOnce());
+    expect(send).not.toHaveBeenCalledWith(OVERLAY_V1.show, expect.anything());
+    expect(await ctx.alertsService.withdraw("fixturemail", "reply", "mail-1")).toBe(true);
+    touch.resolve(true);
+    await raising;
+    expect(send).not.toHaveBeenCalledWith(OVERLAY_V1.show, expect.anything());
+    await ctx.alertsService.flush();
+  });
+
   it("starts when the list of installed extensions cannot be read, and leaves what waits for it untouched", async () => {
     const { ctx } = context();
     const waiting = { retiredfixture: { config: { senders: ["original"] }, enabled: true, sourceId: "ave", retiredAtAppVersion: "0.12.0",

@@ -134,12 +134,8 @@ export function proveStaticArgv(argv: readonly (string | undefined)[], dialect: 
   const complete = (changesState = false): StaticArgvProof => ({ kind: "static-complete", changesState });
   const evaluation = (indexes: readonly number[]): StaticArgvProof => ({ kind: "literal-evaluation", payloadIndexes: indexes, changesState: false });
   if (argv.length === 0) return UNPROVEN;
-  // Without a grammar we cannot interpret switches, attached values, or command strings.
-  let plainWords = dialect === "bash" || !argv[0]?.includes("/");
   for (let index = 0; index < argv.length; index += 1) {
-    const word = read(index);
-    if (word === undefined) return UNPROVEN;
-    plainWords &&= /^[\w.][\w./-]*$/u.test(word) && !word.split("/").includes("..");
+    if (read(index) === undefined) return UNPROVEN;
   }
   if (encodedPowerShellExecutionReason(argv, raw) !== null) return UNPROVEN;
   const isQuoted = (index: number): boolean => /^["']/.test(raw?.[index] ?? "");
@@ -187,11 +183,11 @@ export function proveStaticArgv(argv: readonly (string | undefined)[], dialect: 
           return complete(grammar.changesState === true || nativeChangesState || writes);
         }
       }
-      if (psName !== name && POWERSHELL_COMMAND_POLICIES[psName]?.native === undefined) return UNPROVEN;
+      if (name !== undefined && psName !== name && POWERSHELL_COMMAND_POLICIES[psName]?.native === undefined) return UNPROVEN;
     }
     if (name === undefined) {
       const base = program(original.split(/[\\/]/).at(-1) ?? "");
-      return plainWords && at === 0 && base && !Object.hasOwn(NATIVE_GRAMMARS, base) ? UNREGISTERED_PROGRAM : UNPROVEN;
+      return at === 0 && base && !Object.hasOwn(NATIVE_GRAMMARS, base) ? UNREGISTERED_PROGRAM : UNPROVEN;
     }
     if (name === "env" || name === "command" || name === "exec" || name === "builtin") {
       if (name !== "env" && resolution !== "bash-command") return UNPROVEN;
@@ -234,7 +230,7 @@ export function proveStaticArgv(argv: readonly (string | undefined)[], dialect: 
     // No child interpreter has a registered grammar: argv cannot prove the
     // resolved installation or its adjacent and inherited startup inputs.
     const grammar = Object.hasOwn(NATIVE_GRAMMARS, name) ? NATIVE_GRAMMARS[name] : undefined;
-    if (grammar === undefined) return plainWords && at === 0 ? UNREGISTERED_PROGRAM : UNPROVEN;
+    if (grammar === undefined) return at === 0 ? UNREGISTERED_PROGRAM : UNPROVEN;
     if (!matchesOptions(at + 1, grammar)) return UNPROVEN;
     return complete(grammar.changesState === true);
   }
