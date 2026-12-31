@@ -1,6 +1,8 @@
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { createMxcExtensionRequest, createMxcHolderRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
 import { describe, expect, it, vi } from "vitest";
 import { MxcNativeProcess, SEATBELT_CLEANUP_WARNINGS } from "../mxc-native-process.js";
@@ -93,16 +95,23 @@ describe("owned native process state machine", () => {
     expect(fixture.native.dispose).toHaveBeenCalledOnce();
   });
 
-  it("repeats the SDK's exit check at once until the process is terminal, then leaves it alone", async () => {
-    const fixture = createMxcNativeProcess();
+  it.each([3, Infinity])("asks the pinned SDK at once whether the process ended, leaving one timer (ends at check %s)", async (endsAt) => {
+    const { MxcProcess } = await import(pathToFileURL(resolve("node_modules/@microsoft/mxc-sdk/dist/v1/container-process.js")).href);
+    const timers = new Set<object>();
+    const scheduler = { now: () => 0, cancel: (timer: object) => timers.delete(timer),
+      schedule: () => { const timer = {}; timers.add(timer); return timer; } };
     let checks = 0;
-    const process = new MxcNativeProcess({ ...fixture.native, poll: () => { if (++checks === 3) fixture.native.kill(); } } as typeof fixture.native);
+    const driver = {
+      id: 42, standardInput: new PassThrough(), standardOutput: new PassThrough(), standardError: new PassThrough(),
+      warnings: () => [], outputMetadata: () => undefined, free() {},
+      poll: () => ({ running: ++checks < endsAt }), wait: () => ({ exitCode: 0, timedOut: false }),
+    };
+    const process = new MxcNativeProcess(new MxcProcess(driver, undefined, scheduler));
+    expect(timers.size).toBe(1);
     await process.checkExitNow();
-    expect(process.state).toBe("terminated");
-    expect(checks).toBe(3);
-    await process.checkExitNow();
-    expect(checks).toBe(3);
-    await process.dispose();
+    expect(checks).toBe(endsAt === 3 ? 3 : 7);
+    expect(timers.size).toBe(endsAt === 3 ? 0 : 1);
+    expect(process.state).toBe(endsAt === 3 ? "terminated" : "running");
   });
 
   it("drains unread output on stop", async () => {

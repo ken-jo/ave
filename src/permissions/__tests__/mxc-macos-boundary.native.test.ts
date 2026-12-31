@@ -949,6 +949,7 @@ print scalar <$peer>;
       "if (echo deny > .agents/keep); then exit 38; fi",
       `if cat ${quote(join(libraryDeny, "secret"))}; then exit 39; fi`,
       `if stat ${quote(join(libraryDeny, "secret"))}; then exit 40; fi`,
+      "if cat /etc/hosts; then exit 43; fi",
       `test "$(cat ${quote(join(grant, "readable"))})" = granted`,
       `test "$(cat ${quote(join(library, "readable"))})" = library`,
       "printf '%s' boundary-control",
@@ -1587,17 +1588,20 @@ req.end();
 
   it("decides every spelling alike whether a folder's names have one filter each or share one", async () => {
     // Names a regular expression could read differently: its own characters, a longer and a shorter name, case.
-    const names = ["keys", "a.b", "a+b (c)", "x[1]{2}", "$h^m|n"];
+    const names = ["keys", "a.b", "a+b (c)", "x[1]{2}", "$h^m|n", "b\\s"];
     const near = ["keysx", "xkeys", "KEYS", "\u212aeys", "keys ", "aXb", "A.B", "aab (c)", "x1", "h", "keys\nx"];
     const shared = join(root, "shared");
-    for (const base of [join(project, "denied"), join(project, "fixed"), shared]) {
-      for (const name of [...names, "keysx", "aXb", "x1", "h"]) mkdirSync(join(base, name), { recursive: true });
+    const bases = [join(project, "denied"), join(project, "fixed"), join(project, "pinned"), shared];
+    for (const base of bases) {
+      for (const name of [...names, "keysx", "aXb", "x1", "h"]) mkdirSync(join(base, name, "closed"), { recursive: true });
       for (const name of [...names, "keysx", "aXb", "x1", "h"]) writeFileSync(join(base, name, "in"), "x");
     }
     const model = buildPolicyModel({
       userGrants: [], extensionManifests: [],
       floors: names.flatMap(name => [policyFloorRow(join(project, "denied", name), "denied", "read-boundary", true),
-        policyFloorRow(join(project, "fixed", name), "ro", "protected-name", true)]),
+        policyFloorRow(join(project, "fixed", name), "ro", "protected-name", true),
+        // The folder of a closed entry stays in place, but takes new files.
+        policyFloorRow(join(project, "pinned", name, "closed"), "denied", "read-boundary", true)]),
       launchGrants: [policyGrantRow(project, "rw", "launch-grant", true),
         ...names.map(name => policyGrantRow(join(shared, name), "ro", "launch-grant", true))],
     });
@@ -1606,6 +1610,7 @@ req.end();
     writeFileSync(script, String.raw`use strict; use Socket; my @names = map { pack("H*", $_) } split(/,/, shift @ARGV);
 for my $base (@ARGV) { for my $name (@names) { my $p = "$base/$name"; my @r;
   push @r, open(my $f, "<", "$p/in") ? "ok" : $! + 0;
+  push @r, open(my $d, "<", "/System/Volumes/Data$p/in") ? "ok" : $! + 0;
   my $made = mkdir($p); push @r, $made ? "ok" : $! + 0; rmdir($p) if $made;
   push @r, open(my $n, ">", "$p/new") ? "ok" : $! + 0; unlink("$p/new");
   my $moved = rename($p, "$base/moved"); push @r, $moved ? "ok" : $! + 0; rename("$base/moved", $p) if $moved;
@@ -1614,40 +1619,26 @@ for my $base (@ARGV) { for my $name (@names) { my $p = "$base/$name"; my @r;
   push @r, bind($s, sockaddr_un($name)) ? "ok" : $! + 0; unlink($p) if $free;
   print unpack("H*", $name), " ", join(",", @r), "\n"; } }`);
     const command = `/usr/bin/perl ${quote(script)} ${[...names, ...near].map(name => Buffer.from(name).toString("hex")).join(",")} ${
-      [join(project, "denied"), join(project, "fixed"), shared].map(quote).join(" ")}`;
+      bases.map(quote).join(" ")}`;
     const outcomes: string[] = [];
     for (const foldsCase of [true, false]) {
       const { staged } = await stageDirect(command, 20_000, undefined, model, foldsCase);
       const profile: string = JSON.parse(readFileSync(staged.requestPath, "utf8")).seatbelt.profileOverride;
       expect(profile.includes(`${escapeSeatbeltRegex(join(project, "denied"))}/(keys|`)).toBe(foldsCase);
+      expect(profile.includes(`${escapeSeatbeltRegex(join(project, "pinned"))}/(keys|`)).toBe(foldsCase);
       expect(profile.includes(`${escapeSeatbeltRegex(shared)}/(keys|`)).toBe(foldsCase);
       const ran = await collectShell(startMxcShellSupervisor(staged, 20_000, undefined, () => {}, "test:grouped-names", supervisor.location));
-      expect(ran).toMatchObject({ code: 0, cleanupUnverified: false });
+      expect(ran, ran.stderr).toMatchObject({ code: 0, cleanupUnverified: false });
       outcomes.push(ran.stdout);
     }
     const lines = outcomes[0]?.trim().split("\n") ?? [];
-    expect(lines).toHaveLength(3 * (names.length + near.length));
+    expect(lines).toHaveLength(bases.length * (names.length + near.length));
     // The control: a named folder is closed, a neighbour is open.
     expect(lines[0]).toMatch(/ 1,/u);
     expect(lines[names.length]).toMatch(/ ok,/u);
+    // A pinned folder takes a new file and cannot be moved.
+    expect(lines[2 * (names.length + near.length)]).toMatch(/ ok,ok,17,ok,1,ok,/u);
     expect(outcomes[0]).toBe(outcomes[1]);
-  });
-
-  it("reports a finished command without waiting for the SDK's next exit check", async () => {
-    const waits: number[] = [];
-    for (let run = 0; run < 5; run += 1) {
-      const { staged } = await stageDirect("/usr/bin/true", 5_000);
-      const launch = startMxcShellSupervisor(staged, 5_000, undefined, () => {}, "test:exit-check", supervisor.location);
-      let ended = 0;
-      launch.child.stdout.once("end", () => { ended = performance.now(); }).resume();
-      await launch.readiness;
-      const ready = performance.now();
-      expect(await launch.completion).toMatchObject({ code: 0, cleanupUnverified: false });
-      expect(ended).toBeGreaterThan(0);
-      waits.push(performance.now() - ready);
-    }
-    // The SDK checks every 100 ms from its spawn, so without the early check every one of these waits about 90 ms.
-    expect(Math.min(...waits)).toBeLessThan(60);
   });
 
   it("runs a row-cap request above one frame and refuses a staged file altered after its digest", async () => {

@@ -6,8 +6,8 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 
 type NativeProcess = Pick<MxcProcess, "id" | "standardInput" | "standardOutput" | "standardError" | "wait" | "kill" | "dispose" | "warnings">;
-/** The SDK's own exit check, which it otherwise repeats every 100 ms. Private in its types; the native tests hold it. */
-type ExitCheck = { readonly poll?: () => void };
+/** The SDK's own exit check and its 100 ms timer. Private in its types; `mxc-extension-process.test.ts` holds both. */
+type ExitCheck = { poll(): void; stopPolling(): void };
 type ProcessResult = Awaited<ReturnType<MxcProcess["wait"]>>;
 
 /** The post-run cleanup warnings the pinned macOS library can raise. Each one means its processes were not confirmed gone. */
@@ -88,8 +88,11 @@ export class MxcNativeProcess {
    * run now instead of at its next 100 ms tick. A process that closed its output and still runs keeps that tick.
    */
   async checkExitNow(): Promise<void> {
+    const check = this.native as unknown as ExitCheck;
     for (let delayMs = 1; this.phase === "running" && delayMs < 64; delayMs *= 2) {
-      (this.native as unknown as ExitCheck).poll?.();
+      // Each check sets the next timer itself, so the pending one goes first.
+      check.stopPolling();
+      check.poll();
       await new Promise(resolve => setTimeout(resolve, delayMs));
     }
   }
