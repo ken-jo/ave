@@ -46,7 +46,7 @@ const URL_WORD = /^(?!file:)[a-z][a-z\d+.-]+:\/\//iu;
 function readsCode(words: readonly string[], options: CodeOptions, stdin: boolean): boolean {
   let mayBeValue = false;
   for (let index = 0; index < words.length; index += 1) {
-    const word = words[index]!;
+    const word = words[index] ?? "";
     if (word === "-") return options.code !== "";
     if (word === "--") return stdin && index + 1 === words.length;
     if (!word.startsWith("-")) {
@@ -62,7 +62,7 @@ function readsCode(words: readonly string[], options: CodeOptions, stdin: boolea
       continue;
     }
     for (let at = 1; at < word.length; at += 1) {
-      const letter = word[at]!;
+      const letter = word[at] ?? "";
       if (options.code.includes(letter)) return true;
       if (options.names?.includes(letter)) return false;
       if (options.valued?.includes(letter)) { if (at + 1 === word.length) index += 1; break; }
@@ -129,8 +129,12 @@ export type WorkPlan = WorkCommand
 // Names that decide which program starts, what it loads first, or where its connections go.
 const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
 
+function commandName([head = ""]: readonly string[], dialect: WorkDialect): string {
+  return dialect === "bash" ? head : canonicalPowerShellName(head);
+}
+
 function isTransfer(argv: readonly string[], dialect: WorkDialect): boolean {
-  const name = dialect === "bash" ? argv[0]! : canonicalPowerShellName(argv[0]!);
+  const name = commandName(argv, dialect);
   return ["cp", "mv"].includes(name) || dialect === "powershell" && ["copy-item", "move-item"].includes(name);
 }
 
@@ -165,11 +169,12 @@ export function planWorkCommand(
   if (isDestructiveShellArgv(argv)) return undefined;
   const proof = proveStaticArgv(argv, dialect, raw);
   if (proof.kind === "static-complete") {
-    const name = dialect === "bash" ? argv[0]! : canonicalPowerShellName(argv[0]!);
+    const name = commandName(argv, dialect);
     if (name === "remove-item") return undefined;
     if (noReusableRuleReason(argv) !== null && !(isTransfer(argv, dialect) && isPlainTransfer(argv))) return undefined;
     if (name !== "cd" && name !== "set-location") return { ...command, ...(proof.dataOnly ? { prints: true as const } : {}) };
-    return argv.length === 2 && !argv[1]!.startsWith("-") ? { ...command, enters: argv[1]! } : undefined;
+    const folder = argv[1];
+    return argv.length === 2 && folder !== undefined && !folder.startsWith("-") ? { ...command, enters: folder } : undefined;
   }
   if (reads || readOnlyGitArguments(argv, true) !== null) return command;
   return proof.kind === "unproven" && proof.unregisteredProgram && namesUnknownProgram(argv, dialect) && !unknownProgramAsks(argv, stdin)
@@ -245,16 +250,12 @@ export function isPlainProjectPath(path: PermissionPathEvidence, contains: (path
       contains(spelling) && protectedControlEntryFor(spelling) === undefined);
 }
 
-/** Every place in an argument where a path may start: after an option letter, `=`, `:`, `,`, `;`, `@` or `file:`. Web addresses hold none. */
+/** Every place in an argument where a path may start: after `=`, `:`, `,`, `;`, `@` or `file:`. The command's own path reading covers option letters. Web addresses hold none. */
 function possiblePaths(word: string): string[] {
   let text = word.replace(/file:(?:\/\/(?:localhost(?=\/))?)?/giu, "=").replace(/(^|[=,;@])[a-z][a-z\d+.-]+:\/\/[^\s,;]*/giu, "$1");
   const whole = text === word ? [word] : [];
   if (text.includes("%") && /file:/iu.test(word)) { try { text = decodeURIComponent(text); } catch { return ["~"]; } }
   const paths = [...whole, text.slice(text.indexOf("=") + 1), ...text.split(/[=,;@]|(?<!(?:^|[=,;@:])[a-z]):|:(?![\\/])/iu)];
-  if (/^-[^-]/u.test(word)) for (let index = 2; index < word.length; index += 1) {
-    const rest = word.slice(index);
-    if (/[\\/]|^[.~]/u.test(rest)) paths.push(rest);
-  }
   return paths.filter(path => path !== "" && path !== "/dev/null");
 }
 

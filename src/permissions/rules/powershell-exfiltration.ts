@@ -906,8 +906,9 @@ function planPowerShellWork(pipelines: readonly PsPipeline[]): WorkPlan | undefi
   for (const { stages, assign, compound, key, container } of pipelines) {
     if (compound || key !== undefined || container !== undefined) return undefined;
     if (assign.length > 0) {
-      const value = stages.length === 1 ? ENVIRONMENT_VALUE.exec(stages[0]!.tokens.map(token => token.raw).join(" ")) : null;
-      const plan = value && planWorkCommand([], [], "powershell", false, [], [[value[1]!, value[2] ?? value[3] ?? value[4]!]]);
+      const [stage, ...others] = stages;
+      const [, name, single, double, digits] = (others.length === 0 && stage && ENVIRONMENT_VALUE.exec(stage.tokens.map(token => token.raw).join(" "))) || [];
+      const plan = name && planWorkCommand([], [], "powershell", false, [], [[name, single ?? double ?? digits ?? ""]]);
       if (!plan) return undefined;
       parts.push(plan);
       continue;

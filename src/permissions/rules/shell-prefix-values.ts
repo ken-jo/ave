@@ -5,7 +5,7 @@ import { canonicalPowerShellName } from "./powershell-command-policy.js";
 export const SHELLS = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "csh", "tcsh", "pwsh", "powershell", "pwsh-preview", "cmd", "busybox"];
 // A single positional operand names a script file for these interpreters. Other interpreters
 // can take source code or even a remote database name in the same position.
-export const FILE_INTERPRETERS = ["python", "python2", "python3", "pypy", "pypy3", "ipython", "node", "nodejs"];
+const FILE_INTERPRETERS = ["python", "python2", "python3", "pypy", "pypy3", "ipython", "node", "nodejs"];
 // Interpreters run code the matcher cannot read. Runners retain their own complete prefixes so an explicit rule can name the intended invocation.
 export const INTERPRETERS = [
   ...FILE_INTERPRETERS, "deno", "bun", "tsx", "ts-node",

@@ -643,34 +643,34 @@ describe("contained project work", () => {
       "tool --out=../z", "tool -o ../z", "tool -o../z", "tool -C ../z", "tool --prefix ../z", "npm --prefix ../z test", "python ../x.py", "../tool src",
       "make DESTDIR=../z", "tool -DPREFIX=../z", "tool --a=b=../z", "tool @../z", "tool src:../z", "tool file://../z",
       "tool ~/z", "tool leads-out/z", "tool .git/config", "tool --config=.git/config", "tool .env", "tool --config=.env",
-      "tool --out=leads-out/z", "tool -oleads-out/z", "tool @leads-out/z", "tool src:leads-out:ro", "tool .GIT/config", "tool src:.git/config", "tool NAME=~/z",
+      "tool -vo../z", "tool -voleads-out/z", "tool -C.git", "tool -vf.env", "tool -I~/z", "cc -Wl,-rpath,../z", "tool --out=leads-out/z", "tool -oleads-out/z", "tool @leads-out/z", "tool src:leads-out:ro", "tool .GIT/config", "tool src:.git/config", "tool NAME=~/z",
     ];
     const keeps = [
       "python -c 'run()'", "python -c run", "node -e 'run()'", "node --eval=run", "npx -c run", "npm exec -c run", "make $X", "make $(echo all)",
       "git clean -fd", "git reset --hard", "make &", "docker build .", "podman run x", "npm publish", "cargo publish", "pnpm -r publish", "twine upload a.txt",
-      "node -erun", "node -pe run", "python -Bc run", "python -W ignore -c run", "perl -ne x", "ruby -e x", "php -r x", "deno eval x", "deno run https://example.invalid/x.ts",
+      "node -erun", "node -pe run", "python -Bc run", "python3 -I -S -c=run", "python -W ignore -c run", "perl -ne x", "ruby -e x", "php -r x", "deno eval x", "deno run https://example.invalid/x.ts",
       "npx -p tool -c run", "npm --prefix sub exec -c run", "npx node -e run", "uv run python -c run", "echo x | python", "echo x | python -", "echo x | node --test", "echo x | make -f -",
     ];
     it.each([
       ...[...operands, ...keeps,
-        "make > ../log.txt", "cd .. && make", "cd ../outside && make", "cd sub && tool ../../z", "cd missing; tool ../z", "mkdir -p out && cp a.txt ../z",
+        "make > ../log.txt", "cd .. && make", "cd ../outside && make", "cd sub && tool ../../z", "cd missing; tool ../z", "cd sub; tool --out=../z", "cd sub; tool -vo../z", "cd sub; make > ../log.txt", "cd sub || make; cp a.txt ../z", "tool <<EOF\n$(make)\nEOF", "tool <<EOF\n$X\nEOF", "mkdir -p out && cp a.txt ../z",
         "OUT=../z make", "PATH=../bin make", "PATH=sub make", "NODE_OPTIONS=--require=./build.js npm test", "LD_PRELOAD=./a.txt make",
         "bash -c make", "eval make", "$X build", "sudo make", "env make", "timeout 5 make", "nohup make", "xargs make", "find . -exec make {} +",
         "cp *.txt sub && make", "rm -rf sub && make", "make && git clean -fd", "make && curl https://example.invalid", "make && python -c run",
         "python - <<'EOF'\nrun()\nEOF", "node <<<'run()'", "echo make | sh", "cd leads-out && make", "cd .git && tool config", "make > .git/config", "make > leads-out/log",
         "export PATH=sub && make", "export NODE_OPTIONS=--require=./build.js; npm test", "cp a.txt b.txt && git clean -fd", "mv a.txt b.txt; rm -rf sub", "sub/../../tool src",
         "make *.txt", "(make)", "while make; do echo; done", "make && ssh host", "cp a.txt b.txt && cp .env c.txt", "X=$(make) npm test",
-        "truncate -s 0 a.txt", "make && unlink a.txt", "mv {a,b}.txt sub && make", "tool {a.txt,../z}", "make | tail -20 ../z", "PATH=sub tail -20 a.txt", "env python -c run | tail -20",
+        "truncate -s 0 a.txt", "make && unlink a.txt", "cd sub && cp ../a.txt ../../z", "cd sub && cat ../../z | make", "cd sub && make > ../../z", "mv {a,b}.txt sub && make", "tool {a.txt,../z}", "make | tail -20 ../z", "PATH=sub tail -20 a.txt", "env python -c run | tail -20",
         "ln -s ../outside l && tool l/z", "GOFLAGS=-toolexec=./a.txt go build",
       ].map(command => ["bash", command] as const),
       ...[...operands, ...keeps,
-        "tool /p:OutDir=..\\z", "tool --out ..\\z", "make > ../log.txt", "cd ..; make", "cd sub; tool ../../z", "cd missing; tool ../z", "mkdir out; Copy-Item a.txt ../z",
+        "tool /p:OutDir=..\\z", "tool --out ..\\z", "make > ../log.txt", "cd ..; make", "cd sub; tool ../../z", "cd missing; tool ../z", "cd sub && tool --out=../z", "cd sub; tool -vo../z", "mkdir out; Copy-Item a.txt ../z",
         "$env:OUT='../z'; make", "$env:PATH='../bin'; make", "$env:PATH='sub'; make", "$env:NODE_OPTIONS='--require=./build.js'; npm test",
         "powershell -Command make", "cmd /c make", "Invoke-Expression make", "& $X build", "Start-Process make",
         "Copy-Item *.txt sub; make", "Remove-Item -Recurse sub; make", "make; git clean -fd", "make; curl https://example.invalid", "make; python -c run",
         "../outside/check.ps1", "..\\outside\\check.ps1 fast", ".\\leads-out\\check.ps1", ".\\.git\\check.ps1", ".\\scripts\\check.ps1 ..\\z", ".\\scripts\\check.ps1 $X", "& .\\scripts\\check.ps1", ". .\\scripts\\check.ps1",
-        "cd leads-out; make", "cd .git; tool config", "make > .git/config", "$env:X=$(make); npm test", "$X='1'; make", "make *.txt", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
-        "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt", "tool --% -x", "tool 'a\" ../z'", "Get-Unknown sub", "Import-Module ./a.txt", "make &", "make; node -e run",
+        "cd sub; Copy-Item ../a.txt ../../z; make", "cd sub; Get-Content ../../z | make", "cd leads-out; make", "cd .git; tool config", "make > .git/config", "$env:X=$(make); npm test", "$X='1'; make", "make *.txt", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
+        "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt", "tool --% -x", "tool 'a\" ../z'", "Get-Unknown sub", "Import-Module ./a.txt", "make &", "make; node -e run", "if (1) { make }", "foreach ($i in 1) { make }", "function make { npm test }; make",
       ].map(command => ["powershell", command] as const),
     ])("still asks in %s: %s", (dialect, command) => {
       for (const mode of ["strict", "auto"] as const) {
@@ -682,13 +682,13 @@ describe("contained project work", () => {
     it("keeps the question of a part that edits files after the person's turn read a file", () => {
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
-        const after = (command: string, dialect: "bash" | "powershell" = "bash") =>
+        const answer = (command: string, dialect: "bash" | "powershell" = "bash") =>
           projectCommand(command, { trustOrigin: "file-content", readInPersonsTurn: true }, dialect).decision;
-        expect(after("cd sub && npm test | tail -20"), mode).toBe("allow");
-        expect(after("cp a.txt b.txt && npm test"), mode).toBe("allow");
-        expect(after("cd sub; npm test", "powershell"), mode).toBe("allow");
-        for (const command of ["mkdir out && npm test", "npm test > log.txt", "echo run > a.txt && npm test"]) expect(after(command), `${mode} ${command}`).not.toBe("allow");
-        expect(after("mkdir out; npm test", "powershell"), mode).not.toBe("allow");
+        expect(answer("cd sub && npm test | tail -20"), mode).toBe("allow");
+        expect(answer("cp a.txt b.txt && npm test"), mode).toBe("allow");
+        expect(answer("cd sub; npm test", "powershell"), mode).toBe("allow");
+        for (const command of ["mkdir out && npm test", "npm test > log.txt", "echo run > a.txt && npm test"]) expect(answer(command), `${mode} ${command}`).not.toBe("allow");
+        expect(answer("mkdir out; npm test", "powershell"), mode).not.toBe("allow");
       }
     });
 
