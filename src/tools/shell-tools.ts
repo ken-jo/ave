@@ -9,6 +9,7 @@ import { ConversationShellRouteChangedError } from "../permissions/host-shell-ex
 import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
+import { installedRuntimeNotStartedNote, resolveShellPathRuntimes, type ShellPathRuntimes } from "../sandbox/contained-path-runtime.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
 import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./agent-observation-context.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
@@ -68,7 +69,7 @@ import {
   type ToolExecutionContext,
   type ToolExecutionResult,
 } from "./base.js";
-import { buildHostShellChildEnv, buildSafeChildEnv } from "./safe-env.js";
+import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv } from "./safe-env.js";
 import { assertPreparedShellAvailable, holdPreparedWindowsNativeImages, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { POWER_SHELL_AST_PARSER, containedPowerShellAstParser, normalizePowerShellAstSummary, type PowerShellArgument, type PowerShellAstSummary } from "./powershell-ast.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
@@ -6095,7 +6096,7 @@ async function spawnPowerShellWithSandbox(
     };
   }
   let powerShellLaunch: ReturnType<typeof preparePowerShellLaunch>;
-  try { powerShellLaunch = preparePowerShellLaunch(verified?.command ?? command, powerShellExecutionEnvironment(verified, buildSafeChildEnv({ ...sandboxHome.env })), sandboxHome); }
+  try { powerShellLaunch = preparePowerShellLaunch(verified?.command ?? command, powerShellExecutionEnvironment(verified, buildSafeChildEnv({ ...sandboxHome.env, ...isolatedShellNpmEnv() })), sandboxHome); }
   catch (error) { sandboxHome.cleanup(); throw error; }
   const sandboxCommand = [executable, ...powerShellLaunch.args].map(posixSingleQuote).join(" ");
   try {
@@ -6248,6 +6249,7 @@ async function spawnPowerShellInMxc(
   let held: HeldWindowsRun | undefined;
   let policyNotices: readonly string[];
   let deniedWriteRows: readonly string[] = [];
+  let pathRuntimes: ShellPathRuntimes | undefined;
   const cwd = cwdIdentity.realpath;
   const assertWorkingDirectory = (): void => {
     // Each synchronous check of this launch asks afresh, in the process's one path-facts session.
@@ -6273,14 +6275,24 @@ async function spawnPowerShellInMxc(
     cwdHold.assertHeld();
     if (parserResponse === undefined) markTiming?.("cwd-hold-ready");
     else markParserTiming?.("cwd-hold-ready");
-    const powerShellLaunch = preparePowerShellLaunch(launchedText, powerShellExecutionEnvironment(verified, buildSafeChildEnv({ ...sandboxHome.env })), sandboxHome);
+    const powerShellLaunch = preparePowerShellLaunch(launchedText, powerShellExecutionEnvironment(verified, buildSafeChildEnv({ ...sandboxHome.env, ...isolatedShellNpmEnv() })), sandboxHome);
     markParserTiming?.("powershell-ready");
     const sandboxWritePaths = [...writePaths, sandboxHome.path];
     const hostHome = process.env["USERPROFILE"] ?? process.env["HOME"];
+    // A parser runs no program, and a scanned read keeps the roots it was scanned with.
+    if (parserResponse === undefined) {
+      pathRuntimes = await resolveShellPathRuntimes([requestedCwd, cwd, ...writePaths,
+        ...(projectDirectory === undefined ? [] : [projectDirectory]), ...(enclosingRepository === undefined ? [] : [enclosingRepository.root])]);
+      signal?.throwIfAborted();
+    }
+    const runtimeFolders = protectedRead === undefined ? pathRuntimes?.folders ?? [] : [];
+    const runtimeRoots = runtimeFolders.map(({ folder }) => folder);
     // One Ave home boundary snapshot serves this command's read policy and its container grants.
     const boundarySnapshot = protectedRead?.boundary ?? createAveHomeBoundarySnapshot(sessionId);
-    const readPolicy = withWindowsRuntimePathFacts(() =>
-      getBuiltinShellReadPolicy([cwd, ...sandboxWritePaths, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])], hostHome, sandboxHome.path, boundarySnapshot, "mxc"));
+    const composedReads = withWindowsRuntimePathFacts(() =>
+      getBuiltinShellReadPolicy([cwd, ...sandboxWritePaths, ...runtimeReadPaths, ...runtimeRoots, ...(verified === undefined ? [] : [verified.executable])], hostHome, sandboxHome.path, boundarySnapshot, "mxc", runtimeRoots));
+    const runtimeDenies = runtimeFolders.flatMap(({ folder, denyRead }) => composedReads.allowRead.includes(folder) ? denyRead : []);
+    const readPolicy = runtimeDenies.length === 0 ? composedReads : { ...composedReads, denyRead: [...composedReads.denyRead, ...runtimeDenies] };
     markParserTiming?.("read-policy-ready");
     policyNotices = [...readPolicy.policyNotices, ...savedSessionReadNotices(readPolicy.withheldSessionReadRoot, commandReadPaths)];
     const egress = openEgressInvocation(
@@ -6337,6 +6349,7 @@ async function spawnPowerShellInMxc(
       // A parser launch runs no command code, so its rows are scoped to its working directory and HOME: an empty folder
       // before the card, the project after consent (write roots outside the project are left out of that scope).
       ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
+      matchedFolders: runtimeFolders.flatMap(({ matched }) => matched ?? []),
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
     }, lifecycle));
     signal?.throwIfAborted();
@@ -6580,8 +6593,9 @@ async function spawnPowerShellInMxc(
             const formatted = watch.output(output.format(
               watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal }));
             const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
+            const runtimeNote = installedRuntimeNotStartedNote(formatted, exitCode, pathRuntimes?.installed ?? []);
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
-              gitNote === undefined ? policyNotices : [...policyNotices, gitNote], exitCode);
+              [...policyNotices, ...[gitNote, runtimeNote].filter(note => note !== undefined)], exitCode);
             completed = {
               output: watch.timedOut
                 ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`

@@ -28,7 +28,7 @@ import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
-import { t } from "../../i18n/index.js";
+import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
@@ -138,9 +138,10 @@ import { pinWindowsPaths, type WindowsHoldVerdict } from "../../shared/windows-p
 import * as bootPathFacts from "../../shared/windows-boot-path-facts.js";
 import { isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION } from "../../permissions/windows-watched-rows.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
+import { registerSavedWriteFolderSource } from "../../permissions/saved-write-folders.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
 import * as sandboxWriteJail from "../../permissions/sandbox-write-jail.js";
-import { endUnattendedStage, registerUnattendedStage, UnattendedShellIsolationError } from "../../permissions/unattended-lane-registry.js";
+import { endUnattendedStage, holdJobShellProfile, registerUnattendedStage, UnattendedShellIsolationError } from "../../permissions/unattended-lane-registry.js";
 import { getConfiguredSessionReadRoot } from "../../permissions/sensitive-paths.js";
 import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
 import * as chatOrigin from "../../shared/chat-origin.js";
@@ -169,6 +170,7 @@ import * as powerShellLaunch from "../powershell-launch.js";
 import { POWERSHELL_EGRESS_PROXY_PRELUDE } from "../powershell-launch.js";
 import * as hostScriptRuntime from "../../main/host-script-runtime.js";
 import { containedCommandLengthRefusal } from "../contained-command-length.js";
+import * as pathRuntimes from "../../sandbox/contained-path-runtime.js";
 import { WINDOWS_COMMAND_LINE_LIMIT } from "../../shared/windows-command-line.js";
 
 const ORIGINAL_PLATFORM = process.platform;
@@ -1213,6 +1215,7 @@ describe("builtin shell — Windows MXC containers", () => {
     // The child's environment is secret-stripped and carries no proxy of its own.
     const env = launch["env"] as Record<string, string>;
     for (const key of Object.keys(env)) expect(key.toLowerCase()).not.toMatch(/_proxy$/);
+    expect(env.npm_config_update_notifier).toBe("false");
 
     expect(childProcessMock.spawn.mock.calls.every((call) => call[0] === WXC_EXEC)).toBe(true);
     const containerSpawn = childProcessMock.spawn.mock.calls.find((call) => call[0] === WXC_EXEC && (call[1] as string[]).at(-1) === "eyJ9");
@@ -1643,6 +1646,135 @@ describe("builtin shell — Windows MXC containers", () => {
     } finally {
       await cleanupTmpDir(base);
     }
+  });
+
+  it.each(["attended", "unattended"] as const)("opens the installed runtimes read-only for the command of an %s run, and not for the parser", async (run) => {
+    bootMxcShells();
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-runtimes-")));
+    const folder = join(base, "nodejs");
+    const project = join(base, "project");
+    const npmrc = join(folder, "etc", "npmrc");
+    mkdirSync(join(folder, "etc"), { recursive: true });
+    mkdirSync(project);
+    writeFileSync(npmrc, "");
+    const matched = { folder, patterns: ["**/*.pem"], matches: [] };
+    const resolve = vi.spyOn(pathRuntimes, "resolveShellPathRuntimes").mockResolvedValue({ installed: [], folders: [{ folder, denyRead: [npmrc], matched }] });
+    const release = run === "attended" ? () => {} : holdJobShellProfile("ps-mxc-runtimes", { readRoots: [project], writeRoots: [project], toolchainReadRoots: [], readDenyRoots: [base] });
+    try {
+      const result = await executePowerShell({ ...context("ps-mxc-runtimes"), cwd: project, extraAllowedDirectories: [project], metadata: { toolUseId: "ps-mxc-runtimes", sessionId: "ps-mxc-runtimes" } });
+      expect(result.isError, result.output).toBe(false);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([project]));
+      const [[parser], [launch]] = mxcLaunchMock.prepare.mock.calls as [[PrepareMxcShellLaunchInput], [PrepareMxcShellLaunchInput]];
+      expect(parser.filesystem.allowRead).not.toContain(folder);
+      expect(launch.filesystem.allowRead).toContain(folder);
+      expect(launch.filesystem.denyRead).toContain(npmrc);
+      expect(launch.filesystem.allowWrite).not.toContain(folder);
+      expect([parser.matchedFolders, launch.matchedFolders]).toEqual([[], [matched]]);
+    } finally {
+      release();
+      resolve.mockRestore();
+      await cleanupTmpDir(base);
+    }
+  });
+
+  it.runIf(ORIGINAL_PLATFORM === "win32").each([
+    ["attended", "**/tools", false], ["unattended", "**/tools", false],
+    ["attended", "**/*.none", true], ["unattended", "**/*.none", true],
+  ] as const)("decides on an install folder for an %s run with the read rule %s: open %s", async (run, rule, open) => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-mxc-runtimes-")));
+    const folder = join(base, "tools", "nodejs");
+    const project = join(base, "project");
+    for (const path of [folder, project, join(base, "user", "temp")]) mkdirSync(path, { recursive: true });
+    writeFileSync(join(folder, "node.exe"), "");
+    mkdirSync(join(folder, "node_modules", "npm"), { recursive: true });
+    // No program in the person's own temp folder counts as installed.
+    for (const name of ["USERPROFILE", "HOME", "LOCALAPPDATA"]) vi.stubEnv(name, join(base, "user"));
+    for (const name of ["TEMP", "TMP"]) vi.stubEnv(name, join(base, "user", "temp"));
+    vi.stubEnv("PATH", folder);
+    registerSavedWriteFolderSource(async () => []);
+    setProcessPlatform("darwin");
+    await osSandbox.initializeOsSandbox({ denyRead: [rule] }, async () => false);
+    bootMxcShells();
+    const release = run === "attended" ? () => {} : holdJobShellProfile("ps-mxc-rule", { readRoots: [project], writeRoots: [project], toolchainReadRoots: [], readDenyRoots: [base] });
+    try {
+      const result = await executePowerShell({ ...context("ps-mxc-rule"), cwd: project, extraAllowedDirectories: [project], metadata: { toolUseId: "ps-mxc-rule", sessionId: "ps-mxc-rule" } });
+      expect(result.isError, result.output).toBe(false);
+      const launch = mxcLaunchMock.prepare.mock.calls.at(-1)?.[0] as PrepareMxcShellLaunchInput;
+      expect(launch.filesystem.allowRead.includes(folder)).toBe(open);
+    } finally {
+      release();
+      vi.unstubAllEnvs();
+      registerSavedWriteFolderSource(async () => { throw new Error("No source"); });
+      setProcessPlatform("darwin");
+      await osSandbox.resetOsSandbox();
+      await cleanupTmpDir(base);
+    }
+  });
+
+  describe("an installed runtime the isolated shell could not start", () => {
+    const TOOLS = "E:\\Program Tools & more\\nodejs";
+    const NODE = `${TOOLS}\\node.exe`;
+    /** Windows PowerShell's own report, in records it wraps at the console width. */
+    const missing = (target: string, said = target): string => `#< CLIXML\n<Objs><S S="Error">'${said.replaceAll("&", "&amp;")}' is not recogni_x000D__x000A_</S><S S="Error">zed_x000D__x000A_</S>`
+      + `<S S="Error">    + CategoryInfo          : ObjectNotFound: (${target}:String) [], CommandNotFo_x000D__x000A_</S><S S="Error">   undException_x000D__x000A_</S></Objs>`;
+    const refused = (image: string): string => `Program '${image}' failed to run: Access is denied\n    + CategoryInfo          : ResourceUnavailable: (:) [], ApplicationFailedException\n`;
+
+    const note = (program: string): string => t("sandboxPolicy.installedRuntimeNotStarted", { program });
+
+    async function run(output: string, code: number, installed: pathRuntimes.ShellPathRuntimes["installed"] = [{ name: "node", image: NODE }]): Promise<string> {
+      bootMxcShells();
+      const resolve = vi.spyOn(pathRuntimes, "resolveShellPathRuntimes").mockResolvedValue({ installed, folders: [] });
+      childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) =>
+        args.includes(PARSER_REQUEST) ? fakeChild(PARSED, 0) : fakeChild(output, code));
+      try {
+        return (await executePowerShell(context("ps-mxc-not-started"))).output;
+      } finally {
+        resolve.mockRestore();
+      }
+    }
+
+    it.each<[string, string]>([
+      ["by name", missing("node")],
+      ["by its path", missing("E:\\Program Tools &amp; ...odejs\\node.exe", NODE)],
+      ["when Windows refuses the image", refused("node.exe")],
+    ])("is named %s, with what not to do", async (_case, output) => {
+      const previous = getLocale();
+      try {
+        for (const locale of ["en", "ko"] as const) {
+          setLocale(locale);
+          expect(await run(output, 1)).toContain(note("node"));
+        }
+      } finally {
+        setLocale(previous);
+      }
+    });
+
+    it("names the read rule of the person's that keeps it closed", async () => {
+      const output = await run(missing("node"), 1, [{ name: "node", image: NODE, closedBy: "**/nodejs" }]);
+      expect(output).toContain(t("sandboxPolicy.installedRuntimeClosedByRule", { program: "node", rule: "**/nodejs" }));
+      expect(output).not.toContain(note("node"));
+    });
+
+    // The check looks for npm.cmd beside node.exe on the disk, under a Windows path.
+    it.runIf(ORIGINAL_PLATFORM === "win32")("names npm when it came with the installed node", async () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-npm-")));
+      try {
+        writeFileSync(join(base, "npm.cmd"), "");
+        expect(await run(missing("npm"), 1, [{ name: "node", image: win32.join(base, "node.exe") }])).toContain(note("npm"));
+      } finally {
+        await cleanupTmpDir(base);
+      }
+    });
+
+    it.each<[string, () => Promise<string>]>([
+      ["one that is not installed", () => run(missing("node"), 1, [])],
+      ["another program", () => run(missing("deno"), 1)],
+      ["another file of that name", () => run(missing("F:\\work\\node.exe"), 1)],
+      ["npm, when only node is there", () => run(missing("npm"), 1)],
+      ["a command that ended with 0", () => run(missing("node"), 0)],
+    ])("says nothing about %s", async (_case, output) => {
+      expect(await output()).not.toContain(note("|").split("|")[1]);
+    });
   });
 
   it("reports a launch that cannot be prepared as unsandboxed and spawns nothing", async () => {

@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
+import { rankMxcFilesystem } from "../mxc-windows.js";
 import { getBuiltinShellReadPolicy, protectedReadDenyMatcher } from "../os-sandbox.js";
 import { holdJobShellToFolder } from "../own-computer-job-shell.js";
 import { writePermissionSettings } from "../permission-settings-store.js";
@@ -56,6 +58,24 @@ it.each(["darwin", "linux", "win32"] as const)("gives a job no root the ordinary
   expect(job.allowRead).toContain(folder);
   expect(job.allowRead.filter((path) => !ordinaryReads(path))).toEqual([]);
   expect(job.allowRead.filter((path) => path !== folder)).toEqual(platform === "win32" ? [] : [tools, modules, local]);
+});
+
+it.runIf(process.platform === "win32")("opens an installed runtime in the closed home folder to a job, without its settings file or anything beside it", () => {
+  const runtime = join(home, ".bun", "bin");
+  const settings = join(runtime, "bunfig.toml");
+  mkdirSync(runtime, { recursive: true });
+  for (const file of [settings, join(home, ".bun", "secret")]) writeFileSync(file, "");
+  release = holdJobShellToFolder("job", folder, "win32");
+  const snapshot = createAveHomeBoundarySnapshot("job");
+  const policy = getBuiltinShellReadPolicy([folder, tools, runtime], home, undefined, snapshot, "mxc", [runtime]);
+  expect(policy.allowRead).toEqual(expect.arrayContaining([folder, runtime]));
+  expect(policy.allowRead).not.toContain(tools);
+  const grants = rankMxcFilesystem(shellPolicyModel({
+    allowWrite: [folder], allowRead: policy.allowRead, denyRead: [...policy.denyRead, settings], denyWrite: [], protectedFloor: [],
+  }));
+  expect(grants.readwrite).toEqual([folder]);
+  expect(grants.readonly).toEqual([runtime]);
+  expect(grants.denied).toEqual(expect.arrayContaining([settings]));
 });
 
 it("closes what lies around the folder, such as the home folder it is in, and not what lies in it", async () => {
