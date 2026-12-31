@@ -681,13 +681,19 @@ describe("contained project work", () => {
         "../outside/check.ps1", ".\\.git\\check.ps1", ".\\scripts\\check.ps1 $X", "git status", "git status; make", "spps x; make", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "more a.txt", "$env:LESSOPEN='./a.txt'; less a.txt", "ipmo ./a.txt", "saps make", "iex make", "mount x", "& .\\scripts\\check.ps1", ". .\\scripts\\check.ps1",
         "cd sub; Copy-Item ../a.txt ../../z; make", "cd sub; Get-Content ../../z | make", "cd leads-out; make", "cd .git; tool config", "make > .git/config", "$env:X=$(make); npm test", "$X='1'; make", "make *.txt", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
         "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt", "tool --% -x", "tool 'a\" ../z'", "Get-Unknown sub", "Import-Module ./a.txt", "make &", "make; node -e run &", "if (1) { make }", "foreach ($i in 1) { make }", "function make { npm test }; make",
-        // A PowerShell plan exists only on Windows; elsewhere this made-up one would meet path rules that do not split at a backslash.
-        ...(process.platform === "win32" ? ["tool --out ..\\z", "..\\outside\\check.ps1 fast", ".\\leads-out\\check.ps1", ".\\scripts\\check.ps1 ..\\z"] : []),
       ].map(command => ["powershell", command] as const),
     ])("still asks in %s: %s", (dialect, command) => {
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
         expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");
+      }
+    });
+
+    // A PowerShell plan exists only on Windows; elsewhere this made-up one would meet path rules that do not split at a backslash.
+    it.runIf(process.platform === "win32").each(["tool --out ..\\z", "..\\outside\\check.ps1 fast", ".\\leads-out\\check.ps1", ".\\scripts\\check.ps1 ..\\z"])("still asks in powershell with a backslash: %s", command => {
+      for (const mode of ["strict", "auto"] as const) {
+        manager.setMode(mode);
+        expect(projectCommand(command, {}, "powershell").decision, mode).not.toBe("allow");
       }
     });
 
