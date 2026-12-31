@@ -10,7 +10,7 @@ import { savedWriteFolders } from "../permissions/saved-write-folders.js";
 import { listAuthorizedWorkspaceRoots, registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { errorMessage } from "../shared/error-message.js";
 import { findHostProgram, findWindowsImage } from "../shared/host-program-path.js";
-import { withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../shared/windows-drive-type.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
@@ -25,13 +25,19 @@ export interface ContainedPathRuntime {
   readonly denyRead: readonly string[];
 }
 
-/** The lexical and link-resolved spellings of each path. A local path that cannot be resolved is an error. */
-function resolvedForms(paths: readonly string[]): string[] {
+const onFixedDrive = (path: string): boolean => windowsDriveType(winPath.parse(path).root) === WINDOWS_DRIVE_FIXED;
+
+/** The lexical and link-resolved spellings of each path. A local path that cannot be resolved is an error, unless `fixedOnly`
+ * and it is on no fixed drive: a program folder is always on one. */
+function resolvedForms(paths: readonly string[], fixedOnly = false): string[] {
   const local = paths.filter(path => classifyWindowsSpelling(path).kind !== "share");
   const entries = admitWindowsLookupPaths(local, "mxc-launch");
   return local.flatMap(path => {
     const target = entries.get(path)?.target;
-    if (target === undefined) throw new Error("A writable folder could not be resolved");
+    if (target === undefined) {
+      if (fixedOnly && !onFixedDrive(path)) return [];
+      throw new Error("A writable folder could not be resolved");
+    }
     return [winPath.normalize(path), target];
   });
 }
@@ -51,13 +57,13 @@ interface ReservedFolders {
   readonly assertBoundary: (path: string) => void;
 }
 
-function reservedFolders(roots: readonly string[], saved: readonly string[]): ReservedFolders {
+function reservedFolders(roots: readonly string[], saved: readonly string[], fixedOnly = false): ReservedFolders {
   return {
     user: resolvedForms(userFolders()),
     assertBoundary: pathRuntimeFolderBoundary(resolvedForms([...new Set([
       ...registeredWorkspaceRoots().map(root => root.path), ...listAuthorizedWorkspaceRoots(), ...baseAllowedDirectories(),
       ...saved, ...roots,
-    ])])),
+    ])], fixedOnly)),
   };
 }
 
@@ -67,7 +73,7 @@ function admitProgram(command: string, found: string, reserved: () => ReservedFo
   const entry = admitWindowsLookupPaths([found], "mxc-launch").get(found);
   if (entry?.kind !== "file" || winPath.basename(entry.target).toLowerCase() !== `${command}.exe`) return undefined;
   const image = entry.target;
-  if ([found, image].some(path => windowsDriveType(winPath.parse(path).root) !== WINDOWS_DRIVE_FIXED)) return undefined;
+  if (![found, image].every(onFixedDrive)) return undefined;
   const folder = winPath.dirname(image);
   if (folder === winPath.parse(folder).root) return undefined;
   const { user, assertBoundary } = reserved();
@@ -117,24 +123,47 @@ const RUNTIME_SETTINGS = [
   "Lib\\site-packages\\setuptools\\_distutils\\distutils.cfg",
 ];
 
-/** The first real image on PATH. An app execution alias is no install, and a network folder is not asked. */
+/** The first real image on PATH. An app execution alias is no install. A folder or a program that leads to a network share is
+ * not asked: an offline share would hold up the app. */
 function findInstalled(command: string): string | undefined {
   for (const entry of (process.env.PATH ?? "").split(";")) {
-    const root = /^\s*"?([a-z]:)[\\/]/iu.exec(entry)?.[1];
-    if (root === undefined || windowsDriveType(`${root}\\`) !== WINDOWS_DRIVE_FIXED) continue;
+    const folder = /^\s*"?([a-z]:[\\/][^"]*)/iu.exec(entry)?.[1];
+    if (folder === undefined || !onFixedDrive(folder)) continue;
+    try {
+      if (admitLocalRoute(folder).physical === undefined) continue;
+      for (const extension of ["com", "exe"]) admitLocalRoute(winPath.join(folder, `${command}.${extension}`));
+    } catch {
+      continue;
+    }
     const found = findHostProgram(command, { PATH: entry }, "win32");
     if (found !== null && findWindowsImage(found) === found) return found;
   }
   return undefined;
 }
 
+/** Bun's own folder, or the one a package manager keeps a Bun release in. */
+function isBunFolder(folder: string): boolean {
+  const { BUN_INSTALL } = process.env;
+  return /\\(?:\.bun\\bin|apps\\bun\\[^\\]+|bun-windows-[^\\]+|node_modules\\bun\\bin)$/iu.test(folder)
+    || (BUN_INSTALL !== undefined && BUN_INSTALL !== "" && winPath.join(BUN_INSTALL, "bin").toLowerCase() === folder.toLowerCase());
+}
+
+/** Whether the folder is the program's own install, and not one that holds a copy, a shim or a virtual environment of it. */
+function isInstallFolder(name: string, folder: string): boolean {
+  const holds = (child: string): boolean => {
+    const path = winPath.join(folder, child);
+    return admitWindowsLookupPaths([path], "mxc-launch").get(path)?.kind === "dir";
+  };
+  // A Conda base install holds every environment made from it, each with settings files of its own.
+  if (holds("conda-meta")) return false;
+  return name === "bun" ? isBunFolder(folder) : holds(name === "node" ? "node_modules\\npm" : "Lib");
+}
+
 function shellRuntimeFolder(name: string, found: string, reserved: () => ReservedFolders): ShellPathRuntimes["folders"][number] | undefined {
   const image = admitProgram(name, found, reserved);
   if (image === undefined) return undefined;
   const folder = winPath.dirname(image);
-  // A virtual environment or a shim has no library of its own.
-  const library = winPath.join(folder, "Lib");
-  if (name === "python" && admitWindowsLookupPaths([library], "mxc-launch").get(library)?.kind !== "dir") return undefined;
+  if (!isInstallFolder(name, folder)) return undefined;
   const userDenies = literalUserReadDeniesInside(folder);
   // The container expands a pattern by walking every read root under one cap, and refuses the start above it.
   if (userDenies === undefined) return undefined;
@@ -143,7 +172,7 @@ function shellRuntimeFolder(name: string, found: string, reserved: () => Reserve
   const denyRead: string[] = [];
   for (const path of [...settings, ...userDenies]) {
     const entry = observed.get(path);
-    if (entry?.kind === "missing" && settings.includes(path)) continue;
+    if (entry?.kind === "missing" && !userDenies.includes(path)) continue;
     // The container cannot start with a read deny on an absent path, or on one spelled through a link.
     if (entry === undefined || entry.kind === "missing" || entry.target.toLowerCase() !== winPath.normalize(path).toLowerCase()) {
       throw new Error("a file to keep closed in it cannot be denied");
@@ -160,18 +189,19 @@ function shellRuntimeFolder(name: string, found: string, reserved: () => Reserve
  */
 export async function resolveShellPathRuntimes(roots: readonly string[]): Promise<ShellPathRuntimes> {
   if (process.platform !== "win32") return { installed: [], folders: [] };
-  const installed = SHELL_RUNTIMES.flatMap(name => {
-    const image = findInstalled(name);
-    return image === undefined ? [] : [{ name, image }];
-  });
-  if (installed.length === 0) return { installed, folders: [] };
+  let installed: ShellPathRuntimes["installed"] = [];
   const closed = (subject: string, error: unknown): void => { log.debug("%s stays closed to the isolated shell: %s", subject, errorMessage(error)); };
   try {
+    installed = withWindowsRuntimePathFacts(() => withSharedLookups(() => SHELL_RUNTIMES.flatMap(name => {
+      const image = findInstalled(name);
+      return image === undefined ? [] : [{ name, image }];
+    })));
+    if (installed.length === 0) return { installed, folders: [] };
     const saved = await savedWriteFolders();
     const local = process.env.LOCALAPPDATA ?? winPath.join(homedir(), "AppData\\Local");
     const staging = [winPath.join(homedir(), "Downloads"), winPath.join(local, "Temp")];
     return withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
-      const reserved = reservedFolders([...roots, ...staging], saved);
+      const reserved = reservedFolders([...roots, ...staging], saved, true);
       return { installed, folders: installed.flatMap(({ name, image }) => {
         try {
           return shellRuntimeFolder(name, image, () => reserved) ?? [];
