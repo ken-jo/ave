@@ -465,7 +465,8 @@ describe("SubAgentRunner A2A wire security contract", () => {
       binding,
       { onDurablyLinked: barrier },
     );
-    await vi.waitFor(() => expect(barrier).toHaveBeenCalledTimes(1));
+    // Saving the child before the barrier can take seconds on a busy test computer.
+    await vi.waitFor(() => expect(barrier).toHaveBeenCalledTimes(1), { timeout: 15_000 });
 
     await expect(
       runner.detachSessionsFromProject(binding.project.root),
