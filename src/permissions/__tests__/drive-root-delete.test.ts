@@ -35,10 +35,13 @@ const REFUSED: [Dialect, string][] = [
   ["bash", "rm -rf /"], ["bash", "rm -r /"], ["bash", "rm -rf /*"], ["bash", "cd / && rm -rf *"], ["bash", "cd / && rm -rf ."],
   ["bash", "find / -delete"], ["bash", "bash -c 'rm -r /'"], ["bash", "git -C / clean -fdx"],
   ["bash", "rm -rf /Volumes/USB"], ["bash", "rm -rf /Volumes/USB/*"], ["bash", "rm -rf /mnt/d"], ["bash", "rm -r /media/me/USB/"],
-  ["powershell", "Remove-Item / -Recurse"], ["powershell", "Remove-Item -Recurse -Force /Volumes/USB/*"],
+  ["bash", "find / -exec rm -rf {} \\;"], ["bash", "find / -mindepth 1 -exec rm -r {} +"], ["bash", "find / | xargs rm -rf"], ["bash", "find / -print0 | xargs -0 rm -r"],
+  ["powershell", "Get-ChildItem / | Remove-Item -Recurse"], ["powershell", "Remove-Item / -Recurse"], ["powershell", "Remove-Item -Recurse -Force /Volumes/USB/*"],
   ...(windows ? [
     ["bash", "rm -rf C:/"], ["bash", "rm -r 'D:\\'"], ["bash", "rm -rf D:/*"], ["bash", "rm -rf /c/"], ["bash", "rm -rf /d/*"], ["bash", "rm -rf //server/share/"],
     ["bash", "cd D:/ && rm -rf ./*"], ["bash", "find D:/ -delete"], ["bash", "cmd //c 'rd /s /q D:\\'"], ["bash", "cmd //c 'del /s /q D:\\*'"], ["bash", "cmd //c 'format D:'"],
+    ["bash", "find D:/ | xargs rm -rf"], ["bash", "find D:/ -exec rm -rf {} +"],
+    ["powershell", "Get-ChildItem D:\\ -Force -Recurse | Remove-Item -Recurse -Force"], ["powershell", "gci D:\\ | ri -r"], ["powershell", "ls D:\\* | rm -Recurse"], ["powershell", "cd D:\\; dir | ri -Recurse"],
     ["powershell", "Remove-Item C:\\ -Recurse -Force"], ["powershell", "ri -r D:\\*"], ["powershell", "rm -Recurse 'D:/'"], ["powershell", "rd D: -Recurse"],
     ["powershell", "del -LiteralPath \\\\?\\D:\\ -Recurse"], ["powershell", "Remove-Item \\\\server\\share -Recurse"], ["powershell", "cd D:\\; Remove-Item * -Recurse"],
     ["powershell", "pwsh -Command \"Remove-Item D:\\ -Recurse\""], ["powershell", "cmd /c rd /s /q D:\\"], ["powershell", "cmd /c \"del /s D:\\*\""],
@@ -48,6 +51,8 @@ const REFUSED: [Dialect, string][] = [
 const ORDINARY: [Dialect, string][] = [
   ["bash", "rm -rf /tmp/x"], ["bash", "rm -rf ./*"], ["bash", "rm -rf build"], ["bash", "rm -rf /Users/me/project/build"], ["bash", "rm -rf /Volumes/USB/work"],
   ["bash", "find . -name '*.tmp' -delete"], ["bash", "find / -name x.tmp -delete"], ["bash", "git clean -fd"], ["bash", "ls /"], ["bash", "rm -rf \"$FOLDER\""], ["bash", "echo 'rm -rf /'"],
+  ["bash", "find / -name x -exec rm -rf {} \\;"], ["bash", "find build -exec rm -rf {} +"], ["bash", "find / -name x | xargs rm -rf"], ["bash", "find / | xargs ls"], ["bash", "find / | grep x | xargs rm -rf"], ["bash", "find /; ls build | xargs rm -rf"],
+  ["powershell", "Get-ChildItem .\\build | Remove-Item -Recurse"], ["powershell", "Get-ChildItem / -Filter *.tmp | Remove-Item -Recurse"], ["powershell", "Get-ChildItem / *.tmp | Remove-Item -Recurse"], ["powershell", "Get-ChildItem / | Where-Object Name -eq x | Remove-Item -Recurse"], ["powershell", "Get-ChildItem /; Get-Item build | Remove-Item -Recurse"],
   ["powershell", "Remove-Item build -Recurse"], ["powershell", "Remove-Item $folder -Recurse"], ["powershell", "Get-ChildItem /"],
   ...(windows ? [
     ["bash", "rm -rf D:/proj"], ["bash", "rm -rf /d/proj/*"], ["bash", "cmd //c 'rd /s /q D:\\proj'"], ["bash", "git -C D:/ status"],

@@ -1919,7 +1919,10 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const binding = permissionArgumentBinding(redirect.target, {});
     if (binding) add(binding, "write", false, false, null);
   }
+  let listsRoot = false;
   for (const { stage: parsedStage, conditional, uncertainLocation } of stages) {
+    const listedBefore = listsRoot;
+    listsRoot = false;
     if (uncertainLocation) currentDirectory = null;
     for (const redirect of redirectFacts ?? []) {
       if (redirect.commandTokens !== (assignmentStage.get(parsedStage.command) ?? parsedStage.command).tokens) continue;
@@ -2014,9 +2017,15 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const bindings = filesystemArgumentBindings(stage, stageEnvironment);
     unproven ||= bindings.unproven;
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
-    if (stage.name === "remove-item" && stage.raw.some((word) => /^-r[a-z]*(?::\$true)?$/iu.test(word))) {
+    // `Get-ChildItem <root> | Remove-Item -Recurse` deletes what the stage before it lists.
+    const removes = stage.name === "remove-item" && stage.raw.some((word) => /^-r[a-z]*(?::\$true)?$/iu.test(word));
+    const lists = stage.name === "get-childitem" && bindings.positional.length <= 1
+      && stage.raw.slice(1).every((word) => !word.startsWith("-") || /^-(?:fo[a-z]*|r[a-z]*|s|p[a-z]*|lp|literalpath)$/iu.test(word));
+    if (removes || lists) {
       const targets = [...bindings.named.get("path") ?? [], ...bindings.named.get("literalpath") ?? [], ...bindings.positional.flat()];
-      deletesDriveRoot ||= targets.some((target) => !target.dynamic && reachesDriveRoot(target.value.replace(/^(?:Microsoft\.PowerShell\.Core\\)?FileSystem::/iu, ""), currentDirectory, !inspectHostFiles));
+      const reaches = targets.some((target) => !target.dynamic && reachesDriveRoot(target.value.replace(/^(?:Microsoft\.PowerShell\.Core\\)?FileSystem::/iu, ""), currentDirectory, !inspectHostFiles));
+      deletesDriveRoot ||= removes && (reaches || stage.fedByPipeline && listedBefore);
+      listsRoot = lists && (reaches || targets.length === 0 && reachesDriveRoot(".", currentDirectory, !inspectHostFiles));
     }
     const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" || stage.name === "mkdir" ? ["name"] : []), ...(destination?.parameters ?? [])]);
     // A link's -Value or -Target is the path it points to; only a literal File or Directory prefix keeps it content.

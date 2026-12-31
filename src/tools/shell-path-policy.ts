@@ -2434,7 +2434,16 @@ export function reachesDriveRoot(target: string, directory: string | null, guest
   } catch { return false; }
 }
 
-/** The folders a command deletes with everything in them, as written: `rm -r`, an unfiltered `find -delete`, `cmd /c rd /s`, `format D:` and `git clean -d`. */
+/** The folders a `find` without a filter lists with everything in them. */
+function listedFolders(args: readonly string[]): string[] {
+  const first = args.findIndex((arg) => /^-[a-z]{2,}/u.test(arg));
+  const tests = first < 0 ? [] : args.slice(first);
+  if (!tests.every((arg) => /^(?:-(?:delete|depth|xdev|mount|mindepth|maxdepth|type|print|print0)|\d+|[a-z])$/u.test(arg))) return [];
+  const roots = args.slice(0, args.length - tests.length).filter((arg) => !arg.startsWith("-"));
+  return roots.length > 0 ? roots : ["."];
+}
+
+/** The folders a command deletes with everything in them, as written: `rm -r`, an unfiltered `find` with `-delete` or `-exec rm -r`, `cmd /c rd /s`, `format D:` and `git clean -d`. */
 function deletedFolders(verb: string, argv: readonly string[]): string[] {
   const name = verb.toLowerCase().replace(/\.(?:exe|com)$/u, "");
   const args = argv.slice(1);
@@ -2444,10 +2453,10 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
   if (name === "rm") return options.some((option) => /^(?:-[a-z]*r[a-z]*|--recursive)$/iu.test(option)) ? operands : [];
   if (name === "format") return operands.filter((operand) => /^[a-z]:$/iu.test(operand));
   if (name === "find") {
-    const first = args.findIndex((arg) => /^-[a-z]{2,}/u.test(arg));
-    const everything = args.includes("-delete") && args.slice(first).every((arg) => /^(?:-(?:delete|depth|xdev|mount|mindepth|maxdepth|type|print)|\d+|[a-z])$/u.test(arg));
-    const roots = args.slice(0, first).filter((arg) => !arg.startsWith("-"));
-    return !everything ? [] : roots.length > 0 ? roots : ["."];
+    const exec = args.findIndex((arg) => /^-(?:exec|execdir)$/u.test(arg));
+    const execEnd = args.findIndex((arg, index) => index > exec && (arg === ";" || arg === "+"));
+    const removes = exec >= 0 && execEnd > exec && deletedFolders(stripCommandPath(args[exec + 1] ?? ""), args.slice(exec + 1, execEnd)).includes("{}");
+    return removes || args.includes("-delete") ? listedFolders(removes ? args.filter((_, index) => index < exec || index > execEnd) : args) : [];
   }
   if (name === "git") {
     const at = gitSubcommandIndex(argv);
@@ -2782,7 +2791,14 @@ function findShellPathPolicyViolationInDecision(
       if (event.functionCall) return;
       // Git Bash has a `/` of its own that resolves to no host folder, so a `cd` into a root is kept as written.
       if (verb === "cd") enteredRoot = argv[1] !== undefined && isDriveRoot(argv[1]) ? argv[1] : null;
-      if (targetProof && deletedFolders(verb, view.argv.map((argument, index) => argument ?? everythingIn(words[index]) ?? "-")).some((folder) => reachesDriveRoot(folder, projectedCwd ?? enteredRoot, facts.guestPosixPaths === true))) targetProof.deletesDriveRoot = true;
+      const written = view.argv.map((argument, index) => argument ?? everythingIn(words[index]) ?? "-");
+      const reaches = (folder: string): boolean => reachesDriveRoot(folder, projectedCwd ?? enteredRoot, facts.guestPosixPaths === true);
+      // `find <root> | xargs rm -r` deletes what it lists. The analysis stops at xargs, so its words are read here.
+      const next = event.pipeline?.[event.pipeline.indexOf(event.original) + 1];
+      const fed = verb === "find" && next?.kind === "command" ? next.words.map((word) => staticShellWord(word) ?? "-") : [];
+      const remover = stripCommandPath(fed[0] ?? "") === "xargs" ? fed.findIndex((word) => stripCommandPath(word) === "rm") : -1;
+      const deleted = remover > 0 && deletedFolders("rm", [...fed.slice(remover), "{}"]).length > 0 ? listedFolders(written.slice(1)) : deletedFolders(verb, written);
+      if (targetProof && deleted.some(reaches)) targetProof.deletesDriveRoot = true;
       if (targetProof) {
         targetProof.commands++;
         targetProof.simpleDataCommand &&= ["echo", "printf"].includes(head) && event.original.assignments.length === 0
