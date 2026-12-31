@@ -1,0 +1,15 @@
+[package]
+name = "ave-job"
+version = "0.1.0"
+edition = "2024"
+publish = false
+build = false
+
+# Keep the standalone image's single-compiler recipe independent of this library.
+[lib]
+path = "../src/job-core.rs"
+
+# These switches belong only to standalone test binaries. They must stay
+# unavailable in this role even if the core is built with all features.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("fixture-invalid-job", "fixture-policy-reader", "fixture-token-capabilities", "fixture-unqueryable-job"))'] }

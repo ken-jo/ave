@@ -77,6 +77,26 @@ describe("core protocol schema", () => {
     }
   });
 
+  it("allows payloads only on configuration prepare, migration and recovery", () => {
+    const method = entryOf(SCHEMA.$defs.mainToCore.requests, "core/windowsConfiguration");
+    const query = compile(method.params);
+    const transaction = "af".repeat(16);
+    for (const operation of ["prepare", "migrate", "recover", "grant", "cancel"]) {
+      const params = { operation, deadlineMs: 500, transaction };
+      const needsPayload = operation === "prepare" || operation === "migrate" || operation === "recover";
+      expect(query(params)).toBe(!needsPayload);
+      expect(query({ ...params, message: "bytes" })).toBe(needsPayload);
+    }
+    expect(query({ operation: "grant", deadlineMs: 500 })).toBe(false);
+    if (!method.result) throw new Error("Missing Windows configuration result");
+    const result = compile(method.result);
+    expect(result({ transaction, status: "migrated", output: "" })).toBe(true);
+    expect(result({ transaction, status: "migrated" })).toBe(false);
+    expect(result({ transaction, status: "recovered", output: "bytes" })).toBe(true);
+    expect(result({ transaction, status: "refused", output: "partial" })).toBe(false);
+    expect(result({ transaction, status: "C" })).toBe(true);
+  });
+
   it("permits a drive argument only on the Windows device query", () => {
     const method = entryOf(SCHEMA.$defs.mainToCore.requests, "core/windowsQuery");
     const query = compile(method.params);

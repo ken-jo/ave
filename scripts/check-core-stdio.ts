@@ -47,7 +47,8 @@ async function run(ending: "shutdown" | "crash" | "wrong-key" | "replacement-ref
       owner.write = () => write(Buffer.alloc(32));
     }
     return child;
-  });
+  }, process.platform === "win32" && ending === "crash"
+    ? Buffer.from("C:\\ave-core-protocol-fixture", "utf16le").toString("hex") : undefined);
   const before = performance.now();
   try {
     if (ending === "wrong-key") {
@@ -107,6 +108,10 @@ async function run(ending: "shutdown" | "crash" | "wrong-key" | "replacement-ref
         const values = await Promise.all(Array.from({ length: 16 }, () => core.windowsQuery("dosDevice", drive, deadlineMs)));
         assert(values[0] && values.every(mapping => mapping === values[0]));
         assert(Number(await core.windowsQuery("oemCodePage", undefined, deadlineMs)) > 0);
+        const transaction = "a".repeat(32);
+        const grant = { operation: "grant", transaction, deadlineMs } as const;
+        await assert.rejects(core.windowsConfiguration(core.epoch - 1, grant), { code: "channel-closed" });
+        assert.deepEqual(await core.windowsConfiguration(core.epoch, grant), { transaction, status: "refused" });
         await assert.rejects(core.windowsQuery("dosDevice", "X:/invalid", deadlineMs), { code: "frame-malformed" });
         await core.ping();
       } else {

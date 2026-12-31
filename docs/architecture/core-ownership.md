@@ -3,10 +3,11 @@
 ## Current boundary
 
 Desktop, `--serve` and `--exec` share the TypeScript `startCore`. The
-Windows development trial delegates three asynchronous OS queries to a
-single private Rust process per host. The renderer cannot select the
-owner, supply a channel or attest its own identity. The existing host
-retains application state and all access decisions.
+Windows development trial uses one private Rust service for OS queries
+and configuration transactions. The same executable has a separate
+per-command job role. The renderer cannot select the owner, supply a
+channel or attest its own identity. The host retains the exclusive
+profile lock, policy evaluation, user approvals and session state.
 
 Use the existing protocol version 2. The typed method table, JSON wire
 rules and 16 MiB frame limit apply on both transports. The native stream
@@ -29,7 +30,7 @@ all pipes to close, then starts a fresh epoch with a new key. It permits
 three restarts within any five-minute window. A startup error, bad handshake,
 invalid protocol, deliberate shutdown or exhausted restart budget ends the
 attempt. No pending call transfers to the next epoch. Each credential is
-valid for one child only. The control session owns no grants or user files.
+valid for one child only. A fresh connection starts with no pending grant.
 
 ## Windows service trial
 
@@ -40,8 +41,8 @@ with `AVE_NATIVE_WINDOWS_QUERIES=1` to select the native owner. Omit the
 runtime flag for the control group. A normal build has no pin and the
 packaged app cannot opt in. The experiment has no installer payload.
 
-The first asynchronous drive mapping, system directory or OEM code page
-request starts the owner. Concurrent requests share that start. Each launch
+The first asynchronous OS query or configuration transaction starts
+the owner. Concurrent requests share that start. Each launch
 and replacement locks the executable and its ancestors, checks its bytes
 against the bundle and spawns while locked. The private channel negotiates
 `windowsQuery` on Windows only. It accepts fixed operations and a single
@@ -54,10 +55,42 @@ back to the one-shot helper. The host still validates the returned directory
 and owns its existing code page cache. Both normal and incomplete shutdown
 await the owner under the application cleanup deadline.
 
-The synchronous startup verifier, directory handles held through effects,
-and other workers keep their original contracts. The service does not
-accept file operations or replace the permission authority. Switching the
-default requires the signed desktop trial and release gates below.
+### Configuration and permission files
+
+The host binds the resolved Ave home to the private launch. The
+`windowsConfiguration` capability requires a matching root in the
+handshake. The path is a scope limit. Authorization also requires the
+live profile lock and the native checks on the open directory chain.
+Before acquiring the lock, the bootstrap verifier keeps its original
+lifetime. The host keeps its SQLite transaction open until process exit.
+A child restart must never release that lock while host writers exist.
+
+The existing settings, policy and permission writers stage the bytes.
+A single serialized slot on the Rust service handles replacement. Each
+request carries a fresh transaction ID and stays in its original epoch.
+Rust holds the verified parents, marker when required, and exclusive stage
+across the ready reply. The host checks revocation, deadline and its
+one-use claim immediately before sending the grant. The same native
+worker revalidates and renames using those handles. Expiry, cancellation
+and lost ownership discard an unspent grant. A lost reply after dispatch
+leaves the result unknown. Never retry that write or clean up its evidence
+on the assumption that it failed.
+
+Post-lock configuration migration, cleanup and missing-marker recovery
+use the same service. Only the recovery verb is accepted from the boot
+protocol. The native helper and service share the transaction code.
+Other profile stores, general filesystem operations, the policy engine
+and session storage remain under their existing owners.
+
+### Command lifetime
+
+A host command runs under a fresh `ave-core --windows-job` process with
+the same pinned image. This keeps each command's inherited handles,
+owner pipe, final execution checks and kill-on-close job independent.
+The private configuration channel cannot submit commands. AppContainer
+holders, token queries and installation receipts keep their own entry
+points. A changed image or a retired owner prevents a new launch.
+Switching defaults requires the signed trials and release gates below.
 
 ## One migration path
 
@@ -109,6 +142,8 @@ Rust toolchain and the local build. Supply the executable suffix on Windows.
 
 ```sh
 cargo test --locked --manifest-path native/ave-core/Cargo.toml
+# On Windows, set AVE_TEST_TMP_ROOT to an isolated scratch directory first.
+cargo test --locked --manifest-path native/windows-path-kind/effects/Cargo.toml
 cargo build --locked --manifest-path native/ave-core/Cargo.toml
 node --import tsx scripts/check-core-stdio.ts native/ave-core/target/debug/ave-core
 bun run test:vitest -- src/core-protocol src/main/__tests__/core-stdio-transport.test.ts

@@ -306,13 +306,13 @@ describe("host git starts only where the hold is asked", () => {
     const foregroundTry = arrowBody(promise?.arguments?.[0])?.statements.find(ts.isTryStatement);
     const foregroundLaunch = print(foregroundTry?.tryBlock);
     const foregroundCheck = /^\{\s*const target = launchHold\?\.command\(shell\.cmd, argv\) \?\? \{ executable: shell\.cmd, args: \[\.\.\.argv\] \};\s*if \(prelude === undefined && authorizeShellStart\(plan\) === "route-changed"\)\s*throw new ConversationShellRouteChangedError\(\);\s*assertPreparedShellAvailable\(prepared\);/u.exec(foregroundLaunch)?.[0];
-    const foregroundHold = /^\s*const releaseImages = holdPreparedWindowsNativeImages\(prepared\);\s*child = spawnWithImageHold\(releaseImages, \(\) => spawn\(target\.executable, target\.args,/u.test(foregroundLaunch.slice(foregroundCheck?.length));
+    const foregroundHold = /^\s*const releaseImages = holdPreparedWindowsNativeImages\(prepared\);\s*child = spawnWithImageHold\(releaseImages, \(\) => withWindowsJobImage\(target, launchHold\?\.stdio !== undefined, job => spawn\(job\.executable, job\.args,/u.test(foregroundLaunch.slice(foregroundCheck?.length));
 
     const powerShellSpawn = findNode(shellFunction("spawnPowerShellInMxc"), (node): node is ts.CallExpression =>
       ts.isCallExpression(node) && node.expression.getText() === "spawnWithImageHold");
     const powerShellLaunch = print(powerShellSpawn && ts.findAncestor(powerShellSpawn, ts.isTryStatement)?.tryBlock);
     const powerShellCheck = /if \(authorizeShellStart\(plan\) === "route-changed"\)\s*throw new ConversationShellRouteChangedError\(\);\s*if \(windowsNativeInvocation !== undefined\) \{[\s\S]*?\}\s*assertNativeImages\(\);/u.exec(powerShellLaunch);
-    const powerShellHold = powerShellCheck !== null && /^\s*let releaseNativeImages: \(\(\) => void\) \| undefined;\s*try \{\s*releaseNativeImages = holdWindowsNativeInvocation\(windowsNativeInvocation, command, requestedCwd, "powershell", interpreterImage\);\s*\}\s*catch \(error\) \{\s*nativeImagesChanged = true;\s*throw error;\s*\}\s*child = spawnWithImageHold\(releaseNativeImages, \(\) => spawn\(target\.executable, target\.args,/u.test(
+    const powerShellHold = powerShellCheck !== null && /^\s*let releaseNativeImages: \(\(\) => void\) \| undefined;\s*try \{\s*releaseNativeImages = holdWindowsNativeInvocation\(windowsNativeInvocation, command, requestedCwd, "powershell", interpreterImage\);\s*\}\s*catch \(error\) \{\s*nativeImagesChanged = true;\s*throw error;\s*\}\s*child = spawnWithImageHold\(releaseNativeImages, \(\) => withWindowsJobImage\(target, true, job => spawn\(job\.executable, job\.args,/u.test(
       powerShellLaunch.slice(powerShellCheck.index + powerShellCheck[0].length),
     );
     const contained = shellFunction("runPosixContainerShell");
@@ -357,7 +357,8 @@ describe("host git starts only where the hold is asked", () => {
       [FOREGROUND, foregroundCheck !== undefined],
       [WINDOWS_CONTAINED, powerShellCheck !== null],
       [POSIX_BACKGROUND, checksBackground("posix")],
-      [WINDOWS_BACKGROUND, checksBackground("windows") && /return spawn\(resolveWindowsJobLauncher\(\),/u.test(windows)],
+      [WINDOWS_BACKGROUND, checksBackground("windows")
+        && /const target = \{ executable: resolveWindowsJobLauncher\(\), args: \[\.\.\.hold\?\.launcherArgs \?\? \[\], executable, \.\.\.args\] \};\s*return withWindowsJobImage\(target, true, command => spawn\(command\.executable, command\.args,/u.test(windows)],
       ["Linux contained Bash", containedCheck
         && /^\{\s*routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\)\s*return false;\s*assertLaunchAvailable\(\);\s*return true;\s*\}$/u.test(linuxCallback)
         && bridgeReturn !== undefined && printer.printNode(ts.EmitHint.Unspecified, bridgeReturn, bridgeSource) === "return authorizeEnvironmentRelease();"

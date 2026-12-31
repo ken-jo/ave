@@ -32,7 +32,7 @@ import { projectRoot } from "./main/main-paths.js";
 import { desktopProxy } from "./boot/desktop-proxy-sessions.js";
 import { applyRuntimeAppIcon, runEarlyBootEnv } from "./main/early-boot-env.js";
 import { isBackgroundWindowRuntime } from "./main/e2e-window-presentation.js";
-import { defaultAveHome, getAveHomePrivacyFailure } from "./shared/ave-home.js";
+import { aveHome, defaultAveHome, getAveHomePrivacyFailure } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
 import { windowsNativeCallsError } from "../scripts/lib/windows-locked-executable.mjs";
@@ -213,7 +213,7 @@ async function main() {
       () => updateSplashStatus("be_main.splashLoadingSettings"),
     );
   };
-  configureWindowsQueryCore();
+  configureWindowsQueryCore(() => aveHome());
   registerShutdownHook("windows-desktop-path-facts", retireWindowsDesktopPathFacts);
   const preloadDesktop = () => ({
     connections: observeStartupImport(import("./main/desktop-connections.js")),

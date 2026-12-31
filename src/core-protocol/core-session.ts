@@ -2,7 +2,7 @@ import { CoreProtocolError } from "./errors.js";
 import { coreNotification, coreRequest, type CoreOutboundFrame, type DecodedCoreFrame } from "./framing.js";
 import { acceptInitializeReply } from "./handshake.js";
 import type { JsonObject, JsonValue } from "./json.js";
-import type { CoreWindowsQueryParams, InitializeParams } from "./messages.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams, InitializeParams } from "./messages.js";
 import { CoreFrameChannel, type CoreCloseReason, type CoreTransport } from "./transport.js";
 import { CORE_PROTOCOL_VERSION } from "./version.js";
 
@@ -32,6 +32,47 @@ function validWindowsValue(operation: WindowsOperation, value: JsonValue): value
   }
 }
 
+/** Snapshot the operation before sending. Never correlate a reply using a caller's mutable object. */
+function configurationParams(params: CoreWindowsConfigurationParams): CoreWindowsConfigurationParams {
+  const { operation, transaction, deadlineMs } = params;
+  if (typeof transaction === "string" && /^[0-9a-f]{32}$/u.test(transaction)) {
+    const fields = Object.keys(params).length;
+    if (fields === 3 && (operation === "grant" || operation === "cancel")) {
+      return { operation, transaction, deadlineMs };
+    }
+    if (fields === 4 && (operation === "prepare" || operation === "migrate" || operation === "recover")) {
+      const { message } = params;
+      if (typeof message === "string") return { operation, transaction, deadlineMs, message };
+    }
+  }
+  throw new CoreProtocolError("frame-malformed", "Invalid Windows configuration request");
+}
+
+function configurationResult(
+  reply: DecodedCoreFrame,
+  operation: CoreWindowsConfigurationParams["operation"],
+  transaction: string,
+): CoreWindowsConfigurationResult {
+  const body = reply.kind === "result" ? reply.frame.result : undefined;
+  if (record(body) && body.transaction === transaction) {
+    const { status, output } = body;
+    const fields = Object.keys(body).length;
+    if (fields === 3 && typeof output === "string" &&
+      ((operation === "migrate" && status === "migrated") || (operation === "recover" && status === "recovered"))) {
+      return { transaction, status, output };
+    }
+    if (fields === 2) {
+      if (status === "refused" || (operation === "prepare" && status === "ready") ||
+        (operation === "cancel" && status === "cancelled")) return { transaction, status };
+      if ((operation === "prepare" || operation === "grant") &&
+        (status === "C" || status === "B" || status === "A" || status === "F" || status === "X")) {
+        return { transaction, status };
+      }
+    }
+  }
+  throw new CoreProtocolError("frame-malformed", "Unexpected Windows configuration result");
+}
+
 interface Pending {
   receive: (reply: DecodedCoreFrame) => void;
   fail: (error: Error) => void;
@@ -45,6 +86,7 @@ export class CoreSession {
   #nextId = 1;
   #waitingReady?: number;
   #windowsQuery = false;
+  #windowsConfiguration = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
     this.#channel = new CoreFrameChannel(transport, "main");
@@ -109,6 +151,11 @@ export class CoreSession {
     if (this.#state !== "new" || params.host.singleInstanceLock || params.latchedBootVerdict !== null) {
       throw new CoreProtocolError("core-internal", "Control session cannot take ownership");
     }
+    const root = params.windowsConfigurationRoot;
+    if (root !== undefined && (typeof root !== "string" || !root || root.length > 32767 * 4 || root.length % 4 !== 0 ||
+      !/^[0-9a-f]+$/u.test(root))) {
+      throw new CoreProtocolError("frame-malformed", "Invalid Windows configuration root");
+    }
     this.#state = "starting";
     try {
       const { deadlineMs, epoch } = params;
@@ -120,10 +167,15 @@ export class CoreSession {
           result.instanceLock !== "refused:not-requested" || typeof result.coreVersion !== "string" || !result.coreVersion) {
           throw new CoreProtocolError("frame-malformed", "Unexpected core capabilities");
         }
+        const configuration = result.capabilities.windowsConfiguration;
+        if (configuration !== undefined && typeof configuration !== "boolean" || (configuration === true) !== (root !== undefined)) {
+          throw new CoreProtocolError("frame-malformed", "Unexpected Windows configuration capability");
+        }
         this.#windowsQuery = result.capabilities.windowsQuery === true;
+        this.#windowsConfiguration = configuration === true;
         return result.coreVersion;
       });
-      const lifecycleOnly = !this.#windowsQuery;
+      const lifecycleOnly = !this.#windowsQuery && !this.#windowsConfiguration;
       this.#waitingReady = this.#nextId++;
       await this.#exchange(this.#waitingReady, coreNotification("main", "initialized", { epoch }), deadlineMs, reply => {
         if (reply.kind !== "notification" || reply.frame.method !== "core/ready" || reply.frame.params.services !== "ready" ||
@@ -164,6 +216,17 @@ export class CoreSession {
     // An OS error belongs to this request. Only a malformed reply poisons the channel.
     if (result === undefined) throw new CoreProtocolError("core-internal", "Windows query failed");
     return result;
+  }
+
+  async windowsConfiguration(request: CoreWindowsConfigurationParams): Promise<CoreWindowsConfigurationResult> {
+    if (this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Core is not ready");
+    if (!this.#windowsConfiguration) throw new CoreProtocolError("method-unknown", "Core does not own Windows configuration");
+    const params = configurationParams(request);
+    const { operation, transaction, deadlineMs } = params;
+    const id = this.#nextId++;
+    const frame = coreRequest("main", id, "core/windowsConfiguration", params);
+    // The grant must reach the transport before the caller can release its authorization scope.
+    return this.#exchange(id, frame, deadlineMs, reply => configurationResult(reply, operation, transaction));
   }
 
   async shutdown(deadlineMs: number): Promise<void> {

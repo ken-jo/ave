@@ -42,6 +42,31 @@ fn exchange(bytes: &[u8], success: bool) -> Vec<Value> {
 }
 
 #[test]
+fn configuration_requires_an_explicit_windows_root() {
+    let mut frames = session();
+    frames[2] = json!({"jsonrpc":"2.0","id":9,"method":"core/windowsConfiguration",
+        "params":{"operation":"grant","transaction":"a".repeat(32),"deadlineMs":100}});
+    assert_eq!(exchange(lines(&frames).as_bytes(), false).len(), 2);
+    for invalid in ["", "ff", "0G00", "0A00"] {
+        frames[0]["params"]["windowsConfigurationRoot"] = json!(invalid);
+        assert!(exchange(lines(&frames).as_bytes(), false).is_empty());
+    }
+    frames[0]["params"]["windowsConfigurationRoot"] = json!("43003a005c006100");
+    let replies = exchange(lines(&frames).as_bytes(), cfg!(windows));
+    if cfg!(windows) {
+        assert_eq!(
+            replies[0]["result"]["capabilities"]["windowsConfiguration"],
+            true
+        );
+        assert_eq!(replies[2]["result"]["status"], "refused");
+        frames[2]["params"]["transaction"] = json!("a".repeat(31));
+        assert_eq!(exchange(lines(&frames).as_bytes(), false).len(), 2);
+    } else {
+        assert!(replies.is_empty());
+    }
+}
+
+#[test]
 fn ready_and_stop_in_order_with_platform_capabilities() {
     let input = lines(&session()).replace("한글", "한글\\u2028\\u2029");
     let replies = exchange(input.as_bytes(), true);

@@ -1,5 +1,6 @@
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { windowsQueryCore } from "../main/windows-paths/query-core.js";
 import type { WindowsConfigurationRename } from "./ave-home-configuration-rename.js";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -174,6 +175,9 @@ export async function writeOwnerConfigurationFile(path: string, content: string,
     const delegated = writeSealedConfiguration(path, content, mode, entry);
     if (delegated) return delegated;
   }
+  if (windowsQueryCore() && configurationHomeForFile(path) && ["settings.json", "policy.json"].includes(basename(path).toLowerCase())) {
+    throw new AveHomeConfigurationUntrustedError(path, "Configuration replacement requires a verified boundary");
+  }
   await replaceOwnerConfigurationFileIf(path, content, () => true, mode);
 }
 
@@ -191,7 +195,10 @@ function regularIdentity(path: string): string | null {
 export function bindWindowsPermissionsWrite(target: string) {
   const entry = getWindowsPathFactsWorkerEntry();
   const seal = getWindowsConfigurationWriteSeal();
-  if (!entry || seal?.kind !== "sealed") return;
+  if (!entry || seal?.kind !== "sealed") {
+    if (windowsQueryCore()) throw new AveHomeConfigurationUntrustedError(target, "Permissions replacement requires a verified root");
+    return;
+  }
   const { home, rootIdentity: homeIdentity, sid } = seal;
   if (target !== join(home, "permissions.json")) throw new AveHomeConfigurationUntrustedError(target, "Invalid permissions destination");
   const owner = bindOwner();

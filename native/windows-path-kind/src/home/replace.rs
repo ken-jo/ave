@@ -54,7 +54,21 @@ fn valid_stage(stage: &str, name: &str) -> bool {
         && uuid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
-fn replace(message: &str, stdout: Raw) -> Result<u8> {
+const MAX_REQUEST: usize = 32767 * 4 + 2048;
+
+/// Only one grant can be spent, inside the same stack frame that holds the
+/// verified handles. Never hand those handles to the transport.
+#[allow(dead_code)] // The standalone helper obtains its grant from stdin.
+pub fn replace_configuration(home_hex: &str, message: &str, grant: impl FnOnce() -> bool) -> u8 {
+    if !(1..=MAX_REQUEST).contains(&message.len())
+        || !message.bytes().all(|byte| matches!(byte, b'\n' | 32..=126))
+    {
+        return b'X';
+    }
+    replace(Some(home_hex), message, grant).unwrap_or(b'X')
+}
+
+fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) -> Result<u8> {
     let fields: [&str; 11] = message
         .split('\n')
         .collect::<Vec<_>>()
@@ -85,7 +99,10 @@ fn replace(message: &str, stdout: Raw) -> Result<u8> {
         .chunks_exact(2)
         .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
         .collect::<Vec<_>>();
-    require(!path.contains(&0) && path == admission::full_path(&path)?)?;
+    match home_hex {
+        Some(trusted) => require(super::configuration::bound_home(trusted, &path))?,
+        None => require(!path.contains(&0) && path == admission::full_path(&path)?)?,
+    }
     let user = Identity::current().map_err(Error::system(REFUSED))?;
     require(ascii(sid) == user.principal().map_err(Error::system(REFUSED))?)?;
     let chain = admission::pin_existing(&path, &user)?;
@@ -173,10 +190,7 @@ fn replace(message: &str, stdout: Raw) -> Result<u8> {
         }
     };
     verify()?;
-    write_all(stdout, b"R").map_err(Error::system(REFUSED))?;
-    let mut grant = [0; 1];
-    read_exact(input(), &mut grant).map_err(Error::system(REFUSED))?;
-    require(grant == *b"G")?;
+    require(grant())?;
     // Recheck authority and names after the round trip. Keep the verified
     // directory, marker and deny-write stage handles through the NT rename.
     verify()?;
@@ -204,7 +218,7 @@ pub(super) fn run() -> u8 {
             _ => return 2,
         }
         let length = u32::from_le_bytes(prefix) as usize;
-        if !(1..=32767 * 4 + 2048).contains(&length) {
+        if !(1..=MAX_REQUEST).contains(&length) {
             return 2;
         }
         let mut bytes = vec![0; length];
@@ -214,7 +228,13 @@ pub(super) fn run() -> u8 {
         let Ok(message) = std::str::from_utf8(&bytes) else {
             return 2;
         };
-        let result = replace(message, stdout).unwrap_or(b'X');
+        let result = replace(None, message, || {
+            let mut response = [0; 1];
+            write_all(stdout, b"R").is_ok()
+                && read_exact(input(), &mut response).is_ok()
+                && response == *b"G"
+        })
+        .unwrap_or(b'X');
         if write_all(stdout, &[result]).is_err() {
             return 3;
         }

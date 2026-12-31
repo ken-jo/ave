@@ -76,6 +76,8 @@ export interface InitializeParams extends CoreRequestParams {
   /** Increments on every core start; request ids, pending approvals and surface refs are scoped to it. */
   readonly epoch: number;
   readonly host: CoreHostFacts;
+  /** Windows opt-in only. The host binds this epoch to the configuration root encoded as lowercase UTF-16LE hex. */
+  readonly windowsConfigurationRoot?: string;
   readonly capabilities: CoreMainCapabilities;
   /** The first core's latched boot confinement verdict, or null on the first start. A restarted core may only narrow it. */
   readonly latchedBootVerdict: JsonObject | null;
@@ -114,6 +116,17 @@ export type CoreWindowsQueryParams = CoreRequestParams & (
 export type CoreWindowsQueryResult =
   | { readonly ok: true; readonly value: string | null }
   | { readonly ok: false; readonly value: null };
+
+/** A fresh 128-bit lowercase hex transaction binds a prepare to its grant or cancellation. */
+export type CoreWindowsConfigurationParams = CoreRequestParams & { readonly transaction: string } & (
+  | { readonly operation: "prepare" | "migrate" | "recover"; readonly message: string }
+  | { readonly operation: "grant" | "cancel" }
+);
+
+/** Only a completed migration or recovery returns data. Other operations return the native disposition. */
+export type CoreWindowsConfigurationResult =
+  | { readonly transaction: string; readonly status: "ready" | "cancelled" | "refused" | "C" | "B" | "A" | "F" | "X" }
+  | { readonly transaction: string; readonly status: "migrated" | "recovered"; readonly output: string };
 
 export type CoreShutdownParams = CoreRequestParams;
 

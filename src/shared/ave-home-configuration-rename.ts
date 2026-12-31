@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { win32 } from "node:path";
+import { windowsQueryCore } from "../main/windows-paths/query-core.js";
 import { withWindowsPathKindHelperAsync } from "../main/windows-paths/path-kind-launcher.js";
 import { AVE_HOME_CONFIGURATION_DIRECTORY } from "./ave-home-configuration-marker.js";
 
@@ -26,7 +27,7 @@ export interface WindowsConfigurationRename {
 
 function refused(): never { throw new Error("Windows configuration rename is not current"); }
 
-function replacementFrame(input: WindowsConfigurationRename): Buffer {
+function replacementMessage(input: WindowsConfigurationRename): string {
   const { home, target, stagePath, expected, content } = input;
   const name = win32.basename(target);
   const permissions = name === "permissions.json";
@@ -45,7 +46,10 @@ function replacementFrame(input: WindowsConfigurationRename): Buffer {
     [expected.dev, expected.ino, expected.birthtimeNs].join(":"), String(Buffer.byteLength(content)),
     createHash("sha256").update(content).digest("base64")];
   if (fields.some(field => /[^\x20-\x7e]/u.test(field))) refused();
-  const message = fields.join("\n");
+  return fields.join("\n");
+}
+
+function replacementFrame(message: string): Buffer {
   const frame = Buffer.alloc(4 + message.length);
   frame.writeUInt32LE(message.length);
   frame.write(message, 4, "ascii");
@@ -107,8 +111,21 @@ export function retireWindowsConfigurationPipe(): Promise<void> | undefined {
   return clearIdle()?.close();
 }
 
+function settleRename(claim: Int32Array, result: string): void {
+  // A reply without a live grant is not evidence of a commit. A malformed
+  // receipt after a grant leaves the outcome unknown and must never be retried.
+  if (Atomics.load(claim, 0) !== 1 || typeof result !== "string" || !/^[CBAFX]$/u.test(result)) refused();
+  if (result !== "C") {
+    Atomics.store(claim, 0, 4);
+    throw Object.assign(new Error("Windows configuration replacement failed"), {
+      code: result === "B" ? "EBUSY" : result === "A" ? "EACCES" : "EIO",
+    });
+  }
+  Atomics.store(claim, 0, 3);
+}
+
 async function exchange(pipe: ReplacementPipe, input: WindowsConfigurationRename, frame: Buffer,
-  assertCurrent: () => void, signal: AbortSignal, generation: number): Promise<void> {
+  grant: () => void, signal: AbortSignal, generation: number): Promise<void> {
   const { claim, deadline } = input;
   const { child } = pipe;
   let granted = false;
@@ -122,14 +139,11 @@ async function exchange(pipe: ReplacementPipe, input: WindowsConfigurationRename
           if (bytes.length !== 1) refused();
           const value = bytes.toString("latin1");
           if (granted) {
-            if (!/^[CBAFX]$/u.test(value)) refused();
             resolve(value);
             return;
           }
           if (value !== "R") refused();
-          assertCurrent();
-          signal.throwIfAborted();
-          if (!(performance.now() < deadline) || Atomics.compareExchange(claim, 0, 0, 1) !== 0) refused();
+          grant();
           granted = true;
           child.stdin.write("G");
         } catch (error) { reject(error); }
@@ -137,13 +151,7 @@ async function exchange(pipe: ReplacementPipe, input: WindowsConfigurationRename
       signal.addEventListener("abort", abort, { once: true });
       child.stdin.write(frame);
     });
-    if (result !== "C") {
-      Atomics.store(claim, 0, 4);
-      throw Object.assign(new Error("Windows configuration replacement failed"), {
-        code: result === "B" ? "EBUSY" : result === "A" ? "EACCES" : "EIO",
-      });
-    }
-    Atomics.store(claim, 0, 3);
+    settleRename(claim, result);
     if (generation === retirement && pipe.key && !signal.aborted && !idle && child.exitCode === null && !child.killed) {
       idle = { pipe, timer: setTimeout(() => { void clearIdle()?.close(); }, PERMISSIONS_IDLE_MS) };
     }
@@ -158,20 +166,43 @@ async function exchange(pipe: ReplacementPipe, input: WindowsConfigurationRename
 
 /** The child holds the no-follow chain, marker and exclusive stage. It can only
  * rename the verified handle after the owner grants this one exchange. */
-export async function commitConfigurationRename(input: WindowsConfigurationRename, assertCurrent = () => {},
+export async function commitConfigurationRename(input: WindowsConfigurationRename, assertCurrent?: () => void,
   signal = new AbortController().signal): Promise<void> {
   const { claim, deadline } = input;
   if (Atomics.load(claim, 0) !== 0 || !(performance.now() < deadline)) refused();
-  const frame = replacementFrame(input);
+  const message = replacementMessage(input);
+  const grant = () => {
+    assertCurrent?.();
+    signal.throwIfAborted();
+    if (!(performance.now() < deadline) || Atomics.compareExchange(claim, 0, 0, 1) !== 0) refused();
+  };
+  const owner = windowsQueryCore();
+  if (owner) {
+    // The private inspection supplies the bound desktop lock, seal and approval
+    // checks. Only this request can grant the held stage in the current epoch.
+    if (!assertCurrent) refused();
+    assertCurrent();
+    signal.throwIfAborted();
+    let active = true;
+    try {
+      const result = await owner.replaceConfiguration(message, () => {
+        if (!active) refused();
+        grant();
+      }, signal, deadline);
+      settleRename(claim, result);
+    } finally { active = false; }
+    return;
+  }
+  const frame = replacementFrame(message);
   const generation = retirement;
   await withWindowsPathKindHelperAsync(async (helper, identify) => {
-    assertCurrent();
+    assertCurrent?.();
     signal.throwIfAborted();
     if (!(performance.now() < deadline) || Atomics.load(claim, 0) !== 0) refused();
     const key = identify && win32.basename(input.target) === "permissions.json"
       ? [helper, identify(), input.home, input.homeIdentity, input.sid].join("\0") : undefined;
     const previous = key && idle?.pipe.key === key ? clearIdle() : undefined;
     const pipe = previous ?? new ReplacementPipe(helper, key);
-    await exchange(pipe, input, frame, assertCurrent, signal, generation);
+    await exchange(pipe, input, frame, grant, signal, generation);
   }, signal);
 }

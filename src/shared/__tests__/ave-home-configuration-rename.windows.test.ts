@@ -12,6 +12,7 @@ import { migrateAveHomeConfiguration, migrateAveHomeConfigurationAtBoot } from "
 import { setAveHomeConfigurationOwner, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../ave-home-configuration-access.js";
 import { permissionsFilePath, readPermissionsFile, updatePermissionsFile } from "../../permissions/permissions-store.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../ave-home-trust.js";
+import * as service from "../../main/windows-paths/query-core.js";
 import * as native from "../ave-home-configuration-rename.js";
 import { commitConfigurationRename, type WindowsConfigurationRename } from "../ave-home-configuration-rename.js";
 import * as transport from "../windows-boot-path-facts.js";
@@ -127,6 +128,58 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
     await expect(save()).rejects.toThrow();
     expect(dispatch.mock.calls[0]?.[0].committedMarkerIdentity).toBeTruthy();
     expect(readFileSync(target, "utf8")).toBe(before);
+  });
+
+  it.each(["lost", "invalid receipt", "without grant", "lost owner", "private seal"])("does not replay a selected core replacement: %s", async outcome => {
+    const { target, save, before, dispatch } = fixture();
+    dispatch.mockRestore();
+    const requests = vi.spyOn(transport, "renameWindowsConfiguration");
+    const owner = new service.WindowsQueryCore("unused", "");
+    let observed: { message: string; live: boolean } | undefined;
+    const replaceConfiguration = vi.fn(async (message: string, grant: () => void, signal: AbortSignal, deadline: number) => {
+      observed = { message, live: !signal.aborted && deadline > performance.now() };
+      if (outcome === "without grant") return "C";
+      if (outcome === "lost owner") setAveHomeConfigurationOwner(undefined);
+      grant();
+      if (outcome === "invalid receipt") return "CC";
+      throw Object.assign(new Error("lost reply"), { code: "EBUSY" });
+    });
+    vi.spyOn(service, "windowsQueryCore").mockReturnValue(Object.assign(owner, { replaceConfiguration }));
+    if (outcome === "private seal") vi.mocked(transport.getWindowsPathFactsWorkerEntry).mockReturnValue(undefined);
+    const pending = save();
+    if (outcome === "lost" || outcome === "invalid receipt") {
+      await expect(pending).rejects.toMatchObject({ code: "AVE_RENAME_UNCONFIRMED" });
+    } else await expect(pending).rejects.toThrow();
+    expect(readFileSync(target, "utf8")).toBe(before);
+    expect(replaceConfiguration).toHaveBeenCalledTimes(outcome === "private seal" ? 0 : 1);
+    expect(requests).toHaveBeenCalledTimes(outcome === "private seal" ? 0 : 1);
+    if (outcome !== "private seal") {
+      expect(observed?.message.split("\n")).toHaveLength(11);
+      expect(observed?.message.split("\n")[5]).toBe("settings.json");
+      expect(observed?.live).toBe(true);
+      expect(replaceConfiguration.mock.calls[0]?.[1]).toThrow();
+    }
+  });
+
+  it("refuses approval revocation during a selected core permissions write", async () => {
+    const { home, dispatch } = fixture();
+    dispatch.mockRestore();
+    evaluateAveHomeTrustAtBoot(home);
+    const target = permissionsFilePath();
+    let current = true;
+    const owner = new service.WindowsQueryCore("unused", "");
+    const replaceConfiguration = vi.fn(async (_message: string, grant: () => void) => {
+      current = false;
+      grant();
+      return "C";
+    });
+    vi.spyOn(service, "windowsQueryCore").mockReturnValue(Object.assign(owner, { replaceConfiguration }));
+    await expect(updatePermissionsFile(target, file => { file.mode = "auto"; }, {
+      refresh: async () => true, isCurrent: () => current,
+    })).rejects.toThrow("Approval authority is unavailable");
+    expect(replaceConfiguration).toHaveBeenCalledOnce();
+    expect(replaceConfiguration.mock.calls[0]?.[0].split("\n")[5]).toBe("permissions.json");
+    expect(existsSync(target)).toBe(false);
   });
 
   it.each(["owner", "marker", "target", "grant"])("refuses a changed %s after native preparation", async change => {

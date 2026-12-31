@@ -2579,6 +2579,120 @@
             "type": "object"
           }
         },
+        "core/windowsConfiguration": {
+          "description": "Prepares, authorizes, cancels or migrates configuration on a core advertising windowsConfiguration.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "enum": [
+                      "prepare",
+                      "migrate",
+                      "recover"
+                    ],
+                    "type": "string"
+                  },
+                  "transaction": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "message",
+                  "operation",
+                  "transaction"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "operation": {
+                    "enum": [
+                      "grant",
+                      "cancel"
+                    ],
+                    "type": "string"
+                  },
+                  "transaction": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "operation",
+                  "transaction"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "ready",
+                      "cancelled",
+                      "refused",
+                      "C",
+                      "B",
+                      "A",
+                      "F",
+                      "X"
+                    ],
+                    "type": "string"
+                  },
+                  "transaction": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "transaction",
+                  "status"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "output": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": [
+                      "migrated",
+                      "recovered"
+                    ],
+                    "type": "string"
+                  },
+                  "transaction": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "transaction",
+                  "status",
+                  "output"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
         "core/windowsQuery": {
           "description": "Reads one Windows OS fact after the core advertises windowsQuery for this epoch.",
           "params": {
@@ -2737,6 +2851,9 @@
                 "type": "string"
               },
               "protocolVersion": {
+                "type": "string"
+              },
+              "windowsConfigurationRoot": {
                 "type": "string"
               }
             },

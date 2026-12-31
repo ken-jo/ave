@@ -51,6 +51,62 @@ function fixture(windowsQuery = false) {
 }
 
 describe("private core lifetime", () => {
+  it("refuses the per-job image once the owner is retired", async () => {
+    const owner = new WindowsQueryCore(process.execPath, "digest", "C:\\test");
+    expect(owner.jobImage()).toEqual({ binary: process.execPath, digest: "digest" });
+    await owner.shutdown();
+    expect(() => owner.jobImage()).toThrow("execution owner stopped");
+  });
+
+  it("drops a prepared write on shutdown before consuming its approval", async () => {
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    const grant = vi.fn();
+    const start = vi.spyOn(CoreProcess.prototype, "start").mockResolvedValue();
+    const state = vi.spyOn(CoreProcess.prototype, "state", "get").mockReturnValue("ready");
+    const epoch = vi.spyOn(CoreProcess.prototype, "epoch", "get").mockReturnValue(1);
+    const stop = vi.spyOn(CoreProcess.prototype, "shutdown").mockResolvedValue();
+    const send = vi.spyOn(CoreProcess.prototype, "windowsConfiguration").mockImplementation(async (_, { transaction }) => {
+      await owner.shutdown();
+      return { transaction, status: "ready" };
+    });
+    try {
+      await expect(owner.replaceConfiguration("message", grant, new AbortController().signal, performance.now() + 5000)).rejects.toThrow("owner changed");
+      expect(grant).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      for (const spy of [send, stop, state, epoch, start]) spy.mockRestore();
+    }
+  });
+
+  it("serializes configuration grants, cancels on revocation and never moves a queued write to a fresh epoch", async () => {
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    const grant = vi.fn();
+    const start = vi.spyOn(CoreProcess.prototype, "start").mockResolvedValue();
+    const state = vi.spyOn(CoreProcess.prototype, "state", "get").mockReturnValue("ready");
+    const epoch = vi.spyOn(CoreProcess.prototype, "epoch", "get").mockReturnValue(1);
+    const send = vi.spyOn(CoreProcess.prototype, "windowsConfiguration").mockImplementation(async (_, { transaction, operation }) => {
+      if (operation === "cancel") {
+        epoch.mockReturnValue(2);
+        throw new Error("lost during cancellation");
+      }
+      return { transaction, status: operation === "prepare" ? "ready" : "C" };
+    });
+    try {
+      const replace = (authorize: () => void) => owner.replaceConfiguration("message", authorize, new AbortController().signal, performance.now() + 5000);
+      const attempts = await Promise.allSettled([replace(() => { throw new Error("permission revoked"); }), replace(grant)]);
+      expect(attempts).toMatchObject([{ status: "rejected", reason: { message: "permission revoked" } },
+        { status: "rejected", reason: { message: "Windows configuration owner changed" } }]);
+      expect(grant).not.toHaveBeenCalled();
+      await expect(replace(grant)).resolves.toBe("C");
+      expect(grant).toHaveBeenCalledOnce();
+      const calls = send.mock.calls.map(([number, request]) => [number, request.operation, request.transaction]);
+      expect(calls).toEqual([[1, "prepare", calls[0][2]], [1, "cancel", calls[0][2]], [2, "prepare", calls[2][2]], [2, "grant", calls[2][2]]]);
+      expect(calls[0][2]).not.toBe(calls[2][2]);
+    } finally {
+      for (const spy of [send, state, epoch, start]) spy.mockRestore();
+    }
+  });
+
   it("waits for close and replaces every pipe and key without replaying a pending call", async () => {
     const { core, children } = fixture();
     await core.start();

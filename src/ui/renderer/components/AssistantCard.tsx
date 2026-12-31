@@ -223,8 +223,17 @@ function AnswerMarkdown({ text, streaming, components }: { text: string; streami
       {section}
     </Markdown>
   );
-  if (shown.length < LONG_ANSWER_CHARS) return render(shown);
-  const starts = answerSectionStarts(shown);
+  if (shown.length < (streaming ? MIN_SECTION_CHARS : LONG_ANSWER_CHARS)) return render(shown);
+  const starts = shown.length >= LONG_ANSWER_CHARS ? answerSectionStarts(shown) : [0];
+  if (streaming && starts.length === 1) {
+    // Only a contiguous prefix of single-line prose can be reused. A blank line closes
+    // each paragraph. Stop at the first possible block, reference or HTML opener and
+    // leave that entire suffix to one parser. The next letter guarantees a visible block.
+    const paragraph = /\p{L}[^<\r\n[]*\n\n(?=\p{L})/uy;
+    while (paragraph.test(shown)) {
+      if (paragraph.lastIndex - starts[starts.length - 1] >= MIN_SECTION_CHARS) starts.push(paragraph.lastIndex);
+    }
+  }
   if (starts.length === 1) return render(shown);
   // Preserve the newline react-markdown emits between root block elements.
   return starts.map((start, index) => (

@@ -6,7 +6,7 @@ use std::io::{self, BufRead, ErrorKind::InvalidData, Read, Write};
 
 // Serde structs also accept positional arrays. Every envelope and parameter group
 // in the core protocol must be an object, including nested launch facts.
-fn object<'de, T: Deserialize<'de>>(text: &'de str) -> io::Result<T> {
+pub(crate) fn object<'de, T: Deserialize<'de>>(text: &'de str) -> io::Result<T> {
     if !text.trim_start().starts_with('{') {
         return Err(InvalidData.into());
     }
@@ -58,6 +58,7 @@ struct Initialize {
     #[serde(deserialize_with = "nested_object")]
     capabilities: Capabilities,
     latched_boot_verdict: Value,
+    windows_configuration_root: Option<String>,
 }
 
 // Validate the host contract even though this process owns no app services yet.
@@ -147,6 +148,10 @@ fn windows_query(text: &str) -> io::Result<Value> {
 
 fn read(input: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<()> {
     buf.clear();
+    // A large migration frame must not set the idle footprint of a whole session.
+    if buf.capacity() > 64 * 1024 {
+        *buf = Vec::new();
+    }
     input.take((LIMIT + 1) as u64).read_until(b'\n', buf)?;
     if buf.pop() != Some(b'\n') || buf.is_empty() {
         return Err(InvalidData.into());
@@ -187,7 +192,7 @@ fn send(out: &mut impl Write, value: Value) -> io::Result<()> {
     out.flush()
 }
 
-fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Result<u64> {
+fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Result<Initialize> {
     if frame.method != "initialize" {
         return Err(InvalidData.into());
     }
@@ -208,6 +213,18 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
         )?;
         return Err(InvalidData.into());
     }
+    #[cfg(windows)]
+    if params
+        .windows_configuration_root
+        .as_ref()
+        .is_some_and(|root| !crate::windows_configuration::valid_root(root))
+    {
+        return Err(InvalidData.into());
+    }
+    #[cfg(not(windows))]
+    if params.windows_configuration_root.is_some() {
+        return Err(InvalidData.into());
+    }
     if !(1..=MAX_SAFE_INTEGER).contains(&params.epoch)
         || !(1..=MAX_SAFE_INTEGER).contains(&params.deadline_ms)
         || params.host.single_instance_lock
@@ -217,23 +234,30 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
     {
         return Err(InvalidData.into());
     }
+    let mut capabilities = json!({"lifecycle": true, "windowsQuery": cfg!(windows)});
+    if params.windows_configuration_root.is_some() {
+        capabilities["windowsConfiguration"] = json!(true);
+    }
     send(
         out,
         json!({
             "jsonrpc":"2.0", "id":frame.id,
             "result":{
                 "protocolVersion":VERSION, "coreVersion":env!("CARGO_PKG_VERSION"),
-                "capabilities":{"lifecycle":true, "windowsQuery":cfg!(windows)}, "instanceLock":"refused:not-requested"
+                "capabilities":capabilities, "instanceLock":"refused:not-requested"
             }
         }),
     )?;
-    Ok(params.epoch)
+    Ok(params)
 }
 
 pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io::Result<()> {
     let mut buf = Vec::new();
     read(&mut input, &mut buf)?;
-    let epoch = initialize(parse(&buf)?, key, &mut out)?;
+    let init = initialize(parse(&buf)?, key, &mut out)?;
+    let epoch = init.epoch;
+    #[cfg(windows)]
+    let mut config = crate::windows_configuration::Configuration::default();
     buf.fill(0);
     read(&mut input, &mut buf)?;
     let frame = parse(&buf)?;
@@ -263,6 +287,19 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
             )?;
             continue;
         }
+        #[cfg(windows)]
+        if frame.method == "core/windowsConfiguration" {
+            let root = init
+                .windows_configuration_root
+                .as_deref()
+                .ok_or(InvalidData)?;
+            let result = config.request(root, frame.params.get())?;
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":result}),
+            )?;
+            continue;
+        }
         let deadline = object::<Deadline>(frame.params.get())?;
         if !(1..=MAX_SAFE_INTEGER).contains(&deadline.deadline_ms) {
             return Err(InvalidData.into());
@@ -275,6 +312,8 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
                 }),
             )?,
             "core/shutdown" => {
+                #[cfg(windows)]
+                config.cancel()?;
                 return send(
                     &mut out,
                     json!({

@@ -1,5 +1,6 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as service from "../../main/windows-paths/query-core.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { isWindowsPathKindHelperUnavailable } from "../windows-paths/path-kind-errors.js";
 
@@ -18,7 +19,7 @@ vi.doMock("../windows-native-host.js", async original => ({
   ...await original<typeof import("../windows-native-host.js")>(),
   assertWindowsNativeHost: () => undefined,
 }));
-const { runWindowsHomeBoot } = await import("../windows-home-boot.js");
+const { recoverWindowsConfigurationMarker, runWindowsHomeBoot } = await import("../windows-home-boot.js");
 vi.doUnmock("../windows-native-host.js");
 
 const FIXTURE_PATH = "C:\\fixture\\home";
@@ -37,6 +38,37 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.resetAllMocks();
 });
+
+it.each(["committed", "uncommitted", "lost owner", "malformed", "transport loss"])(
+  "keeps only post-lock marker recovery on the selected core: %s", async outcome => {
+    vi.stubEnv("SystemRoot", "C:\\Windows");
+    const operation = "recover-configuration-marker";
+    const frame = (code: string) => result(`${JSON.stringify({ version: 1, operation, rows: [code, "complete"] })}\r\n`);
+    let owned = true;
+    const current = () => { if (!owned) throw new Error("Owner lost"); };
+    const recoverConfigurationMarker = vi.fn(async (_input: string, verify: () => void, _timeout: number) => {
+      verify();
+      if (outcome === "lost owner") owned = false;
+      if (outcome === "transport loss") throw new Error("Core lost");
+      return frame(outcome === "lost owner" ? "committed" : outcome).stdout;
+    });
+    const owner = new service.WindowsQueryCore("unused", "");
+    const selected = vi.spyOn(service, "windowsQueryCore").mockReturnValue(Object.assign(owner, { recoverConfigurationMarker }));
+    try {
+      vi.mocked(spawnSync).mockReturnValue(frame("uncommitted"));
+      expect(runWindowsHomeBoot(FIXTURE_PATH, { operation }, ["uncommitted"])).toBe("uncommitted");
+      expect(recoverConfigurationMarker).not.toHaveBeenCalled();
+      const pending = recoverWindowsConfigurationMarker(FIXTURE_PATH, current);
+      if (outcome === "committed" || outcome === "uncommitted") await expect(pending).resolves.toBe(outcome);
+      else if (outcome === "lost owner") await expect(pending).rejects.toThrow("Owner lost");
+      else await expect(pending).rejects.toThrow("verified result");
+      expect(recoverConfigurationMarker).toHaveBeenCalledOnce();
+      expect(recoverConfigurationMarker).toHaveBeenCalledWith(JSON.stringify({
+        version: 1, operation, path: Buffer.from(FIXTURE_PATH, "utf16le").toString("hex"),
+      }), current, TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+      expect(spawnSync).toHaveBeenCalledOnce();
+    } finally { selected.mockRestore(); }
+  });
 
 describe.each(SITES)("Windows home boot request %j", (request, success) => {
   const frame = (rows: string[]) => `${JSON.stringify({ version: 1, operation: request.operation, rows })}\r\n`;
