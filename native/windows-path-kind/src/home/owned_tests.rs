@@ -851,6 +851,25 @@ fn journal_transaction(
     assert!(!journal.exists() && folder.is_dir());
     assert_eq!(fs::metadata(&transcript)?.len(), 1_048_594);
     assert!(!settle_journal(home, &retire, unavailable));
+    // A journal the saved history has dealt with, or one a new turn meets,
+    // is settled by its exact identity without reading the transcript.
+    let previous = folder.join("turn-inflight.previous.json");
+    for kind in ["folded", "aside", "aside"] {
+        assert_eq!(
+            replace_configuration(home, &put(&folder_id, ""), || true),
+            b'C'
+        );
+        let kind = format!("journal-{kind}-v1");
+        let stale = retire.replace("journal-retire-v1", &kind);
+        assert!(!settle_journal(home, &stale, unavailable));
+        assert!(journal.is_file());
+        let exact = stale.replace(stale.split('\n').nth(6).unwrap(), &stamp());
+        assert!(settle_journal(home, &exact, unavailable));
+        assert!(!journal.exists());
+        assert_eq!(previous.is_file(), kind.contains("aside"));
+    }
+    assert_eq!(fs::read(&previous)?, body.as_bytes());
+    fs::remove_file(&previous)?;
     assert_eq!(
         replace_configuration(home, &put(&folder_id, ""), || true),
         b'C'

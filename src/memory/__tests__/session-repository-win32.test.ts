@@ -7,7 +7,7 @@ import { bindWindowsCheckpointRetirement, bindWindowsSessionWrite, setAveHomeCon
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionRepository } from "../session-repository.js";
@@ -379,6 +379,38 @@ describe("SessionRepository", () => {
       await expect(repository.beginTurnJournal(id, 11)).rejects.toThrow("needs recovery");
       expect(replace).toHaveBeenCalledTimes(3);
       expect(readFileSync(path, "utf8")).toBe(saved);
+    });
+
+    it.runIf(process.platform === "win32").each(["loaded", "never loaded"])("does not bring a removed partial answer back when its journal was %s", async mode => {
+      const path = turnInflightPath(join(dir, "sessions"), id);
+      const previous = join(dir, "sessions", id, "turn-inflight.previous.json");
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
+      await writeTurnInflightRecord(path, { v: 1, startedAt: 10, partial: { messageId: "p", content: "half an answer", updatedAt: 11 } });
+      const kinds: string[] = [];
+      vi.spyOn(core, "settleJournal").mockImplementation(async (message, check) => {
+        check();
+        const kind = message.split("\n")[0];
+        kinds.push(kind);
+        if (kind === "journal-folded-v1") rmSync(path);
+        else if (kind === "journal-aside-v1") renameSync(path, previous);
+        else return "retained";
+        return "retired";
+      });
+      vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
+        grant();
+        const journal = message.startsWith("journal-v1");
+        writeFileSync(journal ? path : target, message.split("\n").slice(journal ? 9 : 8).join("\n"));
+        return "C";
+      });
+      if (mode === "loaded") expect(JSON.stringify(repository.loadSession(id))).toContain("half an answer");
+      await repository.saveSession(id, [first]);
+      expect(existsSync(path)).toBe(mode !== "loaded");
+      await repository.beginTurnJournal(id, 50);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ v: 1, startedAt: 50 });
+      repository.endTurnJournal(id);
+      expect(JSON.stringify(repository.loadSession(id))).not.toContain("half an answer");
+      expect(kinds).toEqual(mode === "loaded" ? ["journal-folded-v1"] : ["journal-retire-v1", "journal-retire-v1", "journal-aside-v1"]);
+      expect(existsSync(previous)).toBe(mode !== "loaded");
     });
 
     it.runIf(process.platform === "win32").each(["absent", "replaced", "lost"])("keeps a journal after %s retirement evidence", async mode => {

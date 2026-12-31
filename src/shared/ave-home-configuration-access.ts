@@ -547,6 +547,12 @@ export function bindWindowsToolResult(home: string, id: string, writable: () => 
   };
 }
 
+/** Names the exact journal a load has folded, only while a core retires journals. */
+export function windowsJournalIdentity(home: string, id: string): string | undefined {
+  if (!hasWindowsSessionOwner(home)) return;
+  try { return regularIdentity(join(home, "sessions", id, "turn-inflight.json")) ?? undefined; } catch { return; }
+}
+
 /** Capture the exact sidecar before saving. A new turn cannot inherit an
  * earlier turn's permission to retire, even if both use the same session ID. */
 export function bindWindowsJournal(home: string, id: string, writable: () => void) {
@@ -577,12 +583,17 @@ export function bindWindowsJournal(home: string, id: string, writable: () => voi
         return stream ? header : `${header}\n${body}`;
       }, stream);
     },
-    async retire() {
+    /** Only "retire" has to find the turn in the transcript. A save of the history
+     * that folded this exact journal has dealt with it, and a new turn sets it aside. */
+    async retire(folded?: string) {
+      return this.settle(file && file === folded ? "folded" : "retire");
+    },
+    async settle(kind: "retire" | "folded" | "aside") {
       if (!file) return false;
       current();
       const transcript = regularIdentity(join(sessions, `${id}.jsonl`));
       if (!transcript) return false;
-      const message = ["journal-retire-v1", ...fields(), transcript].join("\n");
+      const message = [`journal-${kind}-v1`, ...fields(), transcript].join("\n");
       const status = await runAveHomeAuthorityEffect(home, path, () =>
         core.settleJournal(message, current, TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
       return status === "retired";

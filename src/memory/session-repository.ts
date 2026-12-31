@@ -1473,7 +1473,7 @@ export class SessionRepository {
   }
 
   // Fold only orphaned sidecars into recovered history; live local turns keep their sidecars untouched.
-  private recoverOrphanedTurn(sessionId: string, messages: unknown[]): unknown[] | null {
+  protected recoverOrphanedTurn(sessionId: string, messages: unknown[]): unknown[] | null {
     if (this.isTurnJournalLive(sessionId)) return null;
     const raw = readUtf8FileIfPresent(turnInflightPath(this.sessionsDir, sessionId));
     if (raw === null) return null;

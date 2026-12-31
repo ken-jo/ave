@@ -1,6 +1,6 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
-import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
+import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
 import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIndexIdle, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -59,6 +59,8 @@ export class WindowsSessionRepository extends SessionRepository {
   private searchIndexChecked = false;
   /** Conversations whose last save failed, and whether the person was told. */
   private readonly unsaved = new Map<string, boolean>();
+  /** The exact journal each loaded history was folded from. */
+  private readonly foldedJournals = new Map<string, string>();
 
   constructor(options?: { aveDir?: string } & SessionSearchIndexPolicySource) {
     super(options);
@@ -268,7 +270,8 @@ export class WindowsSessionRepository extends SessionRepository {
             if (liveTurnJournals.get(path) !== 1) throw new Error("A concurrent turn owns this journal");
             this.assertSessionWritable(sessionId);
           });
-          if (previous && !await previous.retire()) throw new Error("An earlier journal still needs recovery");
+          // Its turn may have been removed on purpose. The new turn needs a journal of its own.
+          if (previous && !await previous.settle("retire") && !await previous.settle("aside")) throw new Error("An earlier journal still needs recovery");
           await this.writeJournal(sessionId, { v: 1, startedAt }, true);
         });
       } else {
@@ -324,6 +327,13 @@ export class WindowsSessionRepository extends SessionRepository {
     this.markSessionChanged(sessionId);
   }
 
+  protected override recoverOrphanedTurn(sessionId: string, messages: unknown[]): unknown[] | null {
+    const before = windowsJournalIdentity(this.aveDir, sessionId);
+    const recovered = super.recoverOrphanedTurn(sessionId, messages);
+    if (recovered && before && before === windowsJournalIdentity(this.aveDir, sessionId)) this.foldedJournals.set(sessionId, before);
+    return recovered;
+  }
+
   protected override prepareJournalRetirement(sessionId: string): (() => void | Promise<void>) | undefined {
     if (this.isTurnJournalLive(sessionId) || !lstatSync(turnInflightPath(this.sessionsDir, sessionId), { throwIfNoEntry: false })) return;
     const journal = bindWindowsJournal(this.aveDir, sessionId, () => {
@@ -334,8 +344,10 @@ export class WindowsSessionRepository extends SessionRepository {
     return async () => {
       // Losing the reply cannot undo the transcript or justify a second
       // publication. The native owner alone can retire this exact journal.
-      try { await journal.retire(); }
-      catch { log.warn("Journal retirement unconfirmed after transcript save"); }
+      try {
+        if (await journal.retire(this.foldedJournals.get(sessionId))) this.foldedJournals.delete(sessionId);
+        else log.warn({ sessionId }, "Journal kept because the saved conversation does not hold its turn");
+      } catch { log.warn("Journal retirement unconfirmed after transcript save"); }
     };
   }
 
