@@ -1,4 +1,4 @@
-import { escapeJsonForFence } from "../shared/fence-sanitizer.js";
+import { escapeJsonForFence, neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
 import { tokenPrefixEnd, tokenSuffixStart } from "../shared/token-estimate.js";
 import { estimateTokens } from "./auto-compact.js";
 import { userContentText, type GenericMessage } from "./llm/types.js";
@@ -43,7 +43,6 @@ export const keptMessagesBudget = (window: number, threshold: number) => Math.fl
 ));
 
 const keptLine = ({ text, left }: KeptMessage): TranscriptLine => ({ head: "", body: text, kind: "user", ...(left ? { left } : {}) });
-export const keptMessageText = (message: KeptMessage) => lineText(keptLine(message));
 
 /** The person's own messages in a row: what a boundary already kept, or the text they typed. */
 export function personMessages({ role, content, meta }: GenericMessage): KeptMessage[] {
@@ -55,14 +54,22 @@ export function personMessages({ role, content, meta }: GenericMessage): KeptMes
   return text.trim() ? [{ text }] : [];
 }
 
+/** A kept message as its own block. The blocks stand before the summary, which is read from its first opening tag to the end of the row. */
+export function keptMessageBlock(message: KeptMessage): string {
+  let text = lineText(keptLine(message));
+  for (const tag of ["earlier-user-message", "prior-context-summary"] as const) text = neutralizeFenceOpen(neutralizeFenceClose(text, tag), tag);
+  return `<earlier-user-message>\n${text}\n</earlier-user-message>`;
+}
+
 /** The newest messages that fit; the one that no longer does keeps its beginning and end. */
 export function fitKeptMessages(messages: readonly KeptMessage[], budget: number): KeptMessage[] {
   const kept: KeptMessage[] = [];
+  const wrapper = lineTokens(keptMessageBlock({ text: "" }));
   let room = budget;
   for (const message of messages.toReversed()) {
     const line = keptLine(message);
-    const tokens = lineTokens(lineText(line));
-    const fitted = tokens <= room ? line : cutLine(line, room);
+    const tokens = lineTokens(lineText(line)) + wrapper;
+    const fitted = tokens <= room ? line : cutLine(line, room - wrapper);
     if (fitted?.body) kept.unshift({ text: fitted.body, ...(fitted.left ? { left: fitted.left } : {}) });
     if (tokens > room) break;
     room -= tokens;

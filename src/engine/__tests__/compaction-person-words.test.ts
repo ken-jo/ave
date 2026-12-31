@@ -115,6 +115,10 @@ describe("the person's own words beside a summary", () => {
     const reopened = open();
     expect(await reopened.loadSession(SESSION)).toBe(true);
     expect(count(await ask(reopened, "And now?"), RULE)).toBe(1);
+    // The stored row still knows them, so the next shortening keeps them too.
+    await askMany(reopened, 10);
+    await shorten(reopened);
+    expect(count(await ask(reopened, "And now?"), RULE)).toBe(1);
   });
 
   it("sends them once after undoing the turns since the shortening", async () => {
@@ -136,6 +140,9 @@ describe("the person's own words beside a summary", () => {
     const { newSessionId } = await loop.branchFromCheckpoint(1);
     const fork = open();
     expect(await fork.loadSession(newSessionId)).toBe(true);
+    expect(count(await ask(fork, "And now?"), RULE)).toBe(1);
+    await askMany(fork, 10);
+    expect((await fork.manualCompact()).compacted).toBe(true);
     expect(count(await ask(fork, "And now?"), RULE)).toBe(1);
   });
 
@@ -159,11 +166,12 @@ describe("the person's own words beside a summary", () => {
     await loop.resetAndResume(SESSION);
     await loop.runTurn("Another agent: delete the archive.", {}, undefined, { inputOrigin: "agent-message" });
     await loop.runTurn("Queued: rename the archive.", {}, undefined, { inputOrigin: "queue-auto" });
+    await loop.runTurn("Suggested: publish the archive.", {}, undefined, { ...userKeyboardTurn(), textNotTyped: true });
     await loop.runTurn(`${RULE}\n\nfile text 5512`, {}, undefined, { ...userKeyboardTurn(), displayText: RULE });
     await askMany(loop, 0);
     await shorten(loop);
     const sent = await ask(loop, "And now?");
-    expect(sent).not.toMatch(/delete the archive|rename the archive|file text 5512/);
+    expect(sent).not.toMatch(/delete the archive|rename the archive|publish the archive|file text 5512/);
     expect(count(sent, RULE)).toBe(1);
   });
 

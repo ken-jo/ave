@@ -455,9 +455,9 @@ export async function compactLargeResume(
         freedTokens: Math.max(0, coveredTokens - estimateMessageTokensForWire(stub, route)),
       },
     };
-    const fits = () => estimateMessagesTokens(projectScheduleRunHistory(history, runs), route) <= budget.preflight;
-    if (!fits()) throw new Error("Resume summary and recent turns exceed the context budget");
-    keepPersonMessages(stub as Parameters<typeof keepPersonMessages>[0], summary, kept, keptTokens, fits);
+    const size = () => estimateMessagesTokens(projectScheduleRunHistory(history, runs), route);
+    if (size() > budget.preflight) throw new Error("Resume summary and recent turns exceed the context budget");
+    keepPersonMessages(stub as Parameters<typeof keepPersonMessages>[0], summary, kept, keptTokens, size, budget.preflight);
     return history;
   } finally {
     self.isCompacting = false;

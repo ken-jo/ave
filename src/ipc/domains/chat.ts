@@ -2339,7 +2339,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return runRoutinePanelRequest(() => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, {
         kind: "message.send",
         keyboardIntent: intent,
-        payload: { ...USER_GESTURE, input: t("routinePanel.naturalRoutinePrompt", { input: request.input }) },
+        payload: { ...USER_GESTURE, suggested: true, input: t("routinePanel.naturalRoutinePrompt", { input: request.input }) },
       }));
     };
     return { outcome: wireObject(await start().catch(refuseFailedAttestation) as object) };

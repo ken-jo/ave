@@ -388,6 +388,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
             ...(interrupt ? { interrupt: true } : {}),
             ...(pluginPromptId ? { pluginPromptId } : {}),
             ...(sendRequestId ? { sendRequestId } : {}),
+            ...(mode === "default" && opts?.preserveComposer ? { suggested: true as const } : {}),
           },
         );
         const refusal = chatSendRefusal(result);

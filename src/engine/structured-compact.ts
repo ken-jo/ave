@@ -14,9 +14,9 @@ import {
   TRUNCATION_PRESERVED_LINES,
 } from "../shared/compact-status.js";
 import { t } from "../i18n/index.js";
-import { fitKeptMessages, fitTranscript, keptMessagesBudget, keptMessageText, personMessages, promptBytes, shortenTranscript, transcriptLines, type KeptMessage, transcriptText, type SummaryInputLimits } from "./summary-transcript.js";
+import { fitKeptMessages, fitTranscript, keptMessagesBudget, keptMessageBlock, personMessages, promptBytes, shortenTranscript, transcriptLines, type KeptMessage, transcriptText, type SummaryInputLimits } from "./summary-transcript.js";
 import { assistantRowReachesWire } from "./llm/assistant-wire-content.js";
-import { neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
+import { neutralizeFenceClose } from "../shared/fence-sanitizer.js";
 
 const log = createLogger("compact");
 
@@ -156,16 +156,10 @@ export function freezeBoundary(boundary: CompactBoundary): Readonly<CompactBound
 /** Keep summaries in history so compaction preserves the cached system prefix.
  * Fence prior content as context; only messages outside that fence may direct action. */
 export function renderCompactSummaryMessage(compactNum: number, summary: string, kept: readonly KeptMessage[] = []): string {
-  // Before the summary: a stored summary is read from its first opening tag to the end of the row.
-  const messages = kept.map((message) => {
-    let text = keptMessageText(message);
-    for (const tag of ["earlier-user-message", "prior-context-summary"] as const) text = neutralizeFenceOpen(neutralizeFenceClose(text, tag), tag);
-    return `<earlier-user-message>\n${text}\n</earlier-user-message>`;
-  });
   return [
     t("be_structuredCompact.boundaryStub", { n: String(compactNum) }),
     "",
-    ...(messages.length ? [t("be_structuredCompact.keptMessages"), "", ...messages, ""] : []),
+    ...(kept.length ? [t("be_structuredCompact.keptMessages"), "", ...kept.map(keptMessageBlock), ""] : []),
     t("be_structuredCompact.summaryMessageUseContext"),
     "",
     t("be_structuredCompact.summaryMessageSecurityGuard"),
@@ -176,23 +170,27 @@ export function renderCompactSummaryMessage(compactNum: number, summary: string,
   ].join("\n");
 }
 
-/** Put the person's messages into a boundary row, as far as `fits` allows once they are in: the summary and the recent turns go first. */
+/** Put the person's messages into a boundary row. They cost no recent turn (the forced drop starts at 0.8 of the threshold)
+ * and, where the rest is already above that, take at most half of what is left under the threshold. */
 export function keepPersonMessages(
   row: { content: string; meta: { compactNum: number; keptMessages?: KeptMessage[] } },
   summary: string,
   messages: readonly KeptMessage[],
   budget: number,
-  fits: () => boolean,
+  size: () => number,
+  threshold: number,
 ): void {
   const render = (kept: KeptMessage[]) => {
     row.content = renderCompactSummaryMessage(row.meta.compactNum, summary, kept);
     row.meta.keptMessages = kept;
   };
-  if (messages.length) {
-    for (let room = budget; room >= 100; room = Math.floor(room / 2)) {
-      render(fitKeptMessages(messages, room));
-      if (fits()) return;
-    }
+  render([]);
+  if (!messages.length) return;
+  const bare = size();
+  const line = threshold <= 0 ? Infinity : bare <= threshold * 0.8 ? threshold * 0.8 : (bare + threshold) / 2;
+  for (let room = budget; room >= 100; room = Math.floor(room / 2)) {
+    render(fitKeptMessages(messages, room));
+    if (size() <= line) return;
   }
   render([]);
 }
@@ -751,7 +749,7 @@ export async function compactWithBoundary(
   let newHistory: GenericMessage[] = [stubMessage, ...withoutReplayedReasoning(toPreserve, prefixCheckedThinking)];
   const keep = (rows: GenericMessage[]) => keepPersonMessages(
     stubMessage, preamble, rows.flatMap(personMessages), keptMessagesBudget(contextWindow, preflightTokens),
-    () => preflightTokens <= 0 || estimateMessagesTokens(newHistory, wireRoute) <= preflightTokens,
+    () => estimateMessagesTokens(newHistory, wireRoute), preflightTokens,
   );
   keep(toCompact);
   let estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);

@@ -127,6 +127,7 @@ export async function runStreamedTurn(
     // Host-started turns have no echoed bubble; surfaces must draw the announced input row.
     hostSubmitted?: true;
     queueDelivery?: QueueDelivery;
+    textNotTyped?: true;
     abortSignal?: AbortSignal;
     maxRounds?: number;
     compactTools?: true;
@@ -451,6 +452,8 @@ export async function runStreamedTurn(
         ? { unattendedAuthority: options.unattendedAuthority }
         : {}),
       ...(display ? { displayText: display.input } : {}),
+      // A queued row was added without a keyboard proof, and sending it does not show who wrote it.
+      ...(options.textNotTyped || options.queueDelivery ? { textNotTyped: true as const } : {}),
       ...(replay ? { replay: { from: replay.from, accept: announce } } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       userMessageId,

@@ -596,7 +596,7 @@ async function runTurnInSpan(
     const carriesResourceAttachment = countResourceAttachmentFences(attachmentParts) > 0;
     // A replayed row stays what it was: the click does not show who wrote it.
     const typedByUser = userKeyboardVerified && !isRemoteControllerTurn && options.unattendedAuthority === undefined
-      && !options.resumesInterruptedTurn
+      && !options.resumesInterruptedTurn && !options.textNotTyped
       && (!options.replay || self.history.getMessages()[options.replay.from]?.meta?.typedByUser === true);
     const userMeta: MessageMeta = {
       // Preserve a caller-announced row ID; append mints one only if absent.

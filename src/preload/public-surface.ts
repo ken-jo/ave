@@ -103,6 +103,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       ...(options?.pluginPromptId ? { pluginPromptId: options.pluginPromptId } : {}),
       ...(options?.sendRequestId !== undefined ? { sendRequestId: options.sendRequestId } : {}),
       ...(options?.expectedSessionId !== undefined ? { expectedSessionId: options.expectedSessionId } : {}),
+      ...(options?.suggested ? { suggested: true } : {}),
       // One Enter gesture authorizes abort-and-send together; consume its intent once.
       ...(options?.interrupt === true ? { interrupt: true } : {}),
       ...((inputOrigin === "user-keyboard" || (inputOrigin === "app-emitted" && options?.interrupt === true))

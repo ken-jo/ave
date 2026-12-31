@@ -269,6 +269,7 @@ export function parseChatSendPayload(
     userActivation?: unknown;
     personaPromptId?: unknown;
     pluginPromptId?: unknown;
+    suggested?: unknown;
   };
   if (typeof candidate.input !== "string") {
     return { ok: false, error: "invalid-input" };
@@ -311,6 +312,7 @@ export function parseChatSendPayload(
     payload: {
       input: candidate.input,
       ...(typeof candidate.sendRequestId === "string" ? { sendRequestId: candidate.sendRequestId } : {}),
+      ...(candidate.suggested === true ? { suggested: true as const } : {}),
       ...(candidate.expectedSessionId === undefined ? {} : { expectedSessionId: candidate.expectedSessionId }),
       attachments: candidate.attachments,
       inputOrigin: candidate.inputOrigin,
@@ -492,6 +494,7 @@ export async function handleChatSend(
         {
           settingsService: deps.settingsService,
           ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
+          ...(parsed.payload.suggested ? { textNotTyped: true as const } : {}),
           attachments: validated,
           inputOrigin,
           ...(inputOrigin === "user-keyboard" ? {

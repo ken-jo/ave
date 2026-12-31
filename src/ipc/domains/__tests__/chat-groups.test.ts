@@ -339,6 +339,8 @@ describe("ave:chat:* with chat groups", () => {
       .resolves.toEqual({ ok: false, error: "invalid-content" });
     expect(runTurn).not.toHaveBeenCalled();
     await invoke(CHANNELS.chat.sendRoutineRequest, "Check every day", true, MAIN_CHAT_GROUP_ID);
+    // The app's request stands around what was typed.
+    expect(runTurn).toHaveBeenLastCalledWith(expect.stringContaining("Check every day"), expect.anything(), expect.toSatisfy(() => true), expect.objectContaining({ textNotTyped: true }));
     const [panel] = store.list();
     expect(panel).toBeDefined();
     expect(panel?.targetSessionId).toBeUndefined();

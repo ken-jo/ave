@@ -41,6 +41,20 @@ function makeFixture() {
   return { deps, context, runTurn, sink };
 }
 
+describe("what a chat send tells the turn about its text", () => {
+  it("says when the person is not known to have typed it: a suggestion card or a queued row", async () => {
+    const sent = async (payload: object, context: Partial<ChatSendContext> = {}) => {
+      const fixture = makeFixture();
+      await handleChatSend(fixture.deps, { input: "go on", inputOrigin: "user-keyboard", userActivation: true, ...payload }, { ...fixture.context, ...context });
+      const [, , , options] = fixture.runTurn.mock.calls[0] as unknown as [unknown, unknown, unknown, { textNotTyped?: true }];
+      return options.textNotTyped;
+    };
+    expect(await sent({})).toBeUndefined();
+    expect(await sent({ suggested: true })).toBe(true);
+    expect(await sent({}, { queueAdmission: { delivery: "interrupt", canEnter: () => true, enter: () => undefined } })).toBe(true);
+  });
+});
+
 describe("chat RequestAnchor trust boundary", () => {
   it("passes raw verified keyboard intent only as the anchor seed while the provider path is DLP-redacted", async () => {
     const fixture = makeFixture();
