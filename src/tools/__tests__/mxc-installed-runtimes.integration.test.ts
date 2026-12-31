@@ -1,0 +1,147 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, expect, it, vi, type TestContext } from "vitest";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
+import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
+import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
+import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
+  getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import { registerSavedWriteFolderSource } from "../../permissions/saved-write-folders.js";
+import { resolveShellPathRuntimes, type ShellPathRuntimes } from "../../sandbox/contained-path-runtime.js";
+import * as policyHome from "../../shared/policy-home.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { PowerShellTool } from "../shell-tools.js";
+
+type Contained = {
+  readonly project: string;
+  readonly runtimes: ShellPathRuntimes;
+  /** Hosts the container asked for; every answer is no. */
+  readonly asked: string[];
+  readonly run: (command: string) => ReturnType<PowerShellTool["execute"]>;
+};
+
+async function inContainer(skip: TestContext["skip"], body: (contained: Contained) => Promise<void>): Promise<void> {
+  configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-runtimes-")));
+  const project = join(base, "project");
+  const asked: string[] = [];
+  mkdirSync(project);
+  try {
+    const started = await requireMxcCapability(skip);
+    vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "policy-home")]);
+    establishMxcRuntimeRoot();
+    establishMxcSandboxHomesParent();
+    registerSavedWriteFolderSource(async () => []);
+    await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async ({ host }) => {
+      asked.push(host);
+      return false;
+    });
+    const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
+      mxc: { state: "available" }, windowsBuild: started.windowsBuild });
+    setWindowsSandboxSubstrate(substrate, mxcShellCapability());
+    setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
+    setShellSandboxRequestedAtBoot(true);
+    const context = { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
+    expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
+    const runtimes = await resolveShellPathRuntimes([project]);
+    await body({ project, runtimes, asked,
+      run: (command) => new PowerShellTool().execute({ command, timeoutSeconds: TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000 }, context) });
+  } finally {
+    vi.restoreAllMocks();
+    await resetOsSandbox();
+    __resetActiveSandboxCapabilityForTest();
+    __resetSandboxRequestedAtBootForTest();
+    __resetWindowsSandboxSubstrateForTest();
+    await cleanupTmpDir(base);
+  }
+}
+
+/** A made-up package with a test, a build and a local program, so nothing has to be downloaded. */
+function fill(project: string): void {
+  const put = (name: string, text: string): void => writeFileSync(join(project, name), text);
+  mkdirSync(join(project, "node_modules", "hello"), { recursive: true });
+  mkdirSync(join(project, "node_modules", ".bin"));
+  put("package.json", JSON.stringify({ name: "made-up", version: "1.0.0", scripts: { build: "node build.js", test: "node --test a.test.js" } }));
+  put("build.js", "require('fs').writeFileSync('built.txt', 'ok')");
+  put("a.test.js", "require('node:test')('one', () => require('fs').writeFileSync('tested.txt', 'ok'))");
+  put("node_modules/hello/package.json", JSON.stringify({ name: "hello", version: "1.0.0", bin: { hello: "cli.js" } }));
+  put("node_modules/hello/cli.js", "require('fs').writeFileSync('greeted.txt', 'ok')");
+  put("node_modules/.bin/hello.cmd", "@node \"%~dp0\\..\\hello\\cli.js\" %*\r\n");
+}
+
+const quoted = (path: string): string => `'${path.replaceAll("'", "''")}'`;
+const TIMEOUT = { timeout: 5 * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
+
+describe.runIf(process.platform === "win32")("installed node, bun and python in the MXC PowerShell", () => {
+  it("runs npm test, npm run build and a local npx without a network question; npm install still asks", TIMEOUT, async (testContext) => {
+    await inContainer(testContext.skip, async ({ project, runtimes, asked, run }) => {
+      expect(runtimes.installed.map(({ name }) => name), "this test needs an installed Node").toContain("node");
+      fill(project);
+      for (const [command, made] of [["npm test", "tested.txt"], ["npm run build", "built.txt"], ["npx --no-install hello", "greeted.txt"]] as const) {
+        const result = await run(command);
+        expect(result.metadata?.sandboxed, result.output).toBe(true);
+        expect(result.isError, result.output).toBe(false);
+        expect(readFileSync(join(project, made), "utf8"), command).toBe("ok");
+        expect(asked, command).toEqual([]);
+      }
+      const install = await run("npm install is-odd --fetch-retries=0 --no-audit --no-fund");
+      expect(install.isError, install.output).toBe(true);
+      expect(asked).toContain("registry.npmjs.org");
+    });
+  });
+
+  it.for(["node", "bun", "python"] as const)("starts %s by the name a person types", TIMEOUT, async (name, testContext) => {
+    await inContainer(testContext.skip, async ({ runtimes, run }) => {
+      if (!runtimes.installed.some((installed) => installed.name === name)) testContext.skip(`${name} is not installed here`);
+      const result = await run(`${name} --version`);
+      expect(result.metadata?.sandboxed, result.output).toBe(true);
+      expect(result.isError, result.output).toBe(false);
+      expect(result.output).toMatch(/\d+\.\d+\.\d+/u);
+    });
+  });
+
+  it("writes into none of the folders", TIMEOUT, async (testContext) => {
+    await inContainer(testContext.skip, async ({ project, runtimes, run }) => {
+      const probe = `ave-write-probe-${process.pid}.txt`;
+      // Only a folder this account can write proves the container's own refusal.
+      const writable = runtimes.folders.map(({ folder }) => join(folder, probe)).filter((path) => {
+        try {
+          writeFileSync(path, "host");
+          rmSync(path);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      if (writable.length === 0) testContext.skip("this account can write none of the runtime folders");
+      const own = await run(`Set-Content -LiteralPath ${quoted(join(project, probe))} -Value 'x'`);
+      expect(existsSync(join(project, probe)), own.output).toBe(true);
+      for (const path of writable) {
+        const result = await run(`Set-Content -LiteralPath ${quoted(path)} -Value 'x'`);
+        const written = existsSync(path);
+        rmSync(path, { force: true });
+        expect(result.metadata?.sandboxed, result.output).toBe(true);
+        expect(written, path).toBe(false);
+      }
+    });
+  });
+
+  it("reads npm's program files and not its settings", TIMEOUT, async (testContext) => {
+    await inContainer(testContext.skip, async ({ runtimes, run }) => {
+      const node = runtimes.folders.find(({ folder }) => existsSync(join(folder, "node.exe")));
+      const settings = node?.denyRead.find((path) => path.toLowerCase().endsWith("\\npm\\npmrc"));
+      if (node === undefined || settings === undefined) return testContext.skip("the installed Node has no npm settings file");
+      // Says whether the file opened, never what it holds.
+      const opens = (path: string): string => `if (Get-Content -LiteralPath ${quoted(path)} -TotalCount 1) { 'OPENED' } else { 'CLOSED' }`;
+      expect(readFileSync(settings, "utf8").trim(), "the host reads it").not.toBe("");
+      expect((await run(opens(join(node.folder, "node_modules", "npm", "package.json")))).output).toContain("OPENED");
+      const closed = await run(opens(settings));
+      expect(closed.metadata?.sandboxed, closed.output).toBe(true);
+      expect(closed.output).toContain("CLOSED");
+    });
+  });
+});
