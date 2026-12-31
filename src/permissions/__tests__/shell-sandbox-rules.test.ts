@@ -611,7 +611,7 @@ describe("contained project work", () => {
 
     const operands = [
       "tool --out=../z", "tool -o ../z", "tool -o../z", "tool -C ../z", "tool --prefix ../z", "npm --prefix ../z test", "python ../x.py", "../tool src",
-      "make DESTDIR=../z", "tool -DPREFIX=../z", "tool --a=b=../z", "tool @../z", "tool src:../z",
+      "make DESTDIR=../z", "tool -DPREFIX=../z", "tool --a=b=../z", "tool @../z", "tool src:../z", "tool file://../z",
       "tool ~/z", "tool leads-out/z", "tool .git/config", "tool --config=.git/config", "tool .env", "tool --config=.env",
       "tool --out=leads-out/z", "tool -oleads-out/z", "tool @leads-out/z", "tool src:leads-out:ro", "tool .GIT/config", "tool src:.git/config", "tool NAME=~/z",
     ];
