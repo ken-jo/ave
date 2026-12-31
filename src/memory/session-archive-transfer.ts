@@ -2,6 +2,7 @@ import { createHash, hash } from "node:crypto";
 import { constants, lstatSync, type BigIntStats } from "node:fs";
 import { dirname, join } from "node:path";
 import { bindAveHomeFiles, openReadOnlyFile, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
+import { assertHostArchiveWriter } from "../shared/ave-home-configuration-access.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
 import { regularTranscript } from "./large-session-resume.js";
 import { finishArchiveLink, readLink, stageArchiveLink } from "./session-archive-recovery.js";
@@ -66,6 +67,7 @@ type ArchiveInput = Cleanup & {
 export async function archiveAndPublish(input: ArchiveInput) {
   const { home, root, id, path, version, digest, number, end, first, schedules, validate, publish } = input;
   if (number === undefined || !Number.isSafeInteger(number) || number < 1) throw new Error("Invalid checkpoint number");
+  if (!input.prepare?.transfer) assertHostArchiveWriter();
   const { folder, disk, intent, pending } = locations(home, root, id);
   for (const dir of [root, folder]) {
     await disk.mkdir(dir, { recursive: true, mode: 0o700 });
@@ -169,6 +171,7 @@ export function recoverArchiveTransfer(home: string, root: string, id: string, p
 async function recoverUnderLock(home: string, root: string, id: string, cleanup: Cleanup, prepared?: Retire) {
   const { folder, disk, intent, pending } = locations(home, root, id);
   if (!lstatSync(root).isDirectory() || !lstatSync(folder).isDirectory()) throw new Error("Invalid checkpoint directory");
+  if (!cleanup.prepare?.transfer) assertHostArchiveWriter();
   const link = readLink(intent);
   if (!link) throw new Error("Invalid archive transfer");
   const retire = prepared ?? cleanup.prepare?.("transfer", link.compactNum, link) ?? (() => disk.unlink(intent));

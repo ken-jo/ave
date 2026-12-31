@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { archiveAndPublish, recoverArchiveTransfer } from "../session-archive-transfer.js";
 import { stageArchiveLink } from "../session-archive-recovery.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { assertBoundAtomicWrite, syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
@@ -448,11 +450,57 @@ describe("SessionRepository", () => {
         grant();
         return "C";
       });
+      await expect(archiveAndPublish({ home: dir, root, id, path: target, version: statSync(target, { bigint: true }),
+        digest: archive.copy, number: 3, end: undefined, first, schedules: [], validate() {}, publish: async () => {} }))
+        .rejects.toThrow("Missing checkpoint owner");
+      expect(existsSync(join(root, id, "3.jsonl"))).toBe(false);
       await expect(stageArchiveLink(path, 3, archive, first, [])).rejects.toThrow("Missing checkpoint owner");
       await expect(stageArchiveLink(join(dir, "other"), 3, archive, first, [], bound.publishMarker)).rejects.toThrow("Invalid checkpoint destination");
       await expect(stageArchiveLink(path, 3, archive, first, [], bound.publishMarker)).rejects.toThrow();
       expect(replace).toHaveBeenCalledOnce();
       expect(existsSync(path)).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("only copies after explicit non-support, with a new bounded grant", async () => {
+      const root = join(dir, "sessions", ".checkpoints");
+      mkdirSync(join(root, id), { recursive: true });
+      const marker = { compactNum: 3, archive: { source: "a".repeat(64), copy: "b".repeat(64), end: 12 },
+        start: 0, length: 50, seal: "c".repeat(64) };
+      writeFileSync(join(root, `${id}.transfer`), JSON.stringify(marker));
+      writeFileSync(target, JSON.stringify(first));
+      const source = statSync(target, { bigint: true });
+      await expect(recoverArchiveTransfer(dir, root, id)).rejects.toThrow("Missing checkpoint owner");
+      const bound = bindWindowsCheckpointRetirement(dir, id, () => {});
+      if (!bound) throw new Error("Expected a bound archive writer");
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementationOnce(async () => {
+        throw Object.assign(new Error("Access denied"), { code: "EPERM" });
+      }).mockImplementationOnce(async (_message, grant) => {
+        grant();
+        return "C"; // receipt lost
+      }).mockImplementationOnce(async (_message, grant, _signal, deadline, _prepare, _payload, receipt) => {
+        expect(deadline - performance.now()).toBeLessThanOrEqual(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+        grant();
+        receipt?.("archive-unsupported");
+        return "C";
+      }).mockImplementationOnce(async (message, grant, _signal, deadline, _prepare, _payload, receipt) => {
+        expect(message.split("\n").slice(7, 9)).toEqual(["copy", "3"]);
+        const left = deadline - performance.now();
+        expect(left).toBeGreaterThan(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+        expect(left).toBeLessThanOrEqual(TOOL_TIMEOUT_POLICY.workloadBrokerFileOperationMs);
+        grant();
+        receipt?.("archive-copied");
+        return "C";
+      });
+      await expect(bound.transfer("link", 3, source, marker)).rejects.toThrow();
+      expect(replace).toHaveBeenCalledOnce();
+      await expect(bound.transfer("link", 3, source, marker)).rejects.toMatchObject({ code: "AVE_RENAME_UNCONFIRMED" });
+      expect(replace).toHaveBeenCalledTimes(2);
+      expect(await bound.transfer("link", 3, source, marker)).toBe(false);
+      expect(await bound.transfer("copy", 3, source)).toBe(true);
+      appendFileSync(target, "\n");
+      await expect(bound.transfer("copy", 3, source)).rejects.toThrow("Archive source changed");
+      expect(replace).toHaveBeenCalledTimes(4);
+      expect(existsSync(join(root, id, "3.jsonl"))).toBe(false);
     });
 
     it.runIf(process.platform === "win32")("binds only the verified checkpoint pair during resume and preserves the archived bytes", async () => {

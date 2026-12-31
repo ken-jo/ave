@@ -298,9 +298,13 @@ type ArchiveMarker = {
 
 export type ArchiveMarkerWriter = (path: string, marker: ArchiveMarker) => Promise<void>;
 
+export function assertHostArchiveWriter() {
+  if (windowsQueryCore()) throw new Error("Missing checkpoint owner");
+}
+
 export function writeArchiveMarker(path: string, marker: ArchiveMarker, write?: ArchiveMarkerWriter) {
   if (write) return write(path, marker);
-  if (windowsQueryCore()) throw new Error("Missing checkpoint owner");
+  assertHostArchiveWriter();
   return writeAveHomeAuthorityFileAsync(path, JSON.stringify(marker));
 }
 
