@@ -899,7 +899,7 @@ export async function queryLoop(
               displayText,
               ...(steeringText === undefined ? {} : { steering: true as const }),
               ...(group.every(isUserTypedGuidance) ? { userGuidance: true as const } : typedText.length ? { typedText } : {}),
-              ...typedOwnAddressMeta(effectiveSessionId, typedText.join("\n")),
+              ...typedOwnAddressMeta(effectiveSessionId, typedText.join("\n"), group.flatMap((entry) => entry.typedAddresses ?? [])),
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);

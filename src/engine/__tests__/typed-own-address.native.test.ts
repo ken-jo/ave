@@ -17,6 +17,7 @@ import { resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
+import { ownAddressesIn } from "../../shared/typed-own-address.js";
 import { ReadFileTool } from "../../tools/file-tools.js";
 import { disposePreparedShellInvocation, prepareShellInvocation } from "../../tools/prepared-shell-invocation.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -93,6 +94,8 @@ describe.runIf(process.platform === "darwin" && !shouldSkipNativeSandboxTests())
   const get = (url: string) => call("bash", { command: getCommand(url) });
   const post = (url: string) => call("bash", { command: postCommand(url) });
 
+  const typedHere = (url: string) => ({ ...userKeyboardTurn(), typedAddresses: ownAddressesIn(url) });
+
   const NOBODY = { approvalSurface: "unavailable" };
   const commandLineRun = () => ({ inputOrigin: "user-keyboard" as const, unattendedAuthority: issueUnattendedTurnAuthority() });
   const task = () => `The site is running at ${typed()}, use the form there`;
@@ -101,7 +104,7 @@ describe.runIf(process.platform === "darwin" && !shouldSkipNativeSandboxTests())
 
   it("opens it to the page reader and the isolated shell without a card", async () => {
     const loop = makeLoop("strict", [call("web_fetch", { url: typed() }), get(typed()), post(typed()), END], {});
-    await loop.runTurn(task(), undefined, undefined, userKeyboardTurn());
+    await loop.runTurn(task(), undefined, undefined, typedHere(typed()));
     expect(addressCards()).toEqual([]);
     const [page, read, sent] = results(loop);
     expect(page).toContain("typed site answered GET");
@@ -141,7 +144,7 @@ describe.runIf(process.platform === "darwin" && !shouldSkipNativeSandboxTests())
   it("keeps another port closed, also when a page names it or sends the reader there", async () => {
     const loop = makeLoop("allow", [call("web_fetch", { url: `${typed()}links` }), call("web_fetch", { url: other() }), get(other()),
       call("web_fetch", { url: `${typed()}move` }), END], {});
-    await loop.runTurn(task(), undefined, undefined, userKeyboardTurn());
+    await loop.runTurn(task(), undefined, undefined, typedHere(typed()));
     const [links, fetched, connected, moved] = results(loop);
     expect(links).toContain(other());
     expect(fetched).toMatch(REFUSED_FETCH);
@@ -152,7 +155,7 @@ describe.runIf(process.platform === "darwin" && !shouldSkipNativeSandboxTests())
 
   it("keeps an address closed that only a file named, while another conversation holds it", async () => {
     const holder = makeLoop("allow", [call("web_fetch", { url: typed() }), END], {});
-    await holder.runTurn(task(), undefined, undefined, userKeyboardTurn());
+    await holder.runTurn(task(), undefined, undefined, typedHere(typed()));
     expect(seen).toEqual(["typed GET / "]);
     const loop = makeLoop("allow", [call("read_file", { path: "notes.md" }), call("web_fetch", { url: typed() }), get(typed()), END], {});
     await loop.runTurn("open the site named in the notes", undefined, undefined, userKeyboardTurn());
@@ -165,7 +168,7 @@ describe.runIf(process.platform === "darwin" && !shouldSkipNativeSandboxTests())
 
   it("still opens it after the turn read a file", async () => {
     const loop = makeLoop("strict", [call("read_file", { path: "notes.md" }), call("web_fetch", { url: typed() }), get(typed()), END], {});
-    await loop.runTurn(task(), undefined, undefined, userKeyboardTurn());
+    await loop.runTurn(task(), undefined, undefined, typedHere(typed()));
     expect(addressCards()).toEqual([]);
     expect(seen).toEqual(["typed GET / ", "typed GET / "]);
   }, 120_000);
@@ -174,12 +177,12 @@ describe.runIf(process.platform === "darwin" && !shouldSkipNativeSandboxTests())
     await permissionManager.addRulePersist({ pattern: "Network(localhost)", action: "deny" }, { kind: "user" });
     const named = `http://localhost:${ports[0]}/`;
     const loop = makeLoop("allow", [get(named), END], {});
-    await loop.runTurn(`The site is running at ${named}`, undefined, undefined, userKeyboardTurn());
+    await loop.runTurn(`The site is running at ${named}`, undefined, undefined, typedHere(named));
     await permissionManager.removeRule("Network(localhost)", "deny");
     expect(results(loop)).toHaveLength(1);
     expect(seen).toEqual([]);
     const allowed = makeLoop("allow", [get(named), END], {});
-    await allowed.runTurn(`The site is running at ${named}`, undefined, undefined, userKeyboardTurn());
+    await allowed.runTurn(`The site is running at ${named}`, undefined, undefined, typedHere(named));
     expect(results(allowed)[0]).toContain("typed site answered GET");
   }, 120_000);
 });

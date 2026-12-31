@@ -103,6 +103,7 @@
       "src/permissions/linked-worktree-gitdir.ts",
       "src/permissions/mxc-ranked-holder-filesystem.ts",
       "src/shared/chat-origin.ts",
+      "src/shared/typed-own-address.ts",
       "src/tools/tainted-project-read.ts",
       "test/e2e/ui/work-after-reading.spec.ts"
     ],

@@ -51,8 +51,21 @@ describe("what a chat send tells the turn about its text", () => {
     };
     expect(await sent({})).toBeUndefined();
     expect(await sent({ suggested: true })).toEqual([]);
-    expect(await sent({}, { queueAdmission: { delivery: "interrupt", typedText: ["mail alice@example.com"], canEnter: () => true, enter: () => undefined } }))
+    expect(await sent({}, { queueAdmission: { delivery: "interrupt", typedText: ["mail alice@example.com"], typedAddresses: [], canEnter: () => true, enter: () => undefined } }))
       .toEqual(["mail [REDACTED:EMAIL]"]);
+  });
+
+  it("passes on the addresses that were typed in the composer, and none it did not report", async () => {
+    const sent = async (payload: object, context: Partial<ChatSendContext> = {}) => {
+      const fixture = makeFixture();
+      await handleChatSend(fixture.deps, { input: "go on", inputOrigin: "user-keyboard", userActivation: true, ...payload }, { ...fixture.context, ...context });
+      const [, , , options] = fixture.runTurn.mock.calls[0] as unknown as [unknown, unknown, unknown, { typedAddresses?: readonly string[] }];
+      return options.typedAddresses;
+    };
+    expect(await sent({})).toEqual([]);
+    expect(await sent({ typedAddresses: ["localhost 3000", 7] })).toEqual(["localhost 3000"]);
+    expect(await sent({}, { queueAdmission: { delivery: "interrupt", typedText: [], typedAddresses: ["localhost 1"], canEnter: () => true, enter: () => undefined } }))
+      .toEqual(["localhost 1"]);
   });
 });
 

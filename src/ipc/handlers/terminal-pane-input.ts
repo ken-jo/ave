@@ -29,13 +29,13 @@ export class TerminalPaneInput {
   add(queue: ConversationInputQueue, input: Extract<ConversationInputCommand, { kind: "add" }>, intent?: VerifiedUserKeyboardIntent, typed = false): string | undefined {
     const command = this.active();
     const turn = this.turn();
-    if (!command || !turn || !intent || input.appSource !== undefined) return queue.add(input.text, input.mode, input.appSource, false, typed);
+    if (!command || !turn || !intent || input.appSource !== undefined) return queue.add(input.text, input.mode, input.appSource, false, typed, input.typedAddresses);
     const override = input.terminalDelivery;
     // An override for a just-finished block cannot wake the next one.
     const immediate = override ? override.command === command.id && override.mode === "immediate" : this.preference() === "immediate";
     // Spend once here. Only this exact host row can carry the result; edits and handoff discard it.
     consumeTerminalCorrectionIntent(intent);
-    const id = queue.add(input.text, "steer", undefined, !immediate, typed);
+    const id = queue.add(input.text, "steer", undefined, !immediate, typed, input.typedAddresses);
     if (!id) return;
     const row: PendingInput = { command, queue, turn, immediate, typed: true };
     this.rows.set(id, row);

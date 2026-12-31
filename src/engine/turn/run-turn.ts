@@ -637,11 +637,11 @@ async function runTurnInSpan(
     };
 
     const fromOwnComputer = isRemoteUserOrigin(inputOrigin) && (isRemoteConnection(options.remoteControllerAuthority) || isOwnComputerJob(options.remoteControllerAuthority));
-    // Where the host recorded the typed parts, only they count: a clicked suggestion is not typed. A command-line prompt and a job have no such record.
-    const ownText = options.typedText || typedText.length ? typedText.join("\n")
-      : typedByUser || options.unattendedAuthority !== undefined || fromOwnComputer ? input : "";
+    // The composer says what was typed in it. A command-line prompt and a job come from none; a message sent again keeps what it had.
     if ((isUserKeyboardOrigin(inputOrigin) || inputOrigin === "queue-auto" || fromOwnComputer) && options.resumesInterruptedTurn !== true) {
-      Object.assign(userMeta, typedOwnAddressMeta(effectiveSessionId, ownText));
+      const kept = replaced?.typedOwnAddresses?.sessionId === effectiveSessionId ? replaced.typedOwnAddresses.addresses : [];
+      Object.assign(userMeta, typedOwnAddressMeta(effectiveSessionId, input,
+        options.unattendedAuthority !== undefined || isOwnComputerJob(options.remoteControllerAuthority) ? "all" : [...options.typedAddresses ?? [], ...kept]));
     }
 
     // Stamp exactly the row holding a child report, whether turn input or guidance.

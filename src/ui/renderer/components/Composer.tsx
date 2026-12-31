@@ -50,6 +50,7 @@ import type { PluginEntry } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import type { SubscriptionImageAttachmentLimits } from "../../../shared/subscription-runtime.js";
 import { subscriptionImageAttachmentLimitViolation } from "../utils/subscription-runtime-ui-policy.js";
+import { TypedDraft } from "../state/typed-draft.js";
 import type { SuggestedReplies } from "../hooks/use-suggested-replies.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { FILE_MENTION_DRAG_MIME, FILE_MENTION_REFERENCE_POLICY, formatFileMentionReference, type FileMentionReference } from "../../../shared/file-mention-reference.js";
@@ -75,6 +76,8 @@ export interface ComposerHandle {
    * shares.
    */
   textarea(): HTMLTextAreaElement | null;
+  /** The addresses of this computer in the draft that the user typed here. */
+  typedAddresses?(): string[];
 }
 
 /**
@@ -273,6 +276,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // Mirror the controlled value for callbacks that outlive their render.
   const textRef = useRef(text);
   textRef.current = text;
+  const typedDraftRef = useRef<TypedDraft>(null as never);
+  typedDraftRef.current ??= new TypedDraft();
+  // A draft parked by leaving its conversation keeps what was typed.
+  useEffect(() => () => { typedDraftRef.current.addresses(textRef.current); }, []);
   const promptHistoryCursorRef = useRef<PromptHistoryCursor>(IDLE_PROMPT_HISTORY);
 
   // because `e.nativeEvent.isComposing` is only available inside keydown — the ghost render path needs the value at render
@@ -569,6 +576,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       insertFileMention,
       dropZone,
       textarea() { return taRef.current; },
+      typedAddresses() { return typedDraftRef.current.addresses(textRef.current); },
     }),
     [insertAtCursor, insertFileReference, insertFileMention, dropZone],
   );
@@ -1018,6 +1026,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           aria-label={t("composer.inputLabel")}
           onChange={(e) => {
             if (isInputLocked?.()) return;
+            typedDraftRef.current.input(text, e.target.value, (e.nativeEvent as Partial<InputEvent>).inputType);
             onTextChange(e.target.value);
             syncCaret();
           }}

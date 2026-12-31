@@ -223,6 +223,8 @@ export interface ChatSendOptions {
 
 export interface ChatSendPayload extends Omit<ChatSendOptions, "interrupt"> {
   input: string;
+  /** See UserKeyboardIntentSnapshot. */
+  typedAddresses?: readonly string[];
   attachments?: unknown;
   inputOrigin: ChatSendInputOrigin;
   userActivation?: boolean;
@@ -232,6 +234,8 @@ export interface ChatSendPayload extends Omit<ChatSendOptions, "interrupt"> {
 export interface UserKeyboardIntentSnapshot {
   inputOrigin: "user-keyboard";
   token: string;
+  /** The addresses of this computer that the user typed in the composer (`host port`). */
+  typedAddresses?: readonly string[];
 }
 
 export interface UserKeyboardIntent {
