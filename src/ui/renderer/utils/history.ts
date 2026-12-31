@@ -19,6 +19,16 @@ import {
 
 export type PersistedHistoryMessage = SerializedHistoryMessage;
 
+const HISTORY_GROUP = "hist-tools-";
+
+// EnterScope remembers every arrival until the session changes. Replayed groups
+// are never live arrivals, including when a page is read back after eviction.
+export function toolArrivalId(entry: ChatEntry): string | undefined {
+  if (entry.kind !== "tool_group" && entry.kind !== "permission_review") return;
+  if (entry.groupId.startsWith(HISTORY_GROUP)) return;
+  return entry.kind === "tool_group" ? `tool:${entry.groupId}` : `review:${entry.toolUseId}`;
+}
+
 // Preserve structural work without empty answer bubbles; carry persisted timestamps, summaries and checkpoint metadata
 // through reload.
 export function historyToEntries(
@@ -40,7 +50,7 @@ export function historyToEntries(
       if (pending && --pending.count === 0) outstanding.delete(toolUseId);
       const existingGroupId = toolGroupByUseId.get(toolUseId);
       const groupId: string =
-        existingGroupId ?? fallbackGroupId ?? `hist-tools-${m.index}`;
+        existingGroupId ?? fallbackGroupId ?? `${HISTORY_GROUP}${m.index}`;
       if (!existingGroupId) {
         fallbackGroupId = groupId;
         const isNewGroup = !toolOrderByGroupId.has(groupId);
@@ -187,7 +197,7 @@ export function historyToEntries(
       }));
 
       if (m.toolCalls?.length) {
-        const groupId = `hist-tools-${m.index}`;
+        const groupId = `${HISTORY_GROUP}${m.index}`;
         fallbackGroupId = groupId;
         m.toolCalls.forEach((toolCall, displayOrder) => {
           const prior = outstanding.get(toolCall.id);

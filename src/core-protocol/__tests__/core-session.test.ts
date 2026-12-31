@@ -42,6 +42,7 @@ function pair(options: { profile?: boolean; windowsConfiguration?: boolean; wind
           capabilities, instanceLock: "refused:not-requested",
         }));
         break;
+      case "core/windowsSessionSearch":
       case "core/windowsProfile":
       case "core/windowsPolicy":
       case "core/windowsConfiguration":
@@ -82,6 +83,22 @@ describe("Windows configuration ownership", () => {
       await expect(session.start({ ...launch, windowsConfigurationRoot: root })).rejects.toMatchObject({ code: "frame-malformed" });
     }
     expect(send).not.toHaveBeenCalled();
+    session.close();
+  });
+
+  it("bounds session search in UTF-8 and rejects an ambiguous owner reply", async () => {
+    const { session, peer, requests } = pair({ windowsConfiguration: true, profile: true });
+    await session.start(configured);
+    await expect(session.windowsSessionSearch("한".repeat(21846), 500)).rejects.toMatchObject({ code: "frame-malformed" });
+    expect(requests).toEqual([]);
+    const first = session.windowsSessionSearch("x".repeat(65536), 1000);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[0], result: { response: "[]" } });
+    await expect(first).resolves.toBe("[]");
+    const next = session.windowsSessionSearch("{}", 1000);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[1], result: { response: "[]", extra: true } });
+    await expect(next).rejects.toMatchObject({ code: "frame-malformed" });
     session.close();
   });
 

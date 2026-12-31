@@ -20,5 +20,5 @@ pub use home::append::{append_session, append_session_stream};
 pub use home::boot::recover_configuration_marker;
 pub use home::configuration::commit_configuration;
 pub use home::journal::settle_journal;
-pub use home::profile::ProfilePin;
+pub use home::profile::{ProfilePin, SearchIndexPin};
 pub use home::replace::{replace_configuration, replace_session_stream};

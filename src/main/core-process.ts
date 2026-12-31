@@ -33,6 +33,7 @@ export class CoreProcess {
     private readonly deadlineMs: number,
     private readonly launch: Launch,
     private readonly windowsConfigurationRoot?: string,
+    private readonly shared = false,
   ) {
     if (!isAbsolute(executable) || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fff_ffff) {
       throw new Error("Invalid core launch parameters");
@@ -52,7 +53,7 @@ export class CoreProcess {
     const epoch = ++this.#epoch;
     try {
       const key = randomBytes(32);
-      const child = this.launch(this.executable, ["--stdio"], {
+      const child = this.launch(this.executable, [this.shared ? "--shared-stdio" : "--stdio"], {
         windowsHide: true,
         env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
         stdio: ["pipe", "pipe", "inherit", "pipe"],
@@ -160,6 +161,13 @@ export class CoreProcess {
       throw new CoreProtocolError("channel-closed", "Upload owner changed");
     }
     return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
+  }
+
+  async windowsSessionSearch(epoch: number, request: string): Promise<string> {
+    if (!this.#profileBound || !this.windowsConfigurationRoot || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+      throw new CoreProtocolError("channel-closed", "Search owner unavailable");
+    }
+    return this.#active.session.windowsSessionSearch(request, this.deadlineMs);
   }
 
   async windowsPolicy(epoch: number, evidence: string): Promise<string> {

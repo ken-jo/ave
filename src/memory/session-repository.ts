@@ -2,7 +2,7 @@ import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
 import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
-import { readFile, rm, stat } from "node:fs/promises";
+import { open, readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
@@ -48,7 +48,7 @@ import {
 } from "../shared/tool-result-stub.js";
 import { countLines } from "../shared/tool-result-trim.js";
 import { budgetTokens } from "../shared/token-estimate.js";
-import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-index.js";
+import { SessionSearchIndex, type IndexedSessionInput, type SessionSearchIndexHit } from "./session-search-index.js";
 import { ArchivedSearchSources, searchLargeHistory } from "./large-session-search.js";
 import type { SessionSearchUnanswered } from "../shared/session-search.js";
 import { InvalidSessionFilenameError, isSessionIoError } from "./session-read-error.js";
@@ -953,6 +953,29 @@ interface SessionFile {
   size: number;
 }
 
+// Windows can coalesce two updates into a single change-time tick. A
+// metadata-only check cannot prove that an unchanged save still owns the
+// bytes it just flushed. Reuse the original bytes and bound scratch space.
+async function verifySyncedTranscript(path: string, expected: Buffer, verify: () => void): Promise<void> {
+  verify();
+  const file = await open(path, "r");
+  try {
+    verify();
+    if ((await file.stat()).size !== expected.length) throw new Error("Session size changed during sync");
+    const block = Buffer.allocUnsafe(Math.min(128 * 1024, expected.length));
+    for (let offset = 0; offset < expected.length;) {
+      const { bytesRead } = await file.read(block, 0, Math.min(block.length, expected.length - offset), offset);
+      if (!bytesRead || !block.subarray(0, bytesRead).equals(expected.subarray(offset, offset + bytesRead))) {
+        throw new Error("Session content changed during sync");
+      }
+      offset += bytesRead;
+    }
+  } finally {
+    await file.close();
+  }
+  verify();
+}
+
 type MetadataReader = (id: string) => SessionMetadata | null;
 
 const SEARCH_REPAIR_INTENT = ".search-repair.json";
@@ -1086,14 +1109,26 @@ export class SessionRepository {
   }
 
   protected async searchAdmittedHistory(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped">,
-    assertLive: () => void, signal?: AbortSignal): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
+    assertLive: () => void, signal?: AbortSignal,
+    readIndex?: () => Promise<{ hits: SessionSearchIndexHit[]; gaps: string[] }>): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
     if ([...query.trim()].length < 2) return [];
     if (signal?.aborted) return { unanswered: "busy" };
     const large = new Set<string>();
     let matches: SessionSearchEntry[] | undefined;
     try {
-      matches = this.indexedMatches(query, options, id => large.add(id));
+      if (readIndex) {
+        assertLive();
+        const result = await readIndex();
+        assertLive();
+        if (signal?.aborted) return { unanswered: "busy" };
+        for (const id of result.gaps) large.add(id);
+        matches = this.presentSearchHits(result.hits);
+      } else {
+        matches = this.indexedMatches(query, options, id => large.add(id));
+      }
     } catch {
+      if (signal?.aborted) return { unanswered: "busy" };
+      try { assertLive(); } catch { return { unanswered: "busy" }; }
       return { unanswered: "unavailable" };
     }
     if (!matches) return { unanswered: "unavailable" };
@@ -1109,13 +1144,18 @@ export class SessionRepository {
     onGap?: (id: string) => void): SessionSearchEntry[] | undefined {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
-    // Display unwrapped titles and snippets while keeping the raw source tags searchable.
-    return this.withOpenIndex(index => index.query(query, {
+    const rows = this.withOpenIndex(index => index.query(query, {
       kind: options.kind,
       routineId: options.routineId,
       projectRoot: options.projectRoot,
       includeUnscoped: options.includeUnscoped,
-    }, onGap))?.map((hit) => ({
+    }, onGap));
+    return rows && this.presentSearchHits(rows);
+  }
+
+  private presentSearchHits(rows: SessionSearchIndexHit[]): SessionSearchEntry[] {
+    // Display unwrapped titles and snippets while keeping the raw source tags searchable.
+    return rows.map((hit) => ({
       ...hit,
       ...(hit.title ? { title: unwrapStagedText(hit.title, t) } : {}),
       matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),
@@ -1264,8 +1304,8 @@ export class SessionRepository {
         // Only a failed sync may use the atomic writer, never a lost owner or changed source.
       }
     }
-    if (synced) publication.verifyUnchanged?.();
-    else await publication.replace(lines);
+    if (!synced) await publication.replace(lines);
+    else if (bytes && publication.verifyUnchanged) await verifySyncedTranscript(targetPath, bytes, publication.verifyUnchanged);
     const version = fileVersion(targetPath);
     if (version) this.rememberReferences(targetPath, version, {
       captureIds: prepared.keepCaptureIds, resultKeys: prepared.keepArtifactKeys,

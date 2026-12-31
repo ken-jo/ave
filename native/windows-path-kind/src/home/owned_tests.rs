@@ -276,7 +276,17 @@ fn check_pre_repair_lock(parent: &std::path::Path) -> std::io::Result<()> {
     assert!(pin.valid());
     assert!(fs::read(&mutex)?.is_empty());
     assert!(ProfilePin::acquire(&root, &units).is_none());
+    // An append relies on this pin between host admission and the fresh
+    // per-write pin, and again until the host verifies the durable receipt.
+    let moved = parent.with_extension("moved");
+    assert!(!moved.exists());
+    assert!(crate::faults::move_fixture_entry(parent, &moved).is_err());
+    assert!(crate::faults::move_fixture_entry(&path, &parent.join("replaced")).is_err());
+    assert!(pin.valid());
     drop(pin);
+    // Positive control: the exact same move works after the epoch ends.
+    crate::faults::move_fixture_entry(parent, &moved)?;
+    crate::faults::move_fixture_entry(&moved, parent)?;
     assert!(ProfilePin::acquire(&root, &units).is_some());
     fs::write(&mutex, b"unexpected")?;
     assert!(ProfilePin::acquire(&root, &units).is_none());

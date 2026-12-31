@@ -237,6 +237,20 @@ export class CoreSession {
     if (status === "refused") throw new CoreProtocolError("core-internal", "Profile lock refused");
   }
 
+  async windowsSessionSearch(request: string, deadlineMs: number): Promise<string> {
+    if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Search owner unavailable");
+    if (typeof request !== "string" || !request || request.length > 65536 || new TextEncoder().encode(request).length > 65536) {
+      throw new CoreProtocolError("frame-malformed", "Invalid session search");
+    }
+    const id = this.#nextId++;
+    return this.#exchange(id, coreRequest("main", id, "core/windowsSessionSearch", { request, deadlineMs }), deadlineMs, reply => {
+      const body = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(body) && Object.keys(body).length === 1 && typeof body.response === "string" && body.response &&
+          body.response.length <= 6 * 1024 * 1024 && new TextEncoder().encode(body.response).length <= 6 * 1024 * 1024) return body.response;
+      throw new CoreProtocolError("frame-malformed", "Invalid session search reply");
+    });
+  }
+
   async windowsPolicy(evidence: string, deadlineMs: number): Promise<string> {
     if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Policy owner unavailable");
     if (typeof evidence !== "string" || !evidence || evidence.length > 2048 || new TextEncoder().encode(evidence).length > 2048) {

@@ -18,6 +18,7 @@ import { TranscriptHeights } from "../state/transcript-heights.js";
 import { LocalTranscriptRange, locateTurn, RenderBudget, windowNavigation } from "../state/transcript-range.js";
 import { transcriptMessages } from "../state/transcript-text.js";
 import { childControl, TranscriptView } from "../state/transcript-view.js";
+import { historyCursor, moveHistory, openHistory, type HistoryWindow } from "../state/history-window.js";
 import { bindTranscriptSelection, hasTranscriptSelection, holdsSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
 import { classifyTurnEntries } from "../utils/classify-turn-entries.js";
 
@@ -82,6 +83,38 @@ function layOut(host: HTMLElement, rowHeight: (row: HTMLElement) => number, widt
 }
 
 describe("transcript window", () => {
+  it("releases the redundant reverse buffer only after a full turn is available before the mounted edge", () => {
+    const bytes = 256 * 1024;
+    const page = (index: number) => ({ before: String(index), start: index * bytes, end: (index + 1) * bytes, bytes });
+    const rows = (index: number) => Array.from({ length: 16 }, (_, offset): ChatEntry => ({
+      kind: "user", text: `${index}:${offset}`,
+    }));
+    const allowance = 24 * 1024 * 1024;
+    const read = (window: HistoryWindow | undefined) => {
+      assert(window);
+      return window;
+    };
+    let current = read(openHistory("s", page(48)));
+    for (let index = 47; index >= 0; index--) {
+      current = read(moveHistory(current, "earlier", page(index), rows(index), allowance, current.pages[0]?.entries.at(-1)));
+    }
+    for (let index = 3; index < 47; index++) {
+      current = read(moveHistory(current, "later", page(index), rows(index), allowance, current.pages.at(-1)?.entries.at(-1)));
+    }
+    const edge = current.pages.at(-1)?.entries;
+    assert(edge);
+    const back = (row: ChatEntry) => read(moveHistory(current, "later", page(47), rows(47), allowance, row));
+    expect(back(edge[0]).pages).toHaveLength(3);
+    const live = back(edge[14]);
+    expect(live.later).toBeUndefined();
+    expect(live.pages.map(slice => slice.start)).toEqual([46 * bytes, 47 * bytes]);
+    expect(live.pages[0].entries).toBe(edge);
+    expect(historyCursor(live, "earlier")).toBe("46");
+    const reverse = read(moveHistory(live, "earlier", page(45), rows(45), allowance));
+    expect(reverse.pages[1].entries[14]).toBe(edge[14]);
+    expect(reverse.pages[0].entries).toEqual(rows(45));
+  });
+
   it("keeps a hidden viewport's retained selection protected until a new transcript binds", () => {
     const root = document.createElement("div");
     document.body.append(root);

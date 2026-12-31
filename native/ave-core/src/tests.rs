@@ -25,6 +25,18 @@ fn session() -> Vec<Value> {
     ]
 }
 
+#[test]
+fn disconnect_invalidates_queued_frames_before_dispatch() {
+    let mut out = Vec::new();
+    let input = lines(&session());
+    let error = crate::protocol::serve_client(input.as_bytes(), &mut out, [0xab; 32], || false)
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    let output = String::from_utf8(out).unwrap();
+    assert!(!output.contains("한글"));
+    assert!(!output.contains("stopped"));
+}
+
 fn lines(frames: &[Value]) -> String {
     frames.iter().map(|v| format!("{v}\n")).collect()
 }
