@@ -173,6 +173,19 @@ describe("a path that one shell call was granted", () => {
     expect(allowedDirectories.writesFilesystemRoot(allowedDirectories.localFilesystemRootKey(drive) ?? "", paths)).toBe(writes);
   });
 
+  it.each(cases)("judges the text of npx -c as the command it runs (%s, %s)", async (mode, tool) => {
+    const drive = parse(project).root.replaceAll("\\", "/");
+    await writeFile(join(project, ".env"), "");
+    const outcome = async (command: string) => {
+      cards.mockClear();
+      const { ran, cards: asked } = await run(tool, command, mode);
+      return { runs: ran.length, asked };
+    };
+    for (const command of ["npx -c 'npm test 2>&1'", "npx -c 'eslint src | head'", "npm exec -c 'eslint src | head'"]) expect((await outcome(command)).runs, command).toBe(1);
+    for (const command of [`npx -c 'cp x.json ${drive} | cat'`, `npx --call='cp x.json ${drive} | cat'`]) expect((await outcome(command)).runs, command).toBe(0);
+    expect(await outcome("npx -c 'cat .env'")).toEqual(await outcome("cat .env"));
+  }, 120_000);
+
   it.each(cases)("judges a protected path beside a root as without the root (%s, %s)", async (mode, tool) => {
     const drive = parse(project).root.replaceAll("\\", "/");
     const secret = join(root, "state", "config", "ave-secrets.json").replaceAll("\\", "/");

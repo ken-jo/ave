@@ -4,7 +4,7 @@ import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.j
 import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
-import { literalShellBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
+import { literalShellBodies, packageCallBody, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
 import { gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
 import { isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
@@ -149,7 +149,7 @@ export function findResolvedShellPathViolation(
 }
 
 // A null result admits an exempt read; undefined leaves containment to the caller.
-/** No Windows file name can hold these characters, so such an argument is program text (a jq filter, an `npx -c` line) and only the names written in it are paths. */
+/** No Windows file name can hold these characters, so such an argument is program text (a jq filter, an awk program) and only the names written in it are paths. */
 export function isWindowsProgramText(argument: string): boolean {
   return process.platform === "win32" && /[<>|"]/u.test(argument);
 }
@@ -1254,6 +1254,8 @@ function classifyCommandOperandSlots(argv: readonly string[]): OperandSlotClassi
     if (uvRun) return uvRun;
   }
   if (verb === "git") return classifyGitCommitOperandSlots(argv);
+  const call = packageCallBody(argv);
+  if (call) return { ...empty, nonPathIndices: new Set([call.index]), programIndices: new Set([call.index]) };
   if (verb === "sqlite3") return classifySqliteArgumentSlots(argv);
   if (verb === "sed") return classifySedArgumentSlots(argv);
   if (verb === "find") return classifyFindOperandSlots(argv, verbIndex);

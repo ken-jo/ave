@@ -3,6 +3,7 @@ import { classifySqliteArgumentSlots } from "../tools/shell-sqlite-arguments.js"
 import { wrapperCommand } from "../permissions/rules/shell-prefix-policy.js";
 import { isEncodedPowerShellParameter } from "../permissions/rules/powershell-encoded-command.js";
 import { stripCommandPath } from "./shell-effective-command.js";
+import { parseShellSyntax } from "./shell-parser.js";
 import { sep } from "node:path";
 
 interface LiteralShellBody {
@@ -19,6 +20,30 @@ export type LiteralShellArgument = string | readonly string[] | undefined
 function executableName(value: string): string {
   if (sep === "\\") return stripCommandPath(value);
   return value.split(/[\\/]/).at(-1)!.toLowerCase().replace(/\.exe$/u, "");
+}
+
+/** The command text of `npx -c`, `npx --call` and `npm exec -c`. On Windows cmd runs it, so text that Bash would read in another way is none. */
+export function packageCallBody(argv: readonly LiteralShellArgument[]): LiteralShellBody | undefined {
+  const name = typeof argv[0] === "string" ? executableName(argv[0]).replace(/\.cmd$/u, "") : "";
+  const start = name === "npx" ? 1 : name === "npm" ? argv.findIndex((value) => value === "exec" || value === "x") + 1 : 0;
+  for (let index = start; start > 0 && index < argv.length; index++) {
+    const value = argv[index];
+    if (typeof value !== "string" || value === "--") return undefined;
+    const option = /^(?:-[a-z]*c|--call(?:=([\s\S]*))?)$/u.exec(value);
+    if (option) {
+      const at = option[1] === undefined ? index + 1 : index;
+      const text = option[1] ?? argv[at];
+      if (typeof text !== "string") return undefined;
+      if (sep !== "\\") return { text, dialect: "posix", index: at };
+      if (/[%^]/u.test(text)) return undefined;
+      const slashed = text.replace(/\\(?!")/gu, "/");
+      try { parseShellSyntax(slashed); } catch { return undefined; }
+      return { text: slashed, dialect: "posix", index: at };
+    }
+    // What follows the package npx runs belongs to that package.
+    if (name === "npx" && !value.startsWith("-") && !/^(?:-[a-z]*[pw]|--package|--workspace)$/u.test(String(argv[index - 1]))) return undefined;
+  }
+  return undefined;
 }
 
 /** Select executable literal bodies from parser-owned argv; this never evaluates or tokenizes source. */
@@ -124,6 +149,8 @@ export function literalShellBodies(
     return nested.length ? nested.map(body => ({ ...body, index: argumentIndex }))
       : [{ text: [executableText, ...argumentValues].join(" "), dialect: "powershell", index: argumentIndex }];
   }
+  const call = packageCallBody(argv);
+  if (call) return [call];
   const shell = ["sh", "dash", "bash", "zsh", "ksh"].includes(name);
   const powerShell = ["pwsh", "powershell"].includes(name);
   const commandShell = name === "cmd";

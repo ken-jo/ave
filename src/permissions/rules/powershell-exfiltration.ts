@@ -1492,6 +1492,9 @@ function literalStageBodies(stage: StaticStage) {
     if (token.kind === "word") {
       if (!token.quoted && ["&", "."].includes(token.raw)) return token.raw;
       if (!token.quoted && /^(?:\$ExecutionContext\.InvokeCommand\.InvokeScript|\[scriptblock\]::Create)$/iu.test(token.raw)) return token.raw;
+      // `npx --call='…'` joins its text to the option in one word.
+      const call = /^--call=(?:'([^']*)'|"([^"$`]*)")$/u.exec(token.raw);
+      if (call) return `--call=${call[1] ?? call[2]}`;
       return token.raw === "," ? "," : literalWordValue(token);
     }
     if (token.open === "{") return { kind: "scriptblock", text: token.raw.slice(1, -1) };
