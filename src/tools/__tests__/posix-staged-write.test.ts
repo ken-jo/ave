@@ -5,10 +5,20 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { stagePosixText } from "../posix-staged-write.js";
+
+// Observe real permissions at the instant group or other access could first be enabled.
+const { beforeMode } = vi.hoisted(() => ({ beforeMode: vi.fn<(fd: number) => void>() }));
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, fchmodSync: (fd: number, mode: number) => {
+    beforeMode(fd);
+    fs.fchmodSync(fd, mode);
+  } };
+});
 
 const requireNative = createRequire(import.meta.url);
 let root: string;
@@ -30,7 +40,7 @@ describe.skipIf(process.platform === "win32")("atomic text file replacement", ()
     temp = join(root, "staged");
     writeFileSync(target, "old");
   });
-  afterEach(async () => { await cleanupTmpDir(root); });
+  afterEach(async () => { beforeMode.mockReset(); await cleanupTmpDir(root); });
 
   it.each([0o400, 0o600, 0o640, 0o751, 0o7755])("retains ordinary permissions and ownership for mode %i", async mode => {
     chmodSync(target, mode);
@@ -186,7 +196,13 @@ describe.skipIf(process.platform === "win32")("atomic text file replacement", ()
       expect(acl).not.toBeNull();
       try { expect(setAcl(fd, acl, 0x100)).toBe(0); } finally { free(acl); }
     } finally { closeSync(fd); }
+    beforeMode.mockImplementationOnce(staged => {
+      const present = getAcl(staged, 0x100);
+      expect(present).not.toBeNull();
+      free(present);
+    });
     await replace();
+    expect(beforeMode).toHaveBeenCalledOnce();
     const current = openSync(target, constants.O_RDONLY);
     try {
       const bytes = Buffer.alloc(value.length);
@@ -212,7 +228,14 @@ describe.skipIf(process.platform === "win32")("atomic text file replacement", ()
     try {
       for (const [name, value] of attributes) expect(set(fd, name, value, value.length, 0)).toBe(0);
     } finally { closeSync(fd); }
+    beforeMode.mockImplementationOnce(staged => {
+      const acl = "system.posix_acl_access";
+      const bytes = Buffer.alloc(128);
+      const size = get(staged, acl, bytes, bytes.length);
+      expect(bytes.subarray(0, size)).toEqual(attributes.get(acl));
+    });
     await replace();
+    expect(beforeMode).toHaveBeenCalledOnce();
     const current = openSync(target, constants.O_RDONLY);
     try {
       for (const [name, value] of attributes) {

@@ -59,14 +59,16 @@ function bindMetadata() {
 
   if (!mac) {
     const set = lib.func("int fsetxattr(int, const char *, const void *, size_t, int)");
-    const copy = (source: number, target: number) => {
-      const original = names(source);
+    const copy = (source: number, target: number, mode: number) => {
+      // A group mode bit can describe the ACL mask rather than access for the group.
+      const original = names(source).sort((a, b) => Number(a === ACCESS_ACL) - Number(b === ACCESS_ACL));
       for (const name of original) {
         const bytes = read(source, name);
         if (set(target, name, bytes, bytes.length, 0) !== 0) {
           throw new Error("Cannot preserve file metadata.");
         }
       }
+      fchmodSync(target, mode);
       verifyAttributes(source, target);
     };
     return { copy, names, hasAcl: (target: number) => names(target).includes(ACCESS_ACL) };
@@ -89,8 +91,14 @@ function bindMetadata() {
       return bytes;
     } finally { free(value); }
   };
-  const copy = (source: number, target: number) => {
-    if (copyFile(source, target, null, COPYFILE_ACL | COPYFILE_XATTR) !== 0 || !acl(source).equals(acl(target))) {
+  const copy = (source: number, target: number, mode: number) => {
+    const expected = acl(source);
+    if (copyFile(source, target, null, COPYFILE_ACL | COPYFILE_XATTR) !== 0 || !expected.equals(acl(target))) {
+      throw new Error("Cannot preserve file access rules.");
+    }
+    // Install explicit denials before enabling the original group and other bits.
+    fchmodSync(target, mode);
+    if (!expected.equals(acl(target))) {
       throw new Error("Cannot preserve file access rules.");
     }
     verifyAttributes(source, target);
@@ -115,9 +123,8 @@ export function preservePosixFileMetadata(source: number, target: number, origin
     fchownSync(target, Number(original.uid), Number(original.gid));
   }
   const mode = original.mode & 0o777n;
-  fchmodSync(target, Number(mode));
   metadata ??= bindMetadata();
-  metadata.copy(source, target);
+  metadata.copy(source, target, Number(mode));
   const result = fstatSync(target, { bigint: true });
   if (result.uid !== original.uid || result.gid !== original.gid || (result.mode & 0o7777n) !== mode) {
     throw new Error("Cannot preserve file ownership and permissions.");
