@@ -178,6 +178,7 @@ describe("VercelUnifiedProvider — stream idle ceiling (#1574)", () => {
     const { VercelUnifiedProvider } = await import("../adapter.js");
     const provider = new VercelUnifiedProvider("openai", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
+    await import("@ai-sdk/openai");
     const events: StreamEvent[] = [];
     const drain = (async () => {
       for await (const event of provider.streamTurn({
