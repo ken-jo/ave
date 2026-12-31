@@ -3,9 +3,9 @@ import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
 import { staticShellWord, type ShellCommand, type ShellStatement } from "../../shared/shell-analysis.js";
 import { commandLeaf } from "../../shared/shell-effective-command.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { isReadOnlyShellLeaf } from "../reviewer/host-risk-inspector.js";
+import { isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
 import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor, type PermissionPathEvidence } from "../sensitive-paths.js";
-import { ENVIRONMENT_SELECTORS, readOnlyGitArguments } from "./git-readonly-argv.js";
+import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
 import { canonicalPowerShellName } from "./powershell-command-policy.js";
 import { proveStaticArgv } from "./shell-argument-grammar.js";
 import { isDestructiveShellArgv, noReusableRuleReason, programName, SHELLS, WRAPPER_SET } from "./shell-prefix-values.js";
@@ -129,6 +129,11 @@ export type WorkPlan = WorkCommand
 // Names that decide which program starts, what it loads first, or where its connections go.
 const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
 
+// Keywords, and the built-in aliases of Windows PowerShell 5.1 whose cmdlets have no policy: the shell's own commands, no programs.
+const POWERSHELL_OWN_NAMES = new Set(("begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for function if in param process return switch throw trap try until using while workflow "
+  + "asnp cfs clear clhy clp cls cnsn compare cpp cvpa dbp diff dnsn ebp exsn gal gbp gcm gcs gdr ghy gjb gl gm gmo gps gsn gsnp gsv gu gwmi h history ihy ipmo ipsn ise iwmi kill man mount mp "
+  + "ndr nmo npssc ogv oh ps pwd r rbp rcjb rcsn rdr rjb rmo rnp rp rsn rsnp rujb rvpa rwmi sasv sbp shcm sleep spjb spps spsv sujb swmi trcm wjb").split(" "));
+
 function commandName([head = ""]: readonly string[], dialect: WorkDialect): string {
   return dialect === "bash" ? head : canonicalPowerShellName(head);
 }
@@ -155,15 +160,15 @@ function namesUnknownProgram(argv: readonly string[], dialect: WorkDialect): boo
   // Windows PowerShell passes an inner quote on unescaped, so the program may read other words than these.
   if (args.some(word => word === "--%" || word.includes('"'))) return false;
   if (/[\\/]/u.test(head)) return /^\.{1,2}[\\/]|^[a-z]:[\\/]|^[^\\]*\//iu.test(head);
-  // A bare name with a hyphen may be a cmdlet, and these words run what follows them.
-  return !(head.includes("-") && !/\.(?:exe|cmd|bat|com|ps1)$/iu.test(head)) && !/^(?:return|exit|throw|using)$/iu.test(head);
+  // A bare name with a hyphen may be a cmdlet.
+  return !(head.includes("-") && !/\.(?:exe|cmd|bat|com|ps1)$/iu.test(head)) && !POWERSHELL_OWN_NAMES.has(head.toLowerCase());
 }
 
 export function planWorkCommand(
   argv: readonly string[], raw: readonly string[], dialect: WorkDialect, stdin: boolean,
   targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false,
 ): WorkCommand | undefined {
-  if (assignments.some(([name]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name))) return undefined;
+  if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
   const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
   if (isDestructiveShellArgv(argv)) return undefined;
@@ -176,7 +181,7 @@ export function planWorkCommand(
     const folder = argv[1];
     return argv.length === 2 && folder !== undefined && !folder.startsWith("-") ? { ...command, enters: folder } : undefined;
   }
-  if (reads || readOnlyGitArguments(argv, true) !== null) return command;
+  if (reads) return command;
   return proof.kind === "unproven" && proof.unregisteredProgram && namesUnknownProgram(argv, dialect) && !unknownProgramAsks(argv, stdin)
     ? { ...command, unknown: true } : undefined;
 }
