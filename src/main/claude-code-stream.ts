@@ -51,14 +51,13 @@ export type ClaudeCodeCacheLifetime = "5m" | "1h";
 export class ClaudeCodeCacheMarks {
   private known: ClaudeCodeCacheLifetime | undefined;
   private refusals = 0;
-  private lastNote: string | undefined;
 
   constructor(private readonly onUnmarked?: (reason: string) => void) {}
 
   /** Undefined: send the chat without a marker. */
   take(): ClaudeCodeCacheLifetime | undefined {
     if (this.refusals < 2 && this.known !== undefined) return this.known;
-    this.note(this.refusals < 2 ? "lifetime-unknown" : "refused-twice");
+    this.onUnmarked?.(this.refusals < 2 ? "lifetime-unknown" : "refused-twice");
     return undefined;
   }
 
@@ -68,20 +67,23 @@ export class ClaudeCodeCacheMarks {
 
   accepted(): void {
     this.refusals = 0;
-    this.lastNote = undefined;
   }
 
-  /** The lifetime may have changed since; it is learned again. A second refusal in a row means the markers themselves do not fit this CLI. */
-  refused(): void {
+  /** A marked request failed. The lifetime may have changed since, so the plain request that follows shows it again. */
+  retrying(): void {
     this.known = undefined;
-    this.refusals += 1;
-    this.note("refused");
+    this.onUnmarked?.("refused");
   }
 
-  private note(reason: string): void {
-    if (this.lastNote === reason) return;
-    this.lastNote = reason;
-    this.onUnmarked?.(reason);
+  /** The same chat was answered without the marker, so the marker was at fault. Twice in a row: markers do not fit this CLI. */
+  refused(): void {
+    this.refusals += 1;
+  }
+
+  /** Another account may have another lifetime. */
+  reset(): void {
+    this.known = undefined;
+    this.refusals = 0;
   }
 }
 

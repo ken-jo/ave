@@ -1345,6 +1345,7 @@ export class SubscriptionRuntimeService {
     this.assertRunning();
     this.invalidateSafety(runtimeId);
     await this.stopSessionsFor(runtimeId);
+    if (isClaudeCodeSubscriptionProviderId(runtimeId)) this.claudeCodeCacheMarks.reset();
     return this.mutating(runtimeId, () => this.withStableErrors(async () => {
       if (runtimeId === "codex") {
         if (method === "browser") return this.projectCodexStatus(await this.codexClient.startBrowserLogin());
@@ -1403,6 +1404,7 @@ export class SubscriptionRuntimeService {
     this.assertRunning();
     this.invalidateSafety(runtimeId);
     await this.stopSessionsFor(runtimeId);
+    if (isClaudeCodeSubscriptionProviderId(runtimeId)) this.claudeCodeCacheMarks.reset();
     return this.mutating(runtimeId, () => this.withStableErrors(async () => {
       if (runtimeId === "codex") return this.projectCodexStatus(await this.codexClient.logout());
       if (runtimeId === "chatgpt-plan") return this.requireChatGptPlan().logout();

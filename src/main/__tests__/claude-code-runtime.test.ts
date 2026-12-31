@@ -463,15 +463,15 @@ describe("CLI conversation boundary", () => {
     const setup = async () => {
       const notes: string[] = [];
       const h = await conversation([], undefined, undefined, new ClaudeCodeCacheMarks((reason) => notes.push(reason)));
-      const turn = async (answer: (child: FakeChild) => void, refusedFirst = false) => {
+      const turn = async (answer: (child: FakeChild) => void, refusal?: Record<string, unknown>) => {
         let started = h.nextStarted();
         const done = collect(h.runtime.streamTurn(text, undefined, undefined, blocks));
         const children = [await arrivalBeforeCompletion(started, done)];
-        if (refusedFirst) {
+        if (refusal) {
           started = h.nextStarted();
           const refusedChild = requiredFixture(children[0]);
           refusedChild.send(init());
-          refusedChild.send({ ...assistant(), error: "invalid_request" });
+          refusedChild.send({ ...assistant(), ...refusal });
           children.push(await arrivalBeforeCompletion(started, done));
         }
         const last = requiredFixture(children.at(-1));
@@ -504,17 +504,65 @@ describe("CLI conversation boundary", () => {
       expect((await turn((child) => child.send(written(5, 4)))).sent).toEqual([text]);
     });
 
-    it("sends the plain chat when a marked request is refused, and stops marking after a second refusal in a row", async () => {
+    // What the CLI reports for a refused request: before 2.1.300 no status, later the 400.
+    it.each([
+      ["2.1.89 to 2.1.250", { error: "unknown" }],
+      ["2.1.300 and later", { error: "unknown", api_error_status: 400 }],
+    ])("sends the plain chat when CLI %s refuses the marker, and stops marking after a second refusal in a row", async (_cli, refusal) => {
       const { notes, turn } = await setup();
       const answer = (child: FakeChild) => child.send(written(9, 0));
       await turn(answer);
-      const first = await turn(answer, true);
+      const first = await turn(answer, refusal);
       expect(first.sent).toEqual([marked("5m"), text]);
       expect(first.events.map(({ type }) => type)).not.toContain("error");
       expect(first.events.at(-1)).toMatchObject({ type: "message_complete", stopReason: "end_turn" });
-      expect((await turn(answer, true)).sent).toEqual([marked("5m"), text]);
+      expect((await turn(answer, refusal)).sent).toEqual([marked("5m"), text]);
       expect((await turn(answer)).sent).toEqual([text]);
-      expect(notes).toEqual(["lifetime-unknown", "refused", "refused-twice"]);
+      expect(notes).toEqual(["lifetime-unknown", "refused", "refused", "refused-twice"]);
+    });
+
+    it("does not hold a refusal against the marker when the plain chat fails too", async () => {
+      const { h, turn } = await setup();
+      const answer = (child: FakeChild) => child.send(written(9, 0));
+      await turn(answer);
+      for (let round = 0; round < 2; round += 1) {
+        let started = h.nextStarted();
+        const failure = rejection(collect(h.runtime.streamTurn(text, undefined, undefined, blocks)));
+        for (let request = 0; request < 2; request += 1) {
+          const child = await arrivalBeforeCompletion(started, failure);
+          started = h.nextStarted();
+          child.send(init()); child.send({ ...assistant(), error: "unknown" });
+        }
+        expect(await failure).toMatchObject({ code: "claude-code-operation-failed", reason: "service-unknown" });
+        // The lifetime is shown again by the next answer.
+        expect((await turn(answer)).sent).toEqual([text]);
+      }
+      expect((await turn(answer)).sent).toEqual([marked("5m")]);
+    });
+
+    it.each([
+      ["rate_limit", "claude-code-usage-limit"], ["authentication_failed", "claude-code-sign-in-rejected"], ["server_error", "claude-code-operation-failed"],
+    ])("does not repeat a marked request that failed with %s", async (error, code) => {
+      const { h, turn } = await setup();
+      await turn((child) => child.send(written(9, 0)));
+      const started = h.nextStarted();
+      const failure = rejection(collect(h.runtime.streamTurn(text, undefined, undefined, blocks)));
+      const child = await arrivalBeforeCompletion(started, failure);
+      child.send(init()); child.send({ ...assistant(), error });
+      expect(await failure).toMatchObject({ code });
+      expect(h.calls).toHaveLength(2);
+    });
+
+    it("does not repeat a cancelled marked request", async () => {
+      const { h, turn } = await setup();
+      await turn((child) => child.send(written(9, 0)));
+      const started = h.nextStarted();
+      const cancel = new AbortController();
+      const failure = rejection(collect(h.runtime.streamTurn(text, cancel.signal, undefined, blocks)));
+      await arrivalBeforeCompletion(started, failure);
+      cancel.abort();
+      expect(await failure).toMatchObject({ name: "AbortError" });
+      expect(h.calls).toHaveLength(2);
     });
   });
 

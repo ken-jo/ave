@@ -74,6 +74,12 @@ function streamFailure(error: unknown): ClaudeCodeSubscriptionError {
     ? new ClaudeCodeSubscriptionError(STREAM_FAILURE_CODES[error.failure], error.reason) : operationFailed("output");
 }
 
+// CLIs before 2.1.300 report a refused request only as an unspecified service failure.
+function mayRefuseMarker(error: unknown): boolean {
+  return error instanceof ClaudeCodeSubscriptionError && (error.code === "claude-code-request-rejected"
+    || (error.code === "claude-code-operation-failed" && error.reason === "service-unknown"));
+}
+
 function abortError(): Error {
   const error = new Error("subscription-runtime-aborted");
   error.name = "AbortError";
@@ -109,9 +115,14 @@ export class ClaudeCodeConversationRuntime {
         }
         return;
       } catch (error) {
-        if (began || !(error instanceof ClaudeCodeSubscriptionError) || error.code !== "claude-code-request-rejected") throw error;
-        marks.refused();
+        if (began || !mayRefuseMarker(error)) throw error;
       }
+      marks.retrying();
+      for await (const event of this.sendTurn(text, signal, attachments)) {
+        if (event.type === "message_complete") marks.refused();
+        yield event;
+      }
+      return;
     }
     yield* this.sendTurn(text, signal, attachments);
   }

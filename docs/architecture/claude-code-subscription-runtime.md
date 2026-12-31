@@ -230,8 +230,10 @@ joined, the blocks are the same text. They go in as one user message through
 service allows four markers and refuses a longer lifetime behind a shorter one,
 so the marker takes the lifetime the CLI's last answered request was written
 with. While that is unknown, or when a marked request is refused, the single text
-is sent as before and one log line says so. After two refusals in a row Ave stops
-marking until it restarts.
+is sent as before and a log line says so. CLIs before 2.1.300 report a refusal only
+as an unspecified service failure, so that is repeated once too. A refusal counts
+against the marker only when the single text is then answered; after two in a row
+Ave stops marking until it restarts or the account changes.
 
 The CLI disables built-in tools with `--tools ""`. The separately configured MCP
 bridge receives exact named approvals; `--allowedTools` is not an exclusive tool
