@@ -33,6 +33,11 @@ const BOUND_SEARCHES_AHEAD = 8;
 /** Attended: listed files judged and searched together, and how many such windows run at one time. */
 const WINDOW_FILES = 64;
 const WINDOWS_AHEAD = 2;
+/**
+ * Files and search pipes all attended searches of the process hold open together, so that many searches at once stay far
+ * below a limit of 1,024: what one search's windows need, so a search that runs alone never waits.
+ */
+const DESCRIPTOR_LIMIT = WINDOWS_AHEAD * (WINDOW_FILES + BOUND_SEARCHES_AHEAD * 3);
 /** One search takes at most this many bytes of joined files, so a file larger than half of it is mostly searched on its own. */
 const JOINED_BYTES = KEY_MATERIAL_SCAN_BYTES;
 /** How long one synchronous decision over several files may hold the main thread. */
@@ -325,7 +330,7 @@ async function runRipgrep(
   let counted = 0;
   const search: BoundSearch = { executable, cwd, input, needed: wanted, roots, policy, signal: searches.signal };
   const searchWindow = (paths: string[]): Promise<GrepEntry[]> => authorizeCandidate === undefined
-    ? searchListedFiles(search, paths, seal, explicitSecretRoot)
+    ? withDescriptors(paths.length + Math.min(paths.length, BOUND_SEARCHES_AHEAD) * 3, searches.signal, () => searchListedFiles(search, paths, seal, explicitSecretRoot))
     : searchScheduledFile(search, paths[0] ?? "", seal, authorizeCandidate);
   const [windowFiles, windowsAhead] = listOnly ? [1, BOUND_SEARCHES_AHEAD] : [WINDOW_FILES, WINDOWS_AHEAD];
   let waiting: string[] = [];
@@ -410,6 +415,38 @@ async function runRipgrep(
     await Promise.allSettled(ahead);
     await files.return(undefined);
     signal?.removeEventListener("abort", forward);
+  }
+}
+
+let freeDescriptors = DESCRIPTOR_LIMIT;
+const descriptorQueue: { count: number; start: () => void }[] = [];
+
+function startQueued(): void {
+  for (let next = descriptorQueue[0]; next && next.count <= freeDescriptors; next = descriptorQueue[0]) {
+    descriptorQueue.shift();
+    freeDescriptors -= next.count;
+    next.start();
+  }
+}
+
+/** Runs `task` once `count` descriptors are free, first come first served. A task never asks for more while it runs. */
+async function withDescriptors<T>(count: number, signal: AbortSignal, task: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  await new Promise<void>((resolveTurn, reject) => {
+    const leave = (): void => {
+      descriptorQueue.splice(descriptorQueue.indexOf(turn), 1);
+      reject(signal.reason);
+      startQueued();
+    };
+    const turn = { count, start: () => { signal.removeEventListener("abort", leave); resolveTurn(); } };
+    signal.addEventListener("abort", leave, { once: true });
+    descriptorQueue.push(turn);
+    startQueued();
+  });
+  try { return await task(); }
+  finally {
+    freeDescriptors += count;
+    startQueued();
   }
 }
 
@@ -812,7 +849,9 @@ async function searchJoinedBytes(search: BoundSearch, texts: readonly Buffer[]):
     }
     const start = position === 0 ? 0 : ends[position - 1] ?? 0;
     // A file that has given enough matches needs no more records.
-    if (matches < search.needed || search.input.outputMode === "count") found[position]?.push({ ...entry.value, line: entry.value.line - start });
+    // Only the number of a count's records is used, so they all share the first one.
+    if (search.input.outputMode === "count") found[position]?.push(found[position]?.[0] ?? entry.value);
+    else if (matches < search.needed) found[position]?.push({ ...entry.value, line: entry.value.line - start });
     if (entry.value.kind === "match") matches += 1;
     return "result";
   }, search.signal);

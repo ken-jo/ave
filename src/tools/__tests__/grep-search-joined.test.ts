@@ -3,6 +3,7 @@
 import {
   existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +20,12 @@ const hooks = vi.hoisted(() => ({
   beforeOpen: new Map<string, () => void>(),
   afterOpen: new Map<string, () => void>(),
   failBound: false,
+  /** Which starts find no descriptor left: of the search that lists, or of the one over the files' bytes. */
+  failStart: undefined as "listing" | "bound" | undefined,
+  /** Signals sent to a child that never started. */
+  signalled: 0,
+  open: 0,
+  mostOpen: 0,
 }));
 
 vi.mock("../../main/managed-child-processes.js", async (importOriginal) => {
@@ -27,6 +34,17 @@ vi.mock("../../main/managed-child-processes.js", async (importOriginal) => {
     const scripted = (source: string) => actual.spawnManaged(process.execPath, ["-e", source], {
       ...args[2], stdio: ["pipe", "pipe", "pipe"], env: { ...args[2]?.env, ELECTRON_RUN_AS_NODE: "1" },
     }, args[3]);
+    if (hooks.failStart === (args[1]?.at(-1) === "-" ? "bound" : "listing")) {
+      // What Node returns then: no streams, and the error and the end a moment later.
+      const child = new EventEmitter();
+      const kill = () => { hooks.signalled += 1; return false; };
+      Object.assign(child, { exitCode: null, signalCode: null, killed: false, kill });
+      process.nextTick(() => {
+        child.emit("error", Object.assign(new Error("spawn rg EMFILE"), { code: "EMFILE" }));
+        child.emit("close", -1, null);
+      });
+      return child as never;
+    }
     if (args[1]?.at(-1) !== "-") {
       const counted = args[1]?.includes("--count") ? "1\n" : "";
       const listing = scripted(`process.stdout.write(${JSON.stringify(hooks.listed.map(path => `${path}\0${counted}`).join(""))})`);
@@ -56,7 +74,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const open = (async (path: string, ...rest: unknown[]) => {
     hooks.beforeOpen.get(path)?.();
-    try { return await (actual.open as (path: string, ...rest: unknown[]) => ReturnType<typeof actual.open>)(path, ...rest); }
+    try {
+      const handle = await (actual.open as (path: string, ...rest: unknown[]) => ReturnType<typeof actual.open>)(path, ...rest);
+      hooks.mostOpen = Math.max(hooks.mostOpen, ++hooks.open);
+      const close = handle.close.bind(handle);
+      handle.close = () => { hooks.open -= 1; return close(); };
+      return handle;
+    }
     finally { hooks.afterOpen.get(path)?.(); }
   }) as typeof actual.open;
   return { ...actual, default: { ...actual, open }, open };
@@ -84,6 +108,10 @@ beforeEach(() => {
   hooks.beforeOpen.clear();
   hooks.afterOpen.clear();
   hooks.failBound = false;
+  hooks.failStart = undefined;
+  hooks.signalled = 0;
+  hooks.open = 0;
+  hooks.mostOpen = 0;
 });
 
 afterEach(() => rmSync(base, { recursive: true, force: true }));
@@ -284,6 +312,36 @@ describe("grep_files searching several files at once", () => {
       expect(result.output).toContain("a.txt");
       expect(result.output).not.toContain("b.txt");
     }
+  });
+
+  it("keeps few files open over many searches at once, also after some failed or were stopped", async () => {
+    for (let index = 0; index < 40; index += 1) add(`f${index}.txt`, "needle\n");
+    const many = (signal?: AbortSignal) => Promise.all(Array.from({ length: 12 }, () => grep({ outputMode: "count" }, signal)));
+    hooks.failBound = true;
+    for (const result of await many()) expect(result.isError).toBe(true);
+    hooks.failBound = false;
+    const controller = new AbortController();
+    // The first search to read its files stops all of them while most still wait for their turn.
+    hooks.onBound = () => controller.abort(new Error("turn aborted"));
+    for (const result of await many(controller.signal)) expect(result).toMatchObject({ isError: true, output: "turn aborted" });
+    hooks.onBound = undefined;
+    for (const result of await many()) expect(result.metadata).toMatchObject({ matchCount: 40 });
+    expect(hooks.open).toBe(0);
+    expect(hooks.mostOpen).toBeLessThanOrEqual(128);
+  });
+
+  it.each(["listing", "bound"] as const)("reports a %s search that could not be started", async (which) => {
+    add("a.txt", "needle a\n");
+    add("b.txt", "needle b\n");
+    hooks.failStart = which;
+    expect(await grep()).toMatchObject({ isError: true, output: expect.stringContaining("could not start ripgrep") });
+    expect(hooks.signalled).toBe(0);
+  });
+
+  it("counts every line of a dense file", async () => {
+    add("a.txt", "needle\n".repeat(5_000));
+    add("b.txt", "x\nneedle\n");
+    expect((await grep({ outputMode: "count" })).output).toMatch(/a\.txt: 5000[\s\S]*b\.txt: 1/u);
   });
 
   it("ends when it is stopped after the names are listed and before any is searched", async () => {
