@@ -21,6 +21,11 @@ export type GlassStatusTokens = Pick<ThemeTokens,
   "destructive" | "destructive-foreground" | "warning" | "warning-foreground"
   | "success" | "success-foreground" | "info" | "info-foreground" | "emphasis"
   | "signal" | "signal-fill" | "signal-foreground">;
+/** The see-through grounds of a selected and a hovered sidebar row on dark glass, each an HSL triple with its alpha. */
+export interface GlassRowGrounds {
+  selected: string;
+  hover: string;
+}
 export interface ResolvedTheme {
   id: string;
   shell: ResolvedShell;
@@ -28,6 +33,8 @@ export interface ResolvedTheme {
   tokens: ThemeTokens;
   surfaces: ThemeSurfaces;
   glassStatus: GlassStatusTokens;
+  /** Null in a light scheme, whose opaque plate serves on glass too. */
+  glassRows: GlassRowGrounds | null;
 }
 export interface ThemeContextValue {
   appearance: AppearanceSettings;

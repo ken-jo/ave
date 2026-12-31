@@ -5,10 +5,11 @@ import { cn } from "../../../../lib/utils.js";
 /**
  * The selection of the rail and the sidebar (docs/DESIGN.md, Depth). One plate per list
  * slides from the old selected row to the new one (Motion: selection plate); the rows themselves stay flat, so a row on the
- * plate only changes its text colour, at once. The plate's ground is opaque on glass as everywhere: `accent` is a solved ground,
- * so the row's text is measured against a theme colour, never the material below. `selection-plate` is a step from both the
- * card and the glass surface in every scheme (resolve-theme.ts); the raise gradient is not, since in a light scheme its top is
- * the card itself, so a plate drawn with it was a white blob on the glass rail. Recent items omit the raise shadow.
+ * plate only changes its text colour, at once. `selection-plate` is an opaque ground a step from both the card and the glass
+ * surface in every scheme (resolve-theme.ts); the raise gradient is not, since in a light scheme its top is the card itself,
+ * so a plate drawn with it was a white blob on the glass rail. On dark macOS glass the same class paints a see-through dark
+ * ground, solved for the row's text over a bright and a dim material (styles.css, Window glass). Recent items omit the raise
+ * shadow.
  */
 export const SELECTED_ROW_FILL = "bg-selection-plate";
 export const SELECTED_ROW_RAISE = `${SELECTED_ROW_FILL} shadow-(--depth-raise)`;

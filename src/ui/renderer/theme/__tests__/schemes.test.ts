@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { SCHEMES, requireScheme } from "../schemes/index.js";
 import {
-  apartFrom, applyAppearance, CHART_MIN_DISTANCE, MARK_MIN_DISTANCE, contrastRatio, cvdDistance, oklabDistance, resolveTheme, resolveAppearanceScheme,
+  apartFrom, applyAppearance, CHART_MIN_DISTANCE, MARK_MIN_DISTANCE, contrastRatio, cvdDistance, glassRowStrength, oklabDistance, resolveTheme, resolveAppearanceScheme,
   SIGNAL_MIN_CVD_DISTANCE, SIGNAL_MIN_DISTANCE, SIGNAL_SOURCE,
 } from "../resolve-theme.js";
 import { hexToOklch } from "../oklch.js";
@@ -816,6 +816,52 @@ describe("curated color schemes", () => {
         expect(oklabDistance(rgbHex(tokens[a]), rgbHex(tokens[b])), `${scheme.id} ${a}~${b}`).toBeGreaterThanOrEqual(MARK_MIN_DISTANCE);
       }
     }
+  });
+  it("solves the see-through grounds of the rows on dark glass, for a bright and for a dim material", () => {
+    // Bright is a white page behind macOS vibrancy (grey 233); dim is the material every glass status is solved on (140).
+    const [bright, dim] = [233, 140] as const;
+    for (const scheme of SCHEMES) {
+      const theme = resolveTheme(scheme);
+      if (scheme.shell === "light") {
+        // Light glass keeps the opaque plate: it is already the light ground.
+        expect(theme.glassRows, scheme.id).toBeNull();
+        continue;
+      }
+      const rows = theme.glassRows;
+      if (!rows) throw new Error(`${scheme.id} has no row grounds on glass`);
+      const [ground = "", strength = ""] = rows.selected.split(" / ");
+      const [hoverGround, hoverStrength = ""] = rows.hover.split(" / ");
+      expect(rgbHex(ground), scheme.id).toBe(rgbHex(theme.tokens.background));
+      expect(hoverGround, scheme.id).toBe(ground);
+      expect(Number(hoverStrength), scheme.id).toBeCloseTo(Number(strength) / 2, 5);
+      const texts = { foreground: theme.tokens.foreground, ...Object.fromEntries((["destructive", "warning", "success", "info", "emphasis", "signal"] as const).map((name) => [name, theme.glassStatus[name]])) };
+      const marks = { "signal-fill": theme.glassStatus["signal-fill"], "background-running dot": theme.tokens["action-view"] };
+      const misses = (cover: number, material: number) => {
+        const rail = over(rgbHex(theme.surfaces.surface), `#${material.toString(16).repeat(3)}`, DEFAULT_GLASS_TINT / 100);
+        const row = over(rgbHex(ground), rail, cover);
+        const below = (roles: Record<string, string>, floor: number) => Object.entries(roles).filter(([, color]) => contrastRatio(rgbHex(color), row) < floor).map(([name]) => name);
+        return [...below(texts, ROLE_FLOOR.text), ...below(marks, ROLE_FLOOR.graphic)];
+      };
+      expect(misses(Number(strength), bright), `${scheme.id} selected, bright`).toEqual([]);
+      expect(misses(Number(strength), dim), `${scheme.id} selected, dim`).toEqual([]);
+      expect(misses(Number(strength) - 0.02, bright), `${scheme.id} is no stronger than it must be`).not.toEqual([]);
+      // Half as strong cannot carry a bright material (nor can the bare rail); on the dim one it keeps every floor.
+      expect(misses(Number(hoverStrength), dim), `${scheme.id} hover, dim`).toEqual([]);
+    }
+  });
+  it("refuses a row ground on glass that no strength makes readable", () => {
+    const roles = { text: ["#ffffff"], graphics: ["#ffffff"] };
+    expect(glassRowStrength("#000000", ["#949494"], roles, "probe/dark")).toBeGreaterThan(0);
+    expect(() => glassRowStrength("#808080", ["#949494"], roles, "probe/grey")).toThrow("probe/grey: no strength keeps the text and graphic roles");
+  });
+  it("writes the row grounds for a dark scheme and takes them away for a light one", () => {
+    const style = document.documentElement.style;
+    const dark = applyAppearance({ ...DEFAULT_APPEARANCE, mode: "dark" }, document, false);
+    expect(style.getPropertyValue("--glass-row-selected")).toBe(dark.glassRows?.selected);
+    expect(style.getPropertyValue("--glass-row-hover")).toBe(dark.glassRows?.hover);
+    applyAppearance({ ...DEFAULT_APPEARANCE, mode: "light" }, document, false);
+    expect(style.getPropertyValue("--glass-row-selected")).toBe("");
+    expect(style.getPropertyValue("--glass-row-hover")).toBe("");
   });
   it("pins every non-ground role, opaque and on glass, and the plugin projection, for every scheme", () => {
     // Only destructive and warning are pinned by the depth solve; every other role re-solves against the grounds, so a

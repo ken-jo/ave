@@ -34,7 +34,7 @@ export const RailButton = forwardRef<HTMLButtonElement, RailButtonProps>(functio
         "transition-colors duration-(--motion-fast) ease-standard",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
         // Current sits on the rail's convex plate (Depth: a selection is convex), so the button itself stays flat.
-        current ? "text-foreground" : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+        current ? "text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-accent-foreground",
         className ?? "",
       ].join(" ")}
       {...rest}

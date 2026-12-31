@@ -243,7 +243,7 @@ export interface SidebarProps {
  * selection); the selected row sits on its list's convex plate (`SelectionPlate`), so the row itself only takes the
  * foreground ink. Theme tokens only, so a bundle switch re-tints both.
  */
-const NAV_HOVER = "hover:bg-accent hover:text-accent-foreground";
+const NAV_HOVER = "hover:bg-row-hover hover:text-accent-foreground";
 const NAV_SELECTED = "text-foreground";
 
 interface NavItemProps {
@@ -1272,7 +1272,7 @@ export function Sidebar({
               aria-label={t("sidebar.projectHeaderButton", { project: shownName })}
               title={selectedProject ? `${shownName} · ${selectedProject.projectRoot}` : shownName}
               data-testid="sidebar-project-header"
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-nested px-1.5 py-1 text-left text-body-sm font-semibold hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-nested px-1.5 py-1 text-left text-body-sm font-semibold hover:bg-row-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <ProjectMark project={selectedProject} name={shownName} bare />
               <span className="min-w-0 truncate">{shownName}</span>
@@ -1287,7 +1287,7 @@ export function Sidebar({
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 rounded-chrome-control p-0 text-muted-foreground hover:text-foreground"
+                className="h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 rounded-chrome-control p-0 text-muted-foreground hover:bg-row-hover hover:text-foreground"
                 onClick={onToggleCollapse}
                 title={t("mainToolbar.collapseSidebar")}
                 aria-label={t("mainToolbar.collapseSidebar")}

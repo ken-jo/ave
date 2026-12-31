@@ -6,7 +6,7 @@ import type { ThemeTokens, ThemeSurfaces } from "../../../shared/theme-tokens.js
 import { hexToLinear, hexToOklch, linearToOklch, mixOklch, oklchToHex } from "./oklch.js";
 import { requireScheme } from "./schemes/index.js";
 import { SELECTION_WASH_ALPHA, STATIC_DESIGN_TOKENS } from "./design-tokens.js";
-import type { ColorScheme, GlassStatusTokens, ResolvedTheme } from "./types.js";
+import type { ColorScheme, GlassRowGrounds, GlassStatusTokens, ResolvedTheme } from "./types.js";
 
 /** Relative luminance contrast of concrete sRGB colors. */
 export function contrastRatio(a: string, b: string): number {
@@ -37,6 +37,20 @@ function blend(top: string, under: string, amount: number): string {
   return `#${[1, 3, 5].map((offset) => Math.round(
     Number.parseInt(top.slice(offset, offset + 2), 16) * amount + Number.parseInt(under.slice(offset, offset + 2), 16) * (1 - amount),
   ).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * The least strength, in whole percent, at which `ground` painted over every glass ground keeps text at 4.5:1 and
+ * graphics at 3:1. Throws when no strength does.
+ */
+export function glassRowStrength(ground: string, glassGrounds: readonly string[], roles: { text: readonly string[]; graphics: readonly string[] }, label: string): number {
+  for (let percent = 1; percent <= 100; percent++) {
+    const rows = glassGrounds.map((glass) => blend(ground, glass, percent / 100));
+    if (rows.every((row) => roles.text.every((color) => contrastRatio(color, row) >= 4.5) && roles.graphics.every((color) => contrastRatio(color, row) >= 3))) {
+      return percent / 100;
+    }
+  }
+  throw new Error(`${label}: no strength keeps the text and graphic roles`);
 }
 
 /** Keep the hue while finding the nearest lightness that clears every surface. */
@@ -349,6 +363,9 @@ function solveDepth(background: string, dark: boolean, ladder: readonly string[]
   return { plane, raise, grounds: { ...grounds, "canvas-sink": canvasSink } };
 }
 
+/** The grey macOS vibrancy lets through in a dark window over a white page, worked back from a picture of the rail. */
+const BRIGHT_MATERIAL = 233;
+
 export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   assertRoleSet(`terminal palette for ${scheme.id}`, TERMINAL_ROLES, scheme.terminal as unknown as Record<string, unknown>, isHex);
   const dark = scheme.shell === "dark";
@@ -377,10 +394,11 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   // stays on the ladder the glass status colours were solved for.
   const material = dark ? 140 : 168;
   const roundGround = dark ? Math.ceil : Math.floor;
-  const glassGround = `#${[1, 3, 5].map((offset) => roundGround(
+  const glassOver = (grey: number) => `#${[1, 3, 5].map((offset) => roundGround(
     Number.parseInt(ladder.surface.slice(offset, offset + 2), 16) * DEFAULT_GLASS_TINT / 100
-    + material * (1 - DEFAULT_GLASS_TINT / 100),
+    + grey * (1 - DEFAULT_GLASS_TINT / 100),
   ).toString(16).padStart(2, "0")).join("")}`;
+  const glassGround = glassOver(material);
   const pinned = [palette.red, palette.yellow].map((source) => {
     const opaque = readableColor(source, Object.values(ladder), 4.5, dark, `${scheme.id}/ladder`);
     return [source, opaque, readableColor(opaque, [...Object.values(ladder), glassGround], 4.5, dark, `${scheme.id}/ladder`)] as const;
@@ -509,12 +527,23 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   }
   if (!plateFits(selectionPlate)) throw new Error(`${scheme.id}/selection-plate: no step from the card and the surface keeps the text and graphic roles`);
   colors["selection-plate"] = selectionPlate;
+  // On dark glass over a bright window (macOS vibrancy over a white page) the rail turns mid grey and the opaque plate
+  // reads as a near-black block. There a selected row darkens the glass with the scheme background instead, only as far
+  // as its text and marks need, the unsolved background-running dot (`action-view`) included; a hovered row takes half.
+  let glassRows: GlassRowGrounds | null = null;
+  if (dark) {
+    const strength = glassRowStrength(palette.background, [glassGround, glassOver(BRIGHT_MATERIAL)],
+      { text: [foreground, ...Object.values(glassHex)], graphics: [glassSignalFill, solved("action-view")] }, `${scheme.id}/glass-row`);
+    const row = (alpha: number) => `${hexToTriple(palette.background)} / ${alpha}`;
+    glassRows = { selected: row(strength), hover: row(strength / 2) };
+  }
   assertRoleSet(`derived tokens for ${scheme.id}`, [...THEME_TOKEN_NAMES, ...THEME_SURFACE_NAMES], colors, isHex);
   return {
     id: scheme.id, shell: scheme.shell, terminal: palette,
     tokens: Object.fromEntries(THEME_TOKEN_NAMES.map((name) => [name, hexToTriple(colors[name]!)])) as ThemeTokens,
     surfaces: Object.fromEntries(THEME_SURFACE_NAMES.map((name) => [name, hexToTriple(colors[name]!)])) as ThemeSurfaces,
     glassStatus,
+    glassRows,
   };
 }
 
@@ -535,6 +564,9 @@ export function applySchemeColors(scheme: ColorScheme, doc: Document = document)
   for (const [name, value] of Object.entries(STATIC_DESIGN_TOKENS)) root.style.setProperty(name, value);
   for (const [name, value] of Object.entries({ ...theme.tokens, ...theme.surfaces })) root.style.setProperty(`--${name}`, value);
   for (const [name, value] of Object.entries(theme.glassStatus)) root.style.setProperty(`--glass-${name}`, value);
+  // An empty value takes the property away, for a light scheme after a dark one.
+  root.style.setProperty("--glass-row-selected", theme.glassRows?.selected ?? "");
+  root.style.setProperty("--glass-row-hover", theme.glassRows?.hover ?? "");
   return theme;
 }
 

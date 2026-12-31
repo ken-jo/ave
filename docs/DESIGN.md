@@ -290,7 +290,7 @@ shadows, so there the same widths are outlines in `CanvasText`, the focused pane
 
 Every ground is an opaque colour derived per scheme in `src/ui/renderer/theme/resolve-theme.ts`
 (`DEPTH_TARGET`, `solveDepth`); none takes an alpha, because the contrast solver measures text against opaque
-grounds. Each one joins the solver's surface set, so every text and graphic role clears it.
+grounds. The one exception is a selected or hovered sidebar row on dark macOS glass (below). Each one joins the solver's surface set, so every text and graphic role clears it.
 
 | Token | Light | Dark |
 |---|---|---|
@@ -337,6 +337,14 @@ is at least 1.06:1 from both the plane and `surface`, the glass rail's opaque fa
 step from `accent` that is, toward the foreground first. Like the depth grounds, it backs off for colours already
 solved. It is checked against the foreground, muted, status and control-line roles, and is not added to the surface
 set, which would re-solve danger and approval. A scheme with no such step throws.
+
+On dark macOS glass the plate and the hover ground are see-through. Over a bright window the vibrancy turns the
+rail mid grey, and the opaque plate reads as a near-black block. There a selected row darkens the glass with the
+scheme background at the least strength that keeps text at 4.5:1 and graphics at 3:1, over a bright material (grey 233)
+and over the dim one the glass statuses are solved on (`glassRowStrength`; a scheme with no such strength throws).
+A hovered row takes half of it, which keeps those floors over the dim material only. The opaque grounds stay in light
+schemes; on Windows, where Mica is dark in a dark window and a dark see-through ground would not show; and in an
+overlaying sidebar or under reduced transparency, where the sidebar itself is opaque.
 
 ### Shadows: eleven kinds, one ink
 

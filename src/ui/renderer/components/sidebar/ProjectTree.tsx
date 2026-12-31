@@ -398,7 +398,7 @@ function SessionRow({
         </SidebarPreviewTarget>
       )}
         {onToggleExpanded ? (
-          <button type="button" tabIndex={-1} className="mr-1 flex shrink-0 items-center justify-center rounded-sm p-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          <button type="button" tabIndex={-1} className="mr-1 flex shrink-0 items-center justify-center rounded-sm p-0.5 hover:bg-tree-row-hover focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={t(expanded ? "sidebar.collapseConversation" : "sidebar.expandConversation", { title: session.title })}
             data-testid={`sidebar-session-toggle-${session.id}`}
             onClick={(event) => { event.stopPropagation(); onToggleExpanded(); }}>
@@ -421,7 +421,7 @@ function SessionRow({
             event.stopPropagation();
             onOpenMenu(event);
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex group-focus-within:flex"
+          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.conversationMenu")}
           title={t("sidebar.conversationMenu")}
           data-testid={`sidebar-session-menu-${session.id}`}
@@ -1134,7 +1134,7 @@ export function ProjectTree({
         onFocus={(event) => { if (event.target === event.currentTarget) setFocusKey(key); }}
         onContextMenu={(event) => openNativeContextMenu(event, "project", projectMenuHandlers(project))}
         className={[
-          "ave-sidebar-label group mt-1 flex w-full min-w-0 items-center rounded-nested transition-colors hover:bg-muted",
+          "ave-sidebar-label group mt-1 flex w-full min-w-0 items-center rounded-nested transition-colors hover:bg-tree-row-hover",
           TREE_ROW_FOCUS_CLASS,
           archived ? "opacity-70" : "",
         ].filter(Boolean).join(" ")}
@@ -1191,7 +1191,7 @@ export function ProjectTree({
             event.stopPropagation();
             newChatIn(project);
           }}
-          className="hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.newProjectChat", { project: name })}
           title={t("sidebar.newProjectChat", { project: name })}
           data-new-chat-launcher=""
@@ -1206,7 +1206,7 @@ export function ProjectTree({
             event.stopPropagation();
             openNativeContextMenu(event, "project", projectMenuHandlers(project));
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.projectMenu")}
           title={t("sidebar.projectMenu")}
           data-new-chat-launcher=""
@@ -1257,7 +1257,7 @@ export function ProjectTree({
             data-testid={`sidebar-tree-more-${line.scope === "project" ? "project" : projectTestId(line.scope.slice("group:".length), "group")}`}
             onFocus={(event) => { if (event.target === event.currentTarget) setFocusKey(line.key); }}
             onClick={() => showMore(line.scope, page)}
-            className={`relative w-full cursor-pointer rounded-nested px-2 py-1 text-left text-dense text-muted-foreground hover:bg-muted hover:text-foreground ${TREE_ROW_FOCUS_CLASS}`}
+            className={`relative w-full cursor-pointer rounded-nested px-2 py-1 text-left text-dense text-muted-foreground hover:bg-tree-row-hover hover:text-foreground ${TREE_ROW_FOCUS_CLASS}`}
             style={treeIndentStyle(line.level, 0.5)}
           >
             <TreeIndentGuides guides={row.guides} />
@@ -1495,7 +1495,7 @@ export function ProjectTree({
         <button
           type="button"
           onClick={() => setShowArchived((value) => !value)}
-          className="mt-1 w-full rounded-nested px-2 py-1 text-left text-dense text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="mt-1 w-full rounded-nested px-2 py-1 text-left text-dense text-muted-foreground hover:bg-tree-row-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           aria-pressed={showArchived}
           data-testid="sidebar-toggle-archived"
         >

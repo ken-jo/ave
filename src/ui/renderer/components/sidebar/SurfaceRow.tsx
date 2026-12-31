@@ -31,7 +31,7 @@ export interface TreeRowProps {
 
 /** Recent items use a flat selection even when two rows are selected. */
 export function treeRowTone(selected: boolean, plated: boolean): string {
-  if (!selected) return "text-muted-foreground hover:bg-muted hover:text-foreground";
+  if (!selected) return "text-muted-foreground hover:bg-tree-row-hover hover:text-foreground";
   return plated ? "font-medium text-foreground" : `${SELECTED_ROW_FILL} font-medium text-foreground`;
 }
 
@@ -164,7 +164,7 @@ export function SurfaceRow({
         type="button"
         tabIndex={-1}
         onClick={openMenuAt}
-        className="hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+        className="hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
         aria-label={t("sidebar.surfaceMenu")}
         title={t("sidebar.surfaceMenu")}
         data-testid={`sidebar-surface-menu-${surface.tabId}`}
@@ -179,7 +179,7 @@ export function SurfaceRow({
             event.stopPropagation();
             onClose();
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
           aria-label={t(surface.kind === "terminal" ? "sidebar.closeTerminalEnding" : "sidebar.closePage")}
           title={t(surface.kind === "terminal" ? "sidebar.closeTerminalEnding" : "sidebar.closePage")}
           data-testid={`sidebar-surface-close-${surface.tabId}`}

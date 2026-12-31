@@ -152,7 +152,11 @@
   --color-sink-soft: hsl(var(--sink-soft));
   --color-raise-top: hsl(var(--raise-top));
   --color-raise-bottom: hsl(var(--raise-bottom));
-  --color-selection-plate: hsl(var(--selection-plate));
+  --color-selection-plate: hsl(var(--row-selected, var(--selection-plate)));
+  /* A hovered sidebar row: `accent` in the nav lists, `muted` in the tree. Both and the plate turn see-through on dark
+   * glass, where `--row-selected` and `--row-hover` are set (Window glass, below). */
+  --color-row-hover: hsl(var(--row-hover, var(--accent)));
+  --color-tree-row-hover: hsl(var(--row-hover, var(--muted)));
   --color-primary-top: hsl(var(--primary-top));
 
   /* ─── Signal: "needs you" only, always with a non-colour cue ─────────── */
@@ -1512,9 +1516,20 @@ html[data-glass] .ave-glass-tint .ave-sidebar-label {
   color: hsl(var(--foreground));
   opacity: 1;
 }
-/* A selected row stands on its list's convex plate (`SelectionPlate`), whose
- * `selection-plate` fill is a solved, opaque ground: its text is measured against
- * a theme colour, never the material below, so glass needs no rule of its own. */
+/* A selected row stands on its list's plate (`SelectionPlate`), whose fill is an
+ * opaque ground. Over a bright window dark vibrancy turns the rail mid grey and
+ * that plate reads as a near-black block, so there the selected and the hovered
+ * row darken the glass with the scheme background instead; resolve-theme.ts
+ * solves the strength for a bright and a dim material. Kept opaque: light
+ * schemes; Windows, whose Mica stays dark in a dark window, so that a dark
+ * see-through ground would not show; and a sidebar painted opaque (overlaying,
+ * or under reduced transparency). */
+@media (prefers-reduced-transparency: no-preference) {
+  html[data-glass][data-shell="dark"]:not([data-platform="win32"]) .ave-glass-tint:not([data-sidebar-overlay="true"] *) {
+    --row-selected: var(--glass-row-selected);
+    --row-hover: var(--glass-row-hover);
+  }
+}
 /* The existing warning panel has its own surface: translucent status washes
  * would otherwise change the ground beneath both its status and body text. */
 html[data-glass] .ave-glass-tint .ave-sidebar-warning {
