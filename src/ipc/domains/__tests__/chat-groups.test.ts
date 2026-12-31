@@ -1492,7 +1492,7 @@ describe("ave:chat:* across several main windows", () => {
 
     it.each([["the owner's own connection", true], ["a share", undefined]] as const)("knows who typed on %s, sent at once and queued", async (_who, own) => {
       const { call, runTurn } = await pairedComputer(undefined, own);
-      const typedText = () => (runTurn.mock.lastCall?.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg) as { typedText?: unknown }).typedText;
+      const typedText = () => (runTurn.mock.lastCall?.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg) as { typedText?: unknown } | undefined)?.typedText;
       await call(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "hello" }, MAIN_CHAT_GROUP_ID);
       expect(typedText()).toEqual(own ? ["hello"] : undefined);
       const { snapshot } = await call(CHANNELS.chat.queueInput, { kind: "snapshot" }, MAIN_CHAT_GROUP_ID) as { snapshot: { generation: number } };
