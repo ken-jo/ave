@@ -47,6 +47,9 @@ import {
   resolveTurnExtensionPolicy,
   turnExtensionPolicyContext,
 } from "../shared/turn-extension-policy.js";
+import { execTurnRequested } from "../main/exec-mode.js";
+import { offersFileResultRead } from "./turn/file-batch-offer.js";
+import { prepareMarkedToolResultsForWire } from "./wire-serialize.js";
 import { isToolResultStubContent } from "../shared/tool-result-stub.js";
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { createStepTracer, type ConversationTracer } from "./telemetry/tracing.js";
@@ -824,7 +827,11 @@ export class ConversationLoop {
     // Host parts are part of what is sent; projection is idempotent, so already-projected rows pass unchanged.
     const projected = projectHostParts(input.messages);
     // Count tool-result images as the marker the transport sends on a route that cannot take them.
-    const messages = currentRouteRefusesImageInput(this) ? withholdToolResultImages(projected) : projected;
+    const visible = currentRouteRefusesImageInput(this) ? withholdToolResultImages(projected) : projected;
+    // The journal counts one receipt per operation. Preflight counts the model's single envelope.
+    const grouped = visible.some(row => row.role === "assistant" && row.toolCalls?.some(call => call.fileBatch));
+    const batchRead = grouped && offersFileResultRead(input.toolSchemas);
+    const messages = grouped ? prepareMarkedToolResultsForWire(visible, batchRead, batchRead) : visible;
     // Images count on the tier of the model this runtime sends to.
     const { imageTokenRoute } = contextBudgetForCurrentRuntime(this);
     return estimateRequestInputProjection({ ...input, messages, imageTokenRoute }, this.provider ?? undefined);
@@ -1354,15 +1361,13 @@ export class ConversationLoop {
   private readonly schemaTools = new WeakMap<ToolSchema, Tool>();
 
   rebuildToolSchemas(scope: ToolScope): ToolSchema[] {
-    const schemas = rebuildToolSchemas(this.deps.toolRegistry, scope);
+    // Filter image-only tools before grouping them with file reads.
+    const schemas = rebuildToolSchemas(this.deps.toolRegistry, scope, currentRouteRefusesImageInput(this));
     for (const schema of schemas) {
       const tool = this.deps.toolRegistry.findByName(schema.name);
       if (tool) this.schemaTools.set(schema, tool);
     }
-    // A route whose model cannot take image input is not offered image-only tools; its estimates count the same list.
-    return currentRouteRefusesImageInput(this)
-      ? schemas.filter((schema) => this.deps.toolRegistry.findByName(schema.name)?.requiresImageInput !== true)
-      : schemas;
+    return schemas;
   }
 
   buildToolExposureMetrics(
@@ -1412,7 +1417,13 @@ export class ConversationLoop {
   resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
     const scope = resolveToolScope(input, this.deps, this, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
     if (sessionId === this.sessionId) {
-      if (this.sessionToolHelp === "compact-reference-catalog") scope.referenceCatalog = true;
+      if (this.sessionToolHelp === "compact-file-batches") {
+        const policy = turnExtensionPolicyContext.getStore();
+        if (this.sessionKind === "main" && scope.loadedToolNames === undefined && !this.deps.headless
+          && !policy?.headless && !policy?.unattendedStage
+          && !execTurnRequested(process.argv)) scope.fileBatches = true;
+      }
+      if (this.sessionToolHelp === "compact-file-batches" || this.sessionToolHelp === "compact-reference-catalog") scope.referenceCatalog = true;
       if (scope.referenceCatalog || this.sessionToolHelp === "compact-result-read") scope.resultRead = true;
       if (scope.resultRead || this.sessionToolHelp === "compact" || sessionId === this.compactToolsSessionId) {
         scope.compactTools = true;

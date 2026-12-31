@@ -27,7 +27,7 @@ import * as backendEvidence from "../../permissions/windows-confinement-evidence
 import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
@@ -326,7 +326,9 @@ describe("builtin shell — Windows MXC containers", () => {
     let root: string;
     let project: string;
     beforeEach(() => {
-      root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-path-questions-")));
+      // Other tests create children in tmpdir() between inventory and verification.
+      // A changed ancestor correctly triggers another pin, skewing the launch comparison.
+      root = realpathSync.native(mkdtempSync(join(dirname(tmpdir()), "mxc-path-questions-")));
       project = join(root, "project");
       mkdirSync(project);
     });

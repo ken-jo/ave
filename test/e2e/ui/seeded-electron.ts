@@ -303,6 +303,7 @@ export async function launchSeededElectron(opts: {
   historyRows: JsonObject[];
   sessionId?: string;
   sessionTitle?: string;
+  toolHelp?: "compact-file-batches";
   settings?: JsonObject;
   seedApiKey?: boolean;
   userDataPrefix?: string;
@@ -353,7 +354,7 @@ export async function launchSeededElectron(opts: {
     );
     writeFileSync(
       resolve(sessionsDir, `${sessionId}.meta.json`),
-      `${JSON.stringify({ title: opts.sessionTitle ?? "Seeded e2e session" }, null, 2)}\n`,
+      `${JSON.stringify({ title: opts.sessionTitle ?? "Seeded e2e session", ...(opts.toolHelp ? { sessionKind: "main", toolHelp: opts.toolHelp } : {}) }, null, 2)}\n`,
       "utf-8",
     );
     writeFileSync(

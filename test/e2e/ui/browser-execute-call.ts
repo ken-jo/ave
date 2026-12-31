@@ -1,4 +1,6 @@
 import { BROWSER_CODE_METHODS, type BrowserToolName } from "../../../src/shared/browser-tools.js";
+import { FILE_BATCH_ACTIONS, FILE_BATCH_READERS } from "../../../src/shared/file-batch-targets.js";
+import { isRecord } from "../../../src/shared/is-record.js";
 
 /**
  * Browser page work reaches the model only as browser_execute scripts. A fixture model that used to call one browser
@@ -34,7 +36,39 @@ export function browserCallText(content: string): string {
 
 const BROWSER_ACTIONS: ReadonlySet<string> = new Set(Object.values(BROWSER_CODE_METHODS));
 
-/** A fixture model's tool call: a browser action becomes its one-call browser_execute script, any other tool stays as it is. */
-export function modelToolCall(name: string, args: Record<string, unknown>): { name: string; args: Record<string, unknown> } {
-  return BROWSER_ACTIONS.has(name) ? browserCall(name as BrowserToolName, args) : { name, args };
+/** Use only the names in this request. A helper or a resumed conversation can still offer individual tools. */
+export function modelToolCall(
+  name: string, args: Record<string, unknown>, tools: readonly unknown[] = [],
+): { name: string; args: Record<string, unknown> } {
+  if (BROWSER_ACTIONS.has(name)) return browserCall(name as BrowserToolName, args);
+  const direct = { name, args };
+  const offered = new Map<string, Record<string, unknown>>();
+  for (const entry of tools) {
+    if (isRecord(entry) && isRecord(entry.function) && typeof entry.function.name === "string") {
+      offered.set(entry.function.name, entry.function);
+    }
+  }
+  if (offered.has(name)) return direct;
+  if (name === "bash" || name === "powershell") {
+    const shell = offered.get("shell");
+    if (!shell || !isRecord(shell.parameters) || !isRecord(shell.parameters.properties)) return direct;
+    const choice = shell.parameters.properties.interpreter;
+    if (isRecord(choice) && Array.isArray(choice.enum) && choice.enum.includes(name)) {
+      return { name: "shell", args: { ...args, interpreter: name } };
+    }
+    // With a single interpreter the schema forbids a selector. Never change the requested dialect.
+    if (choice === undefined && typeof shell.description === "string" && shell.description.startsWith(`Only ${name} is available.`)) {
+      return { name: "shell", args };
+    }
+    return direct;
+  }
+  const mode = Object.entries(FILE_BATCH_READERS).find(([, tool]) => tool === name)?.[0];
+  if (mode && offered.has("read")) return { name: "read", args: { items: [{ mode, ...args }] } };
+  if ((name === "edit_file" || name === "multi_edit") && offered.has("edit")) {
+    const { path, ...change } = args;
+    const edits = name === "edit_file" ? [change] : change.replacements;
+    return { name: "edit", args: { items: [{ path, edits }] } };
+  }
+  const action = Object.entries(FILE_BATCH_ACTIONS).find(([, tool]) => tool === name)?.[0];
+  return action && offered.has(action) ? { name: action, args: { items: [args] } } : direct;
 }

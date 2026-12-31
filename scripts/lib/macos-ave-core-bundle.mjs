@@ -1,5 +1,5 @@
 // The three package hooks share the same packager. Never derive the trusted image digest from the packaged copy.
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { createMacosAveCoreLauncher, packageMacosAveCore, packagedMacosAveCore } from "./macos-ave-core-package.mjs";
 
@@ -52,13 +52,33 @@ export function prepareMacosAveCoreBundle(context) {
   // The packager can submit a signed app before afterSign even with publishing disabled.
   const mac = context.packager.platformSpecificBuildOptions;
   if (mac.notarize === true) throw new Error("The internal macOS core cannot be notarized");
+  if (mac.sign != null) throw new Error("Unexpected custom macOS signing hook");
+  mac.type = "distribution";
   mac.notarize = false;
   checkOutputDirectory(context.appOutDir, true);
-  const build = { appBundle: bundlePath(context), verified: false };
+  const build = { appBundle: bundlePath(context) };
   builds.set(context.packager, build);
+  // Keep the existing signer and per-file policy except for the native core, which needs no app privileges.
+  mac.sign = async options => {
+    if (recordedBuild(context) !== build || !build.imageSha256 || options.app !== build.appBundle ||
+        options.platform !== "darwin" || options.type !== "distribution" || !options.identity || options.identity === "-") {
+      throw new Error("Unexpected macOS core signing request");
+    }
+    const executable = packagedMacosAveCore(build.appBundle, "arm64");
+    const { sign } = await import("app-builder-lib/out/codeSign/macCodeSign.js");
+    await sign({
+      ...options,
+      optionsForFile(file) {
+        const policy = options.optionsForFile(file);
+        return file === executable ? { ...policy, hardenedRuntime: true, entitlements: [] } : policy;
+      },
+    });
+  };
   // A skipped signing hook must fail the build even if no identity was discovered.
   context.packager.addBuildFinalizeTask(async () => {
-    if (!build.verified) throw new Error("The internal macOS core was not verified after signing");
+    if (!build.team) throw new Error("The internal macOS core was not verified after signing");
+    if (recordedBuild(context) !== build) throw new Error("The macOS core build changed before completion");
+    verifyMacosAveCoreCandidate(build.appBundle, build.imageSha256, build.team);
   });
 }
 
@@ -85,6 +105,7 @@ function digestPath(appBundle) {
 export function stageMacosAveCoreBundle(context) {
   const build = recordedBuild(context);
   if (!build) return false;
+  if (build.imageSha256) throw new Error("The macOS core was already staged");
   if (lstatSync(join(build.appBundle, "Contents", "Resources", "ave-core"), { throwIfNoEntry: false })) {
     throw new Error("Expected an empty macOS core destination");
   }
@@ -98,14 +119,39 @@ export function verifyMacosAveCoreBundle(context) {
   const build = recordedBuild(context);
   if (!build) return;
   const { appBundle, imageSha256 } = build;
-  if (!imageSha256 || build.verified) throw new Error("Expected a fresh macOS core package");
+  if (!imageSha256 || build.team) throw new Error("Expected a fresh macOS core package");
+  const evidence = verifySignedBundle(appBundle, imageSha256);
+  build.team = evidence.team;
+  return evidence;
+}
+
+function verifySignedBundle(appBundle, imageSha256) {
   const evidence = createMacosAveCoreLauncher({ appBundle, arch: "arm64", imageSha256 }).verify();
   const pin = digestPath(appBundle);
-  const stat = lstatSync(pin);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size !== 65 || (stat.mode & 0o022) !== 0 ||
-      readFileSync(pin, "utf8") !== `${imageSha256}\n`) {
-    throw new Error("The sealed macOS core digest differs from the build");
+  const fd = openSync(pin, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    const bytes = Buffer.alloc(66);
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size !== 65n || (stat.mode & 0o022n) !== 0n ||
+        readSync(fd, bytes, 0, bytes.length, 0) !== 65 || bytes.toString("utf8", 0, 65) !== `${imageSha256}\n`) {
+      throw new Error("The sealed macOS core digest differs from the build");
+    }
+    const current = lstatSync(pin, { bigint: true });
+    if (current.dev !== stat.dev || current.ino !== stat.ino || current.ctimeNs !== stat.ctimeNs) {
+      throw new Error("The sealed macOS core digest changed during verification");
+    }
+  } finally {
+    closeSync(fd);
   }
-  build.verified = true;
   return evidence;
+}
+
+// Both pins must come from outside the bundle under review.
+export function verifyMacosAveCoreCandidate(appBundle, imageSha256, expectedTeam) {
+  if (typeof expectedTeam !== "string" || !/^[A-Z0-9]{10}$/u.test(expectedTeam) ||
+      typeof imageSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(imageSha256)) {
+    throw new Error("Invalid macOS core verification inputs");
+  }
+  const evidence = verifySignedBundle(appBundle, imageSha256);
+  if (evidence.team !== expectedTeam) throw new Error("Unexpected macOS signing team");
 }
