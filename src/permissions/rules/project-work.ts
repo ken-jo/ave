@@ -205,6 +205,16 @@ export function actsElsewhere(argv: readonly string[]): boolean {
   });
 }
 
+// They take a command as one text.
+const TEXT_WRAPPERS = new Set(["su", "script", "sg", "runuser", "parallel", "flock"]);
+
+/** Hands shell text to another shell: `bash -c`, `eval`, `npx -c`, a shell that reads its standard input. */
+export function carriesShellText(argv: readonly string[]): boolean {
+  return codeRead(argv, false).shell.length > 0 || startedCommands(argv, true).some(([name = "", ...args]) => name === "eval"
+    || SHELLS.includes(name) && readsCode(args, SHELL, true).asks
+    || TEXT_WRAPPERS.has(name) && args.some(word => word === "" || /\s/u.test(word)));
+}
+
 function textActsElsewhere(text: string): boolean {
   const analysis = analyzeShell(text);
   return analysis.ok && commandsIn(analysis.program).some(actsElsewhere);

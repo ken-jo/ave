@@ -61,7 +61,7 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPo
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
-import { actsElsewhere, commandsIn, hasTransfer, isPlainProjectPath, isPlainTransfer, onlyRunsAndTransfers, planBashWork, workStaysInProject } from "./rules/project-work.js";
+import { actsElsewhere, carriesShellText, commandsIn, hasTransfer, isPlainProjectPath, isPlainTransfer, onlyRunsAndTransfers, planBashWork, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2858,11 +2858,12 @@ export class PermissionManager {
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && command !== undefined && subject?.command === command && floor === undefined;
     // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
+    const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
     const commandLineWork = isolatedRootCommand && context.commandLineAllow === true && context.ownerUnattended === true && headlessShellExecution && !unattended &&
       this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true &&
       // PowerShell shows no commands inside its blocks, so only a text that Ave reads completely counts there.
       (workPlan === undefined ? toolName === "bash" : staysInProject()) &&
-      (toolName !== "bash" || parsed?.analysis.ok === true && !commandsIn(parsed.analysis.program).some(actsElsewhere));
+      (toolName !== "bash" || parsed?.analysis.ok === true && !commandsIn(parsed.analysis.program).some(argv => actsElsewhere(argv) || shellRestricted && carriesShellText(argv)));
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
     const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
       !subject?.run_in_background && workPlan !== undefined &&

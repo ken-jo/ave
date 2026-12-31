@@ -313,6 +313,17 @@ describe("work after reading a file", () => {
         expect(await ran(command)).toBe(false);
       });
 
+      it.runIf(shell === "bash").each([
+        "bash -c 'npm test'", "sh -ec 'npm test'", "npx -c 'npm test'", "npm exec -c 'npm test'", "timeout 5 bash -c 'npm test'", "for i in 1; do sh -c 'npm test'; done", "bash < x.sh",
+        "bash <<< 'npm test'", "uv run bash -c 'npm test'", "flock l -c 'npm test'", "find . -exec sh -c 'npm test' ;", "bash -c 'ls'", "su -c 'npm test'",
+      ])("refuses shell text for another shell where a deny or ask rule for the shell exists: %s", async (command) => {
+        for (const rule of ["deny", "ask"] as const) expect(await ran(command, { rule }), rule).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each(["bash x.sh", "timeout 5 make 'a b'", "python -c 'run()'", "git add notes.md && git commit -m 'a b'"])("runs a command without such text beside a rule: %s", async (command) => {
+        for (const rule of ["deny", "ask"] as const) expect(await ran(command, { rule }), rule).toBe(true);
+      });
+
       it.runIf(shell === "bash")("refuses a text whose program a rule cannot check", async () => {
         expect(await ran("X=npm; $X test")).toBe(true);
         for (const rule of ["deny", "ask"] as const) expect(await ran("X=npm; $X test", { rule }), rule).toBe(false);
