@@ -22,6 +22,8 @@ import { inspectShellPermissionPaths } from "../../permissions/rules/literal-she
 import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
 import type { ToolExecutionContext } from "../../tools/types.js";
 import { ConversationLoop } from "../conversation-loop.js";
+import * as powerShellExecutable from "../../shared/powershell-executable.js";
+import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import type { StreamEvent } from "../llm/types.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
 
@@ -65,6 +67,10 @@ describe("a path that one shell call was granted", () => {
     project = join(root, "project");
     await mkdir(join(project, ".vscode"), { recursive: true });
     await writeFile(join(project, "x.json"), "{}");
+    // The real parser reads each PowerShell command here; a CI runner has no installation that passes the proof.
+    if (process.platform === "win32") vi.spyOn(powerShellExecutable, "resolveTrustedPowerShellExecutable").mockReturnValue({
+      executable: win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe"), kind: "windows-powershell",
+    });
     vi.stubEnv("AVE_HOME", join(root, "state"));
     __resetSessionStoreForTest();
     cards.mockClear();
