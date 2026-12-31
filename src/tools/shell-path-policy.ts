@@ -19,7 +19,7 @@ import { observeWindowsShellDirectories } from "../permissions/admitted-obligati
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
-import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
+import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
 import { RECURSIVE_TRAVERSAL_COMMANDS, recursiveTraversalFlag } from "../shared/shell-recursive-traversal.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
@@ -52,6 +52,8 @@ export interface ShellPathPolicyViolation {
   fromVariable?: true;
   /** The command was never judged: its parser could not run. */
   parserFailed?: true;
+  /** The local filesystem root this path was proven to be. No folder grant covers a root; an answer covers it for its own call. */
+  localRoot?: string;
   /** The path lies outside the allowed folders and the command certainly writes it. Never decides admission. */
   outsideWrite?: true;
 }
@@ -138,13 +140,14 @@ export function findResolvedShellPathViolation(
   canonicalize: (path: string) => string = canonicalizePathForMatch,
   missingRevision?: string,
   enclosingReadRoot?: string,
+  answeredRoots?: ReadonlySet<string>,
 ): ShellPathPolicyViolation | null {
   const admission = checkResolvedShellPathAdmission(absolute, label, effect, canonicalize, missingRevision);
   if (admission !== undefined) return admission;
   if (!pathEffectIsConfined(effect, blockReadsOutsideWorkingDirectories)) return null;
   if (effect === "read" && enclosingReadRoot !== undefined && isEnclosingPath(absolute, enclosingReadRoot)
     && isEnclosingPath(canonicalize(absolute), enclosingReadRoot)) return null;
-  return checkShellPathBoundary(absolute, label, sandboxRoot, extraAllowedDirectories);
+  return checkShellPathBoundary(absolute, label, sandboxRoot, extraAllowedDirectories, answeredRoots);
 }
 
 // A null result admits an exempt read; undefined leaves containment to the caller.
@@ -177,14 +180,19 @@ function checkShellPathBoundary(
   label: string,
   sandboxRoot: string,
   extraAllowedDirectories: readonly string[],
+  answeredRoots?: ReadonlySet<string>,
 ): ShellPathPolicyViolation | null {
   const check = validateSandboxPath(absolute, sandboxRoot, [...extraAllowedDirectories]);
   if (!check.allowed) {
+    const localRoot = check.outside === undefined ? undefined : localFilesystemRootKey(check.outside);
+    // Only the root itself: a path below it is judged, and asked for, on its own.
+    if (localRoot !== undefined && answeredRoots?.has(localRoot)) return null;
     return {
       kind: "sandbox-boundary",
       reason: `Sandbox: ${check.reason}`,
       candidate: label,
       path: absolute,
+      ...(localRoot === undefined ? {} : { localRoot }),
     };
   }
   return null;
@@ -2484,7 +2492,7 @@ export function createShellPathCanonicalizer(): (path: string) => string {
 function findShellPathPolicyViolationInDecision(
   command: string, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
   blockReadsOutsideWorkingDirectories: boolean,
-  facts: ShellExecutionFacts & { readonly enclosingReadRoot?: string } = { dialect: "bash", environment: {} },
+  facts: ShellExecutionFacts & { readonly enclosingReadRoot?: string; readonly answeredRoots?: ReadonlySet<string> } = { dialect: "bash", environment: {} },
   evidence?: PermissionPathEvidence[],
   onUnknownWrite?: (reason: string) => void,
   targetProof?: ShellWriteTargetProof,
@@ -2518,7 +2526,7 @@ function findShellPathPolicyViolationInDecision(
     });
     return (folder, bare) => removed.some((path) => folder === path || folder.startsWith(path + (facts.guestPosixPaths ? "/" : sep))) || before(folder, bare);
   };
-  const { enclosingReadRoot } = facts;
+  const { enclosingReadRoot, answeredRoots } = facts;
   const native = windowsNativeInvocationFor(facts.windowsNativeInvocation, command, cwd, "bash");
   const canonicalize = createShellPathCanonicalizer();
   const opaqueEvidenceForPath = evidence ? createPermissionPathEvidence(sandboxRoot, undefined, { inspectHostFiles: false }) : undefined;
@@ -2627,7 +2635,7 @@ function findShellPathPolicyViolationInDecision(
       return;
     }
     if (pending) { pending.push({ absolute, label, effect, missingRevision }); return; }
-    const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot);
+    const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots);
     if (violation) throw new PathPolicyError(violation);
   };
   // On Windows the resolved operands of every cwd state are judged after the walk, in walk order, so their lookups share one
@@ -2639,7 +2647,7 @@ function findShellPathPolicyViolationInDecision(
     const confined = pending.filter(entry => pathEffectIsConfined(entry.effect, blockReadsOutsideWorkingDirectories));
     if (confined.length > 0) pinSandboxLookups([...confined.map(entry => entry.absolute), sandboxRoot, ...extraAllowedDirectories]);
     for (const { absolute, label, effect, missingRevision } of pending.splice(0)) {
-      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision, enclosingReadRoot);
+      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision, enclosingReadRoot, answeredRoots);
       if (violation) return violation;
     }
     return null;

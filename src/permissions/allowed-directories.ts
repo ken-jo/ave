@@ -299,6 +299,12 @@ export function validateDirectoryAddition(rawPath: string): ValidateDirectoryRes
   });
 }
 
+/** The key of a local filesystem root (`/` or a drive), or undefined for any other path. Shares and devices are never one. */
+export function localFilesystemRootKey(resolvedPath: string): string | undefined {
+  if (resolvedPath === "/") return "/";
+  return /^([a-z]:)[\\/]*$/i.exec(resolvedPath)?.[1]?.toLowerCase();
+}
+
 export function isFilesystemRootPath(foldedPath: string): boolean {
   const normalized = normalizePolicySeparators(foldedPath);
   if (normalized === "/") return true;

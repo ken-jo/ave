@@ -1,0 +1,149 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, parse } from "node:path";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import * as sandboxCapability from "../../permissions/sandbox-capability.js";
+import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
+import { AuditWriter } from "../../tools/pipeline/audit-writer.js";
+import * as pathExtraction from "../../tools/pipeline/path-extraction.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { findShellPathPolicyViolation } from "../../tools/shell-path-policy.js";
+import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
+import type { ToolExecutionContext } from "../../tools/types.js";
+import { ConversationLoop } from "../conversation-loop.js";
+import type { StreamEvent } from "../llm/types.js";
+import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
+
+vi.mock("../../tools/pipeline/path-extraction.js", async (original) => {
+  const module = await original<typeof pathExtraction>();
+  return { ...module, shellPathPolicyViolation: vi.fn(module.shellPathPolicyViolation) };
+});
+
+beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+
+// PowerShell asks for folders before it runs only where its startup is pinned.
+vi.mock("../../shared/powershell-startup-policy.js", async (original) => ({
+  ...await original<typeof import("../../shared/powershell-startup-policy.js")>(), isPowerShellStartupPinned: () => true,
+}));
+
+/** More than any case here needs. A call that is still asking then would never stop. */
+const ENDLESS = 70;
+
+describe("a path that one shell call was granted", () => {
+  let root: string, project: string;
+  let grants: { mock: { calls: [{ directory: string; grantLifetime?: string }][] } };
+  let stop = () => {};
+  const stopEndless = (count: number) => { if (count > ENDLESS) stop(); };
+  const cards = answeringRequestAndWait<{ id: string; toolName: string }>(() => {
+    stopEndless(cards.mock.calls.length);
+    return { choice: "allow-once" as const };
+  });
+  const judge = vi.mocked(pathExtraction.shellPathPolicyViolation).getMockImplementation();
+  beforeEach(async () => {
+    if (judge) vi.mocked(pathExtraction.shellPathPolicyViolation).mockReset().mockImplementation(judge);
+    root = await realpath(await mkdtemp(join(tmpdir(), "ave-path-grant-")));
+    project = join(root, "project");
+    await mkdir(join(project, ".vscode"), { recursive: true });
+    await writeFile(join(project, "x.json"), "{}");
+    vi.stubEnv("AVE_HOME", join(root, "state"));
+    __resetSessionStoreForTest();
+    cards.mockClear();
+    const audit = AuditWriter.prototype.auditPermissionGrant;
+    const spy = vi.spyOn(AuditWriter.prototype, "auditPermissionGrant");
+    spy.mockImplementation(async function (this: AuditWriter, args) { stopEndless(spy.mock.calls.length); return audit.call(this, args); });
+    grants = spy;
+  });
+  afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
+
+  async function run(tool: "bash" | "powershell", command: string, mode: "allow" | "strict") {
+    // An isolated PowerShell on Windows is judged by its own parser, so it runs here as a host shell.
+    const plan = process.platform !== "win32" ? { platform: process.platform, requestedSandbox: false, activeCapability: {
+          kind: "none" as const, confidence: "verified" as const, platform: process.platform, reason: "inactive",
+          confines: { filesystem: false, process: false, network: false } } }
+      : tool === "bash" ? { platform: "win32" as const, requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" as const }
+        : { platform: "win32" as const, requestedSandbox: false, activeCapability: mxcShellCapability() };
+    vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() => buildIssuedHostShellExecutionPlan(plan));
+    const ran: string[] = [];
+    let context: ToolExecutionContext | undefined;
+    const shell = tool === "bash" ? new BashTool() : new PowerShellTool();
+    vi.spyOn(shell, "execute").mockImplementation(async (input, ctx) => { context = ctx; ran.push((input as { command: string }).command); return { output: "ok", isError: false }; });
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(shell);
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    permissionManager.setMode(mode);
+    const script: StreamEvent[][] = [
+      [{ type: "tool_call", id: randomUUID(), name: tool, input: { command } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ];
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait: cards } as never,
+    }));
+    vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
+    Object.assign(loop, { provider: new ScriptedTurnProvider(script) });
+    stop = () => loop.abortCurrentTurn();
+    const results: string[] = [];
+    await withCodeCheckpoint({ sessionId: loop.sessionId, messageId: randomUUID() }, () =>
+      loop.runTurn("run it", { onToolEnd: (_name, result) => { results.push(result); } }, undefined, userKeyboardTurn()));
+    return { ran, results: results.join("\n"), cards: cards.mock.calls.length, grants: grants.mock.calls.map(([grant]) => grant), context };
+  }
+  const outside = (path: string) => ({ kind: "sandbox-boundary" as const, reason: "Sandbox: cannot prove a local sandbox path", candidate: path, path: join(root, path) });
+
+  it.each(["allow", "strict"] as const)("is not asked for again when the grant does not help (%s)", async (mode) => {
+    vi.mocked(pathExtraction.shellPathPolicyViolation).mockImplementation(() => outside("elsewhere"));
+    const { ran, results, cards, grants } = await run("bash", "tool ../elsewhere", mode);
+    expect(ran).toEqual([]);
+    expect(results).toContain("elsewhere");
+    expect(results).toContain("already allowed for this command");
+    expect(cards).toBeLessThanOrEqual(1);
+    expect(grants.length).toBeLessThanOrEqual(1);
+  });
+
+  it("ends a call that names another path each time", async () => {
+    let count = 0;
+    vi.mocked(pathExtraction.shellPathPolicyViolation).mockImplementation(() => outside(`elsewhere-${count++}`));
+    const { ran, results, grants } = await run("bash", "tool ../elsewhere", "allow");
+    expect(ran).toEqual([]);
+    expect(results).toContain("too many folders");
+    expect(grants.length).toBeLessThan(ENDLESS);
+  });
+
+  const shells = process.platform === "win32" ? ["bash", "powershell"] as const : ["bash"] as const;
+  const cases = (["allow", "strict"] as const).flatMap((mode) => shells.map((tool) => [mode, tool] as const));
+
+  it.each(cases)("runs a command after the one grant it needs (%s, %s)", async (mode, tool) => {
+    const command = tool === "bash" ? "echo x > ../out.txt" : "Set-Content ../out.txt x";
+    const { ran, cards, grants } = await run(tool, command, mode);
+    expect(ran).toEqual([command]);
+    expect(cards).toBe(1);
+    expect(grants.length).toBeLessThanOrEqual(1);
+  });
+
+  it.each(shells)("lets one Allow call name a filesystem root without granting the root (%s)", async (tool) => {
+    const drive = parse(project).root.replaceAll("\\", "/");
+    const command = `git -C ${drive} status`;
+    const { ran, grants, context } = await run(tool, command, "allow");
+    expect(ran).toEqual([command]);
+    expect(grants).toEqual([]);
+    expect(context?.extraAllowedDirectories.filter((folder) => parse(folder).root === folder)).toEqual([]);
+    const decide = (text: string) => findShellPathPolicyViolation(text, project, project, context?.extraAllowedDirectories ?? [], false,
+      { dialect: "bash", environment: {}, answeredRoots: context?.answeredRoots })?.kind;
+    expect(decide(command)).toBeUndefined();
+    expect(decide(`cp x.json ${drive}elsewhere`)).toBe("sandbox-boundary");
+    expect(decide(`${command}; cp x.json ${join(root, "state", "config", "ave-secrets.json").replaceAll("\\", "/")}`)).toBe("sensitive-path");
+  });
+
+  it("keeps the answer of a protected path beside an answered root", async () => {
+    const { ran, grants } = await run("bash", `git -C ${parse(project).root.replaceAll("\\", "/")} status; cp x.json .git/hooks/pre-commit`, "allow");
+    expect(ran).toEqual([]);
+    expect(grants).toEqual([]);
+  });
+});
