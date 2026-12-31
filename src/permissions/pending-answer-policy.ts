@@ -15,7 +15,7 @@ import { ConversationShellRouteChangedError } from "./host-shell-execution-plan-
 // once per kind of use.
 // The kinds an action needs are named when its card is opened; the answer can be spent on no other kind.
 import { connectionOfAnswer } from "./approval-surface-registry.js";
-import { decidePermission, isDirectRuleAsk } from "./decision-pipeline.js";
+import { originalPermissionReason, isDirectRuleAsk } from "./decision-pipeline.js";
 import type { PermissionCheckResult, PermissionManager } from "./permission-manager.js";
 import type { ApprovalDecision, ApprovalGate, ApprovalRequestInput } from "./approval-gate.js";
 import { withSharedWindowsPathFacts } from "../shared/windows-boot-path-facts.js";
@@ -51,7 +51,7 @@ export function permissionQuestionOf(result: Pick<PermissionCheckResult, "forceM
   return Object.freeze({
     ...(floor === undefined ? {} : { floor: floor.code, floorReason: floor.reason }),
     // Derived from the request, which a person's allow keeps; the result's own reason text is replaced by the approval.
-    ...(floor === undefined && (result.forceModal === true || isDirectRuleAsk(result.reasonCode)) && request !== undefined ? { ask: `${result.reasonCode ?? ""}: ${decidePermission(request).reason}` } : {}),
+    ...(floor === undefined && (result.forceModal === true || isDirectRuleAsk(result.reasonCode)) && request !== undefined ? { ask: `${result.reasonCode ?? ""}: ${originalPermissionReason(request)}` } : {}),
     shellAnalysisLimited: request?.shellAnalysisLimited === true,
     sessionEligible: request?.floorSessionEligible === true,
     ...(competing === undefined ? {} : { competingFloor: `${competing.code}: ${competing.reason}` }),

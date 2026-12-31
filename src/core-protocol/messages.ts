@@ -119,14 +119,14 @@ export type CoreWindowsQueryResult =
 
 /** A fresh 128-bit lowercase hex transaction binds a prepare to its grant or cancellation. */
 export type CoreWindowsConfigurationParams = CoreRequestParams & { readonly transaction: string } & (
-  | { readonly operation: "prepare" | "migrate" | "recover"; readonly message: string }
-  | { readonly operation: "grant" | "cancel" }
+  | { readonly operation: "prepare" | "prepareUpload" | "migrate" | "recover" | "transcriptPart" | "settleJournal"; readonly message: string }
+  | { readonly operation: "grant" | "cancel" | "sealTranscript" }
 );
 
-/** Only a completed migration or recovery returns data. Other operations return the native disposition. */
+/** A committed append carries its new file stamp and length. Migration and recovery return their own data. */
 export type CoreWindowsConfigurationResult =
-  | { readonly transaction: string; readonly status: "ready" | "cancelled" | "refused" | "C" | "B" | "A" | "F" | "X" }
-  | { readonly transaction: string; readonly status: "migrated" | "recovered"; readonly output: string };
+  | { readonly transaction: string; readonly status: "uploading" | "retained" | "retired" | "ready" | "cancelled" | "refused" | "C" | "B" | "A" | "F" | "X" }
+  | { readonly transaction: string; readonly status: "migrated" | "recovered" | "C"; readonly output: string };
 
 export type CoreShutdownParams = CoreRequestParams;
 

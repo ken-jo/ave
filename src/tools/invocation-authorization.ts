@@ -18,6 +18,7 @@ import { registeredUnattendedStageOf, unattendedStageOf } from "../permissions/u
 import {
   isIssuedShellAllowRuleDecision,
   type PermissionCheckContext,
+  type InitialPermission,
   type PermissionCheckResult,
 } from "../permissions/permission-manager.js";
 import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalRequestTarget, approvalTargetAbsence, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, RULE_PROVENANCE, type ApprovalDecision, type LinkedApprovalTarget } from "../permissions/approval-gate.js";
@@ -327,6 +328,8 @@ export async function authorizeToolInvocation(
     : undefined);
   let hostTerminalRuleVersions: AuthorizedInvocation["hostTerminalRuleVersions"];
   let checkCurrentHostTerminalPermission: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
+  let initialPermission: (() => InitialPermission) | undefined;
+  let originalPermission: PermissionCheckResult | undefined;
   let checkCurrentPermission: (() => PermissionCheckResult) | undefined;
   let authorizeGrepCandidate: AuthorizedInvocation["authorizeGrepCandidate"];
   const needsCentralDecision = context.directoryAuthorization === undefined || context.directoryAuthorization.pendingRationale === true;
@@ -405,55 +408,50 @@ export async function authorizeToolInvocation(
         projectApprovalDenial = { code: "policy-unreadable", reason: "The stored permission decisions could not be read." };
       }
     }
-    const readPermission = (requireHuman?: true, candidatePaths?: PermissionDecisionRequest["paths"]): PermissionCheckResult => services.permissionManager
-      ? services.permissionManager.checkDetailed(
-          toolUse.name,
-          source,
-          invocationCategory,
-          overlayTriggerOrigin,
-          {
-            ...invocationPermissionContext,
-            ...(requireHuman ? { manualRerun: true as const } : {}),
-            decisionOverride: metaOverride,
-            fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
-            floor,
-            ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
-            admissionDenial: context.admissionDenial
-              ?? browserExactOriginAdmissionDenial(
-                tool,
-                finalInput,
-                invocationPermissionContext.approvalMemory,
-                sessionId,
-                services.permissionManager?.browserSites,
-              )
-              ?? projectApprovalDenial,
-            ...(hostTerminalScope ? { hostTerminalTurn: hostTerminalScope } : {}),
-            userOwnedBrowser: userOwnedBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),
-            agentBrowser: agentBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),
-            trustOrigin: invocationPermissionContext.trustOrigin,
-            paths: candidatePaths ?? context.paths,
-            ...(candidatePaths === undefined ? {} : { reportUnattendedDenials: false as const }),
-            secretRead: context.secretRead,
-            shellReadOnlyProven: context.shellReadOnlyProven,
-            shellEscalated: context.shellEscalated,
-            mcpReadOnlyHint: tool.mcpReadOnlyHint === true && (source !== "plugin" || invocationCategory === "read"),
-            ...(isOwnExtensionPageTool(tool, invocationPermissionContext.extensionPage) ? { ownExtensionPage: true as const } : {}),
-            unattendedInvokedEffect: tool.unattendedEffect ?? "unknown",
-            unattendedCallInput: auditInput,
-            invocationSubject: finalInput, invocationCwd: executionCwd,
-            ...(shellRuleSubject ? { ruleSubject: shellRuleSubject } : {}),
-            ...(verifiedShellCommand ? { verifiedShellCommand } : {}),
-            ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
-            ...(hostShellExecutionPermitBinding ? { hostShellCwdIdentity: hostShellExecutionPermitBinding.cwdIdentity ?? null } : {}),
-            ...(shellExecution === undefined ? {} : { shellExecution }),
-            ...(shellDialect !== undefined && hostShellExecutionPlan !== undefined && invocationPermissionContext.disposableSubstrate === undefined
-              ? { nativeToolLaunch: true as const } : {}),
-            ...(sessionId !== undefined ? { sessionId } : {}),
-            ...(scopedRuleSubject ? { ruleSubject: scopedRuleSubject } : {}),
-            ...(projectRulesCwd !== undefined ? { projectRulesCwd } : {}),
-            approvedRoots: [executionCwd],
-          },
+    const permissionContext = (requireHuman?: true, candidatePaths?: PermissionDecisionRequest["paths"]): PermissionCheckContext => ({
+      ...invocationPermissionContext,
+      ...(requireHuman ? { manualRerun: true as const } : {}),
+      decisionOverride: metaOverride,
+      fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
+      floor,
+      ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
+      admissionDenial: context.admissionDenial
+        ?? browserExactOriginAdmissionDenial(
+          tool,
+          finalInput,
+          invocationPermissionContext.approvalMemory,
+          sessionId,
+          services.permissionManager?.browserSites,
         )
+        ?? projectApprovalDenial,
+      ...(hostTerminalScope ? { hostTerminalTurn: hostTerminalScope } : {}),
+      userOwnedBrowser: userOwnedBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),
+      agentBrowser: agentBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),
+      trustOrigin: invocationPermissionContext.trustOrigin,
+      paths: candidatePaths ?? context.paths,
+      ...(candidatePaths === undefined ? {} : { reportUnattendedDenials: false as const }),
+      secretRead: context.secretRead,
+      shellReadOnlyProven: context.shellReadOnlyProven,
+      shellEscalated: context.shellEscalated,
+      mcpReadOnlyHint: tool.mcpReadOnlyHint === true && (source !== "plugin" || invocationCategory === "read"),
+      ...(isOwnExtensionPageTool(tool, invocationPermissionContext.extensionPage) ? { ownExtensionPage: true as const } : {}),
+      unattendedInvokedEffect: tool.unattendedEffect ?? "unknown",
+      unattendedCallInput: auditInput,
+      invocationSubject: finalInput, invocationCwd: executionCwd,
+      ...(shellRuleSubject ? { ruleSubject: shellRuleSubject } : {}),
+      ...(verifiedShellCommand ? { verifiedShellCommand } : {}),
+      ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
+      ...(hostShellExecutionPermitBinding ? { hostShellCwdIdentity: hostShellExecutionPermitBinding.cwdIdentity ?? null } : {}),
+      ...(shellExecution === undefined ? {} : { shellExecution }),
+      ...(shellDialect !== undefined && hostShellExecutionPlan !== undefined && invocationPermissionContext.disposableSubstrate === undefined
+        ? { nativeToolLaunch: true as const } : {}),
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(scopedRuleSubject ? { ruleSubject: scopedRuleSubject } : {}),
+      ...(projectRulesCwd !== undefined ? { projectRulesCwd } : {}),
+      approvedRoots: [executionCwd],
+    });
+    const readPermission = (requireHuman?: true): PermissionCheckResult => services.permissionManager
+      ? services.permissionManager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(requireHuman), { recheck: originalPermission })
       : {
           decision: "deny", provenance: HOST_PROVENANCE,
           reason: "Permission manager is unavailable",
@@ -464,13 +462,20 @@ export async function authorizeToolInvocation(
       return context.hostTerminalReapproval && current.decision === "allow" ? readPermission(true) : current;
     });
     checkCurrentPermission = checkPermission;
+    const manager = services.permissionManager;
+    if (manager) initialPermission = () => checkWithCurrentFileTargets(() =>
+      manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(), { signal: abortSignal }));
     const stage = registeredUnattendedStageOf(sessionId);
     const canonicalGrep: boolean = isCanonicalFileTool(tool) && tool.name === "grep_files";
-    if (stage && canonicalGrep) {
-      authorizeGrepCandidate = (lexical, runtimePath) =>
-        unattendedStageOf(sessionId) === stage && readPermission(undefined, [{
+    if (stage && canonicalGrep && manager) {
+      authorizeGrepCandidate = async (lexical, runtimePath, signal) => {
+        if (signal?.aborted || unattendedStageOf(sessionId) !== stage) return false;
+        const initial = manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(undefined, [{
           lexical, runtimePath, canonical: caseFoldForMatch(foldCanonicalPathSeparators(runtimePath)), effect: "read",
-        }]).decision === "allow";
+        }]), { signal: signal ?? abortSignal });
+        const result = "pending" in initial ? await initial.pending : initial;
+        return !signal?.aborted && !abortSignal?.aborted && unattendedStageOf(sessionId) === stage && result.decision === "allow";
+      };
     }
     if (hostTerminalScope && services.permissionManager) {
       const manager = services.permissionManager;
@@ -483,7 +488,7 @@ export async function authorizeToolInvocation(
       };
     }
   }
-  function checkWithCurrentFileTargets(evaluate: () => PermissionCheckResult): PermissionCheckResult {
+  function checkWithCurrentFileTargets<T extends InitialPermission>(evaluate: () => T): T | PermissionCheckResult {
     const { assertFileTargetsUnchanged } = context;
     if (!assertFileTargetsUnchanged) return evaluate();
     let targetsChecked = false;
@@ -501,11 +506,18 @@ export async function authorizeToolInvocation(
   if (needsCentralDecision && checkCurrentPermission) {
     const { reviewedPermissionForCard, directoryAuthorization } = context;
     const manager = services.permissionManager;
-    permissionResult = reviewedPermissionForCard !== undefined && manager !== undefined
+    const first = reviewedPermissionForCard !== undefined && manager !== undefined
       ? checkWithCurrentFileTargets(() => manager.recheckPermission(reviewedPermissionForCard))
       : directoryAuthorization?.pendingRationale
       ? checkWithCurrentFileTargets(() => directoryAuthorization.permission)
-      : checkCurrentPermission();
+      : initialPermission?.() ?? checkCurrentPermission();
+    if ("pending" in first) {
+      const resolved = await first.pending;
+      abortSignal?.throwIfAborted();
+      permissionResult = checkWithCurrentFileTargets(() => resolved);
+    } else permissionResult = first;
+    originalPermission = permissionResult;
+    if (context.hostTerminalReapproval && permissionResult.decision === "allow") permissionResult = checkCurrentPermission();
     if (!permissionResult) {
       throw new Error("Permission evaluation returned no result");
     }
@@ -515,7 +527,12 @@ export async function authorizeToolInvocation(
         const current = checkCurrentPermission();
         return current.decision === "allow" && current.pipelineRequest?.shell?.verifiedHostRead === true;
       });
-      if (probed !== undefined) permissionResult = checkCurrentPermission();
+      if (probed !== undefined && initialPermission) {
+        const fresh = initialPermission();
+        originalPermission = "pending" in fresh ? await fresh.pending : fresh;
+        abortSignal?.throwIfAborted();
+        permissionResult = checkCurrentPermission();
+      }
     }
     // Retain the host-issued rule receipt where one exists. Other central
     // allows receive an exact live-action policy permit below.

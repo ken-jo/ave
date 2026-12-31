@@ -89,6 +89,15 @@ function insideEnvelope(request: PermissionDecisionRequest, entry: UnattendedSta
   return { inside: true };
 }
 
+// Do not touch a filesystem target for a request stopped before envelope checks.
+export function hasUnattendedEnvelopeEvidence(r: PermissionDecisionRequest): boolean {
+  return !!r.unattended && !r.admissionDenial && r.rules?.deny === undefined && !r.floor &&
+    (r.unattended.readOnly || r.unattended.isolation.proven) && r.rules?.ask === undefined &&
+    r.ruleAnalysisAsk === undefined && !r.exfiltration && !r.userOwnedSurface && !r.agentBrowser &&
+    !r.secretRead && !r.manualRerun && (r.tool.kind !== "shell" || !!r.shell?.sandboxed && !r.shell.escalated) &&
+    insideEnvelope(r, r.unattended).inside;
+}
+
 function deny(code: UnattendedDenyCode): PermissionPipelineDecision {
   return { outcome: "deny", reasonCode: code, reason: UNATTENDED_DENY_MESSAGE };
 }

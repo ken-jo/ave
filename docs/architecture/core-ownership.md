@@ -11,7 +11,7 @@ and owns the application state outside the operations listed below.
 
 Use the existing protocol version 2. The typed method table, JSON wire
 rules and 16 MiB frame limit apply on both transports. The native stream
-uses one JSON-RPC 2.0 frame per LF. A fresh pipe on descriptor 3 supplies
+uses one JSON-RPC 2.0 control frame per LF. A fresh pipe on descriptor 3 supplies
 32 random bytes per launch. Only the owning process retains its parent
 end. The child rejects invalid keys, stale initialization epochs, requests
 for the instance lock and inherited boot decisions. The receipt for this
@@ -111,7 +111,7 @@ use the same service. Only the recovery verb is accepted from the boot
 protocol. The native helper and service share the transaction code.
 ### Session transcripts
 
-Full replacements of primary profile transcripts up to 1 MiB share the
+Full replacements of primary profile transcripts share the
 same serialized slot. The host binds the directory and previous file
 identity before reading. The service accepts a session identifier, validates
 complete JSON lines, verifies the pinned directory and previous file,
@@ -120,17 +120,40 @@ in place must still match its original identity. The only two-link exception bel
 in-progress history transfer. The host supplies a verified checkpoint number.
 Rust derives the snapshot path under the pinned session directory and checks
 both names against one file identity and change time across the grant.
-The host retains the journal until confirmation. Append, large transcripts, separate profiles,
-indexing, history and journal recovery remain with the repository.
+Above 1 MiB the authenticated profile owner requests `prepareUpload`.
+Only after that transaction is admitted may the host interleave data with
+control frames. A leading NUL identifies a data record at a frame boundary.
+It carries the 32 ASCII transaction digits, a zero-based sequence number and
+a byte count (both little-endian u32), then 1 to 1,048,576 payload bytes.
+The host waits for pipe backpressure before writing another record. The
+receiver rejects mixed formats, gaps and wrong transactions. The explicit
+seal distinguishes completion from loss of the owner or an incomplete write.
+Older clients can still request ordered JSON parts through `prepare`.
+The service verifies each row (up to 32 MiB), total length and digest before
+asking for a grant. Closing the stream before the seal cancels the write.
+
+The same service publishes the in-flight journal (up to 32 MiB) and
+decides whether the committed transcript absorbed the captured journal
+under the same pinned file identities. Missing evidence retains the journal.
+For eligible existing transcripts the same owner appends complete rows
+(up to 32 MiB) after checking the previous identity under an exclusive
+handle. The commit receipt carries the resulting identity, length and
+newline state. An ambiguous write must never be replayed. The host still
+constructs interrupted messages for display and manages indexes, history
+and independent profiles.
 
 ### Policy decisions
 
-For a pending ordinary or user-owned surface review, the service receives
+For initial and post-review decisions including unattended calls, the service receives
 bounded decision facts and returns a verdict code. The host holds the
 original request, validates mutable inputs again after the reply and issues
 the result only if the same authority still applies. Disconnects and
-invalid verdicts fail closed. Unattended decisions, initial rule collection
-and last-moment execution checks still run locally.
+invalid verdicts fail closed. An issued unattended decision binds the
+evidence to a single use. The service computes the bounded variants needed for synchronous
+rechecks in the original request. The host selects only a matching result
+while the evidence remains current. An active service cannot fall back to
+a local policy verdict. The host still gathers rules, holds grants and
+checks live path, containment and revocation state at the point of use.
 
 ### Command lifetime
 

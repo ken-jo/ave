@@ -1,7 +1,9 @@
 //! One outstanding configuration rename per private connection. The worker
 //! owns the verified handles through the grant. It cannot commit on its own.
+mod upload;
 use ave_windows_effects::{
     commit_configuration, recover_configuration_marker, replace_configuration,
+    replace_session_stream,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +21,25 @@ use std::time::{Duration, Instant};
 )]
 enum Request {
     Prepare {
+        transaction: String,
+        deadline_ms: u64,
+        message: String,
+    },
+    PrepareUpload {
+        transaction: String,
+        deadline_ms: u64,
+        message: String,
+    },
+    TranscriptPart {
+        transaction: String,
+        deadline_ms: u64,
+        message: String,
+    },
+    SealTranscript {
+        transaction: String,
+        deadline_ms: u64,
+    },
+    SettleJournal {
         transaction: String,
         deadline_ms: u64,
         message: String,
@@ -43,14 +64,18 @@ enum Request {
     },
 }
 
+type Outcome = (u8, Option<String>);
+
 struct Pending {
     transaction: String,
     grant: SyncSender<()>,
-    worker: JoinHandle<u8>,
+    worker: JoinHandle<Outcome>,
+    upload: Option<upload::Upload>,
 }
 
 impl Pending {
-    fn finish(self, authorize: bool) -> io::Result<u8> {
+    fn finish(self, authorize: bool) -> io::Result<Outcome> {
+        drop(self.upload);
         if authorize {
             // A rendezvous never queues an approval for later delivery.
             let _ = self.grant.send(());
@@ -67,6 +92,17 @@ pub(crate) struct Configuration {
 }
 
 impl Configuration {
+    pub(crate) fn receive_part(&mut self, input: &mut impl std::io::Read) -> io::Result<()> {
+        let mut id = [0; 32];
+        input.read_exact(&mut id)?;
+        self.pending
+            .as_mut()
+            .filter(|p| p.transaction.as_bytes() == id)
+            .and_then(|p| p.upload.as_mut())
+            .ok_or(InvalidData)?
+            .receive(input)
+    }
+
     pub(crate) fn cancel(&mut self) -> io::Result<()> {
         if let Some(pending) = self.pending.take() {
             pending.finish(false)?;
@@ -86,8 +122,28 @@ impl Configuration {
         admitted: bool,
     ) -> io::Result<Value> {
         let request: Request = super::protocol::object(text)?;
+        let binary = matches!(&request, Request::PrepareUpload { .. });
         let (id, ms) = match &request {
             Request::Prepare {
+                transaction,
+                deadline_ms,
+                ..
+            }
+            | Request::PrepareUpload {
+                transaction,
+                deadline_ms,
+                ..
+            }
+            | Request::TranscriptPart {
+                transaction,
+                deadline_ms,
+                ..
+            }
+            | Request::SealTranscript {
+                transaction,
+                deadline_ms,
+            }
+            | Request::SettleJournal {
                 transaction,
                 deadline_ms,
                 ..
@@ -120,18 +176,56 @@ impl Configuration {
             self.cancel()?;
             return Ok(reply("refused"));
         }
-        let result = |code: u8| match code {
+        let result = |(code, receipt): Outcome| match code {
+            b'C' if receipt.is_some() => {
+                Ok(json!({"transaction":transaction, "status":"C", "output":receipt}))
+            }
             b'C' | b'B' | b'A' | b'F' | b'X' => Ok(reply(&(code as char).to_string())),
             _ => Err(io::Error::from(InvalidData)),
         };
         if self
             .pending
             .as_ref()
-            .is_some_and(|p| p.worker.is_finished())
+            .is_some_and(|p| p.upload.is_none() && p.worker.is_finished())
         {
             self.cancel()?;
         }
         match request {
+            Request::SettleJournal { message, .. } if self.pending.is_none() => {
+                Ok(reply(if crate::journal::settle(root, &message) {
+                    "retired"
+                } else {
+                    "retained"
+                }))
+            }
+            Request::TranscriptPart { message, .. } => {
+                if let Some(upload) = self
+                    .pending
+                    .as_mut()
+                    .filter(|p| p.transaction == transaction)
+                    .and_then(|p| p.upload.as_mut())
+                {
+                    if upload.push(message) {
+                        return Ok(reply("uploading"));
+                    }
+                    self.cancel()?;
+                }
+                Ok(reply("refused"))
+            }
+            Request::SealTranscript { .. } => {
+                if let Some(upload) = self
+                    .pending
+                    .as_mut()
+                    .filter(|p| p.transaction == transaction)
+                    .and_then(|p| p.upload.take())
+                {
+                    if upload.seal() {
+                        return Ok(reply("ready"));
+                    }
+                    self.cancel()?;
+                }
+                Ok(reply("refused"))
+            }
             Request::Recover { message, .. } if self.pending.is_none() => {
                 match recover_configuration_marker(root, &message) {
                     Some(output) => {
@@ -148,7 +242,9 @@ impl Configuration {
                     None => Ok(reply("refused")),
                 }
             }
-            Request::Prepare { message, .. } if self.pending.is_none() => {
+            Request::Prepare { message, .. } | Request::PrepareUpload { message, .. }
+                if self.pending.is_none() =>
+            {
                 if message.starts_with("permissions-v1\n") && !valid_permissions_document(&message)
                 {
                     return Ok(reply("refused"));
@@ -156,7 +252,25 @@ impl Configuration {
                 if message.starts_with("session-v1\n") && !valid_transcript(&message) {
                     return Ok(reply("refused"));
                 }
+                if message.starts_with("journal-v1\n") && !crate::journal::valid(&message) {
+                    return Ok(reply("refused"));
+                }
+                let append = message.starts_with("append-v1\n");
+                if append && !valid_append(&message) {
+                    return Ok(reply("refused"));
+                }
+                let journal = message.starts_with("journal-stream-v1\n");
+                let append_stream = message.starts_with("append-stream-v1\n");
+                let streaming =
+                    journal || append_stream || message.starts_with("session-stream-v1\n");
+                if binary && !streaming {
+                    return Ok(reply("refused"));
+                }
+                if streaming && message.len() > 2048 {
+                    return Ok(reply("refused"));
+                }
                 let until = Instant::now() + Duration::from_millis(ms);
+                let (sender, input) = mpsc::sync_channel(0);
                 let (grant, decision) = mpsc::sync_channel(0);
                 let (ready, verified) = mpsc::sync_channel(0);
                 let home = root.to_owned();
@@ -164,7 +278,7 @@ impl Configuration {
                     thread::Builder::new()
                         .name("configuration".into())
                         .spawn(move || {
-                            replace_configuration(&home, &message, || {
+                            let authorize = || {
                                 ready.send(()).is_ok()
                                     && decision
                                         .recv_timeout(
@@ -172,13 +286,51 @@ impl Configuration {
                                         )
                                         .is_ok()
                                     && Instant::now() < until
-                            })
+                            };
+                            if append || append_stream {
+                                let output = if append_stream {
+                                    ave_windows_effects::append_session_stream(
+                                        &home,
+                                        &message,
+                                        upload::chunks(input, until, false),
+                                        authorize,
+                                    )
+                                } else {
+                                    ave_windows_effects::append_session(&home, &message, authorize)
+                                };
+                                return match output {
+                                    Some(receipt) => (b'C', Some(receipt)),
+                                    None => (b'X', None),
+                                };
+                            }
+                            let code = if streaming {
+                                replace_session_stream(
+                                    &home,
+                                    &message,
+                                    upload::chunks(input, until, journal),
+                                    authorize,
+                                )
+                            } else {
+                                replace_configuration(&home, &message, authorize)
+                            };
+                            (code, None)
                         })?;
-                let pending = Pending {
+                let mut pending = Pending {
                     transaction: transaction.clone(),
                     grant,
                     worker,
+                    upload: None,
                 };
+                if streaming {
+                    pending.upload = Some(upload::Upload {
+                        sender,
+                        ready: verified,
+                        next: 0,
+                        binary,
+                    });
+                    self.pending = Some(pending);
+                    return Ok(reply("uploading"));
+                }
                 if verified.recv().is_err() {
                     return result(pending.finish(false)?);
                 }
@@ -192,6 +344,10 @@ impl Configuration {
                     .is_some_and(|p| p.transaction == transaction) =>
             {
                 let authorize = matches!(request, Request::Grant { .. });
+                if authorize && self.pending.as_ref().is_some_and(|p| p.upload.is_some()) {
+                    self.cancel()?;
+                    return Ok(reply("refused"));
+                }
                 let code = self.pending.take().ok_or(InvalidData)?.finish(authorize)?;
                 if authorize {
                     result(code)
@@ -212,6 +368,17 @@ fn valid_permissions_document(message: &str) -> bool {
     };
     body.len() <= 1024 * 1024
         && super::protocol::object::<&serde_json::value::RawValue>(body).is_ok()
+}
+
+fn valid_append(message: &str) -> bool {
+    let Some(body) = message.splitn(10, '\n').nth(9) else {
+        return false;
+    };
+    body.len() <= 1024 * 1024
+        && body.ends_with('\n')
+        && body
+            .split_terminator('\n')
+            .all(|row| super::protocol::object::<&serde_json::value::RawValue>(row).is_ok())
 }
 
 fn valid_transcript(message: &str) -> bool {
@@ -241,18 +408,29 @@ mod tests {
 
     fn pending() -> Configuration {
         let (grant, decision) = mpsc::sync_channel(0);
-        let worker = thread::spawn(move || if decision.recv().is_ok() { b'C' } else { b'X' });
+        let worker =
+            thread::spawn(move || (if decision.recv().is_ok() { b'C' } else { b'X' }, None));
         Configuration {
             pending: Some(Pending {
                 transaction: "a".repeat(32),
                 grant,
                 worker,
+                upload: None,
             }),
         }
     }
 
     fn command(operation: &str, digit: &str) -> String {
         json!({"operation":operation,"deadlineMs":500,"transaction":digit.repeat(32)}).to_string()
+    }
+
+    #[test]
+    fn appends_require_complete_nonempty_object_rows() {
+        let valid = |body| valid_append(&format!("append-v1\ns\nr\nd\ni\nt\n0\n3\nh\n{body}"));
+        assert!(valid("{}\n{}\n"));
+        for body in ["", "\n", "{}", "[]\n", "{}\n\n", "{}\nfalse\n"] {
+            assert!(!valid(body));
+        }
     }
 
     #[test]

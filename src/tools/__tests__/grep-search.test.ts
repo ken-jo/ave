@@ -35,6 +35,34 @@ afterEach(async () => {
 });
 
 describe("grep_files ripgrep engine", () => {
+  it("awaits each candidate verdict before reading a scheduled search result", async () => {
+    const input = GrepFilesInputSchema.parse({ pattern: "needle" });
+    const seen: string[] = [];
+    const result = await searchWithRipgrep(workDir, input, undefined, undefined, undefined, async lexical => {
+      await Promise.resolve();
+      seen.push(lexical);
+      return !lexical.endsWith("b.py");
+    });
+    expect(result.isError, result.output).toBe(false);
+    expect(seen.some(path => path.endsWith("b.py"))).toBe(true);
+    expect(result.output).toContain("needle beta");
+    expect(result.output).not.toContain("needle gamma");
+  });
+
+  it("discards a late root approval after cancellation", async () => {
+    const input = GrepFilesInputSchema.parse({ pattern: "needle" });
+    const controller = new AbortController();
+    let calls = 0;
+    const result = await searchWithRipgrep(workDir, input, controller.signal, undefined, undefined, async () => {
+      calls++;
+      await Promise.resolve();
+      controller.abort();
+      return true;
+    });
+    expect(calls).toBe(1);
+    expect(result.isError).toBe(true);
+    expect(result.output).not.toContain("needle beta");
+  });
   it("reads an explicitly admitted secret target while keeping broad searches filtered", async () => {
     writeFileSync(join(workDir, ".env"), "needle secret-value\n");
     const explicit = await grep({ path: ".env", pattern: "needle" });

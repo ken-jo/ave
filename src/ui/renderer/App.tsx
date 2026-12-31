@@ -2115,9 +2115,10 @@ export function App() {
         setCreatedChats((existing) => new Map(existing).set(id, { history, opening }));
       } else {
         if (!leafIds(current.tree).includes(id)) return false;
-        current.setPaneContent(id, PANE_HOME);
         current.focus(id);
       }
+      newPaneTargetRef.current = id;
+      try { setActiveView("home"); } finally { newPaneTargetRef.current = null; }
       destination = id;
       followProject(nextProject?.projectRoot);
       setNewChatFocus({
@@ -2215,7 +2216,7 @@ export function App() {
     }
   }, [
     activeProject, api, canLaunchNewChat, chatGroupSessions, defaultWorkspaceProject, followProject, isNewChatGroupBusy, refreshSessions,
-    releaseChatGroupLoop, resolveKnownProject, statusPushToast, t,
+    releaseChatGroupLoop, resolveKnownProject, setActiveView, statusPushToast, t,
   ]);
   handleNewChatRef.current = handleNewChat;
 
