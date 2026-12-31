@@ -1281,6 +1281,31 @@ existing read protections, including the [saved-session projection](#saved-sessi
 The host sensitive-path floor and other mandatory host gates retain authority
 even for a sandboxed command.
 
+**Installed Node, Bun and Python on Windows.** The container of an isolated
+PowerShell command reads only what its list names, so each start finds the
+three on PATH and adds their install folders to its reads, never to its writes.
+[contained-path-runtime.ts](../../src/sandbox/contained-path-runtime.ts) checks
+each folder with the rules it applies to a local extension's program: it is on
+a fixed disk, is not a profile or drive root, holds and sits in no protected or
+Ave path, and no project, saved write folder or temp folder overlaps it. The
+shell adds the Downloads folder and the user's temp folder to that list. An app
+execution alias is no install, and a Python without its own `Lib` folder, such
+as a virtual environment, is not opened.
+
+Settings files that can hold a sign-in (`npmrc`, `bunfig.toml`, `pip.ini` and
+the like) are denied inside an opened folder when they exist. A folder stays
+closed when it cannot be checked, when one of these files is a link, or when a
+read-deny pattern of the user's may match in it: the container expands patterns
+by walking every read root under one limit and refuses the start above it. The
+shell then starts as it does without the folder. The parser and a
+variable read that Ave scans before it runs never get these folders. When a
+command fails because one of the three could not be started, its result says
+that the program is installed and must not be installed again.
+
+On every system an isolated shell sets `npm_config_update_notifier=false`,
+unless the person set that variable, so `npm test` does not ask for a network
+connection to look for a newer npm. `npm install` still asks.
+
 Sandboxed shell network traffic must pass through the local egress proxy.
 The shell domain allowlist starts empty; plugin-declared domains do not seed
 it. An unknown destination invokes the host approval callback and the existing
