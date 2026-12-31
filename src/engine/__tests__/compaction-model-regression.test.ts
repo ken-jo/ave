@@ -8,7 +8,7 @@ import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import { createProvider } from "../llm/provider-factory.js";
 import type { LLMProvider, LLMVendor, ProviderConfig } from "../llm/types.js";
-import { compactWithBoundary } from "../structured-compact.js";
+import { compactWithBoundary, IncompleteSummaryError } from "../structured-compact.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
@@ -195,9 +195,12 @@ describe("automatic compaction failure visibility", () => {
     expect(result.stopReason).toBe("end_turn");
   });
 
-  it("does not ask a model whose summaries are cut off again on every turn, only after growth or with another model", async () => {
+  it.each([
+    ["are cut off", new CutOffAnswerError("")],
+    ["lack the required sections", new IncompleteSummaryError(["Goal"])],
+  ])("does not ask a model whose summaries %s again on every turn, only after growth or with another model", async (_case, failure) => {
     const { loop, llm } = fixture(undefined, { failures: 0 });
-    vi.mocked(compactWithBoundary).mockRejectedValue(new CutOffAnswerError(""));
+    vi.mocked(compactWithBoundary).mockRejectedValue(failure);
     onTestFinished(() => { vi.mocked(compactWithBoundary).mockReset(); });
     let totalTokens = 90_000;
     vi.spyOn(loop, "estimateCurrentRequestProjection").mockImplementation(() => ({

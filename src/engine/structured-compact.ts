@@ -126,6 +126,21 @@ export function parseSummary(text: string): ParsedCompactSummary {
   };
 }
 
+/** Names the sections an answer lacks, in the log too: only Ave's own headings, never the answer. */
+export function reportMissingSections({ sections }: ParsedCompactSummary, request: "digest" | "cached-prefix" | "resume"): SummarySectionName[] {
+  const missing = SUMMARY_TEMPLATE_HEADERS_V1.filter((header) => sections[header] === undefined);
+  log.warn(`compact: summary answer unusable (request=${request}) missing=${missing.length}/${SUMMARY_TEMPLATE_HEADERS_V1.length}: ${missing.join(", ")}`);
+  return missing;
+}
+
+/** The model answered, but not with every section. Such a text is no summary, so nothing may be replaced by it. */
+export class IncompleteSummaryError extends Error {
+  constructor(readonly missing: readonly SummarySectionName[]) {
+    super("The summary is missing required sections");
+    this.name = "IncompleteSummaryError";
+  }
+}
+
 /** Keeps the whole lines of a summary that was cut off, and says in each section the cut reached that it is not complete.
  * Null when no section has any, as after a model that spent the limit on thinking. */
 function summaryFromCutOffText(text: string): ParsedCompactSummary | null {
@@ -655,9 +670,9 @@ export async function compactWithBoundary(
   }
 
   let summary: ParsedCompactSummary | null = null;
-  let lastRawText = "";
-  // A summary cut at its output limit loses its last sections, open blockers and unsafe actions first, so it is asked for once more.
-  let wasCutOff = false;
+  // A summary cut at its output limit loses its last sections, open blockers and unsafe actions first, and one without its
+  // sections is none, so it is asked for once more, whichever request the first answer came from.
+  let unusableAnswers = 0;
   let summaryInput: CompactSummaryInput | undefined;
   // The cached-prefix request first: the rows the prefix carries are read from the cache, the rest as digest lines.
   const prefixPlan = cachedPrefix ? planCachedPrefixSummary(cachedPrefix, projected, buildProviderMessages(toPreserve), previewed) : undefined;
@@ -680,18 +695,18 @@ export async function compactWithBoundary(
           ...(summaryMaxTokens !== undefined ? { summaryMaxTokens } : {}),
           cachedPrefix: { instruction, request: cachedPrefix.request },
         });
-        lastRawText = text;
         const parsed = parseSummary(text);
         // Only a summary with every section counts; anything else (no text, a tool call) falls back to the digest.
         if (parsed.raw === undefined) {
           summary = parsed;
           summaryInput = { mode: "cached-prefix", prefixRows: prefixPlan.prefixRows, digestRows: prefixPlan.digestRows };
         } else {
-          log.warn("compact: cached-prefix summary did not parse; sending the digest alone");
+          unusableAnswers += 1;
+          reportMissingSections(parsed, "cached-prefix");
         }
       } catch (error) {
         if (abortSignal?.aborted) throw error;
-        wasCutOff = error instanceof CutOffAnswerError;
+        if (error instanceof CutOffAnswerError) unusableAnswers += 1;
         log.warn(`compact: cached-prefix summary failed (${errorMessage(error)}); sending the digest alone`);
       }
     }
@@ -715,9 +730,8 @@ export async function compactWithBoundary(
 
   if (!summary) {
     const conversationText = reverseBudgetResult.text;
-    lastRawText = "";
-    const parseRetries = args.requireStructuredSummary ? 0 : MAX_PARSE_RETRY;
-    for (let attempt = 0; attempt <= parseRetries; attempt++) {
+    const maxUnusable = args.requireStructuredSummary ? 1 : 1 + MAX_PARSE_RETRY;
+    while (!summary) {
       let text: string;
       try {
         text = await callSummaryLLM({
@@ -731,28 +745,23 @@ export async function compactWithBoundary(
         });
       } catch (error) {
         if (args.requireStructuredSummary || !(error instanceof CutOffAnswerError)) throw error;
-        lastRawText = error.text;
-        if (wasCutOff || attempt === parseRetries) {
-          summary = summaryFromCutOffText(error.text);
-          // Nothing to keep: the history stays, rather than being replaced by a note.
-          if (!summary) throw error;
-          break;
-        }
-        wasCutOff = true;
-        continue;
+        unusableAnswers += 1;
+        if (unusableAnswers < maxUnusable) continue;
+        summary = summaryFromCutOffText(error.text);
+        // Nothing to keep: the history stays, rather than being replaced by a note.
+        if (!summary) throw error;
+        break;
       }
-      lastRawText = text;
       const parsed = parseSummary(text);
-      if (args.requireStructuredSummary ? parsed.raw === undefined : !parsed.raw) {
+      if (parsed.raw === undefined) {
         summary = parsed;
         break;
       }
+      unusableAnswers += 1;
+      const missing = reportMissingSections(parsed, "digest");
+      if (unusableAnswers >= maxUnusable) throw new IncompleteSummaryError(missing);
     }
     summaryInput = { mode: "digest", prefixRows: [], digestRows: reverseBudgetResult.messages };
-  }
-  if (!summary) {
-    if (args.requireStructuredSummary) throw new Error("Compaction response is missing required sections");
-    summary = { templateVersion: 1, sections: {}, raw: lastRawText };
   }
 
   // Derive pinned artifacts and tool ledger from the post-archive messages actually summarized.
@@ -804,7 +813,6 @@ export async function compactWithBoundary(
         freedTokens: 0,
         compactNum,
         trigger: "auto-compact",
-        ...(summary.raw ? { summary: summary.raw.slice(0, 200) } : {}),
       },
     },
   } satisfies GenericMessage;

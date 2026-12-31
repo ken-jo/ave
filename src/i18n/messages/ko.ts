@@ -939,6 +939,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_conversationLoop.manualCompactSummaryForced": "{count}개 메시지 강제 절단됨 (compact #{num})",
   "be_conversationLoop.manualCompactSummarySummarized": "{count}개 메시지 요약됨 (compact #{num})",
   "be_conversationLoop.manualCompactFailed": "압축 실패: {message}",
+  "be_conversationLoop.summaryIncomplete": "모델이 만든 요약을 쓸 수 없어 대화를 그대로 두었습니다. 다시 시도하거나 요약에 쓸 다른 모델을 선택하세요.",
   "be_conversationLoop.contentTruncatedSummary": "{count}개 메시지 부분 절단됨",
   "be_conversationLoop.roundCapError": "라운드 한도 ({max}) 도달 — 작업이 중단됐습니다. 더 진행하려면 새 메시지를 보내세요.",
   "be_conversationLoop.stopHookFeedback": "[Stop 훅 피드백 — 사용자가 아니라 설정된 훅이 생성함]\n{reason}",

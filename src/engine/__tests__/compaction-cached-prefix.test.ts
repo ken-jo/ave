@@ -460,6 +460,17 @@ describe("compaction summary request on the cached prefix", () => {
     expect(digest).toHaveBeenCalledTimes(1);
     expect((await vi.mocked(compactWithBoundary).mock.results.at(-1)?.value)?.summaryInput?.mode).toBe("digest");
   });
+
+  it("asks twice at most when the digest's answer is unusable too, and leaves the conversation as it is", async () => {
+    provider.summaryReply = "empty";
+    const { loop, digest } = await session(8);
+    digest.mockResolvedValue("OK");
+    const before = structuredClone(loop.history.getMessages());
+    expect((await loop.manualCompact()).compacted).toBe(false);
+    expect(provider.summaries).toHaveLength(1);
+    expect(digest).toHaveBeenCalledTimes(1);
+    expect(loop.history.getMessages()).toEqual(before);
+  });
 });
 
 describe("compaction summary request on the cached prefix, through buildProvider and the Claude adapter", () => {

@@ -25,6 +25,7 @@ import type {
 } from "./types.js";
 import {
   compactWithBoundary,
+  IncompleteSummaryError,
   DEFAULT_PRESERVE_RECENT_TURNS,
   renderBoundaryAsPreamble,
   type CompactWithBoundaryArgs,
@@ -656,6 +657,10 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
       );
 
       if (self.sessionEpoch === sessionEpoch) {
+        // The person shortened it: if it is still too long, the next message may be shortened automatically again.
+        self.contextErrorPending = false;
+        self.contextErrorRecoveryCount = 0;
+        self.recoveryExhausted = false;
         const committedHistory = self.history.getMessages();
         void Promise.resolve(
           self.deps.memoryManager?.sessions.saveSession(sessionId, committedHistory),
@@ -691,6 +696,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
       // The named refusal carries the model; its own message is fixed English.
       const message = err instanceof RetiredModelError
         ? t("app.retiredModelNoticeTitle", { model: err.model })
+        : err instanceof IncompleteSummaryError ? t("be_conversationLoop.summaryIncomplete")
         : (err as Error).message;
       return {
         compacted: false,
@@ -740,7 +746,7 @@ export async function applyBoundaryToSession(
     acceptReplay?: () => void,
   ): Promise<void> {
     const sessionId = self.sessionId;
-    self.cutOffCompaction = undefined;
+    self.unusableSummary = undefined;
     self.compactionHold = undefined;
     queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
     // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
@@ -1070,8 +1076,8 @@ export async function runPreflightGuard(
       return false;
     }
     const summarizer = summarizerIdentity(self, identity);
-    if (!forceRecover && !forceRateLimit && self.cutOffCompaction?.summarizer === summarizer && pressure < self.cutOffCompaction.armedAbove) {
-      tracePreflightGuard(self, "skipped", "summary-cut-off", { threshold: preflight, armedAbove: self.cutOffCompaction.armedAbove, estimated, contextTokensIn });
+    if (!forceRecover && !forceRateLimit && self.unusableSummary?.summarizer === summarizer && pressure < self.unusableSummary.armedAbove) {
+      tracePreflightGuard(self, "skipped", "summary-unusable", { threshold: preflight, armedAbove: self.unusableSummary.armedAbove, estimated, contextTokensIn });
       return false;
     }
     const hold = self.compactionHold;
@@ -1217,9 +1223,9 @@ export async function runPreflightGuard(
       // Failed compaction leaves history and the chat turn intact; report a nonterminal maintenance notice.
       log.warn(`preflight: LLM compact failed — ${(err as Error).message}. Delegating to context_error safety net.`);
       self.tracer.step("COMPACTION_RESULT", { status: "error", triggerSource, message: (err as Error).message });
-      // The same model would most likely be cut off again, at the price of two requests a turn: wait for growth or another model.
-      if (err instanceof CutOffAnswerError) {
-        self.cutOffCompaction = { summarizer, armedAbove: pressure + compactRearmGrowth(preflight) };
+      // The same model would most likely fail the same way again, at the price of two requests a turn: wait for growth or another model.
+      if (err instanceof CutOffAnswerError || err instanceof IncompleteSummaryError) {
+        self.unusableSummary = { summarizer, armedAbove: pressure + compactRearmGrowth(preflight) };
       }
       if (!abortSignal?.aborted) callbacks?.onError?.("Automatic compaction failed", undefined, undefined, "compaction");
       return false;

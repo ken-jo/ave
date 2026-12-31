@@ -15,7 +15,7 @@ import {
 import type { ConversationLoop } from "../conversation-loop.js";
 import { isUserTurnMessage, serializeMessageForEstimation, type GenericMessage } from "../llm/types.js";
 import {
-  callSummaryLLM, collectPinned, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
+  callSummaryLLM, collectPinned, IncompleteSummaryError, reportMissingSections, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
   parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage, keepPersonMessages,
   SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, transcriptByteRoom, withArchivedText, withSummaryBoundary,
   type CompactBoundary,
@@ -427,7 +427,8 @@ export async function compactLargeResume(
         ...(signal && { abortSignal: signal }),
       });
       check();
-      if (!text || parseSummary(text).raw !== undefined) throw new Error("Incomplete resume summary");
+      const parsed = parseSummary(text);
+      if (parsed.raw !== undefined) throw new IncompleteSummaryError(reportMissingSections(parsed, "resume"));
       return text;
     };
     // Bound each response so all independent digests fit into the final request.
