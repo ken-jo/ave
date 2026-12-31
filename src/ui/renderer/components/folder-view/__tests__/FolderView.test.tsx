@@ -80,7 +80,7 @@ describe("FolderView", () => {
         fireEvent.keyDown(row(`${ROOT}/data`), { key: "ArrowRight" });
       });
       const first = `${ROOT}/data/settlement.sqlite`;
-      expect(document.activeElement).toBe(row(first));
+      await waitFor(() => expect(document.activeElement).toBe(row(first)));
       expect(resolve).toHaveBeenCalledWith("big.log");
       resolve.mockClear();
       fireEvent.keyDown(row(first), { key: "ArrowDown" });
