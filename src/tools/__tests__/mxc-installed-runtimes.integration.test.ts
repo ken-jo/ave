@@ -1,6 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { describe, expect, it, vi, type TestContext } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
@@ -73,12 +73,20 @@ function fill(project: string): void {
   put("node_modules/.bin/hello.cmd", "@node \"%~dp0\\..\\hello\\cli.js\" %*\r\n");
 }
 
-/** An install folder of this account's own, so that the write is refused by the container and by nothing else. No program in a
- * temp folder or in this checkout counts as installed, so it is made where per-user installs go, and removed afterwards. */
-function madeUpNode(): { base: string; folder: string; program: string; closed: string[] } {
-  const local = process.env.LOCALAPPDATA;
-  if (local === undefined) throw new Error("this test needs LOCALAPPDATA");
-  const base = realpathSync.native(mkdtempSync(join(local, "ave-mxc-node-")));
+/** A folder where per-user installs go. No program in a temp folder counts as installed, and config/vitest.globalSetup.ts points
+ * LOCALAPPDATA into one, so the account's own profile is asked instead. */
+function installBase(): string {
+  const base = realpathSync.native(mkdtempSync(join(userInfo().homedir, "AppData", "Local", "ave-mxc-node-")));
+  const temp = realpathSync.native(tmpdir());
+  if (!relative(temp, base).startsWith("..") && !isAbsolute(relative(temp, base))) {
+    rmdirSync(base);
+    throw new Error(`the made-up install lies in the temp folder ${temp}, where no program counts as installed`);
+  }
+  return base;
+}
+
+/** An install of this account's own, so that the write is refused by the container and by nothing else. */
+function madeUpNode(base: string): { folder: string; program: string; closed: string[] } {
   const folder = join(base, "nodejs");
   const put = (name: string): string => {
     const path = join(folder, name);
@@ -89,7 +97,7 @@ function madeUpNode(): { base: string; folder: string; program: string; closed: 
   const program = put("node_modules\\npm\\package.json");
   const closed = [".npmrc", "etc\\npmrc", "node_modules\\npm\\npmrc", "certs\\key.pem"].map(put);
   copyFileSync(process.execPath, join(folder, "node.exe"));
-  return { base, folder, program, closed };
+  return { folder, program, closed };
 }
 
 const TIMEOUT = { timeout: 5 * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
@@ -123,9 +131,10 @@ describe.runIf(process.platform === "win32")("installed node, bun and python in 
   });
 
   it("reads an install folder but for its settings and the files a read rule names, and writes nothing into it", TIMEOUT, async (testContext) => {
-    const node = madeUpNode();
-    vi.stubEnv("PATH", `${node.folder};${process.env.PATH ?? ""}`);
+    const base = installBase();
     try {
+      const node = madeUpNode(base);
+      vi.stubEnv("PATH", `${node.folder};${process.env.PATH ?? ""}`);
       await inContainer(testContext.skip, async ({ project, runtimes, run }) => {
         // Closed, the folder would answer every question below in the same way.
         expect(runtimes.folders.map(({ folder }) => folder)).toContain(node.folder);
@@ -149,7 +158,7 @@ fs.writeFileSync("answers.json", JSON.stringify({
       }, ["**/*.pem"]);
     } finally {
       vi.unstubAllEnvs();
-      await cleanupTmpDir(node.base);
+      await cleanupTmpDir(base);
     }
   });
 });
