@@ -30,8 +30,13 @@ import { makeBasicConversationLoopDeps, said, ScriptedTurnProvider, toolCallRoun
 const call = toolCallRound;
 const END = said("done");
 
+const NATIVE = process.platform === "darwin" && !shouldSkipNativeSandboxTests();
+if (process.platform === "darwin" && !NATIVE && process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+  throw new Error("AVE_REQUIRE_SANDBOX_CASES=1 but the native shell isolation is not available on this macOS host");
+}
+
 // The Linux shell keeps its own loopback, so its programs do not take the host's proxy for 127.0.0.1.
-describe.runIf(process.platform === "darwin" && !shouldSkipNativeSandboxTests())("an address of this computer that the user wrote", () => {
+describe.runIf(NATIVE)("an address of this computer that the user wrote", () => {
   let root: string, project: string;
   const servers: Server[] = [];
   const seen: string[] = [];

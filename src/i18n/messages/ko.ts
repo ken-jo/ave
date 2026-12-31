@@ -5116,7 +5116,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.osSandboxDescription": "도구를 OS가 강제하는 경계 안에서 실행합니다. 프롬프트 인젝션에도 유지되며 승인과는 별개입니다. 셸과 익스텐션은 스위치가 따로 있습니다. 셸 샌드박스는 macOS·Linux·Windows에서 기본으로 켜져 있고, 익스텐션 격리는 기본으로 꺼져 있습니다.",
   "permissionsTab.osSandboxCheckboxAriaLabel": "셸 샌드박스 사용",
   "permissionsTab.localPortsLabel": "격리된 명령 블록의 로컬 포트 허용",
-  "permissionsTab.localPortsHint": "켜면 새 격리 명령이 이 기기의 네트워크에서 접근할 수 있는 포트를 열 수 있습니다. 명령에서 로컬 주소로 직접 연결할 수 없습니다. 프록시는 미지정 주소를 거부하고, 이 기기의 주소는 대화에 그 주소를 직접 적은 경우에만 허용합니다. 그 밖의 목적지는 Ave의 네트워크 규칙을 따릅니다.",
+  "permissionsTab.localPortsHint": "켜면 새 격리 명령이 이 기기의 네트워크에서 접근할 수 있는 포트를 열 수 있습니다. 명령에서 로컬 주소로 직접 연결할 수 없습니다. 프록시는 미지정 주소를 거부하고, 루프백 주소는 대화에 그 주소를 직접 입력한 경우에만 허용합니다. 그 밖의 목적지는 Ave의 네트워크 규칙을 따릅니다.",
   "permissionsTab.localPortsLinuxLimit": "Linux에서 격리된 명령 블록은 별도의 네트워크 네임스페이스를 사용하므로 호스트와 호스트 네트워크에서 해당 블록이 연 포트에 접근할 수 없습니다.",
   "permissionsTab.localPortsToggleFailed": "격리된 명령의 로컬 포트 설정을 변경하지 못했습니다.",
   "permissionsTab.osSandboxShellLabel": "셸 샌드박스",
