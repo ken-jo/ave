@@ -2023,6 +2023,7 @@ describe("HostApi incarnation authority", () => {
     expect(check.mock.lastCall).toMatchObject([
       "effect_spawnWorker", "plugin", "shell", undefined,
       { ruleSubject: { kind: "shell", dialect: "bash", command: expectedSubject } },
+      { signal: undefined },
     ]);
     expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode });
     if (scenario === "approved") expect(check.mock.results.at(-1)?.value.forceModal).not.toBe(true);
