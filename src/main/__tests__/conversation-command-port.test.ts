@@ -184,6 +184,20 @@ describe("ConversationCommandPort", () => {
     expect(runTurn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["the owner's own remote connection", true, ["typed there"]], ["a phone", "unpaired", undefined], ["a share", false, undefined], ["a bridge", "bridge", undefined],
+  ] as const)("counts text typed on %s as the owner's or not, whatever the caller says", async (_who, kind, expected) => {
+    const { port, runTurn } = makeFixture();
+    const actor = kind === "bridge"
+      ? createPlatformBridgeActor("b".repeat(64), { bridgeBinding: bridgeBindingFixture(), bridgeGuard: { isCurrent: () => true } })
+      : createTailnetControllerActor("e".repeat(64), kind === "unpaired" ? undefined : {
+        pairedShare: pairedShareFixture(), pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true },
+        ...(kind && { remoteConnection: true as const }),
+      });
+    await expect(port.execute(actor, { kind: "message.send", payload: { input: "typed there", typedText: ["forged"] }, typedAfar: true })).resolves.toEqual(completedTurn);
+    expect((turnOptions(runTurn) as { typedText?: unknown }).typedText).toEqual(expected);
+  });
+
   it("preserves a host-minted paired share binding and guard through the command boundary", async () => {
     const { port, runTurn } = makeFixture();
     const pairedShare = pairedShareFixture();

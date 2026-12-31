@@ -11,7 +11,7 @@ import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync 
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { readConfigurationDescriptor } from "./windows-paths/configuration-read.js";
-import { createSerialQueue, type SerialQueue } from "../lib/with-file-lock.js";
+import { createSerialQueue, type SerialQueue, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { withDirectoryMutationObserver } from "../lib/directory-mutation-observer.js";
 import {
   assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, aveHomeRefusalReason, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_TRUST_MANIFEST,
@@ -21,7 +21,7 @@ import {
 } from "./ave-home.js";
 import { assertBoundAtomicWrite, guardAtomicWriteAsync, guardAtomicWritePhase, isCommittedAtomicWriteError, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, writeUtf8FileAtomicWithOwnedRename } from "../lib/atomic-file.js";
 import { isTransientFsLockError, retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
-import { bindAveHomeAuthority } from "./ave-home-authority.js";
+import { bindAveHomeAuthority, withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "./ave-home-authority.js";
 import { isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, pinWindowsBootPaths, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts, type WindowsPathFacts } from "./windows-path-facts.js";
 import { windowsHandleMetadata } from "./verified-file-identity.js";
@@ -192,47 +192,283 @@ function regularIdentity(path: string): string | null {
   return `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
 }
 
-function bindSessionOwner(home: string, sessionId: string, assertWritable: () => void) {
+function bindSessionAuthority(home: string) {
   const core = windowsQueryCore();
   if (!core) return;
   const seal = getWindowsConfigurationWriteSeal();
   const primary = aveHome();
   if (home.toLowerCase() !== primary.toLowerCase() && home.toLowerCase() !== seal?.home.toLowerCase()) return;
-  if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary || !isValidSessionId(sessionId)
-    || sessionId.length + ".jsonl".length > 255) throw new Error("Unverified session destination");
+  if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary) throw new Error("Unverified session destination");
   const owner = bindOwner();
   const current = () => {
     owner();
     const live = getWindowsConfigurationWriteSeal();
     if (core !== windowsQueryCore() || !core.ownsProfile || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
       || live.rootIdentity !== seal.rootIdentity || live.sid !== seal.sid) throw new Error("Session owner changed");
-    assertWritable();
   };
   owner();
+  return { core, seal, current, owner };
+}
+
+/** Runs a whole save again after its core was lost and replaced. Every identity
+ * is bound afresh and the last request is never sent twice: a save that did
+ * land is seen on disk. */
+export async function withRestoredSessionOwner<T>(home: string, run: () => Promise<T>): Promise<T> {
+  const core = windowsQueryCore();
+  if (!core || home !== aveHome()) return run();
+  if (!core.ownsProfile) await core.profileRestored();
+  const epoch = core.profileEpoch;
+  try {
+    return await run();
+  } catch (error) {
+    if ((core.ownsProfile && core.profileEpoch === epoch) || !await core.profileRestored()) throw error;
+    return run();
+  }
+}
+
+/** Whether the Rust core is the only writer of this home's conversations. */
+export function hasWindowsSessionOwner(home: string): boolean {
+  return windowsQueryCore() !== undefined && home === aveHome();
+}
+
+export function bindWindowsSessionSearch(home: string) {
+  const scope = bindSessionAuthority(home);
+  if (!scope) return;
+  return {
+    current: scope.current,
+    read: (request: string) => scope.core.searchSessions(request),
+    repairStamp: () => regularIdentity(join(home, "sessions", ".search-repair.json")),
+    update: (request: string) => scope.core.updateSessionIndex(request),
+  };
+}
+
+function bindSessionOwner(home: string, sessionId: string, assertWritable: () => void) {
+  const scope = bindSessionAuthority(home);
+  if (!scope) return;
+  if (!isValidSessionId(sessionId) || sessionId.length + ".jsonl".length > 255) throw new Error("Unverified session destination");
+  return sessionPublisher(scope, assertWritable);
+}
+
+function sessionPublisher(scope: NonNullable<ReturnType<typeof bindSessionAuthority>>, assertWritable?: () => void,
+  timeout: number = TOOL_TIMEOUT_POLICY.windowsAclRequestMs) {
+  const { core, seal, owner } = scope;
+  const { home } = seal;
+  const current = () => {
+    scope.current();
+    assertWritable?.();
+  };
   // One fresh no-follow chain per attempt, held through the live grant.
-  const publish = (target: string, body: string, packet: (retry: boolean) => string, stream = false, receipt?: (text: string) => void) => {
+  const publish = (target: string, body: string, packet: (retry: boolean) => string, stream = false, receipt?: (text: string) => void, upload = body) => {
     let retry = false;
-    const attempt = (claim: Int32Array) => runAveHomeAuthorityEffect(home, target, () => guardAtomicWritePhase(target, () => {
-      const timeout = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const commit = (claim: Int32Array) => guardAtomicWritePhase(target, async () => {
       const message = packet(retry);
       retry = true;
-      return commitWindowsCoreReplacement(core, message, claim, performance.now() + timeout, current, AbortSignal.timeout(timeout), stream ? body : undefined, receipt);
-    }));
+      const expiry = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
+      const begin = () => {
+        timer = setTimeout(() => expiry.abort(new Error("Session write deadline expired")), timeout);
+        return performance.now() + timeout;
+      };
+      try {
+        await commitWindowsCoreReplacement(core, message, claim, begin, current, expiry.signal, stream ? upload : undefined, receipt);
+      } finally { clearTimeout(timer); }
+    });
+    // The profile owner retains the no-follow ancestor chain for its entire
+    // epoch. Appends pin and validate it again, together with the directory
+    // and file ACLs, before and after the grant and through the durable flush.
+    const attempt = (claim: Int32Array) => receipt
+      ? commit(claim)
+      : runAveHomeAuthorityEffect(home, target, () => commit(claim));
     const run = () => withRenameClaim(home, "Session", attempt);
     // An append is not a whole-file replacement. Its authenticated receipt
     // validates the old prefix and the exact extent of newly durable bytes.
     return withBoundAtomicWrite(target, owner, () => receipt ? run() : guardAtomicWriteAsync(target, body, run));
   };
-  return { core, seal, current, publish };
+  return { core, seal, current, publish, authority: scope };
 }
 
-function appendSnapshot(path: string) {
+// Queue before asynchronous lock resolution, and pin the actual directory
+// while coordinating the sibling lock. Only the owner can create the target.
+function withSessionOwnerLock<T>(path: string, current: () => void, write: (parent: string) => Promise<T>): Promise<T> {
+  return withInProcessFileQueue(path, async () => {
+    current();
+    const directory = dirname(path);
+    const parent = journalDirectory(directory);
+    const held = parent && acquireWindowsPinnedDirectory(directory, parent);
+    if (!held) throw new Error("Unverified session lock directory");
+    try {
+      return await withAveHomeAuthorityLock(path, () => {
+        current();
+        if (!held.matches()) throw new Error("Session lock directory changed");
+        return write(parent);
+      }, { createTarget: false });
+    } finally { held.close(); }
+  });
+}
+
+export function bindWindowsActiveSession(home: string, target: string) {
+  const authority = bindSessionAuthority(home);
+  if (!authority) return;
+  if (target !== join(home, "sessions", ".active-session.json")) throw new Error("Invalid active session destination");
+  const { seal, current, publish } = sessionPublisher(authority);
+  return (body: string) => withSessionOwnerLock(target, current, async parent => {
+    const before = regularIdentity(target);
+    const bytes = Buffer.byteLength(body);
+    if (!bytes || bytes > 1024 * 1024) throw new Error("Invalid active session document");
+    const hash = createHash("sha256").update(body).digest("base64");
+    const message = ["active-v1", seal.sid, seal.rootIdentity, parent, before ?? "", String(bytes), hash, body].join("\n");
+    await publish(target, body, () => message);
+  });
+}
+
+type ArchiveMarker = {
+  compactNum: number; archive: { source: string; copy: string; end: number }; start: number; length: number; seal: string;
+};
+
+export type ArchiveMarkerWriter = (path: string, marker: ArchiveMarker) => Promise<void>;
+
+export function assertHostArchiveWriter() {
+  if (windowsQueryCore()) throw new Error("Missing checkpoint owner");
+}
+
+export function writeArchiveMarker(path: string, marker: ArchiveMarker, write?: ArchiveMarkerWriter) {
+  if (write) return write(path, marker);
+  assertHostArchiveWriter();
+  return writeAveHomeAuthorityFileAsync(path, JSON.stringify(marker));
+}
+
+function markerFields(marker: ArchiveMarker) {
+  return [marker.archive.source, marker.archive.copy, marker.archive.end, marker.start, marker.length, marker.seal];
+}
+
+/** A missing file is a precondition, never permission to remove an entry
+ * that appears while artifact cleanup is suspended. */
+export function bindWindowsSessionDeletion(home: string, sessionId: string) {
+  const scope = bindSessionOwner(home, sessionId, () => {});
+  if (!scope) return;
+  const { seal, current, publish } = scope;
+  current();
+  const sessions = join(home, "sessions");
+  const checkpoints = join(sessions, ".checkpoints");
+  const transcript = join(sessions, `${sessionId}.jsonl`);
+  const parent = journalDirectory(sessions);
+  const directory = journalDirectory(checkpoints);
+  if (!parent) throw new Error("Unverified session deletion");
+  const message = ["session-delete-v1", seal.sid, seal.rootIdentity, parent, sessionId,
+    regularIdentity(join(sessions, `.${sessionId}.deleted`)), directory,
+    directory ? regularIdentity(join(checkpoints, `${sessionId}.transfer`)) : "",
+    regularIdentity(join(sessions, `${sessionId}.meta.json`)), regularIdentity(transcript),
+  ].join("\n");
+  return () => publish(transcript, "", () => message);
+}
+
+/** Seal the exact target before any asynchronous metadata write. A retry
+ * cannot adopt a different snapshot or an updated recovery record. */
+export function bindWindowsCheckpointRetirement(home: string, sessionId: string, writable: () => void) {
+  const scope = bindSessionOwner(home, sessionId, writable);
+  if (!scope) return;
+  const { current, seal, publish } = scope;
+  const sessions = join(home, "sessions");
+  const checkpoints = join(sessions, ".checkpoints");
+  const folder = join(checkpoints, sessionId);
+  const parents = () => {
+    const identities = [sessions, checkpoints, folder].map(journalDirectory);
+    if (identities.some(item => !item)) throw new Error("Unverified checkpoint identity");
+    return identities;
+  };
+  const publishMarker: ArchiveMarkerWriter = (target, marker) => {
+    current();
+    const number = marker.compactNum;
+    const transfer = target === join(checkpoints, `${sessionId}.transfer`);
+    if ((!transfer && target !== join(folder, "history-pending.json")) || !Number.isSafeInteger(number) || number < 1) {
+      throw new Error("Invalid checkpoint destination");
+    }
+    const [parent, root, child] = parents();
+    const before = regularIdentity(target);
+    const live = regularIdentity(join(sessions, `${sessionId}.jsonl`));
+    const snapshot = regularIdentity(join(folder, `${number}.jsonl`));
+    if (!live || (transfer ? before || snapshot : !snapshot)) throw new Error("Unverified archive source");
+    const body = JSON.stringify(marker);
+    const message = ["checkpoint-publish-v1", seal.sid, seal.rootIdentity, parent, sessionId, root, child,
+      transfer ? "transfer" : "pending", number, before ?? "", createHash("sha256").update(body).digest("hex"),
+      ...markerFields(marker), live, snapshot ?? ""].join("\n");
+    return publish(target, body, () => message);
+  };
+  const retire = (kind: "snapshot" | "pending" | "transfer", number: number, marker?: ArchiveMarker) => {
+    current();
+    if (!Number.isSafeInteger(number) || number < 1 || (kind === "snapshot" ? marker !== undefined : marker?.compactNum !== number)) {
+      throw new Error("Invalid checkpoint identity");
+    }
+    const target = kind === "transfer" ? join(checkpoints, `${sessionId}.transfer`)
+      : join(folder, kind === "pending" ? "history-pending.json" : `${number}.jsonl`);
+    const before = regularIdentity(target);
+    if (!before && kind === "snapshot") return async () => {};
+    if (!before) throw new Error("Unverified checkpoint identity");
+    const [parent, root, child] = parents();
+    const fields = ["checkpoint-retire-v1", seal.sid, seal.rootIdentity, parent, sessionId, root, child, kind, number, before];
+    const proof = marker ? [createHash("sha256").update(JSON.stringify(marker)).digest("base64"), ...markerFields(marker)] : [""];
+    const message = [...fields, ...proof].join("\n");
+    return () => publish(target, "", () => message);
+  };
+  // No caller-selected paths. An unsupported link is the only native response
+  // that allows a copy. Denials and missing acknowledgements stop the transfer.
+  const transfer = async (kind: "link" | "rollback" | "copy", number: number, version: BigIntStats,
+    marker?: ArchiveMarker, validate?: () => void) => {
+    current();
+    if (!Number.isSafeInteger(number) || number < 1 || (kind === "copy" ? marker !== undefined : marker?.compactNum !== number)) {
+      throw new Error("Invalid archive identity");
+    }
+    const [parent, root, child] = parents();
+    const source = join(sessions, `${sessionId}.jsonl`);
+    const { stat, identity } = appendSnapshot(source, kind === "rollback" ? 2n : 1n);
+    if (stat.dev !== version.dev || stat.ino !== version.ino || stat.size !== version.size
+      || stat.mtimeNs !== version.mtimeNs || stat.ctimeNs !== version.ctimeNs || stat.nlink !== version.nlink) {
+      throw new Error("Archive source changed");
+    }
+    const intent = marker ? regularIdentity(join(checkpoints, `${sessionId}.transfer`)) : "";
+    if (marker && !intent) throw new Error("Missing archive intent");
+    const message = ["archive-v1", seal.sid, seal.rootIdentity, parent, sessionId, root, child, kind, number, identity,
+      stat.size, intent, ...(marker ? markerFields(marker) : [])].join("\n");
+    const worker = sessionPublisher(scope.authority, () => {
+      writable();
+      validate?.();
+    }, kind === "copy" ? TOOL_TIMEOUT_POLICY.workloadBrokerFileOperationMs : TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+    let supported = true;
+    await worker.publish(join(folder, `${number}.jsonl`), "", () => message, false, receipt => {
+      current();
+      if (kind === "link" && receipt === "archive-unsupported") supported = false;
+      else if (receipt !== ({ link: "archive-linked", rollback: "archive-rolled-back", copy: "archive-copied" })[kind]) {
+        throw new Error("Invalid archive acknowledgement");
+      }
+    });
+    return supported;
+  };
+  return Object.assign(retire, { publishMarker, transfer });
+}
+
+export function bindWindowsSessionTouch(home: string, sessionId: string, target: string, writable: () => void) {
+  const scope = bindSessionOwner(home, sessionId, writable);
+  if (!scope) return;
+  if (target !== join(home, "sessions", `${sessionId}.jsonl`)) throw new Error("Invalid session touch destination");
+  const { seal, current, publish } = scope;
+  return (bump: boolean, withBump: (write: () => Promise<boolean>) => Promise<boolean>) => withSessionOwnerLock(target, current, parent => {
+    const before = regularIdentity(target);
+    const message = ["touch-v1", seal.sid, seal.rootIdentity, parent, sessionId, before ?? "", bump ? "bump" : "ensure"].join("\n");
+    const write = async () => {
+      await publish(target, "", () => message);
+      return before === null;
+    };
+    return bump && before !== null ? withBump(write) : write();
+  });
+}
+
+function appendSnapshot(path: string, links = 1n) {
   const file = windowsHandleMetadata(path, true);
   const stat = lstatSync(path, { bigint: true });
   // Match libuv's BigIntStats to the exact NTFS observation, including its
   // change clock. A same-size rewrite with restored mtime is not a prefix.
-  if (!file?.changeTime || (file.attributes & 0x410) || file.nlink !== 1n
-    || !stat.isFile() || stat.nlink !== 1n || stat.ino !== file.ino || stat.dev !== file.dev
+  if (!file?.changeTime || (file.attributes & 0x410) || file.nlink !== links
+    || !stat.isFile() || stat.nlink !== links || stat.ino !== file.ino || stat.dev !== file.dev
     || stat.size !== file.size || stat.ctimeNs !== (BigInt(file.changeTime) - 116444736000000000n) * 100n) {
     throw new Error("Unverified session append source");
   }
@@ -278,6 +514,45 @@ function journalDirectory(path: string): string {
   return windowsObjectKey(item);
 }
 
+/** The result text and its recovery metadata must spend one grant. The core
+ * derives both leaves from the opaque tool id and checks their pinned parents. */
+export function bindWindowsToolResult(home: string, id: string, writable: () => void) {
+  const scope = bindSessionOwner(home, id, writable);
+  if (!scope) return;
+  const { current, seal, publish } = scope;
+  const sessions = join(home, "sessions");
+  const folder = join(sessions, id);
+  const results = join(folder, "tool-results");
+  return (key: string, content: string, metadata: string, hash: string) => {
+    current();
+    if (!/^[a-f0-9]{32}$/u.test(key) || !/^[a-f0-9]{64}$/u.test(hash)) throw new Error("Invalid tool result identity");
+    const text = join(results, `${key}.txt`);
+    const meta = join(results, `${key}.json`);
+    const parent = journalDirectory(sessions);
+    if (!parent) throw new Error("Missing tool result root");
+    let session = journalDirectory(folder);
+    let directory = session ? journalDirectory(results) : "";
+    const destination = (path: string) => directory ? regularIdentity(path) ?? "" : "";
+    const identities = [destination(text), destination(meta), destination(`${text}.${hash}.pending`)];
+    const size = String(Buffer.byteLength(content));
+    const metadataHash = createHash("sha256").update(metadata).digest("hex");
+    const packet = (retry: boolean) => {
+      if (retry && !session) session = journalDirectory(folder);
+      if (retry && !directory && session) directory = journalDirectory(results);
+      return ["tool-result-v1", seal.sid, seal.rootIdentity, parent, id, session, directory, key, ...identities,
+        size, hash, metadataHash].join("\n");
+    };
+    return withBoundAtomicWrite(meta, current, () => guardAtomicWriteAsync(meta, metadata, () =>
+      publish(text, content, packet, true, undefined, content + metadata)));
+  };
+}
+
+/** Names the exact journal a load has folded, only while a core retires journals. */
+export function windowsJournalIdentity(home: string, id: string): string | undefined {
+  if (!hasWindowsSessionOwner(home)) return;
+  try { return regularIdentity(join(home, "sessions", id, "turn-inflight.json")) ?? undefined; } catch { return; }
+}
+
 /** Capture the exact sidecar before saving. A new turn cannot inherit an
  * earlier turn's permission to retire, even if both use the same session ID. */
 export function bindWindowsJournal(home: string, id: string, writable: () => void) {
@@ -308,12 +583,17 @@ export function bindWindowsJournal(home: string, id: string, writable: () => voi
         return stream ? header : `${header}\n${body}`;
       }, stream);
     },
-    async retire() {
+    /** Only "retire" has to find the turn in the transcript. A save of the history
+     * that folded this exact journal has dealt with it, and a new turn sets it aside. */
+    async retire(folded?: string) {
+      return this.settle(file && file === folded ? "folded" : "retire");
+    },
+    async settle(kind: "retire" | "folded" | "aside") {
       if (!file) return false;
       current();
       const transcript = regularIdentity(join(sessions, `${id}.jsonl`));
       if (!transcript) return false;
-      const message = ["journal-retire-v1", ...fields(), transcript].join("\n");
+      const message = [`journal-${kind}-v1`, ...fields(), transcript].join("\n");
       const status = await runAveHomeAuthorityEffect(home, path, () =>
         core.settleJournal(message, current, TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
       return status === "retired";

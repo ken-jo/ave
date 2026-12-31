@@ -63,11 +63,14 @@ function configurationResult(
       return { transaction, status, output };
     }
     if (fields === 3 && operation === "grant" && status === "C" && typeof output === "string" &&
-      output.length <= 256 && /^[^\r\n]+\n[0-9]{1,20}\n[01]$/u.test(output)) return { transaction, status, output };
+      output.length <= 256 && (/^[^\r\n]+\n[0-9]{1,20}\n[01]$/u.test(output)
+        || ["archive-linked", "archive-rolled-back", "archive-copied", "archive-unsupported"].includes(output))) {
+      return { transaction, status, output };
+    }
     if (fields === 2) {
       if (status === "refused" || ((operation === "prepare" || operation === "sealTranscript") && status === "ready") ||
         ((operation === "prepare" || operation === "prepareUpload" || operation === "transcriptPart") && status === "uploading") ||
-        (operation === "settleJournal" && (status === "retained" || status === "retired")) ||
+        (operation === "settleJournal" && (status === "retained" || status === "retired" || status === "settling")) ||
         (operation === "cancel" && status === "cancelled")) return { transaction, status };
       if ((operation === "prepare" || operation === "grant") &&
         (status === "C" || status === "B" || status === "A" || status === "F" || status === "X")) {
@@ -225,16 +228,41 @@ export class CoreSession {
     return result;
   }
 
-  async windowsProfile(operation: "reserve" | "confirm", deadlineMs: number): Promise<void> {
+  async windowsProfile(operation: "reserve" | "resume" | "confirm", deadlineMs: number): Promise<void> {
     if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Profile owner unavailable");
     const id = this.#nextId++;
     const status = await this.#exchange(id, coreRequest("main", id, "core/windowsProfile", { operation, deadlineMs }), deadlineMs, reply => {
       const result = reply.kind === "result" ? reply.frame.result : undefined;
       if (record(result) && Object.keys(result).length === 1 &&
-        (result.status === "refused" || result.status === (operation === "reserve" ? "reserved" : "held"))) return result.status;
+        (result.status === "refused" || result.status === (operation === "confirm" ? "held" : "reserved"))) return result.status;
       throw new CoreProtocolError("frame-malformed", "Invalid profile lock reply");
     });
     if (status === "refused") throw new CoreProtocolError("core-internal", "Profile lock refused");
+  }
+
+  windowsSessionSearch(request: string, deadlineMs: number): Promise<string> {
+    return this.#indexRequest("core/windowsSessionSearch", request, deadlineMs);
+  }
+
+  windowsSessionIndex(request: string, deadlineMs: number): Promise<string> {
+    return this.#indexRequest("core/windowsSessionIndex", request, deadlineMs);
+  }
+
+  async #indexRequest(method: "core/windowsSessionSearch" | "core/windowsSessionIndex", request: string, deadlineMs: number): Promise<string> {
+    const write = method === "core/windowsSessionIndex";
+    const maxInput = write ? 3 * 1024 * 1024 : 65536;
+    const maxOutput = write ? 64 : 6 * 1024 * 1024;
+    if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Search owner unavailable");
+    if (typeof request !== "string" || !request || request.length > maxInput || new TextEncoder().encode(request).length > maxInput) {
+      throw new CoreProtocolError("frame-malformed", "Invalid session search");
+    }
+    const id = this.#nextId++;
+    return this.#exchange(id, coreRequest("main", id, method, { request, deadlineMs }), deadlineMs, reply => {
+      const body = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(body) && Object.keys(body).length === 1 && typeof body.response === "string" && body.response &&
+          body.response.length <= maxOutput && new TextEncoder().encode(body.response).length <= maxOutput) return body.response;
+      throw new CoreProtocolError("frame-malformed", "Invalid session search reply");
+    });
   }
 
   async windowsPolicy(evidence: string, deadlineMs: number): Promise<string> {

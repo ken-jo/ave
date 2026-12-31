@@ -25,6 +25,18 @@ fn session() -> Vec<Value> {
     ]
 }
 
+#[test]
+fn disconnect_invalidates_queued_frames_before_dispatch() {
+    let mut out = Vec::new();
+    let input = lines(&session());
+    let error = crate::protocol::serve_client(input.as_bytes(), &mut out, [0xab; 32], || false)
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    let output = String::from_utf8(out).unwrap();
+    assert!(!output.contains("한글"));
+    assert!(!output.contains("stopped"));
+}
+
 fn lines(frames: &[Value]) -> String {
     frames.iter().map(|v| format!("{v}\n")).collect()
 }
@@ -127,6 +139,21 @@ fn os_queries_share_the_session_and_require_platform_support() {
         assert_eq!(replies.len(), 6);
     } else {
         assert_eq!(replies.len(), 2);
+    }
+}
+
+#[test]
+fn index_access_requires_a_confirmed_profile_even_for_read_only_probes() {
+    for method in ["core/windowsSessionSearch", "core/windowsSessionIndex"] {
+        for op in ["check", "begin", "commit", "discard"] {
+            let mut frames = session();
+            frames[2]["method"] = json!(method);
+            frames[2]["params"] =
+                json!({"deadlineMs": 500, "request": json!({"op": op}).to_string()});
+            let replies = exchange(lines(&frames).as_bytes(), false);
+            assert_eq!(replies.len(), 2);
+            assert_eq!(replies[1]["method"], "core/ready");
+        }
     }
 }
 

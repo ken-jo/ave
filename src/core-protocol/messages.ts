@@ -125,7 +125,7 @@ export type CoreWindowsConfigurationParams = CoreRequestParams & { readonly tran
 
 /** A committed append carries its new file stamp and length. Migration and recovery return their own data. */
 export type CoreWindowsConfigurationResult =
-  | { readonly transaction: string; readonly status: "uploading" | "retained" | "retired" | "ready" | "cancelled" | "refused" | "C" | "B" | "A" | "F" | "X" }
+  | { readonly transaction: string; readonly status: "uploading" | "settling" | "retained" | "retired" | "ready" | "cancelled" | "refused" | "C" | "B" | "A" | "F" | "X" }
   | { readonly transaction: string; readonly status: "migrated" | "recovered" | "C"; readonly output: string };
 
 export type CoreShutdownParams = CoreRequestParams;
@@ -188,7 +188,7 @@ export interface CoreKeyboardProof {
 
 /** A turn the window asks for. Main has checked the sender; `keyboard` in the params proves the gesture. */
 export type CoreTurnRequest =
-  | { readonly kind: "send"; readonly payload: JsonObject; readonly interrupt?: "check-session" | "take-over"; readonly ownerInput: boolean }
+  | { readonly kind: "send"; readonly payload: JsonObject; readonly interrupt?: "check-session" | "take-over"; readonly ownerInput: boolean; readonly typedAfar?: boolean }
   | { readonly kind: "routine"; readonly input: string }
   | { readonly kind: "edit"; readonly messageId: string; readonly text: string }
   | { readonly kind: "continue"; readonly threadId: string }
@@ -242,6 +242,8 @@ export interface TurnInputParams extends CoreRequestParams {
   readonly side?: CoreSideTurnOwner;
   readonly command: JsonValue;
   readonly keyboard?: CoreKeyboardProof;
+  /** Typed in a window of the owner's other computer; no keyboard proof of this one. */
+  readonly typedAfar?: boolean;
 }
 
 export interface TurnInputResult {

@@ -264,6 +264,10 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { userKeyboardLiteral: 1 },
     classification: "the trust origin of an A2A remote action card a person approves; not a turn origin",
   },
+  "main/core-process.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: one of two session index requests to the Rust core, both named in the parameter's type; no turn entry",
+  },
   "main/dispatcher-handoff.ts": {
     sites: { computedCall: 1 },
     classification: "computed: a Reflect.get forwarding proxy over an HTTP response handler; no turn entry",
@@ -283,6 +287,10 @@ const CLASSIFIED: Record<string, Classified> = {
   "main/session-goal-revival.ts": {
     sites: { runTurn: 2 },
     classification: "session goal revival: delegates to the chat domain's agent-message turn",
+  },
+  "main/windows-paths/query-core.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: one of two session index requests to the Rust core, both named in the parameter's type; no turn entry",
   },
   "lib/permission-log.ts": {
     sites: { computedCall: 1 },

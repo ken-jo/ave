@@ -97,6 +97,14 @@ export interface MessageMeta {
    * other in-turn rows, a composer-queue flush included, are not re-sent.
    */
   userGuidance?: true;
+  /** The person typed or pasted this row's text (`displayText`, or the first text of `content`) on this computer. */
+  typedByUser?: true;
+  /** The parts of this row a person typed, where the row holds other text too. */
+  typedText?: readonly string[];
+  /** This row starts with the preview (`shown` characters) of a longer message; the whole text is this file of the conversation's own `truncated` folder. */
+  archivedText?: { file: string; sha256: string; shown: number; typed?: true };
+  /** On a compaction boundary: the person's messages it covers, oldest first, as `content` shows them. */
+  keptMessages?: Array<{ text: string; left?: { at: number; characters: number } }>;
   /**
    * Durable identity of ONE history row, minted where the row is created.
    *

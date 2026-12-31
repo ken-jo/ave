@@ -27,12 +27,15 @@ export class CoreProcess {
   #active?: Instance;
   #shutdown?: Promise<void>;
   #profileBound = false;
+  #profileReserved = false;
 
   constructor(
     private readonly executable: string,
     private readonly deadlineMs: number,
     private readonly launch: Launch,
     private readonly windowsConfigurationRoot?: string,
+    private readonly shared = false,
+    private readonly onReplaced?: () => void,
   ) {
     if (!isAbsolute(executable) || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fff_ffff) {
       throw new Error("Invalid core launch parameters");
@@ -52,7 +55,7 @@ export class CoreProcess {
     const epoch = ++this.#epoch;
     try {
       const key = randomBytes(32);
-      const child = this.launch(this.executable, ["--stdio"], {
+      const child = this.launch(this.executable, [this.shared ? "--shared-stdio" : "--stdio"], {
         windowsHide: true,
         env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
         stdio: ["pipe", "pipe", "inherit", "pipe"],
@@ -115,13 +118,15 @@ export class CoreProcess {
         const now = performance.now();
         while (this.#restarts.length && now - this.#restarts[0] >= 300_000) this.#restarts.shift();
         const recoverable = reason?.code === "timeout" || (code !== 0 && reason?.code === "peer-lost");
-        if (this.#profileBound || !recoverable || this.#restarts.length >= 3) {
+        // A profile lost halfway through boot has no reader that keeps others out.
+        if (this.#profileReserved || !recoverable || this.#restarts.length >= 3) {
           this.#state = "failed";
           return;
         }
         this.#restarts.push(now);
+        this.#profileBound = false;
         // Failure to authenticate a replacement is terminal. Never retry the failed request.
-        void this.#startEpoch().catch(() => { /* #startEpoch records the terminal state. */ });
+        void this.#startEpoch().then(this.onReplaced).catch(() => { /* #startEpoch records the terminal state. */ });
       });
     } catch (error) {
       this.#active?.session.close();
@@ -146,13 +151,15 @@ export class CoreProcess {
     return this.#active.session.windowsQuery(operation, drive, deadlineMs);
   }
 
-  async windowsProfile(epoch: number, operation: "reserve" | "confirm"): Promise<void> {
+  async windowsProfile(epoch: number, operation: "reserve" | "resume" | "confirm"): Promise<void> {
     if (!this.windowsConfigurationRoot || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
       throw new CoreProtocolError("channel-closed", "Profile owner changed");
     }
-    // From this point a dead owner cannot be restarted as a fresh writer.
+    // A replacement holds nothing until the same host resumes its profile.
     this.#profileBound = true;
+    if (operation === "reserve") this.#profileReserved = true;
     await this.#active.session.windowsProfile(operation, this.deadlineMs);
+    if (operation === "confirm") this.#profileReserved = false;
   }
 
   async sendUploadPart(epoch: number, transaction: string, index: number, part: string, signal: AbortSignal, scratch?: Buffer): Promise<Buffer> {
@@ -160,6 +167,21 @@ export class CoreProcess {
       throw new CoreProtocolError("channel-closed", "Upload owner changed");
     }
     return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
+  }
+
+  windowsSessionSearch(epoch: number, request: string): Promise<string> {
+    return this.#sessionIndex("windowsSessionSearch", epoch, request);
+  }
+
+  windowsSessionIndex(epoch: number, request: string): Promise<string> {
+    return this.#sessionIndex("windowsSessionIndex", epoch, request);
+  }
+
+  async #sessionIndex(method: "windowsSessionSearch" | "windowsSessionIndex", epoch: number, request: string): Promise<string> {
+    if (!this.#profileBound || !this.windowsConfigurationRoot || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+      throw new CoreProtocolError("channel-closed", "Search owner unavailable");
+    }
+    return this.#active.session[method](request, this.deadlineMs);
   }
 
   async windowsPolicy(epoch: number, evidence: string): Promise<string> {

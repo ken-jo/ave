@@ -218,6 +218,14 @@ describe("handleAsk — a turn carrying an attached resource", () => {
     expect(setAttachments.mock.calls.at(-1)?.[0]([])).toEqual(attachments);
   });
 
+  it("tells the host when the text comes from a suggestion card", async () => {
+    const { result, chatSend } = setup();
+    const intent = { inputOrigin: "user-keyboard" as const, token: "t" };
+    await act(async () => { await result.current.handleAsk("typed", "default", intent); });
+    await act(async () => { await result.current.handleAsk("chosen", "default", intent, { preserveComposer: true }); });
+    expect(chatSend.mock.calls.map((call) => (call[5] as { suggested?: true }).suggested)).toEqual([undefined, true]);
+  });
+
   it("passes the fence as an ATTACHMENT and never inside the input string", async () => {
     const { result, chatSend } = setup();
 

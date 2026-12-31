@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { historyToEntries } from "../history.js";
+import { historyToEntries, toolArrivalId } from "../history.js";
 import { sessionHistoryToEntries } from "../../hooks/use-sessions.js";
 import { EMPTY_ASSISTANT_RESPONSE_TEXT, applyTranscriptFrame, applyUserMessageFrame } from "../../../../lib/chat-stream-state.js";
 import { formatStagedEnvelope, stagedOriginFor } from "../../../../shared/staged-origins.js";
@@ -310,6 +310,24 @@ describe("historyToEntries", () => {
     expect(tool).not.toHaveProperty("category");
     expect(tool).not.toHaveProperty("pluginId");
     expect(tool).not.toHaveProperty("uiPayload");
+  });
+
+  it("keeps replayed tools and reviews out of the lifetime arrival set without hiding live arrivals", () => {
+    const arrivals = new Set<string>();
+    for (let i = 0; i < 48 * 16; i++) {
+      const entries = historyToEntries([
+        historyMessage("assistant", 2 * i, "", { toolCalls: [{ id: String(i), name: "read_file", input: {} }] }),
+        historyMessage("tool_result", 2 * i + 1, "text", {
+          toolUseId: String(i), toolName: "read_file", permissionReview: { status: "auto_approved", reason: "read" },
+        }),
+      ]);
+      for (const entry of entries) {
+        const id = toolArrivalId(entry);
+        if (id) arrivals.add(id);
+      }
+    }
+    expect(arrivals.size).toBe(0);
+    expect(toolArrivalId({ kind: "tool_group", groupId: "live", groupIds: ["live"], status: "running", tools: [] })).toBe("tool:live");
   });
 
   it("replays the persisted permission review verdict onto its tool call", () => {

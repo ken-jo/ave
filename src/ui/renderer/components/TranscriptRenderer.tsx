@@ -52,6 +52,7 @@ import { assistantCopyText, transcriptMessages } from "../state/transcript-text.
 import { fileMentionReferenceLabel, parseFileMentionReferences } from "../../../shared/file-mention-reference.js";
 import { fileMentionPreviewTarget, type ChatPreviewTarget } from "../preview/preview-targets.js";
 import { EnterScope, useEntersLive } from "../../../components/ui/motion/enter-scope.js";
+import { toolArrivalId } from "../utils/history.js";
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -1626,8 +1627,8 @@ function transcriptEnterIds(entries: readonly ChatEntry[], length: number): stri
   const ids: string[] = [];
   for (let index = 0; index < length; index++) ids.push(`entry:${index}`);
   for (const entry of entries) {
-    if (entry?.kind === "tool_group") ids.push(`tool:${entry.groupId}`);
-    if (entry?.kind === "permission_review") ids.push(`review:${entry.toolUseId}`);
+    const id = toolArrivalId(entry);
+    if (id) ids.push(id);
   }
   return ids;
 }

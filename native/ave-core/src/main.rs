@@ -1,18 +1,24 @@
 //! Private core services and a separate per-command Windows job role.
+#[cfg(windows)]
+mod journal;
 mod owner;
+#[cfg(windows)]
+mod policy;
 mod protocol;
+#[cfg(windows)]
+mod session_search;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
-mod journal;
-#[cfg(windows)]
 mod windows_configuration;
 #[cfg(windows)]
-mod windows_queries;
+mod windows_pipe;
 #[cfg(windows)]
 mod windows_profile;
 #[cfg(windows)]
-mod policy;
+mod windows_queries;
+#[cfg(windows)]
+mod windows_session;
 
 use std::io::{self, Read};
 use std::process::ExitCode;
@@ -23,9 +29,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
 fn run() -> io::Result<()> {
+    let args = || std::env::args_os().skip(1);
     #[cfg(windows)]
     if !ave_job::has_host_token() {
         return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(windows)]
+    if args().eq(["--session-host"]) {
+        return windows_session::host();
+    }
+    let shared = cfg!(windows) && args().eq(["--shared-stdio"]);
+    if !shared && !args().eq(["--stdio"]) {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut owner = owner::open()?;
     let mut key = [0; 32];
@@ -39,7 +54,13 @@ fn run() -> io::Result<()> {
                 std::process::exit(1);
             }
         })?;
-    protocol::serve(io::stdin().lock(), io::stdout().lock(), key)?;
+    #[cfg(windows)]
+    if shared {
+        windows_session::relay(key)?;
+    }
+    if !shared {
+        protocol::serve(io::stdin().lock(), io::stdout().lock(), key)?;
+    }
     STOPPED.store(true, Ordering::Release);
     Ok(())
 }
@@ -49,7 +70,7 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--windows-job")) {
         ave_job::run_windows_job()
     }
-    if std::env::args_os().skip(1).eq(["--stdio"]) && run().is_ok() {
+    if run().is_ok() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

@@ -339,12 +339,28 @@ describe("ave:chat:* with chat groups", () => {
       .resolves.toEqual({ ok: false, error: "invalid-content" });
     expect(runTurn).not.toHaveBeenCalled();
     await invoke(CHANNELS.chat.sendRoutineRequest, "Check every day", true, MAIN_CHAT_GROUP_ID);
+    // The app's request stands around what was typed.
+    expect(runTurn).toHaveBeenLastCalledWith(expect.stringContaining("Check every day"), expect.anything(), expect.toSatisfy(() => true), expect.objectContaining({ typedText: [] }));
     const [panel] = store.list();
     expect(panel).toBeDefined();
     expect(panel?.targetSessionId).toBeUndefined();
 
     await invoke(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "Check every day", panel: true }, MAIN_CHAT_GROUP_ID);
     expect(store.list().find(({ id }) => id !== panel?.id)?.targetSessionId).toBe(sessionId);
+  });
+
+  it("marks a queued row typed only with this window's keyboard proof", async () => {
+    const { invoke, main } = await registerWithGroups();
+    const id = MAIN_CHAT_GROUP_ID;
+    vi.spyOn(main, "hasActiveTurn").mockReturnValue(true);
+    Object.assign(main, { queueGuidanceWithDisposition: () => "no-active-turn" });
+    const { snapshot } = await invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as Extract<ConversationInputReply, { ok: true }>;
+    const add = (text: string, ...keyboard: true[]) =>
+      invoke(CHANNELS.chat.queueInput, { kind: "add", mode: "queue", generation: snapshot.generation, text, typed: true }, id, ...keyboard) as Promise<ConversationInputReply>;
+    await add("typed", true);
+    expect(await add("claimed")).toMatchObject({ ok: true, snapshot: { rows: [{ text: "typed", typed: true }, { text: "claimed" }] } });
+    const { snapshot: { rows } } = await invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as Extract<ConversationInputReply, { ok: true }>;
+    expect(rows.map((row) => row.typed)).toEqual([true, undefined]);
   });
 
   it("names its group or is refused — there is no default tile", async () => {
@@ -1434,7 +1450,7 @@ describe("ave:chat:* across several main windows", () => {
   });
 
   describe("of a paired computer", () => {
-    async function pairedComputer(approvalGate?: object) {
+    async function pairedComputer(approvalGate?: object, remoteConnection?: true) {
       const appState = await import("../../../main/app-state.js");
       const { createTailnetControllerActor } = await import("../../../main/conversation-command-port.js");
       const desk = fakeMainWindow(1);
@@ -1443,6 +1459,7 @@ describe("ave:chat:* across several main windows", () => {
       const actor = createTailnetControllerActor("a".repeat(64), {
         pairedShare: { pairingId: crypto.randomUUID(), pairingEpoch: 1, shareId: crypto.randomUUID(), shareEpoch: 1, scope: crypto.randomUUID() },
         pairedShareGuard: { isCurrent: () => pairing.current, refreshCurrent: async () => pairing.current },
+        ...(remoteConnection && { remoteConnection }),
       });
       appState.registerMainWindow(desk.window as never, "primary");
       const cut = new AbortController();
@@ -1471,6 +1488,17 @@ describe("ave:chat:* across several main windows", () => {
       expect(options).toMatchObject({ inputOrigin: "tailnet-surface", remoteControllerAuthority: { kind: "tailnet-controller" } });
       expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, loop.sessionId)).toBe(true);
       expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, main.sessionId)).toBe(false);
+    });
+
+    it.each([["the owner's own connection", true], ["a share", undefined]] as const)("knows who typed on %s, sent at once and queued", async (_who, own) => {
+      const { call, runTurn } = await pairedComputer(undefined, own);
+      const typedText = () => (runTurn.mock.lastCall?.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg) as { typedText?: unknown } | undefined)?.typedText;
+      await call(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "hello" }, MAIN_CHAT_GROUP_ID);
+      expect(typedText()).toEqual(own ? ["hello"] : undefined);
+      const { snapshot } = await call(CHANNELS.chat.queueInput, { kind: "snapshot" }, MAIN_CHAT_GROUP_ID) as { snapshot: { generation: number } };
+      await call(CHANNELS.chat.queueInput, { kind: "add", mode: "queue", generation: snapshot.generation, text: "next" }, MAIN_CHAT_GROUP_ID, true);
+      await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(2));
+      expect(typedText()).toEqual(own ? ["next"] : []);
     });
 
     it("runs a queued message as the remote user too", async () => {

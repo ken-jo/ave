@@ -135,6 +135,8 @@ export interface GuidanceQueueEntry {
   // Host-owned display provenance is independent of permission provenance and report titles.
   source?: import("./turn/types.js").GuidanceInjectionSource;
   displayText?: string;
+  /** Parts a person is known to have typed; kept word for word, no permission reads it. */
+  typedText?: readonly string[];
   steering?: true;
   /** Set only by queueUserGuidance (the renderer's guide path). Absent means another principal: a plugin, an app, an agent or a child. */
   principal?: "user-keyboard";
@@ -147,7 +149,7 @@ export interface SessionTransitionLease {
 }
 type GuidanceDisposition = Pick<
   GuidanceQueueEntry,
-  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "onlyFileReads" | "source" | "displayText" | "steering"
+  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "onlyFileReads" | "source" | "displayText" | "typedText" | "steering"
 >;
 
 function providerBuildErrorKind(error: unknown): string {

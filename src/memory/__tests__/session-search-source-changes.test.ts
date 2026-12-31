@@ -308,7 +308,7 @@ describe("conversation search while conversations change", () => {
     await repository.saveSession(OTHER, [{ role: "user", content: "needle elsewhere" }]);
     await repository.searchIndexIdle();
     unlinkSync(join(aveDir, "search", "index.db"));
-    repository.touchSessionTranscript(ID, { bump: true });
+    await repository.touchSessionTranscript(ID, { bump: true });
     expect(await repository.searchSessionsWithCurrentPolicy("needle")).toHaveLength(2);
   });
 

@@ -32,6 +32,7 @@ import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
 import { commandRouteBackendDetail, commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import type { CommandRoute, TerminalObservedCommand } from "../../../shared/agent-observation.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
+import { toolArrivalId } from "../utils/history.js";
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -452,7 +453,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
 }) {
   // All hooks must be declared before any conditional return (Rules of Hooks)
   const { t } = useTranslation();
-  const enter = useEntersLive(`tool:${group.groupId}`);
+  const enter = useEntersLive(toolArrivalId(group));
   const onOpenRoutine = useOptionalChatContext()?.onOpenRoutine;
   const tools = [...group.tools].sort((a, b) => a.displayOrder - b.displayOrder);
   const { open: expanded, toggle, mask } = useExpansion(control);

@@ -327,6 +327,26 @@ describe("turn completion notification delivery", () => {
   });
 });
 
+describe("a conversation that is not being saved", () => {
+  it("is named in the turn's own notice, without anything the turn said", async () => {
+    const fire = vi.fn();
+    const { loop } = makeHarness({ fire } as unknown as NotificationService);
+    loop.provider = { vendor: "openai", streamTurn: async function* () {
+      yield { type: "text_delta", text: "secret answer" };
+      yield { type: "message_complete", stopReason: "end_turn" };
+    } } as unknown as typeof loop.provider;
+    const sessions = loop.deps.memoryManager.sessions;
+    const claim = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    Object.assign(sessions, { claimUnsavedNotice: claim });
+    await loop.runTurn("my private question", undefined, undefined, userKeyboardTurn());
+    await loop.runTurn("another question", undefined, undefined, userKeyboardTurn());
+    expect(claim).toHaveBeenCalledTimes(2);
+    const notices = fire.mock.calls.filter(([cue]) => cue.kind === "system");
+    expect(notices).toEqual([[expect.objectContaining({ contextRef: { sessionId: loop.sessionId }, sticky: true })]]);
+    expect(JSON.stringify(notices)).not.toMatch(/private question|secret answer/);
+  });
+});
+
 describe("a failed turn's notification", () => {
   const run = async (streamTurn: (() => AsyncGenerator<unknown>) | null, stop?: AbortController) => {
     const fire = vi.fn();

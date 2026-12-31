@@ -24,6 +24,8 @@ export interface ConversationInputRow {
   readonly id: string;
   readonly text: string;
   readonly appSource?: string;
+  /** A person is known to have typed or pasted the whole text. It decides only what a summary keeps word for word. */
+  readonly typed?: true;
   readonly mode: ConversationInputMode;
   readonly selected: boolean;
   readonly createdAt: number;
@@ -64,7 +66,7 @@ export class ConversationInputQueue {
     return this.rows.length >= CONVERSATION_INPUT_MAX_ROWS || this.exceedsTotal(this.rows, text);
   }
 
-  add(text: string, mode: ConversationInputMode, appSource?: string, terminalWaiting = false): string | undefined {
+  add(text: string, mode: ConversationInputMode, appSource?: string, terminalWaiting = false, typed = false): string | undefined {
     if (this.retired) return;
     const value = text.trim();
     if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS || this.isFull(value)) return;
@@ -74,6 +76,7 @@ export class ConversationInputQueue {
     this.rows = [...this.rows, {
       id, text: value, mode, ...(appSource === undefined ? {} : { appSource }), selected: false,
       ...(terminalWaiting ? { terminalWaiting: true as const } : {}),
+      ...(typed && appSource === undefined ? { typed: true as const } : {}),
       createdAt: now, ...(appSource === undefined ? {} : { expiresAt: now + APP_ROW_TTL_MS }), delivery: PENDING,
     }];
     return id;
@@ -87,11 +90,12 @@ export class ConversationInputQueue {
     });
   }
 
-  edit(id: string, text: string): "invalid-input" | "queue-full" | "stale-row" | undefined {
+  /** An edit without its own proof ends the row's; one with it cannot give a proof to words the row had before. */
+  edit(id: string, text: string, typed = false): "invalid-input" | "queue-full" | "stale-row" | undefined {
     const value = text.trim();
     if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS) return "invalid-input";
     if (this.exceedsTotal(this.rows.filter(row => row.id !== id), value)) return "queue-full";
-    if (!this.update(id, row => ({ ...row, text: value, delivery: PENDING }))) return "stale-row";
+    if (!this.update(id, ({ typed: was, ...row }) => ({ ...row, text: value, ...(typed && was ? { typed: was } : {}), delivery: PENDING }))) return "stale-row";
   }
 
   select(id: string, selected: boolean): void {

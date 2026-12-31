@@ -3,15 +3,17 @@ import fsPromises from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as windows from "../../main/windows-paths/query-core.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { bindWindowsSessionWrite, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { bindWindowsCheckpointRetirement, bindWindowsSessionWrite, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { archiveAndPublish, recoverArchiveTransfer } from "../session-archive-transfer.js";
 import { stageArchiveLink } from "../session-archive-recovery.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { assertBoundAtomicWrite, syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
@@ -74,6 +76,7 @@ describe("SessionRepository", () => {
     const second = { role: "assistant", content: "reply", meta: { messageId: "second" } };
     let target: string;
     let core: windows.WindowsQueryCore;
+    const until = (limit: number | (() => number)) => typeof limit === "number" ? limit : limit();
 
     beforeEach(() => {
       repository.closeSearchIndex();
@@ -96,6 +99,245 @@ describe("SessionRepository", () => {
       setAveHomeConfigurationOwner(undefined);
       _resetAveHomePrivacyForTest();
       vi.unstubAllEnvs();
+    });
+
+    it.runIf(process.platform === "win32")("delegates active state publication without creating an empty target or retrying an uncertain write", async () => {
+      const path = join(dir, "sessions", ".active-session.json");
+      const state = { mainActiveMode: "resume" as const, mainActiveSessionId: id, updatedAt: "now" };
+      const write = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, _signal, _deadline, check) => {
+        check?.();
+        const [kind, , , directory, before, bytes, hash, ...rows] = message.split("\n");
+        const body = rows.join("\n");
+        expect(kind).toBe("active-v1");
+        expect(directory).toBeTruthy();
+        expect(Boolean(before)).toBe(existsSync(path));
+        expect(Buffer.byteLength(body)).toBe(Number(bytes));
+        expect(createHash("sha256").update(body).digest("base64")).toBe(hash);
+        grant();
+        if (before) throw new Error("lost");
+        writeFileSync(path, body, { flag: "wx" });
+        return "C";
+      });
+      await repository.saveMainActiveSessionState(state);
+      expect(readFileSync(path, "utf8")).toBe(JSON.stringify(state, null, 2));
+      await expect(repository.markMainActiveFresh()).rejects.toThrow("unconfirmed");
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(repository.loadMainActiveSessionState()).toEqual(state);
+    });
+
+    it.runIf(process.platform === "win32")("serializes native touch and never bumps a transcript after grant refusal", async () => {
+      const write = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, _signal, _deadline, check) => {
+        check?.();
+        const [kind, , , directory, session, before, mode] = message.split("\n");
+        expect([kind, session]).toEqual(["touch-v1", id]);
+        expect(directory).toBeTruthy();
+        expect(Boolean(before)).toBe(existsSync(target));
+        if (mode === "bump") throw new Error("refused");
+        grant();
+        if (!before) writeFileSync(target, "", { flag: "wx" });
+        return "C";
+      });
+      const create = () => repository.touchSessionTranscript(id, { bump: false });
+      expect(await Promise.all([create(), create()])).toEqual([true, false]);
+      writeFileSync(target, "original");
+      utimesSync(target, 100, 100);
+      await expect(repository.touchSessionTranscript(id, { bump: true })).rejects.toThrow("refused");
+      expect(readFileSync(target, "utf8")).toBe("original");
+      expect(statSync(target).mtimeMs).toBe(100000);
+      expect(write).toHaveBeenCalledTimes(3);
+    });
+
+    it.runIf(process.platform === "win32")("commits the last repeated result before publishing its stub and recovers an interrupted rename", async () => {
+      const toolUseId = "event/한글";
+      const key = createHash("sha256").update(toolUseId).digest("hex").slice(0, 32);
+      const directory = join(dir, "sessions", id, "tool-results");
+      const text = join(directory, `${key}.txt`);
+      const meta = join(directory, `${key}.json`);
+      const result = (content: string) => ({ role: "tool_result", toolUseId, toolName: "read_file", content,
+        meta: { truncated: { originalLines: 2, originalTokens: 40, originalBytes: Buffer.byteLength(content), trimmedAt: "2026-01-02" } } });
+      const calls: string[] = [];
+      let interrupted = false;
+      let revoke = false;
+      vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, _signal, _deadline, beforePrepare, upload) => {
+        beforePrepare?.();
+        const fields = message.split("\n");
+        calls.push(fields[0]);
+        if (fields[0] === "session-v1") {
+          grant();
+          writeFileSync(target, fields.slice(8).join("\n"));
+          return "C";
+        }
+        expect(fields).toHaveLength(14);
+        expect(fields[0]).toBe("tool-result-v1");
+        expect(fields[4]).toBe(id);
+        expect(fields[7]).toBe(key);
+        const bytes = Buffer.from(upload ?? "");
+        const content = bytes.subarray(0, Number(fields[11]));
+        const metadata = bytes.subarray(Number(fields[11]));
+        expect(createHash("sha256").update(content).digest("hex")).toBe(fields[12]);
+        expect(createHash("sha256").update(metadata).digest("hex")).toBe(fields[13]);
+        expect(JSON.parse(metadata.toString())).toMatchObject({ toolUseId, sha256: fields[12] });
+        if (revoke) setAveHomeConfigurationOwner(undefined);
+        grant();
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(interrupted ? `${text}.${fields[12]}.pending` : text, content);
+        writeFileSync(meta, metadata);
+        return "C";
+      });
+      const previous = "text\0한글\n🙂";
+      await repository.saveSession(id, [result("first"), result(previous)]);
+      expect(calls).toEqual(["tool-result-v1", "session-v1"]);
+      expect(repository.loadToolResultArtifact(id, toolUseId)?.content).toBe(previous);
+      interrupted = true;
+      const next = "a".repeat(1_100_000);
+      await repository.saveSession(id, [result(next)]);
+      expect(readFileSync(text, "utf8")).toBe(previous);
+      expect(repository.loadToolResultArtifact(id, toolUseId)?.content).toBe(next);
+      const transcript = readFileSync(target);
+      revoke = true;
+      await expect(repository.saveSession(id, [result("lost owner")])).rejects.toThrow();
+      expect(readFileSync(target)).toEqual(transcript);
+      expect(repository.loadToolResultArtifact(id, toolUseId)?.content).toBe(next);
+      writeFileSync(`${text}.${createHash("sha256").update(next).digest("hex")}.pending`, "corrupt");
+      expect(repository.loadToolResultArtifact(id, toolUseId)).toBeNull();
+    });
+
+    it.runIf(process.platform === "win32")("keeps the repair intent and abandons a sealed index when authorization changes", async () => {
+      const marker = join(dir, "sessions", ".search-repair.json");
+      writeFileSync(marker, "true");
+      const commands: string[] = [];
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const command = JSON.parse(request);
+        commands.push(command.op);
+        if (command.op === "seal") setAveHomeConfigurationOwner(undefined);
+        return "ok";
+      });
+      await expect(repository.verifyOrRebuildSearchIndex()).rejects.toThrow();
+      expect(commands).toEqual(["begin", "seal", "abort"]);
+      expect(readFileSync(marker, "utf8")).toBe("true");
+      expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("splits large projections on scalar boundaries and clears only after commit", async () => {
+      const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
+      const content = "x".repeat(384 * 1024 - 1) + "🙂".repeat(500000);
+      const source = join(dir, "sessions", `${sessionId}.jsonl`);
+      const raw = `${JSON.stringify({ role: "user", content })}\n`;
+      writeFileSync(source, raw);
+      writeFileSync(join(dir, "sessions", ".search-repair.json"), "true");
+      const commands: string[] = [];
+      const parts: string[] = [];
+      let sequence = 0;
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        expect(Buffer.byteLength(request)).toBeLessThanOrEqual(3 * 1024 * 1024);
+        const command = JSON.parse(request);
+        commands.push(command.op);
+        if ("sequence" in command) expect(command.sequence).toBe(sequence++);
+        if (command.op === "part") {
+          expect(Buffer.from(command.content).toString("utf8")).toBe(command.content);
+          parts.push(command.content);
+        }
+        if (command.op === "rows") expect(command.rows).toMatchObject([{ sessionId, content: "" }]);
+        if (command.op === "seal") expect(command.count).toBe(1);
+        if (command.op === "clear") expect(command.stamp).toBeTruthy();
+        return "ok";
+      });
+      await repository.verifyOrRebuildSearchIndex();
+      expect(parts.join("")).toBe(content);
+      expect(commands.slice(-4)).toEqual(["rows", "seal", "commit", "clear"]);
+      expect(readFileSync(source, "utf8")).toBe(raw);
+    });
+
+    it.runIf(process.platform === "win32")("finishes a rebuild although a save lands during it, then adds only that conversation", async () => {
+      const [quiet, busy] = ["aaaaaaaa", "bbbbbbbb"].map(head => `${head}-1111-2222-3333-444444444444`);
+      const row = (content: string) => ({ role: "user", content, meta: { messageId: content } });
+      const file = (id: string) => join(dir, "sessions", `${id}.jsonl`);
+      for (const id of [quiet, busy]) writeFileSync(file(id), `${JSON.stringify(row("before"))}\n`);
+      const marker = join(dir, "sessions", ".search-repair.json");
+      writeFileSync(marker, "true");
+      const store = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: async () => () => "enabled" });
+      repository = store;
+      vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
+        const fields = message.split("\n");
+        grant();
+        writeFileSync(file(fields[4]), fields.slice(8).join("\n"));
+        return "C";
+      });
+      const commands: { op: string; rebuild?: boolean; rows?: { sessionId: string; content: string }[] }[] = [];
+      let saved = false;
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const command = JSON.parse(request);
+        commands.push(command);
+        if (command.op === "seal" && !saved) {
+          saved = true;
+          await repository.saveSession(busy, [row("during")]);
+        }
+        return command.op === "check" ? "present" : command.op === "matches" ? "changed" : "ok";
+      });
+      await repository.verifyOrRebuildSearchIndex();
+      await store.searchIndexIdle();
+      expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit", "check", "matches", "begin", "rows", "seal", "commit", "clear"]);
+      expect(commands.filter(({ op }) => op === "begin").map(({ rebuild }) => rebuild)).toEqual([true, false]);
+      expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
+    });
+
+    it.runIf(process.platform === "win32")("asks the core for one search at a time when searches overlap", async () => {
+      const answers: ((reply: string) => void)[] = [];
+      const read = vi.spyOn(core, "searchSessions").mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+      const searches = ["first", "second"].map(query => repository.searchSessionsIncludingHistory(query));
+      await vi.waitFor(() => { expect(read).toHaveBeenCalled(); });
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(read).toHaveBeenCalledTimes(1);
+      answers[0]('{"hits":[],"gaps":[]}');
+      await vi.waitFor(() => { expect(read).toHaveBeenCalledTimes(2); });
+      answers[1]('{"hits":[],"gaps":[]}');
+      expect(await Promise.all(searches)).toEqual([[], []]);
+      expect(read.mock.calls.map(([request]) => JSON.parse(request).query)).toEqual(["first", "second"]);
+    });
+
+    it.runIf(process.platform === "win32")("passes only search text and scope to the active owner and preserves UTF-16 excerpt boundaries", async () => {
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify({
+        hits: [{ sessionId: id, timestamp: "2026-12-30", title: "", sessionKind: "subagent", matchedMessage: [0xdc00, 37, 95] }],
+        gaps: [],
+      }));
+      const hits = await repository.searchSessionsIncludingHistory(" %_ ", { kind: "subagent", projectRoot: "P", includeUnscoped: true });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(read.mock.calls[0]?.[0] ?? "null")).toEqual({ query: "%_", kind: "subagent", projectRoot: "P", includeUnscoped: true });
+      expect(hits).toEqual([{ sessionId: id, sessionKind: "subagent", timestamp: "2026-12-30", matchedMessage: "\udc00%_" }]);
+      expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("refuses malformed or declined reads without opening another index or treating a refusal as zero hits", async () => {
+      const hit = { sessionId: id, timestamp: "2026-12-30", title: "", sessionKind: "main", matchedMessage: "abc" };
+      const read = vi.spyOn(core, "searchSessions");
+      const cases = [
+        "null", '{"hits":[],"gaps":[],"gaps":[]}', JSON.stringify({ hits: [], gaps: ["../outside"] }),
+        JSON.stringify({ hits: Array(51).fill(hit), gaps: [] }),
+        JSON.stringify({ hits: [{ ...hit, sessionKind: "routine" }], gaps: [] }),
+        JSON.stringify({ hits: [{ ...hit, matchedMessage: [1] }], gaps: [] }),
+      ];
+      for (const reply of cases) {
+        read.mockResolvedValueOnce(reply);
+        expect(await repository.searchSessionsIncludingHistory("abc")).toEqual({ unanswered: "unavailable" });
+      }
+      expect(await repository.searchSessionsIncludingHistory("x".repeat(65536))).toEqual({ unanswered: "unavailable" });
+      expect(read).toHaveBeenCalledTimes(cases.length);
+      expect(repository.searchSessions("abc")).toEqual([]);
+      expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("discards a result on abort or profile loss and refuses subsequent reads", async () => {
+      const abort = new AbortController();
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue('{"hits":[],"gaps":[]}');
+      const pending = repository.searchSessionsIncludingHistory("abc", {}, abort.signal);
+      abort.abort();
+      expect(await pending).toEqual({ unanswered: "busy" });
+      const stale = repository.searchSessionsIncludingHistory("abc");
+      setAveHomeConfigurationOwner(undefined);
+      expect(await stale).toEqual({ unanswered: "busy" });
+      expect(await repository.searchSessionsIncludingHistory("abc")).toEqual({ unanswered: "unavailable" });
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
     });
 
     it.runIf(process.platform === "win32")("pins a newly created journal folder on retry and never adopts another journal", async () => {
@@ -140,6 +382,38 @@ describe("SessionRepository", () => {
       expect(readFileSync(path, "utf8")).toBe(saved);
     });
 
+    it.runIf(process.platform === "win32").each(["loaded", "never loaded"])("does not bring a removed partial answer back when its journal was %s", async mode => {
+      const path = turnInflightPath(join(dir, "sessions"), id);
+      const previous = join(dir, "sessions", id, "turn-inflight.previous.json");
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
+      await writeTurnInflightRecord(path, { v: 1, startedAt: 10, partial: { messageId: "p", content: "half an answer", updatedAt: 11 } });
+      const kinds: string[] = [];
+      vi.spyOn(core, "settleJournal").mockImplementation(async (message, check) => {
+        check();
+        const kind = message.split("\n")[0];
+        kinds.push(kind);
+        if (kind === "journal-folded-v1") rmSync(path);
+        else if (kind === "journal-aside-v1") renameSync(path, previous);
+        else return "retained";
+        return "retired";
+      });
+      vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
+        grant();
+        const journal = message.startsWith("journal-v1");
+        writeFileSync(journal ? path : target, message.split("\n").slice(journal ? 9 : 8).join("\n"));
+        return "C";
+      });
+      if (mode === "loaded") expect(JSON.stringify(repository.loadSession(id))).toContain("half an answer");
+      await repository.saveSession(id, [first]);
+      expect(existsSync(path)).toBe(mode !== "loaded");
+      await repository.beginTurnJournal(id, 50);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ v: 1, startedAt: 50 });
+      repository.endTurnJournal(id);
+      expect(JSON.stringify(repository.loadSession(id))).not.toContain("half an answer");
+      expect(kinds).toEqual(mode === "loaded" ? ["journal-folded-v1"] : ["journal-retire-v1", "journal-retire-v1", "journal-aside-v1"]);
+      expect(existsSync(previous)).toBe(mode !== "loaded");
+    });
+
     it.runIf(process.platform === "win32").each(["absent", "replaced", "lost"])("keeps a journal after %s retirement evidence", async mode => {
       const path = turnInflightPath(join(dir, "sessions"), id);
       writeFileSync(target, `${JSON.stringify(first)}\n`);
@@ -161,9 +435,9 @@ describe("SessionRepository", () => {
 
     it.runIf(process.platform === "win32")("keeps JSONL bytes, avoids identical rewrites and preserves the durable append prefix", async () => {
       let writes = 0;
-      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, signal, deadline, beforePrepare, _stream, receipt) => {
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, signal, limit, beforePrepare, _stream, receipt) => {
         expect(signal.aborted).toBe(false);
-        expect(deadline).toBeGreaterThan(performance.now());
+        expect(until(limit)).toBeGreaterThan(performance.now());
         if (!beforePrepare) throw new Error("Missing preflight");
         beforePrepare();
         if (message.startsWith("append-v1\n")) {
@@ -243,14 +517,123 @@ describe("SessionRepository", () => {
       },
     );
 
+    it.runIf(process.platform === "win32")("does not replay a refused archive publication through the host", async () => {
+      const root = join(dir, "sessions", ".checkpoints");
+      mkdirSync(join(root, id), { recursive: true });
+      const path = join(root, `${id}.transfer`);
+      writeFileSync(target, JSON.stringify(first));
+      const archive = { source: "a".repeat(64), copy: "b".repeat(64), end: 12 };
+      const bound = bindWindowsCheckpointRetirement(dir, id, () => {});
+      if (!bound) throw new Error("Expected a bound marker writer");
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (_message, grant) => {
+        setAveHomeConfigurationOwner(undefined);
+        grant();
+        return "C";
+      });
+      await expect(archiveAndPublish({ home: dir, root, id, path: target, version: statSync(target, { bigint: true }),
+        digest: archive.copy, number: 3, end: undefined, first, schedules: [], validate() {}, publish: async () => {} }))
+        .rejects.toThrow("Missing checkpoint owner");
+      expect(existsSync(join(root, id, "3.jsonl"))).toBe(false);
+      await expect(stageArchiveLink(path, 3, archive, first, [])).rejects.toThrow("Missing checkpoint owner");
+      await expect(stageArchiveLink(join(dir, "other"), 3, archive, first, [], bound.publishMarker)).rejects.toThrow("Invalid checkpoint destination");
+      await expect(stageArchiveLink(path, 3, archive, first, [], bound.publishMarker)).rejects.toThrow();
+      expect(replace).toHaveBeenCalledOnce();
+      expect(existsSync(path)).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("only copies after explicit non-support, with a new bounded grant", async () => {
+      const root = join(dir, "sessions", ".checkpoints");
+      mkdirSync(join(root, id), { recursive: true });
+      const marker = { compactNum: 3, archive: { source: "a".repeat(64), copy: "b".repeat(64), end: 12 },
+        start: 0, length: 50, seal: "c".repeat(64) };
+      writeFileSync(join(root, `${id}.transfer`), JSON.stringify(marker));
+      writeFileSync(target, JSON.stringify(first));
+      const source = statSync(target, { bigint: true });
+      await expect(recoverArchiveTransfer(dir, root, id)).rejects.toThrow("Missing checkpoint owner");
+      const bound = bindWindowsCheckpointRetirement(dir, id, () => {});
+      if (!bound) throw new Error("Expected a bound archive writer");
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementationOnce(async () => {
+        throw Object.assign(new Error("Access denied"), { code: "EPERM" });
+      }).mockImplementationOnce(async (_message, grant) => {
+        grant();
+        return "C"; // receipt lost
+      }).mockImplementationOnce(async (_message, grant, _signal, limit, _prepare, _payload, receipt) => {
+        expect(until(limit) - performance.now()).toBeLessThanOrEqual(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+        grant();
+        receipt?.("archive-unsupported");
+        return "C";
+      }).mockImplementationOnce(async (message, grant, _signal, limit, _prepare, _payload, receipt) => {
+        expect(message.split("\n").slice(7, 9)).toEqual(["copy", "3"]);
+        const left = until(limit) - performance.now();
+        expect(left).toBeGreaterThan(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+        expect(left).toBeLessThanOrEqual(TOOL_TIMEOUT_POLICY.workloadBrokerFileOperationMs);
+        grant();
+        receipt?.("archive-copied");
+        return "C";
+      });
+      await expect(bound.transfer("link", 3, source, marker)).rejects.toThrow();
+      expect(replace).toHaveBeenCalledOnce();
+      await expect(bound.transfer("link", 3, source, marker)).rejects.toMatchObject({ code: "AVE_RENAME_UNCONFIRMED" });
+      expect(replace).toHaveBeenCalledTimes(2);
+      expect(await bound.transfer("link", 3, source, marker)).toBe(false);
+      expect(await bound.transfer("copy", 3, source)).toBe(true);
+      appendFileSync(target, "\n");
+      await expect(bound.transfer("copy", 3, source)).rejects.toThrow("Archive source changed");
+      expect(replace).toHaveBeenCalledTimes(4);
+      expect(existsSync(join(root, id, "3.jsonl"))).toBe(false);
+    });
+
     it.runIf(process.platform === "win32")("binds only the verified checkpoint pair during resume and preserves the archived bytes", async () => {
       const archive = join(dir, "sessions", ".checkpoints", id, "3.jsonl");
       const original = `${[first, second, { ...first, content: "recent", meta: { messageId: "recent" } }]
         .map(row => JSON.stringify(row)).join("\n")}\n`;
       writeFileSync(target, original);
       vi.spyOn(repository, "isLargeSession").mockImplementation(() => statSync(target).size === Buffer.byteLength(original));
-      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, _signal, _deadline, beforePrepare) => {
+      const retired: string[] = [];
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, _signal, _deadline, beforePrepare, _payload, receipt) => {
         beforePrepare?.();
+        if (message.startsWith("archive-v1\n")) {
+          const [, , , , session, , , kind, number, stamp, length, intent, ...proof] = message.split("\n");
+          expect([session, kind, number, length]).toEqual([id, "link", "3", String(Buffer.byteLength(original))]);
+          for (const field of [stamp, intent]) expect(field).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+          const data = JSON.parse(readFileSync(join(dir, "sessions", ".checkpoints", `${id}.transfer`), "utf8"));
+          expect(proof).toEqual([data.archive.source, data.archive.copy,
+            String(data.archive.end), String(data.start), String(data.length), data.seal]);
+          grant();
+          linkSync(target, archive);
+          receipt?.("archive-linked");
+          return "C";
+        }
+        if (message.startsWith("checkpoint-publish-v1\n")) {
+          const [, , , , session, , , kind, number, stamp, hash, source, copy, end, start, length, seal, live, saved] = message.split("\n");
+          expect([session, number, stamp]).toEqual([id, "3", ""]);
+          expect(live).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+          expect(!!saved).toBe(kind === "pending");
+          const path = kind === "transfer" ? join(dir, "sessions", ".checkpoints", `${id}.transfer`)
+            : join(dir, "sessions", ".checkpoints", id, "history-pending.json");
+          const body = JSON.stringify({ compactNum: Number(number), archive: { source, copy, end: Number(end) },
+            start: Number(start), length: Number(length), seal });
+          expect(hash).toBe(createHash("sha256").update(body).digest("hex"));
+          grant();
+          writeFileSync(path, body, { flag: "wx" });
+          return "C";
+        }
+        if (message.startsWith("checkpoint-retire-v1\n")) {
+          const [, , , , session, , , kind, number, stamp, hash, ...proof] = message.split("\n");
+          expect([session, number]).toEqual([id, "3"]);
+          const path = kind === "transfer" ? join(dir, "sessions", ".checkpoints", `${id}.transfer`)
+            : join(dir, "sessions", ".checkpoints", id, "history-pending.json");
+          const bytes = readFileSync(path);
+          const data = JSON.parse(bytes.toString("utf8"));
+          expect(proof).toEqual([data.archive.source, data.archive.copy,
+            String(data.archive.end), String(data.start), String(data.length), data.seal]);
+          expect(hash).toBe(createHash("sha256").update(bytes).digest("base64"));
+          expect(stamp).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+          grant();
+          renameSync(path, `${path}.retired`);
+          retired.push(kind);
+          return "C";
+        }
         const [, , , , leaf, previous, , , ...rows] = message.split("\n");
         expect(leaf).toBe(id);
         expect(previous).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}@3$/u);
@@ -272,10 +655,57 @@ describe("SessionRepository", () => {
         id: "test", compactNum: 3, trigger: "auto-compact", triggeredAt: new Date().toISOString(),
         messageCountAtTrigger: count, ctxUsageAtTrigger: 0.9, summary: "summary",
       });
-      expect(replace).toHaveBeenCalledOnce();
+      expect(replace).toHaveBeenCalledTimes(6);
+      expect(retired).toEqual(["transfer", "pending"]);
       expect(readFileSync(archive, "utf8")).toBe(original);
       expect(statSync(archive).nlink).toBe(1);
       expect(readFileSync(target, "utf8")).toContain("summary");
+    });
+
+    it.runIf(process.platform === "win32").each(["commit", "refuse", "lost receipt"])("delegates deletion once with the transcript last on %s", async phase => {
+      const checkpoints = join(dir, "sessions", ".checkpoints");
+      mkdirSync(checkpoints, { recursive: true });
+      const transfer = join(checkpoints, `${id}.transfer`);
+      const metadata = join(dir, "sessions", `${id}.meta.json`);
+      const marker = join(dir, "sessions", `.${id}.deleted`);
+      writeFileSync(transfer, "intent");
+      writeFileSync(metadata, "{}");
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, _signal, _deadline, check) => {
+        check?.();
+        const fields = message.split("\n");
+        expect([fields[0], fields[4], fields.length]).toEqual(["session-delete-v1", id, 10]);
+        for (const index of [5, 7, 8, 9]) expect(fields[index]).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+        expect(readFileSync(marker, "utf8")).toBe("true\n");
+        if (phase === "refuse") throw new Error("refused");
+        grant();
+        for (const path of [transfer, metadata, target]) renameSync(path, `${path}.removed`);
+        if (phase === "lost receipt") throw new Error("lost");
+        return "C";
+      });
+      const deletion = repository.deleteSession(id);
+      if (phase === "commit") await deletion;
+      else if (phase === "refuse") await expect(deletion).rejects.toThrow("refused");
+      else await expect(deletion).rejects.toMatchObject({ code: "AVE_RENAME_UNCONFIRMED" });
+      expect(replace).toHaveBeenCalledOnce();
+      expect(existsSync(marker)).toBe(phase !== "refuse");
+      for (const path of [transfer, metadata, target]) expect(existsSync(path)).toBe(phase === "refuse");
+    });
+
+    it.runIf(process.platform === "win32")("preserves the bound snapshot when the core refuses retirement", async () => {
+      const folder = join(dir, "sessions", ".checkpoints", id);
+      mkdirSync(folder, { recursive: true });
+      const snapshot = join(folder, "3.jsonl");
+      writeFileSync(snapshot, "original");
+      const bind = bindWindowsCheckpointRetirement(dir, id, () => {});
+      if (!bind) throw new Error("Expected a checkpoint owner");
+      const retire = bind("snapshot", 3);
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementationOnce(async () => { throw new Error("denied"); });
+      await expect(retire()).rejects.toThrow();
+      expect(replace).toHaveBeenCalledOnce();
+      const fields = replace.mock.calls[0][0].split("\n");
+      expect([fields[0], fields[4], ...fields.slice(7, 9), fields[10]]).toEqual(["checkpoint-retire-v1", id, "snapshot", "3", ""]);
+      expect(readFileSync(snapshot, "utf8")).toBe("original");
     });
 
     it.runIf(process.platform === "win32")("rejects ungranted links and rechecks the pair before an oversized replacement", async () => {
@@ -296,10 +726,10 @@ describe("SessionRepository", () => {
       expect(replace).not.toHaveBeenCalled();
     });
 
-    it.runIf(process.platform === "win32").each(["lost lock", "changed file"])("preserves the journal after %s during sync", async change => {
+    it.runIf(process.platform === "win32").each(["lost lock", "changed file", "same size"])("preserves the journal after %s during sync", async change => {
       const replace = vi.spyOn(core, "replaceConfiguration");
       const previous = `${JSON.stringify(first)}\n`;
-      const concurrent = `${JSON.stringify(second)}\n`;
+      const concurrent = change === "same size" ? previous.replace("first", "other") : `${JSON.stringify(second)}\n`;
       writeFileSync(target, previous);
       const journal = turnInflightPath(join(dir, "sessions"), id);
       await writeTurnInflightRecord(journal, { v: 1, startedAt: 1 });
@@ -333,6 +763,54 @@ describe("SessionRepository", () => {
       expect(replace).toHaveBeenCalledTimes(phase === "missing owner" ? 0 : 1);
       expect(readFileSync(target, "utf8")).toBe(previous);
       expect(existsSync(journal)).toBe(true);
+    });
+
+    it.runIf(process.platform === "win32").each(["before", "after"])("saves again in the same session when the core died %s the rename", async phase => {
+      let epoch = 1;
+      let held = true;
+      vi.spyOn(core, "ownsProfile", "get").mockImplementation(() => held);
+      vi.spyOn(core, "profileEpoch", "get").mockImplementation(() => epoch);
+      const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+        epoch = 2;
+        held = true;
+        return held;
+      });
+      const commit = (message: string) => writeFileSync(target, message.split("\n").slice(8).join("\n"));
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
+        grant();
+        if (epoch === 1) {
+          if (phase === "after") commit(message);
+          held = false;
+          throw new Error("Core process lost");
+        }
+        commit(message);
+        return "C";
+      });
+      await repository.saveSession(id, [first, second]);
+      expect(repository.loadSession(id)).toEqual([first, second]);
+      // A whole save starts over with what is on disk. No request is sent twice.
+      expect(replace).toHaveBeenCalledTimes(phase === "after" ? 1 : 2);
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      held = false;
+      await repository.saveSession(id, [first]);
+      expect(restored).toHaveBeenCalledTimes(2);
+      expect(repository.loadSession(id)).toEqual([first]);
+    });
+
+    it.runIf(process.platform === "win32")("reports a conversation that cannot be saved once until a save works", async () => {
+      const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      vi.spyOn(core, "profileRestored").mockResolvedValue(false);
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
+      for (const told of [true, false]) {
+        await expect(repository.saveSession(id, [first])).rejects.toThrow();
+        expect(repository.claimUnsavedNotice(id)).toBe(told);
+      }
+      held.mockReturnValue(true);
+      await repository.saveSession(id, [first]);
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      held.mockReturnValue(false);
+      await expect(repository.saveSession(id, [first])).rejects.toThrow();
+      expect(repository.claimUnsavedNotice(id)).toBe(true);
     });
   });
 

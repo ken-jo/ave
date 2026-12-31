@@ -278,7 +278,7 @@ export function buildInternalApiSurface() {
   // (NOT chat.stream) and return an unsubscribe fn (the onChatStream pattern). All channels are INTERNAL; an external origin can never reach them (fail-closed isPublicChannel).
   sideChat: {
     queueInput: (command: ConversationInputCommand, sessionId: string, intent?: UserKeyboardIntentSnapshot): Promise<ConversationInputReply> =>
-      command.kind === "interrupt" || (command.kind === "add" && command.terminalDelivery !== undefined)
+      intent !== undefined || command.kind === "interrupt" || (command.kind === "add" && command.terminalDelivery !== undefined)
         ? ipcRenderer.invoke(CHANNELS.sidechat.queueInput, command, sessionId, consumeUserKeyboardIntent(intent))
         : ipcRenderer.invoke(CHANNELS.sidechat.queueInput, command, sessionId),
     onQueueUpdated: (handler: (state: ConversationInputState) => void) => {

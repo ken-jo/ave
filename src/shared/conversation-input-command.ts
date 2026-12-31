@@ -21,6 +21,12 @@ export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [
 ]);
 
 export type ConversationInputCommand = z.infer<typeof ConversationInputCommandSchema>;
+/** Adds or changes a waiting row and nothing else: without a proof it still waits, only not as typed text. */
+export function queueRowOnly(command: unknown): boolean {
+  const { kind, terminalDelivery } = (command ?? {}) as { kind?: unknown; terminalDelivery?: unknown };
+  return kind === "edit" || (kind === "add" && terminalDelivery === undefined);
+}
+
 export type ConversationInputMutation = ConversationInputCommand extends infer Command
   ? Command extends { generation: string } ? Omit<Command, "generation"> : never
   : never;

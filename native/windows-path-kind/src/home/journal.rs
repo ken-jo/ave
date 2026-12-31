@@ -11,10 +11,15 @@ use super::{
         verify_sessions,
     },
 };
-use crate::{directory::discard_home_entry, windows::*};
+use crate::{
+    directory::{discard_home_entry, rename_home_entry},
+    windows::*,
+};
 use std::io::Read;
 
 pub(super) const NAME: &str = "turn-inflight.json";
+// Only the last journal a new turn met is kept. Nothing folds it back.
+const PREVIOUS: &str = "turn-inflight.previous.json";
 const REFUSED: &str = "Session journal refused";
 pub(super) const MAX_BYTES: i64 = 32 * 1024 * 1024;
 
@@ -92,8 +97,15 @@ fn settle(
         journal_id,
         transcript_id,
     ] = parts;
-    if kind != "journal-retire-v1"
-        || folder_id.is_empty()
+    // Only an ordinary save has to show that it holds the turn. The host names
+    // the exact journal its saved history was folded from, or a new turn meets.
+    let (compare, aside) = match kind {
+        "journal-retire-v1" => (true, false),
+        "journal-folded-v1" => (false, false),
+        "journal-aside-v1" => (false, true),
+        _ => return Err(REFUSED.into()),
+    };
+    if folder_id.is_empty()
         || journal_id.is_empty()
         || transcript_id.is_empty()
         || transcript_id.contains('\n')
@@ -142,23 +154,27 @@ fn settle(
         Ok(())
     };
     verify()?;
-    // Only the journal is a bounded object. Never allocate a copy of the
-    // transcript or retire on a prefix, even for an owned large session.
-    let length = size(transcript.raw()).map_err(Error::system(REFUSED))?;
-    if length <= 0 {
-        return Err(REFUSED.into());
+    if compare {
+        // Only the journal is a bounded object. Never allocate a copy of the
+        // transcript or retire on a prefix, even for an owned large session.
+        let length = size(transcript.raw()).map_err(Error::system(REFUSED))?;
+        if length <= 0 {
+            return Err(REFUSED.into());
+        }
+        let mut input = borrowed_file(&transcript);
+        let mut reader = (&mut *input).take(length as u64);
+        if !decide(&read_journal(&journal)?, &mut reader)
+            || reader.limit() != 0
+            || size(transcript.raw()).map_err(Error::system(REFUSED))? != length
+        {
+            return Err(REFUSED.into());
+        }
+        verify()?;
     }
-    let mut input = borrowed_file(&transcript);
-    let mut reader = (&mut *input).take(length as u64);
-    if !decide(&read_journal(&journal)?, &mut reader)
-        || reader.limit() != 0
-        || size(transcript.raw()).map_err(Error::system(REFUSED))? != length
-    {
-        return Err(REFUSED.into());
-    }
-    verify()?;
-    if !discard_home_entry(&journal) {
-        return Err(REFUSED.into());
-    }
-    Ok(())
+    let settled = if aside {
+        rename_home_entry(&journal, &folder.handle, &ascii(PREVIOUS), true).is_ok()
+    } else {
+        discard_home_entry(&journal)
+    };
+    settled.then_some(()).ok_or_else(|| REFUSED.into())
 }

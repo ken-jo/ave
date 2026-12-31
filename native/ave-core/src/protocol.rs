@@ -176,14 +176,22 @@ fn parse(buf: &[u8]) -> io::Result<Frame<'_>> {
     Ok(frame)
 }
 
-fn send(out: &mut impl Write, value: Value) -> io::Result<()> {
-    let mut text = serde_json::to_string(&value)?;
+fn encoded(value: &Value) -> io::Result<String> {
+    let mut text = serde_json::to_string(value)?;
     // Match the TS encoder, including ids containing escaped separators.
     if text.contains(['\u{2028}', '\u{2029}']) {
         text = text
             .replace('\u{2028}', "\\u2028")
             .replace('\u{2029}', "\\u2029");
     }
+    Ok(text)
+}
+
+pub(crate) fn send(out: &mut impl Write, value: Value) -> io::Result<()> {
+    send_text(out, &encoded(&value)?)
+}
+
+fn send_text(out: &mut impl Write, text: &str) -> io::Result<()> {
     if text.len() > LIMIT {
         return Err(InvalidData.into());
     }
@@ -265,6 +273,7 @@ struct ProfileRequest {
 #[serde(rename_all = "camelCase")]
 enum ProfileOperation {
     Reserve,
+    Resume,
     Confirm,
 }
 
@@ -276,13 +285,29 @@ struct PolicyRequest {
     deadline_ms: u64,
 }
 
-pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io::Result<()> {
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchRequest {
+    request: String,
+    deadline_ms: u64,
+}
+
+pub fn serve(input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io::Result<()> {
+    let receipt = serve_client(input, &mut out, key, || true)?;
+    send(&mut out, receipt)
+}
+
+pub(crate) fn serve_client(
+    mut input: impl BufRead,
+    mut out: impl Write,
+    key: [u8; 32],
+    live: impl Fn() -> bool,
+) -> io::Result<Value> {
     let mut buf = Vec::new();
     read(&mut input, &mut buf)?;
     let init = initialize(parse(&buf)?, key, &mut out)?;
     let epoch = init.epoch;
-    #[cfg(windows)]
-    let mut config = crate::windows_configuration::Configuration::default();
     #[cfg(windows)]
     let units = init
         .windows_configuration_root
@@ -300,6 +325,12 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
     let mut profile: Option<crate::windows_profile::Owner<'_>> = None;
     #[cfg(windows)]
     let mut attached = false;
+    // Drop the pending transaction (and join its actor) before releasing
+    // this client's exclusive reservation, even on a broken transport.
+    #[cfg(windows)]
+    let mut config = crate::windows_configuration::Configuration::default();
+    #[cfg(windows)]
+    let mut index = crate::session_search::IndexWriter::default();
     buf.fill(0);
     read(&mut input, &mut buf)?;
     let frame = parse(&buf)?;
@@ -329,6 +360,9 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
         }
         read(&mut input, &mut buf)?;
         let frame = parse(&buf)?;
+        if !live() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         #[cfg(windows)]
         if frame.method == "core/windowsQuery" {
             let result = windows_query(frame.params.get())?;
@@ -349,8 +383,9 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
                 return Err(InvalidData.into());
             }
             let status = match request.operation {
-                ProfileOperation::Reserve if profile.is_none() => {
-                    profile = crate::windows_profile::Owner::acquire(root, &units);
+                ProfileOperation::Reserve | ProfileOperation::Resume if profile.is_none() => {
+                    let resume = matches!(request.operation, ProfileOperation::Resume);
+                    profile = crate::windows_profile::Owner::acquire(root, &units, resume);
                     if profile.is_some() {
                         "reserved"
                     } else {
@@ -369,6 +404,55 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
                 &mut out,
                 json!({"jsonrpc":"2.0","id":frame.id,"result":{"status":status}}),
             )?;
+            continue;
+        }
+        #[cfg(windows)]
+        if matches!(
+            frame.method.as_str(),
+            "core/windowsSessionSearch" | "core/windowsSessionIndex"
+        ) {
+            let write = frame.method == "core/windowsSessionIndex";
+            let max_input = if write { 3 * 1024 * 1024 } else { 65536 };
+            use std::os::windows::ffi::OsStringExt;
+            let search: SearchRequest = object(frame.params.get())?;
+            let owner = profile
+                .as_ref()
+                .filter(|p| attached && p.valid())
+                .ok_or(InvalidData)?;
+            if !(1..=0x7fff_ffff).contains(&search.deadline_ms)
+                || !(1..=max_input).contains(&search.request.len())
+            {
+                return Err(InvalidData.into());
+            }
+            let home = std::path::PathBuf::from(std::ffi::OsString::from_wide(&units));
+            if write {
+                if !live() || !owner.valid() {
+                    return Err(InvalidData.into());
+                }
+                let response = index.handle(&home, &search.request, || live() && owner.valid());
+                if !live() || !owner.valid() || !(1..=64).contains(&response.len()) {
+                    return Err(InvalidData.into());
+                }
+                send(
+                    &mut out,
+                    json!({"jsonrpc":"2.0","id":frame.id,"result":{"response":response}}),
+                )?;
+                continue;
+            }
+            let response = crate::session_search::query(&home, &search.request)
+                .filter(|s| !s.is_empty() && s.len() <= 6 * 1024 * 1024)
+                .unwrap_or_else(|| "null".to_owned());
+            if !live() || !owner.valid() {
+                return Err(InvalidData.into());
+            }
+            let mut reply = json!({"jsonrpc":"2.0","id":frame.id,"result":{"response":response}});
+            let text = encoded(&reply)?;
+            if text.len() <= LIMIT {
+                send_text(&mut out, &text)?;
+            } else {
+                reply["result"]["response"] = json!("null");
+                send(&mut out, reply)?;
+            }
             continue;
         }
         #[cfg(windows)]
@@ -418,12 +502,11 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
             "core/shutdown" => {
                 #[cfg(windows)]
                 config.cancel()?;
-                return send(
-                    &mut out,
-                    json!({
-                        "jsonrpc":"2.0", "id":frame.id, "result":{"receipt":{"stopped":true}}
-                    }),
-                );
+                // Return to the transport first. The profile and its writer
+                // must be released before the host sees completion.
+                return Ok(json!({
+                    "jsonrpc":"2.0", "id":frame.id, "result":{"receipt":{"stopped":true}}
+                }));
             }
             _ => return Err(InvalidData.into()),
         }
