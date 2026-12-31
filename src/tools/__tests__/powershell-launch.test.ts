@@ -220,7 +220,7 @@ describe("controlled shell startup", () => {
     let listener: InvocationProxyListener | undefined;
     const server = createServer((_request, response) => { direct += 1; response.end("reached"); });
     const relay = createServer((request, response) => { relayed.push(`${request.method} ${request.url}`); if (request.url?.endsWith("/allowed")) response.end("relay carried it"); else response.writeHead(403, { "Content-Length": 18 }).end("relay refusal text"); });
-    relay.on("connect", (request, socket) => { relayed.push(`CONNECT ${request.url}`); socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 18\r\n\r\nrelay refusal text"); });
+    relay.on("connect", (request, socket) => { socket.on("error", () => { /* the shell may reset the refused tunnel */ }); relayed.push(`CONNECT ${request.url}`); socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 18\r\n\r\nrelay refusal text"); });
     try {
       const [port, relayPort] = await Promise.all([server, relay].map(async (listener) => {
         await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
