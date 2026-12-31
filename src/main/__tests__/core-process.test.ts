@@ -7,7 +7,7 @@ import { CoreProcess } from "../core-process.js";
 import { WindowsQueryCore } from "../windows-paths/query-core.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
-function fixture(windowsQuery = false) {
+function fixture(windowsQuery = false, profile = false) {
   const children: {
     owner: PassThrough;
     stdout: PassThrough;
@@ -35,10 +35,14 @@ function fixture(windowsQuery = false) {
         peer.nonce = params.nonce;
         send({ id, result: {
           protocolVersion: params.protocolVersion, coreVersion: "test",
-          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1 }, instanceLock: "refused:not-requested",
+          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile }, instanceLock: "refused:not-requested",
         } });
       } else if (method === "initialized") {
         send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !windowsQuery || children.length > 1 } } });
+      } else if (method === "core/windowsProfile") {
+        send({ id, result: { status: params.operation === "reserve" ? "reserved" : "held" } });
+      } else if (method === "core/windowsPolicy") {
+        send({ id, result: { decision: "reviewer-allow" } });
       } else if (method === "core/shutdown") {
         send({ id, result: { receipt: { stopped: true } } });
         queueMicrotask(() => exit(0));
@@ -46,11 +50,27 @@ function fixture(windowsQuery = false) {
       // Leave pings and queries pending to verify that the next process never receives them.
     });
     return Object.assign(child, { stdin, stdout, stdio: [stdin, stdout, null, owner], kill }) as unknown as ChildProcess;
-  });
+  }, profile ? "43003a005c006100" : undefined);
   return { core, children };
 }
 
 describe("private core lifetime", () => {
+  it("never re-elects a dead profile owner or forwards a decision into the next epoch", async () => {
+    const { core, children } = fixture(true, true);
+    await core.start();
+    await expect(core.windowsPolicy(1, "{}")).rejects.toThrow("Policy owner changed");
+    await core.windowsProfile(1, "reserve");
+    await core.windowsProfile(1, "confirm");
+    await expect(core.windowsPolicy(1, "{}")).resolves.toBe("reviewer-allow");
+    await expect(core.windowsPolicy(1, "a".repeat(513))).rejects.toThrow("Invalid policy evidence");
+    children[0].exit(1);
+    await setImmediate();
+    expect(core.state).toBe("failed");
+    expect(children).toHaveLength(1);
+    await expect(core.windowsPolicy(1, "{}")).rejects.toThrow("Policy owner changed");
+    await core.shutdown();
+  });
+
   it("refuses the per-job image once the owner is retired", async () => {
     const owner = new WindowsQueryCore(process.execPath, "digest", "C:\\test");
     expect(owner.jobImage()).toEqual({ binary: process.execPath, digest: "digest" });

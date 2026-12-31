@@ -1,0 +1,119 @@
+//! The profile uses a permanently empty rollback-mode database as a mutex.
+//! No user SQL, paths or SQLite extensions are accepted by the private RPC.
+use ave_windows_effects::ProfilePin;
+use std::ffi::{CString, c_char, c_int, c_void};
+
+type Db = *mut c_void;
+#[link(name = "winsqlite3")]
+unsafe extern "C" {
+    fn sqlite3_open_v2(
+        filename: *const c_char,
+        db: *mut Db,
+        flags: c_int,
+        vfs: *const c_char,
+    ) -> c_int;
+    fn sqlite3_exec(
+        db: Db,
+        sql: *const c_char,
+        cb: *const c_void,
+        data: *mut c_void,
+        error: *mut *mut c_char,
+    ) -> c_int;
+    fn sqlite3_get_autocommit(db: Db) -> c_int;
+    fn sqlite3_close(db: Db) -> c_int;
+}
+
+struct Connection(Db);
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // No statement escapes sqlite3_exec. Closing rolls back the reservation.
+            unsafe {
+                sqlite3_close(self.0);
+            }
+        }
+    }
+}
+
+pub(crate) struct Owner<'a> {
+    connection: Connection,
+    pin: ProfilePin<'a>,
+}
+
+impl<'a> Owner<'a> {
+    pub(crate) fn acquire(root: &str, units: &'a [u16]) -> Option<Self> {
+        let pin = ProfilePin::acquire(root, units)?;
+        let name = CString::new(format!(
+            r"{}\host-runtime\instance.sqlite",
+            String::from_utf16(units).ok()?
+        ))
+        .ok()?;
+        let connection = Connection::transaction(&name, RESERVE)?;
+        let owner = Self { connection, pin };
+        owner.valid().then_some(owner)
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.pin.valid() && unsafe { sqlite3_get_autocommit(self.connection.0) } == 0
+    }
+}
+
+// Reject any live legacy writer or survivor read guard. Then reserve
+// the sole writer slot while allowing the host to attach its reader.
+const RESERVE: &std::ffi::CStr = c"BEGIN EXCLUSIVE;ROLLBACK;BEGIN IMMEDIATE";
+
+impl Connection {
+    fn transaction(name: &std::ffi::CStr, sql: &std::ffi::CStr) -> Option<Self> {
+        let mut connection = Connection(std::ptr::null_mut());
+        // READWRITE | PRIVATECACHE. Only the boot host can create this file.
+        if unsafe { sqlite3_open_v2(name.as_ptr(), &mut connection.0, 0x40002, std::ptr::null()) }
+            != 0
+        {
+            return None;
+        }
+        if unsafe {
+            sqlite3_exec(
+                connection.0,
+                sql.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } != 0
+        {
+            return None;
+        }
+        Some(connection)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_survivor_read_guard_blocks_old_and_new_writers_until_host_exit() {
+        let file =
+            std::env::temp_dir().join(format!("ave-profile-lock-{}.sqlite", std::process::id()));
+        std::fs::File::create_new(&file).unwrap();
+        let path = CString::new(file.to_str().unwrap()).unwrap();
+        let reserve = || Connection::transaction(&path, RESERVE);
+        let legacy = || Connection::transaction(&path, c"BEGIN EXCLUSIVE");
+        let old = legacy().unwrap();
+        assert!(reserve().is_none());
+        drop(old);
+        let owner = reserve().unwrap();
+        let reader =
+            Connection::transaction(&path, c"BEGIN; SELECT count(*) FROM sqlite_schema").unwrap();
+        assert!(legacy().is_none());
+        assert!(reserve().is_none());
+        drop(owner);
+        assert!(legacy().is_none());
+        assert!(reserve().is_none());
+        drop(reader);
+        drop(reserve().unwrap());
+        drop(legacy().unwrap());
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
+        std::fs::remove_file(file).unwrap();
+    }
+}

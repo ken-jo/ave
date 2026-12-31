@@ -17,13 +17,14 @@ const launch = {
   },
 } as const;
 
-function pair(options: { windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
+function pair(options: { profile?: boolean; windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
   const [a, b] = LoopbackTransport.pair();
   const session = new CoreSession(a);
   const peer = new CoreFrameChannel(b, "core");
   const requests: CoreRequestId[] = [];
   const queries: unknown[] = [];
   const capabilities: Record<string, boolean> = { lifecycle: true };
+  if (options.profile) capabilities.windowsProfile = true;
   if (options.windowsQuery) capabilities.windowsQuery = true;
   if (options.windowsConfiguration) capabilities.windowsConfiguration = true;
   peer.onFrame(message => {
@@ -41,6 +42,8 @@ function pair(options: { windowsConfiguration?: boolean; windowsQuery?: boolean;
           capabilities, instanceLock: "refused:not-requested",
         }));
         break;
+      case "core/windowsProfile":
+      case "core/windowsPolicy":
       case "core/windowsConfiguration":
       case "core/windowsQuery":
         queries.push(frame.params);
@@ -79,6 +82,26 @@ describe("Windows configuration ownership", () => {
       await expect(session.start({ ...launch, windowsConfigurationRoot: root })).rejects.toMatchObject({ code: "frame-malformed" });
     }
     expect(send).not.toHaveBeenCalled();
+    session.close();
+  });
+
+  it("requires the separate profile capability and precise lock receipts", async () => {
+    const legacy = pair({ windowsConfiguration: true });
+    await legacy.session.start(configured);
+    await expect(legacy.session.windowsProfile("reserve", 500)).rejects.toMatchObject({ code: "channel-closed" });
+    expect(legacy.requests).toEqual([]);
+    await legacy.session.shutdown(500);
+
+    const { session, peer, requests } = pair({ windowsConfiguration: true, profile: true });
+    await session.start(configured);
+    const first = session.windowsProfile("reserve", 1000);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[0], result: { status: "refused" } });
+    await expect(first).rejects.toThrow("Profile lock refused");
+    const pending = session.windowsProfile("confirm", 1000);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[1], result: { status: "reserved" } });
+    await expect(pending).rejects.toMatchObject({ code: "frame-malformed" });
     session.close();
   });
 

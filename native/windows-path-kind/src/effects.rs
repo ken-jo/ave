@@ -18,4 +18,5 @@ mod windows;
 
 pub use home::boot::recover_configuration_marker;
 pub use home::configuration::commit_configuration;
+pub use home::profile::ProfilePin;
 pub use home::replace::replace_configuration;

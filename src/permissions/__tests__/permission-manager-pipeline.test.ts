@@ -21,6 +21,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
+import * as queryService from "../../main/windows-paths/query-core.js";
 import { admitWindowsLookupPaths } from "../admitted-obligation.js";
 import { ProjectRuleScopes } from "../rules/rule-scopes.js";
 import { gitBashExecutableCurrent, resolveGitBashExecutable } from "../rules/git-bash-executable.js";
@@ -216,6 +217,60 @@ describe("permission manager pipeline integration", () => {
   function pauseSession(sessionId: string): void {
     for (let index = 0; index < 3; index += 1) manager.getJudgeBreaker().record(sessionId, "ask", `block-${index}`);
   }
+
+  it.each(["allow", "owner-lost", "invalid", "mode", "pause", "cancel", "replaced"] as const)(
+    "consumes one issued review, never replaying the selected owner (%s)", async (scenario) => {
+      manager.setMode("auto");
+      const sessionId = "private-session";
+      const pending = manager.checkDetailed("private-tool", "builtin", "network", undefined, { sessionId });
+      const review: ReviewerDispatchResult = { verdict: { level: "medium", reason: "private-reason" }, outcome: "fresh",
+        cacheReason: "miss-not-found", judge: { judged: false, skip: "judge-off" } };
+      const owner = new queryService.WindowsQueryCore("unused", "");
+      const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
+      onTestFinished(() => { selected.mockRestore(); });
+      const controller = new AbortController();
+      const decide = vi.spyOn(owner, "decidePolicy").mockImplementation(async () => {
+        if (scenario === "owner-lost") throw new Error("unavailable");
+        if (scenario === "invalid") return "unrecognized";
+        return "reviewer-allow";
+      });
+      const inFlight = manager.resolveReviewedPermission(pending, review, { signal: controller.signal });
+      expect(() => manager.resolveReviewedPermission(pending, review, {})).toThrow();
+      if (scenario === "mode") manager.setMode("strict");
+      if (scenario === "pause") pauseSession(sessionId);
+      if (scenario === "cancel") controller.abort();
+      if (scenario === "replaced") selected.mockReturnValue(undefined);
+      const result = await inFlight;
+      expect(decide).toHaveBeenCalledTimes(1);
+      const call = decide.mock.calls[0];
+      if (!call) throw new Error("Missing policy evidence");
+      const [evidence] = call;
+      expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(512);
+      expect(evidence).not.toContain("private-");
+      expect(JSON.parse(evidence)).toMatchObject({ risk: "medium", surface: "none", admissionDenied: false, success: true });
+      if (scenario === "allow") {
+        expect(result).toMatchObject({ decision: "allow", reasonCode: "reviewer-allow", reviewer: { outcome: "fresh" } });
+      } else {
+        expect(result).toMatchObject({ decision: "deny", reasonCode: scenario === "invalid" || scenario === "owner-lost" ? "policy-unavailable" : "policy-changed" });
+        expect(manager.recheckPermission(result).decision).toBe("deny");
+      }
+    });
+
+  it("does not authorize synchronous review completion or forged review markers when the core owns policy", () => {
+    const owner = new queryService.WindowsQueryCore("unused", "");
+    const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
+    onTestFinished(() => { selected.mockRestore(); });
+    const decide = vi.spyOn(owner, "decidePolicy");
+    manager.setMode("auto");
+    const review: ReviewerDispatchResult = { verdict: { level: "low", reason: "ok" }, outcome: "fresh",
+      cacheReason: "miss-not-found", judge: { judged: false, skip: "judge-off" } };
+    const pending = manager.checkDetailed("probe", "builtin", "network");
+    expect(() => manager.resolveReviewedPermission(pending, review)).toThrow(JudgeContractError);
+    const allowed = manager.checkDetailed("probe", "builtin", "read");
+    allowed.reviewer = { route: "foreground-auto" };
+    expect(() => manager.resolveReviewedPermission(allowed, review, {})).toThrow(JudgeContractError);
+    expect(decide).not.toHaveBeenCalled();
+  });
 
   it("keeps ordinary reads allowed during a reviewer pause and clears pause evidence for a new turn", () => {
     const sessionId = "late-pause";

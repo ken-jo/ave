@@ -25,6 +25,7 @@ export class CoreProcess {
   #epoch = 0;
   #active?: Instance;
   #shutdown?: Promise<void>;
+  #profileBound = false;
 
   constructor(
     private readonly executable: string,
@@ -112,7 +113,7 @@ export class CoreProcess {
         const now = performance.now();
         while (this.#restarts.length && now - this.#restarts[0] >= 300_000) this.#restarts.shift();
         const recoverable = reason?.code === "timeout" || (code !== 0 && reason?.code === "peer-lost");
-        if (!recoverable || this.#restarts.length >= 3) {
+        if (this.#profileBound || !recoverable || this.#restarts.length >= 3) {
           this.#state = "failed";
           return;
         }
@@ -141,6 +142,22 @@ export class CoreProcess {
       return Promise.reject(new CoreProtocolError("channel-closed", "Core is not ready"));
     }
     return this.#active.session.windowsQuery(operation, drive, deadlineMs);
+  }
+
+  async windowsProfile(epoch: number, operation: "reserve" | "confirm"): Promise<void> {
+    if (!this.windowsConfigurationRoot || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+      throw new CoreProtocolError("channel-closed", "Profile owner changed");
+    }
+    // From this point a dead owner cannot be restarted as a fresh writer.
+    this.#profileBound = true;
+    await this.#active.session.windowsProfile(operation, this.deadlineMs);
+  }
+
+  async windowsPolicy(epoch: number, evidence: string): Promise<string> {
+    if (!this.#profileBound || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+      throw new CoreProtocolError("channel-closed", "Policy owner changed");
+    }
+    return this.#active.session.windowsPolicy(evidence, this.deadlineMs);
   }
 
   windowsConfiguration(epoch: number, params: CoreWindowsConfigurationParams): Promise<CoreWindowsConfigurationResult> {

@@ -1,5 +1,6 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
+import { bindWindowsSessionWrite } from "../shared/ave-home-configuration-access.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -13,7 +14,7 @@ import { removeTurnInflightRecord, turnInflightPath, writeTurnInflightRecord, ty
 import {
   SessionRepository, liveTurnJournals, statPathIfPresent,
   normalizeSessionKind, normalizeSessionMetadata, sessionMetadataInProject, MAX_PROJECT_ROOT_CHARS,
-  type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata,
+  type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
 } from "./session-repository.js";
 
 const log = createLogger("memory");
@@ -134,9 +135,14 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }
 
-  protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal"): Promise<void> {
+  protected override bindTranscriptReplacement(sessionId: string, targetPath: string, archiveNumber?: number): TranscriptReplacement {
+    const local = super.bindTranscriptReplacement(sessionId, targetPath, archiveNumber);
+    return bindWindowsSessionWrite(this.aveDir, sessionId, targetPath, () => this.assertSessionWritable(sessionId), local.replace, archiveNumber) ?? local;
+  }
+
+  protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number): Promise<void> {
     await this.mutateSessionSearchSource(sessionId, () =>
-      this.commitSessionLocked(sessionId, targetPath, messages, schedules), hint, messages);
+      this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber), hint, messages);
   }
 
   protected override mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, hint?: "before-journal", messages?: unknown[]): Promise<void> {

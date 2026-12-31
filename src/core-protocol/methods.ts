@@ -14,6 +14,10 @@ export interface MainToCoreRequests {
   "core/ping": { params: M.CorePingParams; result: null };
   /** Reads one Windows OS fact after the core advertises windowsQuery for this epoch. */
   "core/windowsQuery": { params: M.CoreWindowsQueryParams; result: M.CoreWindowsQueryResult };
+  /** Reserves the profile writer and confirms the host's lifetime read guard. */
+  "core/windowsProfile": { params: M.CoreRequestParams & { readonly operation: "reserve" | "confirm" }; result: { readonly status: "reserved" | "held" | "refused" } };
+  /** Resolves a reviewed request using the current profile owner. */
+  "core/windowsPolicy": { params: M.CoreRequestParams & { readonly evidence: string }; result: { readonly decision: string } };
   /** Prepares, authorizes, cancels or migrates configuration on a core advertising windowsConfiguration. */
   "core/windowsConfiguration": { params: M.CoreWindowsConfigurationParams; result: M.CoreWindowsConfigurationResult };
   /** Runs the core's teardown and answers with its receipt before the core exits. */
@@ -221,6 +225,8 @@ const MAIN_TO_CORE_REQUESTS = {
   initialize: true,
   "core/ping": true,
   "core/windowsQuery": true,
+  "core/windowsProfile": true,
+  "core/windowsPolicy": true,
   "core/windowsConfiguration": true,
   "core/shutdown": true,
   "thread/list": true,

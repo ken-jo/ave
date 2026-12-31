@@ -28,10 +28,13 @@ type AssistantEntry = Extract<ChatEntry, { kind: "assistant" }>;
  * Tail-anchored on the exact known catalog values: prose that merely mentions
  * the marker mid-sentence is left alone.
  */
-const LEGACY_INTERRUPT_TAIL = /(?:\n*\s*)(?:\[Interrupted\]|\[중단됨\]|\[中断\]|\[Interrompu\]|\[Interrumpido\]|\[Unterbrochen\])\s*$/;
+const LEGACY_INTERRUPT_TAIL = /\[(?:Interrupted|중단됨|中断|Interrompu|Interrumpido|Unterbrochen)\]\s*$/;
 function splitLegacyInterruptTail(text: string): { text: string; hadMarker: boolean } {
-  const stripped = text.replace(LEGACY_INTERRUPT_TAIL, "");
-  return { text: stripped, hadMarker: stripped !== text };
+  // Trimming only on a match avoids retrying whitespace runs from every possible offset.
+  const marker = LEGACY_INTERRUPT_TAIL.exec(text);
+  return marker
+    ? { text: text.slice(0, marker.index).trimEnd(), hadMarker: true }
+    : { text, hadMarker: false };
 }
 
 /** Safe overrides plus a fenced-code header (language + copy). */
@@ -44,6 +47,8 @@ const LONG_ANSWER_CHARS = 4_096;
 const STREAM_FRAME_MS = 64;
 // Bound the number of separate Markdown processors for heading-heavy answers.
 const MIN_SECTION_CHARS = 1_024;
+// Before frame batching starts, every delta reparses the open prose section.
+const EARLY_PROSE_CHARS = 256;
 
 function useAnswerFrame(text: string, streaming: boolean): string {
   const batch = streaming && text.length >= LONG_ANSWER_CHARS;
@@ -223,7 +228,7 @@ function AnswerMarkdown({ text, streaming, components }: { text: string; streami
       {section}
     </Markdown>
   );
-  if (shown.length < (streaming ? MIN_SECTION_CHARS : LONG_ANSWER_CHARS)) return render(shown);
+  if (shown.length < (streaming ? EARLY_PROSE_CHARS : LONG_ANSWER_CHARS)) return render(shown);
   const starts = shown.length >= LONG_ANSWER_CHARS ? answerSectionStarts(shown) : [0];
   if (streaming && starts.length === 1) {
     // Only a contiguous prefix of single-line prose can be reused. A blank line closes
@@ -231,7 +236,10 @@ function AnswerMarkdown({ text, streaming, components }: { text: string; streami
     // leave that entire suffix to one parser. The next letter guarantees a visible block.
     const paragraph = /\p{L}[^<\r\n[]*\n\n(?=\p{L})/uy;
     while (paragraph.test(shown)) {
-      if (paragraph.lastIndex - starts[starts.length - 1] >= MIN_SECTION_CHARS) starts.push(paragraph.lastIndex);
+      // Base the size on the section offset so crossing the batching threshold keeps prior keys stable.
+      const start = starts[starts.length - 1];
+      const size = start < LONG_ANSWER_CHARS ? EARLY_PROSE_CHARS : MIN_SECTION_CHARS;
+      if (paragraph.lastIndex - start >= size) starts.push(paragraph.lastIndex);
     }
   }
   if (starts.length === 1) return render(shown);

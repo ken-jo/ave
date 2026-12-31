@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { win32 } from "node:path";
-import { windowsQueryCore } from "../main/windows-paths/query-core.js";
+import { windowsQueryCore, type WindowsQueryCore } from "../main/windows-paths/query-core.js";
 import { withWindowsPathKindHelperAsync } from "../main/windows-paths/path-kind-launcher.js";
 import { AVE_HOME_CONFIGURATION_DIRECTORY } from "./ave-home-configuration-marker.js";
 
@@ -189,6 +189,33 @@ async function exchange(pipe: ReplacementPipe, input: WindowsConfigurationRename
   }
 }
 
+function grantRename(claim: Int32Array, deadline: number, signal: AbortSignal, assertCurrent?: () => void): void {
+  assertCurrent?.();
+  signal.throwIfAborted();
+  if (!(performance.now() < deadline) || Atomics.compareExchange(claim, 0, 0, 1) !== 0) refused();
+}
+
+/** A core-owned stage may be created only after a fresh check in the queue.
+ * Recheck the same grant at publication, then accept only a matching receipt. */
+export async function commitWindowsCoreReplacement(owner: WindowsQueryCore, message: string, claim: Int32Array,
+  deadline: number, assertCurrent: () => void, signal: AbortSignal): Promise<void> {
+  let active = true;
+  const beforePrepare = () => {
+    if (!active) refused();
+    assertCurrent();
+    signal.throwIfAborted();
+    if (!(performance.now() < deadline) || Atomics.load(claim, 0) !== 0) refused();
+  };
+  try {
+    beforePrepare();
+    const result = await owner.replaceConfiguration(message, () => {
+      if (!active) refused();
+      grantRename(claim, deadline, signal, assertCurrent);
+    }, signal, deadline, beforePrepare);
+    settleRename(claim, result);
+  } finally { active = false; }
+}
+
 /** The child holds the no-follow chain, marker and exclusive stage. It can only
  * rename the verified handle after the owner grants this one exchange. */
 export async function commitConfigurationRename(input: WindowsConfigurationRename, assertCurrent?: () => void,
@@ -196,33 +223,12 @@ export async function commitConfigurationRename(input: WindowsConfigurationRenam
   const { claim, deadline } = input;
   if (Atomics.load(claim, 0) !== 0 || !(performance.now() < deadline)) refused();
   const message = replacementMessage(input);
-  const grant = () => {
-    assertCurrent?.();
-    signal.throwIfAborted();
-    if (!(performance.now() < deadline) || Atomics.compareExchange(claim, 0, 0, 1) !== 0) refused();
-  };
   const owner = windowsQueryCore();
   if (owner) {
-    // The private inspection supplies the bound desktop lock, seal and approval
-    // checks. Only this request can grant the held stage in the current epoch.
     if (!assertCurrent) refused();
-    let active = true;
-    const beforePrepare = () => {
-      if (!active) refused();
-      assertCurrent();
-      signal.throwIfAborted();
-      if (!(performance.now() < deadline) || Atomics.load(claim, 0) !== 0) refused();
-    };
-    try {
-      beforePrepare();
-      const result = await owner.replaceConfiguration(message, () => {
-        if (!active) refused();
-        grant();
-      }, signal, deadline, beforePrepare);
-      settleRename(claim, result);
-    } finally { active = false; }
-    return;
+    return commitWindowsCoreReplacement(owner, message, claim, deadline, assertCurrent, signal);
   }
+  const grant = () => grantRename(claim, deadline, signal, assertCurrent);
   if (input.nativePermissions) refused();
   const frame = replacementFrame(message);
   const generation = retirement;

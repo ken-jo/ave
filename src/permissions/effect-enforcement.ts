@@ -580,7 +580,7 @@ export async function gateMutatingEffect(params: {
       trustOrigin: "plugin-emitted", approvalCacheKey: key, pluginId: params.pluginId,
       ...(ctx.sessionId === undefined ? {} : { sessionId: ctx.sessionId }),
     }, undefined, { lane: permission.reviewer.route, ...(abortSignal ? { abortSignal } : {}) });
-    permission = manager.resolveReviewedPermission(permission, review);
+    permission = await manager.resolveReviewedPermission(permission, review, { signal: abortSignal });
   }
   abortSignal?.throwIfAborted();
   if (permission.decision === "allow") {

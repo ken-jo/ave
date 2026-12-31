@@ -87,6 +87,7 @@ export class CoreSession {
   #waitingReady?: number;
   #windowsQuery = false;
   #windowsConfiguration = false;
+  #windowsProfile = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
     this.#channel = new CoreFrameChannel(transport, "main");
@@ -173,6 +174,7 @@ export class CoreSession {
         }
         this.#windowsQuery = result.capabilities.windowsQuery === true;
         this.#windowsConfiguration = configuration === true;
+        this.#windowsProfile = this.#windowsConfiguration && result.capabilities.windowsProfile === true;
         return result.coreVersion;
       });
       const lifecycleOnly = !this.#windowsQuery && !this.#windowsConfiguration;
@@ -216,6 +218,32 @@ export class CoreSession {
     // An OS error belongs to this request. Only a malformed reply poisons the channel.
     if (result === undefined) throw new CoreProtocolError("core-internal", "Windows query failed");
     return result;
+  }
+
+  async windowsProfile(operation: "reserve" | "confirm", deadlineMs: number): Promise<void> {
+    if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Profile owner unavailable");
+    const id = this.#nextId++;
+    const status = await this.#exchange(id, coreRequest("main", id, "core/windowsProfile", { operation, deadlineMs }), deadlineMs, reply => {
+      const result = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(result) && Object.keys(result).length === 1 &&
+        (result.status === "refused" || result.status === (operation === "reserve" ? "reserved" : "held"))) return result.status;
+      throw new CoreProtocolError("frame-malformed", "Invalid profile lock reply");
+    });
+    if (status === "refused") throw new CoreProtocolError("core-internal", "Profile lock refused");
+  }
+
+  async windowsPolicy(evidence: string, deadlineMs: number): Promise<string> {
+    if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Policy owner unavailable");
+    if (typeof evidence !== "string" || !evidence || evidence.length > 512 || new TextEncoder().encode(evidence).length > 512) {
+      throw new CoreProtocolError("frame-malformed", "Invalid policy evidence");
+    }
+    const id = this.#nextId++;
+    return this.#exchange(id, coreRequest("main", id, "core/windowsPolicy", { evidence, deadlineMs }), deadlineMs, reply => {
+      const result = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(result) && Object.keys(result).length === 1 && typeof result.decision === "string" &&
+        /^[a-z][a-z0-9-]{0,63}$/u.test(result.decision)) return result.decision;
+      throw new CoreProtocolError("frame-malformed", "Invalid policy result");
+    });
   }
 
   async windowsConfiguration(request: CoreWindowsConfigurationParams): Promise<CoreWindowsConfigurationResult> {

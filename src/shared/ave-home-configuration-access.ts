@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
+import { isValidSessionId } from "./session-id.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { windowsQueryCore } from "../main/windows-paths/query-core.js";
-import { fitsNativePermissionsWrite, type WindowsConfigurationReplacement } from "./ave-home-configuration-rename.js";
+import { commitWindowsCoreReplacement, fitsNativePermissionsWrite, type WindowsConfigurationReplacement } from "./ave-home-configuration-rename.js";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { acquireWindowsHomeRoot, acquireWindowsPinnedDirectory, strictHomeDacl } from "./windows-home-effect.js";
@@ -15,7 +17,7 @@ import {
   assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, aveHomeRefusalReason, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_TRUST_MANIFEST,
   AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError, configurationHomeForFile,
   getWindowsConfigurationWriteSeal, isAveHomeConfigurationAuthorityAbsent, isAveHomeConfigurationRefused,
-  resolveRefusedConfigurationForWrite, revokeWindowsConfigurationRenames, trackWindowsConfigurationRename, verifyAveHomeConfiguration,
+  resolveRefusedConfigurationForWrite, revokeWindowsConfigurationRenames, runAveHomeAuthorityEffect, trackWindowsConfigurationRename, verifyAveHomeConfiguration,
 } from "./ave-home.js";
 import { assertBoundAtomicWrite, guardAtomicWriteAsync, guardAtomicWritePhase, isCommittedAtomicWriteError, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, writeUtf8FileAtomicWithOwnedRename } from "../lib/atomic-file.js";
 import { isTransientFsLockError, retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
@@ -190,6 +192,79 @@ function regularIdentity(path: string): string | null {
   return `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
 }
 
+/** Capture identities under the transcript lock before reading schedules or
+ * preparing artifacts. A different document must never inherit this grant. */
+export function bindWindowsSessionWrite(home: string, sessionId: string, targetPath: string,
+  assertWritable: () => void, writeOversize: (lines: string) => Promise<void>, archiveNumber?: number) {
+  const core = windowsQueryCore();
+  if (!core) return;
+  const seal = getWindowsConfigurationWriteSeal();
+  const primary = aveHome();
+  if (home.toLowerCase() !== primary.toLowerCase() && home.toLowerCase() !== seal?.home.toLowerCase()) return;
+  if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary || !isValidSessionId(sessionId)
+    || sessionId.length + ".jsonl".length > 255 || targetPath !== join(home, "sessions", `${sessionId}.jsonl`)) throw new Error("Unverified session destination");
+  const owner = bindOwner();
+  const current = () => {
+    owner();
+    const live = getWindowsConfigurationWriteSeal();
+    if (core !== windowsQueryCore() || !core.ownsProfile || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
+      || live.rootIdentity !== seal.rootIdentity || live.sid !== seal.sid) throw new Error("Session owner changed");
+    assertWritable();
+  };
+  owner();
+  const stamp = () => {
+    const directory = windowsHandleMetadata(dirname(targetPath));
+    if (!directory || (directory.attributes & 0x410) !== 0x10) throw new Error("Unverified sessions directory");
+    const file = windowsHandleMetadata(targetPath, true);
+    if (file ? !file.changeTime || file.nlink !== (archiveNumber === undefined ? 1n : 2n) || (file.attributes & 0x410) !== 0
+      : archiveNumber !== undefined || lstatSync(targetPath, { throwIfNoEntry: false })) throw new Error("Unverified session transcript");
+    let target = file ? `${windowsObjectKey(file)}:${file.changeTime}` : "";
+    // Only archiveAndPublish can bind a verified two-name transcript. Never
+    // infer this exception from link count or a checkpoint found on disk.
+    if (archiveNumber !== undefined) {
+      if (!file || !Number.isSafeInteger(archiveNumber) || archiveNumber < 1) throw new Error("Invalid checkpoint number");
+      const root = join(dirname(targetPath), ".checkpoints");
+      const folder = join(root, sessionId);
+      for (const path of [root, folder]) {
+        const dir = windowsHandleMetadata(path);
+        if (!dir || (dir.attributes & 0x410) !== 0x10) throw new Error("Unverified checkpoint directory");
+      }
+      const copy = windowsHandleMetadata(join(folder, `${archiveNumber}.jsonl`), true);
+      if (copy?.nlink !== 2n || (copy.attributes & 0x410) !== 0 || windowsObjectKey(copy) !== windowsObjectKey(file)
+        || copy.changeTime !== file.changeTime || copy.size !== file.size) throw new Error("Unverified archive pair");
+      target += `@${archiveNumber}`;
+    }
+    return { directory: windowsObjectKey(directory), target };
+  };
+  const expected = stamp();
+  const verifyUnchanged = () => {
+    current();
+    const actual = stamp();
+    if (actual.directory !== expected.directory || actual.target !== expected.target) throw new Error("Session source changed during sync");
+  };
+  const replace = (lines: string) => {
+    const bytes = Buffer.byteLength(lines);
+    // Select once, before submitting anything. Oversize transcripts retain
+    // the established writer and never enter the bounded control channel.
+    if (bytes > 1024 * 1024) {
+      verifyUnchanged();
+      return writeOversize(lines);
+    }
+    current();
+    if (!bytes || !lines.endsWith("\n")) throw new Error("Invalid transcript framing");
+    const message = ["session-v1", seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
+      String(bytes), createHash("sha256").update(lines).digest("base64"), lines].join("\n");
+    // A fresh no-follow chain on each attempt remains pinned across prepare and grant.
+    const attempt = (claim: Int32Array) => runAveHomeAuthorityEffect(home, targetPath, () => guardAtomicWritePhase(targetPath, () => {
+      const timeout = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+      return commitWindowsCoreReplacement(core, message, claim, performance.now() + timeout, current, AbortSignal.timeout(timeout));
+    }));
+    return withBoundAtomicWrite(targetPath, owner, () =>
+      guardAtomicWriteAsync(targetPath, lines, () => withRenameClaim(home, "Session", attempt)));
+  };
+  return { verifyUnchanged, replace };
+}
+
 /** Capture the exact permissions document under its store lock before reading
  * it. The owner must still be current after mutation, staging and native preparation. */
 export function bindWindowsPermissionsWrite(target: string) {
@@ -235,25 +310,30 @@ function commitSealedRename(input: WindowsConfigurationReplacement,
     if (current?.home !== home || current.kind !== kind
       || (current.kind === "sealed" && (current.rootIdentity !== homeIdentity || current.sid !== sid))) throw new AveHomeConfigurationNotOwnerError();
   };
+  return withRenameClaim(home, "Configuration", claim =>
+    withWindowsPathInspection(async () => {
+      const request = guardAtomicWritePhase(target, () =>
+        renameWindowsConfiguration({ ...input, claim, deadline: performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs }));
+      if (!request) throw new Error("Configuration actor unavailable");
+      await request;
+      if (Atomics.load(claim, 0) !== 3) throw new Error("Missing configuration commit");
+    }, { assertCurrent, entry }));
+}
+
+function withRenameClaim(home: string, kind: "Configuration" | "Session", attempt: (claim: Int32Array) => Promise<void>): Promise<void> {
   return retryOnFileLock(async () => {
     const claim = new Int32Array(new SharedArrayBuffer(4));
     const release = trackWindowsConfigurationRename(home, claim);
     try {
-      await withWindowsPathInspection(async () => {
-        const request = guardAtomicWritePhase(target, () =>
-          renameWindowsConfiguration({ ...input, claim, deadline: performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs }));
-        if (!request) throw new Error("Configuration actor unavailable");
-        await request;
-        if (Atomics.load(claim, 0) !== 3) throw new Error("Missing configuration commit");
-      }, { assertCurrent, entry });
+      await attempt(claim);
     } catch (cause) {
       const state = Atomics.compareExchange(claim, 0, 0, 2);
       if (state === 3) return;
-      if (state === 1) throw Object.assign(new Error("Configuration commit unconfirmed", { cause }), { code: "AVE_RENAME_UNCONFIRMED" });
+      if (state === 1) throw Object.assign(new Error(`${kind} commit unconfirmed`, { cause }), { code: "AVE_RENAME_UNCONFIRMED" });
       // Only a failed rename itself may request a lock retry. Preserve authority
       // errors, which callers distinguish from an interrupted transport.
       if (state === 4 || !isTransientFsLockError(cause)) throw cause;
-      throw new Error("Configuration commit was not admitted", { cause });
+      throw new Error(`${kind} commit was not admitted`, { cause });
     } finally { release(); }
   }, SYNC_UI_BLOCKING_ATTEMPTS);
 }

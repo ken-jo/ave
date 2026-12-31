@@ -2,7 +2,7 @@ import { sep, win32 } from "node:path";
 import { expandWindowsEnvRefs, stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { createLogger } from "../lib/logger.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
-import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, decisionMemo, type LocalFilesystemFacts, localFs, withLiveLookups, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, decisionMemo, type LocalFilesystemFacts, localFs, withLiveLookups, withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-paths/path-kind-launcher.js";
 import { admitWindowsReparse, isWindowsPathFactsPathFailure, pinWindowsBootPaths, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
@@ -373,7 +373,9 @@ const INVENTORY_PINS = {};
 async function prepareObligationInventory(requests: readonly ObligationRequest[], signal?: AbortSignal) {
   signal?.throwIfAborted();
   const inventory = new Set<string>();
-  withLocalityDecision(() => {
+  // Read and write floors overlap. Share only their synchronous inventory reads;
+  // neither the native pin nor the final admission inherits these observations.
+  withSharedLookups(() => {
     for (const request of requests) walkObligations(request, inventory);
   });
   const paths = [...inventory];

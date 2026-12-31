@@ -4,10 +4,10 @@
 
 Desktop, `--serve` and `--exec` share the TypeScript `startCore`. The
 Windows development trial uses one private Rust service for OS queries
-and configuration transactions. The same executable has a separate
+and profile transactions. The same executable has a separate
 per-command job role. The renderer cannot select the owner, supply a
-channel or attest its own identity. The host retains the exclusive
-profile lock, policy evaluation, user approvals and session state.
+channel or attest its own identity. The host retains user approvals
+and owns the application state outside the operations listed below.
 
 Use the existing protocol version 2. The typed method table, JSON wire
 rules and 16 MiB frame limit apply on both transports. The native stream
@@ -27,7 +27,7 @@ a transport error. A missing receipt leaves the exit unconfirmed.
 The host supplies the launch function. After a ready process crashes,
 `CoreProcess` waits for the child and
 all pipes to close, then starts a fresh epoch with a new key. It permits
-three restarts within any five-minute window. A startup error, bad handshake,
+three restarts within any five-minute window before profile reservation. A startup error, bad handshake,
 invalid protocol, deliberate shutdown or exhausted restart budget ends the
 attempt. No pending call transfers to the next epoch. Each credential is
 valid for one child only. A fresh connection starts with no pending grant.
@@ -41,7 +41,7 @@ with `AVE_NATIVE_WINDOWS_QUERIES=1` to select the native owner. Omit the
 runtime flag for the control group. A normal build has no pin and the
 packaged app cannot opt in. The experiment has no installer payload.
 
-The first asynchronous OS query or configuration transaction starts
+The first asynchronous OS query or profile reservation starts
 the owner. Concurrent requests share that start. Each launch
 and replacement locks the executable and its ancestors, checks its bytes
 against the bundle and spawns while locked. The private channel negotiates
@@ -55,6 +55,27 @@ back to the one-shot helper. The host still validates the returned directory
 and owns its existing code page cache. Both normal and incomplete shutdown
 await the owner under the application cleanup deadline.
 
+### Profile ownership
+
+The initial handshake grants no profile access. After home admission,
+only a connection with the negotiated Windows profile capability can
+reserve the empty instance database. The service creates a missing directory
+or mutex under the account SID with a private DACL. It pins the home
+chain, directory and database and verifies their access controls.
+Before boot repair, only the mutex may admit the recognized user-owned
+legacy inheritance of system and administrator entries. The service
+locks one byte beyond the database locking page. This serializes
+competing native launches across the gap between the exclusive probe and
+the writer reservation. No schema, journal mode or user data is changed.
+
+A prior exclusive owner or surviving host reader blocks the exclusive
+probe. The service then holds the sole writer reservation. The host opens
+a read-only transaction in rollback mode before confirming the reservation
+in the same epoch. A host reader alone cannot approve a write. It prevents
+both older and newer clients from starting after a service crash until the
+old host exits. Losing a reserved owner is terminal for that connection.
+The host must be restarted to elect another writer.
+
 ### Configuration and permission files
 
 The host binds the resolved Ave home to the private launch. The
@@ -62,8 +83,7 @@ The host binds the resolved Ave home to the private launch. The
 handshake. The path is a scope limit. Authorization also requires the
 live profile lock and the native checks on the open directory chain.
 Before acquiring the lock, the bootstrap verifier keeps its original
-lifetime. The host keeps its SQLite transaction open until process exit.
-A child restart must never release that lock while host writers exist.
+lifetime. Once admitted, both sides must still own their transactions.
 
 For a sealed permissions document up to 1 MiB, the core owns the entire
 stage. It accepts bytes and the prior target identity for the fixed
@@ -77,8 +97,7 @@ uncommitted file. Its presence never authorizes a retry or recovery.
 Settings, policy and larger permissions documents keep host staging.
 The host chooses the path before dispatch. A failed native request never
 switches to host staging. A single serialized slot on the Rust service
-handles replacement. Each
-request carries a fresh transaction ID and stays in its original epoch.
+handles replacement. Each request carries a fresh transaction ID and stays in its original epoch.
 Rust holds the verified parents, marker when required, and exclusive stage
 across the ready reply. The host checks revocation, deadline and its
 one-use claim immediately before sending the grant. The same native
@@ -90,8 +109,28 @@ on the assumption that it failed.
 Post-lock configuration migration, cleanup and missing-marker recovery
 use the same service. Only the recovery verb is accepted from the boot
 protocol. The native helper and service share the transaction code.
-Other profile stores, general filesystem operations, the policy engine
-and session storage remain under their existing owners.
+### Session transcripts
+
+Full replacements of primary profile transcripts up to 1 MiB share the
+same serialized slot. The host binds the directory and previous file
+identity before reading. The service accepts a session identifier, validates
+complete JSON lines, verifies the pinned directory and previous file,
+and stages the original bytes without reserializing them. A file synced
+in place must still match its original identity. The only two-link exception belongs to an
+in-progress history transfer. The host supplies a verified checkpoint number.
+Rust derives the snapshot path under the pinned session directory and checks
+both names against one file identity and change time across the grant.
+The host retains the journal until confirmation. Append, large transcripts, separate profiles,
+indexing, history and journal recovery remain with the repository.
+
+### Policy decisions
+
+For a pending ordinary or user-owned surface review, the service receives
+bounded decision facts and returns a verdict code. The host holds the
+original request, validates mutable inputs again after the reply and issues
+the result only if the same authority still applies. Disconnects and
+invalid verdicts fail closed. Unattended decisions, initial rule collection
+and last-moment execution checks still run locally.
 
 ### Command lifetime
 
