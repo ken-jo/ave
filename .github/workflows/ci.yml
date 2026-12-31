@@ -2212,6 +2212,7 @@ jobs:
           src/plugins/isolation/__tests__/adversarial-escapes.test.ts
           src/tools/__tests__/session-read-shell.test.ts
           src/tools/__tests__/bash-sandbox-home.native.test.ts
+          src/tools/__tests__/command-line-allow.native.test.ts
           src/tools/__tests__/deleted-allowed-folder.native.test.ts
           src/tools/__tests__/shell-native-termination.test.ts
           src/tools/__tests__/host-script-policy.test.ts
@@ -2437,6 +2438,7 @@ jobs:
           src/plugins/isolation/__tests__/adversarial-escapes.test.ts
           src/tools/__tests__/session-read-shell.test.ts
           src/tools/__tests__/bash-sandbox-home.native.test.ts
+          src/tools/__tests__/command-line-allow.native.test.ts
           src/tools/__tests__/deleted-allowed-folder.native.test.ts
           src/tools/__tests__/shell-native-termination.test.ts
           src/tools/__tests__/host-script-policy.test.ts
