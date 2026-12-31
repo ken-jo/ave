@@ -1572,15 +1572,18 @@ export class SessionRepository {
   private owedSearchWrites = 0;
   /** This store wrote the repair marker for owed rows alone, so writing them all may remove it. */
   private ownsRepairMarker = false;
+  /** Boot checks this store's index, so a marker left behind is acted on at the next start. */
+  private bootChecksIndex = false;
   private owedSearchTimer?: NodeJS.Timeout;
 
   /**
    * Save now and write the search row shortly after, so that indexing a long conversation does not hold up its next model
    * request. The repair marker is durable before the save, so an app that ends in between rebuilds the index at its next
    * start; within this run every search, and closing the index, writes the owed rows first.
-   * False, with nothing written, when the marker could not be published.
+   * False, with nothing written, when boot does not check this store or the marker could not be published.
    */
   private async indexAfterModelStart(sessionId: string, write: () => Promise<void>, messages?: unknown[]): Promise<boolean> {
+    if (!this.bootChecksIndex) return false;
     this.owedSearchWrites += 1;
     try {
       if (!this.hasSearchRepairIntent()) {
@@ -1689,6 +1692,7 @@ export class SessionRepository {
 
   // Boot integrity repair rebuilds missing or corrupt indexes from JSONL; search never scans as a fallback.
   async verifyOrRebuildSearchIndex(): Promise<void> {
+    this.bootChecksIndex = true;
     this.closeSearchIndex();
     const rows = this.withOpenIndex(index => index.rowCount());
     // A save after an interrupted rebuild can populate an incomplete index.

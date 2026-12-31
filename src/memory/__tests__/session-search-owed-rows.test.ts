@@ -25,6 +25,7 @@ describe("search rows written after an accepted input", () => {
     mkdirSync(join(aveDir, "sessions"), { recursive: true });
     marker = join(aveDir, "sessions", ".search-repair.json");
     sessions = new SessionRepository({ aveDir });
+    await sessions.verifyOrRebuildSearchIndex();
     await sessions.saveSession(ID, [OLD]);
     upserts.mockClear();
   });
@@ -121,9 +122,20 @@ describe("search rows written after an accepted input", () => {
     expect(existsSync(marker)).toBe(true);
     // A new run finds a marker it did not write: only a rebuild may remove it.
     const restarted = new SessionRepository({ aveDir });
+    // As after a boot check that could not rebuild.
+    vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions").mockImplementationOnce(() => { throw new Error("busy"); });
+    await expect(restarted.verifyOrRebuildSearchIndex()).rejects.toThrow("busy");
     await restarted.saveSession(OTHER, [NEW], "before-journal");
     restarted.closeSearchIndex();
     expect(existsSync(marker)).toBe(true);
+  });
+
+  it("indexes with the save in a store whose index boot does not check, where a marker would be left unread", async () => {
+    const unchecked = new SessionRepository({ aveDir: makeDir() });
+    await unchecked.saveSession(ID, [NEW], "before-journal");
+    expect(upserts).toHaveBeenCalledOnce();
+    expect(unchecked.searchSessions("accepted")).toHaveLength(1);
+    unchecked.closeSearchIndex();
   });
 
   it("indexes with the save when the marker cannot be written", async () => {
