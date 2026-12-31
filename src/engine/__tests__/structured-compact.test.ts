@@ -148,6 +148,13 @@ describe("parseSummary heading forms", () => {
     ["**Goal**:", (header) => `**${header}**:`],
     ["## **GOAL**", (header) => `## **${header.toUpperCase()}**`],
     ["## goal", (header) => `## ${header.toLowerCase()}`],
+    ["## 1. Goal", (header) => `## 1. ${header}`],
+    ["1. **Goal**", (header) => `1. **${header}**`],
+    ["**1. Goal**", (header) => `**1. ${header}**`],
+    ["- **Goal**:", (header) => `- **${header}**:`],
+    ["## 🎯 Goal", (header) => `## 🎯 ${header}`],
+    ["## Goal 1", (header) => `## ${header} 1`],
+    ["## Constraints and Preferences", (header) => `## ${header.replace("&", "and")}`],
   ])("reads %s", (_form, form) => {
     expect(parsed(form)).toEqual(full);
   });
@@ -159,7 +166,17 @@ describe("parseSummary heading forms", () => {
   it("takes only its own names for headings, and only when they are marked as one", () => {
     expect(parseSummary("# Goal\nship it\nProgress: good\n**Goals**\n### Details\n- **Progress** was good").sections)
       .toEqual({ Goal: "ship it\nProgress: good\n**Goals**\n### Details\n- **Progress** was good" });
-    expect(parseSummary("# Goal\nship it\n# Notes\nchat").sections).toEqual({ Goal: "ship it" });
+    expect(parseSummary("**Goal** is what I need first\n**Goal**").sections).toEqual({});
+  });
+
+  it("keeps the text under a heading it does not know, and the words in brackets after one it does", () => {
+    const asked = SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nrecorded`);
+    expect(parseSummary([...asked, "## Notes\nchat"].join("\n"))).toEqual({
+      templateVersion: 1, sections: { ...parseSummary(asked.join("\n")).sections, "Last Tool Boundary": "recorded\n## Notes\nchat" },
+    });
+    expect(parseSummary("# Session State (compact #1)\n\n## Rules\nno push\n\n# Goal\nship it").sections).toEqual({ Goal: "## Rules\nno push\n\nship it" });
+    expect(parseSummary("## Unsafe Pending Actions (need approval)\ngit push\n## Goal (1-3 lines)").sections)
+      .toEqual({ "Unsafe Pending Actions": "(need approval)\ngit push" });
   });
 
   it("keeps both texts of a section that comes twice", () => {
@@ -827,7 +844,9 @@ describe("compactWithBoundary — recap reviewer integration", () => {
       ["thinking used the whole limit", ""],
       ["no section had begun", "첫 줄\n둘째 줄 중"],
       ["the first heading was just written", "## Goal\n배포 전"],
-    ])("fails after a second cut that left no section, so the history stays: %s", async (_case, text) => {
+      ["one section had been written", "## Goal\nFix the login page.\nThe user wa"],
+      ["the model thought aloud", "Let me work out what to write.\n**Goal**: the user asks me to summarise, first I look at\nthe files.\nThen"],
+    ])("fails after a second cut that left less than half of the sections, so the history stays: %s", async (_case, text) => {
       const { review, result } = compact([new CutOffAnswerError(text), new CutOffAnswerError(text)]);
       await expect(result).rejects.toBeInstanceOf(CutOffAnswerError);
       expect(review).toHaveBeenCalledTimes(2);
@@ -884,25 +903,27 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     });
     return { prompts, summary: requiredFixture(result.boundary).structuredSummary, content: String(result.newHistory[0].content) };
   };
+  const CUT_OFF = t("be_structuredCompact.sectionCutOff");
   const NOT_STATED = t("be_structuredCompact.sectionNotStated");
   const seven = SUMMARY_TEMPLATE_HEADERS_V1.slice(0, 7);
   const long = "a much longer text ".repeat(40).trim();
 
-  it.each([
+  it.each<[string, (string | Error)[], string, number, string?]>([
     ["the first, with more sections, though the second is longer", [summaryWith(seven, "first"), summaryWith(seven.slice(0, 6), long)], "first", 7],
     ["the second, with more sections, though the first is longer", [summaryWith(seven.slice(0, 6), long), summaryWith(seven, "second")], "second", 7],
     ["the second, with as many", [summaryWith(seven, "first"), summaryWith(seven, "second")], "second", 7],
     ["the first, before an answer that is no summary", [summaryWith(seven, "first"), "OK"], "first", 7],
     ["the first, before a cut-off answer with less", [summaryWith(seven, "first"), new CutOffAnswerError("## Goal\nsecond\n## Progress\nhal")], "first", 7],
+    ["a cut-off first, before an answer that is no summary", [new CutOffAnswerError(`${summaryWith(seven, "first")}\n## Next`), "OK"], "first", 7, CUT_OFF],
     ["six of twelve", ["OK", summaryWith(seven.slice(0, 6), "second")], "second", 6],
-  ])("uses the better of two incomplete answers and marks what it lacks: %s", async (_case, answers, body, filled) => {
+  ])("uses the better of two incomplete answers and marks what it lacks: %s", async (_case, answers, body, filled, note = NOT_STATED) => {
     const { prompts, summary, content } = await compactAnswers([...answers]);
     expect(prompts).toHaveLength(2);
     expect(summary).toEqual({
       templateVersion: 1,
-      sections: Object.fromEntries(SUMMARY_TEMPLATE_HEADERS_V1.map((header, index) => [header, index < filled ? body : NOT_STATED])),
+      sections: Object.fromEntries(SUMMARY_TEMPLATE_HEADERS_V1.map((header, index) => [header, index >= filled ? note : note === CUT_OFF && index === filled - 1 ? `${body}\n${note}` : body])),
     });
-    expect(content).toContain(`## Open Blockers\n${NOT_STATED}`);
+    expect(content).toContain(`## Open Blockers\n${note}`);
   });
 
   it("asks a second time although the first answer could be used, and takes the full one", async () => {

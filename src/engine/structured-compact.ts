@@ -82,51 +82,42 @@ interface ToolCallSummary {
 
 export const SUMMARY_TEMPLATE_PROMPT_V1: string = t("be_structuredCompact.summaryTemplatePrompt");
 
-const SECTION_NAMES = new Map(SUMMARY_TEMPLATE_HEADERS_V1.map((header) => [header.toLowerCase(), header]));
+const sectionKey = (name: string) => name.toLowerCase().replace(/\s+/g, " ").replace("&", "and");
+const SECTION_NAMES = new Map(SUMMARY_TEMPLATE_HEADERS_V1.map((header) => [sectionKey(header), header]));
+const SECTION_LINE = new RegExp(`^([^\\p{L}]*)(${SUMMARY_TEMPLATE_HEADERS_V1.map((header) => header.replace("&", "(?:&|and)").replaceAll(" ", "\\s+")).join("|")})`
+  + "[*_\\s]*(\\(.*?\\)|\\[.*?\\]|)\\d*[*_\\s]*(:?)(?:\\*\\*|__)?\\s*(.*)$", "iu");
 
-interface SectionHeading { section: SummarySectionName | null; body?: string }
-
-/** The heading as asked for. Another one of its level ends the section too. */
-function askedHeading(line: string): SectionHeading | undefined {
-  const name = /^##\s+(.+?)\s*$/.exec(line)?.[1];
-  return name === undefined ? undefined : { section: SUMMARY_TEMPLATE_HEADERS_V1.find((header) => header === name) ?? null };
+/** A line that is one of Ave's own section names, marked with # or bold: alone, or with text after a colon. Models also number
+ * it, write it in another case or put a remark in brackets behind it. */
+function sectionHeading(line: string): { section: SummarySectionName; asked: boolean; remark: string; text: string } | undefined {
+  const [, mark = "", name = "", remark = "", colon = "", text = ""] = SECTION_LINE.exec(line.trimEnd()) ?? [];
+  const section = SECTION_NAMES.get(sectionKey(name));
+  if (section === undefined || !/#|\*\*|__/.test(mark) || (text && !colon)) return undefined;
+  return { section, asked: line.trimEnd() === `## ${section}`, remark, text };
 }
 
-/** The forms models write instead: another level, bold, a colon with or without text after it, any case. Only Ave's own
- * names count, and any other heading ends the section only at the level of the section's own. */
-function looseHeadings(): (line: string) => SectionHeading | undefined {
-  let level = 0;
-  return (line) => {
-    const [, hashes = "", bold = "", title = ""] = /^(?:(#{1,6})\s+)?(\*\*|__)?(.*)$/.exec(line.trim()) ?? [];
-    if (!hashes && !bold) return undefined;
-    const plain = bold ? title.replace(bold, "") : title;
-    const [, name = "", body = ""] = /^([^:]*?)\s*(?::\s*(.*))?$/.exec(plain) ?? [];
-    const section = SECTION_NAMES.get(name.toLowerCase());
-    if (section !== undefined) {
-      level = hashes.length;
-      return { section, body };
-    }
-    return hashes && hashes.length === level ? { section: null } : undefined;
-  };
-}
-
-function readSections(text: string, headingOf: (line: string) => SectionHeading | undefined): Partial<Record<SummarySectionName, string>> {
+/** Nothing under a heading is dropped: one that is not Ave's own stays, with its text, in the section before it. */
+function readSections(text: string, askedOnly: boolean): Partial<Record<SummarySectionName, string>> {
   const sections: Partial<Record<SummarySectionName, string>> = {};
   let current: SummarySectionName | null = null;
+  let remark = "";
   let lines: string[] = [];
   const flush = (): void => {
     const body = lines.join("\n").trim();
-    if (current !== null && body.length > 0) sections[current] = [sections[current], body].filter(Boolean).join("\n");
+    if (current !== null && body) sections[current] = [sections[current], remark, body].filter(Boolean).join("\n");
   };
   for (const line of text.split("\n")) {
-    const heading = headingOf(line);
-    if (heading) {
-      flush();
-      current = heading.section;
-      lines = heading.body ? [heading.body] : [];
-    } else {
+    const heading = sectionHeading(line);
+    if (!heading || (askedOnly && !heading.asked)) {
       lines.push(line);
+      continue;
     }
+    // Before the first section only text under a heading of its own counts, not the title or what the model says first.
+    const own = current === null ? lines.findIndex((before) => /^##/.test(before)) : -1;
+    const before = own < 0 ? [] : lines.slice(own);
+    flush();
+    ({ section: current, remark } = heading);
+    lines = heading.text ? [...before, heading.text] : before;
   }
   flush();
   return sections;
@@ -136,10 +127,10 @@ const sectionCount = (sections: Partial<Record<SummarySectionName, string>>) => 
 
 export function parseSummary(text: string): ParsedCompactSummary {
   const complete = SUMMARY_TEMPLATE_HEADERS_V1.length;
-  let sections = readSections(text, askedHeading);
+  let sections = readSections(text, true);
   // The other forms are looked for only when the asked one is not complete: a section may quote them.
   if (sectionCount(sections) < complete) {
-    const loose = readSections(text, looseHeadings());
+    const loose = readSections(text, false);
     if (sectionCount(loose) > sectionCount(sections)) sections = loose;
   }
   return { templateVersion: 1, sections, ...(sectionCount(sections) < complete ? { raw: text } : {}) };
@@ -170,28 +161,26 @@ interface PartialSummary { summary: ParsedCompactSummary; filled: number; input?
 export const statesSomething = (body = "") => !/^(?:tbd|미정)?$/i.test(body.replace(/[\p{P}\p{S}\s]/gu, ""));
 
 /** An answer that lacks sections is a summary when it states the goal and holds at least half of them. */
-export function partialSummary({ sections }: ParsedCompactSummary, input?: CompactSummaryInput): PartialSummary | null {
+export function partialSummary({ sections }: ParsedCompactSummary, input?: CompactSummaryInput, note = t("be_structuredCompact.sectionNotStated")): PartialSummary | null {
   const filled = sectionCount(sections);
   if (!statesSomething(sections.Goal) || filled * 2 < SUMMARY_TEMPLATE_HEADERS_V1.length) return null;
   // A gap would read as "there is none", above all for open blockers and unsafe actions.
-  const notStated = t("be_structuredCompact.sectionNotStated");
-  const whole = Object.fromEntries(SUMMARY_TEMPLATE_HEADERS_V1.map((header) => [header, sections[header] ?? notStated]));
+  const whole = Object.fromEntries(SUMMARY_TEMPLATE_HEADERS_V1.map((header) => [header, sections[header] ?? note]));
   return { summary: { templateVersion: 1, sections: whole }, filled, ...(input && { input }) };
 }
 
-/** Keeps the whole lines of a summary that was cut off, and says in each section the cut reached that it is not complete.
- * Null when no section has any, as after a model that spent the limit on thinking. */
-function summaryFromCutOffText(text: string): PartialSummary | null {
-  const whole = text.slice(0, Math.max(0, text.lastIndexOf("\n")));
-  const { sections } = parseSummary(whole);
-  const last = (Object.keys(sections) as SummarySectionName[]).at(-1);
-  if (last === undefined) return null;
-  const filled = sectionCount(sections);
+/** The same for the whole lines of an answer that was cut off. The section the cut reached says that it is not complete. */
+function cutOffSummary(text: string, input?: CompactSummaryInput): PartialSummary | null {
+  const parsed = parseSummary(text.slice(0, Math.max(0, text.lastIndexOf("\n"))));
+  const last = (Object.keys(parsed.sections) as SummarySectionName[]).at(-1);
   const note = t("be_structuredCompact.sectionCutOff");
-  sections[last] = `${sections[last]}\n${note}`;
-  for (const header of SUMMARY_TEMPLATE_HEADERS_V1) sections[header] ??= note;
-  return { summary: { templateVersion: 1, sections }, filled };
+  if (last !== undefined) parsed.sections[last] += `\n${note}`;
+  return partialSummary(parsed, input, note);
 }
+
+/** The one with more sections; the second answer knows no less than the first, so it wins when both hold as many. */
+const betterSummary = (first: PartialSummary | null, second: PartialSummary | null) =>
+  second && second.filled >= (first?.filled ?? 0) ? second : first;
 
 function deepFreeze<T>(obj: T): T {
   if (obj === null || obj === undefined) return obj;
@@ -724,6 +713,7 @@ export async function compactWithBoundary(
       + estimateTokens(summaryPrompt({ conversationText: "", compactNum, focus, cachedPrefix: { instruction } }));
     const digest = shortenTranscript(prefixPlan.digestRows.flatMap(transcriptLines), cachedPrefix.maxInputTokens - fixedTokens, "rows");
     if (fixedTokens + digest.tokens <= cachedPrefix.maxInputTokens) {
+      const input: CompactSummaryInput = { mode: "cached-prefix", prefixRows: prefixPlan.prefixRows, digestRows: prefixPlan.digestRows };
       const conversationText = transcriptText(digest);
       try {
         const text = await callSummaryLLM({
@@ -739,15 +729,18 @@ export async function compactWithBoundary(
         // Only a summary with every section counts; anything else (no text, a tool call) falls back to the digest.
         if (parsed.raw === undefined) {
           summary = parsed;
-          summaryInput = { mode: "cached-prefix", prefixRows: prefixPlan.prefixRows, digestRows: prefixPlan.digestRows };
+          summaryInput = input;
         } else {
-          partial = partialSummary(parsed, { mode: "cached-prefix", prefixRows: prefixPlan.prefixRows, digestRows: prefixPlan.digestRows });
+          partial = partialSummary(parsed, input);
           unusableAnswers += 1;
           reportMissingSections(parsed, "cached-prefix");
         }
       } catch (error) {
         if (abortSignal?.aborted) throw error;
-        if (error instanceof CutOffAnswerError) unusableAnswers += 1;
+        if (error instanceof CutOffAnswerError) {
+          partial = cutOffSummary(error.text, input);
+          unusableAnswers += 1;
+        }
         log.warn(`compact: cached-prefix summary failed (${errorMessage(error)}); sending the digest alone`);
       }
     }
@@ -787,12 +780,11 @@ export async function compactWithBoundary(
       } catch (error) {
         if (args.requireStructuredSummary || !(error instanceof CutOffAnswerError)) throw error;
         unusableAnswers += 1;
+        partial = betterSummary(partial, cutOffSummary(error.text));
         if (unusableAnswers < maxUnusable) continue;
-        const cutOff = summaryFromCutOffText(error.text);
-        summary = partial && partial.filled > (cutOff?.filled ?? 0) ? partial.summary : (cutOff?.summary ?? null);
-        if (cutOff && summary === cutOff.summary) partial = null;
-        // Nothing to keep: the history stays, rather than being replaced by a note.
-        if (!summary) throw error;
+        // Not enough to keep: the history stays.
+        if (!partial) throw error;
+        summary = partial.summary;
         break;
       }
       const parsed = parseSummary(text);
@@ -803,9 +795,7 @@ export async function compactWithBoundary(
       }
       unusableAnswers += 1;
       const missing = reportMissingSections(parsed, "digest");
-      // The second answer knows no less than the first, so it wins when both hold as many sections.
-      const candidate = partialSummary(parsed);
-      if (candidate && candidate.filled >= (partial?.filled ?? 0)) partial = candidate;
+      partial = betterSummary(partial, partialSummary(parsed));
       if (unusableAnswers < maxUnusable) continue;
       if (args.requireStructuredSummary || !partial) throw new IncompleteSummaryError(missing);
       log.warn(`compact: using an incomplete summary (${partial.filled}/${SUMMARY_TEMPLATE_HEADERS_V1.length} sections)`);
