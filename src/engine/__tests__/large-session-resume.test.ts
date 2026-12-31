@@ -173,8 +173,9 @@ describe("large session resume", () => {
     const { file, loop, source, requests, pending, intent } = await fixture();
     const write = recovery.stageArchiveLink;
     const stage = vi.spyOn(recovery, "stageArchiveLink").mockImplementationOnce(async (...args) => {
-      await write(...args);
+      const link = await write(...args);
       appendFileSync(file, "\n");
+      return link;
     });
     try {
       await expect(prepareLargeResume(loop, id, new AbortController().signal)).rejects.toThrow("changed");
@@ -191,8 +192,9 @@ describe("large session resume", () => {
     const controller = new AbortController();
     const write = recovery.stageArchiveLink;
     const stage = vi.spyOn(recovery, "stageArchiveLink").mockImplementation(async (...args) => {
-      await write(...args);
+      const link = await write(...args);
       if (args[0] === intent) controller.abort();
+      return link;
     });
     try {
       await expect(prepareLargeResume(loop, id, controller.signal)).rejects.toThrow();
@@ -254,7 +256,7 @@ describe("large session resume", () => {
     const stage = recovery.stageArchiveLink;
     const spy = vi.spyOn(recovery, "stageArchiveLink").mockImplementation(async (...args) => {
       if (args[0] === pending) throw new Error("interrupted after publication");
-      await stage(...args);
+      return stage(...args);
     });
     try {
       await prepareLargeResume(loop, id, new AbortController().signal);

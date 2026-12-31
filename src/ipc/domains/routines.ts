@@ -160,11 +160,13 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
 
   handleCall(ROUTINES.pendingResults, [], async () => {
     if (!routinesStore) return [];
-    const pending = routinesStore
-      .list()
+    const pending = () => routinesStore.list()
       .filter((routine) => routine.execution !== "template-run" && routine.lastFiredAt && routine.lastResultAcknowledgedAt !== routine.lastFiredAt);
+    if (!pending().length) return [];
+    await ensureSuggestionsSession(memoryManager);
+    // Acknowledgement or deletion during the touch must win over this snapshot.
     const results: RoutineFiredPayload[] = [];
-    for (const routine of pending) {
+    for (const routine of pending()) {
       const firedAt = routine.lastFiredAt!;
       const title = routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8);
       const result: RoutineFiredPayload = {
@@ -186,8 +188,6 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
       }
       results.push(result);
     }
-    // Ensure Suggestions exists before returning cards addressed to it.
-    if (results.length > 0) ensureSuggestionsSession(memoryManager);
     return results;
   });
 

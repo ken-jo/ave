@@ -4,7 +4,7 @@ pub(crate) use recovery::hash_bytes;
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::NameIdentity;
 pub(crate) use recovery::{
-    discard_home_entry, hash_config_source, move_home_entry, rename_home_entry,
+    delete_on_close, discard_home_entry, hash_config_source, link_home_entry, move_home_entry, rename_home_entry,
 };
 
 use crate::pin::{

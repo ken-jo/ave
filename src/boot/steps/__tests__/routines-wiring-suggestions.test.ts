@@ -162,6 +162,18 @@ function expectTouchedBefore(send: ReturnType<typeof vi.fn>, touch: ReturnType<t
 }
 
 describe("routine cards and the Suggestions conversation", () => {
+  it("waits for each Suggestions write and suppresses only the failed delivery", async () => {
+    const { handlers, send, touchSessionTranscript } = wire(async () => ({ summary: "done", sessionId: "s-1" }));
+    const result = deferred<boolean>();
+    touchSessionTranscript.mockRejectedValueOnce(new Error("storage unavailable")).mockReturnValueOnce(result.promise);
+    handlers.llm?.({ routine });
+    await vi.waitFor(() => expect(touchSessionTranscript).toHaveBeenCalledTimes(2));
+    expect(send).not.toHaveBeenCalledWith(ROUTINES.runningStarted, expect.anything());
+    expect(send).not.toHaveBeenCalledWith(ROUTINES.fired, expect.anything());
+    result.resolve(false); // Already existed.
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+  });
+
   it("makes the conversation exist before the running and result cards go out", async () => {
     const { handlers, send, touchSessionTranscript } = wire(async () => ({ summary: "done", sessionId: "s-1" }));
     handlers.llm!({ routine });

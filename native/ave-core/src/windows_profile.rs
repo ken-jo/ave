@@ -41,14 +41,14 @@ pub(crate) struct Owner<'a> {
 }
 
 impl<'a> Owner<'a> {
-    pub(crate) fn acquire(root: &str, units: &'a [u16]) -> Option<Self> {
+    pub(crate) fn acquire(root: &str, units: &'a [u16], resume: bool) -> Option<Self> {
         let pin = ProfilePin::acquire(root, units)?;
         let name = CString::new(format!(
             r"{}\host-runtime\instance.sqlite",
             String::from_utf16(units).ok()?
         ))
         .ok()?;
-        let connection = Connection::transaction(&name, RESERVE)?;
+        let connection = Connection::transaction(&name, if resume { RESUME } else { RESERVE })?;
         let owner = Self { connection, pin };
         owner.valid().then_some(owner)
     }
@@ -61,6 +61,11 @@ impl<'a> Owner<'a> {
 // Reject any live legacy writer or survivor read guard. Then reserve
 // the sole writer slot while allowing the host to attach its reader.
 const RESERVE: &std::ffi::CStr = c"BEGIN EXCLUSIVE;ROLLBACK;BEGIN IMMEDIATE";
+
+// The host of a lost core still holds its read guard. That guard refuses the
+// exclusive probe of everyone else, so only this host can come back. The sole
+// writer slot is free only after the lost core's connection is gone.
+const RESUME: &std::ffi::CStr = c"BEGIN IMMEDIATE";
 
 impl Connection {
     fn transaction(name: &std::ffi::CStr, sql: &std::ffi::CStr) -> Option<Self> {
@@ -107,9 +112,16 @@ mod tests {
             Connection::transaction(&path, c"BEGIN; SELECT count(*) FROM sqlite_schema").unwrap();
         assert!(legacy().is_none());
         assert!(reserve().is_none());
+        let resume = || Connection::transaction(&path, RESUME);
+        assert!(resume().is_none());
         drop(owner);
         assert!(legacy().is_none());
         assert!(reserve().is_none());
+        let next = resume().unwrap();
+        assert!(resume().is_none());
+        assert!(legacy().is_none());
+        assert!(reserve().is_none());
+        drop(next);
         drop(reader);
         drop(reserve().unwrap());
         drop(legacy().unwrap());

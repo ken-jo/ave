@@ -43,8 +43,11 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
     if (request.scopes.includes("project")) ruleScopes.push("project");
     if (request.scopes.includes("session")) ruleScopes.push("session");
     const destination = { ...request.destination, source: "builtin" as const, network: request.network, ruleScopes };
+    const own = request.context.permissionContext;
     const context = {
-      ...request.context.permissionContext,
+      ...own,
+      // What the turn read does not close an address that the user wrote.
+      ...(request.typedOwnAddress && own?.typedAddressesHold && own.floor?.code === "other-principal" ? { floor: undefined } : {}),
       headless: request.context.headless === true || request.context.approvalSurface === "unavailable",
       approvalSurface: request.context.approvalSurface,
       ownerUnattended: request.context.ownerUnattended ?? request.context.permissionContext?.ownerUnattended,
@@ -146,6 +149,7 @@ export function createApprovalGateEgressRequester(
         port,
         scopes: forced ? ["once"] : [...request.scopes],
         network: request.network,
+        ...(request.byName ? { mayBeUnchecked: true as const } : {}),
         rule: directAsk ? null : exactNetworkRule(host, port),
         ...(!forced && request.scopes.includes("project") && request.workspaceRoot !== undefined ? { projectCwd: request.workspaceRoot } : {}),
       },
@@ -181,7 +185,8 @@ export function createApprovalGateEgressRequester(
       }
       const { refusal } = await saveStandingAnswerRule(card, decision);
       if (refusal !== undefined) return { allow: false, reason: refusal };
-      return { allow: true, scope: decision.egressScope, ...(forced ? { oneConnection: true as const } : {}) };
+      return { allow: true, scope: decision.egressScope, ...(forced ? { oneConnection: true as const } : {}),
+        ...(request.byName && decision.egressScope === "once" ? { coversUnchecked: true as const } : {}) };
     }
     if (outcome === "expired") return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.timeout, settledRefusal: true };
     if (outcome === "cancelled") {

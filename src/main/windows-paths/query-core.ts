@@ -1,6 +1,7 @@
 ﻿import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { withVerifiedWindowsExecutable } from "../../../scripts/lib/windows-locked-executable.mjs";
 import type { CoreWindowsQueryParams } from "../../core-protocol/messages.js";
 import { readDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
@@ -31,7 +32,8 @@ function* transcriptParts(text: string): Generator<string> {
 }
 
 /** Selected by the composition root, never by a worker or an IPC caller. A failed
- * owner remains selected so no query is replayed through a different process. */
+ * owner remains selected so no query is replayed through a different process.
+ * A lost core is replaced, and only this host can take its profile up again. */
 export class WindowsQueryCore {
   #core?: CoreProcess;
   #ready?: Promise<CoreProcess>;
@@ -42,6 +44,8 @@ export class WindowsQueryCore {
   constructor(private readonly binary: string, private readonly digest: string, private readonly home?: string, private readonly shared = false) {}
 
   #profileEpoch?: number;
+  #resumeFailed = false;
+  get profileEpoch(): number | undefined { return this.#profileEpoch; }
   get ownsProfile(): boolean {
     return !this.#closed && this.#profileEpoch !== undefined && this.#core?.state === "ready" && this.#core.epoch === this.#profileEpoch;
   }
@@ -58,11 +62,66 @@ export class WindowsQueryCore {
     if (!this.ownsProfile) throw new Error("Profile owner lost");
   }
 
-  async searchSessions(request: string): Promise<string> {
+  // The host's read guard outlives the core, so no other client can have written
+  // in between. In shared mode the lost core may still be releasing its lock.
+  async #resume(core: CoreProcess): Promise<void> {
+    if (this.#profileEpoch === undefined) return;
+    const epoch = core.epoch;
+    const end = performance.now() + TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs;
+    try {
+      for (;;) {
+        try {
+          await core.windowsProfile(epoch, "resume");
+          break;
+        } catch (error) {
+          if (this.#closed || core.state !== "ready" || core.epoch !== epoch || performance.now() >= end) throw error;
+          await delay(100);
+        }
+      }
+      await core.windowsProfile(epoch, "confirm");
+      this.#profileEpoch = epoch;
+    } catch {
+      // Another loss brings another replacement, which tries again.
+      this.#resumeFailed = core.state === "ready" && core.epoch === epoch;
+    }
+  }
+
+  /** Waits until the replacement of a lost core holds the profile. False if none will. */
+  async profileRestored(): Promise<boolean> {
+    const end = performance.now() + 2 * TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs;
+    while (!this.ownsProfile) {
+      const state = this.#core?.state;
+      if (this.#closed || this.#profileEpoch === undefined || this.#resumeFailed || performance.now() >= end
+        || !(state === "ready" || state === "lost" || state === "starting")) return false;
+      await delay(50);
+    }
+    return true;
+  }
+
+  searchSessions(request: string): Promise<string> {
+    return this.#indexRequest("windowsSessionSearch", request);
+  }
+
+  // A step that takes longer goes on beside the core's other work. Asking again
+  // never holds up a save, and giving up drops this update, not the core.
+  async updateSessionIndex(request: string): Promise<string> {
+    const end = performance.now() + TOOL_TIMEOUT_POLICY.windowsSessionIndexStepMs;
+    let reply = await this.#indexRequest("windowsSessionIndex", request);
+    if (reply !== "pending") return reply;
+    const wait = JSON.stringify({ op: "wait", token: JSON.parse(request).token });
+    while (reply === "pending") {
+      if (performance.now() >= end) throw new Error("Session index step expired");
+      await delay(20);
+      reply = await this.#indexRequest("windowsSessionIndex", wait);
+    }
+    return reply;
+  }
+
+  async #indexRequest(method: "windowsSessionSearch" | "windowsSessionIndex", request: string): Promise<string> {
     const core = this.#core;
     const epoch = this.#profileEpoch;
     if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Search owner unavailable");
-    const result = await core.windowsSessionSearch(epoch, request);
+    const result = await core[method](epoch, request);
     if (!this.ownsProfile || this.#core !== core || this.#profileEpoch !== epoch) throw new Error("Search owner changed");
     return result;
   }
@@ -72,7 +131,7 @@ export class WindowsQueryCore {
     const epoch = this.#profileEpoch;
     if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Policy owner unavailable");
     const decision = await core.windowsPolicy(epoch, evidence);
-    if (!this.ownsProfile) throw new Error("Policy owner changed");
+    if (!this.ownsProfile || this.#profileEpoch !== epoch) throw new Error("Policy owner changed");
     return decision;
   }
 
@@ -87,7 +146,7 @@ export class WindowsQueryCore {
     const core = new CoreProcess(this.binary, TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs,
       (file, args, options) => withVerifiedWindowsExecutable(file, this.digest, path =>
         spawn(path, args, { ...options, cwd: dirname(path), shell: false })),
-      this.home && Buffer.from(this.home, "utf16le").toString("hex"), this.shared);
+      this.home && Buffer.from(this.home, "utf16le").toString("hex"), this.shared, () => { void this.#resume(core); });
     this.#core = core;
     await core.start();
     return core;
@@ -121,7 +180,8 @@ export class WindowsQueryCore {
   }
 
   // Only one mutation can hold the grant slot. Queued work is bound to the
-  // observed epoch and its original deadline. A restart never inherits it.
+  // observed epoch. A restart never inherits it. A save's deadline starts when
+  // it gets the slot: time spent behind other work is not its own.
   async #write<T>(run: (core: CoreProcess, epoch: number, transaction: string) => Promise<T>): Promise<T> {
     if (this.#closed || !this.home) throw new Error("No Windows configuration owner");
     const epoch = this.#core?.epoch ?? 1;
@@ -129,16 +189,18 @@ export class WindowsQueryCore {
     const ready = this.#ready;
     const next = this.#writes.then(async () => {
       const core = await ready;
-      if (this.#closed || core.state !== "ready" || core.epoch !== epoch) throw new Error("Windows configuration owner changed");
+      if (this.#closed || core.state !== "ready" || core.epoch !== epoch
+        || (this.#profileEpoch !== undefined && !this.ownsProfile)) throw new Error("Windows configuration owner changed");
       return run(core, epoch, randomBytes(16).toString("hex"));
     });
     this.#writes = next.then(() => {}, () => {});
     return next;
   }
 
-  replaceConfiguration(message: string, grant: () => void, signal: AbortSignal, deadline: number,
+  replaceConfiguration(message: string, grant: () => void, signal: AbortSignal, limit: number | (() => number),
     beforePrepare?: () => void, transcript?: string, receipt?: (stamp: string) => void): Promise<string> {
     return this.#write(async (core, epoch, transaction) => {
+      const deadline = typeof limit === "number" ? limit : limit();
       signal.throwIfAborted();
       // Direct permission writes can create a private stage during preparation.
       // Revalidate after waiting for the slot and again at the commit boundary.
@@ -183,11 +245,16 @@ export class WindowsQueryCore {
   }
 
   settleJournal(message: string, current: () => void, timeout: number): Promise<"retired" | "retained"> {
-    const deadline = performance.now() + timeout;
     return this.#write(async (core, epoch, transaction) => {
+      const deadline = performance.now() + timeout;
       current();
       if (!this.ownsProfile) throw new Error("Journal owner unavailable");
-      const reply = await core.windowsConfiguration(epoch, { operation: "settleJournal", transaction, message, deadlineMs: remaining(deadline) });
+      const settle = () => core.windowsConfiguration(epoch, { operation: "settleJournal", transaction, message, deadlineMs: remaining(deadline) });
+      let reply = await settle();
+      while (reply.status === "settling") {
+        await delay(20);
+        reply = await settle();
+      }
       if (reply.status !== "retired" && reply.status !== "retained") throw new Error("Journal settlement refused");
       return reply.status;
     });

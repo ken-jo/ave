@@ -526,6 +526,14 @@ describe("preload — plugin webview asset URLs", () => {
       await sideChat.send("queued", [], undefined, undefined, undefined, undefined, { inputOrigin: "queue-auto" });
       expect(sent()).toMatchObject({ inputOrigin: "queue-auto" });
       expect(sent()).not.toHaveProperty("userActivation");
+      const typedAddresses = ["localhost 3000"];
+      const typed = () => ({ ...capture() as UserKeyboardIntentSnapshot, typedAddresses });
+      await sideChat.send("typed", [], undefined, undefined, undefined, undefined, { inputOrigin: "user-keyboard", userIntent: typed() });
+      expect(sent()).toMatchObject({ userActivation: true, typedAddresses });
+      await (api.chatSend as (...args: unknown[]) => Promise<unknown>)("typed", undefined, "user-keyboard", typed());
+      expect(sent()).toMatchObject({ userActivation: true, typedAddresses });
+      await (api.chatGuide as (...args: unknown[]) => Promise<unknown>)("typed", typed());
+      expect(mockInvoke.mock.calls.at(-1)?.at(-1)).toMatchObject({ userActivation: true, typedAddresses });
     } finally {
       mockUserActivation.isActive = false;
     }

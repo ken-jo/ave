@@ -1,4 +1,5 @@
 import type { ConversationModelReadResult, ConversationModelRequest, ConversationModelSetResult } from "../../shared/conversation-model.js";
+import { parseTypedAddresses } from "../../shared/typed-own-address.js";
 import { conversationModelView, isSubAgentChoice, routeOfChoice } from "../handlers/conversation-model.js";
 import { captureKeyboardSurface, surfaceForContents } from "../../main/approval-surfaces.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
@@ -1708,19 +1709,20 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     // App guidance is enveloped at the host boundary and can never claim keyboard authority.
     const outgoing = typeof appSource === "string" ? formatAppMessageEnvelope(input, appSource) : input;
     const keyboardUse = keyboardSurface && !appIntent ? { gesture: intent, surface: keyboardSurface } : undefined;
+    const typedAddresses = parseTypedAddresses((intent as { typedAddresses?: unknown } | undefined)?.typedAddresses);
     const { outcome } = await sendWithKeyboardProof(keyboardUse, outgoing, proof => steerTurn({
-      deadlineMs: TURN_DEADLINE_MS, loop: group.address, guidance: outgoing, ...(proof && { keyboard: proof }),
+      deadlineMs: TURN_DEADLINE_MS, loop: group.address, guidance: outgoing, ...(typedAddresses.length > 0 && { typedAddresses }), ...(proof && { keyboard: proof }),
     }));
     return outcome === "queued" ? { ok: true } : { ok: false, error: outcome };
   });
 
-  const steerTurn = desktopCalls.request("main", "turn/steer", ({ loop: address, guidance, keyboard }) => {
+  const steerTurn = desktopCalls.request("main", "turn/steer", ({ loop: address, guidance, keyboard, typedAddresses }) => {
     const { loop, buildSink } = groupAt(address);
     const typed = receiveUserKeyboardIntent(keyboard, guidance) !== undefined;
     const effective = sanitizeOutgoingInput(settingsService, buildSink(), guidance);
     // Only a guide carrying the composer gesture's consumed keyboard intent is the user's own words; anything else (a queue flush, a
     // replayed or forged call) is queued as another principal's, which ends host terminal typing for the rest of the turn.
-    const outcome = typed && !parseStagedEnvelope(effective) ? loop.queueUserGuidance(effective) : loop.queueGuidance(effective);
+    const outcome = typed && !parseStagedEnvelope(effective) ? loop.queueUserGuidance(effective, ...(typedAddresses ? [{ typedAddresses }] : [])) : loop.queueGuidance(effective);
     // Audit guide acceptance as a mutation, recording metadata without user text.
     if (outcome === "queued") logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
     return { outcome };
@@ -2481,7 +2483,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         holder.inputQueue?.retire();
         holder.inputQueue = undefined;
       }
-      if (isSuggestionsSession(sessionId)) ensureSuggestionsSession(memoryManager);
+      if (isSuggestionsSession(sessionId)) await ensureSuggestionsSession(memoryManager);
       return { ok: true as const, wasLoaded: holder !== undefined };
     };
     const deleteOne = async (sessionId: string) => {

@@ -25,6 +25,8 @@ import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendo
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
+import { setTypedOwnAddresses } from "../../permissions/egress-runtime.js";
+import { typedOwnAddressesIn, typedOwnAddressMeta } from "../typed-own-address.js";
 import { isUntaintedToolTrustOrigin, isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -897,6 +899,7 @@ export async function queryLoop(
               displayText,
               ...(steeringText === undefined ? {} : { steering: true as const }),
               ...(group.every(isUserTypedGuidance) ? { userGuidance: true as const } : typedText.length ? { typedText } : {}),
+              ...typedOwnAddressMeta(effectiveSessionId, typedText.join("\n"), group.flatMap((entry) => entry.typedAddresses ?? [])),
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);
@@ -2097,6 +2100,7 @@ export async function queryLoop(
         ? self.conversationAnswers(bounds.onlyFileReadsAddedContent?.({ trustOrigin: isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin,
           approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent }) === true,
           toolTrustOrigin !== "file-content" ? undefined : isFloorFromFileReads() ? "own-reads" : "other") : undefined;
+      setTypedOwnAddresses(effectiveSessionId, typedOwnAddressesIn(self.history.getMessages(), effectiveSessionId));
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {
@@ -2168,6 +2172,8 @@ export async function queryLoop(
             otherPrincipal: otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix),
             ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent })
               ? { onlyFileReads: true as const } : {}),
+            ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent: false })
+              ? { readInPersonsTurn: true as const } : {}),
             ...(isFloorFromFileReads() ? { floorFromFileReads: true as const } : {}),
             onOtherCommandContent,
             ...(bounds.remoteControllerAuthority

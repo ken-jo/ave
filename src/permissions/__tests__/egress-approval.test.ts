@@ -120,6 +120,17 @@ describe("egress-host approval requests", () => {
     expect(card.egressHost).not.toHaveProperty("projectCwd");
   });
 
+  it("a yes, once, on a card asked by name covers an address that stays unchecked, and no longer answer does", async () => {
+    for (const [byName, egressScope, covers] of [[true, "once", true], [true, "session", false], [false, "once", false]] as const) {
+      const { wc, gate } = makeGate();
+      const answer = createApprovalGateEgressRequester(gate)(egressRequest(byName ? { byName } : {}));
+      const card = await cardSent(wc);
+      expect(card.egressHost?.mayBeUnchecked).toBe(byName ? true : undefined);
+      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", egressScope, nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
+      await expect(answer).resolves.toEqual({ allow: true, scope: egressScope, ...(covers ? { coversUnchecked: true } : {}) });
+    }
+  });
+
   it("denies when the person denies", async () => {
     const { wc, gate } = makeGate();
     const answer = createApprovalGateEgressRequester(gate)(egressRequest());

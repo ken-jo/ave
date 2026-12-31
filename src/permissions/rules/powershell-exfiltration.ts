@@ -21,6 +21,7 @@ import { type ShellCommandInput } from "./shell-prefix-policy.js";
 import { encodedPowerShellExecutionReason } from "./powershell-encoded-command.js";
 import { inspectPosixShellCommand, inspectLiteralShellArgvFacts, literalNativeBoundary, sensitivePathInArgumentText, sensitivePathInLiteralArgumentText } from "./shell-exfiltration.js";
 import type { VerifiedArgvResolver } from "./verified-argv-authority.js";
+import { planWorkCommand, type WorkPlan } from "./project-work.js";
 import { proveStaticArgv, type StaticArgvProof } from "./shell-argument-grammar.js";
 import { shellFloorBudgetSignals, type ShellFloorSignals, ShellFloorContext } from "./shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
@@ -858,8 +859,8 @@ interface StaticProgram {
   /** An HTTP upload in a nested body; its stage is not part of the direct program. */
   nestedUpload: string | null;
   dynamic: boolean;
-  /** The executable lacks a grammar, but the parser resolved every word in a single direct call. */
-  unregisteredArgv?: readonly string[];
+  /** Set when what stays unproven is only what an unknown program does, or how parts Ave read are joined. */
+  work?: WorkPlan;
   /** An isolated read-only cmdlet whose unknown argv slots are typed patterns. */
   permissionPatternData?: true;
   literalEvaluation: StaticStage | null;
@@ -896,6 +897,34 @@ function patternArgv(command: PsCommand, analysis: PowerShellAnalysisContext): r
   return proof.kind === "static-complete" && !proof.changesState ? argv as string[] : undefined;
 }
 
+// A literal value given to an environment variable. A bare word there is a command.
+const ENVIRONMENT_VALUE = /^\$env:(\w+)\s*=\s*(?:'([^'\u2018-\u201b]*)'|"([^"$`\u201c-\u201e]*)"|(\d+))$/iu;
+
+/** The next statement runs whether or not this one failed, however they are joined: the order is all that is read here. */
+function planPowerShellWork(pipelines: readonly PsPipeline[]): WorkPlan | undefined {
+  const parts: WorkPlan[] = [];
+  for (const { stages, assign, compound, key, container } of pipelines) {
+    if (compound || key !== undefined || container !== undefined) return undefined;
+    if (assign.length > 0) {
+      const [stage, ...others] = stages;
+      const [, name, single, double, digits] = (others.length === 0 && stage && ENVIRONMENT_VALUE.exec(stage.tokens.map(token => token.raw).join(" "))) || [];
+      const plan = name && planWorkCommand([], [], "powershell", false, [], [[name, single ?? double ?? digits ?? ""]]);
+      if (!plan) return undefined;
+      parts.push(plan);
+      continue;
+    }
+    const commands = stages.map((stage, index) => {
+      const argv = literalCommandArgv(stage);
+      const raw = stage.tokens.map(token => token.raw);
+      return ruleArgv(stage) !== null && argv[0] === raw[0] && argv.every((word): word is string => word !== undefined)
+        ? planWorkCommand(argv, raw, "powershell", index > 0) : undefined;
+    });
+    if (!commands.every(command => command !== undefined)) return undefined;
+    parts.push({ kind: "pipeline", parts: commands });
+  }
+  return parts.length > 0 ? { kind: "sequence", parts } : undefined;
+}
+
 function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAnalysisContext): StaticProgram {
   const only = pipelines.length === 1 ? pipelines[0] : undefined;
   const verified = only !== undefined && only.stages.length === 1 && only.assign.length === 0
@@ -906,7 +935,6 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
   // Comments may carry directives processed before the startup prelude.
   // They remain visible to the lexer, but never supply positive argv proof.
   let dynamic = analysis.facts.get("unproven-comment") === true || analysis.facts.get("unproven-background") === true;
-  let unregisteredArgv: readonly string[] | undefined;
   let maximumDepth = 1;
   let nestedUpload: string | null = null;
   // `inline`: every enclosing body is a control-statement body; `switchBody`: the pipelines are switch clauses.
@@ -963,14 +991,7 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
           name: argv[0] === undefined ? undefined : canonicalName(argv[0]), fedByPipeline: stageIndex > 0, pipelineId,
           proof: verified?.(argv, raw) ?? proveStaticArgv(argv, "powershell", raw, analysis.visits),
           ...(permissionPatternArgv ? { permissionPatternArgv } : {}) };
-        if (stage.proof.kind === "unproven") {
-          // Preserve the rule verdict. A literal executable name is distinct from an alias, invocation
-          // operator, qualified name or an argument assembled by the shell.
-          if (!dynamic && only?.stages.length === 1 && stage.proof.unregisteredProgram &&
-              (stage.name === raw[0] || stage.name === `${raw[0]}.exe`) &&
-              argv.every((value, index) => value === raw[index])) unregisteredArgv = raw;
-          dynamic = true;
-        }
+        if (stage.proof.kind === "unproven") dynamic = true;
         stages.push(stage);
       }
     }
@@ -979,10 +1000,12 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
   const literalEvaluation = !dynamic && stages.length === 1 && stages[0]!.proof.kind === "literal-evaluation" ? stages[0]! : null;
   if (stages.some((stage) => stage.proof.kind === "literal-evaluation")) dynamic = true;
   if (literalEvaluation !== null) dynamic = true;
-  if (stages.length > 1 && stages.some((stage) => stage.proof.kind === "static-complete" && stage.proof.changesState)) dynamic = true;
+  const changes = stages.some((stage) => stage.proof.kind === "static-complete" && stage.proof.changesState);
+  if (stages.length > 1 && changes) dynamic = true;
   const encodedReason = encodedPowerShellExecutionReason(stages.flatMap((stage) => stage.argv), stages.flatMap((stage) => stage.raw));
-  return { stages, nestedUpload, dynamic, literalEvaluation, encodedReason,
-    ...(unregisteredArgv && encodedReason === null ? { unregisteredArgv } : {}),
+  const work = (dynamic || changes) && encodedReason === null && analysis.facts.get("unproven-comment") !== true && analysis.facts.get("unproven-background") !== true
+    ? planPowerShellWork(pipelines) : undefined;
+  return { stages, nestedUpload, dynamic, literalEvaluation, encodedReason, ...(work ? { work } : {}),
     ...(stages.length === 1 && stages[0]?.permissionPatternArgv && encodedReason === null
       ? { permissionPatternData: true as const } : {}) };
 }
@@ -1629,7 +1652,7 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
     ...(sensitive !== null || exfiltration !== null ? { outcome: "visible-floor" as const } : {}) };
   const signals = finalizeSignals(sensitive, exfiltration, program.dynamic && !program.permissionPatternData || program.encodedReason !== null || work.unresolvedPath,
     !work.unresolvedPath && program.literalEvaluation !== null && program.encodedReason === null);
-  if (program.unregisteredArgv && !work.unresolvedPath && !network && signals.outcome === "unproven") signals.unregisteredProgramOnly = true;
+  if (program.work && !work.unresolvedPath && !network && signals.outcome === "unproven") signals.unregisteredProgramOnly = true;
   return recordLiteralShellFlow(signals, { readsPath, network });
 }
 
@@ -1746,7 +1769,8 @@ export function inspectPowerShellPermissionPaths(
 function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
-  literalProgramArgv?: readonly string[];
+  /** The parts of an otherwise readable command, with its paths complete. */
+  work?: WorkPlan;
   credentialStore: string | null;
   unknownProtectedWrite?: string;
   evidenceLimitExceeded?: true;
@@ -1789,9 +1813,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     : staticProgramFor(parsed);
   // Track path uncertainty independently. The public unproven verdict still includes the missing program grammar.
   let unproven = parsed.analysisLimited || parsed.syntax.pipelines === null ||
-    program.dynamic && !program.permissionPatternData && !program.unregisteredArgv || program.encodedReason !== null;
-  let literalProgramArgv = native === undefined && !redirectFacts?.length && program.unregisteredArgv &&
-    parsed.command.trim().replace(/[ \t]+/gu, " ") === program.unregisteredArgv.join(" ") ? program.unregisteredArgv : undefined;
+    program.dynamic && !program.permissionPatternData && !program.work || program.encodedReason !== null;
+  let plan = native === undefined && !redirectFacts?.length ? program.work : undefined;
   let credentialStore: string | null = null;
   let unknownProtectedWrite: string | undefined = fallback?.unknownProtectedWrite;
   let evidenceLimitExceeded = fallback?.unproven?.kind === "analysis-limit";
@@ -1908,7 +1931,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const nativeRoles = native !== undefined && stages.length === 1 && native.argv.length === stage.raw.length
       && native.argv.every((word, index) => word === stage.raw[index] && word === stage.argv[index]) ? native : undefined;
     const literalBodies = nativeRoles === undefined ? literalStageBodies(parsedStage) : [];
-    if (literalBodies.length) literalProgramArgv = undefined;
+    if (literalBodies.length) plan = undefined;
     for (const body of literalBodies) {
       const childBudget = { tokens: budget.tokens, depth: budget.depth + 1 };
       if (body.dialect === "powershell") {
@@ -1969,7 +1992,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
         unknownProtectedWrite ??= native.unknownProtectedWrite;
         createsRepository ||= native.createsRepository === true;
-        if (native.unresolvedFile) { gitWorkOnly = false; literalProgramArgv = undefined; }
+        if (native.unresolvedFile) { gitWorkOnly = false; plan = undefined; }
       }
       if (currentDirectory === null) unknownProtectedWrite ??= inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
       continue;
@@ -2046,8 +2069,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     }
     if (stage.argv.some((value) => value === undefined)) unproven = true;
   }
-  return { paths, unproven: unproven || program.unregisteredArgv !== undefined, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
-    ...(literalProgramArgv && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? { literalProgramArgv } : {}),
+  return { paths, unproven: unproven || program.work !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
+    ...(plan && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? { work: plan } : {}),
     ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }

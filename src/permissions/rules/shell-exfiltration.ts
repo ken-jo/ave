@@ -1,7 +1,6 @@
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
-import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
 import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
 import { homedir } from "node:os";
 import { posix, sep } from "node:path";
@@ -15,11 +14,12 @@ import { caseFoldForMatch, foldCanonicalPathSeparators, MAX_WALK_UP, SENSITIVE_P
 import { literalRuleWord } from "./rule-specifier.js";
 import { verifiedArgvProof } from "./verified-argv-authority.js";
 import type { HostShellExecutionPlan } from "../host-shell-execution-plan.js";
+import { planBashWork } from "./project-work.js";
 import { proveStaticArgv } from "./shell-argument-grammar.js";
 import { encodedPowerShellExecutionReason } from "./powershell-encoded-command.js";
 import { SHELL_FLOOR_BUDGET_REASON, ShellFloorContext, ShellFloorLimitError, isShellFloorLiteralData, shellFloorBudgetSignals, shellFloorFallbackInputExceeded, shellFloorInputExceeded, shellFloorParserBudgetExceeded, type ShellFloorSignals } from "./shell-floor-policy.js";
 import { shellFact, wrapperCommand, type ParsedShellCommand, type ShellCommandInput } from "./shell-prefix-policy.js";
-import { RUNNER_COMMAND_PREFIXES, SHELLS, WRAPPER_SET, literalCommandAfterPrefix, programName as policyProgramName, runnerHasPrefix, runnerName } from "./shell-prefix-values.js";
+import { RUNNER_COMMAND_PREFIXES, literalCommandAfterPrefix, programName as policyProgramName, runnerHasPrefix, runnerName } from "./shell-prefix-values.js";
 
 export const SHELL_EXFIL_VERDICT_REASON = "shell possible credential exfiltration";
 const PATH_READERS = new Set(["cat", "tac", "base64", "base32", "tar", "gzip", "bzip2", "xz", "zstd", "zip", "xxd", "od", "hexdump", "openssl", "gpg", "head", "tail", "dd", "less", "more", "strings", "cut", "sed", "awk", "jq"]);
@@ -340,7 +340,7 @@ export function inspectLiteralShellArgv(argv: readonly (string | undefined)[], c
   return { sensitive, exfiltration };
 }
 
-interface StaticPass { sensitive: string | null; exfiltration: string | null; network: boolean; readsPath: boolean; commandCount: number; socketWrite?: true; changesState?: true; unproven?: string; exactLiteralEvaluation?: true; unregisteredProgram?: true }
+interface StaticPass { sensitive: string | null; exfiltration: string | null; network: boolean; readsPath: boolean; commandCount: number; socketWrite?: true; changesState?: true; unproven?: string; exactLiteralEvaluation?: true }
 function merge(into: StaticPass, value: StaticPass): void { into.sensitive ??= value.sensitive; into.exfiltration ??= value.exfiltration; into.network ||= value.network; into.socketWrite ||= value.socketWrite; into.readsPath ||= value.readsPath; into.commandCount += value.commandCount; into.changesState ||= value.changesState; into.unproven ??= value.unproven; }
 interface IndexRange { from: number; to: number }
 export interface NativeArgvBoundary { headIndexes: ReadonlySet<number>; headRange?: IndexRange; headNames?: ReadonlyMap<number, string>; ambiguous?: true }
@@ -489,13 +489,7 @@ function inspectCommand(command: ShellCommand, cwd: string | undefined, context:
   const evaluation = literalNativeBoundary(argv, context);
   const eligibleLiteralEvaluation = pass.unproven === undefined && command.assignments.length === 0 && command.redirects.length === 0;
   const payload = proof.kind === "literal-evaluation" ? new Set(proof.payloadIndexes) : undefined;
-  if (proof.kind === "unproven") {
-    const head = policyProgramName(argv[0] ?? "");
-    if (proof.unregisteredProgram && singleOuter && eligibleLiteralEvaluation && !evaluation.ambiguous &&
-        evaluation.headIndexes.has(0) && !SHELL_BUILTINS.has(head) && !WRAPPER_SET.has(head) && !SHELLS.includes(head) &&
-        command.words.every(word => staticShellWord(word) !== undefined)) pass.unregisteredProgram = true;
-    else pass.unproven ??= SHELL_RUNTIME_EVALUATION_REASON;
-  }
+  if (proof.kind === "unproven") pass.unproven ??= SHELL_RUNTIME_EVALUATION_REASON;
   else if (proof.kind === "static-complete" && proof.changesState) pass.changesState = true;
   else if (proof.kind === "literal-evaluation") {
     pass.unproven = SHELL_RUNTIME_EVALUATION_REASON;
@@ -511,7 +505,6 @@ function inspectCommand(command: ShellCommand, cwd: string | undefined, context:
   const input = command.redirects.filter(redirect => redirect.fileDescriptor === 0 || redirect.fileDescriptor === undefined && redirect.effect === "read").at(-1);
   const inputProgram = input?.data ? staticShellWord(input.data) : undefined;
   for (const body of literalShellBodies(bodyArgv, "bash", bodyRaw, inputProgram)) {
-    if (pass.unregisteredProgram) pass.unproven ??= SHELL_RUNTIME_EVALUATION_REASON;
     const child = body.dialect === "powershell"
       ? inspectPowerShellBody(body.text, cwd, { tokens: budget.tokens, depth: budget.depth + 1 }, undefined,
         context.createChild("powershell"))
@@ -632,8 +625,7 @@ export function inspectPosixShellCommand(input: ShellCommandInput, cwd: string |
         if (pass.commandCount > 1 && pass.changesState) pass.unproven ??= SHELL_RUNTIME_EVALUATION_REASON;
         if (pass.sensitive && pass.network) pass.exfiltration ??= `sensitive path (${pass.sensitive}) with a network transport`;
         const visible = pass.sensitive !== null || pass.exfiltration !== null;
-        const unregisteredProgramOnly = pass.unregisteredProgram && !visible && !pass.network && !pass.unproven;
-        if (pass.unregisteredProgram) pass.unproven ??= SHELL_RUNTIME_EVALUATION_REASON;
+        const unregisteredProgramOnly = pass.unproven && !visible && !pass.network && !context.unresolvedPath && encodedReason === null && planBashWork(root) !== undefined;
         return recordLiteralShellFlow({ outcome: visible ? "visible-floor" as const : pass.unproven ? "unproven" as const : "static-complete" as const, sensitive: pass.sensitive, exfiltration: pass.exfiltration, ...(pass.unproven ? { ordinaryAsk: pass.unproven } : {}), ...(pass.exactLiteralEvaluation ? { exactLiteralEvaluation: true as const } : {}), ...(unregisteredProgramOnly ? { unregisteredProgramOnly: true as const } : {}) }, { network: pass.network, readsPath: pass.readsPath });
       });
       if (windows) return evaluate();

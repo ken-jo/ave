@@ -47,6 +47,9 @@ export function formatFileMentionReference(n: number, reference: FileMentionRefe
   return marker;
 }
 
+/** Opens the file text the host adds after a message that names files. */
+export const FILE_REFERENCE_CONTEXT_OPEN = '<file-reference-context trust="untrusted-file-data">';
+
 /** Existing pasted attachments remain data even when their contents resemble a file selector. */
 export function pastedAttachmentSpans(text: string): Array<{ start: number; end: number }> {
   const closing = new Map<string, number>();

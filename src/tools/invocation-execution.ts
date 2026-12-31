@@ -2,6 +2,7 @@ import { RunTrustCell } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
+import { isNativeShellRequest } from "../permissions/headless-decisions.js";
 import { isHostRefusal, markHostRefusal, LOCAL_FETCH_REFUSAL, UNANSWERED_ACTIVATION } from "./host-refusal.js";
 import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-executable-guard.js";
 import { sessionAuthorityWithheld, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
@@ -52,6 +53,7 @@ import { HeadlessHostRuleRequiredError, HOST_SHELL_AUTHORIZATION_REVOKED_ERROR, 
 import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { resolveEffectiveCeilingMs, runWithCeiling, type ToolCeilingOutcome } from "./executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { isTypedOwnAddressUrl, typedAddressesHoldIn } from "../permissions/egress-runtime.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import {
   A2A_CAUSAL_CONTEXT_METADATA_KEY,
@@ -375,6 +377,7 @@ export async function executeAuthorizedToolInvocation(
   if (!("humanApproved" in context) || initialHumanApproved !== undefined && humanApproved === undefined) {
     throw new Error("Handler admission is missing human approval provenance");
   }
+  const typedAddressesHold = typedAddressesHoldIn(stepBasePermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin);
   let approvedPolicyEpoch = context.approvedPolicyEpoch;
   const approvalMemory = invocationPermissionContext.approvalMemory;
   let terminalWriteAuthority: HostTerminalWriteAuthority | undefined;
@@ -1038,6 +1041,7 @@ export async function executeAuthorizedToolInvocation(
       },
     } : {}),
     ...(isCanonicalWebFetchTool(tool) && services.permissionManager && typeof finalInput.url === "string" ? {
+      isTypedOwnAddress: (url: URL): boolean => isTypedOwnAddressUrl(sessionId, url),
       authorizeNetworkTarget: (() => {
         const initialUrl = new URL(finalInput.url as string);
         // The authorization stage decided this exact initial request.
@@ -1054,6 +1058,7 @@ export async function executeAuthorizedToolInvocation(
           first = false;
           if (initial && (rules.decision === "allow" || rules.decision === "ask")) scopedFetch = true;
           if (rules.decision === "deny") throw new Error("Network destination requires a new permission decision");
+          if (!initial && rules.decision !== "ask" && typedAddressesHold && isTypedOwnAddressUrl(sessionId, url)) return;
           // The pipeline already authorized these exact initial arguments.
           if (initial) return;
           const approvedOrigin = hasPerCallApproval && url.origin === initialUrl.origin;
@@ -1522,7 +1527,7 @@ export async function executeAuthorizedToolInvocation(
     if (context.refreshApprovedInvocation && !await context.refreshApprovedInvocation()) throw new Error("Approval authority expired");
     // Rule "Work after reading" lets the command start; a host it then contacts is decided with the floor of the turn.
     const liftedFloor = invocationPermissionContext.onlyFileReads
-      || permissionResult?.pipelineRequest?.shellConversationGranted && invocationPermissionContext.trustOrigin === "file-content"
+      || (permissionResult?.pipelineRequest?.shellConversationGranted || permissionResult?.pipelineRequest?.shell?.projectWork) && invocationPermissionContext.trustOrigin === "file-content"
       ? otherPrincipalFloor("This principal requires local approval for the action.", invocationPermissionContext.floorFromFileReads) : undefined;
     // Only a contained start keeps outside content away until a network contact reports it.
     if (commandRoute !== undefined && commandRoute.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();
@@ -1536,7 +1541,7 @@ export async function executeAuthorizedToolInvocation(
               ...(attendedHostDecision ? { assertShellAttendance } : {}),
               executionCwd,
               abortSignal: signal,
-              permissionContext: { admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor ?? liftedFloor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
+              permissionContext: { ...(typedAddressesHold ? { typedAddressesHold } : {}), admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor ?? liftedFloor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
               ...(invocationPermissionContext.onOtherCommandContent ? { onNetworkContact: invocationPermissionContext.onOtherCommandContent } : {}),
               approvalSurface: invocationPermissionContext.approvalSurface,
               unattributedApproval: invocationPermissionContext.unattributedApproval,
@@ -1713,6 +1718,9 @@ export async function executeAuthorizedToolInvocation(
     // missing person into a result of its own.
     meta.hostDenial = "no-approver";
     content = unansweredRefusal(NO_APPROVER_MESSAGE, effectUnanswered);
+    // A shell reports only a connection without the permission it asked for. The command ran, so what it wrote comes first.
+    const ran = outcome.ok && effectUnanswered === undefined && isNativeShellRequest({ kind: invocationCategory, name: toolUse.name, source }) ? outcome.value : undefined;
+    if (ran?.output.trim() && !isHostRefusal(ran) && !isShellExecutableRefusal(ran)) content = `${ran.output}\n\n${content}`;
     isError = true;
     terminationReason = "error";
   } else if (effectPermissionRefusal !== undefined) {

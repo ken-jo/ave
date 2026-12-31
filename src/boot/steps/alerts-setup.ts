@@ -95,8 +95,9 @@ export async function setupAlerts(ctx: BootContext): Promise<() => void> {
     },
     overlay: {
       // Create the Suggestions conversation before sending its alert card.
+      prepare: () => stageInSuggestionsSession(ctx.memoryManager),
       show: (card) => {
-        stageInSuggestionsSession(ctx.memoryManager);
+        if (disposed) return;
         void ctx.host.desktop?.pluginWindows.alert({ card }).catch(() => log.warn("Alert delivery failed"));
       },
       dismiss: (cardId) => {

@@ -3036,10 +3036,10 @@ describe("keyboard attestation at chat IPC", () => {
     await setupHandlers(loop);
     for (const userActivation of [false, true]) {
       const text = userActivation ? "composer" : "queued";
-      expect(await invokeRegisteredHandler(handlers, CHANNELS.chat.guide, text, "main", { ...KEYBOARD_GESTURE, userActivation })).toEqual({ ok: true });
+      expect(await invokeRegisteredHandler(handlers, CHANNELS.chat.guide, text, "main", { ...KEYBOARD_GESTURE, userActivation, typedAddresses: ["localhost 3000"] })).toEqual({ ok: true });
     }
     expect(loop.queueGuidance.mock.calls).toEqual([["queued"]]);
-    expect(loop.queueUserGuidance.mock.calls).toEqual([["composer"]]);
+    expect(loop.queueUserGuidance.mock.calls).toEqual([["composer", { typedAddresses: ["localhost 3000"] }]]);
     expect(loop.runTurn).not.toHaveBeenCalled();
   });
 });

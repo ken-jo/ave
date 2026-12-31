@@ -3,6 +3,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
 import { ALERTS } from "../../../shared/ipc-channels.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 
 const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
 
@@ -42,6 +43,16 @@ describe("alerts IPC", () => {
     expect(await invoke(ALERTS.cardClosed, "abc", "withdrawn")).toEqual({ ok: false, error: "invalid-arguments" });
     expect(await invoke(ALERTS.cardClosed, 7, "accepted")).toEqual({ ok: false, error: "invalid-arguments" });
     expect(service.cardClosed).not.toHaveBeenCalled();
+  });
+
+  it("does not replay a withdrawn alert while preparing Suggestions", async () => {
+    const touch = deferred<boolean>();
+    const touchSessionTranscript = vi.fn(() => touch.promise);
+    const results = register(service, { memoryManager: { sessions: { touchSessionTranscript } } })(ALERTS.listOpen);
+    await vi.waitFor(() => expect(touchSessionTranscript).toHaveBeenCalledOnce());
+    service.listOpen.mockReturnValue([]);
+    touch.resolve(false);
+    expect(await results).toEqual([]);
   });
 
   it("serves the staged cards, and none without a service", async () => {

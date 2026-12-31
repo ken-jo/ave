@@ -3,12 +3,13 @@ import type { ConversationInputQueue } from "../engine/conversation-input-queue.
 import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "./conversation-input-limits.js";
 
 const InputId = z.string().uuid();
+const TypedAddresses = z.array(z.string().max(32)).max(64).optional();
 const InputText = z.string().max(CONVERSATION_INPUT_MAX_CHARS);
 
 export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("snapshot") }),
   z.object({
-    kind: z.literal("add"), generation: InputId, mode: z.enum(["steer", "queue"]), text: InputText, appSource: z.string().max(256).optional(),
+    kind: z.literal("add"), generation: InputId, mode: z.enum(["steer", "queue"]), text: InputText, appSource: z.string().max(256).optional(), typedAddresses: TypedAddresses,
     terminalDelivery: z.object({ command: InputId, mode: z.enum(["queue", "immediate"]) }).optional(),
   }),
   z.object({ kind: z.literal("edit"), generation: InputId, id: InputId, text: InputText }),
@@ -17,7 +18,7 @@ export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("select"), generation: InputId, id: InputId, selected: z.boolean() }),
   z.object({ kind: z.literal("resume"), generation: InputId }),
   z.object({ kind: z.literal("clear"), generation: InputId }),
-  z.object({ kind: z.literal("interrupt"), generation: InputId, ids: z.array(InputId).max(CONVERSATION_INPUT_MAX_ROWS), draft: z.object({ text: InputText, appSource: z.string().max(256).optional() }).optional() }),
+  z.object({ kind: z.literal("interrupt"), generation: InputId, ids: z.array(InputId).max(CONVERSATION_INPUT_MAX_ROWS), draft: z.object({ text: InputText, appSource: z.string().max(256).optional(), typedAddresses: TypedAddresses }).optional() }),
 ]);
 
 export type ConversationInputCommand = z.infer<typeof ConversationInputCommandSchema>;

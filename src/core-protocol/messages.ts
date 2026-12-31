@@ -125,7 +125,7 @@ export type CoreWindowsConfigurationParams = CoreRequestParams & { readonly tran
 
 /** A committed append carries its new file stamp and length. Migration and recovery return their own data. */
 export type CoreWindowsConfigurationResult =
-  | { readonly transaction: string; readonly status: "uploading" | "retained" | "retired" | "ready" | "cancelled" | "refused" | "C" | "B" | "A" | "F" | "X" }
+  | { readonly transaction: string; readonly status: "uploading" | "settling" | "retained" | "retired" | "ready" | "cancelled" | "refused" | "C" | "B" | "A" | "F" | "X" }
   | { readonly transaction: string; readonly status: "migrated" | "recovered" | "C"; readonly output: string };
 
 export type CoreShutdownParams = CoreRequestParams;
@@ -217,6 +217,8 @@ export interface TurnStartResult {
 export interface TurnSteerParams extends CoreRequestParams {
   readonly loop: CoreTurnLoop;
   readonly guidance: string;
+  /** The addresses of this computer in the text that were typed in the composer. */
+  readonly typedAddresses?: readonly string[];
   /** Present when the text is the user's own words. */
   readonly keyboard?: CoreKeyboardProof;
 }

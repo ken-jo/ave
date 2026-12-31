@@ -27,7 +27,8 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { userContentText, type MessageMeta } from "../llm/types.js";
 import { ARCHIVED_NOTE } from "../summary-transcript.js";
 import type * as QueryLoopModule from "./query-loop.js";
-import { isOwnComputerJob, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
+import { typedOwnAddressMeta } from "../typed-own-address.js";
 import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, conversationAnswersHold, floorComesFromFileReads, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
@@ -121,6 +122,24 @@ async function notifyTurnFailed(self: LoopContext): Promise<void> {
       title: t("be_conversationLoop.notificationTurnFailedTitle"),
       body: t("be_conversationLoop.notificationTurnFailedBody"),
       contextRef: { sessionId: self.sessionId },
+    });
+  } catch {
+    // A cue must not change the outcome of the turn.
+  }
+}
+
+/** The answer is on screen but not on disk. Says it once until a save works again. */
+async function notifyUnsaved(self: LoopContext, sessionId: string): Promise<void> {
+  if (self.deps.disableSessionPersistence) return;
+  try {
+    if (!self.deps.memoryManager.sessions.claimUnsavedNotice(sessionId)) return;
+    await self.deps.notificationService?.fire({
+      kind: "system",
+      title: t("be_conversationLoop.notificationUnsavedTitle"),
+      body: t("be_conversationLoop.notificationUnsavedBody"),
+      contextRef: { sessionId },
+      bypassFocusGate: true,
+      sticky: true,
     });
   } catch {
     // A cue must not change the outcome of the turn.
@@ -634,6 +653,14 @@ async function runTurnInSpan(
           }
         : {}),
     };
+
+    const fromOwnComputer = isRemoteUserOrigin(inputOrigin) && (isRemoteConnection(options.remoteControllerAuthority) || isOwnComputerJob(options.remoteControllerAuthority));
+    // The composer or the command line says what was typed there. A job comes from neither; a message sent again keeps what it had.
+    if ((isUserKeyboardOrigin(inputOrigin) || inputOrigin === "queue-auto" || fromOwnComputer) && options.resumesInterruptedTurn !== true) {
+      const kept = replaced?.typedOwnAddresses?.sessionId === effectiveSessionId ? replaced.typedOwnAddresses.addresses : [];
+      Object.assign(userMeta, typedOwnAddressMeta(effectiveSessionId, input,
+        isOwnComputerJob(options.remoteControllerAuthority) ? "all" : [...options.typedAddresses ?? [], ...kept]));
+    }
 
     // Stamp exactly the row holding a child report, whether turn input or guidance.
     if (options?.subAgentReport && !options.initialGuidance && inputOrigin === "agent-message") {
@@ -1240,6 +1267,7 @@ async function runTurnInSpan(
       if (self.activeTurnJournal === journal) self.activeTurnJournal = null;
       await journal.end();
     }
+    await notifyUnsaved(self, effectiveSessionId);
     await finalizeTurnState();
     // Notify settlement last, after persistence and guidance dispositions, before observers can start work.
     self.emitTurnSettled(effectiveSessionId);

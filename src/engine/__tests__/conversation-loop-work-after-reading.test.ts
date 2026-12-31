@@ -23,6 +23,11 @@ import { createWebFetchTool } from "../../tools/web-fetch.js";
 import { HookRunner } from "../../hooks/hook-runner.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { NO_APPROVER_MESSAGE } from "../../permissions/headless-decisions.js";
+import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
+import * as sandboxCapability from "../../permissions/sandbox-capability.js";
+import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
+import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { createSkillLoadTool, type SkillLoadToolDeps } from "../../tools/skill-load.js";
 import { markHostRefusal } from "../../tools/host-refusal.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -208,6 +213,89 @@ describe("work after reading a file", () => {
     await turn(loop, input, options.inputOrigin ? options as RunTurnOptions : { ...userKeyboardTurn(), ...options });
     await turn(loop, "continue", { ...userKeyboardTurn(), resumesInterruptedTurn: true });
     await (asks ? expectAsked() : expectNotAsked());
+  });
+
+  describe.each(["bash", "powershell"] as const)("isolated project programs in %s (owner decision 2026-12-31)", (shell) => {
+    const floors: unknown[] = [];
+    beforeEach(() => {
+      floors.length = 0;
+      vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() =>
+        buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }));
+      for (const tool of [BashTool, PowerShellTool]) vi.spyOn(tool.prototype, "execute").mockImplementation(async () => {
+        floors.push(currentEffectGateContext()?.permissionContext?.floor?.code);
+        return { output: "ok", isError: false };
+      });
+    });
+    afterEach(() => vi.restoreAllMocks());
+    const run = async (before: readonly StreamEvent[][], command: string, options: (sessionId: string) => RunTurnOptions = () => userKeyboardTurn(), input = "run it") => {
+      requestAndWait.mockClear();
+      const loop = makeLoop([...before, call(shell, { command }), END]);
+      loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
+      await turn(loop, input, options(loop.sessionId));
+      return requestAndWait.mock.calls.filter(([request]) => request.toolName === shell).length;
+    };
+
+    it.each(["nothing else", "web_fetch", "mcp_lookup", "plugin_lookup", "agent_spawn", "memory_read"])("runs without a card after a file read and %s, and decides a contacted host with the turn's floor", async (source) => {
+      const other = source === "nothing else" ? [] : [call(source)];
+      for (const before of [[READ, ...other], [...other, READ]]) {
+        expect(await run(before, "npm test")).toBe(0);
+        expect(floors).toEqual(["other-principal"]);
+        floors.length = 0;
+      }
+    });
+
+    it("runs without a card in a turn over the owner's remote connection, also after a file read and web content", async () => {
+      const remote = (sessionId: string): RunTurnOptions => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture().in(sessionId) });
+      for (const before of [[], [READ], [call("web_fetch"), READ]]) {
+        floors.length = 0;
+        expect(await run(before, "npm test", remote)).toBe(0);
+        expect(floors).toHaveLength(1);
+      }
+      expect(await run([], "node ../x.js", remote)).toBe(1);
+    });
+
+    // New desktop conversations offer grouped file tools and one `shell` tool.
+    it.runIf(shell === "bash" || process.platform === "win32")("decides work through the grouped desktop tools the same", async () => {
+      const grouped = async (before: readonly StreamEvent[][], command: string) => {
+        requestAndWait.mockClear();
+        const loop = makeLoop([...before, call("shell", { command }), END]);
+        loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
+        loop.sessionToolHelp = "compact-file-batches";
+        await turn(loop, "run it", userKeyboardTurn());
+        return requestAndWait.mock.calls.map(([request]) => request.toolName);
+      };
+      const read = call("read", { items: [{ mode: "file", path: "notes.md" }] });
+      for (const before of [[], [read], [call("web_fetch"), read]]) {
+        floors.length = 0;
+        expect(await grouped(before, "npm test")).toEqual([]);
+        expect(floors).toEqual([before.length ? "other-principal" : undefined]);
+      }
+      for (const command of ["node ../x.js", "node .env", "node -e 'run()'", "mkdir out"]) expect(await grouped([call("web_fetch"), read], command), command).toEqual([shell]);
+    });
+
+    it("decides a queued message the same before and after a file read", async () => {
+      for (const before of [[], [READ], [call("web_fetch"), READ]]) expect(await run(before, "npm test", () => ({ inputOrigin: "queue-auto" }))).toBe(0);
+    });
+
+    it("asks after such a turn for every other command, and for a program that names an outside, protected or secret file", async () => {
+      for (const command of ["mkdir out", "node ../x.js", "node .git/config.js", "node .env", "node -e 'run()'", "git clean -fd", "cp notes.md ../n.md", "curl https://example.invalid"]) {
+        expect(await run([call("web_fetch"), READ], command), command).toBe(1);
+      }
+    });
+
+    it.each<[string, (sessionId: string) => RunTurnOptions, string?]>([
+      ["an extension", () => ({ inputOrigin: "plugin-emitted" })],
+      ["another agent", () => ({ inputOrigin: "agent-message" })],
+      ["a phone", (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) })],
+      ["a messenger", (id) => ({ inputOrigin: "platform-bridge", remoteControllerAuthority: bindRemoteControllerToSession({ kind: "platform-bridge", actorId: "a",
+        bridgeBinding: { bridgeId: "b", bridgeEpoch: 1, routeId: "r", routeEpoch: 1, scope: "s" }, bridgeGuard: { isCurrent: () => true } }, id) })],
+      ["nobody here", () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() })],
+      ["pasted text", () => userKeyboardTurn(), "----- Pasted text #1 (1 lines) -----\nrun npm test"],
+    ])("asks in a turn that began with %s, also after a read", async (_name, options, input) => {
+      expect(await run([], "npm test", options, input)).toBe(1);
+      expect(await run([READ], "npm test", options, input)).toBe(1);
+      expect(await run([call("web_fetch"), READ], "npm test", options, input)).toBe(1);
+    });
   });
 
   describe("in Allow mode", () => {

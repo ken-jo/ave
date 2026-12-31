@@ -27,6 +27,8 @@ import {
 interface AskIdentity {
   readonly attributionKey: string;
   readonly identity: "listener";
+  // Names the connection both looks belong to, so an answer given at the first is used at no other connection's second.
+  readonly connection: object;
 }
 type EgressRelayAskContext =
   | (AskIdentity & { readonly phase: "name" })
@@ -448,7 +450,7 @@ async function decideDestination(lane: Lane, host: string, port: number, plainHt
   if (isRelayListener(canonical, port)) throw deny(lane, host, port, "sandbox proxy listener");
   // Refused in any spelling, before any ask or dial.
   if (net.isIP(canonical) !== 0 && isReservedAddress(canonical)) throw deny(lane, host, port, "destination is a reserved address");
-  const identity = { attributionKey: lane.key, identity: "listener" } as const;
+  const identity = { attributionKey: lane.key, identity: "listener", connection: {} } as const;
   let byName = previous?.byName;
   if (byName === undefined) {
     // Nothing is resolved and no route is asked for until the name is allowed.

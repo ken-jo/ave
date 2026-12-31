@@ -518,6 +518,7 @@ export function ChatComposerDock({
           surface="main"
           text={question}
           onTextChange={setQuestion}
+          conversationId={currentSessionId}
           promptHistory={promptHistory}
           attachments={attachments}
           onAttachmentsChange={setAttachments}

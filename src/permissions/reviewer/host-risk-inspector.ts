@@ -329,7 +329,7 @@ function hasUniqOutput(args: readonly string[]): boolean {
 }
 
 // True when a stripped `NAME=value` assignment picks the program a later verb will execute (see EXECUTION_SELECTING_ENV_NAMES). Two independent triggers, either one escalating: 1. The NAME is execution-selecting (exact match, or one of the `BASH_FUNC_x` style prefixed families that export shell functions into the child). 2. The VALUE is shaped like a program invocation — a leading `|` (the `LESSOPEN` pipe form) or an absolute/relative path to an interpreter. This catches an execution-selecting variable this list has not learned about yet, which is the failure mode a pure name list cannot cover.
-function selectsExecutionTarget(assignment: string): boolean {
+export function selectsExecutionTarget(assignment: string): boolean {
   const eq = assignment.indexOf("=");
   if (eq <= 0) return false;
   const name = assignment.slice(0, eq);

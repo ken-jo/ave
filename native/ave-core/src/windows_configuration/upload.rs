@@ -107,6 +107,51 @@ pub(super) fn chunks(
     .fuse()
 }
 
+// A result and its metadata share a grant. Accept only an explicit upload
+// terminator, including for an empty result. Preserve arbitrary UTF-8 output
+// (including NULs), which is not a transcript or a line-delimited stream.
+pub(super) fn artifact(
+    home: &str,
+    header: &str,
+    input: Receiver<Option<Vec<u8>>>,
+    until: Instant,
+    grant: impl FnOnce() -> bool,
+) -> Option<u8> {
+    let mut fields = header.split('\n').skip(11);
+    let size = fields.next()?.parse::<usize>().ok()?;
+    let hash = fields.next()?;
+    if size > 5_000_000 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(size + 1024);
+    while let Some(chunk) = input
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .ok()?
+    {
+        if bytes.len() + chunk.len() > size + CHUNK {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let (content, metadata) = bytes.split_at_checked(size)?;
+    std::str::from_utf8(content).ok()?;
+    let info: serde_json::Value = serde_json::from_slice(metadata).ok()?;
+    let id = info.get("toolUseId")?.as_str()?;
+    let truncated = info.get("truncated")?;
+    if info.get("sha256")?.as_str()? != hash
+        || !info.get("createdAt")?.is_string()
+        || !truncated.get("trimmedAt")?.is_string()
+        || !["originalLines", "originalTokens", "originalBytes"]
+            .iter()
+            .all(|k| truncated[*k].is_number())
+    {
+        return None;
+    }
+    Some(ave_windows_effects::publish_tool_result(
+        home, header, id, content, metadata, grant,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

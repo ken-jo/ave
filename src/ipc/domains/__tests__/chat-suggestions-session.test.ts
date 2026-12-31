@@ -115,7 +115,7 @@ describe("deleting the Suggestions conversation", () => {
 
 describe("archiving the Suggestions conversation", () => {
   it("is refused, and the row stays unarchived", async () => {
-    mm.sessions.touchSessionTranscript(SUGGESTIONS_SESSION_ID, { bump: false });
+    await mm.sessions.touchSessionTranscript(SUGGESTIONS_SESSION_ID, { bump: false });
 
     const result = await invokeRegisteredHandler<Promise<{ ok: boolean; error?: string }>>(
       handlers, UPDATE, { sessionId: SUGGESTIONS_SESSION_ID, archived: true },

@@ -47,10 +47,12 @@ export function registerAlertsHandlers(deps: IpcDeps, marketplace: () => Promise
     return { ok: alertsService.cardClosed(alertId, reason) };
   });
 
-  handleCall(ALERTS.listOpen, [], (): AlertCard[] => {
+  handleCall(ALERTS.listOpen, [], async (): Promise<AlertCard[]> => {
     const cards = alertsService?.listOpen() ?? [];
     // Ensure the Suggestions conversation exists before returning cards addressed to it.
-    if (cards.length > 0) ensureSuggestionsSession(deps.memoryManager);
-    return cards;
+    if (!cards.length) return cards;
+    await ensureSuggestionsSession(deps.memoryManager);
+    // Do not replay a card withdrawn while storage was pending.
+    return alertsService?.listOpen() ?? [];
   });
 }

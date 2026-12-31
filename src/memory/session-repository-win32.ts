@@ -1,7 +1,7 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
-import { bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionSearch, bindWindowsSessionWrite } from "../shared/ave-home-configuration-access.js";
-import { readWindowsSearchIndex } from "./session-search-core-win32.js";
+import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
+import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIndexIdle, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -52,10 +52,15 @@ export class WindowsSessionRepository extends SessionRepository {
   private searchSourceRevision = 0;
   private searchSourceWrites = 0;
   private publishingRepair?: Promise<void>;
+  private removingRepair?: Promise<void>;
   private readonly liveSearchRecovery = new Set<string>();
   private livePartialWrites = 0;
-  private searchIndexState: "current" | "stale" | "discarded" = "current";
+  private searchIndexState: "current" | "publishing" | "stale" | "discarded" = "current";
   private searchIndexChecked = false;
+  /** Conversations whose last save failed, and whether the person was told. */
+  private readonly unsaved = new Map<string, boolean>();
+  /** The exact journal each loaded history was folded from. */
+  private readonly foldedJournals = new Map<string, string>();
 
   constructor(options?: { aveDir?: string } & SessionSearchIndexPolicySource) {
     super(options);
@@ -69,6 +74,7 @@ export class WindowsSessionRepository extends SessionRepository {
   override closeSearchIndex(): void {
     // The last close can checkpoint the WAL. Release handles inside admitted operations, never at shutdown.
     this.admission?.close();
+    this.searchSourceRevision++;
     this.pendingSearchWrites.clear();
     this.lastProjection = undefined;
   }
@@ -90,8 +96,9 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
-  searchIndexIdle(): Promise<void> {
-    return this.admission?.idle() ?? Promise.resolve();
+  async searchIndexIdle(): Promise<void> {
+    await this.admission?.idle();
+    await windowsIndexIdle();
   }
 
   /** A scheduling hint only. The read still claims and checks its own admission. */
@@ -111,25 +118,36 @@ export class WindowsSessionRepository extends SessionRepository {
       const revision = this.searchSourceRevision;
       const policy = admit();
       let scope: ReturnType<typeof bindWindowsSessionSearch>;
-      if (policy === "enabled" || policy === "enabled-with-recovery") {
+      if (policy !== "inactive") {
         try { scope = bindWindowsSessionSearch(this.aveDir); } catch { return { unanswered: "unavailable" }; }
       }
-      if (policy !== "inactive") this.flushSearchWrites(admit, readPolicy);
-      if (!this.canUseSearchIndex("read", admit)) {
+      if (!scope && policy !== "inactive") this.flushSearchWrites(admit, readPolicy);
+      if (!scope && !this.canUseSearchIndex("read", admit)) {
         if (this.searchSourceWrites > 0) return { unanswered: "busy" };
         if (policy === "paused") return { unanswered: "off" };
         return { unanswered: policy === "inactive" && readPolicy() !== "inactive" ? "busy" : "unavailable" };
       }
       const assertLive = () => {
+        signal?.throwIfAborted();
         scope?.current();
         if (revision !== this.searchSourceRevision || this.searchSourceWrites !== 0 || admit() !== policy) throw new Error("Session search authorization changed");
       };
+      const owner = scope;
+      if (owner && policy === "paused") {
+        return runWindowsIndex(async (): Promise<SessionSearchUnanswered> => {
+          try { await this.syncNativeIndex(owner, policy, assertLive, readPolicy); } catch { return { unanswered: "unavailable" }; }
+          return { unanswered: "off" };
+        });
+      }
       onAdmission?.(assertLive);
-      const read = scope?.read;
       // Both sides of the asynchronous read must use the same project and kind.
-      const filter = read ? { ...options } : options;
-      return this.searchAdmittedHistory(query, filter, assertLive, signal,
-        read ? () => readWindowsSearchIndex(read, query, filter) : undefined);
+      const filter = owner ? { ...options } : options;
+      return this.searchAdmittedHistory(query, filter, assertLive, signal, owner ? () => runWindowsIndex(async () => {
+        assertLive();
+        if (this.needsNativeSync(policy)) await this.syncNativeIndex(owner, policy, assertLive, readPolicy);
+        assertLive();
+        return readWindowsSearchIndex(owner.read, query, filter);
+      }) : undefined);
     }, { bootQuery, signal });
   }
 
@@ -150,9 +168,38 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }
 
+  protected override bindToolResultWriter(sessionId: string) {
+    return bindWindowsToolResult(this.aveDir, sessionId, () => this.assertSessionWritable(sessionId));
+  }
+
   protected override bindTranscriptReplacement(sessionId: string, targetPath: string, archiveNumber?: number): TranscriptReplacement {
     const local = super.bindTranscriptReplacement(sessionId, targetPath, archiveNumber);
     return bindWindowsSessionWrite(this.aveDir, sessionId, targetPath, () => this.assertSessionWritable(sessionId), archiveNumber) ?? local;
+  }
+
+  override async saveSession(sessionId: string, messages: unknown[], hint?: "before-journal"): Promise<void> {
+    await this.withLiveOwner(sessionId, () => super.saveSession(sessionId, messages, hint));
+  }
+
+  override appendSessionProgress(sessionId: string, readMessages: unknown[] | (() => unknown[])): Promise<"appended" | "rewritten" | "unchanged"> {
+    return this.withLiveOwner(sessionId, () => super.appendSessionProgress(sessionId, readMessages));
+  }
+
+  private async withLiveOwner<T>(sessionId: string, save: () => Promise<T>): Promise<T> {
+    try {
+      const result = await withRestoredSessionOwner(this.aveDir, save);
+      this.unsaved.delete(sessionId);
+      return result;
+    } catch (error) {
+      if (hasWindowsSessionOwner(this.aveDir) && !this.unsaved.has(sessionId)) this.unsaved.set(sessionId, false);
+      throw error;
+    }
+  }
+
+  override claimUnsavedNotice(sessionId: string): boolean {
+    if (this.unsaved.get(sessionId) !== false) return false;
+    this.unsaved.set(sessionId, true);
+    return true;
   }
 
   protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number): Promise<void> {
@@ -204,7 +251,11 @@ export class WindowsSessionRepository extends SessionRepository {
     return journal ? journal.write(JSON.stringify(record), createOnly) : writeTurnInflightRecord(turnInflightPath(this.sessionsDir, id), record);
   }
 
-  override async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
+  override beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
+    return withRestoredSessionOwner(this.aveDir, () => this.openTurnJournal(sessionId, startedAt));
+  }
+
+  private async openTurnJournal(sessionId: string, startedAt: number): Promise<void> {
     if (this.requiresLargeResume(sessionId)) throw new Error("Large session resume required before journaling");
     if (!isValidSessionId(sessionId)) {
       throw new Error(`beginTurnJournal: invalid sessionId "${sessionId}"`);
@@ -219,7 +270,8 @@ export class WindowsSessionRepository extends SessionRepository {
             if (liveTurnJournals.get(path) !== 1) throw new Error("A concurrent turn owns this journal");
             this.assertSessionWritable(sessionId);
           });
-          if (previous && !await previous.retire()) throw new Error("An earlier journal still needs recovery");
+          // Its turn may have been removed on purpose. The new turn needs a journal of its own.
+          if (previous && !await previous.settle("retire") && !await previous.settle("aside")) throw new Error("An earlier journal still needs recovery");
           await this.writeJournal(sessionId, { v: 1, startedAt }, true);
         });
       } else {
@@ -275,6 +327,13 @@ export class WindowsSessionRepository extends SessionRepository {
     this.markSessionChanged(sessionId);
   }
 
+  protected override recoverOrphanedTurn(sessionId: string, messages: unknown[]): unknown[] | null {
+    const before = windowsJournalIdentity(this.aveDir, sessionId);
+    const recovered = super.recoverOrphanedTurn(sessionId, messages);
+    if (recovered && before && before === windowsJournalIdentity(this.aveDir, sessionId)) this.foldedJournals.set(sessionId, before);
+    return recovered;
+  }
+
   protected override prepareJournalRetirement(sessionId: string): (() => void | Promise<void>) | undefined {
     if (this.isTurnJournalLive(sessionId) || !lstatSync(turnInflightPath(this.sessionsDir, sessionId), { throwIfNoEntry: false })) return;
     const journal = bindWindowsJournal(this.aveDir, sessionId, () => {
@@ -285,8 +344,10 @@ export class WindowsSessionRepository extends SessionRepository {
     return async () => {
       // Losing the reply cannot undo the transcript or justify a second
       // publication. The native owner alone can retire this exact journal.
-      try { await journal.retire(); }
-      catch { log.warn("Journal retirement unconfirmed after transcript save"); }
+      try {
+        if (await journal.retire(this.foldedJournals.get(sessionId))) this.foldedJournals.delete(sessionId);
+        else log.warn({ sessionId }, "Journal kept because the saved conversation does not hold its turn");
+      } catch { log.warn("Journal retirement unconfirmed after transcript save"); }
     };
   }
 
@@ -300,12 +361,25 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
-  protected override deleteSessionSearchSource(sessionId: string, write: () => void): Promise<void> {
-    return this.mutateSessionSearchSource(sessionId, async () => write());
+  protected override prepareSessionDeletion(sessionId: string) {
+    return bindWindowsSessionDeletion(this.aveDir, sessionId);
   }
 
-  private scheduleSearchWrites(): void {
-    this.withSearchIndexPolicy((...answer) => this.flushSearchWrites(...answer));
+  protected override deleteSessionSearchSource(sessionId: string, write: () => Promise<void>): Promise<void> {
+    return this.mutateSessionSearchSource(sessionId, write);
+  }
+
+  private scheduleSearchWrites(savedId?: string, messages?: unknown[]): void {
+    this.withSearchIndexPolicy((admit, readPolicy) => {
+      try {
+        const native = this.scheduleNativeSync(admit, readPolicy);
+        if (native) {
+          void native.catch(error => log.warn({ error }, "Session projection remains pending"));
+        } else this.flushSearchWrites(admit, readPolicy, savedId, messages);
+      } catch (error) {
+        log.warn({ error }, "Could not admit session projection");
+      }
+    });
   }
 
   /** Only this conversation's row is out of date, not the whole index. */
@@ -345,11 +419,129 @@ export class WindowsSessionRepository extends SessionRepository {
         for (const [id, due] of this.pendingSearchWrites) {
           if (!due || (this.admission && this.isTurnJournalLive(id))) continue;
           if (this.admission) this.scheduleSearchWrites();
-          else this.flushSearchWrites(this.getSearchIndexPolicy, this.getSearchIndexPolicy, sessionId, messages);
+          else this.scheduleSearchWrites(sessionId, messages);
           break;
         }
       }
     }
+  }
+
+  private needsNativeSync(policy: SessionSearchIndexPolicy): boolean {
+    return this.searchIndexState !== "current" || this.pendingSearchWrites.size !== 0
+      || (this.liveSearchRecovery.size === 0 && this.hasSearchRepairIntent())
+      || (policy === "enabled-with-recovery" && !this.searchIndexChecked);
+  }
+
+  private scheduleNativeSync(admit: () => SessionSearchIndexPolicy, readPolicy: () => SessionSearchIndexPolicy,
+    reason: "write" | "detach" | "boot" = "write"): Promise<void> | undefined {
+    const policy = admit();
+    if (policy === "inactive") return;
+    const owner = bindWindowsSessionSearch(this.aveDir);
+    if (!owner) return;
+    const revision = this.searchSourceRevision;
+    const current = () => {
+      owner.current();
+      if (admit() !== policy || this.searchSourceWrites || revision !== this.searchSourceRevision) throw new Error("Session projection changed");
+    };
+    return runWindowsIndex(async () => {
+      current();
+      if (reason !== "write" || policy === "paused" || this.needsNativeSync(policy)) {
+        await this.syncNativeIndex(owner, policy, current, readPolicy, reason);
+      }
+    });
+  }
+
+  private *pendingProjections(ids: Iterable<string>) {
+    for (const id of ids) {
+      yield this.sessionSearchInput(id, this.readSessionMetadataForSearch(id)) ?? { remove: id };
+    }
+  }
+
+  private async clearNativeRepair(owner: SearchOwner, current: () => void): Promise<void> {
+    // Rows owed by a save that landed meanwhile still need the marker after a crash.
+    if (this.searchSourceWrites || this.livePartialWrites || this.liveSearchRecovery.size
+      || this.pendingSearchWrites.size || this.searchIndexState !== "publishing") return;
+    const stamp = owner.repairStamp();
+    if (!stamp) return;
+    current();
+    this.removingRepair = owner.update(JSON.stringify({ op: "clear", stamp })).then(response => {
+      if (response !== "ok") throw new Error("Session repair marker changed");
+    }).finally(() => { this.removingRepair = undefined; });
+    await this.removingRepair;
+  }
+
+  private async syncNativeIndex(owner: SearchOwner, policy: SessionSearchIndexPolicy, current: () => void,
+    readPolicy: () => SessionSearchIndexPolicy, reason: "write" | "detach" | "boot" = "write"): Promise<void> {
+    current();
+    this.lastProjection = undefined;
+    if (policy === "paused") {
+      if (this.searchIndexState === "discarded" && !this.hasSearchRepairIntent()) return;
+      await this.publishOwed(async () => {
+        if (await owner.update('{"op":"discard"}') !== "ok") throw new Error("Session index discard refused");
+        current();
+        await this.clearNativeRepair(owner, current);
+        current();
+      });
+      this.searchIndexState = "discarded";
+      return;
+    }
+    let rebuild = reason === "detach" || this.searchIndexState !== "current"
+      || (!this.pendingSearchWrites.size && !this.liveSearchRecovery.size && this.hasSearchRepairIntent());
+    if (!rebuild) {
+      const state = await owner.update('{"op":"check"}');
+      current();
+      if (state !== "present" && state !== "empty" && state !== "repair") throw new Error("Session index check refused");
+      rebuild = state === "repair" || (state === "empty" && (policy === "enabled-with-recovery"
+        || (reason === "boot" && this.listSessionJsonlFiles().length > 0)));
+    }
+    if (rebuild || this.pendingSearchWrites.size) {
+      // The stage stays private until it is committed. A save that lands in the
+      // meantime is owed to the next update and does not start this one over.
+      const live = () => {
+        owner.current();
+        if (readPolicy() !== policy) throw new Error("Session search policy changed");
+      };
+      await this.publishOwed(owed => this.publishNativeRows(owner, live, rebuild, owed));
+    }
+    this.searchIndexChecked = true;
+  }
+
+  private async publishOwed(publish: (owed: string[]) => Promise<void>): Promise<void> {
+    const owed = new Map(this.pendingSearchWrites);
+    this.pendingSearchWrites.clear();
+    this.searchIndexState = "publishing";
+    try {
+      await publish([...owed.keys()]);
+      if (this.searchIndexState === "publishing") this.searchIndexState = "current";
+    } catch (error) {
+      for (const [id, due] of owed) this.pendingSearchWrites.set(id, due || this.pendingSearchWrites.get(id) === true);
+      this.searchIndexState = "stale";
+      throw error;
+    }
+  }
+
+  private async publishNativeRows(owner: SearchOwner, current: () => void, rebuild: boolean, owed: string[]): Promise<void> {
+    // A crash before the final receipt must force recovery, even if the
+    // directory already contained a valid older index when repair began.
+    this.markSearchRepair();
+    if (!rebuild && owed.length === 1) {
+      const rows = [...this.pendingProjections(owed)];
+      const row = rows[0];
+      let matches = false;
+      if (row && "content" in row && row.content.length < 256 * 1024) {
+        current();
+        const state = await owner.update(JSON.stringify({ op: "matches", row }));
+        current();
+        if (state !== "same" && state !== "changed") throw new Error("Unverified search row");
+        matches = state === "same";
+      }
+      if (!matches) await publishWindowsIndex(owner, current, false, rows);
+    } else {
+      await publishWindowsIndex(owner, current, rebuild, rebuild ? this.sessionSearchInputs() : this.pendingProjections(owed));
+    }
+    current();
+    await this.clearNativeRepair(owner, current);
+    current();
   }
 
   private flushSearchWrites(admit: Parameters<SearchIndexWork>[0], readPolicy: Parameters<SearchIndexWork>[1],
@@ -378,10 +570,14 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   private persistSearchRepairIntent(): Promise<void> | undefined {
+    // A writer arriving during native retirement must publish its own durable
+    // intent before touching a source. It cannot borrow the retiring marker.
+    if (this.removingRepair) return this.removingRepair.then(() => this.persistSearchRepairIntent());
     if (this.publishingRepair) return this.publishingRepair;
     if (this.hasSearchRepairIntent()) {
       // The caller has already counted itself. A pre-existing marker with no other owner means crash recovery.
-      if (this.searchSourceWrites + this.livePartialWrites === 1 && !this.pendingSearchWrites.size && !this.liveSearchRecovery.size) {
+      if (this.searchSourceWrites + this.livePartialWrites === 1 && !this.pendingSearchWrites.size && !this.liveSearchRecovery.size
+        && this.searchIndexState !== "publishing") {
         this.searchIndexState = "stale";
       }
       return undefined;
@@ -477,7 +673,9 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override verifyOrRebuildSearchIndex(): Promise<void> {
-    return this.answerFromSearchIndex((admit) => {
+    return this.answerFromSearchIndex((admit, readPolicy) => {
+      const native = this.scheduleNativeSync(admit, readPolicy, "boot");
+      if (native) return native;
       if (this.canUseSearchIndex("read", admit) && !this.hasUsableIndex("boot")) this.rebuildSessionSearchRows();
     });
   }
@@ -515,7 +713,32 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   protected override repairAllSessionSearchRowsForProjectDetach(): void {
-    this.withSearchIndexPolicy((admit) => this.repairAdmittedSearchRowsForProjectDetach(admit));
+    this.withSearchIndexPolicy((admit, readPolicy) => {
+      const native = this.scheduleNativeSync(admit, readPolicy, "detach");
+      if (native) void native.catch(error => log.warn({ error }, "Detached session index repair remains pending"));
+      else this.repairAdmittedSearchRowsForProjectDetach(admit);
+    });
+  }
+
+  protected override saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
+    const save = bindWindowsActiveSession(this.aveDir, targetPath);
+    return save ? save(body) : super.saveActiveStateDocument(targetPath, body);
+  }
+
+  protected override checkpointRetirement(sessionId: string, recovering = false) {
+    return bindWindowsCheckpointRetirement(this.aveDir, sessionId, () => {
+      if (this.isSessionDeletionActive(sessionId)) throw new Error("Session deletion in progress");
+      // Recovery itself clears the unavailable-archive flag under the transcript lock.
+      if (!recovering) this.assertSessionWritable(sessionId);
+    });
+  }
+
+  override touchSessionTranscript(sessionId: string, options: { bump: boolean }): boolean | Promise<boolean> {
+    const target = join(this.sessionsDir, `${sessionId}.jsonl`);
+    const touch = bindWindowsSessionTouch(this.aveDir, sessionId, target, () => this.assertSessionWritable(sessionId));
+    if (!touch) return super.touchSessionTranscript(sessionId, options);
+    // Do not let a query certify the old mtime between intent and the owner's receipt.
+    return touch(options.bump, write => this.withSearchSourceWrite(sessionId, write));
   }
 
   protected override beforeTranscriptBump(): void {

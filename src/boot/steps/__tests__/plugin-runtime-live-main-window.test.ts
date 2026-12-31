@@ -215,6 +215,29 @@ afterEach(async () => {
 });
 
 describe("hostApi.triggerConversation overlay send targets the live main window", () => {
+  it("rechecks permission after creating Suggestions and leaves a denied proposal retryable", async () => {
+    const bootWindow = makeWindow();
+    let authority = new AbortController();
+    const api = await overlayHostApi({
+      bootWindow,
+      permissionManager: { getPluginRevokeSignal: () => authority.signal } as never,
+    });
+    const touch = deferred<boolean>();
+    const entered = deferred<void>();
+    suggestionsTouch.mockImplementationOnce(() => { entered.resolve(); return touch.promise; });
+    const spec = { source: "overlay:test", prompt: "Review this.", dedupeKey: "during-suggestions-write" };
+    const result = api.triggerConversation(spec);
+    await entered.promise;
+    expect(bootWindow.webContents.send).not.toHaveBeenCalled();
+    authority.abort();
+    authority = new AbortController();
+    touch.resolve(true);
+    await expect(result).rejects.toThrow();
+    expect(bootWindow.webContents.send).not.toHaveBeenCalled();
+    expect((await api.triggerConversation(spec)).accepted).toBe(true);
+    expect(bootWindow.webContents.send).toHaveBeenCalledOnce();
+  });
+
   it("validates invalid proposals even when no desktop exists", async () => {
     const api = await overlayHostApi({ bootWindow: null, getMainWindow: () => null });
     await expect(api.triggerConversation({ source: "invalid", prompt: "Review this." }))
