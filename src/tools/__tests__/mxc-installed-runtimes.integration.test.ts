@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, vi, type TestContext } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
@@ -24,7 +24,7 @@ type Contained = {
   readonly run: (command: string) => ReturnType<PowerShellTool["execute"]>;
 };
 
-async function inContainer(skip: TestContext["skip"], body: (contained: Contained) => Promise<void>): Promise<void> {
+async function inContainer(skip: TestContext["skip"], body: (contained: Contained) => Promise<void>, denyRead: readonly string[] = []): Promise<void> {
   configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
   const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-runtimes-")));
   const project = join(base, "project");
@@ -36,7 +36,7 @@ async function inContainer(skip: TestContext["skip"], body: (contained: Containe
     establishMxcRuntimeRoot();
     establishMxcSandboxHomesParent();
     registerSavedWriteFolderSource(async () => []);
-    await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async ({ host }) => {
+    await initializeOsSandbox({ allowedDomains: [], denyRead: [...denyRead], windows: { externalConfinement: true } }, async ({ host }) => {
       asked.push(host);
       return false;
     });
@@ -73,6 +73,25 @@ function fill(project: string): void {
   put("node_modules/.bin/hello.cmd", "@node \"%~dp0\\..\\hello\\cli.js\" %*\r\n");
 }
 
+/** An install folder of this account's own, so that the write is refused by the container and by nothing else. No program in a
+ * temp folder or in this checkout counts as installed, so it is made where per-user installs go, and removed afterwards. */
+function madeUpNode(): { base: string; folder: string; program: string; closed: string[] } {
+  const local = process.env.LOCALAPPDATA;
+  if (local === undefined) throw new Error("this test needs LOCALAPPDATA");
+  const base = realpathSync.native(mkdtempSync(join(local, "ave-mxc-node-")));
+  const folder = join(base, "nodejs");
+  const put = (name: string): string => {
+    const path = join(folder, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "made up");
+    return path;
+  };
+  const program = put("node_modules\\npm\\package.json");
+  const closed = [".npmrc", "etc\\npmrc", "node_modules\\npm\\npmrc", "certs\\key.pem"].map(put);
+  copyFileSync(process.execPath, join(folder, "node.exe"));
+  return { base, folder, program, closed };
+}
+
 const TIMEOUT = { timeout: 5 * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
 
 describe.runIf(process.platform === "win32")("installed node, bun and python in the MXC PowerShell", () => {
@@ -103,43 +122,34 @@ describe.runIf(process.platform === "win32")("installed node, bun and python in 
     });
   });
 
-  it("writes into none of the folders and reads npm's program files, not its settings", TIMEOUT, async (testContext) => {
-    await inContainer(testContext.skip, async ({ project, runtimes, run }) => {
-      const node = runtimes.folders.find(({ folder }) => existsSync(join(folder, "node.exe")));
-      if (node === undefined) throw new Error("this test needs an installed Node whose folder is open");
-      const name = `ave-write-probe-${process.pid}.txt`;
-      // Only a folder this account can write proves the container's own refusal.
-      const writable = runtimes.folders.map(({ folder }) => join(folder, name)).filter((path) => {
-        try {
-          writeFileSync(path, "host");
-          rmSync(path);
-          return true;
-        } catch {
-          return false;
-        }
-      });
-      const settings = runtimes.folders.flatMap(({ denyRead }) => denyRead);
-      for (const path of settings) readFileSync(path);
-      const own = join(project, name);
-      const program = join(node.folder, "node_modules", "npm", "package.json");
-      // A program in the container tries, so the answer is the container's and not the tool's own path check.
-      // It says whether a file opened, never what it holds.
-      writeFileSync(join(project, "targets.json"), JSON.stringify({ write: [own, ...writable], read: [program, ...settings] }));
-      writeFileSync(join(project, "probe.js"), `const fs = require("fs"), targets = require("./targets.json");
+  it("reads an install folder but for its settings and the files a read rule names, and writes nothing into it", TIMEOUT, async (testContext) => {
+    const node = madeUpNode();
+    vi.stubEnv("PATH", `${node.folder};${process.env.PATH ?? ""}`);
+    try {
+      await inContainer(testContext.skip, async ({ project, runtimes, run }) => {
+        // Closed, the folder would answer every question below in the same way.
+        expect(runtimes.folders.map(({ folder }) => folder)).toContain(node.folder);
+        const own = join(project, "own.txt");
+        const write = join(node.folder, "written.txt");
+        // A program in the container tries, so the answer is the container's and not the tool's own path check.
+        writeFileSync(join(project, "targets.json"), JSON.stringify({ write: [own, write], read: [node.program, ...node.closed] }));
+        writeFileSync(join(project, "probe.js"), `const fs = require("fs"), targets = require("./targets.json");
 const works = (act) => { try { act(); return true; } catch { return false; } };
 fs.writeFileSync("answers.json", JSON.stringify({
+  image: process.execPath,
   write: targets.write.filter((path) => works(() => fs.writeFileSync(path, "container"))),
   read: targets.read.filter((path) => works(() => fs.readFileSync(path))),
 }));`);
-      const result = await run("node probe.js");
-      const left = writable.filter((path) => existsSync(path));
-      for (const path of left) rmSync(path, { force: true });
-      expect(result.metadata?.sandboxed, result.output).toBe(true);
-      expect(result.isError, result.output).toBe(false);
-      expect(left, "found on the host's disk").toEqual([]);
-      expect(JSON.parse(readFileSync(join(project, "answers.json"), "utf8"))).toEqual({ write: [own], read: [program] });
-      expect(writable, "no folder here is writable for this account, so the write proves nothing").not.toEqual([]);
-      expect(settings, "no settings file exists here, so the read proves nothing").not.toEqual([]);
-    });
+        const result = await run("node probe.js");
+        expect(result.metadata?.sandboxed, result.output).toBe(true);
+        expect(result.isError, result.output).toBe(false);
+        expect(existsSync(write), "found on the host's disk").toBe(false);
+        expect(JSON.parse(readFileSync(join(project, "answers.json"), "utf8")))
+          .toEqual({ image: join(node.folder, "node.exe"), write: [own], read: [node.program] });
+      }, ["**/*.pem"]);
+    } finally {
+      vi.unstubAllEnvs();
+      await cleanupTmpDir(node.base);
+    }
   });
 });
