@@ -2358,6 +2358,8 @@ interface ShellWriteTargetProof {
   gitWorkOnly: boolean;
   /** A file it names has no place that can be resolved, so it may be a key. */
   unresolvedFile?: true;
+  /** It names an absolute path that is no folder of this computer, such as `/etc/passwd` on Windows. */
+  unmappedFile?: true;
   createsRepository?: true;
   /** Control folders of the repositories the command creates where none was before. */
   newRepositories?: ReadonlySet<string>;
@@ -2545,6 +2547,7 @@ function findShellPathPolicyViolationInDecision(
       if (evidence) {
         unresolvedEvidence ??= { kind: "invalid-path", reason: "Shell path policy: cannot resolve command operand", candidate: label };
         if (targetProof) targetProof.unresolvedFile = true;
+        if (targetProof && error.code === "EUNRESOLVEDSHELLPATH") targetProof.unmappedFile = true;
         if (effect === "write") onUnknownWrite?.(`${UNRESOLVED_WRITE}${label}`);
         return;
       }
@@ -2892,6 +2895,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   gitWorkOnly?: true;
   /** A file it names has no place that can be resolved, so a git read of it is not proven. */
   unresolvedFile?: true;
+  /** It names an absolute path that is no folder of this computer, so it lies outside every project. */
+  unmappedFile?: true;
 } {
   prepared ??= { command, analysis: analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) };
   if (literalBudget.depth >= 16 || literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
@@ -2908,6 +2913,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
     ...(targetProof.clonedInto?.size ? { clonedInto: [...targetProof.clonedInto] } : {}),
     ...(targetProof.createsRepository ? { createsRepository: true as const } : {}),
     ...(targetProof.unresolvedFile ? { unresolvedFile: true as const } : {}),
+    ...(targetProof.unmappedFile ? { unmappedFile: true as const } : {}),
     ...(targetProof.gitWorkOnly && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 

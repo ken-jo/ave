@@ -2877,7 +2877,9 @@ export class PermissionManager {
     const commandLineWork = isolatedRootCommand && context.commandLineAllow === true && context.ownerUnattended === true && headlessShellExecution && !unattended &&
       this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true &&
       // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
-      (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) && commandLineTextStaysHere();
+      (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
+      // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
+      shellPaths?.unmappedFile !== true && commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
     const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
       !subject?.run_in_background && workPlan !== undefined &&

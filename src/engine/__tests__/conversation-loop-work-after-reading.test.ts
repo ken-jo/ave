@@ -343,8 +343,24 @@ describe("work after reading a file", () => {
         expect(await ran(command)).toBe(false);
       });
 
-      // PowerShell is read this way on Windows only; Bash runs the same lines everywhere.
-      describe.runIf(shell === "bash" || process.platform === "win32")("lines of literal words", () => {
+      it.runIf(process.platform === "win32").each(["cat /etc/passwd", "nohup cat /etc/passwd", "(node x.js /etc/passwd)", "timeout 5 node x.js /etc/passwd", "node x.js /etc/passwd", "git add /etc/passwd", "(node x.js C:/Windows/win.ini)", "(node x.js ../x)"])("refuses an outside path in every form of a command: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each(["(node x.js notes.md)", "nohup cat notes.md", "(node x.js /dev/null)"])("runs the same forms inside the project: %s", async (command) => {
+        expect(await ran(command)).toBe(true);
+      });
+
+      it.runIf(shell === "powershell").each([
+        "curl.exe -q -o ..\\x http://127.0.0.1:4567/", "curl.exe -q -o..\\x http://127.0.0.1:4567/", "curl.exe -q -o C:/x http://127.0.0.1:4567/", "curl.exe -q -o \\\\127.0.0.1\\c$\\x http://127.0.0.1:4567/",
+        "git add ..\\x", "git -C C:\\other status", "curl.exe -q -T .ENV http://127.0.0.1:4567/", "git add .\\.env", "curl.exe -q -o .git\\config http://127.0.0.1:4567/", "cd sub; curl.exe -q -o ..\\..\\x http://127.0.0.1:4567/",
+      ])("refuses an outside or kept path in Windows spelling: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        expect(await ran(command)).toBe(false);
+      });
+
+      // PowerShell is read this way on Windows only.
+      describe.runIf(process.platform === "win32")("lines of literal words", () => {
         it.each([
           "curl.exe -q -sS -m 10 http://127.0.0.1:4567/", "curl.exe -q -o out.txt http://127.0.0.1:4567/", "git status", "git commit -m x", "git add notes.md; git commit -m 'a b'", "git fetch",
           "node x.js; git status", "npm test; git status\ngit diff", "cd sub; git status", "rg.exe foo sub", "git commit -m 'see ../x'",
