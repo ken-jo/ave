@@ -373,7 +373,11 @@ export interface Checkpoint {
   compactNum?: number;
 }
 
-export type SessionToolHelp = "standard" | "compact";
+export type SessionToolHelp = "standard" | "compact" | "compact-result-read";
+
+function isSessionToolHelp(value: unknown): value is SessionToolHelp {
+  return value === "standard" || value === "compact" || value === "compact-result-read";
+}
 
 // Metadata may be partial; missing kind normalizes without inferring chronological continuity.
 export interface SessionMetadata {
@@ -864,7 +868,7 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     : undefined;
   return {
     sessionKind: normalizeSessionKind(raw.sessionKind),
-    ...(raw.sessionKind === "main" && (raw.toolHelp === "compact" || raw.toolHelp === "standard")
+    ...(raw.sessionKind === "main" && isSessionToolHelp(raw.toolHelp)
       ? { toolHelp: raw.toolHelp } : {}),
     routineId,
     routineTitle: typeof raw.routineTitle === "string" ? raw.routineTitle : undefined,
@@ -2126,7 +2130,9 @@ export class SessionRepository {
         MAX_SUMMARY_PREAMBLE_CHARS,
       ),
     };
-    if (safe.sessionKind !== "main" || (safe.toolHelp !== "compact" && safe.toolHelp !== "standard")) delete safe.toolHelp;
+    // Older description choices accepted an implicit main kind. Result reads require an explicit main session.
+    const helpKind = safe.toolHelp === "compact-result-read" ? metadata.sessionKind : safe.sessionKind;
+    if (helpKind !== "main" || !isSessionToolHelp(safe.toolHelp)) delete safe.toolHelp;
     const hasA2AWireHandlerId = safe.a2aWireHandlerId !== undefined;
     const hasA2AWireInternalOrigin = safe.a2aWireInternalOrigin !== undefined;
     const detachedTerminalState = asTerminalA2ATaskState(safe.subAgentTaskState);

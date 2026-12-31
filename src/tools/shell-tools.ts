@@ -225,7 +225,10 @@ function maskShellTaskCommand(command: string): string {
 function formatOutput(raw: string, captureTruncated = false): string {
   const text = raw.replace(/\r\n/g, "\n").trim();
   if (text.length === 0) return captureTruncated ? TRUNCATION_MARKER.trimStart() : "(no output)";
-  if (text.length > OUTPUT_CAP || captureTruncated) return text.slice(0, OUTPUT_CAP) + TRUNCATION_MARKER;
+  if (text.length > OUTPUT_CAP || captureTruncated) {
+    const end = isUnicodeBoundary(text, OUTPUT_CAP) ? OUTPUT_CAP : OUTPUT_CAP - 1;
+    return text.slice(0, end) + TRUNCATION_MARKER;
+  }
   return text;
 }
 

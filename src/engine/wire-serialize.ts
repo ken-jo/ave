@@ -3,7 +3,7 @@
  */
 import { CALL_TOOL_NAME } from "../tools/registry.js";
 import type { GenericMessage } from "./llm/types.js";
-import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub } from "../shared/tool-result-stub.js";
+import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub, withFileReadInstructions } from "../shared/tool-result-stub.js";
 
 type ToolResult = Extract<GenericMessage, { role: "tool_result" }>;
 
@@ -63,24 +63,25 @@ function thinkingWithheld(msg: GenericMessage): boolean {
   return msg.role === "assistant" && msg.meta?.replayedThinkingWithheld === true && msg.thinkingBlocks !== undefined;
 }
 
-/** The calls as the model wrote them. The provider must see call_tool again, or the prefix it cached no longer matches. */
+/** The calls as the model wrote them. Restore the original name and arguments so a cached prefix still matches. */
 function withForwardedCallsAsWritten(messages: GenericMessage[]): GenericMessage[] {
-  let forwarded: Set<string> | undefined;
+  let forwarded: Map<string, string> | undefined;
   for (const row of messages) {
     if (row.role !== "assistant" || !row.toolCalls) continue;
     for (const call of row.toolCalls) {
-      if (call.via !== CALL_TOOL_NAME) continue;
-      forwarded ??= new Set();
-      forwarded.add(call.id);
+      if (call.via !== CALL_TOOL_NAME && call.via !== "read_file") continue;
+      forwarded ??= new Map();
+      forwarded.set(call.id, call.via);
     }
   }
   if (!forwarded) return messages;
   return messages.map((row) => {
     if (row.role === "assistant" && row.toolCalls?.some((call) => forwarded.has(call.id))) {
       return { ...row, toolCalls: row.toolCalls.map(({ via, viaInput, ...call }) => via === CALL_TOOL_NAME
-        ? { ...call, name: CALL_TOOL_NAME, input: viaInput ?? { name: call.name, arguments: call.input } } : call) };
+        ? { ...call, name: CALL_TOOL_NAME, input: viaInput ?? { name: call.name, arguments: call.input } }
+        : via === "read_file" ? { ...call, name: via } : call) };
     }
-    return row.role === "tool_result" && forwarded.has(row.toolUseId) ? { ...row, toolName: CALL_TOOL_NAME } : row;
+    return row.role === "tool_result" && forwarded.has(row.toolUseId) ? { ...row, toolName: forwarded.get(row.toolUseId) } : row;
   });
 }
 
@@ -94,7 +95,7 @@ function visibleResultIds(messages: GenericMessage[]): Set<string> {
   return ids;
 }
 
-export function prepareMarkedToolResultsForWire(history: GenericMessage[]): GenericMessage[] {
+export function prepareMarkedToolResultsForWire(history: GenericMessage[], resultRead = false): GenericMessage[] {
   const messages = withForwardedCallsAsWritten(history);
   const firstEligibleIdx = messages.findIndex((msg) =>
     (msg.role === "tool_result" && msg.meta !== undefined) || thinkingWithheld(msg));
@@ -131,14 +132,14 @@ export function prepareMarkedToolResultsForWire(history: GenericMessage[]): Gene
         toolUseId: msg.toolUseId,
         toolName: msg.toolName,
         isError: msg.isError,
-        content: toolResultWireText(msg, compactedResultText),
+        content: toolResultWireText(msg, resultRead ? withFileReadInstructions(compactedResultText, msg.toolUseId) : compactedResultText),
       } as GenericMessage);
     } else {
       // Exclude host-only tool metadata from both request projection and provider payloads.
       const { meta: _meta, ...wireMessage } = msg;
       // A pointer whose result was summarized away or is sent as a stub must not send the model to it.
       const pointerTo = msg.meta.readPointerTo;
-      let content = msg.content;
+      let content = resultRead && msg.meta.serializedStub === true ? withFileReadInstructions(msg.content, msg.toolUseId) : msg.content;
       if (pointerTo !== undefined) {
         shownInFull ??= visibleResultIds(messages);
         if (!shownInFull.has(pointerTo)) content = orphanReadPointerText(pointerTo);

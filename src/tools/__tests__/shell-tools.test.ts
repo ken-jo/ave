@@ -104,6 +104,13 @@ describe("bash tool", () => {
       expect(result.output).toBe("...[truncated]...");
     });
 
+    it("never splits an astral character at the shell preview boundary", async () => {
+      const result = await new BashTool().execute(
+        { command: "printf '%011999d😀z' 0", timeoutSeconds: SHELL_TIMEOUT_SECONDS }, ctx(),
+      );
+      expect(result.output).toBe("0".repeat(11_999) + "\n...[truncated]...");
+    });
+
     it("truncates very large output to ~12_000 chars + marker", async () => {
       const tool = new BashTool();
       const result = await tool.execute(

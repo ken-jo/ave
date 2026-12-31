@@ -1090,8 +1090,10 @@ Important rules:
   Session metadata pins the choice before the first transcript write. Resume
   and both kinds of fork retain it. Missing or unknown values keep the original
   standard descriptions, including for empty conversations. A command's explicit
-  concise option applies only to that live command session. The description
-  choice changes neither tool order and constraints nor permission checks.
+  concise option applies only to that live command session. The original
+  compact choice retains its separate result reader. New main chats pin
+  `compact-result-read`, combining the two readers only when both builtins are
+  offered. Other tools retain their relative order and authorization.
 - Explicit project metadata must be attached before a project-scoped new
   session is persisted; a general conversation remains unscoped.
 - Tool calls must not execute until the permission manager has resolved the
@@ -1404,6 +1406,15 @@ shared size contract defaults to 3,000 characters and accepts 500 through 5,000;
 changing `maxChars` never changes the requested position. Returned boundaries do
 not split Unicode surrogate pairs. Search misses return `found: false` and no
 next offset; after a match, `nextOffset` continues after the returned context.
+
+In conversations with combined reads, the model calls `read_file` with
+`toolUseId` in place of `path`. In this form `offset` is a UTF-16 position,
+`maxChars` replaces the line limit, and `query` is optional. The loop resolves
+the call to the original result reader before authorization. Mixed arguments
+are rejected. It never records a file read for editing. Producer trust,
+artifact availability and audit follow the result reader. Provider replay
+restores the model’s original call and projects only the host recovery
+instructions. Stored results retain their original text.
 
 `web_fetch` retains at most 2 MiB of response body bytes in a fixed buffer and
 cancels body reads when the tool caller aborts. It extracts readable text only

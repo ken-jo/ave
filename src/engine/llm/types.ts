@@ -466,8 +466,8 @@ export interface ToolCallBlock {
   category?: ToolCategory;
   pluginId?: string;
   mcpServerId?: string;
-  /** The model reached this tool through call_tool, and the provider is sent the call that way again. Host-side only. */
-  via?: "call_tool";
+  /** The model-facing name of a forwarded call, restored on provider replay. Host-side only. */
+  via?: "call_tool" | "read_file";
   /** What the model wrote to call_tool, when it was not `{ name, arguments: {…} }`. Host-side only. */
   viaInput?: Record<string, unknown>;
   /**

@@ -1,3 +1,4 @@
+import { combineResultRead } from "./result-read.js";
 import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { ToolSchema } from "../llm/types.js";
@@ -61,7 +62,9 @@ export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
       );
     }
     }
-    return result;
+    return scope.resultRead && raw.some(s => s.source === "builtin" && s.name === "read_file")
+      && raw.some(s => s.source === "builtin" && s.name === "read_tool_result_chunk")
+      ? combineResultRead(result) : result;
   }
 
 export function resolveToolScope(

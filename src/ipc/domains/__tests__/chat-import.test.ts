@@ -149,6 +149,15 @@ describe("ave:chat:import — success round-trip", () => {
     expect(deps.memoryManager.sessions.saveImportedSession.mock.calls[0][1][1].toolCalls).toEqual([call]);
   });
 
+  it("only accepts read_file replay for result reads with the visible arguments", async () => {
+    await setup();
+    const call = { id: "lookup", name: "read_tool_result_chunk", via: "read_file", input: { toolUseId: "earlier" } };
+    for (const item of [call, { ...call, name: "bash" }, { ...call, viaInput: { path: "hidden" } }]) {
+      setFile({ ...validExport, messages: [{ role: "assistant", content: "", toolCalls: [item] }] });
+      expect((await invoke()).ok).toBe(item === call);
+    }
+  });
+
   it("imports a valid export as a BRAND-NEW session (never the original id)", async () => {
     const deps = await setup();
     setFile(validExport);

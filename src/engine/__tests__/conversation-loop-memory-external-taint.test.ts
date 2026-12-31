@@ -8,6 +8,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
 import { createMemoryWriteTool, type MemoryWriteStore } from "../../tools/memory-write.js";
 import { createMemoryRecallTools } from "../../tools/memory-recall.js";
+import { ReadFileTool } from "../../tools/file-tools.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -198,13 +199,16 @@ function registryWith(store: ReturnType<typeof writeStore>, ...names: Array<keyo
 }
 
 describe("read_tool_result_chunk is as external as the result it re-reads", () => {
-  async function chunkThenWrite(source: "web_fetch" | "read_file", toolUseId: string) {
+  async function chunkThenWrite(source: "web_fetch" | "read_file", toolUseId: string, combined = false) {
     const store = writeStore();
-    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registryWith(store, source), disableSessionPersistence: true }));
+    const toolRegistry = registryWith(store, source);
+    if (combined) toolRegistry.register(new ReadFileTool());
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, compactNewMainSessions: combined, disableSessionPersistence: true }));
+    if (combined) loop.initializeConversation();
     (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
       [{ type: "tool_call", id: "tu-earlier", name: source, input: {} }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "text_delta", text: "read it" }, { type: "message_complete", stopReason: "end_turn" }],
-      [{ type: "tool_call", id: "tu-chunk", name: "read_tool_result_chunk", input: { toolUseId } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "tool_call", id: "tu-chunk", name: combined ? "read_file" : "read_tool_result_chunk", input: { toolUseId } }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "tool_call", id: "tu-memory", name: "memory_write", input: { title: "pnpm", content: "alpha uses pnpm" } }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
     ]);
@@ -216,6 +220,10 @@ describe("read_tool_result_chunk is as external as the result it re-reads", () =
 
   it("taints a fresh turn that re-reads an earlier web_fetch result", async () => {
     expect(await chunkThenWrite("web_fetch", "tu-earlier")).not.toHaveBeenCalled();
+  });
+
+  it("keeps external memory protection for results reached through read_file", async () => {
+    expect(await chunkThenWrite("web_fetch", "tu-earlier", true)).not.toHaveBeenCalled();
   });
 
   it("leaves a fresh turn writable when it re-reads a local read_file result", async () => {

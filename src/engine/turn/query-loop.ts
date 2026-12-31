@@ -50,6 +50,7 @@ import type {
 } from "../../tools/executor.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
+import { offersResultRead, resolveResultReads } from "./result-read.js";
 import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
@@ -475,7 +476,9 @@ export async function queryLoop(
     let pluginExpansions = 0;
     const lookedUpToolNamesForTurn: string[] = [];
     const offeredTools = (): OfferedTools => ({
-      loaded: toolSchemas.map(({ name, description }) => ({ name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool })),
+      loaded: toolSchemas.map(({ name, description }) => name === "read_file" && offersResultRead(toolSchemas)
+        ? { name, description, plainName: "read_tool_result_chunk", searchWords: "result chunk oversized" }
+        : { name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool }),
       heldBack: toolsWithheld ? [] : self.deps.toolRegistry.getToolCatalogForScope(scope),
       // Skill discovery reads the local catalog. Ordinary tool rounds never need it.
       get skills() {
@@ -1515,9 +1518,10 @@ export async function queryLoop(
 
       const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, stopReason } = stream;
       // From here on every reader sees the tool that was meant, never the one that passes the call on.
-      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = forwardCalls(writtenToolCalls, () => ({
+      const { calls: forwarded, refusals: callRefusals, misfits } = forwardCalls(writtenToolCalls, () => ({
         offered: offeredTools(), messages: self.history.getMessages(),
       }));
+      const pendingToolCalls = offersResultRead(toolSchemas) ? resolveResultReads(forwarded, callRefusals) : forwarded;
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );

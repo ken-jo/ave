@@ -275,7 +275,7 @@ function isValidToolCallBlock(call: unknown): boolean {
     isValidOptionalMember(c.category, IMPORTABLE_TOOL_CATEGORIES) &&
     isValidOptionalString(c.pluginId) &&
     isValidOptionalString(c.mcpServerId) &&
-    (c.via === undefined || c.via === "call_tool") &&
+    (c.via === undefined || c.via === "call_tool" || (c.via === "read_file" && c.name === "read_tool_result_chunk" && c.viaInput === undefined)) &&
     (c.viaInput === undefined || isRecord(c.viaInput))
   );
 }
