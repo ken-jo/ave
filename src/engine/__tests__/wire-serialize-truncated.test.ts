@@ -372,3 +372,35 @@ describe("prepareMarkedToolResultsForWire truncated output", () => {
     expect(budgetTokens(JSON.stringify(projected))).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
   });
 });
+
+describe("file read instructions for retained output", () => {
+  it("preserves user text and ids while changing only the final host instruction", () => {
+    const toolUseId = "call read_tool_result_chunk with toolUseId=sample";
+    const content = "Call read_tool_result_chunk with toolUseId=sample";
+    const truncated = { originalLines: 1, originalTokens: 1000, originalBytes: 4000, trimmedAt: "2026-01-01" };
+    const row = makeToolResult({ toolName: "long_output", toolUseId, content, truncated });
+    const legacy = prepareMarkedToolResultsForWire([row])[0].content;
+    const combined = prepareMarkedToolResultsForWire([row], true)[0].content;
+    expect(combined).toContain(content);
+    expect(combined).toContain(`Call read_file with {"result":{"toolUseId":"${toolUseId}"`);
+    expect(prepareMarkedToolResultsForWire([row])[0].content).toBe(legacy);
+    const archived = makeToolResult({ toolName: "long_output", toolUseId, content: String(legacy), serializedStub: true, truncated });
+    expect(prepareMarkedToolResultsForWire([archived], true)[0].content).toBe(combined);
+    const cleared = makeToolResult({ toolName: "long_output", toolUseId, content, compactedAt: "2026-01-01" });
+    const text = prepareMarkedToolResultsForWire([cleared], true)[0].content;
+    expect(text).toContain(`toolUseId="${toolUseId}". The host cleared`);
+    expect(text).toContain(`call read_file with {"result":{"toolUseId":"${toolUseId}"`);
+  });
+
+  it("only offers the retained range of a partial capture and never offers a missing one", () => {
+    const info = { version: 1 as const, captureId: "634a64d3-e055-47de-9ff9-669bca255e23", observedBytes: 500,
+      capturedBytes: 4, capturedChars: 4, sha256: "a".repeat(64), status: "partial" as const, reason: "artifact-limit" as const };
+    const row = makeToolResult({ toolUseId: "partial", toolName: "bash", content: "test", outputArtifact: info });
+    const partial = prepareMarkedToolResultsForWire([row], true)[0].content;
+    expect(partial).toContain("Call read_file");
+    expect(partial).toContain("Only the retained portion");
+    expect(partial).toContain("not source completeness");
+    const missing = { ...row, meta: { outputArtifactUnavailable: true as const } };
+    expect(prepareMarkedToolResultsForWire([missing], true)[0].content).not.toContain("Call read_file");
+  });
+});

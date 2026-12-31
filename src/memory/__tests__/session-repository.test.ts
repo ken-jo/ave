@@ -3,7 +3,7 @@ import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
-import { SessionRepository } from "../session-repository.js";
+import { normalizeSessionMetadata, SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
@@ -99,6 +99,25 @@ describe("SessionRepository", () => {
     vi.mocked(writeUtf8FileAtomic).mockImplementation(actual.writeUtf8FileAtomic);
     repository.closeSearchIndex();
     await cleanupTmpDir(dir);
+  });
+
+  it.each(["routine", "subagent", undefined] as const)("excludes result reads from %s metadata", async (sessionKind) => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const metadata = { sessionKind, toolHelp: "compact-result-read" } as const;
+    expect(normalizeSessionMetadata(metadata).toolHelp).toBeUndefined();
+    await repository.saveSessionMetadata(id, metadata);
+    const saved = JSON.parse(readFileSync(join(dir, "sessions", `${id}.meta.json`), "utf8"));
+    expect(saved).not.toHaveProperty("toolHelp");
+  });
+
+  it("discards unrecognized tool help when loading a main conversation", () => {
+    expect(normalizeSessionMetadata({ sessionKind: "main", toolHelp: "unknown" }).toolHelp).toBeUndefined();
+  });
+
+  it.each(["compact", "standard"] as const)("keeps the implicit main kind when saving %s help", async (toolHelp) => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    await repository.saveSessionMetadata(id, { toolHelp });
+    expect(repository.loadSessionMetadata(id)).toMatchObject({ sessionKind: "main", toolHelp });
   });
 
   it("verifies read access before resolving metadata for a ranked candidate", () => {

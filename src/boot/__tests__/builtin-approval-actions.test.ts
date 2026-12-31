@@ -9,6 +9,7 @@ import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js"
 import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
 import { rebuildToolSchemas } from "../../engine/turn/tool-scope.js";
+import { handleToolSearch } from "../../engine/turn/on-demand-tools.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { isUnattendedReadTool } from "../../tools/base.js";
 import { lintToolInputSchema } from "../../plugins/tool-schema-lint.js";
@@ -300,6 +301,36 @@ describe("builtins on demand", () => {
     for (const explicit of [{ holdBuiltins: false }, { loadedToolNames: new Set(moved) }]) {
       const names = registry.getToolSchemasForScope({ ...scope, ...explicit }).map((entry) => entry.name);
       expect(names).toEqual(expect.arrayContaining(moved));
+    }
+  });
+
+  it.each(["en", "ko"] as const)("ranks loaded and held-back tools together in %s with either level of help", async (locale) => {
+    const registry = await registeredBuiltins();
+    setLocale(locale);
+    const scope = {
+      sessionId: "chat", activePluginIds: new Set<string>(), includeBuiltins: true, includeMcp: true, includeEgress: true,
+      deferral: false, holdBuiltins: true,
+    };
+    const heldBack = registry.getToolCatalogForScope(scope);
+    for (const compactTools of [undefined, true] as const) {
+      const loaded = rebuildToolSchemas(registry, { ...scope, compactTools })
+        .filter(({ name }) => !registry.findByName(name)?.requiresImageInput);
+      const offered = { loaded, heldBack, skills: [], definition: (name: string) => registry.getHeldBackDefinition(name, scope) };
+      const ask = (query: string) => handleToolSearch([{ id: "lookup", name: "tool_search", input: { query } }], offered, 0);
+      for (const { name } of heldBack) expect(ask(name).lookedUpToolNames, name).toEqual([name]);
+      for (const { name } of loaded) {
+        if (name === "tool_search" || name === "call_tool") continue;
+        expect(ask(name).results[0]?.content, name).toEqual(t("be_toolSearch.alreadyLoaded", { name }));
+      }
+      for (const query of ["calculator arithmetic exact decimal computation tool", "calculator arithmetic exact decimal computation",
+        "calculator arithmetic decimal computation", "astronomy tool", "도구 천문학"]) {
+        expect(ask(query).results[0]?.content, query).toEqual(t("be_toolSearch.noMatchFound", { query }));
+      }
+      expect(ask("find a large tool result").results[0]?.content).toEqual(t("be_toolSearch.alreadyLoaded", { name: "read_tool_result_chunk" }));
+      for (const [words, name] of [
+        ["edit several places together", "multi_edit"], ["draw a chart", "render_html"],
+        ["압축파일 풀어줘", "extract_archive"], ["저장한 기억의 원문", "memory_read"],
+      ] as const) expect(ask(words).lookedUpToolNames, words).toEqual([name]);
     }
   });
 

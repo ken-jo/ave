@@ -101,6 +101,7 @@ type PromptToolScope = {
   deferral?: boolean;
   holdBuiltins?: boolean;
   compactTools?: true;
+  resultRead?: true;
 } | null;
 
 /** What a turn's context is rendered for: the tool scope, session and role preset the turn sends with. */
@@ -394,7 +395,7 @@ export class SystemPromptBuilder {
           projectName: this.projectContext.projectName,
         }
       : undefined;
-    const memoryIndex = memoryManager.getPromptMemoryIndex();
+    const memoryIndex = memoryManager.getPromptMemoryIndex({ omitEmptyTemplate: this.toolScope?.resultRead });
     const longTermMemoryOverview = this.sessionLongTermMemoryOverview(longTermMemoryScope);
     const fenced = (tag: "ave-user-preferences" | "ave-memory-index" | "ave-long-term-memory-overview" | "indexed-knowledge", body: string) => [
       `<${tag}>`,

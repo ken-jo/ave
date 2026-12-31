@@ -24,7 +24,8 @@ import {
   AGENTS_DOC_NAME,
   aveHome,
 } from "../shared/ave-home.js";
-import { t } from "../i18n/index.js";
+import { t, translate } from "../i18n/index.js";
+import { SUPPORTED_LOCALES } from "../i18n/locale.js";
 import type { AgentsMdReadResult, AgentsMdSaveResult } from "../shared/agents-md-contract.js";
 import { agentsMdEditorDocument, readAgentsMdSnapshot, restoreAgentsMdLineEndings, writeAgentsMdSnapshot } from "../shared/agents-md-store.js";
 import { inspectAgentsMarkers } from "../shared/managed-agents-markers.js";
@@ -556,7 +557,7 @@ export interface PromptMemorySource {
   getAgentsMd(): string;
   getProjectAgentsMd(projectRoot: string, folderOnly?: boolean): ProjectAgentsMd;
   getPromptUserPreferences(): string;
-  getPromptMemoryIndex(): string;
+  getPromptMemoryIndex(options?: { omitEmptyTemplate?: boolean }): string;
   getPromptLongTermMemoryOverview(options?: ProjectScopedMemoryOptions): string;
   selectRelevantMemories(query: string, options?: MemorySelectionOptions): MemorySelection;
   /** Async work a selection for this query can use (the query vector when embeddings are on); a no-op otherwise. */
@@ -692,8 +693,13 @@ export class MemoryManager implements PromptMemorySource {
   }
 
   // Saved-memory links are navigation metadata, not prompt content; inject selected note bodies separately.
-  getPromptMemoryIndex(): string {
-    return truncateTextToTokenBudget(this.withoutSavedMemoryIndexEntries(this.memoryIndex), MAX_PROMPT_MEMORY_INDEX_TOKENS);
+  getPromptMemoryIndex(options?: { omitEmptyTemplate?: boolean }): string {
+    const index = this.withoutSavedMemoryIndexEntries(this.memoryIndex);
+    // A profile may have changed language since its initial index was written. Match the
+    // whole visible template before truncating so even a trailing user note is retained.
+    if (options?.omitEmptyTemplate && SUPPORTED_LOCALES.some(locale =>
+      index === this.withoutSavedMemoryIndexEntries(translate(locale, "be_memoryManager.defaultMemoryIndex")))) return "";
+    return truncateTextToTokenBudget(index, MAX_PROMPT_MEMORY_INDEX_TOKENS);
   }
 
   getUserPreferences(): string {

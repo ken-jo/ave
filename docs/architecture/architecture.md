@@ -1090,8 +1090,12 @@ Important rules:
   Session metadata pins the choice before the first transcript write. Resume
   and both kinds of fork retain it. Missing or unknown values keep the original
   standard descriptions, including for empty conversations. A command's explicit
-  concise option applies only to that live command session. The description
-  choice changes neither tool order and constraints nor permission checks.
+  concise option applies only to that live command session. The original
+  compact choice retains its separate result reader. New main chats pin
+  `compact-result-read`, combining the two readers only when both builtins are
+  offered. In that scope the shell uses concise command and field guidance
+  with the same approval, archive and platform restrictions. Other tools
+  retain their relative order and authorization.
 - Explicit project metadata must be attached before a project-scoped new
   session is persisted; a general conversation remains unscoped.
 - Tool calls must not execute until the permission manager has resolved the
@@ -1405,6 +1409,15 @@ changing `maxChars` never changes the requested position. Returned boundaries do
 not split Unicode surrogate pairs. Search misses return `found: false` and no
 next offset; after a match, `nextOffset` continues after the returned context.
 
+In conversations with combined reads, the model calls `read_file` with
+a single `result` object in place of `path`. It contains `toolUseId`, a UTF-16
+`offset`, a `maxChars` budget and an optional literal `query`. The loop resolves
+the call to the original result reader before authorization. Mixed arguments
+are rejected. It never records a file read for editing. Producer trust,
+artifact availability and audit follow the result reader. Provider replay
+restores the model’s original call and projects only the host recovery
+instructions. Stored results retain their original text.
+
 `web_fetch` retains at most 2 MiB of response body bytes in a fixed buffer and
 cancels body reads when the tool caller aborts. It extracts readable text only
 from declared HTML; other response text keeps its whitespace and markup.
@@ -1599,6 +1612,9 @@ the role preset, the staged-origin warning, the skills catalog, MCP server
 guidance, MCP app context, the browser pane note, the deferred tool catalog,
 the requestable plugin catalog, user preferences, the memory index and
 overview, indexed knowledge, ranked memory notes and the host-shell note.
+New main chats using the combined reader omit the memory index only if its
+visible text matches the unmodified starter template. User preferences and
+selected notes remain independent.
 Untrusted sections keep their own fences and labels inside the block, and no
 item text can close the block. A compaction inside the turn can summarize the
 row that carried an item; the items the remaining rows no longer hold are then

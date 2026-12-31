@@ -1,5 +1,6 @@
 import type { LLMProvider, StreamTurnParams, StreamEvent, ToolCallBlock, ToolSchema, GenericMessage, TokenUsage, ThinkingBlock, LLMVendor } from "../llm/types.js";
 import { isContextLengthError } from "../auto-compact.js";
+import { offersResultRead } from "./result-read.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { classifyProviderError, type ClassifiedError } from "../llm/error-classifier.js";
 import {
@@ -152,7 +153,7 @@ export async function collectRoundStream(
   let subscriptionContext: SubscriptionContextReport | undefined;
   let sawMessageComplete = false;
 
-  const wireMessages = prepareMarkedToolResultsForWire(messages);
+  const wireMessages = prepareMarkedToolResultsForWire(messages, offersResultRead(toolSchemas));
 
   try {
     const request: StreamTurnParams = {

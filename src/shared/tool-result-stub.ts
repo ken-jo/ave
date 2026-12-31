@@ -46,6 +46,31 @@ export function isToolResultStrippedStub(value: string): boolean {
   return LEGACY_STRIPPED_STUB_GRAMMAR.test(value) || STRIPPED_STUB_GRAMMAR.test(value);
 }
 
+const PARTIAL_RECOVERY_NOTE = " hasMore describes the retained range, not source completeness.";
+
+function recoveryInstructions(quotedToolUseId: string): string {
+  return ` Call read_tool_result_chunk with toolUseId=${quotedToolUseId} and offset=0.` +
+    ` maxChars defaults to ${TOOL_RESULT_READ_DEFAULT_CHARS} and accepts` +
+    ` ${TOOL_RESULT_READ_MIN_CHARS}..${TOOL_RESULT_READ_MAX_CHARS}.` +
+    ` Continue from nextOffset, or pass a literal query with an offset to search.`;
+}
+
+/** Project only the host-authored suffix. Output previews, quoted IDs and stored history keep their bytes. */
+export function withFileReadInstructions(content: string, toolUseId: string): string {
+  const id = JSON.stringify(toolUseId);
+  const args = `{"result":{"toolUseId":${id}}}`;
+  if (isToolResultStrippedStub(content)) {
+    const ending = `call read_tool_result_chunk with toolUseId=${id} and offset=0 to read it again.]`;
+    return content.endsWith(ending) ? `${content.slice(0, -ending.length)}call read_file with ${args} to read it again.]` : content;
+  }
+  if (!content.startsWith("[tool_result truncated by host:")) return content;
+  const note = content.endsWith(`${PARTIAL_RECOVERY_NOTE}]`) ? PARTIAL_RECOVERY_NOTE : "";
+  const suffix = `${recoveryInstructions(id)}${note}]`;
+  if (!content.endsWith(suffix)) return content;
+  return `${content.slice(0, -suffix.length)} Call read_file with ${args}.` +
+    ` Continue at result.offset=nextOffset, or set result.query for a literal search.${note}]`;
+}
+
 export function buildToolResultTruncatedStub(
   toolUseId: string,
   toolName: string | undefined,
@@ -77,11 +102,7 @@ export function buildToolResultTruncatedStub(
       ` originalTokens=${info!.originalTokens === -1 ? "scan-skipped" : info!.originalTokens},` +
       ` originalChars=${content?.length ?? info!.originalBytes},` +
       ` originalBytes=${info!.originalBytes}.`;
-  const readInstructions =
-    ` Call read_tool_result_chunk with toolUseId=${quotedToolUseId} and offset=0.` +
-    ` maxChars defaults to ${TOOL_RESULT_READ_DEFAULT_CHARS} and accepts` +
-    ` ${TOOL_RESULT_READ_MIN_CHARS}..${TOOL_RESULT_READ_MAX_CHARS}.` +
-    ` Continue from nextOffset, or pass a literal query with an offset to search.`;
+  const readInstructions = recoveryInstructions(quotedToolUseId);
   let recovery: string;
   if (captureUnavailable) {
     recovery = " The stored output reference is missing or invalid; no artifact can be recovered.";
@@ -89,7 +110,7 @@ export function buildToolResultTruncatedStub(
     recovery = " The captured output is unavailable; no artifact can be recovered.";
   } else if (capture?.status === "partial") {
     recovery = " Only the retained portion is available; the complete command output was not captured." +
-      readInstructions + " hasMore describes the retained range, not source completeness.";
+      readInstructions + PARTIAL_RECOVERY_NOTE;
   } else if (capture) {
     recovery = " The complete captured output is available." + readInstructions;
   } else if (options?.artifactUnavailable) {

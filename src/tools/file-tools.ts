@@ -1391,6 +1391,12 @@ export class WriteFileTool extends FileTool<typeof WriteFileInputSchema> {
 
 type BrokerFileTransport = Extract<FileExecutionTransport, { readonly kind: "broker" }>;
 
+function replacementError(operation: string, target: string, occurrences: number): ToolExecutionResult {
+  return occurrences === 0
+    ? toolError(`${operation} oldText not found in ${target}. Re-read the target range and copy exact text including indentation.`)
+    : toolError(`${operation} oldText matched ${occurrences} times in ${target}. Include surrounding lines to target one match. Use replaceAll=true only to change every match.`);
+}
+
 // One exact replacement on already read text; `next` is set only when the match is unambiguous.
 function replaceExact(
   content: string,
@@ -1492,12 +1498,7 @@ export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
     if ("result" in prepared) return prepared.result;
     const { target, current } = prepared;
     const { occurrences, next } = replaceExact(current, input);
-    if (occurrences === 0) {
-      return toolError(`edit_file oldText not found in ${target}`);
-    }
-    if (next === undefined) {
-      return toolError(`edit_file oldText matched ${occurrences} times in ${target}; set replaceAll=true for intentional global replacement`);
-    }
+    if (next === undefined) return replacementError(this.name, target, occurrences);
 
     const written = await atomicTextWrite(target, next, ctx.fileTargetSeal);
     await recordOwnWrite(prepared.sessionId, target, next, current, written);
@@ -1540,13 +1541,8 @@ export class MultiEditTool extends TextEditTool<typeof MultiEditInputSchema> {
     let totalReplacements = 0;
     for (const [index, replacement] of input.replacements.entries()) {
       const replaced = replaceExact(next, replacement);
-      if (replaced.occurrences === 0) {
-        return toolError(`multi_edit replacement ${index + 1} oldText not found in ${target}`);
-      }
       if (replaced.next === undefined) {
-        return toolError(
-          `multi_edit replacement ${index + 1} oldText matched ${replaced.occurrences} times in ${target}; set replaceAll=true for intentional global replacement`,
-        );
+        return replacementError(`multi_edit replacement ${index + 1}`, target, replaced.occurrences);
       }
       totalReplacements += replacement.replaceAll ? replaced.occurrences : 1;
       next = replaced.next;

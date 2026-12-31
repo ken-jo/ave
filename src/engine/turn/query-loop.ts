@@ -50,6 +50,7 @@ import type {
 } from "../../tools/executor.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
+import { offersResultRead, resolveResultReads } from "./result-read.js";
 import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
@@ -475,7 +476,9 @@ export async function queryLoop(
     let pluginExpansions = 0;
     const lookedUpToolNamesForTurn: string[] = [];
     const offeredTools = (): OfferedTools => ({
-      loaded: toolSchemas.map(({ name, description }) => ({ name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool })),
+      loaded: toolSchemas.map(({ name, description }) => name === "read_file" && offersResultRead(toolSchemas)
+        ? { name, description, plainName: "read_tool_result_chunk", searchWords: "result chunk oversized" }
+        : { name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool }),
       heldBack: toolsWithheld ? [] : self.deps.toolRegistry.getToolCatalogForScope(scope),
       // Skill discovery reads the local catalog. Ordinary tool rounds never need it.
       get skills() {
@@ -484,12 +487,6 @@ export async function queryLoop(
       },
       definition: (name) => toolsWithheld ? undefined : self.deps.toolRegistry.getHeldBackDefinition(name, scope),
     });
-    const searchTools = (uses: ToolUseBlock[]) => {
-      const outcome = handleToolSearch(uses, offeredTools(), toolSearches);
-      toolSearches = outcome.nextTurnSearches;
-      lookedUpToolNamesForTurn.push(...outcome.lookedUpToolNames);
-      return outcome;
-    };
     let roundIndex = 0;
     // Every round assembled for send rebuilds the same memory selection; record its injected ids once for the turn.
     const turnMemoryUse: TurnMemoryUse = {
@@ -662,7 +659,8 @@ export async function queryLoop(
       const messages = self.buildProviderMessages(rows, effectiveSessionId);
       // Prefill is wire-only and must follow every transcript row, including a late schedule result.
       if (assistantPrefill !== undefined) messages.push({ role: "assistant", content: assistantPrefill });
-      return { messages, handbacks, carrier, patch };
+      // Retain the source rows for lookups: projecting host parts merges them with ordinary user text.
+      return { messages, rows, handbacks, carrier, patch };
     };
     const commitRequestHandbacks = ({ handbacks, carrier, patch }: ReturnType<typeof assembleProviderRequest>): void => {
       if (handbacks.length === 0 || abortSignal?.aborted) return;
@@ -1520,9 +1518,11 @@ export async function queryLoop(
 
       const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, stopReason } = stream;
       // From here on every reader sees the tool that was meant, never the one that passes the call on.
-      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = forwardCalls(writtenToolCalls, () => ({
+      const forwarded = forwardCalls(writtenToolCalls, () => ({
         offered: offeredTools(), messages: self.history.getMessages(),
       }));
+      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = offersResultRead(toolSchemas)
+        ? resolveResultReads(forwarded) : forwarded;
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
@@ -1972,6 +1972,13 @@ export async function queryLoop(
       }
 
       // Lookups are answered before the remaining calls execute.
+      const shownThisRound = new Set<string>();
+      const searchTools = (uses: ToolUseBlock[]) => {
+        const outcome = handleToolSearch(uses, offeredTools(), toolSearches, requestForRound.rows, shownThisRound);
+        toolSearches = outcome.nextTurnSearches;
+        lookedUpToolNamesForTurn.push(...outcome.lookedUpToolNames);
+        return outcome;
+      };
       let toolUsesForExecutor: ToolUseBlock[];
       const toolSearchesBefore = toolSearches;
       const requestedToolSearches = pluginOutcome.remaining

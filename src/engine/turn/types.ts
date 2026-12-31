@@ -425,6 +425,8 @@ export interface TurnContextRequest {
 
 export interface ToolScope {
   compactTools?: true;
+  /** The session's pinned read_file schema accepts stored result references. */
+  resultRead?: true;
   workspace?: string;
   /** The conversation the turn's requests are for. */
   sessionId?: string;

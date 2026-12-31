@@ -20,6 +20,31 @@ describe("prepareMarkedToolResultsForWire", () => {
     expect(out).toBe(messages);
   });
 
+  it("pairs each forwarded result with its own round when call ids repeat", () => {
+    const id = "call_0";
+    const read = { id, name: "read_tool_result_chunk", input: { toolUseId: "earlier" } };
+    const fetch = { id, name: "web_fetch", input: {} };
+    const result = { role: "tool_result" as const, toolUseId: id, content: "ok" };
+    const messages: GenericMessage[] = [
+      { role: "assistant", content: "", toolCalls: [fetch] },
+      { ...result, toolName: fetch.name },
+      { role: "assistant", content: "", toolCalls: [{ ...read, via: "read_file" }] },
+      { ...result, toolName: read.name },
+      { role: "assistant", content: "", toolCalls: [{ ...fetch, via: "call_tool" }] },
+      { ...result, toolName: fetch.name },
+      { role: "assistant", content: "", toolCalls: [read] },
+      { ...result, toolName: read.name },
+    ];
+    const original = structuredClone(messages);
+    expect(prepareMarkedToolResultsForWire(messages, true)).toMatchObject([
+      { toolCalls: [fetch] }, { toolName: fetch.name },
+      { toolCalls: [{ name: "read_file", input: { result: read.input } }] }, { toolName: "read_file" },
+      { toolCalls: [{ name: "call_tool", input: { name: fetch.name, arguments: {} } }] }, { toolName: "call_tool" },
+      { toolCalls: [read] }, { toolName: read.name },
+    ]);
+    expect(messages).toEqual(original);
+  });
+
   it("resolves later targets on each projection and keeps forwarded calls paired without mutating history", () => {
     const messages: GenericMessage[] = [
       { role: "tool_result", toolUseId: "pointer", content: "unchanged", meta: { readPointerTo: "target" } },
