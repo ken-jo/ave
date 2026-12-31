@@ -1164,6 +1164,8 @@ export function getBuiltinShellReadPolicy(
   sandboxHome?: string,
   boundarySnapshot?: AveHomeBoundarySnapshot,
   backend?: "mxc",
+  /** Install folders among `readPaths` that an unattended shell reads too, inside the home folder that is closed to it. */
+  runtimeFolders: readonly string[] = [],
 ): {
   readonly allowRead: readonly string[];
   readonly denyRead: readonly string[];
@@ -1174,10 +1176,10 @@ export function getBuiltinShellReadPolicy(
   readonly policyNotices: readonly string[];
 } {
   void hostHome;
-  return withLocalityDecision(() => inAveHomeBoundarySnapshot(boundarySnapshot, () => composeBuiltinShellReadPolicy(readPaths, sandboxHome, backend)));
+  return withLocalityDecision(() => inAveHomeBoundarySnapshot(boundarySnapshot, () => composeBuiltinShellReadPolicy(readPaths, sandboxHome, backend, runtimeFolders)));
 }
 
-function composeBuiltinShellReadPolicy(readPaths: readonly string[], sandboxHome: string | undefined, backend: "mxc" | undefined): ReturnType<typeof getBuiltinShellReadPolicy> {
+function composeBuiltinShellReadPolicy(readPaths: readonly string[], sandboxHome: string | undefined, backend: "mxc" | undefined, runtimeFolders: readonly string[]): ReturnType<typeof getBuiltinShellReadPolicy> {
   const profile = unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId);
   if (profile && backend !== "mxc") throw new Error("Unattended shell requires a container");
   const sessions = getBuiltinShellSessionReadPolicyInSnapshot(undefined, profile !== undefined);
@@ -1207,7 +1209,7 @@ function composeBuiltinShellReadPolicy(readPaths: readonly string[], sandboxHome
   const canonicalHomes = homeDenies.map(home => caseFoldForMatch(canonicalizePathForMatch(home)));
   const underHome = readDenyCovering(homeDenies);
   const ambientReads = profile ? readPaths.filter(path =>
-    path === sandboxHome || underHome(canonicalizePathForMatch(path)) === undefined) : readPaths;
+    path === sandboxHome || runtimeFolders.includes(path) || underHome(canonicalizePathForMatch(path)) === undefined) : readPaths;
   const allowRead = [...ambientReads, ...sessions.allowRead, ...(profile?.readRoots ?? [])].filter((path) => {
     const resolved = canonicalizePathForMatch(path);
     const key = caseFoldForMatch(resolved);

@@ -140,7 +140,7 @@ import { isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, 
 import * as osSandbox from "../../permissions/os-sandbox.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
 import * as sandboxWriteJail from "../../permissions/sandbox-write-jail.js";
-import { endUnattendedStage, registerUnattendedStage, UnattendedShellIsolationError } from "../../permissions/unattended-lane-registry.js";
+import { endUnattendedStage, holdJobShellProfile, registerUnattendedStage, UnattendedShellIsolationError } from "../../permissions/unattended-lane-registry.js";
 import { getConfiguredSessionReadRoot } from "../../permissions/sensitive-paths.js";
 import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
 import * as chatOrigin from "../../shared/chat-origin.js";
@@ -1645,7 +1645,7 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
-  it("opens the installed runtimes read-only for the command, and not for the parser", async () => {
+  it.each(["attended", "unattended"] as const)("opens the installed runtimes read-only for the command of an %s run, and not for the parser", async (run) => {
     bootMxcShells();
     const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-runtimes-")));
     const folder = join(base, "nodejs");
@@ -1655,8 +1655,9 @@ describe("builtin shell — Windows MXC containers", () => {
     mkdirSync(project);
     writeFileSync(npmrc, "");
     const resolve = vi.spyOn(pathRuntimes, "resolveShellPathRuntimes").mockResolvedValue({ installed: [], folders: [{ folder, denyRead: [npmrc] }] });
+    const release = run === "attended" ? () => {} : holdJobShellProfile("ps-mxc-runtimes", { readRoots: [project], writeRoots: [project], toolchainReadRoots: [], readDenyRoots: [base] });
     try {
-      const result = await executePowerShell({ ...context("ps-mxc-runtimes"), cwd: project, extraAllowedDirectories: [project] });
+      const result = await executePowerShell({ ...context("ps-mxc-runtimes"), cwd: project, extraAllowedDirectories: [project], metadata: { toolUseId: "ps-mxc-runtimes", sessionId: "ps-mxc-runtimes" } });
       expect(result.isError, result.output).toBe(false);
       expect(resolve).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([project]));
       const [[parser], [launch]] = mxcLaunchMock.prepare.mock.calls as [[PrepareMxcShellLaunchInput], [PrepareMxcShellLaunchInput]];
@@ -1665,6 +1666,7 @@ describe("builtin shell — Windows MXC containers", () => {
       expect(launch.filesystem.denyRead).toContain(npmrc);
       expect(launch.filesystem.allowWrite).not.toContain(folder);
     } finally {
+      release();
       resolve.mockRestore();
       await cleanupTmpDir(base);
     }

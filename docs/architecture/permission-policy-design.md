@@ -1289,8 +1289,15 @@ each folder with the rules it applies to a local extension's program: it is on
 a fixed disk, is not a profile or drive root, holds and sits in no protected or
 Ave path, and no project, saved write folder or temp folder overlaps it. The
 shell adds the Downloads folder and the user's temp folder to that list. An app
-execution alias is no install, and a Python without its own `Lib` folder, such
-as a virtual environment, is not opened.
+execution alias is no install. The folder must be the program's own: npm sits
+beside `node.exe`, `Lib` beside `python.exe`, and Bun is in its own `.bun\bin`,
+`BUN_INSTALL\bin` or release folder. A shared folder of shims, a virtual
+environment and a Conda base install, which holds every environment made from
+it, are not opened. PATH entries that lead to a network share are not looked into.
+
+An unattended shell, of a workflow stage or of a job from the owner's own other
+computer, gets the same install folders with the same settings files closed.
+They re-open nothing else in the home folder that is closed to it.
 
 These folders bring the one read deny this section adds: settings files that
 can hold a sign-in (`npmrc`, `bunfig.toml`, `pip.ini` and the like) are denied
