@@ -14,6 +14,7 @@ import type { RunTurnOptions } from "../turn/types.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
@@ -252,6 +253,51 @@ describe("work after reading a file", () => {
         expect(floors).toHaveLength(1);
       }
       expect(await run([], "node ../x.js", remote)).toBe(1);
+    });
+
+    // Owner decision 2026-12-31: "허용 모드에서도 웹이나 확장, 다른 에이전트의 내용을 읽은 뒤 격리된 프로젝트 작업은 기본 모드와 같게 묻지 않는다."
+    describe("in Allow mode after content from outside", () => {
+      const cards = async (mode: "strict" | "allow", before: readonly StreamEvent[][], command: string, { options = userKeyboardTurn(), rule, background, overrides }: {
+        options?: RunTurnOptions; rule?: "deny" | "ask"; background?: true; overrides?: Record<string, unknown> } = {}) => {
+        requestAndWait.mockClear();
+        floors.length = 0;
+        const loop = makeLoop([...before, call(shell, { command, ...(background ? { run_in_background: true } : {}) }), END], overrides);
+        loop.deps.permissionManager?.setMode(mode);
+        if (rule) loop.deps.permissionManager?.setRules([withCurrentShellRuleVersion({ pattern: `${shell === "bash" ? "Bash" : "PowerShell"}(npm test)`, action: rule })]);
+        loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
+        await turn(loop, "run it", options);
+        return requestAndWait.mock.calls.length > 0 ? "card" : floors.length > 0 ? "runs" : "refused";
+      };
+      const MIXED = [call("web_fetch"), READ];
+
+      it.each(["web_fetch", "mcp_lookup", "plugin_lookup", "agent_spawn"])("runs isolated project work without a card after a file read and %s", async (source) => {
+        for (const before of [[READ, call(source)], [call(source), READ]]) {
+          expect(await cards("allow", before, "npm test")).toBe("runs");
+          expect(floors).toEqual(["other-principal"]);
+        }
+      });
+
+      it.each(["npm test", "python x.py", ...shell === "bash" ? ["mv x.py y.py", "cp x.py y.py", "cd . && npm test"] : []])("runs what Default runs there: %s", async (command) => {
+        for (const mode of ["strict", "allow"] as const) expect(await cards(mode, MIXED, command), mode).toBe("runs");
+      });
+
+      it.each([
+        "node ../x.js", "node .env", "node .git/config", "mkdir out", "npm publish", "docker build .", "git push origin main", "terraform destroy -auto-approve",
+        ...shell === "bash" ? ["rm -rf sub", "echo x > out.txt", "mv x.py ../y.py", "mv *.py sub", "npm test && mkdir out", "npm test > out.txt", "for i in 1; do npm test; done", "bash x.sh"] : [],
+      ])("keeps the card that Default gives there: %s", async (command) => {
+        for (const mode of ["strict", "allow"] as const) expect(await cards(mode, MIXED, command), mode).toBe("card");
+      });
+
+      it("keeps rules, background starts, other principals, a missing person and a missing isolation as they are", async () => {
+        expect(await cards("allow", MIXED, "npm test", { rule: "deny" })).toBe("refused");
+        expect(await cards("allow", MIXED, "npm test", { rule: "ask" })).toBe("card");
+        expect(await cards("allow", MIXED, "npm test", { background: true })).toBe("card");
+        expect(await cards("allow", MIXED, "npm test", { options: { inputOrigin: "agent-message" } })).toBe("card");
+        expect(await cards("allow", MIXED, "npm test", { overrides: { approvalSurface: "unavailable" } })).toBe("refused");
+        vi.mocked(sandboxCapability.getHostShellExecutionPlan).mockImplementation(() =>
+          buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } }));
+        expect(await cards("allow", MIXED, "npm test")).toBe("card");
+      });
     });
 
     // New desktop conversations offer grouped file tools and one `shell` tool.
