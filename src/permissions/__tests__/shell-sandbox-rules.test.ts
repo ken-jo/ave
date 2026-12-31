@@ -429,8 +429,8 @@ function executorWithDock(options: {
 
 describe("contained project work", () => {
   const plan = () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" });
-  function projectCommand(command: string, extra: PermissionCheckContext = {}, dialect: "bash" | "powershell" = "bash") {
-    return manager.checkDetailed(dialect, "builtin", "shell", null, {
+  function projectCommand(command: string, extra: PermissionCheckContext = {}, dialect: "bash" | "powershell" = "bash", overlayTriggerOrigin: string | null = null) {
+    return manager.checkDetailed(dialect, "builtin", "shell", overlayTriggerOrigin, {
       sessionId: "chat", trustOrigin: "llm-tool-arg", nativeToolLaunch: true, invocationCwd: dir, invocationSubject: { command },
       ruleSubject: { kind: "shell", dialect, command, cwd: dir },
       hostShellExecutionPlan: plan(), shellExecution: { runsSandboxed: true }, ...extra,
@@ -442,7 +442,7 @@ describe("contained project work", () => {
     it.each(["npm test", "node build.js"])("retains opaque rule evidence for %s while distinguishing path uncertainty", command => {
       expect(powerShellRuleShape(command)).toMatchObject({ ok: true, opaque: expect.any(String) });
       expect(inspectPowerShellCommand(command, dir, undefined, plan())).toMatchObject({ outcome: "unproven", unregisteredProgramOnly: true });
-      expect(inspectPowerShellPermissionPaths(command, dir)).toMatchObject({ unproven: true, literalProgramArgv: command.split(" ") });
+      expect(inspectPowerShellPermissionPaths(command, dir)).toMatchObject({ unproven: true, work: { kind: "sequence" } });
       for (const mode of ["strict", "auto", "allow"] as const) {
         manager.setMode(mode);
         expect(checkPS(command)).toMatchObject({ decision: "allow", reasonCode: mode === "allow" ? "allow-mode" : "sandboxed-shell" });
@@ -454,12 +454,15 @@ describe("contained project work", () => {
       }
     });
 
-    it("keeps ambiguous execution, dynamic paths, unsupported arguments and other floors", () => {
+    it("keeps ambiguous execution, dynamic paths and other floors", () => {
       for (const command of [
         "./gradlew build", "nodejs build.js", "node0 build.js", "node.exe build.js", "npm.cmd test", "npm exec build", "npm test --future", "npx test",
+        "node build.js; npm test", "npm test;",
+      ]) expect(checkPS(command).decision, command).toBe("allow");
+      for (const command of [
         "node $script", "$X file", "node *.js", "node .env", "node .git/config.js", "node ../script.js",
-        "python x.py --out ../z", "node https://example.invalid/file.js", "node build.js >output", "node build.js; npm test",
-        "& npm test", "npm test;", "npm test # note", "CI=1 npm test", "node -e 'run()'", "node build.js &",
+        "python x.py --out ../z", "node https://example.invalid/file.js", "node build.js >output",
+        "& npm test", "npm test # note", "CI=1 npm test", "node -e 'run()'", "node build.js &",
       ]) expect(checkPS(command).decision, command).not.toBe("allow");
     });
 
@@ -492,9 +495,11 @@ describe("contained project work", () => {
   });
 
   it("keeps other commands, patterns, indirect execution and sensitive or outside operands out of the exception", () => {
-    expect(projectCommand("cp source target").decision).toBe("allow");
+    for (const command of ["cp source target", "cp source target >log", "cp source target && echo done"]) {
+      expect(projectCommand(command).decision, command).toBe("allow");
+    }
     for (const command of [
-      "cp *.txt folder", "mv {a,b} folder", "cp $src target", "cp source target >log", "cp source target && echo done",
+      "cp *.txt folder", "mv {a,b} folder", "cp $src target",
       "cp .env target", "mv source .env", "cp source .git/config", "cp .git/config target", "cp ../source target", "mv source ../target",
       "truncate -s 0 target", "tee target", "unlink target", "install source target", "rm -f target",
     ]) expect(projectCommand(command).decision, command).not.toBe("allow");
@@ -541,17 +546,19 @@ describe("contained project work", () => {
   });
 
   it("distinguishes unregistered programs from unsupported arguments, dynamic commands and launchers", () => {
-    for (const command of ["npm test", "node build.js", "./gradlew build"]) {
+    for (const command of [
+      "npm test", "node build.js", "./gradlew build", "npm exec build", "CI=1 npm test", "cd sub && npm test", "mkdir x && npm test", "node build.js >output",
+    ]) {
       expect(inspectShellCommand(command, dir), command).toMatchObject({ outcome: "unproven", unregisteredProgramOnly: true });
     }
     for (const command of [
       "cp --unknown a b", "./cp --unknown source target", "$X file", "node -e 'run()'", "node $(echo file)", "eval 'npm test'", "source file",
-      "xargs node", "find . -exec node build.js \\;", "npm exec build", "bash -c 'npm test'", "CI=1 npm test",
-      "cd sub && npm test", "mkdir x && npm test", "node build.js >output", "node build.js &", "ssh test", "wget test",
+      "xargs node", "find . -exec node build.js \\;", "bash -c 'npm test'",
+      "node build.js &", "ssh test", "wget test",
     ]) expect(inspectShellCommand(command, dir), command).not.toHaveProperty("unregisteredProgramOnly");
   });
 
-  it("limits project tasks to the exact local task forms, independently of other opaque runners", () => {
+  it("runs any literal project task, also through runners whose saved rules stay opaque", () => {
     for (const name of ["npm", "pnpm", "yarn", "bun"]) {
       for (const task of ["test", "run test", "run build"]) {
         const command = `${name} ${task}`;
@@ -561,15 +568,17 @@ describe("contained project work", () => {
     for (const command of [
       "npm build", "npm run check", "npm test extra", "./npm test", "npm.cmd test", "yarnpkg test",
       "deno test", "pipx test", "npx test", "bunx test", "uvx test", "corepack test",
-    ]) expect(projectCommand(command).decision, command).not.toBe("allow");
+    ]) expect(projectCommand(command).decision, command).toBe("allow");
   });
 
   it.each(["strict", "auto"] as const)("keeps other signals and uncertain operands in %s", mode => {
     manager.setMode(mode);
     for (const command of [
-      "npm publish", "npm exec build", "npm test --script-shell=./e.sh", "node -e 'run()'", "CI=1 npm test",
-      "psql data.py", "./psql test", "awk code.js", "node inspect", "npx test", "./cp test", "./ssh test",
-      "cd sub && npm test", "mkdir x && npm test", "bash -c 'npm test'", "env npm test", "node *.js",
+      "npm exec build", "npm test --script-shell=./e.sh", "CI=1 npm test", "psql data.py", "./psql test", "awk code.js", "node inspect", "npx test",
+      "cd sub && npm test", "mkdir x && npm test",
+    ]) expect(projectCommand(command).decision, command).toBe("allow");
+    for (const command of [
+      "npm publish", "node -e 'run()'", "./cp test", "./ssh test", "bash -c 'npm test'", "env npm test", "node *.js",
       "node .env", "node .git/config", "node ../x.js", "python x.py --out ../z", "python x.py --out=../z",
       "node /tmp/x.js", "./gradlew ../x", "node https://example.invalid/file.js", "ssh test", "wget test", "gh test",
       "git reset --hard", "git clean -fd", "rm -r folder", "truncate target", "$X build", "./tool $(echo value)",
@@ -599,6 +608,150 @@ describe("contained project work", () => {
       launch.mockRestore();
       issued.mockRestore();
     }
+  });
+
+  describe("unknown programs by the owner's condition", () => {
+    beforeEach(() => {
+      for (const folder of ["sub", "src", "scripts", ".git"]) mkdirSync(join(dir, folder));
+      for (const file of ["a.txt", "b.txt", "build.js", "x.py", "a.test.ts", "gradlew", "scripts/check.sh", "scripts/check.ps1", ".git/config"]) writeFileSync(join(dir, file), "fixture");
+      mkdirSync(join(root, "outside"));
+      symlinkSync(join(root, "outside"), join(dir, "leads-out"), "junction");
+    });
+
+    const programs = [
+      "make", "cargo test", "go build ./...", "pytest", "tsc", "npm run lint", "npm test -- --run a.test.ts",
+      "python x.py --flag v", "make -j4 all", "tool --out=sub/z", "tool -C sub", "./scripts/check.sh --fast",
+      "npx vitest", "npm exec build", "npm install", "make clean", "psql a.txt",
+    ];
+    it.each([
+      ...[...programs,
+        "cd sub && npm test", "npm run build && npm test", "npm test || echo failed", "npm run build; npm test", "CI=1 npm test",
+        "npm test 2>&1 | tail -20", "npm test | grep -i fail | head -5", "npm test > log.txt", "tool {a,b}.txt", "git status && npm test", "mkdir -p out && cp a.txt out/", "mv a.txt b.txt && npm test",
+      ].map(command => ["bash", command] as const),
+      ...[...programs,
+        "./gradlew build", ".\\gradlew build", 'node "build.js"', "cd sub; npm test", "npm run build; npm test", "npm run build && npm test",
+        "$env:CI='1'; npm test", ".\\scripts\\check.ps1", "./scripts/check.ps1 fast", ".\\scripts\\check.ps1 -Level 2", "node 'x y.js'", "npm test | Select-Object -Last 20", "mkdir out; Copy-Item a.txt out/", "Move-Item a.txt c.txt; npm test",
+      ].map(command => ["powershell", command] as const),
+    ])("runs in %s without a card: %s", (dialect, command) => {
+      for (const mode of ["strict", "auto"] as const) {
+        manager.setMode(mode);
+        expect(projectCommand(command, {}, dialect), mode).toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });
+      }
+    });
+
+    const operands = [
+      "tool --out=../z", "tool -o ../z", "tool -o../z", "tool -C ../z", "tool --prefix ../z", "npm --prefix ../z test", "python ../x.py", "../tool src",
+      "make DESTDIR=../z", "tool -DPREFIX=../z", "tool --a=b=../z", "tool @../z", "tool src:../z", "tool file://../z",
+      "tool ~/z", "tool leads-out/z", "tool .git/config", "tool --config=.git/config", "tool .env", "tool --config=.env",
+      "tool -vo../z", "tool -voleads-out/z", "tool -C.git", "tool -vf.env", "tool -I~/z", "cc -Wl,-rpath,../z", "tool --out=leads-out/z", "tool -oleads-out/z", "tool @leads-out/z", "tool src:leads-out:ro", "tool .GIT/config", "tool src:.git/config", "tool NAME=~/z",
+    ];
+    const keeps = [
+      "python -c 'run()'", "python -c run", "node -e 'run()'", "node --eval=run", "npx -c run", "npm exec -c run", "make $X", "make $(echo all)",
+      "git clean -fd", "git reset --hard", "make &", "docker build .", "podman run x", "npm publish", "cargo publish", "pnpm -r publish", "twine upload a.txt",
+      "node -erun", "node -pe run", "python -Bc run", "python3 -I -S -c=run", "python -W ignore -c run", "perl -ne x", "ruby -e x", "php -r x", "deno eval x", "deno run https://example.invalid/x.ts",
+      "npx -p tool -c run", "npm --prefix sub exec -c run", "npx node -e run", "uv run python -c run", "echo x | python", "echo x | python -", "echo x | node --test", "echo x | make -f -",
+    ];
+    it.each([
+      ...[...operands, ...keeps,
+        "make > ../log.txt", "cd .. && make", "cd ../outside && make", "cd sub && tool ../../z", "cd missing; tool ../z", "cd sub; tool --out=../z", "cd sub; tool -vo../z", "cd sub; make > ../log.txt", "cd sub || make; cp a.txt ../z", "tool <<EOF\n$(make)\nEOF", "tool <<EOF\n$X\nEOF", "mkdir -p out && cp a.txt ../z",
+        "OUT=../z make", "PATH=../bin make", "PATH=sub make", "NODE_OPTIONS=--require=./build.js npm test", "LD_PRELOAD=./a.txt make",
+        "bash -c make", "eval make", "$X build", "sudo make", "env make", "timeout 5 make", "nohup make", "xargs make", "find . -exec make {} +",
+        "cp *.txt sub && make", "rm -rf sub && make", "make && git clean -fd", "make && curl https://example.invalid", "make && python -c run",
+        "python - <<'EOF'\nrun()\nEOF", "node <<<'run()'", "echo make | sh", "cd leads-out && make", "cd .git && tool config", "make > .git/config", "make > leads-out/log",
+        "export PATH=sub && make", "export NODE_OPTIONS=--require=./build.js; npm test", "cp a.txt b.txt && git clean -fd", "mv a.txt b.txt; rm -rf sub", "sub/../../tool src",
+        "make *.txt", "(make)", "while make; do echo; done", "make && ssh host", "cp a.txt b.txt && cp .env c.txt", "X=$(make) npm test",
+        "truncate -s 0 a.txt", "make && unlink a.txt", "cd sub && cp ../a.txt ../../z", "cd sub && cat ../../z | make", "cd sub && make > ../../z", "mv {a,b}.txt sub && make", "tool {a.txt,../z}", "make | tail -20 ../z", "PATH=sub tail -20 a.txt", "LESSOPEN=./a.txt less a.txt", "env python -c run | tail -20",
+        "ln -s ../outside l && tool l/z", "GOFLAGS=-toolexec=./a.txt go build",
+      ].map(command => ["bash", command] as const),
+      ...[...operands, ...keeps,
+        "tool /p:OutDir=..\\z", "make > ../log.txt", "cd ..; make", "cd sub; tool ../../z", "cd missing; tool ../z", "cd sub && tool --out=../z", "cd sub; tool -vo../z", "mkdir out; Copy-Item a.txt ../z",
+        "$env:OUT='../z'; make", "$env:PATH='../bin'; make", "$env:PATH='sub'; make", "$env:NODE_OPTIONS='--require=./build.js'; npm test",
+        "powershell -Command make", "cmd /c make", "Invoke-Expression make", "& $X build", "Start-Process make",
+        "Copy-Item *.txt sub; make", "Remove-Item -Recurse sub; make", "make; git clean -fd", "make; curl https://example.invalid", "make; python -c run",
+        "../outside/check.ps1", ".\\.git\\check.ps1", ".\\scripts\\check.ps1 $X", "git status", "git status; make", "spps x; make", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "more a.txt", "$env:LESSOPEN='./a.txt'; less a.txt", "ipmo ./a.txt", "saps make", "iex make", "mount x", "& .\\scripts\\check.ps1", ". .\\scripts\\check.ps1",
+        "cd sub; Copy-Item ../a.txt ../../z; make", "cd sub; Get-Content ../../z | make", "cd leads-out; make", "cd .git; tool config", "make > .git/config", "$env:X=$(make); npm test", "$X='1'; make", "make *.txt", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
+        "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt", "tool --% -x", "tool 'a\" ../z'", "Get-Unknown sub", "Import-Module ./a.txt", "make &", "make; node -e run", "if (1) { make }", "foreach ($i in 1) { make }", "function make { npm test }; make",
+      ].map(command => ["powershell", command] as const),
+    ])("still asks in %s: %s", (dialect, command) => {
+      for (const mode of ["strict", "auto"] as const) {
+        manager.setMode(mode);
+        expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");
+      }
+    });
+
+    // A PowerShell plan exists only on Windows; elsewhere this made-up one would meet path rules that do not split at a backslash.
+    it.runIf(process.platform === "win32").each(["tool --out ..\\z", "..\\outside\\check.ps1 fast", ".\\leads-out\\check.ps1", ".\\scripts\\check.ps1 ..\\z"])("still asks in powershell with a backslash: %s", command => {
+      for (const mode of ["strict", "auto"] as const) {
+        manager.setMode(mode);
+        expect(projectCommand(command, {}, "powershell").decision, mode).not.toBe("allow");
+      }
+    });
+
+    it.each(["darwin", "linux"] as const)("asks for a PowerShell command on %s", platform => {
+      const hostShellExecutionPlan = buildHostShellExecutionPlan({ platform, requestedSandbox: true, activeCapability: { kind: "os-sandbox", confidence: "verified", platform, reason: "fixture", confines: { filesystem: true, process: true, network: true } } });
+      for (const command of ["npm run lint", "..\\outside\\check.ps1 fast"]) expect(projectCommand(command, { hostShellExecutionPlan }, "powershell").decision, command).toBe("ask");
+    });
+
+    const lostWork = ["kubectl delete ns prod", "helm uninstall web", "npm unpublish pkg --force", "dropdb mydb", "redis-cli flushall", "terraform destroy -auto-approve"];
+    describe.each([["bash", "&&"], ["powershell", ";"]] as const)("a form that cannot be undone in %s", (dialect, then) => {
+      it.each([
+        ...lostWork, ...lostWork.map(command => `npm test ${then} ${command}`), `cp a.txt b.txt ${then} dropdb mydb`,
+        "npx dropdb mydb", "npx -y kubectl delete ns prod", "uvx helm uninstall web", "uvx --from tool terraform destroy", "uv run git clean -fd", "uv run git push origin main", "npx -y git push", "npm exec -- dropdb mydb",
+        `npm test ${then} npx dropdb mydb`, "npm.cmd unpublish pkg --force", "npx.cmd dropdb mydb", "npx.cmd -c run", "npx dropdb.ps1 mydb", "kubectl.com delete ns prod", "C:/tools/helm.bat uninstall web", "npx.cmd git.cmd push", "docker.cmd build .",
+        "node_modules/.bin/npx.cmd dropdb mydb", "npx uvx dropdb mydb", "npx npx kubectl delete ns prod", "bunx npm unpublish pkg", "bunx.exe dropdb mydb", "bunx kubectl delete ns prod", "pnpm dlx kubectl delete ns prod", "uvx --from x terraform destroy", `${"npx ".repeat(12)}vitest`, "npx npx -c run", "pipx run terraform destroy", "corepack npm unpublish pkg", "npx npm@latest unpublish pkg", "npx.cmd -y corepack.cmd npm@10 unpublish pkg",
+        "python -m twine upload x.whl", "uv run twine upload x.whl", "bundle exec gem push x.gem",
+      ])("still asks: %s", command => {
+        for (const mode of ["strict", "auto"] as const) {
+          manager.setMode(mode);
+          expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");
+        }
+      });
+
+      it.each(["npm test", "npm install", "make clean", "cargo clean", "terraform plan", "npx vitest", "npx -y playwright install", "uvx ruff check", "uv run pytest", "npm run install",
+        "npm.cmd test", "npx.cmd vitest", "npx vitest", "bunx vitest", "uvx ruff", "corepack npm test", "npx npm@latest test", "npx vitest@latest", "corepack pnpm install", "pipx run ruff check", "./scripts/install.ps1 a.txt", "./scripts/build.cmd", "build.cmd fast"])("runs: %s", command => {
+        for (const mode of ["strict", "auto"] as const) {
+          manager.setMode(mode);
+          expect(projectCommand(command, {}, dialect).decision, mode).toBe("allow");
+        }
+      });
+    });
+
+    it("keeps the question of a part that edits files after the person's turn read a file", () => {
+      for (const mode of ["strict", "auto"] as const) {
+        manager.setMode(mode);
+        const answer = (command: string, dialect: "bash" | "powershell" = "bash") =>
+          projectCommand(command, { trustOrigin: "file-content", readInPersonsTurn: true }, dialect).decision;
+        expect(answer("cd sub && npm test | tail -20"), mode).toBe("allow");
+        expect(answer("cp a.txt b.txt && npm test"), mode).toBe("allow");
+        expect(answer("cd sub; npm test", "powershell"), mode).toBe("allow");
+        for (const command of ["mkdir out && npm test", "npm test > log.txt", "echo run > a.txt && npm test"]) expect(answer(command), `${mode} ${command}`).not.toBe("allow");
+        expect(answer("mkdir out; npm test", "powershell"), mode).not.toBe("allow");
+      }
+    });
+
+    describe.each([
+      ["bash", "npm test"], ["bash", "npm run build && npm test"], ["powershell", "npm test"], ["powershell", "npm run build; npm test"],
+    ] as const)("%s: %s", (dialect, command) => {
+      it.each(["deny", "ask"] as const)("follows a rule on one part: %s", action => {
+        manager.setRules([withCurrentShellRuleVersion({ pattern: `${dialect === "bash" ? "Bash" : "PowerShell"}(npm test)`, action })]);
+        expect(projectCommand(command, {}, dialect).decision).toBe(action);
+      });
+
+      it("asks outside the person's own isolated foreground turn", () => {
+        setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
+        const issued = (requestedSandbox: boolean, activeCapability: Parameters<typeof buildHostShellExecutionPlan>[0]["activeCapability"]) =>
+          ({ hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox, activeCapability }) });
+        const unavailable = { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } as const;
+        for (const extra of [
+          ...(["plugin-emitted", "app-emitted", "mcp-prompt-emitted", "plugin-prompt-emitted", "agent-message", "file-content", "tailnet-surface", "platform-bridge", "queue-auto"] as const).map(trustOrigin => ({ trustOrigin })),
+          { headless: true }, { ownerUnattended: true }, { sessionId: "child" }, { invocationSubject: { command, run_in_background: true } }, { shellEscalated: true },
+          { ...issued(false, unavailable), shellExecution: { runsSandboxed: false } }, { ...issued(true, unavailable), shellExecution: { runsSandboxed: false } }, issued(true, windowsProxyOnlyCapability()),
+        ] satisfies PermissionCheckContext[]) expect(projectCommand(command, extra, dialect).decision, JSON.stringify(extra)).not.toBe("allow");
+        expect(projectCommand(command, {}, dialect, "overlay:meeting-detection").decision).not.toBe("allow");
+        const release = withholdSessionAuthorityFor("chat");
+        try { expect(projectCommand(command, {}, dialect).decision).not.toBe("allow"); } finally { release(); }
+      });
+    });
   });
 });
 

@@ -185,5 +185,5 @@ it.each(["bash", "powershell"] as const)("refuses undocumented attached short ev
     ["bash", "--noprofile", "--norc", "-p", "-c=printf ready"],
     ["python3", "-I", "-S", "-c=print(1)"],
     ["fish", "-N", "-c=printf ready"],
-  ]) expect(_proveStaticArgvForTest(argv, dialect).proof).toEqual({ kind: "unproven" });
+  ]) expect(_proveStaticArgvForTest(argv, dialect).proof.kind).toBe("unproven");
 });
