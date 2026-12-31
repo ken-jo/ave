@@ -329,8 +329,8 @@ checks stay. Unsupported arguments of a registered command remain unproven.
 Code for an interpreter in an argument or a here-document is no operand: the
 host looks in it only for the names of secret and protected files.
 
-In a run started on the command line with Allow, an isolated command needs no
-such plan: signals that a text is unproven or destructive do not count, as they
+In a run started on the command line with Allow, an isolated Bash command needs
+no such plan, and PowerShell still does: signals that a text is unproven or destructive do not count, as they
 do not with a person in Allow. Floors, rules, secret and outside operands still
 refuse. The host also refuses every visible command that acts on a server,
 publishes or uses a container engine. The command line's choice travels with the turn's single-use authority, so a stored mode or

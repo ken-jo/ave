@@ -278,13 +278,13 @@ describe("work after reading a file", () => {
       };
       const and = shell === "bash" ? "&&" : ";";
 
-      it.each(["npm test", "python x.py", "python -c 'run()'", `cd sub ${and} npm test`, "npm test | python -", "git clean -fd", "curl https://example.invalid"])("runs with Allow, also after a page, a file read or both: %s", async (command) => {
+      it.each(["npm test", "python x.py", "python -c 'run()'", `cd sub ${and} npm test`, "npm test | python -"])("runs with Allow, also after a page, a file read or both: %s", async (command) => {
         await mkdir(join(project, "sub"));
         for (const before of [[], [call("web_fetch")], [READ], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(true);
       });
 
       it.runIf(shell === "bash").each([
-        "for i in 1 2; do npm test; done", "(npm test)", "python x.py $(ls)", "python x.py *.md", "timeout 5 npm test", "bash x.sh", "bash -c 'npm test'", "npm test &", "X=1; echo $X",
+        "for i in 1 2; do npm test; done", "(npm test)", "python x.py $(ls)", "python x.py *.md", "timeout 5 npm test", "bash x.sh", "bash -c 'npm test'", "npm test &", "X=1; echo $X", "git clean -fd", "curl https://example.invalid",
         "git add notes.md && git commit -m publish", "rm -rf sub", `python -c '${"x=1;".repeat(600)}'`,
       ])("gives the answer of Allow mode to a text that hides a part: %s", async (command) => {
         await mkdir(join(project, "sub"));
@@ -304,6 +304,18 @@ describe("work after reading a file", () => {
         "kubectl delete ns prod", "terraform destroy -auto-approve", "npm publish", "npx dropdb mydb", "docker build .", "git push origin main",
       ])("refuses with Allow: %s", async (command) => {
         expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "powershell").each([
+        "foreach ($n in 1,2) { kubectl delete ns $n }", "& { npm publish }", "cmd /c 'npm publish'", "cmd /c npm publish", "powershell -Command 'npm publish'", "if ($true) { docker run x }", "echo $(terraform destroy)", "& 'npm' publish",
+        "powershell -Command npm publish", "Invoke-Expression 'npm publish'", "1..2 | ForEach-Object { dropdb mydb }", "& { git push origin main }", "Start-Process npm publish", "$x = npm publish", "try { npm publish } catch {}",
+      ])("refuses in PowerShell text what acts elsewhere: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "bash")("refuses a text whose program a rule cannot check", async () => {
+        expect(await ran("X=npm; $X test")).toBe(true);
+        for (const rule of ["deny", "ask"] as const) expect(await ran("X=npm; $X test", { rule }), rule).toBe(false);
       });
 
       it("stays refused without Allow on the command line, for a rule and without isolation", async () => {
