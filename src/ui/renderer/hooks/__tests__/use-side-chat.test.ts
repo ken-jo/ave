@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { prunePaneChats, useSideChat } from "../use-side-chat.js";
 import type { ChatStreamEvent, ChatEntry } from "../../../../lib/chat-stream-state.js";
@@ -54,6 +54,9 @@ function makeApi() {
     spies: { abort, send, newSession, load, list, onStream },
   };
 }
+
+/** Waits until the streamed pieces that are held back for one 32 ms batch are drawn. */
+const nextDraw = () => act(async () => { await new Promise((done) => setTimeout(done, 40)); });
 
 function lastAssistant(entries: ChatEntry[]): Extract<ChatEntry, { kind: "assistant" }> | undefined {
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -338,6 +341,46 @@ describe("useSideChat session identity", () => {
     });
     expect(lastAssistant(result.current.entries)).toMatchObject({
       text: "Partial answer", interrupted: true, streaming: false,
+    });
+  });
+
+  describe("batched text", () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    async function streamed() {
+      const chat = makeApi();
+      const { result } = renderHook(() => useSideChat(chat.api));
+      await act(async () => { await result.current.send("Own request"); });
+      chat.acceptTurn(1);
+      vi.useFakeTimers();
+      for (const text of ["one ", "two ", "three"]) chat.emit({ type: "text_delta", streamId: 1, text });
+      return { ...chat, result };
+    }
+
+    it("shows the first text at once and later pieces together within 32 ms", async () => {
+      const { result, emit } = await streamed();
+      expect(lastAssistant(result.current.entries)?.text).toBe("one ");
+      act(() => { vi.advanceTimersByTime(32); });
+      expect(lastAssistant(result.current.entries)?.text).toBe("one two three");
+      emit({ type: "tool_start", streamId: 1, toolUseId: "t-1", name: "read_file", groupId: "g-1", displayOrder: 0 });
+      emit({ type: "reasoning_delta", streamId: 1, text: "why" });
+      emit({ type: "text_delta", streamId: 1, text: " four" });
+      expect(result.current.entries.some((entry) => entry.kind === "reasoning" && entry.text === "why")).toBe(true);
+    });
+
+    it.each(["done", "error", "stop", "refused send"] as const)("keeps the last piece at %s and changes nothing later", async (end) => {
+      const { result, emit, spies } = await streamed();
+      if (end === "done") emit({ type: "done", streamId: 1 });
+      else if (end === "error") emit({ type: "error", streamId: 1, error: "failed" });
+      else if (end === "stop") await act(async () => { await result.current.abort(); });
+      else {
+        spies.send.mockResolvedValueOnce({ ok: false, error: "busy" });
+        await act(async () => { await result.current.send("Next request", { inputOrigin: "queue-auto" }); });
+      }
+      const { entries } = result.current;
+      expect(entries).toContainEqual(expect.objectContaining({ kind: "assistant", text: "one two three", streaming: end === "refused send" }));
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(result.current.entries).toBe(entries);
     });
   });
 
@@ -863,7 +906,7 @@ describe("useSideChat session identity", () => {
       });
       expect(result.current.isStreaming).toBe(false);
       if (transition === "send") {
-        act(() => { nextSend = result.current.send("Next request"); });
+        act(() => { nextSend = result.current.send("Next request", { inputOrigin: "queue-auto" }); });
         await act(async () => {
           dispatch({ type: "user_message", sessionId: "side-current", streamId: 2, sendRequestId: spies.send.mock.calls[1]![3] });
           dispatch({ type: "text_delta", text: "New", streamId: 2 });
@@ -884,6 +927,7 @@ describe("useSideChat session identity", () => {
       expect(result.current.isStreaming).toBe(transition === "send");
       if (transition === "send") {
         await act(async () => { dispatch({ type: "text_delta", text: " answer", streamId: 2 }); });
+        await nextDraw();
         expect(lastAssistant(result.current.entries)).toMatchObject({ text: "New answer", streaming: true });
       }
     } finally {
@@ -1145,6 +1189,7 @@ describe("useSideChat stale-frame guard", () => {
     // The matching user prelude establishes the active streamId.
     emit({ type: "text_delta", text: "wor", streamId: 7 });
     emit({ type: "text_delta", text: "ld", streamId: 7 });
+    await nextDraw();
 
     expect(lastAssistant(result.current.entries)).toMatchObject({
       kind: "assistant",
@@ -1211,6 +1256,7 @@ describe("useSideChat stale-frame guard", () => {
     // A late frame from a SUPERSEDED turn (streamId 2) must be dropped, not appended to the live transcript.
     emit({ type: "text_delta", text: "STALE", streamId: 2 });
     emit({ type: "text_delta", text: "A", streamId: 1 });
+    await nextDraw();
 
     const last = lastAssistant(result.current.entries);
     expect(last).toMatchObject({ text: "AA" });
@@ -1272,8 +1318,10 @@ describe("useSideChat stale-frame guard", () => {
     const second = renderHook(() => useSideChat(api, options));
     expect(second.result.current.isStreaming).toBe(true);
     expect(second.result.current.sessionId).toBe("side-1");
+    await nextDraw();
     expect(lastAssistant(second.result.current.entries)?.text).toBe("before hidden ");
     emit({ type: "text_delta", text: "after", streamId: 1 });
+    await nextDraw();
     expect(lastAssistant(second.result.current.entries)?.text).toBe("before hidden after");
     emit({ type: "done", streamId: 1 });
     await act(async () => { reply.resolve({ ok: true, result: {} }); await pending; });
@@ -1382,6 +1430,7 @@ describe("useSideChat unified-transcript rendering (tool / thinking / permission
     expect(statusEntries[0]?.text).toContain("backup");
 
     emit({ type: "reasoning_delta", streamId: 1, text: "checking the new route" });
+    await nextDraw();
 
     expect(result.current.entries.some(
       (entry) => entry.kind === "assistant" && entry.phase === "status",
@@ -1494,6 +1543,7 @@ describe("useSideChat unified-transcript rendering (tool / thinking / permission
       expect(lastAssistant(result.current.entries)).toBeUndefined();
     }
     emit({ type: "text_delta", text: `${separator}Final`, streamId: 1 });
+    await nextDraw();
     expect(lastAssistant(result.current.entries)).toMatchObject({ text: finalText, streaming: true });
 
     await act(async () => { await result.current.abort(); });
@@ -1567,6 +1617,7 @@ describe("useSideChat unified-transcript rendering (tool / thinking / permission
     });
     acceptTurn(1);
     emit({ type: "reasoning_delta", text: "let me consider…", streamId: 1 });
+    await nextDraw();
 
     const reasoning = result.current.entries.find((e) => e.kind === "reasoning");
     expect(reasoning).toMatchObject({ kind: "reasoning", text: "let me consider…" });
@@ -1694,6 +1745,7 @@ describe("useSideChat unified-transcript rendering (tool / thinking / permission
     expect(result.current.isStreaming).toBe(true);
 
     emit({ type: "text_delta", text: " world", streamId: 1 });
+    await nextDraw();
 
     const streaming = result.current.entries.find(
       (e): e is Extract<ChatEntry, { kind: "assistant" }> =>
