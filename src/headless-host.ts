@@ -11,6 +11,7 @@ import { getTailnetObserverRuntimeState } from "./main/tailnet-surface-server.js
 import { startCore } from "./main/start-core.js";
 import { runCoreExec } from "./main/run-core-exec.js";
 import { probeHostRuntimeResources } from "./main/host-runtime-probe.js";
+import { configureWindowsQueryCore } from "./main/windows-paths/query-core.js";
 import { configureHostResources } from "./main/host-resources.js";
 import { runAppShutdownCleanup, runIncompleteBootShutdown, runShutdownHooks } from "./main/app-shutdown.js";
 import { sealManagedChildProcessAdmission } from "./main/managed-child-processes.js";
@@ -68,6 +69,7 @@ export async function main(): Promise<number> {
     return EXEC_USAGE_EXIT_CODE;
   }
   configureHostResources(resources);
+  configureWindowsQueryCore();
   if (request?.workloadBroker) {
     await initializeWorkloadBroker(request.workloadBroker);
     if (!request.turn || !isActiveWorkloadBrokerCwd(request.turn.cwd)) {

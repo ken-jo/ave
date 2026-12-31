@@ -1,3 +1,4 @@
+import { windowsQueryCore } from "./windows-paths/query-core.js";
 import { getServiceShutdown, requireServiceShutdown } from "./service-shutdown.js";
 import type { BootHost } from "../boot/host-runtime.js";
 import { browserTabRegistry } from "./browser/browser-tab-registry.js";
@@ -217,9 +218,24 @@ export async function runIncompleteBootShutdown(host: BootHost | undefined = shu
   const heldStop = new AbortController();
   const heldCleanup = stopBackgroundShells(heldStop.signal);
   runShutdownHooks();
-  const result = await runCleanupWithHardTimeout((signal) => cleanupIncompleteBoot(host, signal, heldCleanup), resolveShutdownCleanupTimeoutMs(undefined));
+  const result = await runCleanupWithHardTimeout(signal => {
+    stopQueriesOnAbort(signal);
+    return cleanupIncompleteBoot(host, signal, heldCleanup);
+  }, resolveShutdownCleanupTimeoutMs(undefined));
   if (result.status !== "completed") heldStop.abort();
   return finishIncompleteBootShutdown(result);
+}
+
+// This private child is outside the managed process pool. Even when an
+// earlier shutdown stage hangs, retire its restart authority on the deadline.
+function stopQueriesOnAbort(signal: AbortSignal): void {
+  const queries = windowsQueryCore();
+  if (!queries) return;
+  const stop = () => {
+    void queries.shutdown()?.catch(() => log.warn("shutdown: Windows query service did not confirm exit"));
+  };
+  if (signal.aborted) stop();
+  else signal.addEventListener("abort", stop, { once: true });
 }
 
 async function cleanupIncompleteBoot(host: BootHost | undefined, signal: AbortSignal, heldCleanup: Promise<void> | undefined): Promise<void> {
@@ -232,6 +248,7 @@ async function cleanupIncompleteBoot(host: BootHost | undefined, signal: AbortSi
     () => bootMcpDisconnect?.(),
     () => bootPluginShutdown?.stopRuntime(signal),
     () => closeMarketplace?.(),
+    () => windowsQueryCore()?.shutdown(),
     () => getServiceShutdown()?.stopHostDocumentEngineSessions(),
     () => getServiceShutdown()?.stopSubscriptionRuntimes(),
     () => disposeBrowserUploads(),
@@ -291,6 +308,7 @@ export async function runAppShutdownCleanup(options: {
   const heldCleanup = stopBackgroundShells(heldStop.signal);
   appShutdownCleanupPromise = (async () => {
     const result = await runCleanupWithHardTimeout(async (signal) => {
+      stopQueriesOnAbort(signal);
       if (options.resourceStartup) {
         // Cancellation stops subsequent boot phases; retain in-flight resource ownership until settlement or the same hard deadline.
         options.resourceStartup.cancel();
@@ -400,6 +418,13 @@ export async function runAppShutdownCleanup(options: {
         shutdownFailed = true;
         shutdownFailure = error;
       } finally {
+        const queries = windowsQueryCore();
+        if (queries) {
+          try { await queries.shutdown(); } catch (error) {
+            shutdownFailure = shutdownFailed ? new AggregateError([shutdownFailure, error], "Core shutdown failed") : error;
+            shutdownFailed = true;
+          }
+        }
         if (!subscriptionRuntimesStopped) {
           try {
             await stopSubscriptionRuntimes();

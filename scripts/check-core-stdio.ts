@@ -81,7 +81,9 @@ async function run(ending: "shutdown" | "crash" | "wrong-key" | "replacement-ref
       // Hold a pending call in the old epoch. It must reject, never transfer.
       assert(child.stdin && child.stdio[3]);
       child.stdin.cork();
-      const pending = assert.rejects(core.ping(), { code: "peer-lost" });
+      const pending = assert.rejects(process.platform === "win32"
+        ? core.windowsQuery("systemDirectory", undefined, deadlineMs)
+        : core.ping(), { code: "peer-lost" });
       if (i === 0) child.stdio[3].destroy();
       else assert(child.kill());
       const [code, signal] = await exited;
@@ -98,6 +100,18 @@ async function run(ending: "shutdown" | "crash" | "wrong-key" | "replacement-ref
       }
       await waitUntil(() => core.state === "ready" && core.epoch === i + 2);
       await core.ping();
+      if (process.platform === "win32") {
+        const system = await core.windowsQuery("systemDirectory", undefined, deadlineMs);
+        assert(system);
+        const drive = system.slice(0, 2);
+        const values = await Promise.all(Array.from({ length: 16 }, () => core.windowsQuery("dosDevice", drive, deadlineMs)));
+        assert(values[0] && values.every(mapping => mapping === values[0]));
+        assert(Number(await core.windowsQuery("oemCodePage", undefined, deadlineMs)) > 0);
+        await assert.rejects(core.windowsQuery("dosDevice", "X:/invalid", deadlineMs), { code: "frame-malformed" });
+        await core.ping();
+      } else {
+        await assert.rejects(core.windowsQuery("systemDirectory", undefined, deadlineMs), { code: "method-unknown" });
+      }
     }
   } finally {
     await core.shutdown();

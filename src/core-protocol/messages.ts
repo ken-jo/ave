@@ -104,6 +104,17 @@ export interface CoreBootStatusParams {
 
 export type CorePingParams = CoreRequestParams;
 
+/** Only dosDevice takes a drive letter and colon. The core reads fresh OS facts. */
+export type CoreWindowsQueryParams = CoreRequestParams & (
+  | { readonly operation: "dosDevice"; readonly drive: string }
+  | { readonly operation: "systemDirectory" | "oemCodePage" }
+);
+
+/** A missing mapping is a successful null. OS failures never carry partial data. */
+export type CoreWindowsQueryResult =
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false; readonly value: null };
+
 export type CoreShutdownParams = CoreRequestParams;
 
 export interface CoreShutdownResult {

@@ -42,26 +42,67 @@ fn exchange(bytes: &[u8], success: bool) -> Vec<Value> {
 }
 
 #[test]
-fn ready_and_stop_in_order_with_no_other_services() {
+fn ready_and_stop_in_order_with_platform_capabilities() {
     let input = lines(&session()).replace("한글", "한글\\u2028\\u2029");
     let replies = exchange(input.as_bytes(), true);
     assert_eq!(replies.len(), 4);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2");
     assert_eq!(
         replies[0]["result"]["capabilities"],
-        json!({"lifecycle":true})
+        json!({"lifecycle":true,"windowsQuery":cfg!(windows)})
     );
     assert_eq!(
         replies[0]["result"]["instanceLock"],
         "refused:not-requested"
     );
     assert_eq!(replies[1]["method"], "core/ready");
-    assert_eq!(replies[1]["params"]["bootStatus"]["lifecycleOnly"], true);
+    assert_eq!(
+        replies[1]["params"]["bootStatus"]["lifecycleOnly"],
+        !cfg!(windows)
+    );
     assert_eq!(
         replies[2],
         json!({"jsonrpc":"2.0","id":"한글\u{2028}\u{2029}","result":null})
     );
     assert_eq!(replies[3]["result"]["receipt"]["stopped"], true);
+}
+
+#[test]
+fn reject_unknown_fields_or_unsupported_queries() {
+    for params in [
+        json!({"operation":"dosDevice","drive":"C:/", "deadlineMs":1}),
+        json!({"operation":"dosDevice","drive":null, "deadlineMs":1}),
+        json!({"operation":"dosDevice","drive":"C:", "deadlineMs":0}),
+        json!({"operation":"systemDirectory","drive":"C:", "deadlineMs":1}),
+        json!({"operation":"oemCodePage","path":"X", "deadlineMs":1}),
+        json!({"operation":"exec","deadlineMs":1}),
+    ] {
+        let mut frames = session();
+        frames[2] = json!({"jsonrpc":"2.0","id":2,"method":"core/windowsQuery","params":params});
+        assert_eq!(exchange(lines(&frames).as_bytes(), false).len(), 2);
+    }
+}
+
+#[test]
+fn os_queries_share_the_session_and_require_platform_support() {
+    let mut frames = session();
+    for (id, op) in [(4, "systemDirectory"), (5, "oemCodePage")] {
+        frames.insert(
+            id - 2,
+            json!({"jsonrpc":"2.0","id":id,"method":"core/windowsQuery",
+            "params":{"operation":op,"deadlineMs":500}}),
+        );
+    }
+    let replies = exchange(lines(&frames).as_bytes(), cfg!(windows));
+    if cfg!(windows) {
+        for reply in &replies[2..4] {
+            assert_eq!(reply["result"]["ok"], true);
+            assert!(!reply["result"]["value"].as_str().unwrap().is_empty());
+        }
+        assert_eq!(replies.len(), 6);
+    } else {
+        assert_eq!(replies.len(), 2);
+    }
 }
 
 #[test]

@@ -2,12 +2,34 @@ import { CoreProtocolError } from "./errors.js";
 import { coreNotification, coreRequest, type CoreOutboundFrame, type DecodedCoreFrame } from "./framing.js";
 import { acceptInitializeReply } from "./handshake.js";
 import type { JsonObject, JsonValue } from "./json.js";
-import type { InitializeParams } from "./messages.js";
+import type { CoreWindowsQueryParams, InitializeParams } from "./messages.js";
 import { CoreFrameChannel, type CoreCloseReason, type CoreTransport } from "./transport.js";
 import { CORE_PROTOCOL_VERSION } from "./version.js";
 
 function record(value: JsonValue | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type WindowsOperation = CoreWindowsQueryParams["operation"];
+
+function windowsParams(operation: WindowsOperation, drive: string | undefined, deadlineMs: number): CoreWindowsQueryParams {
+  if (operation === "dosDevice" && typeof drive === "string" && /^[A-Za-z]:$/u.test(drive)) {
+    return { operation, drive, deadlineMs };
+  }
+  if ((operation === "systemDirectory" || operation === "oemCodePage") && drive === undefined) {
+    return { operation, deadlineMs };
+  }
+  throw new CoreProtocolError("frame-malformed", "Invalid Windows query");
+}
+
+function validWindowsValue(operation: WindowsOperation, value: JsonValue): value is string | null {
+  if (value === null) return operation === "dosDevice";
+  if (typeof value !== "string" || !value || /[\0\r\n]/u.test(value)) return false;
+  switch (operation) {
+    case "dosDevice": return value.length <= 1 << 20;
+    case "systemDirectory": return value.length <= 32767 && /^[A-Za-z]:\\/u.test(value);
+    case "oemCodePage": return /^[1-9][0-9]{0,4}$/u.test(value) && Number(value) <= 65535;
+  }
 }
 
 interface Pending {
@@ -22,6 +44,7 @@ export class CoreSession {
   #state: "new" | "starting" | "ready" | "stopping" | "closed" = "new";
   #nextId = 1;
   #waitingReady?: number;
+  #windowsQuery = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
     this.#channel = new CoreFrameChannel(transport, "main");
@@ -97,12 +120,14 @@ export class CoreSession {
           result.instanceLock !== "refused:not-requested" || typeof result.coreVersion !== "string" || !result.coreVersion) {
           throw new CoreProtocolError("frame-malformed", "Unexpected core capabilities");
         }
+        this.#windowsQuery = result.capabilities.windowsQuery === true;
         return result.coreVersion;
       });
+      const lifecycleOnly = !this.#windowsQuery;
       this.#waitingReady = this.#nextId++;
       await this.#exchange(this.#waitingReady, coreNotification("main", "initialized", { epoch }), deadlineMs, reply => {
         if (reply.kind !== "notification" || reply.frame.method !== "core/ready" || reply.frame.params.services !== "ready" ||
-          !record(reply.frame.params.bootStatus) || reply.frame.params.bootStatus.lifecycleOnly !== true) {
+          !record(reply.frame.params.bootStatus) || reply.frame.params.bootStatus.lifecycleOnly !== lifecycleOnly) {
           throw new CoreProtocolError("frame-malformed", "Expected core readiness");
         }
         this.#waitingReady = undefined;
@@ -121,6 +146,24 @@ export class CoreSession {
     await this.#exchange(id, coreRequest("main", id, "core/ping", { deadlineMs }), deadlineMs, reply => {
       if (reply.kind !== "result" || reply.frame.result !== null) throw new CoreProtocolError("frame-malformed", "Invalid pong");
     });
+  }
+
+  async windowsQuery(operation: WindowsOperation, drive: string | undefined, deadlineMs: number): Promise<string | null> {
+    if (this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Core is not ready");
+    if (!this.#windowsQuery) throw new CoreProtocolError("method-unknown", "Core does not provide Windows queries");
+    const params = windowsParams(operation, drive, deadlineMs);
+    const id = this.#nextId++;
+    const result = await this.#exchange(id, coreRequest("main", id, "core/windowsQuery", params), deadlineMs, reply => {
+      const body = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(body) && Object.keys(body).length === 2) {
+        if (body.ok === false && body.value === null) return undefined;
+        if (body.ok === true && validWindowsValue(operation, body.value)) return body.value;
+      }
+      throw new CoreProtocolError("frame-malformed", "Invalid Windows query result");
+    });
+    // An OS error belongs to this request. Only a malformed reply poisons the channel.
+    if (result === undefined) throw new CoreProtocolError("core-internal", "Windows query failed");
+    return result;
   }
 
   async shutdown(deadlineMs: number): Promise<void> {
