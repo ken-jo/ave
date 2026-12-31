@@ -127,6 +127,19 @@ describe("routine pending results", () => {
     vi.clearAllMocks();
   });
 
+  it("omits results removed during Suggestions creation before looking up their previews", async () => {
+    const deps = await setup([], "exact-session");
+    const touch = deferred<boolean>();
+    const sessions = deps.memoryManager.sessions;
+    sessions.touchSessionTranscript.mockReturnValueOnce(touch.promise);
+    const results = invoke(ROUTINES.pendingResults);
+    await vi.waitFor(() => expect(sessions.touchSessionTranscript).toHaveBeenCalledOnce());
+    deps.routinesStore.list.mockReturnValue([]);
+    touch.resolve(false);
+    expect(await results).toEqual([]);
+    expect(sessions.listSessionsByRoutine).not.toHaveBeenCalled();
+  });
+
   it("attaches only the stored exact routine session id", async () => {
     const deps = await setup([
       { id: "latest-wrong", routineFiredAt: "2026-05-16T13:00:00.000Z", preview: "wrong preview" },

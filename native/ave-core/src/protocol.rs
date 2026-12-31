@@ -328,6 +328,8 @@ pub(crate) fn serve_client(
     // this client's exclusive reservation, even on a broken transport.
     #[cfg(windows)]
     let mut config = crate::windows_configuration::Configuration::default();
+    #[cfg(windows)]
+    let mut index = crate::session_search::IndexWriter::default();
     buf.fill(0);
     read(&mut input, &mut buf)?;
     let frame = parse(&buf)?;
@@ -403,7 +405,12 @@ pub(crate) fn serve_client(
             continue;
         }
         #[cfg(windows)]
-        if frame.method == "core/windowsSessionSearch" {
+        if matches!(
+            frame.method.as_str(),
+            "core/windowsSessionSearch" | "core/windowsSessionIndex"
+        ) {
+            let write = frame.method == "core/windowsSessionIndex";
+            let max_input = if write { 3 * 1024 * 1024 } else { 65536 };
             use std::os::windows::ffi::OsStringExt;
             let search: SearchRequest = object(frame.params.get())?;
             let owner = profile
@@ -411,11 +418,25 @@ pub(crate) fn serve_client(
                 .filter(|p| attached && p.valid())
                 .ok_or(InvalidData)?;
             if !(1..=0x7fff_ffff).contains(&search.deadline_ms)
-                || !(1..=65536).contains(&search.request.len())
+                || !(1..=max_input).contains(&search.request.len())
             {
                 return Err(InvalidData.into());
             }
             let home = std::path::PathBuf::from(std::ffi::OsString::from_wide(&units));
+            if write {
+                if !live() || !owner.valid() {
+                    return Err(InvalidData.into());
+                }
+                let response = index.handle(&home, &search.request, || live() && owner.valid());
+                if !live() || !owner.valid() || !(1..=64).contains(&response.len()) {
+                    return Err(InvalidData.into());
+                }
+                send(
+                    &mut out,
+                    json!({"jsonrpc":"2.0","id":frame.id,"result":{"response":response}}),
+                )?;
+                continue;
+            }
             let response = crate::session_search::query(&home, &search.request)
                 .filter(|s| !s.is_empty() && s.len() <= 6 * 1024 * 1024)
                 .unwrap_or_else(|| "null".to_owned());

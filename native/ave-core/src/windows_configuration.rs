@@ -251,6 +251,9 @@ impl Configuration {
             Request::Prepare { message, .. } | Request::PrepareUpload { message, .. }
                 if self.pending.is_none() =>
             {
+                if message.starts_with("active-v1\n") && !valid_active_document(&message) {
+                    return Ok(reply("refused"));
+                }
                 if message.starts_with("permissions-v1\n") && !valid_permissions_document(&message)
                 {
                     return Ok(reply("refused"));
@@ -265,10 +268,16 @@ impl Configuration {
                 if append && !valid_append(&message) {
                     return Ok(reply("refused"));
                 }
+                let artifact = message.starts_with("tool-result-v1\n");
+                if artifact && !binary {
+                    return Ok(reply("refused"));
+                }
                 let journal = message.starts_with("journal-stream-v1\n");
                 let append_stream = message.starts_with("append-stream-v1\n");
-                let streaming =
-                    journal || append_stream || message.starts_with("session-stream-v1\n");
+                let streaming = artifact
+                    || journal
+                    || append_stream
+                    || message.starts_with("session-stream-v1\n");
                 if binary && !streaming {
                     return Ok(reply("refused"));
                 }
@@ -293,6 +302,21 @@ impl Configuration {
                                         .is_ok()
                                     && Instant::now() < until
                             };
+                            if artifact {
+                                return (
+                                    upload::artifact(&home, &message, input, until, authorize)
+                                        .unwrap_or(b'X'),
+                                    None,
+                                );
+                            }
+                            if message.starts_with("archive-v1\n") {
+                                return match ave_windows_effects::archive_session(
+                                    &home, &message, until, authorize,
+                                ) {
+                                    Some(receipt) => (b'C', Some(receipt.to_owned())),
+                                    None => (b'X', None),
+                                };
+                            }
                             if append || append_stream {
                                 let output = if append_stream {
                                     ave_windows_effects::append_session_stream(
@@ -376,6 +400,37 @@ fn valid_permissions_document(message: &str) -> bool {
         && super::protocol::object::<&serde_json::value::RawValue>(body).is_ok()
 }
 
+fn valid_active_document(message: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Active {
+        main_active_mode: String,
+        main_active_session_id: Value,
+        updated_at: String,
+    }
+    let Some(body) = message.splitn(8, '\n').nth(7) else {
+        return false;
+    };
+    if body.len() > 1024 * 1024 {
+        return false;
+    }
+    let Ok(state) = super::protocol::object::<Active>(body) else {
+        return false;
+    };
+    !state.updated_at.contains('\0')
+        && match state.main_active_mode.as_str() {
+            "fresh" => state.main_active_session_id.is_null(),
+            "resume" => {
+                state.main_active_session_id.is_null()
+                    || state
+                        .main_active_session_id
+                        .as_str()
+                        .is_some_and(ave_windows_effects::valid_session_id)
+            }
+            _ => false,
+        }
+}
+
 fn valid_append(message: &str) -> bool {
     let Some(body) = message.splitn(10, '\n').nth(9) else {
         return false;
@@ -428,6 +483,23 @@ mod tests {
 
     fn command(operation: &str, digit: &str) -> String {
         json!({"operation":operation,"deadlineMs":500,"transaction":digit.repeat(32)}).to_string()
+    }
+
+    #[test]
+    fn active_session_requires_a_single_safe_state() {
+        let valid = |mode, id| {
+            let body = json!({"mainActiveMode":mode,"mainActiveSessionId":id,"updatedAt":"now"});
+            valid_active_document(&format!("active-v1\ns\nr\nd\n\n1\nh\n{body}"))
+        };
+        let session = json!("5a660e57-0000-4000-8000-000000000001");
+        assert!(valid("fresh", Value::Null));
+        assert!(valid("resume", Value::Null));
+        assert!(valid("resume", session.clone()));
+        assert!(!valid("fresh", session));
+        assert!(!valid("unknown", Value::Null));
+        assert!(!valid("resume", json!("../outside")));
+        assert!(!valid("resume", json!(false)));
+        assert!(!valid_active_document("active-v1\ns\nr\nd\n\n1\nh\n{}"));
     }
 
     #[test]

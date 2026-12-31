@@ -1,7 +1,14 @@
 mod admission;
 pub(crate) mod append;
+#[allow(dead_code)]
+pub(crate) mod archive;
+#[allow(dead_code)]
+pub(crate) mod artifact;
 pub(crate) mod boot;
 mod boundary;
+mod archive_publish;
+mod checkpoint_retirement;
+mod session_delete;
 pub(crate) mod configuration;
 mod descriptor;
 mod handles;
@@ -18,6 +25,9 @@ pub(crate) mod protocol;
 mod recovery;
 pub(crate) mod replace;
 mod root;
+mod stage;
+#[allow(dead_code)]
+pub(crate) mod search_index;
 #[cfg(test)]
 mod tests;
 mod walk;

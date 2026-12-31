@@ -143,6 +143,21 @@ fn os_queries_share_the_session_and_require_platform_support() {
 }
 
 #[test]
+fn index_access_requires_a_confirmed_profile_even_for_read_only_probes() {
+    for method in ["core/windowsSessionSearch", "core/windowsSessionIndex"] {
+        for op in ["check", "begin", "commit", "discard"] {
+            let mut frames = session();
+            frames[2]["method"] = json!(method);
+            frames[2]["params"] =
+                json!({"deadlineMs": 500, "request": json!({"op": op}).to_string()});
+            let replies = exchange(lines(&frames).as_bytes(), false);
+            assert_eq!(replies.len(), 2);
+            assert_eq!(replies[1]["method"], "core/ready");
+        }
+    }
+}
+
+#[test]
 fn mismatches_get_one_coded_reply_without_downgrading() {
     for version in [json!(2), json!("1"), json!("3")] {
         let mut frames = session();

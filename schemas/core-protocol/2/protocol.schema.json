@@ -2861,6 +2861,37 @@
             ]
           }
         },
+        "core/windowsSessionIndex": {
+          "description": "Stages and commits bounded index work for the reserved profile.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "request"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "response": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "response"
+            ],
+            "type": "object"
+          }
+        },
         "core/windowsSessionSearch": {
           "description": "Searches the reserved profile index without accepting a database path or SQL.",
           "params": {

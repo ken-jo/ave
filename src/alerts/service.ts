@@ -52,6 +52,7 @@ export interface AlertsServiceDeps {
   locale: () => Locale;
   predecessorBlocks: (pluginId: string, sourceHint: string) => Promise<boolean>;
   overlay: {
+    prepare?(): Promise<void>;
     /** Retain staged cards for windows that appear later. */
     show(card: AlertCard): void;
     dismiss(cardId: string): void;
@@ -306,7 +307,7 @@ export class AlertsService {
         return { status: "rate_limited" };
       }
       // Refresh preserves opening visibility; redraw restart-lost cards without promoting cardless alerts.
-      if (open.visibility === "user-visible") this.stageCard(pluginId, registration.pluginLabel, kind.id, alertId, rendered, priority, now);
+      if (open.visibility === "user-visible") await this.stageCard(pluginId, registration.pluginLabel, kind.id, alertId, rendered, priority, now);
       return { status: "refreshed", alertId };
     }
     if (this.store.isClosed(alertId, now)) {
@@ -339,13 +340,14 @@ export class AlertsService {
     for (const gone of evicted) this.finish(gone, "evicted");
 
     const card = visibility === "user-visible";
-    if (card) this.stageCard(pluginId, registration.pluginLabel, kind.id, alertId, rendered, priority, now);
+    const delivery = card ? this.stageCard(pluginId, registration.pluginLabel, kind.id, alertId, rendered, priority, now) : undefined;
     const cues = this.notify(pluginId, registration.pluginLabel, kind, rendered, visibility, priority, choice.osNotification && settings.osNotificationsEnabled);
 
     logPermissionEvent("alert_raised", {
       pluginId: permissionLogId(pluginId), alertKind: permissionLogId(kind.id), visibility, priority,
     });
     this.deps.emit("alert.raised", { pluginId, kind: kind.id, alertId, visibility, priority, raisedAt: new Date(now).toISOString() });
+    if (delivery) await delivery;
     return { status: "raised", alertId, delivered: { card, osNotification: cues.os, toast: cues.toast } };
   }
 
@@ -412,7 +414,7 @@ export class AlertsService {
     return this.secret;
   }
 
-  private stageCard(
+  private async stageCard(
     pluginId: string,
     pluginDisplayName: string,
     kindId: string,
@@ -420,7 +422,7 @@ export class AlertsService {
     rendered: RenderedAlert,
     priority: AlertPriority,
     now: number,
-  ): void {
+  ): Promise<void> {
     const item: AlertCard = {
       id: cardId(alertId),
       source: { kind: "alert", pluginId, kindId, alertId },
@@ -435,6 +437,11 @@ export class AlertsService {
     };
     this.cards.set(alertId, item);
     try {
+      if (this.deps.overlay.prepare) {
+        await this.deps.overlay.prepare();
+        // A refresh, withdrawal or revocation may have superseded the card.
+        if (this.cards.get(alertId) !== item) return;
+      }
       this.deps.overlay.show(item);
     } catch (err) {
       log.warn(`alert card delivery failed: ${errorMessage(err)}`);

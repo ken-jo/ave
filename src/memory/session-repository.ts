@@ -2,7 +2,7 @@ import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
 import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
-import { readFile, rm, stat } from "node:fs/promises";
+import { open, readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
@@ -60,7 +60,7 @@ import { scanMatchingJsonlLines, scanMatchingLinesForDisplay } from "./session-j
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import { type ArchivedHistory, historyCursor, isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
 import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
-import { archiveAndPublish, recoverArchiveTransfer } from "./session-archive-transfer.js";
+import { archiveAndPublish, recoverArchiveTransfer, type CheckpointRetirement } from "./session-archive-transfer.js";
 import { parseArchivedHistory, pendingArchiveLink } from "./session-archive-recovery.js";
 import {
   appendJsonlRecords, appendObservers, type AppendOptions, type AppendedTranscriptState,
@@ -953,6 +953,29 @@ interface SessionFile {
   size: number;
 }
 
+// Windows can coalesce two updates into a single change-time tick. A
+// metadata-only check cannot prove that an unchanged save still owns the
+// bytes it just flushed. Reuse the original bytes and bound scratch space.
+async function verifySyncedTranscript(path: string, expected: Buffer, verify: () => void): Promise<void> {
+  verify();
+  const file = await open(path, "r");
+  try {
+    verify();
+    if ((await file.stat()).size !== expected.length) throw new Error("Session size changed during sync");
+    const block = Buffer.allocUnsafe(Math.min(128 * 1024, expected.length));
+    for (let offset = 0; offset < expected.length;) {
+      const { bytesRead } = await file.read(block, 0, Math.min(block.length, expected.length - offset), offset);
+      if (!bytesRead || !block.subarray(0, bytesRead).equals(expected.subarray(offset, offset + bytesRead))) {
+        throw new Error("Session content changed during sync");
+      }
+      offset += bytesRead;
+    }
+  } finally {
+    await file.close();
+  }
+  verify();
+}
+
 type MetadataReader = (id: string) => SessionMetadata | null;
 
 const SEARCH_REPAIR_INTENT = ".search-repair.json";
@@ -1262,7 +1285,7 @@ export class SessionRepository {
       throw new Error("Large session resume required before saving");
     }
     const publication = this.bindTranscriptReplacement(sessionId, targetPath, archiveNumber);
-    const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
+    const prepared = await this.prepareSessionMessagesForDisk(sessionId, messages);
     let bytes: Buffer | undefined;
     try {
       if (!schedules) bytes = await readFile(targetPath);
@@ -1281,8 +1304,8 @@ export class SessionRepository {
         // Only a failed sync may use the atomic writer, never a lost owner or changed source.
       }
     }
-    if (synced) publication.verifyUnchanged?.();
-    else await publication.replace(lines);
+    if (!synced) await publication.replace(lines);
+    else if (bytes && publication.verifyUnchanged) await verifySyncedTranscript(targetPath, bytes, publication.verifyUnchanged);
     const version = fileVersion(targetPath);
     if (version) this.rememberReferences(targetPath, version, {
       captureIds: prepared.keepCaptureIds, resultKeys: prepared.keepArtifactKeys,
@@ -1365,7 +1388,7 @@ export class SessionRepository {
     rows: unknown[],
     messages: unknown[],
   ): Promise<"appended" | "rewritten"> {
-    const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
+    const prepared = await this.prepareSessionMessagesForDisk(sessionId, rows);
     const cached = this.artifactReferences.get(targetPath);
     const extend = cached && cached.version === fileVersion(targetPath);
     const observe = this.validationMs?.has(targetPath) ? appendObservers().get(targetPath) : undefined;
@@ -1498,7 +1521,7 @@ export class SessionRepository {
 
   // One index row requires a single text value. Never scan a paged source in a
   // synchronous rebuild or let an old full-text row stand in for it.
-  private sessionSearchInput(sessionId: string, metadata: SessionMetadata | null, messages?: unknown[]) {
+  protected sessionSearchInput(sessionId: string, metadata: SessionMetadata | null, messages?: unknown[]) {
     if (metadata?.checkpoints?.some(entry => entry.archivedHistory)) this.archivedSearchSources.add(sessionId);
     if (this.isLargeSession(sessionId)) {
       this.archivedSearchSources.add(sessionId);
@@ -1557,7 +1580,7 @@ export class SessionRepository {
     return this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs(files));
   }
 
-  private *sessionSearchInputs(files: readonly string[] = this.listSessionJsonlFiles().sort()): Iterable<IndexedSessionInput> {
+  protected *sessionSearchInputs(files: readonly string[] = this.listSessionJsonlFiles().sort()): Iterable<IndexedSessionInput> {
     for (const file of files) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
@@ -1633,7 +1656,7 @@ export class SessionRepository {
     const targetPath = join(sessionSnapshotDir, `${compactNum}.jsonl`);
     await withFileLock(targetPath, async () => {
       if (isLargeSessionFile(targetPath)) throw new Error("Cannot replace a large session checkpoint");
-      const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
+      const prepared = await this.prepareSessionMessagesForDisk(sessionId, messages);
       const lines = prepared.messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
       await this.writeCheckpointSnapshotLocked(targetPath, lines);
       const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
@@ -1824,13 +1847,17 @@ export class SessionRepository {
       const id = name.slice(0, -".transfer".length);
       if (!isValidSessionId(id)) continue;
       try {
-        await recoverArchiveTransfer(this.aveDir, this.checkpointsDir, id);
+        await recoverArchiveTransfer(this.aveDir, this.checkpointsDir, id, this.checkpointRetirement(id, true));
         this.unavailableArchives.delete(id);
       } catch (error) {
         this.unavailableArchives.add(id);
         log.warn({ sessionId: id, error: errorMessage(error) }, "Could not verify interrupted session archive");
       }
     }
+  }
+
+  protected checkpointRetirement(_id: string, _recovering = false): CheckpointRetirement | undefined {
+    return undefined;
   }
 
   // Capture a version, never a renderer page. Selecting a conversation must not
@@ -1894,16 +1921,18 @@ export class SessionRepository {
           const first = rows[1];
           const firstId = isRecord(first) && isRecord(first.meta) ? first.meta.messageId : undefined;
           const end = tail?.[0]?.start ?? (typeof firstId === "string" ? recent.get(firstId) : undefined);
-          const pending = join(this.checkpointsDir, sessionId, "history-pending.json");
-          let deferred = false;
+          let pending: (() => Promise<void>) | undefined;
+          let deferred: (() => Promise<void>) | undefined;
           const archive = await archiveAndPublish({
             home: this.aveDir, root: this.checkpointsDir, id: sessionId, path, version, digest,
+            prepare: this.checkpointRetirement(sessionId),
+            onPending: retire => { pending = retire; },
             number: boundary.compactNum, end, first: rows[0], schedules,
             validate: linked => { validate(linked); signal.throwIfAborted(); },
             publish: archiveNumber => this.saveSessionLocked(sessionId, path, rows, schedules, "before-journal", archiveNumber),
             onRollback: restored => { version = restored; },
-            warn: error => {
-              deferred = true;
+            warn: (error, retry) => {
+              deferred = retry;
               log.warn({ sessionId, error: errorMessage(error) }, "Session archive committed with deferred cleanup");
             },
           });
@@ -1915,8 +1944,8 @@ export class SessionRepository {
             await this.saveSessionMetadata(sessionId, {
               ...this.appendCheckpoint(metadata, boundary), summaryPreamble: boundary.summary ?? undefined,
             }, "before-journal");
-            if (boundary.archivedHistory) rmSync(pending, { force: true });
-            if (deferred) rmSync(join(this.checkpointsDir, `${sessionId}.transfer`), { force: true });
+            if (boundary.archivedHistory) await pending?.();
+            await deferred?.();
           } catch (error) {
             log.warn({ sessionId, error: errorMessage(error) }, "Large session checkpoint finalization failed");
           }
@@ -2030,14 +2059,20 @@ export class SessionRepository {
     }
     const paths = this.toolResultArtifactPaths(sessionId, toolUseId);
     try {
-      const content = read(paths.contentPath);
       const rawMeta = read(paths.metaPath);
-      if (content === null || rawMeta === null) return null;
+      if (rawMeta === null) return null;
       const meta = JSON.parse(rawMeta) as Record<string, unknown>;
       if (meta.toolUseId !== toolUseId) return null;
       const truncated = normalizeTruncatedInfo(meta.truncated);
       const sha256 = typeof meta.sha256 === "string" ? meta.sha256 : "";
-      if (!truncated || sha256.length === 0 || sha256Text(content) !== sha256) return null;
+      if (!truncated || !/^[0-9a-f]{64}$/u.test(sha256)) return null;
+      let content = read(paths.contentPath);
+      if (content === null || sha256Text(content) !== sha256) {
+        // A terminated owner may have committed metadata before the final
+        // rename. Only accept a matching, session-local digest.
+        content = read(`${paths.contentPath}.${sha256}.pending`);
+        if (content === null || sha256Text(content) !== sha256) return null;
+      }
       return {
         toolUseId,
         ...(typeof meta.toolName === "string" ? { toolName: meta.toolName } : {}),
@@ -2415,7 +2450,7 @@ export class SessionRepository {
   }
 
   // Create missing transcripts exclusively so concurrent writers cannot be overwritten.
-  touchSessionTranscript(sessionId: string, options: { bump: boolean }): boolean {
+  touchSessionTranscript(sessionId: string, options: { bump: boolean }): boolean | Promise<boolean> {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`touchSessionTranscript: invalid sessionId "${sessionId}"`);
     }
@@ -2507,8 +2542,12 @@ export class SessionRepository {
             : null,
       updatedAt: state.updatedAt,
     };
-    await withFileLock(targetPath, async () => {
-      writeFileSync(targetPath, JSON.stringify(safe, null, 2), "utf-8");
+    await this.saveActiveStateDocument(targetPath, JSON.stringify(safe, null, 2));
+  }
+
+  protected saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
+    return withFileLock(targetPath, async () => {
+      writeFileSync(targetPath, body, "utf-8");
     });
   }
 
@@ -2802,19 +2841,18 @@ export class SessionRepository {
     );
     if (kept.length === checkpoints.length) return;
 
-    await this.withSearchSourceChange(async () => {
-      for (const compactNum of discardedCompactNums) {
-        const snapshotPath = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
-        try {
-          rmSync(snapshotPath, { force: true });
-        } catch (err) {
-          log.warn(
-            { sessionId, compactNum },
-            `pruneCheckpointsDiscardedByRewind: failed to remove snapshot: ${(err as Error).message}`,
-          );
-        }
+    // Bind removals to the actual discarded metadata, not every numeric
+    // boundary in the input. Never lose recovery files on metadata failure.
+    const prepare = this.checkpointRetirement(sessionId);
+    const removals = new Map<number, () => Promise<void>>();
+    for (const { compactNum } of checkpoints) {
+      if (compactNum === undefined || !discardedCompactNums.has(compactNum)) continue;
+      if (!Number.isSafeInteger(compactNum) || compactNum < 1 || removals.has(compactNum)) {
+        throw new Error("Ambiguous checkpoint identity");
       }
-    });
+      const path = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
+      removals.set(compactNum, prepare?.("snapshot", compactNum) ?? (async () => rmSync(path, { force: true })));
+    }
 
     // Clear the preamble only when its latest checkpoint disappears; losing older checkpoints leaves it valid.
     const latestCompactNum = checkpoints
@@ -2830,6 +2868,15 @@ export class SessionRepository {
     await this.saveSessionMetadata(sessionId, {
       ...(latestSurvives ? metadata : withoutPreamble),
       checkpoints: kept.length > 0 ? kept : undefined,
+    });
+    await this.withSearchSourceChange(async () => {
+      for (const [compactNum, retire] of removals) {
+        try {
+          await retire();
+        } catch (err) {
+          log.warn({ sessionId, compactNum }, `pruneCheckpointsDiscardedByRewind: failed to remove snapshot: ${errorMessage(err)}`);
+        }
+      }
     });
   }
 
@@ -2936,21 +2983,29 @@ export class SessionRepository {
     }
   }
 
+  protected prepareSessionDeletion(_sessionId: string): (() => Promise<void>) | undefined {
+    return undefined;
+  }
+
   // Retain the stable metadata lock target for waiting operations.
   protected async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
+      const removeFiles = this.prepareSessionDeletion(sessionId);
       await deleteCodeCheckpoints(sessionId);
       await deleteHeldResults(sessionId);
       for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
         const remove = () => rm(dir, { recursive: true, force: true });
         await platformHost.retryTransientLock(remove, 3);
       }
-      await this.deleteSessionSearchSource(sessionId, () => {
-        unlinkIfPresent(join(this.checkpointsDir, `${sessionId}.transfer`));
-        unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
-        // Recovery uses the transcript as the commit point for artifact removal.
+      await this.deleteSessionSearchSource(sessionId, async () => {
         const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
-        unlinkIfPresent(transcript);
+        if (removeFiles) await removeFiles();
+        else {
+          unlinkIfPresent(join(this.checkpointsDir, `${sessionId}.transfer`));
+          unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
+          // Recovery uses the transcript as the commit point for artifact removal.
+          unlinkIfPresent(transcript);
+        }
         this.sessionSummaries.delete(sessionId);
         transcriptWriteStates.delete(transcript);
         this.detachedProjectRootsBySession.delete(sessionId);
@@ -2960,8 +3015,8 @@ export class SessionRepository {
     });
   }
 
-  protected deleteSessionSearchSource(sessionId: string, remove: () => void): void | Promise<void> {
-    remove();
+  protected async deleteSessionSearchSource(sessionId: string, remove: () => Promise<void>): Promise<void> {
+    await remove();
     this.lastProjection = undefined;
     this.withOpenIndex(index => index.deleteSession(sessionId));
   }
@@ -2980,8 +3035,14 @@ export class SessionRepository {
     };
   }
 
+  protected bindToolResultWriter(_sessionId: string):
+    ((key: string, content: string, metadata: string, hash: string) => Promise<void>) | undefined {
+    return undefined;
+  }
+
   private writeToolResultArtifact(
     sessionId: string,
+    persist: (key: string, content: string, metadata: string, hash: string) => void,
     message: { toolUseId: string; toolName?: unknown; content: string },
     truncated: ToolResultTruncatedInfo,
   ): boolean {
@@ -2999,28 +3060,40 @@ export class SessionRepository {
       return false;
     }
     const paths = this.toolResultArtifactPaths(sessionId, message.toolUseId);
-    mkdirSync(this.toolResultArtifactsDir(sessionId), { recursive: true, mode: 0o700 });
     const sha256 = sha256Text(message.content);
-    writeFileSync(paths.contentPath, message.content, { encoding: "utf-8", mode: 0o600 });
-    writeFileSync(
-      paths.metaPath,
-      JSON.stringify({
-        toolUseId: message.toolUseId,
-        ...(typeof message.toolName === "string" ? { toolName: message.toolName } : {}),
-        truncated,
-        sha256,
-        createdAt: new Date().toISOString(),
-      }, null, 2),
-      { encoding: "utf-8", mode: 0o600 },
-    );
+    const metadata = JSON.stringify({
+      toolUseId: message.toolUseId,
+      ...(typeof message.toolName === "string" ? { toolName: message.toolName } : {}),
+      truncated,
+      sha256,
+      createdAt: new Date().toISOString(),
+    }, null, 2);
+    persist(paths.key, message.content, metadata, sha256);
     return true;
   }
 
-  protected prepareSessionMessagesForDisk(sessionId: string, messages: unknown[]): {
+  protected async prepareSessionMessagesForDisk(sessionId: string, messages: unknown[]): Promise<{
     messages: unknown[];
     keepArtifactKeys: Set<string>;
     keepCaptureIds: Set<string>;
-  } {
+  }> {
+    let writer: ReturnType<SessionRepository["bindToolResultWriter"]>;
+    let pending: Map<string, () => Promise<void>> | undefined;
+    const persist = (key: string, content: string, metadata: string, hash: string) => {
+      writer ??= this.bindToolResultWriter(sessionId);
+      const publish = writer;
+      if (publish) {
+        // Repeated call IDs retain the last result. Publish in order so a
+        // failed grant cannot leave competing requests for the same file.
+        pending ??= new Map();
+        pending.set(key, () => publish(key, content, metadata, hash));
+        return;
+      }
+      const directory = this.toolResultArtifactsDir(sessionId);
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      writeFileSync(join(directory, `${key}.txt`), content, { encoding: "utf-8", mode: 0o600 });
+      writeFileSync(join(directory, `${key}.json`), metadata, { encoding: "utf-8", mode: 0o600 });
+    };
     const keepArtifactKeys = new Set<string>();
     const keepCaptureIds = new Set<string>();
     const prepared = messages.map((rawMessage) => {
@@ -3067,7 +3140,7 @@ export class SessionRepository {
           if (this.loadToolResultArtifact(sessionId, message.toolUseId)) keepArtifactKeys.add(paths.key);
           return { ...base, meta: { ...meta, serializedStub: true } };
         }
-        const stored = this.writeToolResultArtifact(sessionId, message, {
+        const stored = this.writeToolResultArtifact(sessionId, persist, message, {
           originalLines: countLines(message.content),
           originalTokens: budgetTokens(message.content),
           originalBytes: Buffer.byteLength(message.content, "utf8"),
@@ -3092,7 +3165,7 @@ export class SessionRepository {
       if (truncated) {
         const paths = this.toolResultArtifactPaths(sessionId, message.toolUseId);
         if (!isSerializedStub) {
-          if (this.writeToolResultArtifact(sessionId, message, truncated)) {
+          if (this.writeToolResultArtifact(sessionId, persist, message, truncated)) {
             keepArtifactKeys.add(paths.key);
             artifactUnavailable = null;
           } else {
@@ -3161,6 +3234,7 @@ export class SessionRepository {
       };
     });
 
+    if (pending) for (const write of pending.values()) await write();
     return { messages: prepared, keepArtifactKeys, keepCaptureIds };
   }
 
@@ -3229,6 +3303,13 @@ export class SessionRepository {
     const dir = this.toolResultArtifactsDir(sessionId);
     const entries = readdirIfPresent(dir);
     for (const entry of entries) {
+      const interrupted = /^([0-9a-f]{32})\.txt\.([0-9a-f]{64})\.pending$/u.exec(entry);
+      if (interrupted && (keepArtifactKeys.has(interrupted[1]) || checkpointKeys.has(interrupted[1]))) {
+        try {
+          const meta: unknown = JSON.parse(readFileSync(join(dir, `${interrupted[1]}.json`), "utf8"));
+          if (isRecord(meta) && meta.sha256 === interrupted[2]) continue;
+        } catch { continue; }
+      }
       const key = entry.replace(/\.(txt|json)$/u, "");
       if (keepArtifactKeys.has(key) || checkpointKeys.has(key)) continue;
       try {

@@ -937,6 +937,15 @@ pub(crate) fn move_home_entry(entry: &Handle, parent: &Handle, name: &[u16]) -> 
 }
 
 pub(crate) fn rename_home_entry(entry: &Handle, parent: &Handle, name: &[u16], replace: bool) -> Result<(), i32> {
+    named_home_entry(entry, parent, name, replace, 10)
+}
+
+pub(crate) fn link_home_entry(entry: &Handle, parent: &Handle, name: &[u16]) -> Result<(), i32> {
+    named_home_entry(entry, parent, name, false, 11)
+}
+
+// FileRenameInformation and FileLinkInformation have identical field layouts.
+fn named_home_entry(entry: &Handle, parent: &Handle, name: &[u16], replace: bool, class: i32) -> Result<(), i32> {
     let text_bytes = name.len().checked_mul(2).filter(|bytes| *bytes <= u16::MAX as usize)
         .ok_or(0xc0000033_u32 as i32)?;
     let root_offset = size_of::<usize>();
@@ -952,9 +961,15 @@ pub(crate) fn rename_home_entry(entry: &Handle, parent: &Handle, name: &[u16], r
     for (slot, unit) in bytes[text_offset..].chunks_exact_mut(2).zip(name) {
         slot.copy_from_slice(&unit.to_le_bytes());
     }
-    let status = unsafe { set_entry_information(entry, storage.as_mut_ptr().cast(), total as u32, 10) };
+    let status = unsafe { set_entry_information(entry, storage.as_mut_ptr().cast(), total as u32, class) };
     if status < 0 { return Err(status); }
     Ok(())
+}
+
+pub(crate) fn delete_on_close(entry: &Handle, enabled: bool) -> bool {
+    let mut flag = u8::from(enabled);
+    // FileDispositionInformation uses a BOOLEAN. The caller owns the private stage.
+    unsafe { set_entry_information(entry, (&mut flag as *mut u8).cast(), 1, 13) >= 0 }
 }
 
 pub(crate) fn discard_home_entry(entry: &Handle) -> bool {

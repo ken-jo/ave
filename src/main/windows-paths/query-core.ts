@@ -58,11 +58,19 @@ export class WindowsQueryCore {
     if (!this.ownsProfile) throw new Error("Profile owner lost");
   }
 
-  async searchSessions(request: string): Promise<string> {
+  searchSessions(request: string): Promise<string> {
+    return this.#indexRequest("windowsSessionSearch", request);
+  }
+
+  updateSessionIndex(request: string): Promise<string> {
+    return this.#indexRequest("windowsSessionIndex", request);
+  }
+
+  async #indexRequest(method: "windowsSessionSearch" | "windowsSessionIndex", request: string): Promise<string> {
     const core = this.#core;
     const epoch = this.#profileEpoch;
     if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Search owner unavailable");
-    const result = await core.windowsSessionSearch(epoch, request);
+    const result = await core[method](epoch, request);
     if (!this.ownsProfile || this.#core !== core || this.#profileEpoch !== epoch) throw new Error("Search owner changed");
     return result;
   }

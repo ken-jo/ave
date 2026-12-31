@@ -349,7 +349,7 @@ describe("interrupted progress on a populated index", () => {
     try {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(new Date(before.timestamp).getTime() + 5000);
-      repository.touchSessionTranscript(sessionId, { bump: true });
+      await repository.touchSessionTranscript(sessionId, { bump: true });
       const after = await repository.searchSessionsWithCurrentPolicy("changed timestamp");
       expect(after).toEqual([expect.objectContaining({ timestamp: new Date(new Date(before.timestamp).getTime() + 5000).toISOString() })]);
     } finally {

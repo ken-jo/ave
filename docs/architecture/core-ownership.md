@@ -78,9 +78,22 @@ The confirmed profile service also answers bounded read-only search queries
 against the existing Windows session index. It accepts structured filters
 and search text. SQL and paths are selected by the service. The host retains
 source admission and the original transcript search for uncovered ranges.
-Index writes, rebuilding, history and metadata orchestration remain in the
-host. This trial does not authorize a default rollout or removal of older
-clients.
+The host projects admitted session rows. The profile owner validates and
+applies those rows in an isolated database, checks the sealed transaction
+and publishes the index. Each batch has an unpredictable token and
+ordered parts. A matching single row can skip database replacement.
+Marker cleanup requires a matching file identity following publication.
+A failed or ambiguous operation cannot be retried against the legacy
+writer. Host responsibilities include projection, original-history reads
+and metadata normalization. This trial does not authorize a default
+rollout or removal of older clients.
+
+The same profile owns active session selection and exclusive creation
+or timestamp updates of suggestion transcripts. A pending asynchronous
+save cannot grant a plugin permission to publish a card. The host
+checks that permission again before delivery. For tool results, the
+metadata digest identifies the committed body across a replacement.
+A pending file can be read only when it matches that digest.
 
 ### Profile ownership
 

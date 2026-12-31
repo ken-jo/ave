@@ -63,7 +63,10 @@ function configurationResult(
       return { transaction, status, output };
     }
     if (fields === 3 && operation === "grant" && status === "C" && typeof output === "string" &&
-      output.length <= 256 && /^[^\r\n]+\n[0-9]{1,20}\n[01]$/u.test(output)) return { transaction, status, output };
+      output.length <= 256 && (/^[^\r\n]+\n[0-9]{1,20}\n[01]$/u.test(output)
+        || ["archive-linked", "archive-rolled-back", "archive-copied", "archive-unsupported"].includes(output))) {
+      return { transaction, status, output };
+    }
     if (fields === 2) {
       if (status === "refused" || ((operation === "prepare" || operation === "sealTranscript") && status === "ready") ||
         ((operation === "prepare" || operation === "prepareUpload" || operation === "transcriptPart") && status === "uploading") ||
@@ -237,16 +240,27 @@ export class CoreSession {
     if (status === "refused") throw new CoreProtocolError("core-internal", "Profile lock refused");
   }
 
-  async windowsSessionSearch(request: string, deadlineMs: number): Promise<string> {
+  windowsSessionSearch(request: string, deadlineMs: number): Promise<string> {
+    return this.#indexRequest("core/windowsSessionSearch", request, deadlineMs);
+  }
+
+  windowsSessionIndex(request: string, deadlineMs: number): Promise<string> {
+    return this.#indexRequest("core/windowsSessionIndex", request, deadlineMs);
+  }
+
+  async #indexRequest(method: "core/windowsSessionSearch" | "core/windowsSessionIndex", request: string, deadlineMs: number): Promise<string> {
+    const write = method === "core/windowsSessionIndex";
+    const maxInput = write ? 3 * 1024 * 1024 : 65536;
+    const maxOutput = write ? 64 : 6 * 1024 * 1024;
     if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Search owner unavailable");
-    if (typeof request !== "string" || !request || request.length > 65536 || new TextEncoder().encode(request).length > 65536) {
+    if (typeof request !== "string" || !request || request.length > maxInput || new TextEncoder().encode(request).length > maxInput) {
       throw new CoreProtocolError("frame-malformed", "Invalid session search");
     }
     const id = this.#nextId++;
-    return this.#exchange(id, coreRequest("main", id, "core/windowsSessionSearch", { request, deadlineMs }), deadlineMs, reply => {
+    return this.#exchange(id, coreRequest("main", id, method, { request, deadlineMs }), deadlineMs, reply => {
       const body = reply.kind === "result" ? reply.frame.result : undefined;
       if (record(body) && Object.keys(body).length === 1 && typeof body.response === "string" && body.response &&
-          body.response.length <= 6 * 1024 * 1024 && new TextEncoder().encode(body.response).length <= 6 * 1024 * 1024) return body.response;
+          body.response.length <= maxOutput && new TextEncoder().encode(body.response).length <= maxOutput) return body.response;
       throw new CoreProtocolError("frame-malformed", "Invalid session search reply");
     });
   }

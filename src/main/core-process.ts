@@ -163,11 +163,19 @@ export class CoreProcess {
     return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
   }
 
-  async windowsSessionSearch(epoch: number, request: string): Promise<string> {
+  windowsSessionSearch(epoch: number, request: string): Promise<string> {
+    return this.#sessionIndex("windowsSessionSearch", epoch, request);
+  }
+
+  windowsSessionIndex(epoch: number, request: string): Promise<string> {
+    return this.#sessionIndex("windowsSessionIndex", epoch, request);
+  }
+
+  async #sessionIndex(method: "windowsSessionSearch" | "windowsSessionIndex", epoch: number, request: string): Promise<string> {
     if (!this.#profileBound || !this.windowsConfigurationRoot || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
       throw new CoreProtocolError("channel-closed", "Search owner unavailable");
     }
-    return this.#active.session.windowsSessionSearch(request, this.deadlineMs);
+    return this.#active.session[method](request, this.deadlineMs);
   }
 
   async windowsPolicy(epoch: number, evidence: string): Promise<string> {

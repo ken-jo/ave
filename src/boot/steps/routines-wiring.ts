@@ -27,11 +27,6 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
   routinesStore.changed.subscribe(() => {
     fanOutToAllWindows(appWindows(), ROUTINES.changed, undefined);
   });
-  // Create and promote the Suggestions conversation in the same tick as each card send.
-  const announce = (channel: string, payload: unknown): void => {
-    stageInSuggestionsSession(memoryManager);
-    fanOutToAllWindows(appWindows(), channel, payload);
-  };
 
   const appendToChat = async (title: string, run: RoutineRun): Promise<boolean> => {
     const target = run.owningChatId;
@@ -179,7 +174,8 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     // Emit running state immediately; completed events add the routine session id.
     routinesScheduler.markRunning(routine.id, firedAt);
     try {
-      announce(ROUTINES.runningStarted, {
+      await stageInSuggestionsSession(memoryManager);
+      fanOutToAllWindows(appWindows(), ROUTINES.runningStarted, {
         routineId: routine.id,
         firedAt,
         title,
@@ -232,7 +228,8 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
       const reason = sanitizeRoutineFailureReason(runFailure);
       log.warn("routines llm-session run failed: %s", reason);
       try {
-        announce(ROUTINES.failed, {
+        await stageInSuggestionsSession(memoryManager);
+        fanOutToAllWindows(appWindows(), ROUTINES.failed, {
           routineId: routine.id,
           error: reason,
         });
@@ -265,7 +262,9 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     const summary = runSummary;
     // Allow-list event fields; spreading the routine could expose private content.
     try {
-      announce(ROUTINES.fired, {
+      // Send and queue review in one turn once the Suggestions row is visible.
+      await stageInSuggestionsSession(memoryManager);
+      fanOutToAllWindows(appWindows(), ROUTINES.fired, {
         id: routine.id,
         trigger: routine.trigger,
         execution: routine.execution,
@@ -341,7 +340,8 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
         } catch (err) {
           log.warn("routines notification metrics persist failed (%s): %s", routine.id, (err as Error).message);
         }
-        announce(ROUTINES.fired, {
+        await stageInSuggestionsSession(memoryManager);
+        fanOutToAllWindows(appWindows(), ROUTINES.fired, {
           id: routine.id,
           trigger: routine.trigger,
           execution: routine.execution,

@@ -280,13 +280,13 @@ fn check_pre_repair_lock(parent: &std::path::Path) -> std::io::Result<()> {
     // per-write pin, and again until the host verifies the durable receipt.
     let moved = parent.with_extension("moved");
     assert!(!moved.exists());
-    assert!(fs::rename(parent, &moved).is_err());
-    assert!(fs::rename(&path, parent.join("replaced")).is_err());
+    assert!(crate::faults::move_fixture_entry(parent, &moved).is_err());
+    assert!(crate::faults::move_fixture_entry(&path, &parent.join("replaced")).is_err());
     assert!(pin.valid());
     drop(pin);
     // Positive control: the exact same move works after the epoch ends.
-    fs::rename(parent, &moved)?;
-    fs::rename(&moved, parent)?;
+    crate::faults::move_fixture_entry(parent, &moved)?;
+    crate::faults::move_fixture_entry(&moved, parent)?;
     assert!(ProfilePin::acquire(&root, &units).is_some());
     fs::write(&mutex, b"unexpected")?;
     assert!(ProfilePin::acquire(&root, &units).is_none());
@@ -337,6 +337,57 @@ fn session_replacement(
             .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
             .collect()
     };
+    let touch = |before: &str, mode: &str| {
+        format!("touch-v1\n{sid}\n{root_id}\n{directory_id}\n{id}\n{before}\n{mode}")
+    };
+    let create_empty = touch("", "ensure");
+    for denied in [
+        touch("", "truncate"),
+        touch("unexpected", "bump"),
+        create_empty.replace(id, "../escape"),
+        create_empty.replace(root_id, &directory_id),
+        create_empty.replace(sid, "wrong"),
+    ] {
+        assert_eq!(
+            replace_configuration(home, &denied, || panic!("invalid touch")),
+            b'X'
+        );
+    }
+    assert_eq!(replace_configuration(home, &create_empty, || false), b'X');
+    assert!(!target.exists());
+    assert_eq!(replace_configuration(home, &create_empty, || true), b'C');
+    assert!(fs::read(&target)?.is_empty());
+    fs::write(&target, b"original")?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&target)?
+        .set_modified(std::time::UNIX_EPOCH)?;
+    let before_touch = stamp();
+    let bump = touch(&before_touch, "bump");
+    assert_eq!(
+        replace_configuration(home, &create_empty, || panic!("replay")),
+        b'X'
+    );
+    assert_eq!(
+        replace_configuration(home, &touch(&before_touch, "ensure"), || true),
+        b'C'
+    );
+    assert_eq!(
+        replace_configuration(home, &bump, || {
+            assert!(
+                crate::faults::move_fixture_entry(&target, &directory.join("swapped")).is_err()
+            );
+            false
+        }),
+        b'X'
+    );
+    assert_eq!(fs::metadata(&target)?.modified()?, std::time::UNIX_EPOCH);
+    assert_eq!(replace_configuration(home, &bump, || true), b'C');
+    assert!(fs::metadata(&target)?.modified()? > std::time::UNIX_EPOCH);
+    assert_eq!(fs::read(&target)?, b"original");
+    // Positive control after grant revocation releases the handle.
+    crate::faults::move_fixture_entry(&target, &directory.join("swapped"))?;
+
     let prefix = format!("session-v1\n{sid}\n{root_id}\n{directory_id}\n{id}\n");
     let body = "{\"text\":\"\u{d55c}\u{ae00}\"}\n{}\n";
     let hash = "ucgOFWG1duafT/BW1Ig2dD9/5dO4mRPflVCr2Ntq5/A=";
@@ -557,6 +608,18 @@ fn session_replacement(
         b'X'
     );
     assert!(stages().is_empty());
+    super::archive_publish::exercise(
+        home,
+        &directory,
+        &format!("{sid}\n{root_id}\n{directory_id}"),
+    )?;
+    super::archive::exercise(home, &directory, &format!("{sid}\n{root_id}\n{directory_id}"))?;
+    super::checkpoint_retirement::exercise(
+        home,
+        &checkpoints,
+        &format!("{sid}\n{root_id}\n{directory_id}\n{id}"),
+        id,
+    )?;
     journal_transaction(
         home,
         &directory,
@@ -564,6 +627,136 @@ fn session_replacement(
         id,
         &stamp(),
     )?;
+    tool_result_transaction(
+        home,
+        &directory,
+        &format!("{sid}\n{root_id}\n{directory_id}\n{id}"),
+        id,
+    )?;
+    super::session_delete::exercise(
+        home,
+        &directory,
+        &format!("{sid}\n{root_id}\n{directory_id}"),
+    )?;
+    Ok(())
+}
+
+fn tool_result_transaction(
+    home: &str,
+    sessions: &std::path::Path,
+    proof: &str,
+    id: &str,
+) -> std::io::Result<()> {
+    use super::artifact::publish_tool_result;
+    use std::os::windows::fs::OpenOptionsExt;
+    let digest = |mut input: &[u8]| hex(crate::directory::hash_config_source(&mut input).unwrap());
+    let call = "event/한글";
+    let key = digest(call.as_bytes())[..32].to_owned();
+    let folder = sessions.join(id);
+    let results = folder.join("tool-results");
+    let text = results.join(format!("{key}.txt"));
+    let meta = results.join(format!("{key}.json"));
+    let identity = |path: &std::path::Path, dir: bool| {
+        if !path.exists() {
+            return String::new();
+        }
+        let handle = open_absolute(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE | if dir { 0x02000000 } else { 0 },
+        )
+        .unwrap();
+        if dir {
+            admission::identity_key(admission::identity(&handle).unwrap())
+        } else {
+            super::replace::stamp(&handle).unwrap()
+        }
+    };
+    let message = |body: &[u8], metadata: &[u8]| {
+        let hash = digest(body);
+        let prior = results.join(format!("{key}.txt.{hash}.pending"));
+        format!(
+            "tool-result-v1\n{proof}\n{}\n{}\n{key}\n{}\n{}\n{}\n{}\n{hash}\n{}",
+            identity(&folder, true),
+            identity(&results, true),
+            identity(&text, false),
+            identity(&meta, false),
+            identity(&prior, false),
+            body.len(),
+            digest(metadata)
+        )
+    };
+    let body = "hello\0한글\n🙂".as_bytes();
+    let original = message(body, b"one");
+    let denied = || panic!("invalid grant");
+    assert_eq!(
+        publish_tool_result(home, &original, "other", body, b"one", denied),
+        b'X'
+    );
+    assert_eq!(
+        publish_tool_result(home, &original, call, body, b"one", || false),
+        b'X'
+    );
+    assert_eq!(fs::read_dir(&results)?.count(), 0);
+    let create = message(body, b"one");
+    assert_eq!(
+        publish_tool_result(home, &create, call, body, b"two", denied),
+        b'X'
+    );
+    assert_eq!(
+        publish_tool_result(home, &create, call, body, b"one", || true),
+        b'C'
+    );
+    assert_eq!(fs::read(&text)?, body);
+    assert_eq!(fs::read(&meta)?, b"one");
+    assert_eq!(
+        publish_tool_result(home, &create, call, body, b"one", denied),
+        b'X'
+    );
+    let next = vec![b'a'; 5_000_000];
+    let update = message(&next, b"two");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ)
+        .open(&meta)?;
+    assert!(matches!(
+        publish_tool_result(home, &update, call, &next, b"two", || true),
+        b'A' | b'B'
+    ));
+    drop(lock);
+    assert_eq!(fs::read(&text)?, body);
+    assert_eq!(fs::read(&meta)?, b"one");
+    assert_eq!(fs::read_dir(&results)?.count(), 2);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ)
+        .open(&text)?;
+    assert_eq!(
+        publish_tool_result(home, &update, call, &next, b"two", || true),
+        b'C'
+    );
+    drop(lock);
+    let pending = results.join(format!("{key}.txt.{}.pending", digest(&next)));
+    assert_eq!(fs::read(&pending)?, next);
+    assert_eq!(fs::read(&meta)?, b"two");
+    assert_eq!(
+        publish_tool_result(home, &message(&next, b"two"), call, &next, b"two", || true),
+        b'C'
+    );
+    assert_eq!(fs::read(&text)?, next);
+    assert!(!pending.exists());
+    let empty = message(b"", b"empty");
+    assert_eq!(
+        publish_tool_result(home, &empty, call, b"", b"empty", || true),
+        b'C'
+    );
+    assert!(fs::read(&text)?.is_empty());
+    crate::faults::link_fixture_entry(&text, &results.join("alias"))?;
+    assert_eq!(
+        publish_tool_result(home, &message(body, b"x"), call, body, b"x", denied),
+        b'X'
+    );
     Ok(())
 }
 
