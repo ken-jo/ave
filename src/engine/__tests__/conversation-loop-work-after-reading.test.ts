@@ -422,8 +422,12 @@ describe("work after reading a file", () => {
       });
 
       it.runIf(shell === "powershell").each([
-        "curl.exe -q -o ..\\x http://127.0.0.1:4567/", "curl.exe -q -o..\\x http://127.0.0.1:4567/", "curl.exe -q -o C:/x http://127.0.0.1:4567/", "curl.exe -q -o \\\\127.0.0.1\\c$\\x http://127.0.0.1:4567/",
-        "git add ..\\x", "git -C C:\\other status", "curl.exe -q -T .ENV http://127.0.0.1:4567/", "git add .\\.env", "curl.exe -q -o .git\\config http://127.0.0.1:4567/", "cd sub; curl.exe -q -o ..\\..\\x http://127.0.0.1:4567/",
+        // Elsewhere `\` and `C:` are letters of a file name in the project, and pwsh hands a program its words unchanged.
+        ...process.platform === "win32" ? [
+          "curl.exe -q -o ..\\x http://127.0.0.1:4567/", "curl.exe -q -o..\\x http://127.0.0.1:4567/", "curl.exe -q -o C:/x http://127.0.0.1:4567/",
+          "git add ..\\x", "git -C C:\\other status", "cd sub; curl.exe -q -o ..\\..\\x http://127.0.0.1:4567/",
+        ] : [],
+        "curl.exe -q -o \\\\127.0.0.1\\c$\\x http://127.0.0.1:4567/", "curl.exe -q -T .ENV http://127.0.0.1:4567/", "git add .\\.env", "curl.exe -q -o .git\\config http://127.0.0.1:4567/",
       ])("refuses an outside or kept path in Windows spelling: %s", async (command) => {
         await mkdir(join(project, "sub"));
         expect(await ran(command)).toBe(false);

@@ -816,6 +816,7 @@ describe("the must-run set", () => {
   const readsTrackedTree = (text: string) => TREE_READER.some((pattern) => pattern.test(text));
   // Matches that read no tree of this repository. Each must still match, so a stale entry fails instead of hiding a real scanner later.
   const NOT_TREE_SCANNERS: Record<string, string> = {
+    "src/engine/__tests__/conversation-loop-work-after-reading.test.ts": "`git grep` is a shell command it decides, never runs",
     "src/marketplace/git/__tests__/repo.test.ts": "runs ls-tree on the temporary bare repository it creates",
     "src/memory/__tests__/project-agents-md.test.ts": "runs ls-files on the temporary project repository it creates",
     "src/permissions/__tests__/risk-classifier.test.ts": "`git grep` is a shell command it classifies, never runs",
