@@ -28,6 +28,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { EGRESS_GRANT_SCOPES } from "../../shared/egress-grant-scopes.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, setAveHomeConfigurationRefusedAtBoot } from "../../shared/ave-home.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { NO_APPROVER_MESSAGE } from "../headless-decisions.js";
 import { createApprovalGateEgressRequester, createShellNetworkPermissionEvaluator, EGRESS_APPROVAL_DENY_REASONS } from "../egress-approval.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../approval-gate.js";
 import { PermissionManager } from "../permission-manager.js";
@@ -225,6 +226,51 @@ describe("egress ask callback — refused home folder", () => {
     } finally {
       _resetAveHomePrivacyForTest();
     }
+  });
+});
+
+describe("egress ask callback — a run started with Allow on the command line", () => {
+  it("reaches an address saved for this project, and no new one or one allowed in another conversation", async () => {
+    await new PermissionManager(join(dir, "permissions.json")).addRulePersist({ pattern: "Network(saved.example:443)", action: "allow" }, { kind: "project", projectCwd: PROJECT });
+    const manager = new PermissionManager(join(dir, "permissions.json"));
+    manager.setMode("allow");
+    manager.addSessionRule("another-session", "Network(elsewhere.example:443)");
+    owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable", ownerUnattended: true,
+      permissionContext: { ownerUnattended: true, commandLineAllow: true } } });
+    const gate = new ApprovalGate(null);
+    try {
+      answer = createApprovalGateEgressRequester(gate, manager);
+      const ask = bothPhases(rawCallback(undefined, createShellNetworkPermissionEvaluator(manager)));
+      const connection = listener(SHELL_TOKEN, ["140.82.112.3"]);
+      expect(await ask({ host: "saved.example", port: 443 }, connection)).toBe(true);
+      for (const host of ["new.example", "elsewhere.example"]) expect(await ask({ host, port: 443 }, connection), host).toEqual({ allow: false, reason: NO_APPROVER_MESSAGE });
+    } finally {
+      gate.disposeAll();
+      await manager.removeRulePersist({ pattern: "Network(saved.example:443)", action: "allow" }, { kind: "project", projectCwd: PROJECT });
+    }
+  });
+
+  it("refuses a new connection once, and lets a rule or an earlier grant answer without a card", async () => {
+    const manager = new PermissionManager(join(dir, "permissions.json"));
+    manager.setMode("allow");
+    const gate = new ApprovalGate(null);
+    const onNoApprover = vi.fn();
+    owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable", ownerUnattended: true, onNoApprover,
+      permissionContext: { ownerUnattended: true, commandLineAllow: true } } });
+    answer = createApprovalGateEgressRequester(gate, manager);
+    const ask = bothPhases(rawCallback(undefined, createShellNetworkPermissionEvaluator(manager)));
+    const connection = listener(SHELL_TOKEN, ["140.82.112.3"]);
+    try {
+      expect(await ask({ host: "packages.example", port: 443 }, connection)).toEqual({ allow: false, reason: NO_APPROVER_MESSAGE });
+      expect(audit.map((row) => row.decision)).toEqual(["deny"]);
+      expect(onNoApprover).toHaveBeenCalledOnce();
+
+      await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, projectRoot: undefined, origin: "shell" }, { host: "granted.example", port: 443, network: "public" });
+      expect(await ask({ host: "granted.example", port: 443 }, connection)).toBe(true);
+      manager.setRules([{ pattern: "Network(ruled.example:443)", action: "allow" }]);
+      expect(await ask({ host: "ruled.example", port: 443 }, connection)).toBe(true);
+      expect(onNoApprover).toHaveBeenCalledOnce();
+    } finally { gate.disposeAll(); }
   });
 });
 

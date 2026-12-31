@@ -1,4 +1,5 @@
 import { WorkflowDecisionCard, workflowDecisionKey } from "../work-board/WorkflowDecisionCard.js";
+import { projectLabel } from "../work-board/workflow-projects.js";
 // 확인 필요: work-level decisions for one project (plus the shared unscoped and global ones), or every authorized project grouped. The top
 // item is a real card; the rest are rows. Every action goes through its source's own channel (plan decide-plan, proposal accept/dismiss,
 // the routine panel); this component decides nothing by itself and has no approve shortcut — a decision is always a button press, and a
@@ -302,7 +303,7 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
               data-testid="work-approval-proposal-project"
             >
               {projectChoices.map((project) => (
-                <option key={project.projectRoot} value={project.projectRoot}>{projectLabel(project)}</option>
+                <option key={project.projectRoot} value={project.projectRoot}>{projectLabel(project, t)}</option>
               ))}
             </select>
           </label>
@@ -358,10 +359,6 @@ function ProposalDetail({ item }: { item: WorkProposalApprovalView }) {
       )}
     </div>
   );
-}
-
-export function projectLabel(project: Pick<WorkApprovalProject, "projectName" | "isDefault">): string {
-  return project.isDefault ? t("workApprovals.defaultProject") : project.projectName;
 }
 
 function PlanFacts({ item }: { item: WorkPlanApprovalView }) {
@@ -665,7 +662,7 @@ interface ApprovalGroup {
 function groupByProject(items: readonly WorkApprovalView[], projects: readonly WorkApprovalProject[]): ApprovalGroup[] {
   const groups: ApprovalGroup[] = projects.map((project) => ({
     id: project.projectRoot,
-    label: projectLabel(project),
+    label: projectLabel(project, t),
     isDefault: project.isDefault,
     items: items.filter((item) => item.scope.type === "project" && item.scope.projectRoot === project.projectRoot),
   }));

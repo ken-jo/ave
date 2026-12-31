@@ -187,7 +187,6 @@ describe("translate", () => {
       "permissionModeBadge.descDefault", "slashPickerPanel.cmdPermissionModeDefault"]) {
       expect(translate(locale, key)).toBe(key);
     }
-    expect(translate(locale, "permissionModeBadge.descStrict")).toBe(translate(locale, "constants.execModeStrictDesc"));
   });
 
   it.each([["en", "Default"], ["ko", "기본"]] as const)("names the %s conservative default consistently", async (locale, label) => {

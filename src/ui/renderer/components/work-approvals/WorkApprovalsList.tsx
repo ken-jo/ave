@@ -6,7 +6,8 @@ import { Badge } from "../../../../components/ui/badge.js";
 import type { AveApi } from "../../types.js";
 import type { WorkApprovalProject, WorkApprovalView } from "../../../../shared/work-approvals-types.js";
 import type { WorkApprovalsState } from "../../hooks/use-work-approvals.js";
-import { approvalAge, approvalProjectRoot, isCounted, isShared, kindLabel, projectLabel, proposalSource, sortByArrival } from "./WorkApprovalStack.js";
+import { approvalAge, approvalProjectRoot, isCounted, isShared, kindLabel, proposalSource, sortByArrival } from "./WorkApprovalStack.js";
+import { projectLabel } from "../work-board/workflow-projects.js";
 
 export interface WorkApprovalsProps {
   api: Pick<AveApi, "listWorkApprovals" | "onWorkApprovalsChanged">;
@@ -38,7 +39,7 @@ function popoverGroups(items: readonly WorkApprovalView[], projects: readonly Wo
   const ordered = viewed ? [viewed, ...projects.filter((project) => project !== viewed)] : [...projects];
   const groups: PopoverGroup[] = ordered.map((project) => ({
     id: project.projectRoot,
-    label: projectLabel(project),
+    label: projectLabel(project, t),
     current: project === viewed,
     items: items.filter((item) => item.scope.type === "project" && item.scope.projectRoot === project.projectRoot),
   }));

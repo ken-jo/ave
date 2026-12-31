@@ -9,7 +9,7 @@ import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { WORK_BOARD } from "../../../../shared/ipc-channels.js";
 import { workBoardDecisionProps } from "../../../../shared/work-board-decision-intent.js";
-import type { ProjectIdentity } from "../../../../shared/project-identity.js";
+import { projectRootEquals, type ProjectIdentity } from "../../../../shared/project-identity.js";
 import { reasonText } from "../../hooks/use-work-board-run.js";
 import type { WorkItemResolved } from "../../../../shared/work-board-types.js";
 import type { TemplateVersion, WorkflowTemplate, WorkflowTemplateConfirmResult, WorkflowTemplateDraftInput, WorkflowTemplateRecord } from "../../../../shared/workflow-template-types.js";
@@ -19,7 +19,7 @@ import { WorkflowUnattendedMark } from "./WorkflowUnattendedMark.js";
 import { emptyWorkflowDraft } from "./WorkflowTemplateEditor.js";
 import { WorkflowTemplateDetails } from "./workflow-template-details.js";
 import { stageDisplayName, WorkflowStageGraph } from "./workflow-template-graph.js";
-import { projectRootEquals, scopeLabel } from "./workflow-projects.js";
+import { scopeLabel } from "./workflow-projects.js";
 
 const WORKFLOW_EXAMPLES = {
   builtin: [["plan"], ["run"]],

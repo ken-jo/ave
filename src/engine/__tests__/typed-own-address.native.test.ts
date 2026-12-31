@@ -102,7 +102,7 @@ describe.runIf(NATIVE)("an address of this computer that the user wrote", () => 
   const typedHere = (url: string) => ({ ...userKeyboardTurn(), typedAddresses: ownAddressesIn(url) });
 
   const NOBODY = { approvalSurface: "unavailable" };
-  const commandLineRun = () => ({ inputOrigin: "user-keyboard" as const, unattendedAuthority: issueUnattendedTurnAuthority(), typedAddresses: ownAddressesIn(typed()) });
+  const commandLineRun = (commandLineAllow = false) => ({ inputOrigin: "user-keyboard" as const, unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow }), typedAddresses: ownAddressesIn(typed()) });
   const task = () => `The site is running at ${typed()}, use the form there`;
   const REFUSED_FETCH = /Web access to this computer is blocked/;
   const REFUSED_CONNECTION = /loopback destination/;
@@ -143,6 +143,18 @@ describe.runIf(NATIVE)("an address of this computer that the user wrote", () => 
     expect((await run(sessionId, other())).output).toMatch(REFUSED_CONNECTION);
     expect((await run(randomUUID(), typed())).output).toMatch(REFUSED_CONNECTION);
     expect(seen).toEqual(["typed GET / "]);
+    expect(requestAndWait).not.toHaveBeenCalled();
+  }, 120_000);
+
+  it("opens it to the commands of a command-line Allow run and keeps what a command printed when another port was refused", async () => {
+    const loop = makeLoop("allow", [get(typed()), post(typed()), call("bash", { command: `echo before; ${getCommand(other())}; echo after` }), END], NOBODY);
+    await loop.runTurn(task(), undefined, undefined, commandLineRun(true));
+    const [read, sent, refused] = results(loop);
+    expect(read).toContain("typed site answered GET");
+    expect(sent).toContain("typed site answered POST");
+    expect(refused).toMatch(REFUSED_CONNECTION);
+    expect(refused).toMatch(/before[\s\S]*after/);
+    expect(seen).toEqual(["typed GET / ", "typed POST / name=value"]);
     expect(requestAndWait).not.toHaveBeenCalled();
   }, 120_000);
 

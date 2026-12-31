@@ -69,7 +69,7 @@ describe("what the summary request carries", () => {
     { room: "all", tokens: 40_000, old: 3, fresh: 3, answer: 3, person: 3 },
     { room: "a cut in the oldest result", tokens: 27_000, old: 2, fresh: 3, answer: 3, person: 3 },
     { room: "a cut in both results", tokens: 18_000, old: 2, fresh: 2, answer: 3, person: 3 },
-    { room: "no result", tokens: 12_100, old: 0, fresh: 0, answer: 3, person: 3 },
+    { room: "no result", tokens: 12_400, old: 0, fresh: 0, answer: 3, person: 3 },
     { room: "a cut in the answer too", tokens: 10_000, old: 0, fresh: 0, answer: 2, person: 3 },
     { room: "a cut in the person's text last", tokens: 5_000, old: 0, fresh: 0, answer: 0, person: 2 },
   ])("shortens in order and only as far as needed: room for $room", async ({ tokens, ...expected }) => {

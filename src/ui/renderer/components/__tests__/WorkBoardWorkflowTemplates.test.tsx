@@ -5,6 +5,7 @@ import "../../../../../test/renderer/setup.js";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../../../__tests__/support/process-platform.js";
 import { approvalRequest, approvalSurfaceStub, withApprovalSurface } from "../../../../../test/renderer/helpers.js";
 import { setLocale, t } from "../../../../i18n/runtime.js";
 import { loadLocaleMessages, messages } from "../../../../i18n/messages/index.js";
@@ -191,7 +192,8 @@ it("lists, offers and launches a project template whose stored root the board sp
 });
 
 it("keeps templates for a distinct POSIX project out of the selected project's library", async () => {
-  const platform = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("X11; Linux x86_64");
+  const host = process.platform;
+  setProcessPlatform("linux");
   try {
     const other = { ...template, scope: { kind: "project" as const, projectRoot: "/workspace\\Report" } };
     const { api } = mount([], [other]);
@@ -199,7 +201,7 @@ it("keeps templates for a distinct POSIX project out of the selected project's l
     await vi.waitFor(() => expect(api.listWorkflowTemplates).toHaveBeenCalled());
     expect(library.queryByRole("button", { name: template.name })).toBeNull();
   } finally {
-    platform.mockRestore();
+    setProcessPlatform(host);
   }
 });
 

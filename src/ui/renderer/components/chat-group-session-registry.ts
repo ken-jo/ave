@@ -649,19 +649,6 @@ export function useRegisterChatGroupSession(
   useEffect(() => () => registry.retract(chatGroupId), [registry, chatGroupId]);
 }
 
-/** The focused tile's handle, or a quiet stand-in while no tile has published. */
-export function useChatGroupSession(
-  registry: ChatGroupSessionRegistry,
-  chatGroupId: string,
-): ChatGroupSessionHandle {
-  const subscribe = useCallback(
-    (listener: Listener) => registry.subscribe(chatGroupId, listener),
-    [registry, chatGroupId],
-  );
-  const read = useCallback(() => registry.read(chatGroupId), [registry, chatGroupId]);
-  return useSyncExternalStore(subscribe, read, read) ?? EMPTY_CHAT_GROUP_SESSION;
-}
-
 /** The focused tile's non-transcript metadata so streamed tokens do not wake window chrome and sibling panes. */
 export function useChatGroupSessionMetadata(
   registry: ChatGroupSessionRegistry,
