@@ -222,6 +222,17 @@ with `--no-session-persistence`. No native session is resumed: Ave owns history,
 tool results, compaction, and the next model round. Session ids in the output are
 validated within the invocation rather than persisted as a second history owner.
 
+The CLI puts its chat cache marker behind a message it adds last, so a growing
+chat sent as one text is never reused. The envelope is therefore cut into a head,
+one block per model round and a tail with the settings that change per round;
+joined, the blocks are the same text. They go in as one user message through
+`--input-format stream-json`, with Ave's own marker on the last chat block. The
+service allows four markers and refuses a longer lifetime behind a shorter one,
+so the marker takes the lifetime the CLI's last answered request was written
+with. While that is unknown, or when a marked request is refused, the single text
+is sent as before and one log line says so. After two refusals in a row Ave stops
+marking until it restarts.
+
 The CLI disables built-in tools with `--tools ""`. The separately configured MCP
 bridge receives exact named approvals; `--allowedTools` is not an exclusive tool
 catalog. Strict MCP configuration and the validated `system/init` catalog limit

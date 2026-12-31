@@ -38,6 +38,8 @@ import {
 } from "./claude-code-subscription-client.js";
 import { configuredClaudeCodeReleaseFetch } from "./claude-code-authenticity.js";
 import { ClaudeCodeConversationRuntime } from "./claude-code-conversation-runtime.js";
+import { createLogger } from "../lib/logger.js";
+import { ClaudeCodeCacheMarks } from "./claude-code-stream.js";
 import {
   CodexAppServerClient,
   CodexAppServerError,
@@ -363,6 +365,8 @@ export type SubscriptionRuntimeAuditSink = (
   event: SubscriptionRuntimeAuditEvent,
 ) => void | Promise<void>;
 
+const log = createLogger("subscription-runtime");
+
 export class SubscriptionRuntimeServiceError extends Error {
   constructor(
     readonly code: SubscriptionRuntimeErrorCode,
@@ -379,6 +383,8 @@ export interface SubscriptionTextSession {
     text: string,
     abortSignal?: AbortSignal,
     attachments?: readonly SubscriptionPromptAttachment[],
+    /** `text` cut where it grows; only a runtime that can mark a reusable part reads it. */
+    blocks?: readonly string[],
   ): AsyncIterable<StreamEvent>;
   cancelActiveTurn(): Promise<void>;
   stop(): Promise<void>;
@@ -1080,6 +1086,10 @@ export class SubscriptionRuntimeService {
   private readonly safelyVerified = new Set<SubscriptionRuntimeId>();
   private readonly safetyEpochByProvider = new Map<SubscriptionRuntimeId, number>();
   private readonly activeSessions = new Set<SubscriptionTextSession>();
+  // One per service: what an answered request showed about the CLI's cache markers holds for the next conversation too.
+  private readonly claudeCodeCacheMarks = new ClaudeCodeCacheMarks(
+    (reason) => log.info(`claude-code: chat sent without a cache marker (${reason})`),
+  );
   private readonly cachedStatuses = new Map<SubscriptionRuntimeId, CachedRead<SubscriptionRuntimeStatus>>();
   private readonly cachedCatalogs = new Map<SubscriptionRuntimeId, CachedRead<SubscriptionRuntimeCatalog>>();
   private readonly readGenerationByProvider = new Map<SubscriptionRuntimeId, number>();
@@ -1563,6 +1573,7 @@ export class SubscriptionRuntimeService {
             workspaceDir: paths.workspaceDir,
             runtimeTempDir: paths.runtimeTempDir,
             bridge,
+            cacheMarks: this.claudeCodeCacheMarks,
             onPlanUsage: (windows) => {
               if (this.safetyEpochIsCurrent("claude-code", safetyEpoch)) this.recordPlanUsage("claude-code", windows);
             },
@@ -1829,12 +1840,13 @@ export class SubscriptionRuntimeService {
     let stopped = false;
     const tracked: SubscriptionTextSession = {
       provider: session.provider,
-      streamTurn: (text, abortSignal, attachments) => this.streamTrackedSession(
+      streamTurn: (text, abortSignal, attachments, blocks) => this.streamTrackedSession(
         session,
         text,
         safetyEpoch,
         abortSignal,
         attachments,
+        blocks,
       ),
       cancelActiveTurn: async () => {
         this.assertSafetyEpoch(session.provider, safetyEpoch);
@@ -1889,10 +1901,11 @@ export class SubscriptionRuntimeService {
     safetyEpoch: number,
     abortSignal?: AbortSignal,
     attachments?: readonly SubscriptionPromptAttachment[],
+    blocks?: readonly string[],
   ): AsyncIterable<StreamEvent> {
     this.assertSafetyEpoch(session.provider, safetyEpoch);
     try {
-      for await (const event of session.streamTurn(text, abortSignal, attachments)) {
+      for await (const event of session.streamTurn(text, abortSignal, attachments, ...(blocks ? [blocks] : []))) {
         this.assertSafetyEpoch(session.provider, safetyEpoch);
         yield event;
       }

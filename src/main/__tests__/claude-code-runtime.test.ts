@@ -18,7 +18,7 @@ import {
   missingClaudeCodeAuthCommands,
   parseClaudeCodeVersion,
 } from "../claude-code-subscription-client.js";
-import { CLAUDE_CODE_MAX_OUTPUT_BYTES } from "../claude-code-stream.js";
+import { ClaudeCodeCacheMarks, CLAUDE_CODE_MAX_OUTPUT_BYTES } from "../claude-code-stream.js";
 import type { CodexAppServerClient } from "../codex-app-server-client.js";
 import * as managed from "../managed-child-processes.js";
 import * as subscriptionClient from "../claude-code-subscription-client.js";
@@ -32,6 +32,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { arrivalBeforeCompletion } from "../../__tests__/support/arrival-before-completion.js";
 import { advanceFakeClock } from "../../__tests__/support/fake-clock-wait.js";
 
@@ -165,7 +166,7 @@ function spawnHarness(
 }
 
 async function conversation(tools: readonly ToolSchema[] = [], resolveRuntime = async () => "/approved/claude",
-  onPlanUsage?: ConstructorParameters<typeof ClaudeCodeConversationRuntime>[0]["onPlanUsage"]) {
+  onPlanUsage?: ConstructorParameters<typeof ClaudeCodeConversationRuntime>[0]["onPlanUsage"], cacheMarks?: ClaudeCodeCacheMarks) {
   const directories = await paths();
   const harness = spawnHarness();
   const bridge = new SubscriptionToolBridge(tools);
@@ -173,7 +174,7 @@ async function conversation(tools: readonly ToolSchema[] = [], resolveRuntime = 
     name: "ave-host-tools", command: "/host/mcp", args: [], env: { TEST_BRIDGE_TOKEN: "ephemeral-only" },
   });
   const runtime = new ClaudeCodeConversationRuntime({ ...directories, bridge, ...harness,
-    onPlanUsage, resolveRuntime });
+    onPlanUsage, resolveRuntime, ...(cacheMarks ? { cacheMarks } : {}) });
   owners.push(runtime);
   return { ...harness, ...directories, runtime, bridge };
 }
@@ -450,6 +451,71 @@ describe("CLI conversation boundary", () => {
       modelUsage: { "claude-opus-5-5": { contextWindow: 200_000 } },
     })); child.close();
     expect((await done).at(-1)).toMatchObject({ subscriptionContext: { model: "claude-opus-5-5", inputTokens: 4_320, cacheReadTokens: 4_000, cacheWriteTokens: 300, contextWindow: 200_000 } });
+  });
+
+  describe("the cache marker on the chat", () => {
+    const blocks = ["head [", "round one", ",round two", "] tail"];
+    const text = blocks.join("");
+    const written = (short: number, long: number) => ({ ...assistant(), message: { ...assistant().message, model: "claude-opus-5-5", usage: {
+      input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: short + long,
+      cache_creation: { ephemeral_5m_input_tokens: short, ephemeral_1h_input_tokens: long }, output_tokens: 1,
+    } } });
+    const setup = async () => {
+      const notes: string[] = [];
+      const h = await conversation([], undefined, undefined, new ClaudeCodeCacheMarks((reason) => notes.push(reason)));
+      const turn = async (answer: (child: FakeChild) => void, refusedFirst = false) => {
+        let started = h.nextStarted();
+        const done = collect(h.runtime.streamTurn(text, undefined, undefined, blocks));
+        const children = [await arrivalBeforeCompletion(started, done)];
+        if (refusedFirst) {
+          started = h.nextStarted();
+          const refusedChild = requiredFixture(children[0]);
+          refusedChild.send(init());
+          refusedChild.send({ ...assistant(), error: "invalid_request" });
+          children.push(await arrivalBeforeCompletion(started, done));
+        }
+        const last = requiredFixture(children.at(-1));
+        last.send(init()); answer(last); last.send(result()); last.close();
+        const events = await done;
+        return { events, sent: await Promise.all(children.map((child) => child.promptReceived.promise)) };
+      };
+      return { h, notes, turn };
+    };
+    const marked = (ttl: string) => `${JSON.stringify({ type: "user", message: { role: "user", content: [
+      { type: "text", text: "head [" }, { type: "text", text: "round one" },
+      { type: "text", text: ",round two", cache_control: { type: "ephemeral", ttl } }, { type: "text", text: "] tail" },
+    ] } })}\n`;
+
+    it.each([["5m", 9, 0], ["1h", 0, 9]] as const)("follows the CLI's own %s lifetime once an answer showed it", async (ttl, short, long) => {
+      const { h, notes, turn } = await setup();
+      expect((await turn((child) => child.send(written(short, long)))).sent).toEqual([text]);
+      expect(requiredFixture(h.calls[0]).args).not.toContain("--input-format");
+      expect(notes).toEqual(["lifetime-unknown"]);
+      // An answer that wrote nothing says nothing new.
+      expect((await turn((child) => child.send(written(0, 0)))).sent).toEqual([marked(ttl)]);
+      expect(requiredFixture(h.calls[1]).args.join(" ")).toContain("--input-format stream-json");
+      expect((await turn((child) => child.send(written(short, long)))).sent).toEqual([marked(ttl)]);
+      expect(notes).toEqual(["lifetime-unknown"]);
+    });
+
+    it("stays out when the CLI mixes lifetimes", async () => {
+      const { turn } = await setup();
+      await turn((child) => child.send(written(5, 4)));
+      expect((await turn((child) => child.send(written(5, 4)))).sent).toEqual([text]);
+    });
+
+    it("sends the plain chat when a marked request is refused, and stops marking after a second refusal in a row", async () => {
+      const { notes, turn } = await setup();
+      const answer = (child: FakeChild) => child.send(written(9, 0));
+      await turn(answer);
+      const first = await turn(answer, true);
+      expect(first.sent).toEqual([marked("5m"), text]);
+      expect(first.events.map(({ type }) => type)).not.toContain("error");
+      expect(first.events.at(-1)).toMatchObject({ type: "message_complete", stopReason: "end_turn" });
+      expect((await turn(answer, true)).sent).toEqual([marked("5m"), text]);
+      expect((await turn(answer)).sent).toEqual([text]);
+      expect(notes).toEqual(["lifetime-unknown", "refused", "refused-twice"]);
+    });
   });
 
   it("answers without a stated count when the CLI's numbers cannot be read", async () => {
