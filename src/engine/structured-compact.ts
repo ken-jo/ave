@@ -472,14 +472,15 @@ async function truncateOversizeMessages(
     const fullText = extractMessageText(msg);
     await fs.writeFile(filePath, fullText, { mode: 0o600 });
 
-    const preview = rebuildMessageWithText(msg, archivedMessagePreview(fullText, filePath));
+    const previewText = archivedMessagePreview(fullText, filePath);
+    const preview = rebuildMessageWithText(msg, previewText);
     if (msg.role === "user") {
       // The preview is the app's text: only a separate display text still holds the person's.
       const typed = msg.meta?.typedByUser && msg.meta.displayText === undefined;
       const { typedByUser, ...meta } = msg.meta ?? {};
       preview.meta = {
         ...meta, ...(typedByUser && !typed ? { typedByUser } : {}),
-        archivedText: { file: fileName, sha256: textHash(fullText), ...(typed ? { typed } : {}) },
+        archivedText: { file: fileName, sha256: textHash(fullText), shown: previewText.length, ...(typed ? { typed } : {}) },
       };
     }
     result.push(preview);

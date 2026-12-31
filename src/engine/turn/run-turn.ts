@@ -600,7 +600,7 @@ async function runTurnInSpan(
     const replaced = replacedRow?.meta;
     const provenByKeyboard = userKeyboardVerified && !isRemoteControllerTurn && options.unattendedAuthority === undefined && !options.resumesInterruptedTurn;
     // The archive stays with a text that still starts with its preview; any other edit is a new text.
-    const archived = replacedRow?.role === "user" && turnInput.startsWith(userContentText(replacedRow.content)) ? replaced?.archivedText : undefined;
+    const archived = replacedRow?.role === "user" && turnInput.startsWith(userContentText(replacedRow.content).slice(0, replaced?.archivedText?.shown)) ? replaced?.archivedText : undefined;
     const typedAnew = !archived && replaced?.archivedText?.typed === true && !ARCHIVED_NOTE.test(options.displayText ?? turnInput);
     const typedText = options.typedText ?? (provenByKeyboard ? replaced?.typedText?.filter((text) => turnInput.includes(text)) : undefined) ?? [];
     const typedByUser = options.typedText || typedText.length ? typedText.length === 1 && typedText[0] === (options.displayText ?? turnInput)
@@ -612,7 +612,7 @@ async function runTurnInSpan(
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       ...(typedByUser ? { typedByUser: true as const } : typedText.length ? { typedText } : {}),
-      ...(archived ? { archivedText: { file: archived.file, sha256: archived.sha256, ...(archived.typed && provenByKeyboard ? { typed: true as const } : {}) } } : {}),
+      ...(archived ? { archivedText: { file: archived.file, sha256: archived.sha256, shown: archived.shown, ...(archived.typed && provenByKeyboard ? { typed: true as const } : {}) } } : {}),
       ...(options.displayText !== undefined
         ? { displayText: options.displayText }
         : customCommandDisplayText !== undefined

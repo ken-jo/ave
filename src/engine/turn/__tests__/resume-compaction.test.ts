@@ -331,9 +331,10 @@ describe("first send after opening a large session without a summary", () => {
     const folder = join(aveHome(), "sessions", self.sessionId, "truncated");
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, file), whole);
+    const content = `[…earlier 32 lines truncated, full content saved to ${join(folder, file)}]\n${whole.split("\n").slice(-30).join("\n")}`;
     const preview: GenericMessage = {
-      role: "user", content: `[…earlier 32 lines truncated, full content saved to ${join(folder, file)}]\n${whole.split("\n").slice(-30).join("\n")}`,
-      meta: { archivedText: { file, sha256: createHash("sha256").update(whole).digest("hex"), typed: true } },
+      role: "user", content,
+      meta: { archivedText: { file, sha256: createHash("sha256").update(whole).digest("hex"), shown: content.length, typed: true } },
     };
     const filler = Array.from({ length: 60 }, (): GenericMessage => ({ role: "assistant", content: "filler ".repeat(200) }));
     const [boundary] = await resume(self, [...filler, preview, { role: "assistant", content: "noted" }, ...recent]);

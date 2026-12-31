@@ -381,6 +381,32 @@ describe("the person's own words beside a summary", () => {
       expect(kept).not.toContain(NOTE);
     });
 
+    it("keeps the whole paste when an edit is edited again, also after one that names a file", async () => {
+      const first = await shortened();
+      const stored = structuredClone(rows(first));
+      for (const file of ["", "\n\nUntrusted file context\nTEXT OF THE FILE"]) {
+        const loop = await reopened(first.getSessionId(), stored);
+        let shown = "";
+        await resend(loop, (preview) => {
+          shown = preview;
+          const displayText = `${preview}\nFirst addition.`;
+          return file ? { text: displayText + file, displayText } : { text: displayText };
+        });
+        await resend(loop, () => {
+          const displayText = `${shown}\nSecond addition.`;
+          return file ? { text: displayText + file, displayText } : { text: displayText };
+        });
+        const summary = await again(loop);
+        expect(facts(summary)).toEqual([1, 1, 1]);
+        expect(summary).not.toContain("First addition.");
+        const kept = keptTexts(loop);
+        expect(facts(kept)).toEqual([1, 0, 1]);
+        expect(kept).toContain("Second addition.");
+        expect(kept).not.toContain("TEXT OF THE FILE");
+        expect(kept).not.toContain(NOTE);
+      }
+    }, 60_000);
+
     it("archives an edit again that a named file makes too large", async () => {
       const loop = await shortened();
       await resend(loop, (preview) => ({ text: `${preview}\nAlso this file.\n\n${SPEC.replace("QX-7731", "file row")}`, displayText: `${preview}\nAlso this file.` }));

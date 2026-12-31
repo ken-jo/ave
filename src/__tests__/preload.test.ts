@@ -495,13 +495,16 @@ describe("preload — plugin webview asset URLs", () => {
       await sideChat.queueInput(terminal, "pane", token);
       // A plain row needs its own gesture: it says that the person typed the words.
       await sideChat.queueInput(request, "pane", token);
-      await sideChat.queueInput(request, "pane", capture());
+      const next = capture();
+      await sideChat.queueInput(request, "pane", next);
+      await sideChat.queueInput(terminal, "pane", next);
       expect(mockInvoke.mock.calls).toEqual([
         [CHANNELS.sidechat.queueInput, request, "pane"],
         [CHANNELS.sidechat.queueInput, terminal, "pane", true],
         [CHANNELS.sidechat.queueInput, terminal, "pane", false],
         [CHANNELS.sidechat.queueInput, request, "pane", false],
         [CHANNELS.sidechat.queueInput, request, "pane", true],
+        [CHANNELS.sidechat.queueInput, terminal, "pane", false],
       ]);
     } finally {
       mockUserActivation.isActive = false;
