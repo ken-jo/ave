@@ -12,10 +12,32 @@ pub(super) struct Upload {
     pub sender: SyncSender<Option<Vec<u8>>>,
     pub ready: Receiver<()>,
     pub next: usize,
+    pub binary: bool,
 }
 
 impl Upload {
+    // The leading NUL and transaction have already been consumed. The
+    // receiver can close before the seal (a stale target, invalid row, etc.).
+    // Finish draining only this transaction. Its seal will then be refused.
+    pub fn receive(&mut self, input: &mut impl std::io::Read) -> std::io::Result<()> {
+        let mut header = [0; 8];
+        input.read_exact(&mut header)?;
+        let index = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let length = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        if !self.binary || index != self.next || !(1..=CHUNK).contains(&length) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let mut data = vec![0; length];
+        input.read_exact(&mut data)?;
+        self.next += 1;
+        let _ = self.sender.send(Some(data));
+        Ok(())
+    }
+
     pub fn push(&mut self, message: String) -> bool {
+        if self.binary {
+            return false;
+        }
         let Some((index, data)) = message.split_once('\n') else {
             return false;
         };
@@ -114,12 +136,41 @@ mod tests {
     }
 
     #[test]
+    fn binary_parts_are_bounded_sequenced_and_cannot_mix_with_json() {
+        let (sender, rx) = mpsc::sync_channel(2);
+        let mut upload = Upload {
+            sender,
+            ready: mpsc::channel().1,
+            next: 0,
+            binary: true,
+        };
+        let packet = |n: u32, len: u32| [n.to_le_bytes(), len.to_le_bytes(), *b"{}\n\0"].concat();
+        for invalid in [
+            packet(1, 4),
+            packet(0, 0),
+            packet(0, CHUNK as u32 + 1),
+            packet(0, 5),
+        ] {
+            assert!(upload.receive(&mut invalid.as_slice()).is_err());
+        }
+        assert!(!upload.push("0\n{}".into()));
+        assert!(rx.try_recv().is_err());
+        upload.receive(&mut packet(0, 4).as_slice()).unwrap();
+        assert_eq!(rx.recv().unwrap().unwrap(), b"{}\n\0");
+        assert!(upload.receive(&mut packet(0, 4).as_slice()).is_err());
+        drop(rx);
+        upload.receive(&mut packet(1, 4).as_slice()).unwrap();
+        assert!(!upload.seal());
+    }
+
+    #[test]
     fn never_accepts_a_duplicate_or_out_of_order_part() {
         let (sender, rx) = mpsc::sync_channel(1);
         let mut upload = Upload {
             sender,
             ready: mpsc::channel().1,
             next: 0,
+            binary: false,
         };
         assert!(!upload.push("1\n{}".into()));
         assert!(upload.push("0\n{}\n".into()));

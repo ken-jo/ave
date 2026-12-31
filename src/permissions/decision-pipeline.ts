@@ -124,9 +124,10 @@ export const SHELL_UNRESOLVED_OPERAND_REASON = "A path in this shell command is 
 
 // Keep paths, raw arguments, session identities, credentials, rule text and
 // reviewer prose local. Send only typed observations of this frozen request.
-export function policyEvidence(r: PermissionDecisionRequest): string {
+export function policyEvidence(r: PermissionDecisionRequest, projections = false): string {
   const { rules, fileWrite: write, shell } = r;
   return JSON.stringify({
+    ...(projections ? { projections: true } : {}),
     kind: ["read", "write", "file-write", "shell", "network", "mcp"].includes(r.tool.kind) ? r.tool.kind : "unsupported",
     mode: r.mode,
     floor: !r.floor ? "none" : r.floor.code === "sandbox-unavailable" ? "sandbox-unavailable" : "other",
@@ -193,6 +194,25 @@ export function policyEvidence(r: PermissionDecisionRequest): string {
 export function policyDecision(request: PermissionDecisionRequest, code: string): PermissionPipelineDecision {
   if (!code.startsWith("checkpoint-")) return renderDecision(request, code);
   return { ...renderDecision(request, code.slice("checkpoint-".length)), requiresCodeCheckpoint: true };
+}
+
+// Display only. An answer can replace the result's reason, while the original
+// question and the explanation for an absent approver must stay the same.
+const explanations = new WeakMap<PermissionDecisionRequest, { reason: string; attended: string }>();
+
+export function recordPolicyExplanation(request: PermissionDecisionRequest, reason: string, attended: string): void {
+  if (!explanations.has(request)) explanations.set(request, { reason, attended });
+}
+
+export function originalPermissionReason(request: PermissionDecisionRequest): string {
+  return explanations.get(request)?.reason ?? request.admissionDenial?.reason ?? decidePermission(request).reason;
+}
+
+export function attendedExplanation(request: PermissionDecisionRequest): PermissionPipelineDecision {
+  const attended = explanations.get(request)?.attended;
+  if (attended) return policyDecision(request, attended);
+  if (request.admissionDenial) return policyDecision(request, "admission-denied");
+  return decidePermission({ ...request, headless: false });
 }
 
 function required(value: string | undefined): string {

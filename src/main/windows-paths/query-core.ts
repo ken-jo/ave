@@ -19,7 +19,7 @@ function remaining(deadline: number): number {
 type Query = CoreWindowsQueryParams["operation"];
 
 // At most 768 KiB of UTF-8 per frame. Never split a Unicode scalar across
-// two JSON envelopes. The next part is sent only after the worker takes this one.
+// two buffers. Wait for the pipe to drain before allocating another part.
 function* transcriptParts(text: string): Generator<string> {
   for (let offset = 0; offset < text.length;) {
     let end = Math.min(offset + 256 * 1024, text.length);
@@ -128,7 +128,7 @@ export class WindowsQueryCore {
   }
 
   replaceConfiguration(message: string, grant: () => void, signal: AbortSignal, deadline: number,
-    beforePrepare?: () => void, transcript?: string): Promise<string> {
+    beforePrepare?: () => void, transcript?: string, receipt?: (stamp: string) => void): Promise<string> {
     return this.#write(async (core, epoch, transaction) => {
       signal.throwIfAborted();
       // Direct permission writes can create a private stage during preparation.
@@ -136,16 +136,16 @@ export class WindowsQueryCore {
       beforePrepare?.();
       let deadlineMs: number;
       try {
-        let prepared = await core.windowsConfiguration(epoch, { operation: "prepare", transaction, message, deadlineMs: remaining(deadline) });
+        const operation = transcript === undefined ? "prepare" : "prepareUpload";
+        let prepared = await core.windowsConfiguration(epoch, { operation, transaction, message, deadlineMs: remaining(deadline) });
         if (transcript !== undefined) {
           if (prepared.status !== "uploading") throw new Error("Transcript upload unavailable");
           let index = 0;
+          let scratch: Buffer | undefined;
           for (const part of transcriptParts(transcript)) {
             signal.throwIfAborted();
-            const reply = await core.windowsConfiguration(epoch, {
-              operation: "transcriptPart", transaction, message: `${index++}\n${part}`, deadlineMs: remaining(deadline),
-            });
-            if (reply.status !== "uploading") throw new Error("Transcript upload interrupted");
+            remaining(deadline);
+            scratch = await core.sendUploadPart(epoch, transaction, index++, part, signal, scratch);
           }
           signal.throwIfAborted();
           prepared = await core.windowsConfiguration(epoch, { operation: "sealTranscript", transaction, deadlineMs: remaining(deadline) });
@@ -163,6 +163,12 @@ export class WindowsQueryCore {
       }
       const reply = await core.windowsConfiguration(epoch, { operation: "grant", transaction, deadlineMs });
       if (!/^[CBAFX]$/u.test(reply.status)) throw new Error("Unconfirmed configuration replacement");
+      if ("output" in reply) {
+        if (reply.status !== "C" || !receipt) throw new Error("Unexpected append receipt");
+        receipt(reply.output);
+      } else if (receipt && reply.status === "C") {
+        throw new Error("Missing append receipt");
+      }
       return reply.status;
     });
   }

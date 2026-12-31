@@ -15,6 +15,7 @@ mod pin;
 mod security;
 #[allow(dead_code)]
 mod windows;
+pub use home::append::{append_session, append_session_stream};
 
 pub use home::boot::recover_configuration_marker;
 pub use home::configuration::commit_configuration;

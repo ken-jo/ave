@@ -913,7 +913,7 @@ function renderTurn({
             // card only after the turn settles so the transcript does not repeat it.
             const reasoning = control(i, "reasoning", e);
             if (!groupIsActiveTurn && (processingDisplayLevel !== "tools" || reveal === i)) {
-              groupEntries.push({ idx: i, node: <ReasoningCard key={i} control={reasoning} reveal={reveal === i} entry={e} enterId={`entry:${i}`} /> });
+              groupEntries.push({ idx: i, node: <ReasoningCard key={windowed ? i - start : i} control={reasoning} reveal={reveal === i} entry={e} enterId={`entry:${i}`} /> });
             }
           } else {
             break;
@@ -976,7 +976,7 @@ function renderTurn({
                 idx: i,
                 node: (
                   <AssistantCard
-                    key={i}
+                    key={windowed ? i - start : i}
                     entry={e}
                     isStarred={starred}
                     enterId={`entry:${i}`}
@@ -992,7 +992,7 @@ function renderTurn({
             groupRevisions.push(`answer:${objectRevision(e)}`);
             groupEntries.push({
               idx: i,
-              node: <AskUserAnswerBubble key={`ask-${i}`} entry={e} />,
+              node: <AskUserAnswerBubble key={`ask-${windowed ? i - start : i}`} entry={e} />,
             });
           } else {
             break;
@@ -1005,6 +1005,9 @@ function renderTurn({
 
       // A filtered completed turn can have no visible intermediate rows. Do not leave a collapsed, empty work group behind; an
       // active turn still needs its single progress header even before a visible row arrives.
+      // Prepending or releasing a history page changes absolute entry indices,
+      // but must not remount a surviving group or move focus out of its rows.
+      const groupKey = windowed ? `${turn.messageKey}:${groupStart - start}` : groupStart;
       const work = control(groupStart, "work");
       if (groupEntries.length > 0 || groupIsActiveTurn) {
         // Prefer the turn_summary's authoritative `toolCount` over
@@ -1044,7 +1047,7 @@ function renderTurn({
           .join("|");
         rendered.push(
           <WorkGroup
-            key={`wg-${currentSessionId}:${groupStart}`}
+            key={`wg-${currentSessionId}:${groupKey}`}
             control={work}
             stepCount={groupSummary?.toolCount ?? fallbackStepCount}
             streaming={groupIsActiveTurn}
@@ -1060,7 +1063,7 @@ function renderTurn({
           >
             {groupEntries.map((ge) => (
               <div
-                key={ge.idx}
+                key={windowed ? ge.idx - start : ge.idx}
                 data-chat-entry-index={ge.idx}
                 data-transcript-row={control(ge.idx, "step", activeEntries[ge.idx - start]).key}
                 className={ringClassFor(ge.idx) || undefined}
@@ -1071,8 +1074,9 @@ function renderTurn({
           </WorkGroup>
         );
       }
-      pushTerminalCommands(activeEntries.slice(groupStart - start, i - start), `terminal-${groupStart}`);
-      pushBrowserPages(activeEntries.slice(groupStart - start, i - start), `pages-${groupStart}`);
+      const steps = activeEntries.slice(groupStart - start, i - start);
+      pushTerminalCommands(steps, `terminal-${groupKey}`);
+      pushBrowserPages(steps, `pages-${groupKey}`);
       continue;
     }
 

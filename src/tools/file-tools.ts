@@ -1269,9 +1269,10 @@ export class GrepFilesTool extends FileTool<typeof GrepFilesInputSchema> {
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
     return searchWithRipgrep(root, input, ctx.abortSignal, undefined, ctx.fileTargetSeal,
-      authorizeCandidate === undefined ? undefined : (lexical, runtimePath) =>
-        this.ensureAllowed(lexical, ctx, "read") === null && this.ensureAllowed(runtimePath, ctx, "read") === null
-        && authorizeCandidate(lexical, runtimePath));
+      authorizeCandidate === undefined ? undefined : async (lexical, runtimePath, signal) => {
+        const current = () => this.ensureAllowed(lexical, ctx, "read") === null && this.ensureAllowed(runtimePath, ctx, "read") === null;
+        return current() && await authorizeCandidate(lexical, runtimePath, signal) === true && current();
+      });
   }
 }
 

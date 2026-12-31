@@ -63,7 +63,7 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
       ...snapshot(evaluated, request.rememberedGrant),
       recheck: (rememberedGrant, approvalSurface) => snapshot(manager.checkLoadedNetworkPermission(destination, {
         ...context, approvalSurface, headless: request.context.headless === true || approvalSurface === "unavailable",
-      }), rememberedGrant),
+      }, evaluated.permission), rememberedGrant),
     };
   };
 }

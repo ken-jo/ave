@@ -1908,9 +1908,10 @@ async function runToolInvocationAttempt(
           }),
           ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: otherPrincipalFloor("This action requires the user's approval.", approvalReasonPrefix ? undefined : invocationPermissionContext.floorFromFileReads) } : {}),
       });
+      let originalDirectoryPermission: PermissionCheckResult | undefined;
       const checkDirectoryPermission = (): PermissionCheckResult => withLocalityDecision(() => {
         assertFileTargetsUnchanged();
-        return manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, directoryContext());
+        return manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, directoryContext(), { recheck: originalDirectoryPermission });
       });
       let directoryPermission: PermissionCheckResult;
       try {
@@ -1921,6 +1922,7 @@ async function runToolInvocationAttempt(
             : manager.recheckPermission(behavior.reviewedPermission);
         });
         directoryPermission = "pending" in initial ? await initial.pending : initial;
+        originalDirectoryPermission = directoryPermission;
         if ("pending" in initial) withLocalityDecision(assertFileTargetsUnchanged);
       } catch (error) {
         if (!isWindows || canonicalTargets.length === 0) throw error;

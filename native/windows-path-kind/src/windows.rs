@@ -530,6 +530,7 @@ impl HomeOpen {
         parent: &Handle,
         leaf: &[u16],
         security: *const u32,
+        write_through: bool,
     ) -> Result<Option<Handle>, i32> {
         const INVALID_NAME: i32 = 0xc0000033_u32 as i32;
         if leaf.is_empty()
@@ -550,7 +551,7 @@ impl HomeOpen {
             capacity,
             text: text.as_ptr(),
         };
-        self.open(parent, &name, security.cast_mut().cast())
+        self.open(parent, &name, security.cast_mut().cast(), write_through)
     }
 
     // A directory walker can acquire listing access without reopening it by path.
@@ -568,11 +569,22 @@ impl HomeOpen {
             directory: true,
             no_reparse: false,
         }
-        .open(directory, &name, null_mut())?
+        .open(directory, &name, null_mut(), false)?
         .ok_or(0xc0000034_u32 as i32)
     }
 
-    fn open(&self, parent: &Handle, name: &Unicode, security: Raw) -> Result<Option<Handle>, i32> {
+    fn open(
+        &self,
+        parent: &Handle,
+        name: &Unicode,
+        security: Raw,
+        write_through: bool,
+    ) -> Result<Option<Handle>, i32> {
+        const FILE_WRITE_THROUGH: u32 = 0x00000002;
+        let mut options = OPEN_REPARSE | BACKUP | 0x20 | u32::from(self.directory);
+        if write_through {
+            options |= FILE_WRITE_THROUGH;
+        }
         let attributes = Attributes {
             len: size_of::<Attributes>() as u32,
             root: parent.raw(),
@@ -592,7 +604,7 @@ impl HomeOpen {
                 if self.directory { DIRECTORY } else { 0 },
                 self.share,
                 self.disposition,
-                OPEN_REPARSE | BACKUP | 0x20 | u32::from(self.directory),
+                options,
                 null_mut(),
                 0,
             )

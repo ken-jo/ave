@@ -207,7 +207,7 @@ interface RipgrepRun {
   readonly stderr: string;
 }
 
-type CandidateAuthorization = (lexical: string, runtimePath: string) => boolean;
+type CandidateAuthorization = (lexical: string, runtimePath: string, signal?: AbortSignal) => boolean | Promise<boolean>;
 
 // A grep result path is inside the admitted secret root when it equals the root
 // or sits beneath it at a separator boundary. ripgrep echoes result paths under
@@ -267,8 +267,11 @@ async function runRipgrep(
   const realRoot = authorizeCandidate === undefined
     ? windowsRealRoot ?? seal?.pathFor?.(root) ?? await realpath(resolve(cwd, root))
     : sealedReadPath(root, seal);
-  if (authorizeCandidate !== undefined && !authorizeCandidate(root, realRoot)) {
-    return { entries: [], more: false, exitCode: 1, stderr: "" };
+  if (authorizeCandidate !== undefined) {
+    const approved = await authorizeCandidate(root, realRoot, signal);
+    signal?.throwIfAborted();
+    if (approved !== true) return { entries: [], more: false, exitCode: 1, stderr: "" };
+    seal?.verify();
   }
   const listOnly = authorizeCandidate !== undefined;
   // Names-only traversal never compiles the pattern. Validate with empty stdin before enumerating any candidates.
@@ -519,7 +522,12 @@ async function searchBoundFile(
       if (accepted === undefined) return [];
       ({ candidate: judged, explicit } = accepted);
     }
-    if (scheduled !== undefined && !scheduled.authorizeCandidate(operand, judged)) return [];
+    if (scheduled !== undefined) {
+      const approved = await scheduled.authorizeCandidate(operand, judged, signal);
+      signal?.throwIfAborted();
+      if (approved !== true) return [];
+      candidateSeal?.verify();
+    }
     rootSeal?.verify();
     handle = await openSealedReadTarget(judged, candidateSeal);
   } catch {

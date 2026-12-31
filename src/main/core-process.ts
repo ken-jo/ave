@@ -12,6 +12,7 @@ type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProc
 type State = "new" | "starting" | "ready" | "lost" | "failed" | "stopping" | "stopped";
 
 interface Instance {
+  transport: StdioTransport;
   session: CoreSession;
   closed: Promise<number | null>;
   armDeadline: () => void;
@@ -69,7 +70,8 @@ export class CoreProcess {
       const armDeadline = () => {
         forceTimer ??= setTimeout(() => child.kill("SIGKILL"), this.deadlineMs);
       };
-      const session = new CoreSession(new StdioTransport(child.stdout, child.stdin), closed => {
+      const transport = new StdioTransport(child.stdout, child.stdin);
+      const session = new CoreSession(transport, closed => {
         reason = closed;
         if (this.#state === "ready") {
           this.#state = "lost";
@@ -92,7 +94,7 @@ export class CoreProcess {
           resolve(code);
         });
       });
-      this.#active = { session, closed, armDeadline };
+      this.#active = { session, transport, closed, armDeadline };
       owner.write(key);
       await session.start({
         deadlineMs: this.deadlineMs, epoch, nonce: key.toString("hex"),
@@ -151,6 +153,13 @@ export class CoreProcess {
     // From this point a dead owner cannot be restarted as a fresh writer.
     this.#profileBound = true;
     await this.#active.session.windowsProfile(operation, this.deadlineMs);
+  }
+
+  async sendUploadPart(epoch: number, transaction: string, index: number, part: string, signal: AbortSignal, scratch?: Buffer): Promise<Buffer> {
+    if (!this.#profileBound || !this.windowsConfigurationRoot || this.#state !== "ready" || !this.#active || epoch !== this.#epoch) {
+      throw new CoreProtocolError("channel-closed", "Upload owner changed");
+    }
+    return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
   }
 
   async windowsPolicy(epoch: number, evidence: string): Promise<string> {
