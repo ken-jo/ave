@@ -42,7 +42,9 @@ export const POWERSHELL_HOST_MODULE_PRELUDE = POWERSHELL_MODULE_PRELUDE.replace(
 
 // .NET Framework never sends a request for a loopback address to a proxy, not even to one whose IsBypassed says false, and the container
 // has no other way out. It goes by a mark on the address object, so requests to loopback are created here with that mark taken off,
-// and the relay judges them like any other. The mark is set when IsLoopback is first read. If it cannot be taken off, the request fails.
+// and the relay judges them like any other. The mark is set when IsLoopback is first read.
+// It is a private field because .NET offers no public way: IsBypassed is not asked, and Uri has no setter. Without the field the loopback
+// request fails, and without the class it goes direct and meets the closed network; neither passes the relay.
 const POWERSHELL_LOOPBACK_REQUESTS = [
   "class AveLoopbackRequest : System.Net.IWebRequestCreate { [System.Net.WebRequest] Create([uri] $address) {",
   "if ($address.IsLoopback) { $field = [uri].GetField('m_Flags', 'NonPublic,Instance'); $type = $field.FieldType;",
@@ -58,10 +60,10 @@ const POWERSHELL_LOOPBACK_REQUESTS_ENV = "AVE_POWERSHELL_LOOPBACK";
 // The web cmdlets send loopback there too. Other .NET clients before the first web cmdlet, HttpClient always, a redirect to loopback,
 // and an address with a login in it still try it directly and fail in the container.
 // Building the class takes time, so the first web cmdlet does it: a default for `-Proxy` runs only when one starts, and an empty one leaves
-// `-Proxy` unset. A host shell keeps the user's proxy.
+// `-Proxy` unset. When the class cannot be built, the cmdlet still runs and reaches external addresses. A host shell keeps the user's proxy.
 export const POWERSHELL_EGRESS_PROXY_PRELUDE =
   "& { $p = $env:HTTPS_PROXY; if (-not $p) { $p = $env:HTTP_PROXY }; if ($p) { [Net.WebRequest]::DefaultWebProxy = [Net.WebProxy]::new($p); "
-  + `$global:PSDefaultParameterValues['Invoke-[WR]e*:Proxy'] = { $c = $env:${POWERSHELL_LOOPBACK_REQUESTS_ENV}; if ($c) { $env:${POWERSHELL_LOOPBACK_REQUESTS_ENV} = ''; $null = & ([scriptblock]::Create($c)) } } } };\n`;
+  + `$global:PSDefaultParameterValues['Invoke-[WR]e*:Proxy'] = { $c = $env:${POWERSHELL_LOOPBACK_REQUESTS_ENV}; if ($c) { $env:${POWERSHELL_LOOPBACK_REQUESTS_ENV} = ''; try { $null = & ([scriptblock]::Create($c)) } catch {} } } } };\n`;
 
 /** The script a Windows container runs for a command; the console prelude comes from its container command line. */
 export function containedPowerShellScript(command: string): string {

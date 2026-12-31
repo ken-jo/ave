@@ -35,7 +35,9 @@ async function startRecordingUpstream(): Promise<{
   server.on("connect", (req, socket: net.Socket) => {
     seen.push({ kind: "connect", target: req.url ?? "", auth: req.headers["proxy-authorization"] });
     if (req.url?.startsWith("denied.example")) {
-      socket.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
+      // The text comes in a packet of its own.
+      socket.write("HTTP/1.1 403 Forbidden\r\ncontent-length: 12\r\nconnection: close\r\n\r\n");
+      setTimeout(() => socket.end("denied there"), 50);
       return;
     }
     socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -485,6 +487,7 @@ describe("openInvocationProxyListener", () => {
     const { listener } = await setup("Basic aWQ=");
     const reply = await rawRequest(listener.port, "CONNECT denied.example:443 HTTP/1.1\r\nHost: denied.example:443\r\n\r\n");
     expect(reply).toMatch(/^HTTP\/1\.1 403/);
+    expect(reply.endsWith("\r\n\r\ndenied there")).toBe(true);
   });
 
   it.each([
@@ -500,6 +503,8 @@ describe("openInvocationProxyListener", () => {
     const reply = await rawRequest(listener.port, payload);
     expect(reply).toMatch(/^HTTP\/1\.1 403/);
     expect(reply.toLowerCase()).toContain("x-ave-egress-refused: loopback destination");
+    expect(reply.toLowerCase()).toContain("\r\ncontent-length: 21\r\n");
+    expect(reply.endsWith("\r\n\r\nloopback destination\n")).toBe(true);
     expect(upstream.seen).toEqual([]);
     expect(refused).toHaveLength(1);
   });

@@ -14,6 +14,7 @@ const profileFactory = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock("../../permissions/sandbox-process-home.js", () => ({ createSandboxProcessHome: profileFactory.create }));
 
 import { POWERSHELL_EGRESS_PROXY_PRELUDE, POWERSHELL_HOST_MODULE_PRELUDE, POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch, retainPowerShellLaunchUntilExit } from "../powershell-launch.js";
+import { openInvocationProxyListener, type InvocationProxyListener } from "../../permissions/egress-invocation-listener.js";
 import type { SandboxProcessHome } from "../../permissions/sandbox-process-home.js";
 import { WIN32_POWERSHELL_UTF8_CONSOLE } from "../../shared/powershell-startup-policy.js";
 
@@ -206,10 +207,17 @@ describe("controlled shell startup", () => {
     ["Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; irm http://127.0.0.1:PORT/a", "GET http://127.0.0.1:PORT/a"],
     ["irm http://example.invalid/a", "GET http://example.invalid/a"],
     ["irm http://localhost:PORT/allowed", "GET http://localhost:PORT/allowed", "relay carried it"],
-  ])("leaves the answer to the relay for %s", async (command, asked, answer = "relay refusal text") => {
+    ["$ErrorActionPreference = 'Stop'; $env:AVE_POWERSHELL_LOOPBACK = 'class {'; irm http://example.invalid/allowed", "GET http://example.invalid/allowed", "relay carried it"],
+    // Through the listener that stands before the relay in the container; it refuses loopback itself.
+    ["irm http://127.0.0.1:PORT/a", undefined, "loopback destination", true],
+    ["Invoke-WebRequest -UseBasicParsing https://localhost:PORT/a", undefined, "loopback destination", true],
+    ["irm http://example.invalid/a", "GET http://example.invalid/a", "relay refusal text", true],
+    ["irm https://example.invalid/a", "CONNECT example.invalid:443", "relay refusal text", true],
+  ])("leaves the answer to the relay for %s", async (command, asked, answer = "relay refusal text", throughListener = false) => {
     Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
     const relayed: string[] = [];
     let direct = 0;
+    let listener: InvocationProxyListener | undefined;
     const server = createServer((_request, response) => { direct += 1; response.end("reached"); });
     const relay = createServer((request, response) => { relayed.push(`${request.method} ${request.url}`); if (request.url?.endsWith("/allowed")) response.end("relay carried it"); else response.writeHead(403, { "Content-Length": 18 }).end("relay refusal text"); });
     relay.on("connect", (request, socket) => { relayed.push(`CONNECT ${request.url}`); socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 18\r\n\r\nrelay refusal text"); });
@@ -218,18 +226,21 @@ describe("controlled shell startup", () => {
         await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
         return (listener.address() as AddressInfo).port;
       }));
+      const upstream = { host: "127.0.0.1", port: relayPort ?? 0, proxyAuthorization: "Basic dXNlcjpwcm94eS1zZWNyZXQ=" };
+      if (throughListener) listener = await openInvocationProxyListener({ upstream: () => upstream });
       const environment = Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !/^https?_proxy$/i.test(entry[0]));
-      const launch = preparePowerShellLaunch(command.replaceAll("PORT", String(port)), { ...Object.fromEntries(environment), HTTPS_PROXY: `http://user:proxy-secret@127.0.0.1:${relayPort}` });
+      const launch = preparePowerShellLaunch(command.replaceAll("PORT", String(port)), { ...Object.fromEntries(environment), HTTPS_PROXY: `http://user:proxy-secret@127.0.0.1:${listener?.port ?? relayPort}` });
       const shell = spawn(join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
         ["-NoProfile", "-NonInteractive", "-Command", launch.args.at(-1) ?? ""], { env: launch.env, stdio: ["ignore", "pipe", "pipe"] });
       let output = "";
       for (const stream of [shell.stdout, shell.stderr]) stream.on("data", (chunk) => { output += String(chunk); });
       await new Promise((resolve) => shell.on("close", resolve));
-      expect(relayed).toEqual([asked.replaceAll("PORT", String(port))]);
+      expect(relayed).toEqual(asked === undefined ? [] : [asked.replaceAll("PORT", String(port))]);
       expect(direct).toBe(0);
       expect(output).toContain(answer);
       expect(output).not.toContain("proxy-secret");
     } finally {
+      await listener?.close();
       server.close();
       relay.close();
     }
