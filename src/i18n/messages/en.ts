@@ -8050,7 +8050,7 @@ export const en = {
   "guidanceDrop.transcript": "{notice}: {text}",
 
   // useChatState
-  "useChatState.autoCompactFailed": "Automatic compaction failed. The conversation was kept as it is and continues. Try again with /compact, or choose another model for summaries.",
+  "useChatState.autoCompactFailed": "Automatic compaction failed. The conversation was kept as it is and continues. Ave tries again as it grows. You can also choose another compaction model in Settings.",
   "useChatState.errorPrefix": "Error: {error}",
   "useChatState.unknownError": "Unknown error",
   "useChatState.piiRedactedText": "🔒 {count} PII item(s) redacted before sending{kindSuffix}",

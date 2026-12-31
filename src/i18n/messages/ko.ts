@@ -8052,7 +8052,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "guidanceDrop.transcript": "{notice}: {text}",
 
   // useChatState
-  "useChatState.autoCompactFailed": "자동 압축에 실패했습니다. 대화는 그대로 두고 계속 진행합니다. /compact로 다시 시도하거나 요약에 쓸 다른 모델을 선택하세요.",
+  "useChatState.autoCompactFailed": "자동 압축에 실패했습니다. 대화는 그대로 두고 계속 진행합니다. 대화가 늘어나면 다시 시도합니다. 설정에서 다른 압축 모델을 선택할 수도 있습니다.",
   "useChatState.errorPrefix": "오류: {error}",
   "useChatState.unknownError": "알 수 없는 오류",
   "useChatState.piiRedactedText": "🔒 전송 전 PII {count}건 리댁트됨{kindSuffix}",
