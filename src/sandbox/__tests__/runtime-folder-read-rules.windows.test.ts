@@ -9,7 +9,7 @@ import { matchReadPatterns, rankMxcFilesystem, type MxcMatchedFolder } from "../
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { registerSavedWriteFolderSource } from "../../permissions/saved-write-folders.js";
 import { localFs } from "../../shared/local-path-io.js";
-import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
+import { observeMxcShellFilesystem, shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { resolveShellPathRuntimes } from "../contained-path-runtime.js";
 
 installVerifiedAveHomePrivacy();
@@ -120,6 +120,21 @@ describe.runIf(process.platform === "win32")("read rules of the person in an ins
   it("takes a single program file as a read grant and leaves the rest of its folder out", () => {
     const image = join(node, "node.exe");
     expect(rank([image], []).readonly).toEqual([image]);
+  });
+
+  it("does not list the folder again when a launch observes and re-checks its policy", async () => {
+    const { folders } = await resolved(["**/*.pem"]);
+    const list = vi.spyOn(localFs, "opendir");
+    const { observation, seal } = observeMxcShellFilesystem({
+      cwd: project, sandboxHome: join(root, "user"), matchedFolders: folders.flatMap(({ matched }) => matched ?? []),
+      filesystem: { allowWrite: [project], allowRead: folders.map(({ folder }) => folder), denyRead: [], denyWrite: [] },
+    }, () => {}, undefined);
+    seal.verify();
+    expect(observation.grants.readonly).toEqual([node]);
+    expect(observation.grants.denied).toEqual(expect.arrayContaining([join(node, "certs", "a.pem"), join(node, "certs", "B.PEM")]));
+    const listed = list.mock.calls.map(([verdict]) => verdict.path);
+    expect(listed.filter(path => path.startsWith(project)).length).toBeGreaterThan(1);
+    expect(listed.filter(path => path.startsWith(node))).toEqual([]);
   });
 
   it("lets the ranking walk the folder for a pattern the matches do not answer for", () => {
