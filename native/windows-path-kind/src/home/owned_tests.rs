@@ -264,13 +264,12 @@ fn check_pre_repair_lock(parent: &std::path::Path) -> std::io::Result<()> {
     let path = parent.join("inherited");
     let runtime = path.join("host-runtime");
     fs::create_dir(&path)?;
-    fs::create_dir(&runtime)?;
     let mutex = runtime.join("instance.sqlite");
-    fs::write(&mutex, b"")?;
     let units = path.as_os_str().encode_wide().collect::<Vec<_>>();
     let root = home_hex(path.to_str().unwrap());
     let pin = ProfilePin::acquire(&root, &units).expect("admit inherited lock before boot repair");
     assert!(pin.valid());
+    assert!(fs::read(&mutex)?.is_empty());
     assert!(ProfilePin::acquire(&root, &units).is_none());
     drop(pin);
     assert!(ProfilePin::acquire(&root, &units).is_some());
@@ -400,6 +399,37 @@ fn session_replacement(
     );
     assert_eq!(fs::read(&target)?, b"\n");
     assert_eq!(fs::read(&alias)?, b"\n");
+    let archive = |number: &str| request(&format!("{}@{number}", stamp()));
+    let checkpoints = directory.join(".checkpoints");
+    fs::create_dir(&checkpoints)?;
+    let folder = checkpoints.join(id);
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("1.jsonl"), b"\n")?;
+    assert_eq!(
+        replace_configuration(home, &archive("1"), || panic!("unrelated archive")),
+        b'X'
+    );
+    let snapshot = folder.join("2.jsonl");
+    crate::faults::move_fixture_entry(&alias, &snapshot)?;
+    for number in ["0", "02", "../2", "3"] {
+        assert_eq!(
+            replace_configuration(home, &archive(number), || panic!("bad checkpoint")),
+            b'X'
+        );
+    }
+    let mut asked = false;
+    assert_eq!(
+        replace_configuration(home, &archive("2"), || {
+            asked = true;
+            false
+        }),
+        b'X'
+    );
+    assert!(asked);
+    assert_eq!(fs::read(&snapshot)?, b"\n");
+    assert_eq!(replace_configuration(home, &archive("2"), || true), b'C');
+    assert_eq!(fs::read(&target)?, body.as_bytes());
+    assert_eq!(fs::read(&snapshot)?, b"\n");
     assert!(stages().is_empty());
     Ok(())
 }

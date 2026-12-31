@@ -135,14 +135,14 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }
 
-  protected override bindTranscriptReplacement(sessionId: string, targetPath: string): TranscriptReplacement {
-    const local = super.bindTranscriptReplacement(sessionId, targetPath);
-    return bindWindowsSessionWrite(this.aveDir, sessionId, targetPath, () => this.assertSessionWritable(sessionId), local.replace) ?? local;
+  protected override bindTranscriptReplacement(sessionId: string, targetPath: string, archiveNumber?: number): TranscriptReplacement {
+    const local = super.bindTranscriptReplacement(sessionId, targetPath, archiveNumber);
+    return bindWindowsSessionWrite(this.aveDir, sessionId, targetPath, () => this.assertSessionWritable(sessionId), local.replace, archiveNumber) ?? local;
   }
 
-  protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal"): Promise<void> {
+  protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number): Promise<void> {
     await this.mutateSessionSearchSource(sessionId, () =>
-      this.commitSessionLocked(sessionId, targetPath, messages, schedules), hint, messages);
+      this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber), hint, messages);
   }
 
   protected override mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, hint?: "before-journal", messages?: unknown[]): Promise<void> {

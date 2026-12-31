@@ -195,7 +195,7 @@ function regularIdentity(path: string): string | null {
 /** Capture identities under the transcript lock before reading schedules or
  * preparing artifacts. A different document must never inherit this grant. */
 export function bindWindowsSessionWrite(home: string, sessionId: string, targetPath: string,
-  assertWritable: () => void, writeOversize: (lines: string) => Promise<void>) {
+  assertWritable: () => void, writeOversize: (lines: string) => Promise<void>, archiveNumber?: number) {
   const core = windowsQueryCore();
   if (!core) return;
   const seal = getWindowsConfigurationWriteSeal();
@@ -216,9 +216,25 @@ export function bindWindowsSessionWrite(home: string, sessionId: string, targetP
     const directory = windowsHandleMetadata(dirname(targetPath));
     if (!directory || (directory.attributes & 0x410) !== 0x10) throw new Error("Unverified sessions directory");
     const file = windowsHandleMetadata(targetPath, true);
-    if (file ? !file.changeTime || file.nlink !== 1n || (file.attributes & 0x410) !== 0
-      : lstatSync(targetPath, { throwIfNoEntry: false })) throw new Error("Unverified session transcript");
-    return { directory: windowsObjectKey(directory), target: file ? `${windowsObjectKey(file)}:${file.changeTime}` : "" };
+    if (file ? !file.changeTime || file.nlink !== (archiveNumber === undefined ? 1n : 2n) || (file.attributes & 0x410) !== 0
+      : archiveNumber !== undefined || lstatSync(targetPath, { throwIfNoEntry: false })) throw new Error("Unverified session transcript");
+    let target = file ? `${windowsObjectKey(file)}:${file.changeTime}` : "";
+    // Only archiveAndPublish can bind a verified two-name transcript. Never
+    // infer this exception from link count or a checkpoint found on disk.
+    if (archiveNumber !== undefined) {
+      if (!file || !Number.isSafeInteger(archiveNumber) || archiveNumber < 1) throw new Error("Invalid checkpoint number");
+      const root = join(dirname(targetPath), ".checkpoints");
+      const folder = join(root, sessionId);
+      for (const path of [root, folder]) {
+        const dir = windowsHandleMetadata(path);
+        if (!dir || (dir.attributes & 0x410) !== 0x10) throw new Error("Unverified checkpoint directory");
+      }
+      const copy = windowsHandleMetadata(join(folder, `${archiveNumber}.jsonl`), true);
+      if (copy?.nlink !== 2n || (copy.attributes & 0x410) !== 0 || windowsObjectKey(copy) !== windowsObjectKey(file)
+        || copy.changeTime !== file.changeTime || copy.size !== file.size) throw new Error("Unverified archive pair");
+      target += `@${archiveNumber}`;
+    }
+    return { directory: windowsObjectKey(directory), target };
   };
   const expected = stamp();
   const verifyUnchanged = () => {

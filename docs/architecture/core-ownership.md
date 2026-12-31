@@ -59,9 +59,12 @@ await the owner under the application cleanup deadline.
 
 The initial handshake grants no profile access. After home admission,
 only a connection with the negotiated Windows profile capability can
-reserve the existing empty instance database. The service pins the home
-chain, directory and database, verifies their private access controls,
-and locks one byte beyond the database locking page. This serializes
+reserve the empty instance database. The service creates a missing directory
+or mutex under the account SID with a private DACL. It pins the home
+chain, directory and database and verifies their access controls.
+Before boot repair, only the mutex may admit the recognized user-owned
+legacy inheritance of system and administrator entries. The service
+locks one byte beyond the database locking page. This serializes
 competing native launches across the gap between the exclusive probe and
 the writer reservation. No schema, journal mode or user data is changed.
 
@@ -113,8 +116,11 @@ same serialized slot. The host binds the directory and previous file
 identity before reading. The service accepts a session identifier, validates
 complete JSON lines, verifies the pinned directory and previous file,
 and stages the original bytes without reserializing them. A file synced
-in place must still match its original identity. The host retains the
-journal until confirmation. Append, large transcripts, separate profiles,
+in place must still match its original identity. The only two-link exception belongs to an
+in-progress history transfer. The host supplies a verified checkpoint number.
+Rust derives the snapshot path under the pinned session directory and checks
+both names against one file identity and change time across the grant.
+The host retains the journal until confirmation. Append, large transcripts, separate profiles,
 indexing, history and journal recovery remain with the repository.
 
 ### Policy decisions

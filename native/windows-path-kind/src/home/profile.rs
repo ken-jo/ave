@@ -11,6 +11,10 @@ unsafe extern "system" {
     fn LockFile(file: Raw, low: u32, high: u32, bytes: u32, high_bytes: u32) -> i32;
 }
 
+// NT FILE_OPEN_IF never truncates an existing mutex. Apply the authenticated
+// account's owner and private DACL atomically to newly created objects.
+const OPEN_IF: u32 = 3;
+
 pub struct ProfilePin<'a> {
     chain: admission::BootPath<'a>,
     directory: Handle,
@@ -42,26 +46,26 @@ impl<'a> ProfilePin<'a> {
                     &HomeOpen {
                         access: READ_ONLY | if directory { TRAVERSE } else { 0 },
                         share: PINNED_SHARE,
-                        disposition: OPEN,
+                        disposition: OPEN_IF,
                         directory,
                         no_reparse: true,
                     },
                     parent,
                     &ascii(name),
-                    false,
+                    true,
                     "Profile pin refused",
                 )
                 .ok()
                 .flatten()
         };
         let directory = open(chain.home(), "host-runtime", true)?;
-        let file = open(&directory, "instance.sqlite", false)?;
         let dir_acl = replace::private_acl(
             admission::read(&directory).ok()?.1,
             &user,
             Some((&root_acl, true)),
         )
         .ok()?;
+        let file = open(&directory, "instance.sqlite", false)?;
         replace::private_acl(
             read_descriptor(&file).ok()?.1,
             &user,

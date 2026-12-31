@@ -38,11 +38,25 @@ pub(super) fn private_acl(
         // Sessions created by the host inherit their parent ACL. Accept only
         // the exact inheritance of an already verified private parent.
         let (parent, directory) = inherited.ok_or(REFUSED)?;
+        let mut expected = inherited_acl(parent, directory, Some(&user.sid));
+        // Repair can issue the same two full grants in SYSTEM-first order.
+        // Never reorder deny entries or accept an additional principal.
+        if acl != expected
+            && expected.aces.len() == 2
+            && expected
+                == inherited_acl(
+                    &super::root::private_acl(&user.sid),
+                    directory,
+                    Some(&user.sid),
+                )
+        {
+            expected.aces.swap(0, 1);
+        }
         require(
             descriptor.owner.as_deref() == Some(user.sid.as_slice())
                 && descriptor.control & DACL_PROTECTED == 0
                 && !acl.aces.is_empty()
-                && acl == inherited_acl(parent, directory, Some(&user.sid)),
+                && acl == expected,
         )?;
     }
     Ok(acl)
@@ -63,6 +77,78 @@ fn regular(file: &Handle) -> Result<Legacy> {
     let facts = legacy(file.raw()).map_err(Error::system(REFUSED))?;
     require(facts.attributes & (DIRECTORY | REPARSE) == 0 && facts.links == 1)?;
     Ok(facts)
+}
+
+// The archive transfer has one short interval with two names for the
+// original. Derive the only admissible second name from the session id and
+// checkpoint number. Pin both directories across the grant and publication.
+struct ArchivePair {
+    root: Handle,
+    folder: Handle,
+    leaf: Vec<u16>,
+}
+
+impl ArchivePair {
+    fn pin(sessions: &Handle, name: &str, number: &str, creation: &Creation) -> Result<Self> {
+        let id = name.strip_suffix(".jsonl").ok_or(REFUSED)?;
+        require(
+            valid_session_id(id)
+                && number.parse::<u64>().is_ok_and(|n| {
+                    (1..=9_007_199_254_740_991).contains(&n) && n.to_string() == number
+                }),
+        )?;
+        let open = |parent: &Handle, leaf: &str| -> Result<Handle> {
+            creation
+                .relative(
+                    &HomeOpen {
+                        access: READ_ONLY | TRAVERSE,
+                        share: PINNED_SHARE,
+                        disposition: OPEN,
+                        directory: true,
+                        no_reparse: true,
+                    },
+                    parent,
+                    &ascii(leaf),
+                    true,
+                    REFUSED,
+                )?
+                .ok_or_else(|| REFUSED.into())
+        };
+        let root = open(sessions, ".checkpoints")?;
+        let folder = open(&root, id)?;
+        Ok(Self {
+            root,
+            folder,
+            leaf: ascii(&format!("{number}.jsonl")),
+        })
+    }
+
+    fn verify(
+        &self,
+        sessions: &RawAcl,
+        user: &Identity,
+        creation: &Creation,
+        expected: &str,
+    ) -> Result<()> {
+        let root = private_acl(admission::read(&self.root)?.1, user, Some((sessions, true)))?;
+        private_acl(admission::read(&self.folder)?.1, user, Some((&root, true)))?;
+        let snapshot = creation
+            .relative(
+                &HomeOpen {
+                    access: READ_ATTRIBUTES | SYNCHRONIZE,
+                    share: SHARE_ALL,
+                    disposition: OPEN,
+                    directory: false,
+                    no_reparse: true,
+                },
+                &self.folder,
+                &self.leaf,
+                false,
+                REFUSED,
+            )?
+            .ok_or(REFUSED)?;
+        require(stamp(&snapshot)? == expected)
+    }
 }
 
 fn valid_stage(stage: &str, name: &str) -> bool {
@@ -265,6 +351,14 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
             .ok_or(REFUSED)?;
         &protected
     };
+    let (target_stamp, archive) = match target_stamp.split_once('@') {
+        Some((stamp, number)) if session && !stamp.is_empty() => (
+            stamp,
+            Some(ArchivePair::pin(directory, name, number, &creation)?),
+        ),
+        Some(_) => return Err(REFUSED.into()),
+        None => (target_stamp, None),
+    };
     let open_file = |leaf: &str, access, share| {
         creation.relative(
             &HomeOpen {
@@ -321,7 +415,18 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
         match open_file(name, access, SHARE_ALL)? {
             None => require(target_stamp.is_empty()),
             Some(handle) => {
-                regular(&handle)?;
+                if let Some(pair) = &archive {
+                    let facts = legacy(handle.raw()).map_err(Error::system(REFUSED))?;
+                    require(facts.links == 2 && facts.attributes & (DIRECTORY | REPARSE) == 0)?;
+                    pair.verify(
+                        session_acl.as_ref().ok_or(REFUSED)?,
+                        &user,
+                        &creation,
+                        target_stamp,
+                    )?;
+                } else {
+                    regular(&handle)?;
+                }
                 if let Some(acl) = &session_acl {
                     private_acl(read_descriptor(&handle)?.1, &user, Some((acl, false)))?;
                 }
@@ -489,6 +594,9 @@ mod tests {
             let check = |s| private_acl(s, &user, Some((&root, directory)));
             assert!(check(snapshot(Some(user.sid.clone()), acl.clone())).is_ok());
             assert!(check(snapshot(None, acl.clone())).is_err());
+            let mut reversed = acl.clone();
+            reversed.aces.reverse();
+            assert!(check(snapshot(Some(user.sid.clone()), reversed)).is_ok());
             let mut extra = acl;
             extra.aces.push(root.aces[0].clone());
             assert!(check(snapshot(Some(user.sid.clone()), extra)).is_err());

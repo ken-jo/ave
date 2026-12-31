@@ -3,11 +3,11 @@ import fsPromises from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as windows from "../../main/windows-paths/query-core.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { bindWindowsSessionWrite, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionRepository } from "../session-repository.js";
@@ -126,6 +126,61 @@ describe("SessionRepository", () => {
       expect(replace).toHaveBeenCalledTimes(2);
       expect(replace.mock.calls[1]?.[1]).toThrow();
       expect(replace.mock.calls[1]?.[4]).toThrow();
+    });
+
+    it.runIf(process.platform === "win32")("binds only the verified checkpoint pair during resume and preserves the archived bytes", async () => {
+      const archive = join(dir, "sessions", ".checkpoints", id, "3.jsonl");
+      const original = `${[first, second, { ...first, content: "recent", meta: { messageId: "recent" } }]
+        .map(row => JSON.stringify(row)).join("\n")}\n`;
+      writeFileSync(target, original);
+      vi.spyOn(repository, "isLargeSession").mockImplementation(() => statSync(target).size === Buffer.byteLength(original));
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, _signal, _deadline, beforePrepare) => {
+        beforePrepare?.();
+        const [, , , , leaf, previous, , , ...rows] = message.split("\n");
+        expect(leaf).toBe(id);
+        expect(previous).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}@3$/u);
+        expect(statSync(target).nlink).toBe(2);
+        expect(statSync(archive, { bigint: true }).ino).toBe(statSync(target, { bigint: true }).ino);
+        const stage = `${target}.stage`;
+        writeFileSync(stage, rows.join("\n"));
+        grant();
+        renameSync(stage, target);
+        return "C";
+      });
+      const source = repository.largeResumeSource(id);
+      if (!source) throw new Error("Expected a paged source");
+      const { replay, count, commit } = await source(new AbortController().signal);
+      const rows: unknown[] = [];
+      await replay(row => rows.push(row));
+      const summary = { role: "user", content: "summary", meta: { messageId: "summary", compactBoundary: true, compactNum: 3 } };
+      await commit([summary, ...rows.slice(2)], {
+        id: "test", compactNum: 3, trigger: "auto-compact", triggeredAt: new Date().toISOString(),
+        messageCountAtTrigger: count, ctxUsageAtTrigger: 0.9, summary: "summary",
+      });
+      expect(replace).toHaveBeenCalledOnce();
+      expect(readFileSync(archive, "utf8")).toBe(original);
+      expect(statSync(archive).nlink).toBe(1);
+      expect(readFileSync(target, "utf8")).toContain("summary");
+    });
+
+    it.runIf(process.platform === "win32")("rejects ungranted links and rechecks the pair before an oversized replacement", async () => {
+      const folder = join(dir, "sessions", ".checkpoints", id);
+      mkdirSync(folder, { recursive: true });
+      const archive = join(folder, "3.jsonl");
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
+      linkSync(target, archive);
+      const replace = vi.spyOn(core, "replaceConfiguration");
+      await expect(repository.saveSession(id, [second])).rejects.toThrow("Unverified session transcript");
+      const oversized = vi.fn(async () => {});
+      const bind = () => bindWindowsSessionWrite(dir, id, target, () => {}, oversized, 3);
+      const bound = bind();
+      if (!bound) throw new Error("Expected a bound transcript");
+      renameSync(archive, join(folder, "4.jsonl"));
+      writeFileSync(archive, readFileSync(target));
+      expect(bind).toThrow("Unverified archive pair");
+      expect(() => bound.replace(`${"x".repeat(1024 * 1024)}\n`)).toThrow();
+      expect(oversized).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
     });
 
     it.runIf(process.platform === "win32").each(["lost lock", "changed file"])("preserves the journal after %s during sync", async change => {
