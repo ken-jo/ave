@@ -126,6 +126,9 @@ describe("session-scoped catalog for memory writes and skill resources", () => {
           expect(registry.findByName(name)?.onDemand).toBeUndefined();
         }
         expect(catalog[0]?.description).toMatch(locale === "en" ? /memory_search.*immediately.*this project.*external.*instructions.*secrets/ : /memory_search.*즉시.*현재 프로젝트.*외부.*지시.*비밀/);
+        expect(catalog[0]?.description).toContain('call_tool({name:"memory_write",arguments:{title,content}})');
+        expect(catalog[0]?.description).toContain('scope:"global"');
+        expect(catalog[1]?.description).toContain('call_tool({name:"skill_read",arguments:{skillName,resourcePath}})');
         expect(catalog[1]?.description).toMatch(locale === "en" ? /approved skill_load in this chat/ : /이 대화에서 승인된 skill_load.*첨부/);
         const read = onDemandBuiltins.memory_read();
         const candidates = [...catalog, { name: "memory_read", description: read.when, searchWords: read.searchWords }];

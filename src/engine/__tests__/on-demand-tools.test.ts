@@ -488,6 +488,19 @@ describe("reference tools in a new main session", () => {
     expect(name === "memory_write" ? save : read).toHaveBeenCalledOnce();
   });
 
+  it("accepts the advertised write arguments after the duplicate check without another lookup", async () => {
+    const { loop, provider, run, save } = openSession(
+      toolRound("check", "memory_search", { query: "reports" }), callOnDemand("save", "memory_write", memory),
+    );
+    loop.deps.toolRegistry.register(readTool("memory_search"));
+    const results = await run();
+    expect(results.map(row => row.toolName)).toEqual(["memory_search", "memory_write"]);
+    expect(results.some(row => row.isError)).toBe(false);
+    expect(save).toHaveBeenCalledOnce();
+    sameList(provider);
+    expect(new Set(provider.systemPrompts).size).toBe(1);
+  });
+
   it.each(["memory_write", "skill_read"])("returns the definition for an invalid call to %s without running it", async (name) => {
     const { run, save, read } = openSession(callOnDemand("guess", name, {}));
     const [result] = await run();
