@@ -1755,7 +1755,8 @@ describe("builtin shell — Windows MXC containers", () => {
       expect(output).not.toContain(note("node"));
     });
 
-    it("names npm when it came with the installed node", async () => {
+    // The check looks for npm.cmd beside node.exe on the disk, under a Windows path.
+    it.runIf(ORIGINAL_PLATFORM === "win32")("names npm when it came with the installed node", async () => {
       const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-npm-")));
       try {
         writeFileSync(join(base, "npm.cmd"), "");
