@@ -362,6 +362,8 @@ describe("work after reading a file", () => {
       it.runIf(shell === "powershell" && process.platform === "win32").each([
         ["git grep --no-index x '.e*'", false], ["git add '.e*'", false], ["git add '.en?'", false], ["git add 'sub/../.e*'", false], ["git grep -f '.e*' sub", false], ["more.com '.e*'", false],
         ["xcopy.exe '.e*' sub", false], ["node x.js '--f=.e*'", false], ["more.com '.env '", false], ["git add '*'", false],
+        ["git add '.en[v]'", false], ["git add '.e[mn]v'", false], ["git add '.[e]n[v]'", false], ["git add '.[]e]nv'", false], ["git add '.[[:alpha:]]nv'", false], ["node x.js '.en[v]'", false],
+        ["npm test -- '[slow]'", true], ["jq '.[]' notes.md", true], ["jq '.[0][1]' notes.md", true], ["npx vitest -t '[a-z]+'", true],
         ["git grep 'foo.*bar' sub", true], ["git grep '.*' sub", true], ["git log --grep '.*'", true], ["git add '*.ts'", true], ["rg.exe 'a[bc]' sub", true], ["rg.exe '.*' sub", true],
         ["findstr.exe 'x*' notes.md", true], ["git commit -m '*'", true], ["npm run lint -- 'src/**/*.ts'", true],
       ] as const)("judges a pattern that the program expands by the kept files it finds: %s", async (command, runs) => {

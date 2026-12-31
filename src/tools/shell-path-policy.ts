@@ -1966,13 +1966,22 @@ function readFilePattern(signs: readonly { char: string; sign: boolean }[], powe
   if (!signs.slice(end).every(separates)) return undefined;
   let name = "";
   let expression = "";
-  // A bracket stands for anything up to the last one that closes.
+  const lastCloser = signs.findLastIndex((entry, at) => at < end && entry.char === "]");
+  // A bracket group stands for one character, whichever it is. A `]` right behind the opening or of a class such as `[:alpha:]` does not close it.
+  // Bash words do not show which `]` is quoted: with several, the group stands for anything up to the last one.
+  const bracketEnd = (inner: number): number => {
+    const rest = text(signs.slice(inner, end));
+    const length = /^[!^]?\]?(?:\[:\w+:\]|[^\]])*(?=\])/u.exec(rest)?.[0].length;
+    return length === undefined || !powerShell && rest.indexOf("]") !== rest.lastIndexOf("]") ? -1 : inner + length;
+  };
   let closer = start - 1;
   for (const [offset, { char, sign }] of signs.slice(start, end).entries()) {
     if (start + offset <= closer) continue;
     name += sign ? "_" : char;
-    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" ? "." : ".*";
-    if (sign && char === "[") closer = signs.findLastIndex((entry, at) => at < end && entry.char === "]");
+    const group = sign && char === "[";
+    if (group) closer = bracketEnd(start + offset + 1);
+    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" || group && closer >= 0 ? "." : ".*";
+    if (group && closer < 0) closer = lastCloser;
   }
   const pattern = new RegExp(`^${expression}$`, powerShell ? "siu" : "su");
   // A leading dot is found only by a written dot.
