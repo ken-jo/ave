@@ -852,6 +852,7 @@ async function searchScheduledFile(search: BoundSearch, path: string, rootSeal: 
     return rules.refuses(path, false, resolve(cwd, path));
   })) return [];
   let judged: string;
+  let explicit = false;
   let handle: FileHandle;
   let candidateSeal: TargetSeal;
   try {
@@ -870,7 +871,7 @@ async function searchScheduledFile(search: BoundSearch, path: string, rootSeal: 
         return rules.locate(path, lexical);
       });
       if (located === undefined) return [];
-      ({ judged } = located);
+      ({ judged, explicit } = located);
     }
     const approved = await authorizeCandidate(operand, judged, signal);
     signal.throwIfAborted();
@@ -888,8 +889,8 @@ async function searchScheduledFile(search: BoundSearch, path: string, rootSeal: 
     rootSeal?.verify();
     const found = await searchHandle(search, handle, path);
     const size = Number((await handle.stat({ bigint: true })).size);
-    if (isSensitiveContent(judged, found.bytes, size) !== null
-      && !await wholeContentClears(search, { path, judged, explicit: false, handle, opened }, found.bytes, size)) return [];
+    if (!explicit && isSensitiveContent(judged, found.bytes, size) !== null
+      && !await wholeContentClears(search, { handle, judged }, found.bytes, size)) return [];
     return sealsHold(candidateSeal) ? found.entries : [];
   } finally {
     await handle.close();
@@ -923,7 +924,7 @@ async function searchFilesAlone(search: BoundSearch, files: readonly (OpenedFile
  * Whether the whole file clears a name its searched prefix could not: a successful search can finish before it consumes the
  * file. The rest is read through the same handle, and the prefix already searched is kept, not read again from a mutable file.
  */
-async function wholeContentClears(search: BoundSearch, { handle, judged }: OpenedFile, prefix: Buffer, size: number): Promise<boolean> {
+async function wholeContentClears(search: BoundSearch, { handle, judged }: Pick<OpenedFile, "handle" | "judged">, prefix: Buffer, size: number): Promise<boolean> {
   if (prefix.length >= size || size > KEY_MATERIAL_SCAN_BYTES) return false;
   const bytes = Buffer.alloc(size);
   prefix.copy(bytes);
