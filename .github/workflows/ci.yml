@@ -1822,13 +1822,22 @@ jobs:
         timeout-minutes: 8
         env:
           AVE_BUILD_MINIFIER: esbuild
+          AVE_BUILD_WINDOWS_CORE: '1'
         run: node .github/scripts/run-in-job.mjs bun run build
+      - name: Verify Windows core queries
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        timeout-minutes: 3
+        env:
+          AVE_CI_REQUIRE_EMPTY_JOB: '1'
+        run: node .github/scripts/run-in-job.mjs node --import tsx scripts/check-core-stdio.ts build-evidence/windows-core/x64/x86_64-pc-windows-msvc/release/ave-core.exe
       - name: Smoke test Windows development boot
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         timeout-minutes: 3
         env:
           AVE_CI_REQUIRE_EMPTY_JOB: '1'
+          AVE_NATIVE_WINDOWS_QUERIES: '1'
         run: node .github/scripts/run-in-job.mjs node scripts/smoke-windows-dev-boot.mjs
       - *windows-downstream-cleanup
 
@@ -2114,7 +2123,7 @@ jobs:
         working-directory: ave
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- native/ave-core src/core-protocol src/main/core-stdio-transport.ts src/main/core-process.ts scripts/check-core-stdio.ts rust-toolchain.toml .github/workflows/ci.yml; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- native/ave-core native/windows-path-kind/src/os_queries.rs src/core-protocol src/main/core-stdio-transport.ts src/main/core-process.ts scripts/check-core-stdio.ts rust-toolchain.toml .github/workflows/ci.yml; then
             exit 0
           fi
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ave-core"

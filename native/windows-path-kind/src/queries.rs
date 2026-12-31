@@ -63,27 +63,18 @@ pub(crate) fn print_documents() -> u8 {
 }
 
 pub(crate) fn print_system() -> u8 {
-    let mut buffer = vec![0; 260];
-    loop {
-        let length =
-            unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-        if length == 0 {
-            diagnose(&format!("GetSystemDirectoryW failed: {}", last_error()));
+    let directory = match system_directory() {
+        Ok(directory) => directory,
+        Err(error) => {
+            diagnose(&error);
             return 4;
         }
-        if length < buffer.len() {
-            if emit(&String::from_utf16_lossy(&buffer[..length])).is_ok() {
-                return 0;
-            }
-            diagnose("could not write the system directory");
-            return 3;
-        }
-        if length >= 32768 {
-            diagnose("system directory exceeds the path limit");
-            return 4;
-        }
-        buffer.resize(length + 1, 0);
+    };
+    if emit(&directory).is_err() {
+        diagnose("could not write the system directory");
+        return 3;
     }
+    0
 }
 
 pub(crate) fn drive_mapping(name: &[u16]) -> Result<String, String> {

@@ -8,11 +8,11 @@ const LIST_TIMEOUT_MS = 10_000;
 
 interface ProcessRow { readonly pid: number; readonly parentPid: number; readonly name: string; readonly createdAt?: number }
 
-function listProcesses(rootPid: number): Promise<ProcessRow[]> {
-  if (process.platform === "win32") return listWindowsProcesses(LIST_TIMEOUT_MS);
+function listProcesses(rootPid: number, timeoutMs: number): Promise<ProcessRow[]> {
+  if (process.platform === "win32") return listWindowsProcesses(timeoutMs);
   return new Promise((resolve, reject) => {
     // The app leads its own process group, which still names its children after it ended.
-    execFile("ps", ["-ax", "-o", "pid=,ppid=,pgid=,stat=,comm="], { timeout: LIST_TIMEOUT_MS }, (error, stdout) => {
+    execFile("ps", ["-ax", "-o", "pid=,ppid=,pgid=,stat=,comm="], { timeout: timeoutMs }, (error, stdout) => {
       if (error) { reject(new Error("process query failed")); return; }
       resolve(stdout.split("\n").flatMap((line) => {
         const [, pid, ppid, pgid, state, command] = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/u.exec(line) ?? [];
@@ -24,8 +24,8 @@ function listProcesses(rootPid: number): Promise<ProcessRow[]> {
 }
 
 /** Names only: a command line or a path can hold what a log must not show. */
-async function aliveChildren(rootPid: number): Promise<string> {
-  const rows = await listProcesses(rootPid);
+async function aliveChildren(rootPid: number, listTimeoutMs: number): Promise<string> {
+  const rows = await listProcesses(rootPid, listTimeoutMs);
   const names: string[] = [];
   const seen = new Set([rootPid]);
   for (const pid of seen) {
@@ -41,7 +41,7 @@ async function aliveChildren(rootPid: number): Promise<string> {
 }
 
 /** Say when the process ended and when its output pipes closed, and what is missing when that takes unusually long. */
-export function reportElectronQuit(child: ChildProcess, reportAfterMs = REPORT_AFTER_MS): void {
+export function reportElectronQuit(child: ChildProcess, reportAfterMs = REPORT_AFTER_MS, listTimeoutMs = LIST_TIMEOUT_MS): void {
   const started = performance.now();
   const print = (text: string) => process.stdout.write(`[electron:quit] ${text} (${Math.round(performance.now() - started)} ms)\n`);
   const hasEnded = () => child.exitCode !== null || child.signalCode !== null;
@@ -51,7 +51,7 @@ export function reportElectronQuit(child: ChildProcess, reportAfterMs = REPORT_A
   const timer = setTimeout(() => {
     // Said at once: the list takes seconds on Windows, and what is missing can change meanwhile.
     print(hasEnded() ? "process ended, output pipes still open" : "process still running, output pipes still open");
-    void (child.pid === undefined ? Promise.resolve("unknown") : aliveChildren(child.pid)).then(
+    void (child.pid === undefined ? Promise.resolve("unknown") : aliveChildren(child.pid, listTimeoutMs)).then(
       (children) => print(`children alive: ${children}`),
       (error: unknown) => print(`children not listed: ${error instanceof Error ? error.message : "process query failed"}`),
     );

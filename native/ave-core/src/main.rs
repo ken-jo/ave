@@ -1,9 +1,11 @@
-//! Private lifecycle channel only. No profile access, permission decisions,
+//! Private lifecycle and Windows OS queries. No profile access, permission decisions,
 //! tool dispatch, listeners or one-shot helper fallback.
 mod owner;
 mod protocol;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod windows_queries;
 
 use std::io::{self, Read};
 use std::process::ExitCode;

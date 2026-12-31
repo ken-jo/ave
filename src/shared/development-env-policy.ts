@@ -26,6 +26,7 @@ const DEVELOPMENT_ENV_POLICY = [
   { name: "AVE_HOME_ISOLATION_GUARD_ACTIVE", lifecycle: "active", packaged: "scrub" },
   { name: "AVE_LOG_FILE", lifecycle: "active", packaged: "scrub" },
   { name: "AVE_LOG_FORMAT", lifecycle: "active", packaged: "scrub" },
+  { name: "AVE_NATIVE_WINDOWS_QUERIES", lifecycle: "active", packaged: "scrub" },
   // Removed from plugin path resolution; retained as a scrub/audit tombstone.
   { name: "AVE_PLUGINS_DIR", lifecycle: "tombstone", packaged: "scrub" },
   { name: "AVE_REQUIRE_SANDBOX_CASES", lifecycle: "active", packaged: "scrub" },

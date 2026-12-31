@@ -14,6 +14,8 @@ import { isLinkOwned } from "./main/link-window-registry.js";
 import { shouldBlockGlobalWebviewNavigation } from "./main/webview-navigation-policy.js";
 import { installSideBrowserPartitionPolicy, SideBrowserPolicyInstallError } from "./main/side-browser-webview.js";
 import { desktopResourcePath } from "./main/desktop-resource-path.js";
+import { queryDosDevice } from "./main/windows-paths/path-kind-launcher.js";
+import { configureWindowsQueryCore, windowsQueryCore } from "./main/windows-paths/query-core.js";
 import { configureHostResources } from "./main/host-resources.js";
 import { findAveProtocolUri } from "./main/ave-protocol.js";
 import {
@@ -211,6 +213,7 @@ async function main() {
       () => updateSplashStatus("be_main.splashLoadingSettings"),
     );
   };
+  configureWindowsQueryCore();
   registerShutdownHook("windows-desktop-path-facts", retireWindowsDesktopPathFacts);
   const preloadDesktop = () => ({
     connections: observeStartupImport(import("./main/desktop-connections.js")),
@@ -647,6 +650,16 @@ async function main() {
 // the single-instance lock.
 setIsPackaged(app.isPackaged);
 exposeBrowserE2eHooks(browserTabRegistry, app.isPackaged);
+declare const __AVE_WINDOWS_QUERY_CORE__: unknown;
+if (typeof __AVE_WINDOWS_QUERY_CORE__ !== "undefined" && __AVE_WINDOWS_QUERY_CORE__ &&
+  !app.isPackaged && (readDevelopmentEnvVar("AVE_E2E") === "1" || process.env.AVE_CI_REQUIRE_EMPTY_JOB === "1")) {
+  Object.defineProperty(globalThis, Symbol.for("ave.e2e.windowsQuery"), {
+    value: (requireOwner = false) => {
+      if (requireOwner && !windowsQueryCore()) throw new Error("Windows query service not selected");
+      return queryDosDevice("C:");
+    },
+  });
+}
 const aveProtocolClientRegistration = decideAveProtocolClientRegistration({
   isPackaged: app.isPackaged,
   platform: process.platform,
