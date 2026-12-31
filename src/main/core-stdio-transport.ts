@@ -89,6 +89,41 @@ export class StdioTransport implements CoreTransport {
     this.output.write(`${frame}\n`, "utf8");
   }
 
+  // Only after prepareUpload has bound a transaction to this pipe. One write
+  // keeps concurrent control frames outside the payload, even under backpressure.
+  async sendUploadPart(transaction: string, index: number, part: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (this.#closed) throw new CoreProtocolError("channel-closed", "Core pipe closed");
+    if (!/^[0-9a-f]{32}$/u.test(transaction) || !Number.isSafeInteger(index) || index < 0 || index > 0xffffffff ||
+        !part.length || part.length > 1024 * 1024) {
+      throw new CoreProtocolError("frame-malformed", "Invalid upload part");
+    }
+    const length = Buffer.byteLength(part);
+    if (length > 1024 * 1024 || this.output.writableLength + 41 + length > CORE_FRAME_BYTES_MAX) {
+      throw new CoreProtocolError("payload-too-large", "Upload part exceeds cap");
+    }
+    const frame = Buffer.allocUnsafe(41 + length);
+    frame[0] = 0;
+    frame.write(transaction, 1, 32, "ascii");
+    frame.writeUInt32LE(index, 33);
+    frame.writeUInt32LE(length, 37);
+    if (frame.write(part, 41, length, "utf8") !== length) throw new CoreProtocolError("frame-malformed", "Short upload part");
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        this.output.write(frame, error => {
+          signal.removeEventListener("abort", abort);
+          if (error) reject(error);
+          else resolve();
+        });
+      } catch (error) {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      }
+    });
+  }
+
   close(reason: CoreCloseReason): void {
     if (this.#closed) return;
     this.#closed = reason;

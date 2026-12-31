@@ -13,7 +13,7 @@ import type { ApprovalGate, ApprovalChoice, AnsweredRecord, AnsweredProvenance }
 import type { PermissionCheckContext, PermissionCheckResult, PermissionManager } from "./permission-manager.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators } from "./sensitive-paths.js";
-import { decidePermission, NO_APPROVER_MESSAGE, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { NO_APPROVER_MESSAGE } from "./decision-pipeline.js";
 import { issueHostNetworkSubject } from "./host-network-subject.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
 import {
@@ -407,22 +407,22 @@ export type StandaloneScope = (methodPath: string, target: string | undefined) =
 // The person's approval of the declared scope is the explicit allow for these category asks; floors, guardrails, secret reads, ask rules and unknown reasons still need a person.
 const CARD_ANSWERED_ASKS: ReadonlySet<string> = new Set(["file-write", "shell-approval", "network-approval"]);
 
-function cardAnswersAsk(permission: Pick<PermissionCheckResult, "decision" | "reasonCode" | "reason" | "forceModal" | "pipelineRequest">, ownStorageWrite: boolean): boolean {
+function cardAnswersAsk(manager: PermissionManager, permission: PermissionCheckResult, ownStorageWrite: boolean): boolean {
   if (permission.decision !== "ask") return false;
   const request = permission.pipelineRequest;
   if (permission.forceModal === true) {
     // Plugin storage sits in the app home, so every own-storage write meets that floor; the rest of the policy still decides.
     if (!ownStorageWrite || permission.reasonCode !== "protected-path" || permission.reason !== "application-home" || !request) return false;
-    const { floor: _floor, floorSessionEligible: _eligible, ...unfloored } = request;
-    return ordinaryUnderReview(unfloored);
+    return ordinaryUnderReview(manager, permission);
   }
-  if (permission.reasonCode === "review-required") return request !== undefined && ordinaryUnderReview(request);
+  if (permission.reasonCode === "review-required") return request !== undefined && ordinaryUnderReview(manager, permission);
   return permission.reasonCode !== undefined && CARD_ANSWERED_ASKS.has(permission.reasonCode);
 }
 
 // Automatic review stands in for every ask, so decide without it to see whether a person would face only a category ask.
-function ordinaryUnderReview(request: PermissionDecisionRequest): boolean {
-  const decided = decidePermission({ ...request, mode: request.mode === "auto" ? "strict" : request.mode });
+function ordinaryUnderReview(manager: PermissionManager, permission: PermissionCheckResult): boolean {
+  const decided = manager.ordinaryEffectDecision(permission);
+  if (!decided) return false;
   return decided.outcome === "allow" || decided.outcome === "sandbox-auto" || decided.outcome === "ask" && CARD_ANSWERED_ASKS.has(decided.reasonCode);
 }
 
@@ -515,7 +515,6 @@ export async function gateMutatingEffect(params: {
     ...(network ? { ruleSubject: issueHostNetworkSubject({ url: actualUrl as string, ...(serverRedirect ? { serverRedirect: true as const } : {}) }) } : workerCommand ? { ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command: workerCommand, cwd: process.cwd() }, shellExecution: { runsSandboxed: false } } : {}),
     ...(remembered === "deny-always" ? { admissionDenial: { code: "effect-denied", reason: "The user denied this exact effect." } } : {}),
   });
-  const checkEffect = (): PermissionCheckResult => manager.checkDetailed(effectToolName, "plugin", category, undefined, effectContext());
   const initialEffect = () => manager.checkDetailed(effectToolName, "plugin", category, undefined, effectContext(), { signal: abortSignal });
   // The paths, their policy and the own-storage root are one judgment; its seal holds them up to the effect.
   const judged = windows ? withLocalityDecision(() => {
@@ -534,6 +533,9 @@ export async function gateMutatingEffect(params: {
   };
   const initial = judged?.permission ?? initialEffect();
   let permission = "pending" in initial ? await initial.pending : initial;
+  const original = permission;
+  const checkEffect = (): PermissionCheckResult =>
+    manager.checkDetailed(effectToolName, "plugin", category, undefined, effectContext(), { recheck: original });
   if ("pending" in initial) {
     abortSignal?.throwIfAborted();
     withLocalityDecision(assertTargets);
@@ -543,7 +545,7 @@ export async function gateMutatingEffect(params: {
     const storageRead = params.effect === "read" && pathReadEffectPaths.has(params.methodPath);
     const ownStorageWrite = params.effect === "write" && isOwnStorageMethod(params.methodPath);
     return permission.decision === "deny" ? permission.reason
-      : permission.decision !== "allow" && (storageRead || !cardAnswersAsk(permission, ownStorageWrite)) ? "needs an approval that work outside a tool call cannot ask for"
+      : permission.decision !== "allow" && (storageRead || !cardAnswersAsk(manager, permission, ownStorageWrite)) ? "needs an approval that work outside a tool call cannot ask for"
         : ownStorageWrite ? insideOwnStorage(paths, ownStorageRoot()) ? undefined : "outside the plugin's own storage"
           : !storageRead && await params.standaloneScope?.(params.methodPath, params.target) !== true
             ? "outside the background effects the user allowed for this plugin" : undefined;
@@ -558,7 +560,7 @@ export async function gateMutatingEffect(params: {
   // The person allowed these effects with the extension; starting a conversation leads to a model turn and keeps its own question.
   // Its own settings pass too: the host writes only this extension's record there and refuses secret fields.
   if (ctx.ownExtensionPage && !headless && permission.decision === "ask" && params.methodPath !== "triggerConversation"
-    && (params.methodPath === "config.set" ? cardAnswersAsk(permission, false) : await backgroundDenial() === undefined)) {
+    && (params.methodPath === "config.set" ? cardAnswersAsk(manager, permission, false) : await backgroundDenial() === undefined)) {
     abortSignal?.throwIfAborted();
     assertTargets();
     return;

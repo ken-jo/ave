@@ -646,7 +646,12 @@ mod tests {
 }
 
 pub(super) fn digest(input: &mut std::fs::File) -> Result<String> {
-    let bytes = crate::directory::hash_config_source(input).map_err(io_error)?;
+    Ok(digest_base64(
+        crate::directory::hash_config_source(input).map_err(io_error)?,
+    ))
+}
+
+pub(super) fn digest_base64(bytes: [u8; 32]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::with_capacity(44);
     for part in bytes.chunks(3) {
@@ -666,7 +671,7 @@ pub(super) fn digest(input: &mut std::fs::File) -> Result<String> {
             '='
         });
     }
-    Ok(text)
+    text
 }
 
 fn timestamp() -> Result<String> {

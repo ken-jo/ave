@@ -1,6 +1,6 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
-import { bindWindowsJournal, bindWindowsSessionWrite } from "../shared/ave-home-configuration-access.js";
+import { bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionWrite } from "../shared/ave-home-configuration-access.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -10,9 +10,9 @@ import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
 import type { SessionSearchUnanswered } from "../shared/session-search.js";
 import { parseStrictJsonText } from "../shared/strict-json.js";
-import { turnInflightPath, writeTurnInflightRecord, type TurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
+import { encodeAppendRows, type AppendOptions, type AppendedTranscriptState, turnInflightPath, writeTurnInflightRecord, type TurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
 import {
-  SessionRepository, liveTurnJournals, statPathIfPresent,
+  SessionRepository, liveTurnJournals, statPathIfPresent, versionOf,
   normalizeSessionKind, normalizeSessionMetadata, sessionMetadataInProject, MAX_PROJECT_ROOT_CHARS,
   type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
 } from "./session-repository.js";
@@ -152,13 +152,32 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.withSearchSourceWrite(sessionId, write, mode, messages);
   }
 
-  protected override async appendSessionProgressLocked(
+  protected override async appendTranscriptRows(
+    sessionId: string, path: string, records: unknown[], expected: string | undefined, options: AppendOptions,
+  ): Promise<AppendedTranscriptState | undefined> {
+    const append = bindWindowsSessionAppend(this.aveDir, sessionId, path, () => this.assertSessionWritable(sessionId));
+    if (!append) return super.appendTranscriptRows(sessionId, path, records, expected, options);
+    const body = encodeAppendRows(records);
+    if (Buffer.byteLength(body) > 32 * 1024 * 1024) return;
+    const receipt = await append(body, before => versionOf(before) === expected);
+    try {
+      options.observe?.({ ...receipt, firstMessage: records[0], idValidationMs: options.idValidationMs ?? 0 });
+    } catch {
+      // A derived index can lose continuity evidence, never the durable append.
+    }
+    const { size, mtimeNs } = receipt.after;
+    const mtimeMs = Number(mtimeNs / 1_000_000n) + Number(mtimeNs % 1_000_000n) / 1_000_000;
+    return { size: Number(size), mtimeMs, version: versionOf(receipt.after) };
+  }
+
+  protected override appendSessionProgressLocked(
     sessionId: string,
     targetPath: string,
     ids: string[],
     rows: unknown[],
-  ): Promise<void> {
-    await this.withSearchSourceWrite(sessionId, () => super.appendSessionProgressLocked(sessionId, targetPath, ids, rows));
+    messages: unknown[],
+  ): Promise<"appended" | "rewritten"> {
+    return this.withSearchSourceWrite(sessionId, () => super.appendSessionProgressLocked(sessionId, targetPath, ids, rows, messages));
   }
 
   protected override rewriteSessionProgressLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {

@@ -152,25 +152,63 @@ impl Creation {
         message: &'static str,
     ) -> Result<Option<Handle>> {
         let descriptor = if boundary { &self.private } else { &self.owner };
+        Self::open(options, parent, leaf, descriptor, false, message)
+    }
+
+    pub fn private_stage(
+        &self,
+        parent: &Handle,
+        leaf: &[u16],
+        write_through: bool,
+        message: &'static str,
+    ) -> Result<Handle> {
+        let options = HomeOpen {
+            access: READ_ONLY | WRITE_DATA | DELETE,
+            share: 0,
+            disposition: CREATE,
+            directory: false,
+            no_reparse: true,
+        };
+        Self::open(
+            &options,
+            parent,
+            leaf,
+            &self.private,
+            write_through,
+            message,
+        )?
+        .ok_or_else(|| message.into())
+    }
+
+    fn open(
+        options: &HomeOpen,
+        parent: &Handle,
+        leaf: &[u16],
+        descriptor: &HomeSecurityDescriptor,
+        write_through: bool,
+        message: &'static str,
+    ) -> Result<Option<Handle>> {
         // Creation descriptors are validated and aligned by the serializer.
-        unsafe { options.relative(parent, leaf, descriptor.as_ptr()) }.map_err(|status| {
-            let mut error = Error::nt(message)(status);
-            match status as u32 {
-                0xc0000033 => error.message = "Directory leaf is invalid",
-                0xc000050b => {
-                    error.message = "Directory is a link or junction";
-                    error.category = Category::Reparse;
+        unsafe { options.relative(parent, leaf, descriptor.as_ptr(), write_through) }.map_err(
+            |status| {
+                let mut error = Error::nt(message)(status);
+                match status as u32 {
+                    0xc0000033 => error.message = "Directory leaf is invalid",
+                    0xc000050b => {
+                        error.message = "Directory is a link or junction";
+                        error.category = Category::Reparse;
+                    }
+                    0xc0000103 => error.message = "Path is not a directory",
+                    code if code >> 16 == 0xc007 => {
+                        return Error::system(
+                            "Directory attributes could not be read on the permission handle",
+                        )(code & 0xffff);
+                    }
+                    _ => {}
                 }
-                0xc0000103 => error.message = "Path is not a directory",
-                code if code >> 16 == 0xc007 => {
-                    return Error::system(
-                        "Directory attributes could not be read on the permission handle",
-                    )(code & 0xffff);
-                }
-                _ => {}
-            }
-            error
-        })
+                error
+            },
+        )
     }
 }
 

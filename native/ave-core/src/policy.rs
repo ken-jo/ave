@@ -2,7 +2,7 @@
 //! reviewer prose stay in the host. This endpoint cannot execute a tool.
 use serde::Deserialize;
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 enum Surface {
     None,
@@ -10,14 +10,14 @@ enum Surface {
     Allow,
     Auto,
 }
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 enum Floor {
     None,
     SandboxUnavailable,
     Other,
 }
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Risk {
     Low,
@@ -25,14 +25,14 @@ enum Risk {
     High,
     Unknown,
 }
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Strict,
     Auto,
     Allow,
 }
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 enum Kind {
     Read,
@@ -45,9 +45,11 @@ enum Kind {
 }
 
 // All observations are mandatory. An omitted negative fact is not evidence.
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Evidence {
+    #[serde(default)]
+    projections: bool,
     kind: Kind,
     mode: Mode,
     surface: Surface,
@@ -480,18 +482,76 @@ pub(crate) fn decide(evidence: &str) -> Option<String> {
         return None;
     }
     let facts: Evidence = serde_json::from_str(evidence).ok()?;
-    let code = facts.verdict();
-    Some(if facts.needs_checkpoint(code) {
-        format!("checkpoint-{code}")
+    if !facts.projections {
+        return Some(facts.code());
+    }
+    // Ordered projections let synchronous effect boundaries use this one
+    // transaction. None grants authority; the host still verifies the exact
+    // request and the user's current grant immediately before use.
+    let remembered = Evidence {
+        remembered: true,
+        ..facts
+    };
+    let manual = Evidence {
+        manual: true,
+        ..facts
+    };
+    // The scheduled envelope never permits an unfloored projection, even
+    // when the host asks about its own extension storage.
+    let ordinary_effect = if facts.unattended {
+        facts
     } else {
-        code.into()
-    })
+        Evidence {
+            mode: if facts.mode == Mode::Auto {
+                Mode::Strict
+            } else {
+                facts.mode
+            },
+            floor: Floor::None,
+            eligible: false,
+            ..facts
+        }
+    };
+    let attended = Evidence {
+        headless: false,
+        ..facts
+    };
+    Some(
+        [facts, remembered, manual, ordinary_effect, attended]
+            .map(|e| e.code())
+            .join(","),
+    )
+}
+
+impl Evidence {
+    fn code(&self) -> String {
+        let code = self.verdict();
+        if self.needs_checkpoint(code) {
+            format!("checkpoint-{code}")
+        } else {
+            code.into()
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     const VALID: &str = r#"{"admissionDenied":false,"headless":false,"paused":false,"reviewed":true,"success":true,"breakerOpen":false,"rationaleAvailable":false,"external":false,"mcp":false,"readHint":false,"ownPage":false,"unattended":false,"isolation":false,"insideEnvelope":false,"nativeShell":false,"networkConnection":false,"writePath":false,"deny":false,"ask":false,"allow":false,"remembered":false,"floorSession":false,"exactRule":false,"gitRule":false,"savedHost":false,"askGranted":false,"analysis":false,"analysisText":false,"exfiltration":false,"secret":false,"manual":false,"agentBrowser":false,"routine":false,"eligible":false,"competing":false,"terminal":false,"headlessGit":false,"projectRead":false,"conversation":false,"insideProject":false,"checkpoint":false,"intent":false,"edit":false,"target":false,"grant":false,"sandbox":false,"readOnly":false,"unproven":false,"destructive":false,"escalated":false,"ordinaryHost":false,"verified":false,"blocked":false,"execution":false,"git":false,"mode":"auto","kind":"network","surface":"none","floor":"none","risk":"medium"}"#;
+    #[test]
+    fn projections_are_explicit_and_preserve_denials() {
+        let request = VALID.replace('{', "{\"projections\":true,");
+        assert_eq!(
+            decide(&request).as_deref(),
+            Some("reviewer-allow,remembered-approval,manual-rerun,network-approval,reviewer-allow")
+        );
+        let blocked = request.replace("\"deny\":false", "\"deny\":true");
+        assert_eq!(
+            decide(&blocked).as_deref(),
+            Some("rule-deny,rule-deny,rule-deny,rule-deny,rule-deny")
+        );
+    }
+
     #[test]
     fn requires_complete_evidence() {
         assert_eq!(decide(VALID).as_deref(), Some("reviewer-allow"));

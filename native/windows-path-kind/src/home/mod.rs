@@ -1,4 +1,5 @@
 mod admission;
+pub(crate) mod append;
 pub(crate) mod boot;
 mod boundary;
 pub(crate) mod configuration;

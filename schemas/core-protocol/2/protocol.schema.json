@@ -2595,6 +2595,7 @@
                   "operation": {
                     "enum": [
                       "prepare",
+                      "prepareUpload",
                       "migrate",
                       "recover",
                       "transcriptPart",
@@ -2681,7 +2682,8 @@
                   "status": {
                     "enum": [
                       "migrated",
-                      "recovered"
+                      "recovered",
+                      "C"
                     ],
                     "type": "string"
                   },

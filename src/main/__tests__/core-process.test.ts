@@ -7,7 +7,7 @@ import { CoreProcess } from "../core-process.js";
 import { WindowsQueryCore } from "../windows-paths/query-core.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
-function fixture(windowsQuery = false, profile = false) {
+function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow") {
   const children: {
     owner: PassThrough;
     stdout: PassThrough;
@@ -42,7 +42,7 @@ function fixture(windowsQuery = false, profile = false) {
       } else if (method === "core/windowsProfile") {
         send({ id, result: { status: params.operation === "reserve" ? "reserved" : "held" } });
       } else if (method === "core/windowsPolicy") {
-        send({ id, result: { decision: "reviewer-allow" } });
+        send({ id, result: { decision: policyReply } });
       } else if (method === "core/shutdown") {
         send({ id, result: { receipt: { stopped: true } } });
         queueMicrotask(() => exit(0));
@@ -62,7 +62,9 @@ describe("private core lifetime", () => {
     await core.windowsProfile(1, "reserve");
     await core.windowsProfile(1, "confirm");
     await expect(core.windowsPolicy(1, "{}")).resolves.toBe("reviewer-allow");
-    await expect(core.windowsPolicy(1, "a".repeat(2048))).resolves.toBe("reviewer-allow");
+    await expect(core.windowsPolicy(1, "{}".padEnd(2048))).resolves.toBe("reviewer-allow");
+    await expect(core.windowsPolicy(1, "{")).rejects.toThrow("Invalid policy request");
+    await expect(core.windowsPolicy(1, '{"projections":1}')).rejects.toThrow("Invalid policy projections");
     await expect(core.windowsPolicy(1, "a".repeat(2049))).rejects.toThrow("Invalid policy evidence");
     await expect(core.windowsPolicy(1, "한".repeat(683))).rejects.toThrow("Invalid policy evidence");
     children[0].exit(1);
@@ -70,6 +72,24 @@ describe("private core lifetime", () => {
     expect(core.state).toBe("failed");
     expect(children).toHaveLength(1);
     await expect(core.windowsPolicy(1, "{}")).rejects.toThrow("Policy owner changed");
+    await core.shutdown();
+  });
+
+  it.each([
+    [false, "allow,allow,allow,allow,allow", false],
+    [true, "allow", false],
+    [true, "allow,allow,allow,allow,allow,allow", false],
+    [true, "allow,allow,allow,,allow", false],
+    [true, `allow,allow,allow,allow,${"a".repeat(65)}`, false],
+    [true, "review-required,remembered-approval,manual-rerun,network-approval,review-required", true],
+  ] as const)("checks projection count and grammar (%s, %s)", async (projections, reply, accepted) => {
+    const { core } = fixture(true, true, reply);
+    await core.start();
+    await core.windowsProfile(1, "reserve");
+    await core.windowsProfile(1, "confirm");
+    const decision = core.windowsPolicy(1, JSON.stringify({ projections }));
+    if (accepted) await expect(decision).resolves.toBe(reply);
+    else await expect(decision).rejects.toThrow();
     await core.shutdown();
   });
 

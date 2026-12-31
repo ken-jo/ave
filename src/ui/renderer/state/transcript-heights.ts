@@ -1,3 +1,5 @@
+import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
+
 const ESTIMATE = 300;
 const CANVAS = 4_000_000;
 const LIMIT = 8192;
@@ -26,6 +28,33 @@ export class TranscriptHeights {
 
   has(index: number) {
     return this.corrections.has(index);
+  }
+
+  // Paging can renumber every row without changing the mounted turns.
+  // Carry measurements only for the exact surviving immutable slices. A
+  // replay or a changed neighbour must get a fresh layout estimate.
+  movePage(previous: readonly TranscriptTurn[], next: readonly TranscriptTurn[]) {
+    const measured = new Map<TranscriptTurn["entries"], { from: number; height: number }>();
+    for (const [i, delta] of this.corrections) {
+      const turn = previous[i];
+      if (turn && i < previous.length - 1) measured.set(turn.entries, { from: i, height: ESTIMATE + delta });
+    }
+    this.corrections.clear();
+    this.sums.fill(0);
+    this.resize(next.length);
+    for (let i = 0; i < next.length - 1 && measured.size; i++) {
+      const turn = next[i];
+      const old = measured.get(turn.entries);
+      if (!old) continue;
+      const { from, height } = old;
+      const prior = previous[from];
+      measured.delete(turn.entries);
+      if (prior.identity === turn.identity && prior.messageKey === turn.messageKey
+        && prior.followsAnswer === turn.followsAnswer && prior.active === turn.active
+        && previous[from + 1].entries === next[i + 1].entries) {
+        this.measure(i, height);
+      }
+    }
   }
 
   forget(index: number) {
