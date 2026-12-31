@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import type { FeatureNamespaceHandle } from "../main/storage/feature-namespace.js";
 import type { A2AMessage } from "../shared/a2a.js";
 import { hasNonWhitespaceControlChars } from "../shared/display-safe-text.js";
@@ -305,7 +306,7 @@ function normalizeMailbox(raw: unknown): {
 
 export class A2AAgentMessageMailbox {
   private statePromise: Promise<LoadedMailbox> | null = null;
-  private mutationTail: Promise<void> = Promise.resolve();
+  private readonly mutations = createSerialQueue();
   private diagnosticsReported = false;
 
   constructor(private readonly namespace: FeatureNamespaceHandle) {}
@@ -342,7 +343,7 @@ export class A2AAgentMessageMailbox {
   private mutate<T>(
     operation: (state: PersistedA2AAgentMailbox) => Promise<{ value: T; changed: boolean }>,
   ): Promise<T> {
-    const run = this.mutationTail.then(async () => {
+    return this.mutations(async () => {
       const loaded = await this.load();
       if (loaded.cleanupFailed) throw new Error("agent-mailbox-cleanup-failed");
       // Counters change in place. Entries are cloned on arrival and delivery,
@@ -359,8 +360,6 @@ export class A2AAgentMessageMailbox {
       }
       return value;
     });
-    this.mutationTail = run.then(() => undefined, () => undefined);
-    return run;
   }
 
   allocateEnvelope(
@@ -484,7 +483,7 @@ export class A2AAgentMessageMailbox {
   }
 
   async peekWithDiagnostics(recipientChildSessionId: string): Promise<A2AAgentMailboxPeekResult> {
-    await this.mutationTail;
+    await this.mutations.flush();
     const loaded = await this.load();
     const diagnostics = loaded.cleanupFailed || this.diagnosticsReported
       ? []

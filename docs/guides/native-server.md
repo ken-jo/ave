@@ -169,6 +169,14 @@ The streaming form remains an owner-detail diagnostic timeline and can contain
 earlier user, assistant, and tool-input events. Use `--exec-output=json` when a
 consumer needs only the final result.
 
+For a new command session, `--exec-compact-tools` shortens selected builtin
+descriptions and parameter help. It asks the model to start work directly
+and use the session checklist only when the user explicitly requests tracking.
+The model can still call the tool. The option keeps tool names, order, input constraints
+and approval checks. This changes the initial request prefix. The choice stays
+with the live session, including when retained with `--exec-keep-alive`. It does
+not change saved settings. Without the flag, the usual descriptions are unchanged.
+
 `--exec-operator-attestation=<absolute-path>` asks the Linux native host to
 verify launcher-owned isolation evidence before host services, model traffic,
 or installed plugins start. The flag requires `--exec`, cannot share a launch

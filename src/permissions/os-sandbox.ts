@@ -25,7 +25,8 @@ import { type AveHomeBoundarySnapshot, currentAveHomeBoundarySnapshot, inAveHome
 import { EOL, homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
-import { admitWindowsReparse, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { verifyBootPins } from "./windows-boot-pins.js";
+import { admitWindowsReparse, pinWindowsBootPaths, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { isHomeAnchor, policyHomeAnchors } from "../shared/policy-home.js";
 import { aveHome, assertAveHomePrivacyForConfinement, getAveHomePrivacyFailure, isAveHomePrivacyApprovable, AVE_HOME_BOUNDARY_UNVERIFIED_ERROR_CODE } from "../shared/ave-home.js";
 import {
@@ -36,8 +37,9 @@ import { agentPluginDataRoot } from "../marketplace/content/agent-plugin-data.js
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE, checkSandboxStampTargets, testSandboxPrivateBase } from "../shared/ave-home-test-guard.js";
 import { expandLeadingTilde, leadingTildeHome } from "../shared/home-tilde.js";
 import { projectLocalWindowsFilesystemPath, relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
-import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, localFs, matcherMemo, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
-import { admitObligations, consumeObligations, type ObligationSource, POSIX_CRON_DENIES, posixOnlyDenyPaths, requireEnforceable, windowsObligationsApply } from "./admitted-obligation.js";
+import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, localFs, matcherMemo, rethrowLocalityFailure, withInspectedLocalRoute, withLocalityDecision } from "../shared/local-path-io.js";
+import { getWindowsPathFactsWorkerEntry } from "../shared/windows-boot-path-facts.js";
+import { admitObligations, prepareSandboxDenies, consumeObligations, type ObligationRequest, type ObligationSource, POSIX_CRON_DENIES, posixOnlyDenyPaths, requireEnforceable, windowsObligationsApply } from "./admitted-obligation.js";
 import { compileGlobMatcher } from "../lib/glob-matcher.js";
 import { llmRouteBaseUrls } from "../shared/llm-vendor-defaults.js";
 import type { WindowsDependencyWorker } from "./sealed-dependency-worker.js";
@@ -857,21 +859,61 @@ function aveHomeProfileChildren(): ReadonlyMap<string, readonly string[]> {
   });
 }
 
+function profileListing(root: string) {
+  let names: string[] | undefined;
+  try {
+    // A configured home is listed only once its route is proven local.
+    names = localFs.readdir(admitLocalRoute(root).verdict);
+  } catch (error) {
+    assertLocalityDecisionUsable();
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new AveHomeBoundaryUnverifiedError("unlisted", root, `${root} cannot be enumerated (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`, { cause: error });
+    }
+  }
+  const candidates = (names ?? []).filter((name) => !isAveHomeReadReallowed([caseFoldForMatch(name)]));
+  return { names, candidates, paths: [root, ...candidates.map(name => join(root, name))] };
+}
+
+type ProfileInspection = { names?: readonly string[]; facts: ReadonlyMap<string, WindowsPathFacts> };
+
+/** Pin asynchronously for startup. Only expectations cross turns, never a projected permission. */
+export async function prepareProfileChildren(signal?: AbortSignal): Promise<<T>(compose: () => T) => T> {
+  signal?.throwIfAborted();
+  const prepared = new Map<string, ProfileInspection>();
+  for (const root of aveHomeReadBoundaryRoots().filter(isWindowsProfileChild)) {
+    const { names, paths } = await withInspectedLocalRoute(root, () => profileListing(root));
+    signal?.throwIfAborted();
+    try {
+      const facts = await pinWindowsBootPaths(paths, { signal });
+      const inventory = new Map<string, WindowsPathFacts>();
+      paths.forEach((path, i) => {
+        const row = facts[i];
+        if (row) inventory.set(path, row);
+      });
+      prepared.set(root, { names, facts: inventory });
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new AveHomeBoundaryUnverifiedError("unlisted", root, `path facts are unavailable for ${paths.length} entries`, { cause: error });
+    }
+  }
+  return compose => withLocalityDecision(() => {
+    signal?.throwIfAborted();
+    const scope = matcherMemo<ReadonlyMap<string, ProfileInspection>>(prepareProfileChildren);
+    const previous = scope.get("startup");
+    scope.set("startup", prepared);
+    try { return compose(); }
+    finally {
+      if (previous) scope.set("startup", previous);
+      else scope.delete("startup");
+    }
+  });
+}
+
 function projectAveHomeProfileChildren(roots: readonly string[]): ReadonlyMap<string, readonly string[]> {
   const children = new Map<string, string[]>();
   for (const root of roots) {
-    let names: string[] | undefined;
-    try {
-      // A configured home is listed and pinned only once its route is proven local; any other spelling is unlisted.
-      names = withLocalityDecision(() => localFs.readdir(admitLocalRoute(root).verdict));
-    } catch (error) {
-      assertLocalityDecisionUsable();
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw new AveHomeBoundaryUnverifiedError("unlisted", root, `${root} cannot be enumerated (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`, { cause: error });
-      }
-    }
-    const candidates = (names ?? []).filter((name) => !isAveHomeReadReallowed([caseFoldForMatch(name)]));
-    const [home, ...entries] = pinBoundaryFacts(root, [root, ...candidates.map((name) => join(root, name))]);
+    const { names, candidates, paths } = profileListing(root);
+    const [home, ...entries] = pinBoundaryFacts(root, paths, names);
     if (home === undefined) throw new AveHomeBoundaryUnverifiedError("unlisted", root, `${root} has no pinned path facts`);
     admitBoundaryEntry(home, root, root);
     if (home.exists === false && names === undefined) {
@@ -897,8 +939,13 @@ function admitBoundaryEntry(facts: WindowsPathFacts, home: string, path: string)
   if (admitWindowsReparse(facts) !== true) throw new AveHomeBoundaryUnverifiedError("link", home, `${path} is, or lies beneath, a link or reparse point`);
 }
 
-function pinBoundaryFacts(home: string, paths: readonly string[]): readonly WindowsPathFacts[] {
+function pinBoundaryFacts(home: string, paths: readonly string[], names?: readonly string[]): readonly WindowsPathFacts[] {
   try {
+    const prior = matcherMemo<ReadonlyMap<string, ProfileInspection>>(prepareProfileChildren).get("startup")?.get(home);
+    if (prior && prior.names?.length === names?.length && !prior.names?.some((name, i) => name !== names?.[i])) {
+      const current = verifyBootPins(paths, prior.facts);
+      if (current.size === paths.length) return [...current.values()];
+    }
     return pinWindowsPaths(paths);
   } catch (error) {
     throw new AveHomeBoundaryUnverifiedError("unlisted", home, `path facts are unavailable for ${paths.length} entries`, { cause: error });
@@ -1493,6 +1540,50 @@ function expandedWindowsDenyGrants(
 }
 
 // Stamping changes parent DACLs; never stamp the profile root for a disjoint read deny.
+function sandboxDenyRequest<T extends FilesystemPathEntry>(
+  entries: readonly T[],
+  grants: readonly FilesystemPathEntry[],
+  writeGrants: readonly FilesystemPathEntry[],
+  kind: "read" | "write",
+  sources?: { user?: readonly FilesystemPathEntry[] | undefined; product?: readonly FilesystemPathEntry[] | undefined },
+): ObligationRequest {
+  const user = new Set(sources?.user?.map(filesystemDenyEntryKey));
+  const product = new Set(sources?.product?.map(filesystemDenyEntryKey));
+  const sourceOf = (entry: T): ObligationSource => {
+    const key = filesystemDenyEntryKey(entry);
+    return user.has(key) ? "settings" : product.has(key) ? "per-command" : "floor";
+  };
+  const spelling = (entry: FilesystemPathEntry) => typeof entry === "string" ? entry : { path: entry.path, literal: true as const };
+  const denyRows = entries.map(entry => {
+    const source = sourceOf(entry);
+    const raw = spelling(entry);
+    const absoluteFloor = source === "floor" && typeof raw === "string" && /^[a-z]:[\\/]/i.test(raw) && !/[*?]/u.test(raw);
+    return {
+      spelling: absoluteFloor ? { path: raw, literal: true as const } : raw,
+      polarity: { effect: "deny" as const, access: kind },
+      source,
+    };
+  });
+  let home: string | undefined;
+  try { home = homedir(); } catch { /* No profile root to withhold. */ }
+  // A pattern's base is never widened over a grant, so patterns bring the grants along; an unproven grant
+  // is not refused here.
+  const patterned = denyRows.some(({ spelling }) => typeof spelling === "string" && /[*?[\]]/u.test(spelling));
+  const grantRows = patterned
+    ? [...new Map((kind === "read" ? grants : writeGrants).map(entry => [(typeof entry === "string" ? entry : entry.path).toLowerCase(), entry])).values()]
+    : [];
+  return {
+    purpose: "sandbox-config", principal: "os-sandbox",
+    unstampableRoots: home === undefined ? [] : [home],
+    rows: [
+      ...grantRows.map(entry => ({
+        spelling: spelling(entry), polarity: { effect: "allow" as const, access: kind }, source: "settings" as const,
+      })),
+      ...denyRows,
+    ],
+  };
+}
+
 function windowsDenyTargets<T extends FilesystemPathEntry>(
   watches: SandboxWatchPublication[],
   entries: readonly T[],
@@ -1512,41 +1603,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
   const retainedByOrigin = new Set<string>();
   if (windowsObligationsApply()) {
     admissions = new Map();
-    const user = new Set(sources?.user?.map(filesystemDenyEntryKey));
-    const product = new Set(sources?.product?.map(filesystemDenyEntryKey));
-    const sourceOf = (entry: T): ObligationSource => {
-      const key = filesystemDenyEntryKey(entry);
-      return user.has(key) ? "settings" : product.has(key) ? "per-command" : "floor";
-    };
-    const spelling = (entry: FilesystemPathEntry) => typeof entry === "string" ? entry : { path: entry.path, literal: true as const };
-    const denyRows = entries.map(entry => {
-      const source = sourceOf(entry);
-      const raw = spelling(entry);
-      const absoluteFloor = source === "floor" && typeof raw === "string" && /^[a-z]:[\\/]/i.test(raw) && !/[*?]/u.test(raw);
-      return {
-        spelling: absoluteFloor ? { path: raw, literal: true as const } : raw,
-        polarity: { effect: "deny" as const, access: kind },
-        source,
-      };
-    });
-    let home: string | undefined;
-    try { home = homedir(); } catch { /* No profile root to withhold. */ }
-    // A pattern's base is never widened over a grant, so patterns bring the grants along; an unproven grant
-    // is not refused here.
-    const patterned = denyRows.some(({ spelling }) => typeof spelling === "string" && /[*?[\]]/u.test(spelling));
-    const grantRows = patterned
-      ? [...new Map((kind === "read" ? grants : writeGrants).map(entry => [(typeof entry === "string" ? entry : entry.path).toLowerCase(), entry])).values()]
-      : [];
-    const set = admitObligations({
-      purpose: "sandbox-config", principal: "os-sandbox",
-      unstampableRoots: home === undefined ? [] : [home],
-      rows: [
-        ...grantRows.map(entry => ({
-          spelling: spelling(entry), polarity: { effect: "allow" as const, access: kind }, source: "settings" as const,
-        })),
-        ...denyRows,
-      ],
-    });
+    const set = admitObligations(sandboxDenyRequest(entries, grants, writeGrants, kind, sources));
     requireEnforceable(set);
     const inputBySpelling = new Map(entries.map(entry => [typeof entry === "string" ? entry : entry.path, entry]));
     const collapsed = new Map<string, { entry: T; priority: number }>();
@@ -1923,8 +1980,12 @@ interface SandboxWatchPublication {
 export function buildSandboxConfig(
   trustedSettings: TrustedSandboxSettings,
 ): SandboxRuntimeConfig {
+  return inAveHomeBoundarySnapshot(undefined, () => withLocalityDecision(() => sandboxPolicy(trustedSettings).commit()));
+}
+
+function sandboxPolicy(trustedSettings: TrustedSandboxSettings) {
   const watches: SandboxWatchPublication[] = [];
-  const config = withLocalityDecision(() => {
+  return withLocalityDecision(() => {
     assertWindowsPolicyBudget(trustedSettings, true);
     trustedSettings = admitFilesystemPolicy(trustedSettings);
     const network = withTailnetPortDenies({
@@ -2010,57 +2071,77 @@ export function buildSandboxConfig(
       extensionManifests: [],
       launchGrants: [],
     }));
-    const filesystem: FilesystemConfig = {
-      denyRead: windowsDenyTargets(
-        watches,
-        sandboxReadDenyPaths(lists.denyRead, [...appOwnedSandboxReallowableRoots(), ...aveHomeReadBoundaryRoots()]),
-        trustedSettings.userDataDir,
-        windowsGrants,
-        windowsWriteGrants,
-        "read",
-        { user: aclDenyRead },
-        requiredWriteKeys,
-      ),
-      allowWrite: lists.allowWrite,
-      denyWrite: windowsDenyTargets(watches, lists.denyWrite, trustedSettings.userDataDir, windowsGrants, windowsWriteGrants, "write",
-        { user: trustedSettings.denyWrite }, requiredWriteKeys),
-      // An absent read list keeps the package's own default; an empty one grants nothing.
-      ...(allowRead !== undefined ? { allowRead: lists.allowRead } : {}),
-    };
+    const readDenies = sandboxReadDenyPaths(lists.denyRead, [...appOwnedSandboxReallowableRoots(), ...aveHomeReadBoundaryRoots()]);
+    function requests() {
+      const posix = posixOnlyDenyPaths();
+      const local = (entry: FilesystemPathEntry) => typeof entry !== "string" || !posix.has(entry);
+      return [
+        sandboxDenyRequest(readDenies.filter(local), windowsGrants, windowsWriteGrants, "read", { user: aclDenyRead }),
+        sandboxDenyRequest(lists.denyWrite.filter(local), windowsGrants, windowsWriteGrants, "write", { user: trustedSettings.denyWrite }),
+      ];
+    }
+    function commit() {
+      const filesystem: FilesystemConfig = {
+        denyRead: windowsDenyTargets(
+          watches,
+          readDenies,
+          trustedSettings.userDataDir,
+          windowsGrants,
+          windowsWriteGrants,
+          "read",
+          { user: aclDenyRead },
+          requiredWriteKeys,
+        ),
+        allowWrite: lists.allowWrite,
+        denyWrite: windowsDenyTargets(watches, lists.denyWrite, trustedSettings.userDataDir, windowsGrants, windowsWriteGrants, "write",
+          { user: trustedSettings.denyWrite }, requiredWriteKeys),
+        // An absent read list keeps the package's own default; an empty one grants nothing.
+        ...(allowRead !== undefined ? { allowRead: lists.allowRead } : {}),
+      };
 
-    // Windows-only: pin the egress proxy bind range so it matches the WFP permit (the install flow permits the SAME range — see DEFAULT_WINDOWS_PROXY_PORT_RANGE). Always emitted on win32 (default range when not supplied) so the runtime config and the WFP rule never desync. Inert on mac/linux — the sandbox runtime ignores the `windows` section off Windows, but we only emit it on win32 to keep the config minimal and the non-Windows config shape unchanged. Part 6 of the carried sandbox-runtime patch reads `externalConfinement`; the package's own WindowsConfig type does not declare it.
-    const windows: (WindowsConfig & { externalConfinement?: "embedder" }) | undefined =
-      process.platform === "win32"
-        ? {
-            ...(windowsObligationsApply() ? { admittedEntriesOnly: true } : {}),
-            ...(trustedSettings.windows?.externalConfinement === true
-              ? { externalConfinement: "embedder" as const }
-              : {}),
-            proxyPortRange: [
-              ...(trustedSettings.windows?.proxyPortRange ??
-                DEFAULT_WINDOWS_PROXY_PORT_RANGE),
-            ] as [number, number],
-          }
-        : undefined;
-    const config: SandboxRuntimeConfig = {
-      network,
-      filesystem: finishFilesystemPolicy(filesystem, trustedSettings, trustedSettings.denyWrite ?? [], hasConfiguredDenies(trustedSettings)) as FilesystemConfig,
-      ...(windows !== undefined ? { windows } : {}),
-      // TRUSTED-ONLY weakening flags (see TrustedSandboxSettings trust-boundary note). Only set when explicitly supplied by trusted settings.
-      ...(trustedSettings.weakening?.allowAppleEvents !== undefined
-        ? { allowAppleEvents: trustedSettings.weakening.allowAppleEvents }
-        : {}),
-      ...(trustedSettings.weakening?.enableWeakerNetworkIsolation !== undefined
-        ? {
-            enableWeakerNetworkIsolation:
-              trustedSettings.weakening.enableWeakerNetworkIsolation,
-          }
-        : {}),
-    };
-    return config;
+      // Windows-only: pin the egress proxy bind range so it matches the WFP permit (the install flow permits the SAME range — see DEFAULT_WINDOWS_PROXY_PORT_RANGE). Always emitted on win32 (default range when not supplied) so the runtime config and the WFP rule never desync. Inert on mac/linux — the sandbox runtime ignores the `windows` section off Windows, but we only emit it on win32 to keep the config minimal and the non-Windows config shape unchanged. Part 6 of the carried sandbox-runtime patch reads `externalConfinement`; the package's own WindowsConfig type does not declare it.
+      const windows: (WindowsConfig & { externalConfinement?: "embedder" }) | undefined =
+        process.platform === "win32"
+          ? {
+              ...(windowsObligationsApply() ? { admittedEntriesOnly: true } : {}),
+              ...(trustedSettings.windows?.externalConfinement === true
+                ? { externalConfinement: "embedder" as const }
+                : {}),
+              proxyPortRange: [
+                ...(trustedSettings.windows?.proxyPortRange ??
+                  DEFAULT_WINDOWS_PROXY_PORT_RANGE),
+              ] as [number, number],
+            }
+          : undefined;
+      const config: SandboxRuntimeConfig = {
+        network,
+        filesystem: finishFilesystemPolicy(filesystem, trustedSettings, trustedSettings.denyWrite ?? [], hasConfiguredDenies(trustedSettings)) as FilesystemConfig,
+        ...(windows !== undefined ? { windows } : {}),
+        // TRUSTED-ONLY weakening flags (see TrustedSandboxSettings trust-boundary note). Only set when explicitly supplied by trusted settings.
+        ...(trustedSettings.weakening?.allowAppleEvents !== undefined
+          ? { allowAppleEvents: trustedSettings.weakening.allowAppleEvents }
+          : {}),
+        ...(trustedSettings.weakening?.enableWeakerNetworkIsolation !== undefined
+          ? {
+              enableWeakerNetworkIsolation:
+                trustedSettings.weakening.enableWeakerNetworkIsolation,
+            }
+          : {}),
+      };
+      for (const watch of watches) watch.publish();
+      return config;
+    }
+    return { requests, commit };
   });
-  for (const watch of watches) watch.publish();
-  return config;
+}
+
+// Only the native inventory crosses the await. Recompose with live routes and
+// settings, and publish watches in the final decision without yielding.
+async function prepareSandboxConfig(settings: TrustedSandboxSettings, signal?: AbortSignal) {
+  const profile = await prepareProfileChildren(signal);
+  const requests = inAveHomeBoundarySnapshot(undefined, () => profile(() => sandboxPolicy(settings).requests()));
+  const denies = await prepareSandboxDenies(requests, signal);
+  return () => inAveHomeBoundarySnapshot(undefined, () => profile(() => denies(() => buildSandboxConfig(settings))));
 }
 
 async function discardFailedSandboxInitialization(): Promise<void> {
@@ -2195,7 +2276,10 @@ async function initializeSandboxRuntime(
     // biome-ignore lint/correctness/useHookAtTopLevel: Establishes the host temp directory policy.
     useAppOwnedSandboxTempRoot();
     startupSignal?.throwIfAborted();
-    const config = buildSandboxConfig(trustedSettings);
+    const compose = getWindowsPathFactsWorkerEntry() && windowsObligationsApply()
+      ? await prepareSandboxConfig(trustedSettings, startupSignal) : () => buildSandboxConfig(trustedSettings);
+    startupSignal?.throwIfAborted();
+    const config = compose();
     assertNoLocalBinding(config);
     noteSandboxUnixSocketPolicy(config.network.allowAllUnixSockets === true);
     // Every contained Windows route gets its egress from the relay. Its allow list stays empty: each destination goes to the ask callback,

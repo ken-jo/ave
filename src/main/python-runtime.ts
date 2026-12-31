@@ -3,7 +3,6 @@ import { proxyDoorEnvironment } from "./proxy-door.js";
 import type { MainWindow } from "./main-window-host.js";
 // Prepare Python lazily when a plugin needs a non-ready runtime. Lockfiles must ship inside the installed plugin; never resolve through sibling source checkouts.
 
-import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
@@ -17,16 +16,27 @@ import type { PluginManifest } from "../plugins/types.js";
 import { resolveUvTarget, type ManagedPythonDownload, type UvTarget } from "../../scripts/uv-targets.mjs";
 import { AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome, assertAveHomeRuntimeBoundary } from "../shared/ave-home.js";
 import { proxyUrlFromPacEntry } from "../shared/pac-proxy.js";
-import {
-  assertManagedChildProcessAdmissionOpen,
-  trackManagedChildProcess,
-} from "./managed-child-processes.js";
+import { spawnManaged } from "./managed-child-processes.js";
 import { assertPackagedManagedPythonEvidence, resolveBundledUvBinaryPath } from "./uv-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { ManagedPythonUnverifiedError } from "../permissions/mxc-extension-errors.js";
 import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, type ManagedPythonBinding } from "../permissions/managed-python-worker.js";
 import { prepareManagedPythonBootstrap } from "../permissions/managed-python-bootstrap-publish.js";
 const log = createLogger("python-runtime");
+
+// Keep host secrets and ambient proxy variables out of both setup processes.
+// Only uv accepts the user's cache and hardlink overrides.
+const PYTHON_SETUP_KEYS = ["PATH", "HOME", "USERPROFILE", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "NODE_ENV"];
+const UV_SETUP_KEYS = [...PYTHON_SETUP_KEYS, "UV_CACHE_DIR", "UV_LINK_MODE"];
+
+function setupEnvironment(program: "uv" | "python"): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of program === "uv" ? UV_SETUP_KEYS : PYTHON_SETUP_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
 
 type BootstrapPhase =
   | "pending"
@@ -590,28 +600,7 @@ export class PythonRuntimeBootstrapper {
     const door = await proxyDoorEnvironment();
     const egressEnv = door ? { UV_SYSTEM_CERTS: "1", ...door } : await this.uvEgressEnv();
     return new Promise((resolve, reject) => {
-      // Whitelist-only env — only the uv subprocess needs PATH/HOME/locale. uv only needs PATH + HOME + locale + tmp dirs. Callers supply UV_PYTHON_INSTALL_DIR via extraEnv.
-      const allowedEnvKeys = new Set<string>([
-        "PATH",
-        "HOME",
-        "USERPROFILE",
-        "LANG",
-        "LC_ALL",
-        "TMPDIR",
-        "TEMP",
-        "TMP",
-        "SYSTEMROOT",
-        "NODE_ENV",
-        // Allow cache-location and hardlink-mode overrides for layouts that still cross volumes through junctions.
-        "UV_CACHE_DIR",
-        "UV_LINK_MODE",
-      ]);
-      const env: NodeJS.ProcessEnv = {};
-      for (const key of allowedEnvKeys) {
-        const value = process.env[key];
-        if (value !== undefined) env[key] = value;
-      }
-      // Derived from the OS, not inherited from this process: the allow-list above deliberately does NOT carry the ambient proxy variables.
+      const env = setupEnvironment("uv");
       Object.assign(env, egressEnv);
       Object.assign(env, extraEnv);
       // uv가 interactive prompt를 띄우지 않도록
@@ -621,21 +610,20 @@ export class PythonRuntimeBootstrapper {
         env.UV_CACHE_DIR = this.uvCacheDir();
       }
 
-      assertManagedChildProcessAdmissionOpen("python-runtime:uv");
-      const proc = spawn(uvBin, args, { windowsHide: true, env, stdio: ["ignore", "pipe", "pipe"] });
-      trackManagedChildProcess(proc, { label: "python-runtime:uv" });
+      const proc = spawnManaged(uvBin, args, { env, stdio: ["ignore", "pipe", "pipe"] },
+        { label: "python-runtime:uv", killProcessGroup: false });
 
       let stdout = "";
       let stderr = "";
       let stderrBytes = 0;
       let stderrChunks = 0;
 
-      proc.stdout.on("data", (chunk: Buffer) => {
+      proc.stdout?.on("data", (chunk: Buffer) => {
         const text = chunk.toString();
         stdout += text;
       });
 
-      proc.stderr.on("data", (chunk: Buffer) => {
+      proc.stderr?.on("data", (chunk: Buffer) => {
         const text = chunk.toString();
         stderr = appendTail(stderr, text, UV_STDERR_TAIL_LIMIT_CHARS);
         stderrBytes += chunk.byteLength;
@@ -677,34 +665,14 @@ export class PythonRuntimeBootstrapper {
   // Import verification is setup-only and runs before worker confinement; see runUv.
   private runPython(pythonBin: string, args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
-      // Whitelist-only env — same rationale as runUv(). Only OS-essential variables propagate into the verification subprocess so that no host secrets
-      // (OPENAI_API_KEY, AWS creds, …) are leaked.
-      const allowedEnvKeys = new Set<string>([
-        "PATH",
-        "HOME",
-        "USERPROFILE",
-        "LANG",
-        "LC_ALL",
-        "TMPDIR",
-        "TEMP",
-        "TMP",
-        "SYSTEMROOT",
-        "NODE_ENV",
-      ]);
-      const safeEnv: NodeJS.ProcessEnv = {};
-      for (const key of allowedEnvKeys) {
-        const value = process.env[key];
-        if (value !== undefined) safeEnv[key] = value;
-      }
-      assertManagedChildProcessAdmissionOpen("python-runtime:python");
-      const proc = spawn(pythonBin, args, { windowsHide: true, env: safeEnv, stdio: ["ignore", "pipe", "pipe"] });
-      trackManagedChildProcess(proc, { label: "python-runtime:python" });
+      const proc = spawnManaged(pythonBin, args, { env: setupEnvironment("python"), stdio: ["ignore", "pipe", "pipe"] },
+        { label: "python-runtime:python", killProcessGroup: false });
 
       let stdout = "";
       let stderr = "";
 
-      proc.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
-      proc.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+      proc.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+      proc.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
 
       proc.on("error", (err: NodeJS.ErrnoException) => {
         if (err.code === "ENOENT") {

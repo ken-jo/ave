@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as fileAccess from "../file-access-policy.js";
+import * as drives from "../../shared/windows-drive-locality.js";
 
 const { refuse } = vi.hoisted(() => ({ refuse: new Map<string, { op: "readdir" | "stat"; code: string }>() }));
 const calls = vi.hoisted(() => ({ readdir: 0, stat: 0, onReaddir: undefined as (() => void | Promise<void>) | undefined }));
@@ -185,6 +186,87 @@ describe("collectFiles skip path", () => {
     );
     expect(result.isError).toBe(true);
     expect(result.output).toContain("Target identity changed");
+  });
+});
+
+describe.runIf(process.platform === "win32")("Windows listing batches", () => {
+  const tools = [
+    ["list_files", (now?: () => number) => new ListFilesTool(now), { depth: 1 }],
+    ["glob_files", (now?: () => number) => new GlobFilesTool(now), { pattern: "*.ts" }],
+  ] as const;
+  const context = () => ({ cwd: join(base, "src"), extraAllowedDirectories: [], metadata: {} });
+
+  beforeEach(() => { calls.readdir = calls.stat = 0; });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each(tools)("%s uses separate drive observations to start stats and to emit names", async (_name, tool, input) => {
+    const { cwd } = context();
+    const drive = cwd.slice(0, 2).toUpperCase();
+    const turn: number[] = [];
+    const sync = vi.spyOn(drives, "queryDriveIdentity");
+    const inspect = vi.spyOn(drives, "inspectWindowsDriveIdentity").mockImplementation(async () => {
+      if (turn.length === 0) sync.mockClear();
+      turn.push(calls.stat);
+      return { local: true };
+    });
+    const result = await tool().execute({ ...input, path: cwd }, context());
+    expect(result.isError).toBe(false);
+    expect(result.output).toContain("main.ts");
+    expect(turn).toEqual([1, 3]);
+    expect(inspect.mock.calls.map(([letter]) => letter)).toEqual([drive, drive]);
+    expect(sync.mock.calls.filter(([letter]) => letter === drive)).toEqual([]);
+  });
+
+  it.each([1, 2])("refuses a changed seal during drive observation %i", async phase => {
+    let current = true;
+    let reads = 0;
+    vi.spyOn(drives, "inspectWindowsDriveIdentity").mockImplementation(async () => {
+      await Promise.resolve();
+      if (++reads === phase) current = false;
+      return { local: true };
+    });
+    const result = await collectFiles(context().cwd, { pattern: "*.ts", limit: 10 }, {
+      verify() { if (!current) throw new Error("changed during mapping"); },
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.output).toContain("changed during mapping");
+    expect(calls.stat).toBe(phase === 1 ? 1 : 3);
+    expect(calls.readdir).toBe(1);
+  });
+
+  it("does not dispatch a stat after an abort while inspecting the drive", async () => {
+    const controller = new AbortController();
+    vi.spyOn(drives, "inspectWindowsDriveIdentity").mockImplementationOnce(async () => {
+      await Promise.resolve();
+      controller.abort(new Error("cancelled during mapping"));
+      return { local: true };
+    });
+    const result = await collectFiles(context().cwd, { pattern: "*.ts", limit: 10 }, undefined, { signal: controller.signal });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.output).toContain("cancelled during mapping");
+    expect(calls.stat).toBe(1);
+  });
+
+  it("honors the walk deadline while a drive answer is pending", async () => {
+    let time = 0;
+    vi.spyOn(drives, "inspectWindowsDriveIdentity").mockImplementationOnce(async () => {
+      await Promise.resolve();
+      time = TOOL_TIMEOUT_POLICY.fileWalkMs;
+      return { local: true };
+    });
+    const result = await collectFiles(context().cwd, { pattern: "*.ts", limit: 10 }, undefined, { now: () => time });
+    expect(result).toMatchObject({ ok: true, value: { files: [], truncated: true, stoppedAt: "." } });
+    expect(calls.stat).toBe(1);
+  });
+
+  it("withholds names if the listing drive cannot be verified after stat", async () => {
+    vi.spyOn(drives, "inspectWindowsDriveIdentity")
+      .mockResolvedValueOnce({ local: true })
+      .mockRejectedValueOnce(new Error("mapping became unavailable"));
+    const result = await collectFiles(context().cwd, { pattern: "*.ts", limit: 10 });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.output).toContain("mapping became unavailable");
+    expect(calls.stat).toBe(3);
   });
 });
 

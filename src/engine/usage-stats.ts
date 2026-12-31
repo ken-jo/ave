@@ -255,6 +255,7 @@ function addSubscriptionTo(
 export function computeUsageSummary(
   entries: UsageTurnEntry[],
   now: Date = new Date(),
+  detailRange?: UsageRangeOptions,
 ): UsageSummary {
   const todayKey = localDateKey(now);
   const weekKey = localMondayWeekStartKey(now);
@@ -288,12 +289,17 @@ export function computeUsageSummary(
     const ts = new Date(e.timestamp);
     if (Number.isNaN(ts.getTime())) continue;
     const dKey = localDateKey(ts);
+    // Calendar cards and the selected period share the same scan and pricing decisions.
+    const inDetails = !detailRange || (dKey >= detailRange.dateFrom && dKey <= detailRange.dateTo);
+    const throughToday = !detailRange || dKey <= todayKey;
+    const inWeek = throughToday && dKey >= weekKey;
+    const inMonth = throughToday && dKey >= monthKey;
     const subscriptionSegments = parseSubscriptionUsageSegments(e);
     const segments = parseUsageSegments(e);
     if (segments.length === 0 && subscriptionSegments.length === 0) continue;
 
-    let background = e.background && backgroundMap.get(e.background);
-    if (e.background && !background) {
+    let background = inDetails && e.background ? backgroundMap.get(e.background) : undefined;
+    if (inDetails && e.background && !background) {
       background = { kind: e.background, usage: emptyTotals(), subscription: emptySubscriptionTotals() };
       backgroundMap.set(e.background, background);
     }
@@ -301,8 +307,9 @@ export function computeUsageSummary(
     for (const telemetry of subscriptionSegments) {
       if (background) addSubscriptionTo(background.subscription, telemetry);
       if (dKey === todayKey) addSubscriptionTo(subscription.today, telemetry);
-      if (dKey >= weekKey) addSubscriptionTo(subscription.thisWeek, telemetry);
-      if (dKey >= monthKey) addSubscriptionTo(subscription.thisMonth, telemetry);
+      if (inWeek) addSubscriptionTo(subscription.thisWeek, telemetry);
+      if (inMonth) addSubscriptionTo(subscription.thisMonth, telemetry);
+      if (!inDetails) continue;
       addSubscriptionTo(subscription.sources[telemetry.source], telemetry);
 
       let runtime = subscriptionPerRuntimeMap.get(telemetry.provider);
@@ -331,7 +338,7 @@ export function computeUsageSummary(
     if (segments.length === 0) continue;
 
     let owner = background?.usage;
-    if (!owner) {
+    if (inDetails && !owner) {
       const c = convMap.get(e.sessionId) ?? { sessionId: e.sessionId, turns: 0, firstInput: e.input, ...emptyTotals() };
       convMap.set(e.sessionId, c);
       c.turns += 1;
@@ -352,8 +359,9 @@ export function computeUsageSummary(
       const cost = pricing.source !== "unknown" ? computeCost(tokenUsage, pricing.rates, vendor) : undefined;
 
       if (dKey === todayKey) addTo(today, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, vendor, cost, unknownPricingReason);
-      if (dKey >= weekKey) addTo(thisWeek, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, vendor, cost, unknownPricingReason);
-      if (dKey >= monthKey) addTo(thisMonth, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, vendor, cost, unknownPricingReason);
+      if (inWeek) addTo(thisWeek, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, vendor, cost, unknownPricingReason);
+      if (inMonth) addTo(thisMonth, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, vendor, cost, unknownPricingReason);
+      if (!owner) continue;
 
       const vKey = vendor;
       let v = perVendorMap.get(vKey);
@@ -428,6 +436,8 @@ export function computeUsageSummary(
 export interface UsageRangeOptions {
   dateFrom: string;
   dateTo: string;
+  /** Dashboard only. Keep today, Monday-to-date and month-to-date independent of the detail range. */
+  calendarTotals?: true;
 }
 
 export type UsageSessionSource = Pick<SessionRepository, "listSessions" | "loadSession">
@@ -586,9 +596,13 @@ export async function getUsageRange(
   now: Date = new Date(),
   background: BackgroundUsageSources = {},
 ): Promise<UsageSummary> {
+  const calendar = opts.calendarTotals === true;
+  const today = localDateKey(now);
+  const monday = localMondayWeekStartKey(now);
+  const month = localMonthStartKey(now);
   const inRange = (at: Date): boolean => {
     const date = localDateKey(at);
-    return date >= opts.dateFrom && date <= opts.dateTo;
+    return (date >= opts.dateFrom && date <= opts.dateTo) || (calendar && date <= today && (date >= monday || date >= month));
   };
   // A side chat or subagent that starts from copied messages keeps their ids; the main conversations are read first and count them.
   const counted = new Set<string>();
@@ -601,7 +615,7 @@ export async function getUsageRange(
     if (inRange(new Date(row.at))) entries.push(backgroundCallEntry(row));
   }
   // Unsaved sessions and turns without summaries have no measurable usage.
-  return { ...computeUsageSummary(entries, now), auditIncomplete: true };
+  return { ...computeUsageSummary(entries, now, calendar ? opts : undefined), auditIncomplete: true };
 }
 
 export function computeMonthlyProjection(trend: UsageTrendPoint[]): number | undefined {

@@ -5,6 +5,7 @@ import { ipcMain } from "electron";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
+import type { UsageRangeOptions } from "../../engine/usage-stats.js";
 import { handleUsageRange, handleUsageDailySummary, type UsageDailySummaryInput } from "../handlers/usage.js";
 import { resolvePricingOverrides, type PricingOverride } from "../../shared/pricing-overrides.js";
 
@@ -13,7 +14,7 @@ export function registerUsageHandlers(deps: IpcDeps): void {
   const { handleCall } = createCoreChannels(commands);
   const pricingOverrides = () => deps.settingsService.get("llm")?.pricingOverrides;
 
-  handleCall(CHANNELS.usage.range, ["opts"], ({ opts }: { opts: { dateFrom: string; dateTo: string } }) => {
+  handleCall(CHANNELS.usage.range, ["opts"], ({ opts }: { opts: UsageRangeOptions }) => {
     return handleUsageRange(deps.memoryManager.sessions, opts, deps.backgroundUsage);
   });
 

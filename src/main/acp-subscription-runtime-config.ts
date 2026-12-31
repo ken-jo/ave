@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { hostExecutable } from "./host-resources.js";
 // Executable paths are execution grants accepted only from the native picker, never from renderer input.
 import { constants as fsConstants, promises as fs } from "node:fs";
@@ -395,16 +396,14 @@ async function assertGrokPreToolPolicyEntrypoint(): Promise<void> {
   }
 }
 
-let nativePolicyWriteTail: Promise<void> = Promise.resolve();
+const enqueueNativePolicy = createSerialQueue();
 
 // Write exact canonical policy before login or launch; never merge modified policy. A policy-version change requires fresh credentials.
 export async function ensureAcpSubscriptionNativePolicy(
   provider: AcpSubscriptionProviderId,
   runtimeHome: string,
 ): Promise<void> {
-  const operation = nativePolicyWriteTail.then(() => ensureNativePolicy(provider, runtimeHome));
-  nativePolicyWriteTail = operation.catch(() => undefined);
-  await operation;
+  await enqueueNativePolicy(() => ensureNativePolicy(provider, runtimeHome));
 }
 
 async function ensureNativePolicy(
@@ -544,7 +543,7 @@ function sanitizeConfig(value: unknown): PersistedAcpSubscriptionRuntimeConfig {
 }
 
 export class AcpSubscriptionRuntimeConfigStore {
-  private writeTail: Promise<void> = Promise.resolve();
+  private readonly enqueueWrite = createSerialQueue();
 
   constructor(
     private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("subscription-runtimes", undefined, { role: "ordinary" }),
@@ -575,11 +574,9 @@ export class AcpSubscriptionRuntimeConfigStore {
   private async update(
     change: (config: PersistedAcpSubscriptionRuntimeConfig) => PersistedAcpSubscriptionRuntimeConfig,
   ): Promise<void> {
-    const operation = this.writeTail.then(async () => {
+    await this.enqueueWrite(async () => {
       const current = sanitizeConfig(await this.namespace.readJson(CONFIG_FILE, EMPTY_CONFIG));
       await this.namespace.writeJson(CONFIG_FILE, sanitizeConfig(change(current)));
     });
-    this.writeTail = operation.catch(() => undefined);
-    await operation;
   }
 }

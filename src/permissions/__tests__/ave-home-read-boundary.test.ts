@@ -1,4 +1,5 @@
 import { withLocalityDecision } from "../../shared/local-path-io.js";
+import * as nativePins from "../../shared/verified-file-identity.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 
 const localDrive = vi.hoisted(() => () => String.raw`\Device\HarddiskVolume1`);
@@ -72,6 +73,7 @@ import {
   getDefaultSensitiveReadDenyPaths,
   getDefaultSensitiveWriteDenyPaths,
   getProtectedReadDenyFloor,
+  prepareProfileChildren,
   isOsSandboxActive,
   resetOsSandbox,
 } from "../os-sandbox.js";
@@ -470,6 +472,97 @@ describe("a profile-child Ave home on Windows", () => {
     // `agent-plugin-data` does not exist, so the rows inside it stay as they were.
     const absent = SENSITIVE_PATH_ENTRIES.filter((entry) => entry.anchor === "ave-home" && entry.kind === "file" && entry.segments[0] === "packages");
     for (const entry of absent) expect(floor).toContain(join(original, ...entry.segments));
+  });
+
+  it.runIf(HOST_PLATFORM === "win32")("rechecks startup pins in each turn and observes replaced children and added names", async () => {
+    const abort = new AbortController();
+    const replaced = join(original, "before-file");
+    writeFileSync(replaced, "fixture");
+    const inspect = await prepareProfileChildren(abort.signal);
+    const pins = () => pinnedFirstPaths.filter(path => trim(path).toLowerCase() === trim(original).toLowerCase()).length;
+    pinnedFirstPaths.length = 0;
+    const build = () => inspect(() => getDefaultSensitiveReadDenyPaths());
+    expect(build()).toContain(join(original, "plugins") + sep);
+    expect(pins()).toBe(0);
+    await Promise.resolve();
+    expect(build()).toContain(join(original, "plugins") + sep);
+    expect(pins()).toBe(0);
+    unlinkSync(replaced);
+    mkdirSync(replaced);
+    expect(build()).toContain(replaced + sep);
+    expect(pins()).toBe(1);
+    const child = join(original, "later-secret");
+    mkdirSync(child);
+    expect(build()).toContain(child + sep);
+    expect(pins()).toBe(2);
+    abort.abort();
+    expect(build).toThrow();
+  });
+
+  it.runIf(HOST_PLATFORM === "win32")("holds all ancestors through the last comparison and rejects a changed final handle", async () => {
+    const inspect = await prepareProfileChildren();
+    const hold = nativePins.holdWindowsPin;
+    const opened: string[] = [];
+    const released: string[] = [];
+    const target = join(original, "plugins");
+    let atComparison: string[] = [];
+    const pins = vi.spyOn(nativePins, "holdWindowsPin").mockImplementation((path, directory) => {
+      const handle = hold(path, directory);
+      if (!handle) return undefined;
+      opened.push(path);
+      let reads = 0;
+      return {
+        read(clock) {
+          const meta = handle.read(clock);
+          if (path !== target || ++reads !== 2 || !meta) return meta;
+          atComparison = opened.filter(name => !released.includes(name));
+          return { ...meta, changeTime: "0x0000000000000000" };
+        },
+        close() { released.push(path); return handle.close(); },
+      };
+    });
+    try {
+      pinnedFirstPaths.length = 0;
+      inspect(() => getDefaultSensitiveReadDenyPaths());
+      expect(atComparison).toContain(original);
+      expect(atComparison).toContain(profile);
+      expect(atComparison).toContain(target);
+      expect(released).toEqual([...opened].reverse());
+      expect(pinnedFirstPaths).toContain(original);
+    } finally { pins.mockRestore(); }
+  });
+
+  it.runIf(HOST_PLATFORM === "win32")("rechecks an absent home and never lends its startup observation to another turn", async () => {
+    rmSync(original, { recursive: true, force: true });
+    const inspect = await prepareProfileChildren();
+    const read = () => getDefaultSensitiveReadDenyPaths();
+    pinnedFirstPaths.length = 0;
+    expect(inspect(read)).toContain(join(original, "settings.json"));
+    expect(pinnedFirstPaths).not.toContain(original);
+    read();
+    expect(pinnedFirstPaths).toContain(original);
+    const created = join(original, "later-secret");
+    mkdirSync(created, { recursive: true });
+    expect(inspect(read)).toContain(created + sep);
+  });
+
+  it.runIf(HOST_PLATFORM === "win32")("refuses a junction introduced after asynchronous boundary inspection", async () => {
+    const inspect = await prepareProfileChildren();
+    rmdirSync(join(original, "logs"));
+    symlinkSync(join(original, "plugins"), join(original, "logs"), "junction");
+    expect(() => inspect(() => getDefaultSensitiveReadDenyPaths())).toThrow(refused);
+  });
+
+  it("pins the profile-child home once per sandbox config and observes new children on the next build", () => {
+    const build = () => buildSandboxConfig({ allowedDomains: [], strictAllowlist: true });
+    const pins = () => pinnedFirstPaths.filter((path) => trim(path).toLowerCase() === trim(original).toLowerCase()).length;
+    pinnedFirstPaths.length = 0;
+    build();
+    expect(pins()).toBe(1);
+    const child = join(original, "later-secret");
+    mkdirSync(child);
+    expect(spelled(build().filesystem.denyRead)).toContain(child);
+    expect(pins()).toBe(2);
   });
 
   it("pins the profile-child home once per locality decision", () => {

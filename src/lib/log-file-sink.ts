@@ -1,4 +1,5 @@
 /** Use an in-process async sink because packaged worker entry resolution fails. Create private POSIX files at open; Windows confidentiality relies on inherited home ACLs. */
+import { once } from "node:events";
 import {
   appendFileSync,
   chmodSync,
@@ -218,20 +219,18 @@ export function reprunePersistedRetention(dir: string, retentionDays: number): s
   return deleted;
 }
 
+function highestSequence(files: readonly string[], dateStr: string): number {
+  let highest = 0;
+  for (const name of files) {
+    if (parseLogFileDate(name) === dateStr) highest = Math.max(highest, parseLogSeq(name));
+  }
+  return highest;
+}
+
 /** Reuse the highest under-cap sequence or advance when full. */
 function resolveActiveSeq(dir: string, dateStr: string, maxBytes: number): number {
-  let highest = 0;
-  try {
-    for (const fname of readdirSync(dir)) {
-      const fileDate = parseLogFileDate(fname);
-      if (fileDate !== dateStr) continue;
-      const m = fname.match(/^ave-\d{4}-\d{2}-\d{2}\.(\d+)\.log$/);
-      const seq = m ? parseInt(m[1], 10) : 0;
-      if (seq > highest) highest = seq;
-    }
-  } catch {
-    return 0;
-  }
+  let highest: number;
+  try { highest = highestSequence(readdirSync(dir), dateStr); } catch { return 0; }
   const activePath = join(dir, seqFileName(dateStr, highest));
   try {
     if (existsSync(activePath) && statSync(activePath).size >= maxBytes) {
@@ -267,19 +266,129 @@ export function createLogFileSink(options: LogFileSinkOptions = {}, onProgress?:
   const dir = options.dir ?? join(aveHome(), "logs");
   const retentionDays = options.retentionDays ?? LOG_RETENTION_DAYS;
   const maxBytes = Math.min(options.maxBytes ?? LOG_MAX_BYTES, LOG_MAX_TOTAL_BYTES - LOG_MAX_BYTES);
-  // Leave room for one full buffer to drain to the active file on a failed reopen.
-  const hardMaxBytes = maxBytes + LOG_MAX_BYTES;
-
   ensureLogDir(dir);
   pruneOldLogs(dir, retentionDays);
   capLogTree(dir);
 
-  const dateStr = utcDateKey();
-  let seq = resolveActiveSeq(dir, dateStr, maxBytes);
-  let currentFile = join(dir, seqFileName(dateStr, seq));
+  let pruning = false;
+  let pruneRequested = false;
+  const requestCap = (): void => {
+    pruneRequested = true;
+    if (pruning) return;
+    pruning = true;
+    void (async () => {
+      try {
+        while (pruneRequested) {
+          pruneRequested = false;
+          await capLogTreeAfterRoll(dir, () => active.currentFile);
+        }
+      } finally {
+        pruning = false;
+      }
+    })().catch(() => {});
+  };
 
-  let activeBytes = 0;
-  try { activeBytes = statSync(currentFile).size; } catch { /* New or unavailable file. */ }
+  // Test the UTC day number in the hot path, formatting only when opening a file.
+  const dayMs = 86_400_000;
+  const fileDate = (day: number) => utcDateKey(new Date(day * dayMs));
+  let day = Math.floor(Date.now() / dayMs);
+  const date = fileDate(day);
+  const seq = resolveActiveSeq(dir, date, maxBytes);
+  let bytes = 0;
+  try { bytes = statSync(join(dir, seqFileName(date, seq))).size; } catch { /* New or unavailable file. */ }
+  let active = openLogDay(dir, date, seq, bytes, maxBytes, requestCap, onProgress);
+  let closed = false;
+  let dropped = 0;
+  let queuedBytes = 0;
+  let switching: Promise<void> | undefined;
+  const queued: { day: number; chunk: string; count: boolean; bytes: number }[] = [];
+
+  // A reopen can redirect already buffered records. Drain the old partition first
+  // and isolate new records even if a size roll is in flight or the clock changes again.
+  async function switchDays(): Promise<void> {
+    try {
+      while (queued.length) {
+        await active.flush();
+        const nextDay = queued[0].day;
+        const nextDate = fileDate(nextDay);
+        const highest = highestSequence(await readdir(dir), nextDate);
+        const existing = await fsPromises.lstat(join(dir, seqFileName(nextDate, highest))).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        if (existing && !existing.isFile()) throw new Error("Log partition is not a file");
+        const size = existing?.size ?? 0;
+        const full = size >= maxBytes;
+        const next = openLogDay(dir, nextDate, full ? highest + 1 : highest, full ? 0 : size, maxBytes, requestCap, onProgress);
+        await once(next.stream, "ready");
+        dropped += active.takeDropped();
+        active.destroy();
+        active = next;
+        day = nextDay;
+        let written = 0;
+        for (const record of queued) {
+          if (record.day !== day) break;
+          active.write(record.chunk, record.count);
+          queuedBytes -= record.bytes;
+          written++;
+        }
+        queued.splice(0, written);
+        requestCap();
+      }
+    } catch {
+      // Never put records into the wrong day when the new partition is unavailable.
+      for (const record of queued) if (record.count) dropped++;
+      queued.length = 0;
+      queuedBytes = 0;
+      onProgress?.();
+    } finally {
+      switching = undefined;
+      if (closed) active.destroy();
+    }
+  }
+
+  return {
+    async flush() {
+      if (switching) await switching;
+      await active.flush();
+    },
+    get pending() { return active.pending + queued.length; },
+    get dropped() { return active.dropped + dropped; },
+    takeDropped() {
+      const count = active.takeDropped() + dropped;
+      dropped = 0;
+      return count;
+    },
+    get currentFile() { return active.currentFile; },
+    write(chunk, count = true) {
+      if (closed || !chunk) return;
+      const today = Math.floor(Date.now() / dayMs);
+      if (!switching && today === day) return active.write(chunk, count);
+      const bytes = Buffer.byteLength(chunk);
+      if (queuedBytes + bytes > LOG_MAX_BYTES) {
+        if (count) {
+          dropped++;
+          onProgress?.();
+        }
+        return;
+      }
+      queued.push({ day: today, chunk, count, bytes });
+      queuedBytes += bytes;
+      switching ??= switchDays();
+    },
+    destroy() {
+      closed = true;
+      if (!switching) active.destroy();
+    },
+  };
+}
+
+function openLogDay(
+  dir: string, dateStr: string, seq: number, activeBytes: number, maxBytes: number,
+  requestCap: () => void, onProgress?: () => void,
+): LogFileSink & Pick<ReturnType<typeof createAsyncLogDestination>, "stream"> {
+  // Leave room for one full buffer to drain to the active file on a failed reopen.
+  const hardMaxBytes = maxBytes + LOG_MAX_BYTES;
+  let currentFile = join(dir, seqFileName(dateStr, seq));
   let closed = false;
   let nextFile: string | undefined;
   let retryRollAt: number | undefined;
@@ -295,24 +404,6 @@ export function createLogFileSink(options: LogFileSinkOptions = {}, onProgress?:
     return true;
   });
   const { stream: boom } = destination;
-
-  let pruning = false;
-  let pruneRequested = false;
-  const requestCap = (): void => {
-    pruneRequested = true;
-    if (pruning) return;
-    pruning = true;
-    void (async () => {
-      try {
-        while (pruneRequested) {
-          pruneRequested = false;
-          await capLogTreeAfterRoll(dir, () => currentFile);
-        }
-      } finally {
-        pruning = false;
-      }
-    })().catch(() => {});
-  };
 
   const tryRoll = async (): Promise<void> => {
     if (closed || nextFile || activeBytes < maxBytes) return;
@@ -356,6 +447,7 @@ export function createLogFileSink(options: LogFileSinkOptions = {}, onProgress?:
     requestCap();
   });
   return {
+    stream: boom,
     flush: destination.flush,
     get pending() { return destination.pending; },
     get dropped() { return destination.dropped; },

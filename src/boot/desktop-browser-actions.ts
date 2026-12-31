@@ -25,7 +25,7 @@ export function desktopBrowserActions<G extends BrowserGuest>(
   native: BrowserPageActions<G>,
   pickFiles: (request: BrowserUploadPickerRequest) => Promise<readonly string[] | null>,
   calls = desktopCalls,
-): BrowserActionPort<G> {
+): BrowserActionPort {
   const observers = new Map<string, NonNullable<BrowserActionTab["onObservationTarget"]>>();
   const nameTarget = desktopNotice("main", "browser/action.target", ({ leaseId, element, downloadUrl }) =>
     observers.get(leaseId)?.(element as unknown as BrowserObservationElement, downloadUrl));
@@ -89,7 +89,7 @@ export function desktopBrowserActions<G extends BrowserGuest>(
     }
   }, { settleAfterCancel: true });
 
-  const send = (action: Action) => async (live: BrowserActionTab<G>, ...args: unknown[]) => {
+  const send = (action: Action) => async (live: BrowserActionTab, ...args: unknown[]) => {
     const { tab, actor, leaseId, approval, authorizeSite, openSitePopup, confirmGrant, onObservationTarget } = live;
     if (!tab.guest) throw new BrowserActionError("tab-gone", "the tab was closed");
     let denied: unknown;
@@ -116,17 +116,17 @@ export function desktopBrowserActions<G extends BrowserGuest>(
       throw error;
     } finally { if (leaseId !== undefined && onObservationTarget) observers.delete(leaseId); }
   };
-  const read = (action: Action) => async (live: BrowserActionTab<G>, ...args: unknown[]) => (await send(action)(live, ...args)).value;
+  const read = (action: Action) => async (live: BrowserActionTab, ...args: unknown[]) => (await send(action)(live, ...args)).value;
   return {
     prepare: read("prepare"), snapshot: read("snapshot"), readText: read("readText"), screenshot: read("screenshot"),
-    ...(native.capturePreview && { capturePreview: async (live: BrowserActionTab<G>, png?: string) => await read("capturePreview")(live, png) ?? undefined }),
+    ...(native.capturePreview && { capturePreview: async (live: BrowserActionTab, png?: string) => await read("capturePreview")(live, png) ?? undefined }),
     waitFor: read("waitFor"),
-    fetchPage: ({ authorizeSite: _site, ...live }: BrowserActionTab<G>, { authorizeHop, ...options }: BrowserPageFetchOptions) =>
+    fetchPage: ({ authorizeSite: _site, ...live }: BrowserActionTab, { authorizeHop, ...options }: BrowserPageFetchOptions) =>
       read("fetchPage")({ ...live, ...(authorizeHop && { authorizeSite: (url: string, signal?: AbortSignal) => authorizeHop(new URL(url), signal) }) }, options),
     hover: send("hover"), drag: send("drag"), select: send("select"), scroll: send("scroll"), upload: send("upload"),
     click: send("click"), clickAt: send("clickAt"), type: send("type"), pressKey: send("pressKey"),
     evalPage: send("evalPage"), navigate: send("navigate"),
-  } as unknown as BrowserActionPort<G>;
+  } as unknown as BrowserActionPort;
 }
 
 export function desktopBrowserTabOp(tabs: Pick<BrowserTabRegistry<BrowserGuest>, "requestTabOp">, calls = desktopCalls): RequestBrowserTabOp {

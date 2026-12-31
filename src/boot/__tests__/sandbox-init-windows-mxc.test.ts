@@ -61,7 +61,7 @@ vi.mock("../../permissions/mxc-runtime-root.js", async (importOriginal) => {
     ...actual,
     proveWindowsMxcRuntimeRoot: (required: boolean) => h.proveRoot.getMockImplementation() === undefined
       ? actual.proveWindowsMxcRuntimeRoot(required) : h.proveRoot(required),
-    establishMxcSandboxHomesParent: () => {
+    initializeWindowsSandboxHomes: () => {
       h.homesCalls.push("establish");
       if (h.establishHomesError !== undefined) throw h.establishHomesError;
       return h.establishHomes?.() ?? "C:/example/ave-runtime/homes";
@@ -1518,7 +1518,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     },
   );
 
-  it("lets a replacement search join the pending boot start without admitting a later edit", async () => {
+  it.each(["cancelled", "timed out"])("joins the live boot check after a %s search without admitting a later edit", async outcome => {
     const dir = mkdtempSync(join(tmpdir(), "ave-boot-edit-"));
     const sessions = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => false) });
     const launch = deferred<typeof MXC_OK>();
@@ -1528,14 +1528,27 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       h.startProbe.mockReturnValueOnce(launch.promise);
       await initSandboxGate(harness.context(true, false));
       await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
+      // Desktop boot checks stores while the shell route is still pending.
+      await sessions.verifyOrRebuildSearchIndex();
       const read = createWindowsSessionSearchReader(sessions, () => ({ ok: true, options: {} }));
-      const original = new AbortController();
-      const first = read({ query: "before", signal: original.signal, checkSender: () => ({ unanswered: "busy" }) });
-      original.abort();
       const request = { query: "edited", signal: new AbortController().signal, checkSender: () => undefined };
-      const next = read({ ...request, intent: "join" });
+      if (outcome === "cancelled") {
+        const original = new AbortController();
+        const first = read({ query: "before", signal: original.signal, checkSender: () => ({ unanswered: "busy" }) });
+        original.abort();
+        expect(await first).toEqual({ unanswered: "busy" });
+      } else {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const first = read(request);
+          await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsShellRouteSettleWaitMs);
+          expect(await first).toEqual({ unanswered: "unavailable" });
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+      const next = read(outcome === "cancelled" ? { ...request, intent: "join" } : request);
       launch.resolve(MXC_OK);
-      expect(await first).toEqual({ unanswered: "busy" });
       const reply = await next;
       expect(typeof reply === "function" ? reply() : reply).toEqual([]);
       expect(await read({ ...request, intent: "join" })).toEqual({ deferred: true });
@@ -1617,6 +1630,34 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     },
   );
 
+
+  it.each(["success", "aborted", "replaced", "changed pin"] as const)(
+    "keeps shell admission pending until Bash qualification finishes (%s)", async scenario => {
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+      const resolver = await import("../../lib/shell-resolver.js");
+      const qualification = deferred<void>();
+      const preparing = vi.spyOn(resolver, "prepareWindowsBashAtBoot").mockReturnValueOnce(qualification.promise);
+      const controller = new AbortController();
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      try {
+        await initSandboxGate(harness.context(true, false), controller.signal);
+        await vi.waitFor(() => expect(preparing).toHaveBeenCalledOnce());
+        expect(isWindowsShellRoutePending()).toBe(true);
+        expect(getHostShellExecutionPlan("host")).toMatchObject({ mode: "blocked", fallbackReason: "sandbox-start-pending" });
+        if (scenario === "aborted") controller.abort();
+        if (scenario === "replaced") __resetWindowsSandboxSubstrateForTest();
+        if (scenario === "changed pin") h.requireLauncher.mockReturnValue("C:/replacement.exe");
+        qualification.resolve();
+        await afterQueuedCallbacks();
+        if (scenario === "success") expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc");
+        else expect(getWindowsSandboxSubstrate()?.shells).not.toBe("mxc");
+        if (scenario === "changed pin") expect(getWindowsSandboxSubstrate()?.mxc.state).toBe("unavailable");
+      } finally {
+        qualification.resolve();
+        preparing.mockRestore();
+      }
+    },
+  );
 
   it("holds shells while the PowerShell start probe is checking instead of taking the approved route", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);

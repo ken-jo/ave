@@ -1,5 +1,6 @@
 /** Owns plugin admission, generation publication, dispatch, and retirement for one runtime lifetime. */
 
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import { TrustedWindowsDesktopRequiredError } from "../../permissions/extension-start-consent.js";
 import type { PluginAccessSpec, PluginManifest, PluginHostApi, PluginToolHandler, RuntimePlugin, RuntimePluginFactory, PluginAuthSpec, PluginConfigSchema, PluginOnboardingSpec, PluginUiExtension, PluginRegistryTrust } from "../types.js";
 import { parsePluginJson, buildManifestValidator, recordManifestDocument } from "./manifest-validation.js";
@@ -1794,24 +1795,13 @@ abstract class PluginRuntimeState {
   protected readonly pinnedGenerations =
     new AsyncLocalStorage<ReadonlyMap<string, string>>();
   /** Serialize only the final capability generation-pointer commit; imports, factories, and startup run outside the queue. */
-  private capabilityDependencyCommitTail: Promise<void> = Promise.resolve();
+  private readonly capabilityCommits = createSerialQueue();
   protected loaded = false;
 
-  protected async withCapabilityDependencyCommit<T>(
+  protected withCapabilityDependencyCommit<T>(
     operation: () => Promise<T>,
   ): Promise<T> {
-    const previous = this.capabilityDependencyCommitTail;
-    let release!: () => void;
-    const next = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    this.capabilityDependencyCommitTail = previous.then(() => next);
-    await previous;
-    try {
-      return await operation();
-    } finally {
-      release();
-    }
+    return this.capabilityCommits(operation);
   }
 
   protected createPendingRestartCancellation(): PendingRestartCancellation {
@@ -7606,11 +7596,22 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     });
   }
 
+  private bootRevocations?: ReturnType<typeof import("../../permissions/plugin-directory-read-grant-store.js").inspectBootDirectoryReadRevocations>;
+
+  beginDirectoryReadRevocationScan(): void {
+    if (this.loaded || this.bootRevocations || this.isShuttingDown()) return;
+    this.bootRevocations = import("../../permissions/plugin-directory-read-grant-store.js")
+      .then(store => store.inspectBootDirectoryReadRevocations())
+      .catch(() => undefined); // The load boundary retries and reports failures.
+  }
+
   protected async replayPendingDirectoryReadRevocations(): Promise<void> {
     const { inspectPendingDirectoryReadRevocations } = await import("../../permissions/plugin-directory-read-grant-store.js");
     let pending: readonly { pluginId: string; grantId: string }[];
     try {
-      pending = await inspectPendingDirectoryReadRevocations();
+      const scan = this.bootRevocations;
+      this.bootRevocations = undefined;
+      pending = (await scan)?.() ?? await inspectPendingDirectoryReadRevocations();
     } catch (error) {
       // Grant admission still refuses an unreadable store. Other plugins can load.
       log.warn("Plugin directory read revocations could not be read: %s", errorMessage(error));

@@ -1,5 +1,6 @@
 /** Work this computer handed to others: which of them take work and in which folders, and what became of each job. Knows nothing about
  * the way. A job is on disk before it is sent and keeps its message id, so asking again after a lost answer starts nothing twice. */
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -84,11 +85,10 @@ export async function openGivenWork({ client, computers, askAgainMs, left, keepC
     if (!isMissingPathError(error)) throw new Error("given-work-unreadable", { cause: error });
   }
 
-  let written: Promise<void> = Promise.resolve();
+  const enqueue = createSerialQueue();
   const save = () => {
     changed();
-    written = written.catch(() => undefined).then(() => namespace.writeJson(FILE_NAME, { version: 1, workers, jobs }));
-    return written;
+    return enqueue(() => namespace.writeJson(FILE_NAME, { version: 1, workers, jobs }));
   };
   const saveInBackground = () => { save().catch((err: unknown) => log.error({ err }, "given work was not saved")); };
   const find = (id: string) => jobs.find((job) => job.id === id);

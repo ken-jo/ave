@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import type { FeatureNamespaceHandle } from "../main/storage/feature-namespace.js";
 import type { A2AMessage } from "../shared/a2a.js";
 import { isSafeStructuralId } from "../shared/dlp-safe-id.js";
@@ -259,7 +260,7 @@ function normalizeMailbox(raw: unknown): NormalizedParentMailbox {
 // Keep child reports until receiving-turn acknowledgment; bounded overflow fails closed without a timer.
 export class SubAgentMessageMailbox {
   private statePromise: Promise<LoadedParentMailbox> | null = null;
-  private mutationTail: Promise<void> = Promise.resolve();
+  private readonly mutations = createSerialQueue();
   private loadDiagnosticsReported = false;
 
   constructor(private readonly namespace: FeatureNamespaceHandle) {}
@@ -305,7 +306,7 @@ export class SubAgentMessageMailbox {
   private mutate<T>(
     operation: (state: PersistedParentMailbox) => Promise<{ value: T; changed: boolean }>,
   ): Promise<T> {
-    const run = this.mutationTail.then(async () => {
+    return this.mutations(async () => {
       const loaded = await this.load();
       if (loaded.cleanupFailed) {
         throw new Error("mailbox-cleanup-failed");
@@ -324,8 +325,6 @@ export class SubAgentMessageMailbox {
       }
       return value;
     });
-    this.mutationTail = run.then(() => undefined, () => undefined);
-    return run;
   }
   enqueue(entry: ParentMailboxEntry): Promise<ParentMailboxEnqueueResult> {
     return this.mutate<ParentMailboxEnqueueResult>(async (state) => {
@@ -370,13 +369,13 @@ export class SubAgentMessageMailbox {
   }
 
   async peek(parentSessionId: string): Promise<ParentMailboxEntry[]> {
-    await this.mutationTail;
+    await this.mutations.flush();
     const loaded = await this.load();
     return this.entriesForParent(loaded, parentSessionId);
   }
 
   async peekWithDiagnostics(parentSessionId: string): Promise<ParentMailboxPeekResult> {
-    await this.mutationTail;
+    await this.mutations.flush();
     const loaded = await this.load();
     const diagnostics = loaded.cleanupFailed || this.loadDiagnosticsReported
       ? []

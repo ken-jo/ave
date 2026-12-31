@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, win32 } from "node:path";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { findHostProgram } from "../shared/host-program-path.js";
+import { runBoundedProbe } from "./bounded-probe.js";
 import { execProcessSync } from "../shared/sync-process.js";
 
 export class ShellMismatchError extends Error {
@@ -46,27 +47,61 @@ function shellLocale(environment: Readonly<Record<string, string>>): string {
   return JSON.stringify([environment.LC_ALL, environment.LC_CTYPE, environment.LANG]);
 }
 
-/** Run before the Windows container route is published. */
-export function prepareWindowsBashAtBoot(): void {
-  if (bootBashInterpreter !== undefined || cachedErrors.has("bash")) return;
+let resolverEpoch = 0;
+
+/** Publish only after the same executable and sandbox route survive both asynchronous probes. */
+export async function prepareWindowsBashAtBoot(signal?: AbortSignal, current = () => true): Promise<void> {
+  if (bootBashInterpreter || cachedErrors.has("bash") || signal?.aborted) return;
+  const epoch = resolverEpoch;
+  const valid = () => epoch === resolverEpoch && !signal?.aborted && current();
+  const cwd = dirname(hostExecutable());
   try {
-    const shell = resolveShell("bash");
-    if (shell.windowsFlavor !== "msys") return;
-    const stamp = shellInterpreterStamp(shell.cmd);
-    bootBashInterpreter = Object.freeze({ ...shell, fileStamp: stamp });
+    let shell = cachedShells.get("bash");
+    let selectedStamp: string | undefined;
+    if (!shell) {
+      const search = discoverShell("bash");
+      let step = search.next();
+      while (!step.done) {
+        const { cmd, args } = step.value;
+        let output: string;
+        try {
+          selectedStamp = shellInterpreterStamp(cmd);
+          output = await runBoundedProbe(cmd, args, {
+            cwd, env: buildSafeChildEnv(), timeout: SHELL_PROBE_TIMEOUT_MS, maxBytes: 1024 * 1024, windowsHide: true, signal,
+          });
+        } catch (error) {
+          if (!valid()) return;
+          step = search.throw(error);
+          continue;
+        }
+        if (!valid()) return;
+        if (shellInterpreterStamp(cmd) !== selectedStamp) throw new ShellMismatchError("Bash changed during verification.");
+        step = search.next(output);
+      }
+      shell = step.value;
+    }
+    if (shell.windowsFlavor !== "msys") {
+      if (valid() && !cachedShells.has("bash")) cachedShells.set("bash", shell);
+      return;
+    }
+    const stamp = selectedStamp ?? shellInterpreterStamp(shell.cmd);
     const environment = shellEnvForChild(shell, buildSafeChildEnv());
     delete environment.PWD;
+    const facts = await runBoundedProbe(shell.cmd, capabilityArgs(shell), {
+      cwd, env: environment, timeout: SHELL_PROBE_TIMEOUT_MS, maxBytes: 4096, windowsHide: true, signal,
+    }).then(parseCapabilities).catch(() => undefined);
+    if (!valid() || bootBashInterpreter || cachedErrors.has("bash")) return;
+    if (cachedShells.has("bash") && cachedShells.get("bash") !== shell) return;
+    if (shellInterpreterStamp(shell.cmd) !== stamp) throw new ShellMismatchError("Bash changed during verification.");
+    cachedShells.set("bash", shell);
+    bootBashInterpreter = Object.freeze({ ...shell, fileStamp: stamp });
     bashCapabilities.delete(shell);
-    const facts = getBashCapabilities(shell, environment, dirname(hostExecutable()));
-    if (shellInterpreterStamp(shell.cmd) === stamp) {
-      bootBashCapabilities = { path: shell.cmd, stamp, locale: shellLocale(environment), facts };
-    }
-  } catch {
-    if (bootBashInterpreter === undefined && cachedShells.get("bash")?.windowsFlavor === "msys") {
-      cachedShells.delete("bash");
-      cachedErrors.set("bash", new ShellMismatchError("The selected Bash executable could not be verified."));
-    }
-    // Unavailable observations leave the shell analysis conservative.
+    if (facts) bootBashCapabilities = { path: shell.cmd, stamp, locale: shellLocale(environment), facts };
+  } catch (error) {
+    if (!valid() || bootBashInterpreter) return;
+    cachedShells.delete("bash");
+    cachedErrors.set("bash", error instanceof ShellMismatchError ? error
+      : new ShellMismatchError("The selected Bash executable could not be verified."));
   }
 }
 
@@ -81,6 +116,23 @@ export function getBootBashCapabilities(path: string, stamp: string | undefined,
     ? observation.facts : undefined;
 }
 
+function capabilityArgs(shell: ResolvedShellCommand): string[] {
+  const child = `${shellQuote(shellPathForHostPath(shell, shell.cmd))} -c ${shellQuote('printf "%s\\0" "$AVE_PROBE_RHS"')}`;
+  const source = `AVE_PROBE_VALUE=parent; AVE_PROBE_VALUE=child AVE_PROBE_RHS=$AVE_PROBE_VALUE ${child}; printf '%s\\0' $'\\u0041\\U00000042\\uac00\\U0001f600'`;
+  return shell.shellArgs(source);
+}
+
+function parseCapabilities(raw: string) {
+  const output = raw.split("\0");
+  if (output.length !== 3 || output[2] !== "" || !["parent", "child"].includes(output[0]!)) {
+    throw new ShellMismatchError("The selected Bash did not satisfy the execution-state probe contract.");
+  }
+  return Object.freeze({
+    unicodeEscapes: output[1] === "AB가😀",
+    prefixAssignmentRhs: output[0] === "child" ? "sequential" as const : "incoming" as const,
+  });
+}
+
 /** Probes run fixed native controls, never caller command text. */
 export function getBashCapabilities(
   shell: ResolvedShellCommand,
@@ -91,18 +143,9 @@ export function getBashCapabilities(
   let entries = bashCapabilities.get(shell);
   const cached = entries?.get(locale);
   if (cached) return cached;
-  const child = `${shellQuote(shellPathForHostPath(shell, shell.cmd))} -c ${shellQuote('printf "%s\\0" "$AVE_PROBE_RHS"')}`;
-  const source = `AVE_PROBE_VALUE=parent; AVE_PROBE_VALUE=child AVE_PROBE_RHS=$AVE_PROBE_VALUE ${child}; printf '%s\\0' $'\\u0041\\U00000042\\uac00\\U0001f600'`;
-  const output = execProcessSync(shell.cmd, shell.shellArgs(source), {
+  const capabilities = parseCapabilities(execProcessSync(shell.cmd, capabilityArgs(shell), {
     cwd, env: { ...environment }, timeout: SHELL_PROBE_TIMEOUT_MS, maxBuffer: 4096,
-  }).toString("utf8").split("\0");
-  if (output.length !== 3 || output[2] !== "" || !["parent", "child"].includes(output[0]!)) {
-    throw new ShellMismatchError("The selected Bash did not satisfy the execution-state probe contract.");
-  }
-  const capabilities = Object.freeze({
-    unicodeEscapes: output[1] === "AB가😀",
-    prefixAssignmentRhs: output[0] === "child" ? "sequential" as const : "incoming" as const,
-  });
+  }).toString("utf8"));
   if (!entries) { entries = new Map(); bashCapabilities.set(shell, entries); }
   // Cache at most eight locale observations per resolved interpreter identity.
   if (entries.size >= 8) entries.delete(entries.keys().next().value!);
@@ -122,6 +165,35 @@ export function resolveShell(dialect: ShellDialect = "posix"): ResolvedShellComm
   if (cachedShell) return cachedShell;
   if (cachedError) throw cachedError;
 
+  const search = discoverShell(dialect);
+  try {
+    let step = search.next();
+    while (!step.done) {
+      const { cmd, args } = step.value;
+      let output: string;
+      try {
+        output = execProcessSync(cmd, args, {
+          ...(process.platform === "win32" ? { cwd: dirname(hostExecutable()) } : {}),
+          timeout: SHELL_PROBE_TIMEOUT_MS, env: buildSafeChildEnv(),
+        }).toString("utf8");
+      } catch (error) {
+        step = search.throw(error);
+        continue;
+      }
+      step = search.next(output);
+    }
+    cachedShells.set(dialect, step.value);
+    return step.value;
+  } catch (error) {
+    if (error instanceof ShellMismatchError) cachedErrors.set(dialect, error);
+    throw error;
+  }
+}
+
+type ShellCheck = { cmd: string; args: string[] };
+
+// Keep candidate order, non-login arguments and PATH resolution identical for both callers.
+function* discoverShell(dialect: ShellDialect): Generator<ShellCheck, ResolvedShellCommand, string> {
   const candidates: ResolvedShellCommand[] = process.platform === "win32"
     ? windowsShellCandidates().filter((candidate) => dialect !== "bash" || /(?:^|[\\/])bash(?:\.exe)?$/.test(candidate.cmd))
     : ["/bin/bash", "/usr/bin/bash"].map((cmd) => ({ cmd, shellArgs: (script: string) => ["-c", script] }));
@@ -135,18 +207,12 @@ export function resolveShell(dialect: ShellDialect = "posix"): ResolvedShellComm
       if (process.platform === "win32") candidate.cmd = resolveWindowsShellCandidate(candidate.cmd);
       // Non-interactive shell tools must not load login profiles.
       if (dialect === "bash") candidate.shellArgs = (script: string) => ["-c", script];
-      const probe = execProcessSync(candidate.cmd, candidate.shellArgs(probeCommand), {
-        ...(process.platform === "win32" ? { cwd: dirname(hostExecutable()) } : {}),
-        timeout: SHELL_PROBE_TIMEOUT_MS,
-        env: buildSafeChildEnv(),
-      }).toString("utf8");
+      const probe = yield { cmd: candidate.cmd, args: candidate.shellArgs(probeCommand) };
       if (probe !== "__ave_shell_ok__") {
         throw new Error(`unexpected shell probe output: ${JSON.stringify(probe)}`);
       }
-      if (process.platform === "win32") candidate.windowsFlavor = detectWindowsShellFlavor(candidate);
-      const selected = Object.freeze({ ...candidate });
-      cachedShells.set(dialect, selected);
-      return selected;
+      if (process.platform === "win32") candidate.windowsFlavor = yield* detectWindowsShellFlavor(candidate);
+      return Object.freeze({ ...candidate });
     } catch (err) {
       lastError = err;
     }
@@ -157,7 +223,6 @@ export function resolveShell(dialect: ShellDialect = "posix"): ResolvedShellComm
       ? `The bash tool requires Bash. Install Bash${process.platform === "win32" ? " (Git for Windows or WSL)" : " at /bin/bash or /usr/bin/bash"}.${lastError instanceof Error ? ` (${lastError.message})` : ""}`
       : `This feature requires a POSIX shell (sh or bash). On Windows, install Git for Windows or WSL to provide sh.exe or bash.exe in PATH.${lastError instanceof Error ? ` (${lastError.message})` : ""}`,
   );
-  cachedErrors.set(dialect, error);
   throw error;
 }
 
@@ -181,16 +246,12 @@ function resolveWindowsShellCandidate(cmd: string): string {
   return win32.normalize(executable);
 }
 
-function detectWindowsShellFlavor(shell: ResolvedShellCommand): WindowsShellFlavor {
+function* detectWindowsShellFlavor(shell: ResolvedShellCommand): Generator<ShellCheck, WindowsShellFlavor, string> {
   if (/^[A-Za-z]:[\\/]/.test(shell.cmd) && /[\\/]Git[\\/]/i.test(shell.cmd)) {
     return "msys";
   }
   try {
-    const output = execProcessSync(shell.cmd, shell.shellArgs("uname -s"), {
-      cwd: dirname(hostExecutable()),
-      timeout: SHELL_PROBE_TIMEOUT_MS,
-      env: buildSafeChildEnv(),
-    }).toString("utf8").trim();
+    const output = (yield { cmd: shell.cmd, args: shell.shellArgs("uname -s") }).trim();
     if (/^(MINGW|MSYS|CYGWIN)/i.test(output)) return "msys";
     if (/linux/i.test(output)) return "wsl";
   } catch {
@@ -270,6 +331,7 @@ function msysPathEntriesForShell(shell: ResolvedShellCommand): string[] {
 }
 
 export function __resetShellResolverCache(): void {
+  resolverEpoch++;
   cachedShells.clear();
   cachedErrors.clear();
   bootBashCapabilities = undefined;

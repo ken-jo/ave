@@ -29,7 +29,10 @@ const CONTAINER_ENTRIES = {
 };
 const NATIVE_REFERENCE = /\b(?:spawnMxcExtensionProcess|spawnMxcExtensionProcessForDiagnostics|_spawnMxcExtensionProcessForTest)\b/u;
 const producers = [
-  ["permissions/os-sandbox.ts", "buildSandboxConfig", "admitFilesystemPolicy"],
+  ["permissions/os-sandbox.ts", "buildSandboxConfig", "sandboxPolicy"],
+  ["permissions/os-sandbox.ts", "prepareSandboxConfig", "sandboxPolicy"],
+  ["permissions/os-sandbox.ts", "prepareSandboxConfig", "buildSandboxConfig"],
+  ["permissions/os-sandbox.ts", "sandboxPolicy", "admitFilesystemPolicy"],
   ["permissions/worker-spawn.ts", "spawnWorker", "spawnContainedWorker"],
   ["permissions/worker-spawn.ts", "spawnContainedWorker", "spawnMxcBundledHolder"],
   ["plugins/isolation/out-of-process-plugin.ts", "createOutOfProcessPluginFactory", "spawnMxcPluginChild"],
@@ -96,7 +99,10 @@ for (const [module, producer, recipient] of producers) {
   test(`${producer} routes through ${recipient}`, () => {
     const calls = callsIn(module, producer);
     assert.ok(calls.includes(recipient));
-    if (producer.startsWith("build")) assert.ok(calls.indexOf(recipient) < calls.indexOf("buildMandatorySandboxWritePolicy"));
+    if (producer === "sandboxPolicy") {
+      assert.ok(calls.indexOf(recipient) < calls.indexOf("buildMandatorySandboxWritePolicy"));
+      assert.ok(calls.indexOf(recipient) < calls.indexOf("windowsDenyTargets"));
+    }
   });
 }
 test("the plugin holder uses the admitted grant chain", () => {

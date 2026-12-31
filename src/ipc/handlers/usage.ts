@@ -1,7 +1,7 @@
 import type { GenerateTextOptions } from "../../engine/turn/provider.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../../engine/telemetry/model-call-ids.js";
 import { redactForLLM } from "../../audit/dlp-filter.js";
-import type { BackgroundUsageSources, UsageSessionSource, UsageSummary, UsageTotals } from "../../engine/usage-stats.js";
+import type { BackgroundUsageSources, UsageRangeOptions, UsageSessionSource, UsageSummary, UsageTotals } from "../../engine/usage-stats.js";
 
 export async function handleUsageSummary(
   sessions: UsageSessionSource,
@@ -14,7 +14,7 @@ export async function handleUsageSummary(
 
 export async function handleUsageRange(
   sessions: UsageSessionSource,
-  opts: { dateFrom: string; dateTo: string },
+  opts: UsageRangeOptions,
   background?: BackgroundUsageSources,
 ) {
   const { getUsageRange } = await import("../../engine/usage-stats.js");

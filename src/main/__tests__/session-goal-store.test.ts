@@ -17,6 +17,27 @@ function memoryStore() {
 }
 
 describe("SessionGoalStore", () => {
+  it("caches a cleared goal and keeps listener snapshots separate", async () => {
+    let loads = 0;
+    const store = new SessionGoalStore({
+      load: () => { loads++; return null; },
+      save: async () => {},
+    });
+    const seen: Array<string | null> = [];
+    store.onChange((_id, goal) => { if (goal) goal.text = "listener edit"; });
+    const stop = store.onChange((_id, goal) => seen.push(goal?.text ?? null));
+    expect(store.get(SESSION)).toBeNull();
+    const result = await store.set(SESSION, "original");
+    result.text = "caller edit";
+    expect(store.get(SESSION)?.text).toBe("original");
+    await store.clear(SESSION);
+    expect(store.get(SESSION)).toBeNull();
+    expect(loads).toBe(1);
+    stop();
+    await store.set(SESSION, "again");
+    expect(seen).toEqual(["original", null]);
+  });
+
   it("forgets a deleted conversation's held goal and reads it again from disk", async () => {
     const { store, disk } = memoryStore();
     await store.set(SESSION, "ship the release");

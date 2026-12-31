@@ -235,6 +235,7 @@ describe("work after reading a file", () => {
       await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
       const result = loop.getHistory().getMessages().find(row => row.role === "tool_result" && row.toolName === "web_fetch");
       expect(String(result?.content)).toMatch(/non-public address/);
+      if (kind === "literal") expect(result?.content).toContain("No request was sent. Changing the URL spelling cannot grant access.");
       expect(transport).toHaveBeenCalledTimes(kind === "redirect" ? 1 : 0);
       expect(await written()).toBe(kind === "literal" ? "written" : null);
     });

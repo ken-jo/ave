@@ -11,12 +11,13 @@ import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams,
 } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { ReadDocumentTool } from "../../tools/file-tools.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
 import { MIN_TOOL_RESULT_TOKENS, toolResultCaps, toolResultTokenCap } from "../../shared/tool-result-trim.js";
 import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import { createWebFetchTool, fenceWebContent } from "../../tools/web-fetch.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
-import { MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
+import { BASE_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { SkillOverlay } from "../../main/skill-overlay.js";
 import { SkillStore } from "../../main/skill-store.js";
@@ -31,6 +32,8 @@ import {
   makeConversationLoopMemoryManager,
   makeConversationLoopMemoryReviewer,
 } from "./conversation-loop-test-helpers.js";
+import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import type { ApprovalRequest } from "../../permissions/approval-gate.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { getPreflightThreshold, getUsableContext } from "../../shared/context-budget.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
@@ -836,6 +839,51 @@ describe("ConversationLoop queryLoop", () => {
     ]);
   });
 
+  it("reads six sheet windows in order and returns every result to the next model request", async () => {
+    const reader = new ReadDocumentTool();
+    const events: string[] = [];
+    // Keep the builtin schema and scheduling policy. Stand in for document extraction only.
+    vi.spyOn(reader, "execute").mockImplementation(async input => {
+      const { path, selection } = reader.inputSchema.parse(input);
+      if (path !== "expenses.xlsx" || selection?.kind !== "sheet") throw new Error("Expected a sheet window");
+      const range = `${selection.sheet}/${selection.rowOffset}/${selection.rowCount}`;
+      events.push(`start ${range}`);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      events.push(`end ${range}`);
+      return { output: range, isError: false };
+    });
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(reader);
+    const llm = fakeLlmSettings();
+    llm.vendors.openai.contextWindow = 262_144;
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      toolRegistry, disableSessionPersistence: true, settingsService: { get: () => llm, getSecret: () => null },
+    }));
+    const calls = [0, 1, 2].flatMap(sheet => [0, 20].map(rowOffset => ({
+      type: "tool_call" as const, id: `sheet-${sheet}-${rowOffset}`, name: "read_document",
+      input: { path: "expenses.xlsx", selection: {
+        kind: "sheet", sheet, rowOffset, rowCount: rowOffset === 0 ? 20 : 1, columnOffset: 0, columnCount: 5,
+      } },
+    })));
+    const provider = new RecordingPromptProvider([
+      [...calls, { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 12_000, outputTokens: 2_000 } }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    (loop as { provider: LLMProvider | null }).provider = provider;
+    const result = await loop.runTurn("Read all 21 rows of each expense sheet", undefined, undefined, userKeyboardTurn());
+
+    const ranges = ["0/0/20", "0/20/1", "1/0/20", "1/20/1", "2/0/20", "2/20/1"];
+    expect(events).toEqual(ranges.flatMap(range => [`start ${range}`, `end ${range}`]));
+    expect(result.stopReason).toBe("end_turn");
+    expect(provider.messages).toHaveLength(2);
+    for (const rows of [loop.getHistory().getMessages(), provider.messages[1] ?? []]) {
+      expect(rows.flatMap(row => row.role === "assistant" ? row.toolCalls?.map(call => call.id) ?? [] : []))
+        .toEqual(calls.map(call => call.id));
+      expect(rows.flatMap(row => row.role === "tool_result" ? [[row.toolUseId, row.content, !!row.isError]] : []))
+        .toEqual(calls.map((call, i) => [call.id, ranges[i], false]));
+    }
+  });
+
   // Cap persisted tool calls with execution; every persisted call must have a matching result.
   it.each([
     ["read_file", 5, 262_144, 5],
@@ -844,11 +892,11 @@ describe("ConversationLoop queryLoop", () => {
     ["read_file", 31, 262_144, 31],
     ["move_file", 24, 262_144, 24],
     ["read_file", 33, 262_144, 32],
-    ["read_file", 24, 32_000, 5],
-    ["mixed", 24, 262_144, 5],
-    ["overwrite", 24, 262_144, 5],
-    ["unmetered", 24, 262_144, 5],
-    ["external", 24, 262_144, 5],
+    ["read_file", 24, 32_000, BASE_TOOL_CALLS_PER_ROUND],
+    ["mixed", 24, 262_144, 24],
+    ["overwrite", 24, 262_144, 24],
+    ["unmetered", 24, 262_144, BASE_TOOL_CALLS_PER_ROUND],
+    ["external", 24, 262_144, 24],
   ] as const)("pairs each result with its call for %s × %i in a %i-token window", async (kind, count, window, expected) => {
     const toolRegistry = new ToolRegistry();
     for (const name of ["read_file", "move_file"]) {
@@ -886,71 +934,97 @@ describe("ConversationLoop queryLoop", () => {
     if (expected < count) expect(JSON.stringify(rows)).toContain(`capped at ${expected} of ${count}`);
   });
 
-  it("R2-CR-1: per-round fan-out cap persists only the capped slice (5) so tool_use/tool_result counts match", async () => {
-    expect(MAX_TOOL_CALLS_PER_ROUND).toBe(5);
-
+  it.each([
+    { metered: true, expected: 32 },
+    { metered: false, expected: BASE_TOOL_CALLS_PER_ROUND },
+  ])("executes and records only the admitted prefix of ordinary calls (metered $metered)", async ({ metered, expected }) => {
     const toolRegistry = new ToolRegistry();
+    const executed: number[] = [];
     toolRegistry.register(createDynamicTool({
-      name: "noop",
-      description: "no-op tool",
-      source: "builtin",
-      category: "read",
-      isReadOnly: () => true,
-      jsonSchema: { type: "object", properties: {} },
-      execute: async () => ({ output: "ok", isError: false }),
-    }),
-    );
-
-    const fifteenToolCalls = Array.from({ length: 15 }).map((_, i) => ({
-      type: "tool_call" as const,
-      id: `tu-${i}`,
-      name: "noop",
-      input: {},
+      name: "read_entry", description: "Read an entry", source: "builtin", category: "read",
+      isReadOnly: () => true, jsonSchema: { type: "object", properties: { index: { type: "integer" } } },
+      execute: async input => {
+        const { index } = input as { index: number };
+        executed.push(index);
+        return { output: `entry-${index}`, isError: false };
+      },
     }));
-    const provider = new FakeProvider([
-      [
-        { type: "text_delta", text: "calling many" },
-        ...fifteenToolCalls,
-        { type: "message_complete", stopReason: "tool_use" },
-      ],
-      [
-        { type: "text_delta", text: "done" },
-        { type: "message_complete", stopReason: "end_turn" },
-      ],
+    const calls = Array.from({ length: 33 }, (_, index) => ({
+      type: "tool_call" as const, id: `read-${index}`, name: "read_entry", input: { index },
+    }));
+    const provider = new RecordingPromptProvider([
+      [...calls, { type: "message_complete", stopReason: "tool_use",
+        ...(metered ? { usage: { inputTokens: 12_000, outputTokens: 2_000 } } : {}) }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
     ]);
+    const llm = fakeLlmSettings();
+    llm.vendors.openai.contextWindow = 262_144;
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({
-      toolRegistry,
+      toolRegistry, settingsService: { get: () => llm, getSecret: () => null },
     }));
     (loop as { provider: LLMProvider | null }).provider = provider;
+    await loop.runTurn("Read the entries", undefined, undefined, userKeyboardTurn());
 
-    await loop.runTurn("call many tools", undefined, undefined, {
-      ...userKeyboardTurn(),
+    const admitted = calls.slice(0, expected);
+    expect(executed).toEqual(admitted.map(call => call.input.index));
+    expect(provider.messages).toHaveLength(2);
+    for (const rows of [loop.getHistory().getMessages(), provider.messages[1] ?? []]) {
+      expect(rows.flatMap(row => row.role === "assistant" ? row.toolCalls?.map(call => call.id) ?? [] : []))
+        .toEqual(admitted.map(call => call.id));
+      expect(rows.flatMap(row => row.role === "tool_result" ? [[row.toolUseId, row.content, !!row.isError]] : []))
+        .toEqual(admitted.map(call => [call.id, `entry-${call.input.index}`, false]));
+    }
+  });
+
+  it("checks each write after six reads and pairs the denied call without executing it", async () => {
+    const toolRegistry = new ToolRegistry();
+    const events: string[] = [];
+    for (const [name, category] of [["read_entry", "read"], ["save_entry", "write"]] as const) {
+      toolRegistry.register(createDynamicTool({
+        name, description: name, source: "builtin", category, isReadOnly: () => category === "read",
+        jsonSchema: { type: "object", properties: { id: { type: "string" } } },
+        execute: async input => {
+          const { id } = input as { id: string };
+          events.push(`run ${id}`);
+          return { output: `processed ${id}`, isError: false };
+        },
+      }));
+    }
+    const permissionManager = new PermissionManager();
+    permissionManager.setMode("strict");
+    const requestAndWait = answeringRequestAndWait((request: ApprovalRequest) => {
+      const { id } = request.args as { id: string };
+      events.push(`ask ${request.toolName} ${id}`);
+      return { choice: id === "item-6" ? "allow-once" : "deny-once" };
     });
+    const llm = fakeLlmSettings();
+    llm.vendors.openai.contextWindow = 262_144;
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      toolRegistry, permissionManager, approvalSurface: "interactive", approvalGate: { requestAndWait },
+      settingsService: { get: () => llm, getSecret: () => null },
+    }));
+    const calls = Array.from({ length: 8 }, (_, i) => ({
+      type: "tool_call" as const, id: `call-${i}`, name: i < 6 ? "read_entry" : "save_entry", input: { id: `item-${i}` },
+    }));
+    const provider = new RecordingPromptProvider([
+      [...calls, { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 12_000, outputTokens: 2_000 } }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    (loop as { provider: LLMProvider | null }).provider = provider;
+    await loop.runTurn("Read and save entries", undefined, undefined, userKeyboardTurn());
 
-    const messages = loop.getHistory().getMessages();
-    const assistantWithTools = messages.find(
-      (m) =>
-        m.role === "assistant" &&
-        Array.isArray((m as { toolCalls?: unknown[] }).toolCalls),
-    ) as { toolCalls: Array<{ id: string }> } | undefined;
-    expect(assistantWithTools).toBeDefined();
-    expect(assistantWithTools!.toolCalls).toHaveLength(
-      MAX_TOOL_CALLS_PER_ROUND,
-    );
-
-    const toolResults = messages.filter((m) => m.role === "tool_result");
-    expect(toolResults).toHaveLength(MAX_TOOL_CALLS_PER_ROUND);
-
-    const persistedIds = assistantWithTools!.toolCalls.map((tc) => tc.id);
-    expect(persistedIds).toEqual(
-      Array.from({ length: MAX_TOOL_CALLS_PER_ROUND }).map(
-        (_, i) => `tu-${i}`,
-      ),
-    );
-    const resultIds = toolResults.map(
-      (m) => (m as { toolUseId: string }).toolUseId,
-    );
-    expect(resultIds.sort()).toEqual(persistedIds.slice().sort());
+    expect(events).toEqual([
+      ...calls.slice(0, 6).map(call => `run ${call.input.id}`),
+      "ask save_entry item-6", "run item-6", "ask save_entry item-7",
+    ]);
+    expect(provider.messages).toHaveLength(2);
+    for (const rows of [loop.getHistory().getMessages(), provider.messages[1] ?? []]) {
+      expect(rows.flatMap(row => row.role === "assistant" ? row.toolCalls?.map(call => call.id) ?? [] : []))
+        .toEqual(calls.map(call => call.id));
+      const results = rows.filter(row => row.role === "tool_result");
+      expect(results.map(row => [row.toolUseId, !!row.isError])).toEqual(calls.map((call, i) => [call.id, i === 7]));
+      expect(results.slice(0, 7).map(row => row.content)).toEqual(calls.slice(0, 7).map(call => `processed ${call.input.id}`));
+    }
   });
 
   it.each([
@@ -1225,7 +1299,7 @@ describe("ConversationLoop queryLoop", () => {
       const caps = toolResultCaps({ usableContext: usable, preflight: getPreflightThreshold(window) });
       // Each result sits just under the per-result cap, so alone none is stubbed; together they far pass the room.
       const resultText = "R".repeat((caps.perResult - 50) * 4);
-      expect(MAX_TOOL_CALLS_PER_ROUND * estimateTokens(resultText)).toBeGreaterThan(caps.perRound);
+      expect(BASE_TOOL_CALLS_PER_ROUND * estimateTokens(resultText)).toBeGreaterThan(caps.perRound);
       const toolRegistry = new ToolRegistry();
       toolRegistry.register(createDynamicTool({
         name: "probe", description: "returns a cap-sized result", source: "builtin", category: "read",
@@ -1274,8 +1348,8 @@ describe("ConversationLoop queryLoop", () => {
       const rows = loop.getHistory().getMessages().filter(
         (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result",
       );
-      // The host runs at most MAX_TOOL_CALLS_PER_ROUND of the 8 calls the model made.
-      expect(rows).toHaveLength(MAX_TOOL_CALLS_PER_ROUND);
+      // This provider does not report usage, so admission retains the conservative limit.
+      expect(rows).toHaveLength(BASE_TOOL_CALLS_PER_ROUND);
       const stubbed = rows.filter((m) => m.meta?.truncated !== undefined);
       expect(stubbed.length).toBeGreaterThan(0);
       const roundOnWire = prepareMarkedToolResultsForWire(rows)
@@ -1436,7 +1510,7 @@ describe("ConversationLoop queryLoop", () => {
         async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
           requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages }));
           if (requests.length === 1) {
-            for (let i = 0; i < MAX_TOOL_CALLS_PER_ROUND; i += 1) {
+            for (let i = 0; i < BASE_TOOL_CALLS_PER_ROUND; i += 1) {
               yield { type: "tool_call", id: `read-${i}`, name: "probe", input: { path: `pkg/file-${i}.ts` } };
             }
             yield { type: "message_complete", stopReason: "tool_use" };

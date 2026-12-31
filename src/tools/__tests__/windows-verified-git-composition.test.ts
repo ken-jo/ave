@@ -76,7 +76,7 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
       writeFileSync(join(workerDir, "git-repository-inspection-worker.js"), 'import "./git-inspection-fixture-worker.mjs";\n');
       paths.mainDir = workerDir;
       configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-      prepareWindowsBashAtBoot();
+      await prepareWindowsBashAtBoot();
       expect(getCachedBashInterpreter()?.windowsFlavor, "boot selected Git Bash").toBe("msys");
       partialWindowsSandbox();
       setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,

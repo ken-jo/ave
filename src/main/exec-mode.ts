@@ -57,6 +57,7 @@ interface ExecTurnRequest {
   readonly approveMode: ExecApproveChoice;
   readonly output: ExecOutputFormat;
   readonly maxRounds?: number;
+  readonly compactTools?: true;
   // Retain this session after a successful turn until the caller releases it.
   readonly keepAlive?: boolean;
 }
@@ -150,6 +151,7 @@ export function parseExecFlags(
   let output: ExecOutputFormat = "stream-json";
   let maxRounds: number | undefined;
   let keepAlive = false;
+  let compactTools = false;
   let secretKey: string | null = null;
   let operatorAttestationPath: string | null = null;
   let workloadBrokerPath: string | null = null;
@@ -192,6 +194,10 @@ export function parseExecFlags(
       const parsed = parseMaxRounds(arg.slice("--exec-max-rounds=".length));
       if (typeof parsed !== "number") return parsed;
       maxRounds = parsed;
+      continue;
+    }
+    if (arg === "--exec-compact-tools") {
+      compactTools = true;
       continue;
     }
     if (arg === "--exec-keep-alive") {
@@ -272,6 +278,9 @@ export function parseExecFlags(
     }
   }
 
+  if (compactTools && !execRequested) {
+    return usageError("--exec-compact-tools requires --exec");
+  }
   if (keepAlive && (!execRequested || output !== "stream-json")) {
     return usageError("--exec-keep-alive requires --exec with --exec-output=stream-json");
   }
@@ -323,6 +332,7 @@ export function parseExecFlags(
         approveMode,
         output,
         ...(maxRounds === undefined ? {} : { maxRounds }),
+        ...(compactTools ? { compactTools: true as const } : {}),
         ...(keepAlive ? { keepAlive: true } : {}),
       }
       : null,
@@ -466,6 +476,7 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
       // The owner started this turn from the command line with nobody to ask. The authority is minted per turn: a retained session's later turns arrive
       // through remote surfaces and never inherit it.
       unattendedAuthority: issueUnattendedTurnAuthority(),
+      ...(request.compactTools ? { compactTools: true } : {}),
       ...(request.maxRounds === undefined ? {} : { maxRounds: request.maxRounds }),
     });
     const result = skillMemory && runWithSkillMemoryOwnerInput

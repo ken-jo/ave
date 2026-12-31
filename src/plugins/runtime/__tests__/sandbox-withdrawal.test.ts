@@ -24,6 +24,7 @@ import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-pr
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../../shared/ave-home-configuration-access.js";
+import * as settings from "../../../permissions/permission-settings-store.js";
 import { readPluginDirectoryReadGrants } from "../../../permissions/plugin-directory-read-grant-store.js";
 import { capturePluginDirectoryReadGrants } from "../../../permissions/plugin-directory-read-grants.js";
 import { liveDirectoryReadSupervisor } from "../../../permissions/windows-directory-read-supervisor.js";
@@ -157,6 +158,38 @@ describe("generation payload after unverified termination", () => {
 });
 
 describe("plugin directory read revocation at boot", () => {
+  function emptyRegistry(home: string) {
+    const registryPath = join(home, "plugins", "registry.json");
+    mkdirSync(join(home, "plugins"), { recursive: true });
+    writeFileSync(registryPath, JSON.stringify({ version: 1, plugins: [] }), { mode: 0o600 });
+    return registryPath;
+  }
+
+  it.runIf(process.platform === "win32").each(["unchanged", "failed", "replaced"] as const)(
+    "starts one discovery and retries at load only if needed (%s)", async mode => {
+      setApproved([]);
+      const subject = runtime(emptyRegistry(join(root, "home")));
+      bindTestPluginRuntimeGeneration(subject);
+      const original = settings.inspectSettingsDocument;
+      const read = vi.spyOn(settings, "inspectSettingsDocument").mockImplementationOnce(async (...args) => {
+        if (mode === "failed") throw new Error("transient read failure");
+        const document = await original(...args);
+        if (mode === "replaced") setApproved([join(root, "later")]);
+        return document;
+      });
+      try {
+        subject.beginDirectoryReadRevocationScan();
+        subject.beginDirectoryReadRevocationScan();
+        await subject.load();
+        subject.beginDirectoryReadRevocationScan();
+        await subject.load();
+        expect(read).toHaveBeenCalledTimes(mode === "unchanged" ? 1 : 2);
+      } finally {
+        read.mockRestore();
+        await stopTestPluginRuntimes();
+      }
+    },
+  );
   it.runIf(process.platform === "win32")("keeps the crash fence after supervisor exit and clears it with a later OS boot", async () => {
     const home = join(root, "home");
     const principal = {
@@ -184,10 +217,7 @@ describe("plugin directory read revocation at boot", () => {
         holderBootIdentifier: FIRST_BOOT,
       };
       writePermissionSettingsFixture(home, JSON.stringify({ permissions: { pluginDirectoryReadGrants: [record] } }));
-      const registryPath = join(home, "plugins", "registry.json");
-      mkdirSync(join(home, "plugins"), { recursive: true });
-      writeFileSync(registryPath, JSON.stringify({ version: 1, plugins: [] }), { mode: 0o600 });
-      const subject = runtime(registryPath);
+      const subject = runtime(emptyRegistry(home));
       bindTestPluginRuntimeGeneration(subject);
       setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
       try {

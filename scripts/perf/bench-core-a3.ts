@@ -8,7 +8,10 @@ import * as syncProcess from "../../src/shared/sync-process.js";
 if (process.platform !== "win32") throw new Error("This benchmark requires Windows");
 const resources = resolve("resources");
 const binary = join(resources, "windows-path-kind", process.arch, "ave-path-kind.exe");
-Object.assign(globalThis, { __AVE_WINDOWS_PATH_KIND_SHA256__: windowsPeImageDigest(readFileSync(binary)) });
+Object.assign(globalThis, {
+  __AVE_WINDOWS_PATH_KIND_SHA256__: windowsPeImageDigest(readFileSync(binary)),
+  __AVE_WINDOWS_PATH_FACTS_SHA256__: windowsPeImageDigest(readFileSync(join(resources, "windows-path-kind", process.arch, "ave_path_facts.dll"))),
+});
 
 let spawns = 0;
 // Only one-shot --dacl children are observable here. Worker requests do not spawn a child.

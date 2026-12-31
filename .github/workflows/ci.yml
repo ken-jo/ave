@@ -1219,6 +1219,7 @@ jobs:
             ave/resources/windows-path-kind/x64/ave-notification-cleanup.exe
             ave/resources/windows-path-kind/x64/ave-notification-cleanup-fixture.exe
             ave/resources/windows-path-kind/x64/ave-owner-claim.exe
+            ave/resources/windows-path-kind/x64/ave_path_facts.dll
             ave/resources/windows-path-kind/x64/ave-owner-claim-fixture.exe
             ave/resources/windows-path-kind/x64/ave-uninstall-dialog-observer-fixture.exe
             ave/resources/windows-path-kind/x64/ave-owner-flow-probe-fixture.exe
@@ -2107,6 +2108,19 @@ jobs:
           RUSTUP_AUTO_INSTALL=0 node scripts/build-macos-dir-ops.mjs --test-builds
           RUSTUP_AUTO_INSTALL=0 node scripts/build-macos-holder-sweep.mjs --test-builds
           resources/macos-holder-sweep/arm64/ave-holder-sweep sweep dev.ave.holder.ci.nobody dev.ave.holder.ctl
+      - &verify-core-channel
+        name: Verify the private Rust core channel
+        if: steps.docs-impact.outputs.docs_only != 'true' && needs.build.outputs.docs_only != 'true'
+        working-directory: ave
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- native/ave-core src/core-protocol src/main/core-stdio-transport.ts src/main/core-process.ts scripts/check-core-stdio.ts rust-toolchain.toml .github/workflows/ci.yml; then
+            exit 0
+          fi
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ave-core"
+          cargo test --locked --manifest-path native/ave-core/Cargo.toml
+          cargo build --locked --manifest-path native/ave-core/Cargo.toml
+          node --import tsx scripts/check-core-stdio.ts "$CARGO_TARGET_DIR/debug/ave-core"
       # Publisher verification is proven against the real codesign and a real
       # official Anthropic release, pinned by version and SHA-256. The binary
       # is read as data by the test and never executed.
@@ -2337,6 +2351,7 @@ jobs:
         name: Build and prove the Linux shell container
         if: steps.docs-impact.outputs.docs_only != 'true' && needs.build.outputs.docs_only != 'true'
         uses: ./ave/.github/actions/linux-shell-container
+      - *verify-core-channel
       # The Python smoke's harness runs `uv pip install` with the app's uv, and
       # a restored node_modules cache skips the postinstall that fetches it.
       - name: Ensure uv toolchain

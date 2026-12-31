@@ -1,5 +1,6 @@
 // Persist parent directives before delivery and acknowledge only on consumption.
 // Keep parent directives separate from child-sender hop accounting and tree budgets.
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { randomUUID } from "node:crypto";
 import type { FeatureNamespaceHandle } from "../main/storage/feature-namespace.js";
 import { GUIDE_MAX_CHARS } from "./turn/guidance-limits.js";
@@ -105,7 +106,7 @@ function normalizeState(raw: unknown): {
 
 export class ParentDirectiveMailbox {
   private statePromise: Promise<PersistedParentDirectives> | null = null;
-  private mutationTail: Promise<void> = Promise.resolve();
+  private readonly mutations = createSerialQueue();
 
   constructor(private readonly namespace: FeatureNamespaceHandle) {}
 
@@ -131,7 +132,7 @@ export class ParentDirectiveMailbox {
   private mutate<T>(
     operation: (state: PersistedParentDirectives) => { value: T; changed: boolean },
   ): Promise<T> {
-    const run = this.mutationTail.then(async () => {
+    return this.mutations(async () => {
       const loaded = await this.load();
       const draft = structuredClone(loaded);
       const { value, changed } = operation(draft);
@@ -141,8 +142,6 @@ export class ParentDirectiveMailbox {
       }
       return value;
     });
-    this.mutationTail = run.then(() => undefined, () => undefined);
-    return run;
   }
 
   append(input: Omit<ParentDirectiveEntry, "id" | "createdAt">): Promise<ParentDirectiveAppendResult> {
@@ -169,7 +168,7 @@ export class ParentDirectiveMailbox {
     childSessionId: string,
     originSessionId: string,
   ): Promise<ParentDirectiveEntry[]> {
-    await this.mutationTail;
+    await this.mutations.flush();
     const state = await this.load();
     return state.entries
       .filter((entry) =>

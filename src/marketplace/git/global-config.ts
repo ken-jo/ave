@@ -1,6 +1,6 @@
 /** The generated `GIT_CONFIG_GLOBAL` file (design §9.3). Marketplace git calls never read the user's own configuration: a `url.*.insteadOf`, `http.extraHeader`, `http.sslVerify=false`, `core.sshCommand` or alias there could redirect a fetch, leak a header or run a program. Credential helpers are the exception worth keeping, so the OS keychain and `gh auth
  * git-credential` still answer for their hosts. The file is built from the system and global levels in the order git reads them (system first), because Apple's and Homebrew's git configure the keychain helper at the system level and `GIT_CONFIG_NOSYSTEM=1` would otherwise drop it. Only these keys are copied: credential.helper, credential.<url>.<key>, http.sslcainfo, http.sslbackend */
-import { execFile } from "node:child_process";
+import { runBoundedProbe } from "../../lib/bounded-probe.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { buildHostGitArgs } from "../../shared/host-git.js";
@@ -47,14 +47,6 @@ export function parseNullConfigList(output: string): GitConfigEntry[] {
   return entries;
 }
 
-function runConfig(gitPath: string, args: string[], env: Record<string, string>): Promise<{ ok: boolean; stdout: string }> {
-  return new Promise((resolve) => {
-    execFile(gitPath, buildHostGitArgs(args), { env, windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024 }, (error, stdout) =>
-      resolve({ ok: !error, stdout: String(stdout) }),
-    );
-  });
-}
-
 /** Read the entries the generated file keeps. A level that does not exist or cannot be read contributes
  * nothing: an unreadable user config must not stop the marketplace, it only means no credential helper answers. */
 export async function readCopiedCredentialConfig(gitPath: string, installerEnv?: Record<string, string>): Promise<CopiedConfigEntry[]> {
@@ -62,8 +54,10 @@ export async function readCopiedCredentialConfig(gitPath: string, installerEnv?:
   if (process.env.XDG_CONFIG_HOME) env.XDG_CONFIG_HOME = process.env.XDG_CONFIG_HOME;
   const entries: GitConfigEntry[] = [];
   for (const level of ["--system", "--global"]) {
-    const result = await runConfig(gitPath, ["config", level, "--null", "--list"], env);
-    if (result.ok) entries.push(...parseNullConfigList(result.stdout));
+    const output = await runBoundedProbe(gitPath, buildHostGitArgs(["config", level, "--null", "--list"]), {
+      env, windowsHide: true, timeout: 10_000, maxBytes: 1024 * 1024,
+    }).catch(() => null);
+    if (output !== null) entries.push(...parseNullConfigList(output));
   }
   return selectCopiedEntries(entries);
 }

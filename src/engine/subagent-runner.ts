@@ -20,6 +20,8 @@ import type { ChatRouteRef } from "../shared/chat-route.js";
 import { chatRouteModelName, conversationModelOverride } from "./conversation-route.js";
 import type {
   DelegatedTask,
+  RunTurnOptions,
+  TurnResult,
   TurnCallbacks,
   TurnInputRequired,
   TurnStopReason,
@@ -3000,40 +3002,137 @@ export class SubAgentRunner {
     };
   }
 
-  private buildTurnResult(args: {
-    summary: string;
-    toolCallCount: number;
-    turnCount: number;
-    childSessionId: string;
-    entries: ChatEntry[];
-    ok: boolean;
-    failureReason: string | undefined;
-    stopReason: TurnStopReason | undefined;
-    inputRequired: TurnInputRequired | undefined;
-    suspensionSessionId: string;
-    endTrustOrigin?: import("../tools/types.js").ToolTrustOrigin;
-    onlyFileReads?: boolean;
-  }): SubAgentSpawnResult {
+  /** The caller authorizes the segment and owns durable state. A continuation runs on the
+   * restored child without starting another lifecycle or inheriting the original controller. */
+  private async runChildTurn(args: {
+    child: ConversationLoop;
+    trackedRun: TrackedSubAgentRun;
+    instructions: string;
+    signal: AbortSignal;
+    callbacks: SubAgentSpawnCallbacks | undefined;
+    unregister: () => void;
+    options: Pick<RunTurnOptions,
+      "maxRounds" | "claimRound" | "delegatedTask" | "initialGuidance"
+      | "a2aCausalContext" | "approvalReasonPrefix" | "inputOrigin">;
+    spawn?: {
+      input: SubAgentSpawnInput;
+      stageScope?: StageSubAgentScope;
+      stageChild: boolean;
+    };
+  }): Promise<SubAgentSpawnResult> {
+    const { child, trackedRun, instructions, signal, callbacks, spawn } = args;
+    const { childSessionId } = trackedRun;
+    const stageScope = spawn?.stageScope;
+    let toolCallCount = 0;
+    let turnCount = 0;
+    const transcript = new SubAgentTranscriptAccumulator();
+    const emitActivity = () => {
+      const entries = transcript.snapshot();
+      this.updateRun(trackedRun, { entries, toolCallCount, turnCount });
+      callbacks?.onActivity?.({ entries, toolCallCount, model: modelOf(child) });
+    };
+    const streamEmitter = createCoalescedEmitter(emitActivity, STREAM_EMIT_INTERVAL_MS);
+    let stopDispatched = false;
+    let output: TurnResult | undefined;
+    let summary = "";
+    let failureReason: string | undefined;
+    let ok = false;
+    try {
+      const options: RunTurnOptions = {
+        ...args.options,
+        sessionIdOverride: childSessionId,
+        spawnDepth: spawn?.stageChild ? 2 : 1,
+      };
+      if (spawn) {
+        const { spawnId, profileMode, ownComputer, originSessionId } = spawn.input;
+        await child.fireLifecycleEvent("SubagentStart", { agentId: spawnId, agentType: profileMode });
+        if (stageScope) {
+          this.stageSubAgentScopes.set(childSessionId, stageScope);
+          options.stageSubAgents = true;
+        }
+        if (ownComputer) {
+          options.remoteControllerAuthority = bindRemoteControllerToSession(ownComputer, childSessionId);
+          options.userMessageId = originSessionId;
+        }
+        // A clean end dispatches inside the turn, where a deliberate block can continue the child.
+        options.subagentStop = {
+          ...(spawnId !== undefined ? { agentId: spawnId } : {}),
+          ...(profileMode !== undefined ? { agentType: profileMode } : {}),
+          onDispatched: () => { stopDispatched = true; },
+        };
+      }
+      // A cancellation during setup precedes any in-flight turn that abortCurrentTurn could stop.
+      output = await child.runTurn(instructions, this.buildTurnCallbacks({
+        transcript,
+        emitActivity,
+        streamEmitter,
+        onToolEnd: () => { toolCallCount += 1; },
+        onAssistantRound: () => { turnCount += 1; },
+        callbacks,
+      }), signal, options);
+      toolCallCount = output.toolCalls.length;
+      summary = output.text;
+      const { stopReason, inputRequired } = output;
+      if (spawn?.stageChild && (stopReason === "round-cap" || stopReason === "input-required")) {
+        failureReason = t("be_agentSpawn.stageContinuationUnavailable");
+      } else {
+        ok = isSuccessfulSubAgentStopReason(stopReason, inputRequired);
+        if (!ok) failureReason = subAgentStopFailureReason(stopReason, summary, spawn ? "run" : "resume");
+      }
+    } catch (err) {
+      summary = signal.aborted ? "sub-agent run interrupted"
+        : (err as Error).message ?? (spawn ? "sub-agent run failed" : "sub-agent resume run failed");
+      failureReason = summary;
+      if (spawn && !signal.aborted) callbacks?.onError?.(maskSubAgentText(summary));
+    } finally {
+      streamEmitter.cancel();
+      if (stageScope) {
+        this.stageSubAgentScopes.delete(childSessionId);
+        stageScope.stop.abort();
+        await Promise.allSettled(stageScope.pending);
+      }
+      args.unregister();
+      if (spawn && !stopDispatched) {
+        await child.fireLifecycleEvent("SubagentStop", {
+          agentId: spawn.input.spawnId,
+          agentType: spawn.input.profileMode,
+        });
+      }
+    }
+
+    if (transcript.finish()) emitActivity();
+    // Settle cancellation before yielding to either persistence path. A late interrupt
+    // must not win in the extra microtask between this return and the caller's await.
+    trackedRun.terminalCommitClaimed = true;
+    delete trackedRun.abort;
+    const stopReason = signal.aborted ? "interrupted" : output?.stopReason;
+    if (signal.aborted) {
+      ok = false;
+      summary = "sub-agent run interrupted";
+      failureReason = summary;
+    }
+    const suspensionSessionId = spawn ? child.sessionId : childSessionId;
     return {
-      summary: args.summary,
-      toolCallCount: args.toolCallCount,
-      turnCount: args.turnCount,
-      childSessionId: args.childSessionId,
-      entries: args.entries,
-      ok: args.ok,
-      ...(args.ok ? {} : { error: args.failureReason ?? args.summary }),
-      ...(args.stopReason ? { stopReason: args.stopReason } : {}),
-      ...(args.endTrustOrigin ? { endTrustOrigin: args.endTrustOrigin } : {}),
-      ...(args.onlyFileReads ? { onlyFileReads: true as const } : {}),
-      ...(args.ok && args.stopReason === "round-cap"
+      summary,
+      toolCallCount,
+      turnCount,
+      childSessionId,
+      entries: transcript.snapshot(),
+      ok,
+      ...(ok ? {} : { error: failureReason ?? summary }),
+      ...(stopReason ? { stopReason } : {}),
+      ...(spawn && output?.endTrustOrigin ? { endTrustOrigin: output.endTrustOrigin } : {}),
+      ...(spawn && output?.onlyFileReads ? { onlyFileReads: true as const } : {}),
+      ...(spawn && output?.allToolCallsRefused ? { allToolCallsRefused: true as const } : {}),
+      ...(ok && stopReason === "round-cap"
         ? {
-            suspension: createBudgetSuspension(args.suspensionSessionId),
+            suspension: createBudgetSuspension(suspensionSessionId),
             // Derived compatibility alias for pre-suspension consumers.
             incomplete: true,
           }
         : {}),
-      ...(args.ok && args.stopReason === "input-required" && args.inputRequired
-        ? { suspension: createQuestionSuspension(args.suspensionSessionId, args.inputRequired) }
+      ...(ok && stopReason === "input-required" && output?.inputRequired
+        ? { suspension: createQuestionSuspension(suspensionSessionId, output.inputRequired) }
         : {}),
     };
   }
@@ -3456,48 +3555,12 @@ export class SubAgentRunner {
     }
     this.updateRun(trackedRun, { taskState: projectSubAgentRunState("running") });
 
-    let totalToolCalls = 0;
-    let allToolCallsRefused = false;
-    let lastText = "";
-    let turn = 0;
-
-    // Accumulates the child's activity into a `ChatEntry[]` via the shared chat-stream-state reducers (DLP-masked at the source).
-    // Snapshots are forwarded on every activity so the sub-agent tab renders live through the same TranscriptRenderer the main chat uses.
-    const transcript = new SubAgentTranscriptAccumulator();
-    const emitActivity = () => {
-      const entries = transcript.snapshot();
-      this.updateRun(trackedRun, {
-        entries,
-        toolCallCount: totalToolCalls,
-        turnCount: turn,
-      });
-      callbacks?.onActivity?.({
-        entries,
-        toolCallCount: totalToolCalls,
-        model: modelOf(child),
-      });
-    };
-    const streamEmitter = createCoalescedEmitter(
-      emitActivity,
-      STREAM_EMIT_INTERVAL_MS,
-    );
-    // Track whether the child loop completed cleanly. Starts false; flips true only after `runTurn` returns without throwing.
-    // The catch leaves it false so the error text surfaced as `summary` is reported as a FAILED spawn, never a completed run.
-    let ok = false;
-    let failureReason: string | undefined;
-    let childStopReason: import("./turn/types.js").TurnStopReason | undefined;
-    let childEndTrustOrigin: import("../tools/types.js").ToolTrustOrigin | undefined;
-    let childOnlyFileReads = false;
-    let childInputRequired: TurnInputRequired | undefined;
-
     // Prepend the mode preamble (posture + auto-skill recommendation) to the instructions. The
     // preamble is empty for the default mode, leaving the profile body to drive the sub-agent unchanged.
     const modePreamble = input.includeModePreamble === false ? "" : buildModePreamble(modeResult.config);
     const initialPrompt = modePreamble
       ? `${modePreamble}\n\n${input.instructions}`
       : input.instructions;
-    let assistantRounds = 0;
-    let subagentStopDispatched = false;
     const stageScope: StageSubAgentScope | undefined = stageStop && stageAuthority && bindStageSubAgent
       ? {
         child, maxRounds: cappedRounds, unattendedStage: input.unattendedStage, hostInputTaint: input.hostInputTaint,
@@ -3506,125 +3569,26 @@ export class SubAgentRunner {
       }
       : undefined;
 
-    try {
-      // Subagent lifecycle parity : fire SubagentStart on the child loop before its spawn run and SubagentStop in the
-      // finally. Observe-only and fail-soft (runLifecycleEvent swallows-and-continues), so a hook can never wedge or fail the spawn.
-      await child.fireLifecycleEvent("SubagentStart", {
-        agentId: input.spawnId,
-        agentType: input.profileMode,
-      });
-      if (stageScope) this.stageSubAgentScopes.set(childSessionId, stageScope);
-      // C3(a): pass `maxRounds` so queryLoop terminates cleanly between rounds; the previous abortCurrentTurn() approach only halted the next streaming response, leaving in-flight tool calls to run. C3(c): pass
-      // childSessionId so audit entries from tool calls fire under the child's session id, not the parent's. The tool context enforces the same delegation boundary as the scoped registry.
-      const result = await child.runTurn(
-        initialPrompt,
-        this.buildTurnCallbacks({
-          transcript,
-          emitActivity,
-          streamEmitter,
-          onToolEnd: () => { totalToolCalls += 1; },
-          onAssistantRound: (round) => {
-            assistantRounds += 1;
-            turn = assistantRounds;
-            lastText = round.text;
-          },
-          callbacks,
-        }),
-        // The run's cancellation signal, exactly as the resume path passes it. The `abortCurrentTurn()` closure registered above cannot cover the window between `interruptRun` firing and this call: it is documented as a no-op when no
-        // turn is in flight, so an interrupt that lands during spawn setup was reported as CANCELED while the child went on to burn its full `cappedRounds`; and the second interrupt returns "not running", so the user could not even retry.
-        signal,
-        {
-          maxRounds: cappedRounds,
-          claimRound,
-          sessionIdOverride: childSessionId,
-          spawnDepth: stageParent ? 2 : 1,
-          ...(modelSource && "delegatedTask" in modelSource ? modelSource : {}),
-          ...(stageScope ? { stageSubAgents: true as const } : {}),
-          ...(executionPolicy
-            ? { approvalReasonPrefix: executionPolicy.approvalReasonPrefix }
-            : {}),
-          // A host caller that quoted file data into the instructions starts the child at that origin; nothing else replaces the default.
-          inputOrigin: executionPolicy?.inputOrigin ?? (input.ownComputer ? "own-computer" : input.hostInputTaint ?? "llm-tool-arg"),
-          ...(input.ownComputer ? { remoteControllerAuthority: bindRemoteControllerToSession(input.ownComputer, childSessionId), userMessageId: input.originSessionId } : {}),
-          // A clean end dispatches SubagentStop inside the run, where a deliberate block continues the child; the finally then skips it.
-          subagentStop: {
-            ...(input.spawnId !== undefined ? { agentId: input.spawnId } : {}),
-            ...(input.profileMode !== undefined ? { agentType: input.profileMode } : {}),
-            onDispatched: () => { subagentStopDispatched = true; },
-          },
-        },
-      );
-      // `result.toolCalls.length` is the authoritative final count (the incremental `totalToolCalls`
-      // matches it round-by-round; pin to the engine's number in case a round dropped a callback).
-      totalToolCalls = result.toolCalls.length;
-      allToolCallsRefused = result.allToolCallsRefused === true;
-      lastText = result.text;
-      childStopReason = result.stopReason;
-      childEndTrustOrigin = result.endTrustOrigin;
-      childOnlyFileReads = result.onlyFileReads === true;
-      childInputRequired = result.inputRequired;
-      ok = isSuccessfulSubAgentStopReason(childStopReason, childInputRequired);
-      if (stageParent && (childStopReason === "round-cap" || childStopReason === "input-required")) {
-        ok = false;
-        failureReason = t("be_agentSpawn.stageContinuationUnavailable");
-      } else if (!ok) {
-        failureReason = subAgentStopFailureReason(childStopReason, lastText, "run");
-      }
-    } catch (err) {
-      if (signal.aborted) {
-        const message = "sub-agent run interrupted";
-        lastText = message;
-        failureReason = message;
-        childStopReason = "interrupted";
-      } else {
-        const message = (err as Error).message ?? "sub-agent run failed";
-        callbacks?.onError?.(maskSubAgentText(message));
-        lastText = message;
-        failureReason = message;
-      }
-    } finally {
-      // A run aborted mid-stream has deltas with no round boundary behind them, so a queued trailing emission could
-      // still land after this run has gone terminal. Drop it here rather than let an activity frame trail the terminal one.
-      streamEmitter.cancel();
-      if (stageScope) {
-        this.stageSubAgentScopes.delete(childSessionId);
-        stageScope.stop.abort();
-        await Promise.allSettled(stageScope.pending);
-      }
-      unregisterSpawnChild();
-      // SubagentStop; fires once whether the run completed, errored, or aborted (the subagent has
-      // stopped either way). Observe-only/fail-soft here; a clean end already dispatched it inside the run.
-      if (!subagentStopDispatched) {
-        await child.fireLifecycleEvent("SubagentStop", {
-          agentId: input.spawnId,
-          agentType: input.profileMode,
-        });
-      }
-    }
-
-    if (signal.aborted) {
-      lastText = "sub-agent run interrupted";
-      failureReason = lastText;
-      childStopReason = "interrupted";
-      ok = false;
-    }
-    if (transcript.finish()) emitActivity();
-    const result = this.buildTurnResult({
-      summary: lastText,
-      toolCallCount: totalToolCalls,
-      turnCount: turn,
-      childSessionId,
-      // Final DLP-masked transcript, embedded so a reloaded session rebuilds the sub-agent tab without any live stream.
-      entries: transcript.snapshot(),
-      ok,
-      failureReason,
-      stopReason: childStopReason,
-      endTrustOrigin: childEndTrustOrigin,
-      onlyFileReads: childOnlyFileReads,
-      inputRequired: childInputRequired,
-      suspensionSessionId: child.sessionId,
+    const result = await this.runChildTurn({
+      child,
+      trackedRun,
+      instructions: initialPrompt,
+      signal,
+      callbacks,
+      unregister: unregisterSpawnChild,
+      spawn: { input, stageScope, stageChild: !!stageParent },
+      options: {
+        maxRounds: cappedRounds,
+        claimRound,
+        ...(modelSource && "delegatedTask" in modelSource ? modelSource : {}),
+        ...(executionPolicy
+          ? { approvalReasonPrefix: executionPolicy.approvalReasonPrefix }
+          : {}),
+        // A host caller that quoted file data into the instructions starts the child at that origin; nothing else replaces the default.
+        inputOrigin: executionPolicy?.inputOrigin ?? (input.ownComputer ? "own-computer" : input.hostInputTaint ?? "llm-tool-arg"),
+      },
     });
-    return await persistFinalResult(allToolCallsRefused ? { ...result, allToolCallsRefused: true } : result);
+    return await persistFinalResult(result);
   }
 
   /** Resume rehydrates frozen authorization; never consult the current parent registry or grant tools from unreadable metadata.
@@ -4397,115 +4361,32 @@ export class SubAgentRunner {
     }
     callbacks?.onReady?.({ childSessionId: resumeId });
 
-    let totalToolCalls = 0;
-    let lastText = "";
-    let turn = 0;
-    let assistantRounds = 0;
-    const transcript = new SubAgentTranscriptAccumulator();
-    const emitActivity = () => {
-      const entries = transcript.snapshot();
-      this.updateRun(trackedRun, {
-        entries,
-        toolCallCount: totalToolCalls,
-        turnCount: turn,
-      });
-      callbacks?.onActivity?.({
-        entries,
-        toolCallCount: totalToolCalls,
-        model: modelOf(child),
-      });
-    };
-    const streamEmitter = createCoalescedEmitter(
-      emitActivity,
-      STREAM_EMIT_INTERVAL_MS,
-    );
-    let ok = false;
-    let failureReason: string | undefined;
-    let childInputRequired: TurnInputRequired | undefined;
-    let childStopReason: import("./turn/types.js").TurnStopReason | undefined;
-
-    try {
-      const turnResult = await child.runTurn(
-        canonicalContinuationInstructions,
-        this.buildTurnCallbacks({
-          transcript,
-          emitActivity,
-          streamEmitter,
-          onToolEnd: () => { totalToolCalls += 1; },
-          onAssistantRound: (round) => {
-            assistantRounds += 1;
-            turn = assistantRounds;
-            lastText = round.text;
-          },
-          callbacks,
-        }),
-        cancellation.signal,
-        {
-          maxRounds: cappedRounds,
-          claimRound,
-          sessionIdOverride: resumeId,
-          spawnDepth: 1,
-          ...(initialGuidance.length > 0 ? { initialGuidance } : {}),
-          ...(agentMailboxCausalContext
-            ? { a2aCausalContext: agentMailboxCausalContext }
+    let result = await this.runChildTurn({
+      child,
+      trackedRun,
+      instructions: canonicalContinuationInstructions,
+      signal: cancellation.signal,
+      callbacks,
+      unregister: unregisterResumeChild,
+      options: {
+        maxRounds: cappedRounds,
+        claimRound,
+        ...(initialGuidance.length > 0 ? { initialGuidance } : {}),
+        ...(agentMailboxCausalContext
+          ? { a2aCausalContext: agentMailboxCausalContext }
+          : {}),
+        ...(executionPolicy
+          ? { approvalReasonPrefix: executionPolicy.approvalReasonPrefix }
+          : agentMailboxApprovalPrefix
+            ? { approvalReasonPrefix: agentMailboxApprovalPrefix }
             : {}),
-          ...(executionPolicy
-            ? { approvalReasonPrefix: executionPolicy.approvalReasonPrefix }
-            : agentMailboxApprovalPrefix
-              ? { approvalReasonPrefix: agentMailboxApprovalPrefix }
-              : {}),
-          inputOrigin: executionPolicy?.inputOrigin
-            ?? (persistedResumeReason === "question" || agentMailboxEntries.length > 0
-              ? "agent-message"
-              : "llm-tool-arg"),
-        },
-      );
-      totalToolCalls = turnResult.toolCalls.length;
-      lastText = turnResult.text;
-      childInputRequired = turnResult.inputRequired;
-      childStopReason = turnResult.stopReason;
-      ok = isSuccessfulSubAgentStopReason(childStopReason, childInputRequired);
-      if (!ok) {
-        failureReason = subAgentStopFailureReason(childStopReason, lastText, "resume");
-      }
-    } catch (err) {
-      const message = (err as Error).message ?? "sub-agent resume run failed";
-      lastText = message;
-      failureReason = message;
-    } finally {
-      // Same reason as the spawn path: an abort mid-stream leaves deltas with no round boundary to cancel their queued emission.
-      streamEmitter.cancel();
-      unregisterResumeChild();
-    }
-    if (transcript.finish()) emitActivity();
-    let result = this.buildTurnResult({
-      summary: lastText,
-      toolCallCount: totalToolCalls,
-      turnCount: turn,
-      childSessionId: resumeId,
-      entries: transcript.snapshot(),
-      ok,
-      failureReason,
-      stopReason: childStopReason,
-      inputRequired: childInputRequired,
-      suspensionSessionId: resumeId,
+        inputOrigin: executionPolicy?.inputOrigin
+          ?? (persistedResumeReason === "question" || agentMailboxEntries.length > 0
+            ? "agent-message"
+            : "llm-tool-arg"),
+      },
     });
-    if (cancellation.signal.aborted) {
-      result = {
-        summary: "sub-agent run interrupted",
-        toolCallCount: totalToolCalls,
-        turnCount: turn,
-        childSessionId: resumeId,
-        entries: transcript.snapshot(),
-        ok: false,
-        error: "sub-agent run interrupted",
-        stopReason: "interrupted",
-      };
-    }
-
-    // Claim the terminal transition before the first async preparation yield. Cancellation and final persistence therefore have a single winner.
-    trackedRun.terminalCommitClaimed = true;
-    delete trackedRun.abort;
+    const segmentRounds = result.turnCount;
     result = await this.prepareQuestionStageForPersistence(
       completedQuestionWait,
       result,
@@ -4522,7 +4403,7 @@ export class SubAgentRunner {
       budgetResumeCount: nextBudgetResumeCount,
       questionAnswerCount: nextQuestionAnswerCount,
       resumeCount: nextBudgetResumeCount,
-      cumulativeRounds: priorCumulativeRounds + turn,
+      cumulativeRounds: priorCumulativeRounds + segmentRounds,
       subAgentTaskState: projectSubAgentResultState(terminalResult),
       subAgentSuspensionReason: terminalResult.suspension?.reason,
       subAgentSuspensionPrompt: terminalResult.suspension?.prompt,

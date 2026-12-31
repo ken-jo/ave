@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { execFile } from "node:child_process";
 import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
 import { constants, promises as fs, type Stats } from "node:fs";
@@ -57,7 +58,7 @@ export function _resetDesktopPackageCacheForTest(): void {
 // Spawned through the managed-child tracker, so app quit kills a live host.
 const windowsAclHost = new WindowsAclHost((command, args, options) =>
   spawnManaged(command, args, options, { label: "windows-acl-host" }));
-let windowsAclQueue: Promise<void> = Promise.resolve();
+let windowsAclQueue = createSerialQueue();
 let windowsAclRequestId = 0;
 let windowsSystemDirectory: Promise<string> | undefined;
 
@@ -65,7 +66,7 @@ let windowsSystemDirectory: Promise<string> | undefined;
 export function _resetWindowsAclHostForTest(): void {
   windowsAclHost.discard();
   windowsAclTransportSeam.override?.discard();
-  windowsAclQueue = Promise.resolve();
+  windowsAclQueue = createSerialQueue();
   windowsSystemDirectory = undefined;
 }
 
@@ -507,7 +508,7 @@ function validateWindowsAclReply(line: string, id: number): unknown {
 
 // Serialize requests so replies cannot cross; discard the host on failure and start fresh for the next request without retrying the failed one.
 function exchangeWindowsAcl(request: WindowsAclRequest, launch: WindowsAclHostLaunch, limits: WindowsAclLimits): Promise<unknown> {
-  const exchange = windowsAclQueue.then(async () => {
+  return windowsAclQueue(async () => {
     const transport = windowsAclTransportSeam.override ?? windowsAclHost;
     try {
       const line = await transport.request(request, launch, limits);
@@ -521,8 +522,6 @@ function exchangeWindowsAcl(request: WindowsAclRequest, launch: WindowsAclHostLa
       throw error;
     }
   });
-  windowsAclQueue = exchange.then(() => undefined, () => undefined);
-  return exchange;
 }
 
 function parseWindowsSecurity(value: unknown, skippedPackage?: DesktopPackagePrincipals): WindowsSecurityResult {

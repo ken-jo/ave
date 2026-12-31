@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +16,7 @@ import { configureHostResources } from "../../../main/host-resources.js";
 import { windowsPathKindHelperIn } from "../../../main/windows-paths/path-kind-launcher.js";
 import { PermissionTestResources } from "../../../permissions/__tests__/test-resources.js";
 import { ApprovalGate, type ApprovalRequest, IPC_APPROVAL_REQUEST } from "../../../permissions/approval-gate.js";
+import * as obligations from "../../../permissions/admitted-obligation.js";
 import * as shellPermits from "../../../permissions/host-shell-execution-permit.js";
 import { parseHostShellExecutionInput } from "../../../permissions/host-shell-execution-plan.js";
 import { DEFAULT_JUDGE_SETTINGS } from "../../../permissions/judge/judge-settings.js";
@@ -60,24 +62,18 @@ const HOST_SHELL_ADMISSION_DECISIONS = {
 } as const;
 
 type AdmissionDecision = (typeof HOST_SHELL_ADMISSION_DECISIONS)["bash"]["card" | "approved"][number];
-let activeDecision: AdmissionDecision | undefined;
+const activeDecision = new AsyncLocalStorage<AdmissionDecision>();
 let launchesByDecision: Record<string, number> = {};
 
 function recordLaunch(): void {
-  const decision = activeDecision ?? "unattributed";
+  const decision = activeDecision.getStore() ?? "unattributed";
   launchesByDecision[decision] = (launchesByDecision[decision] ?? 0) + 1;
 }
 
 function trackDecision<Receiver, Args extends unknown[], Result>(decision: AdmissionDecision, run: (this: Receiver, ...args: Args) => Result) {
   return function (this: Receiver, ...args: Args): Result {
-    const previous = activeDecision;
-    // The pending answer recheck also calls checkDetailed; count it under the recheck.
-    activeDecision ??= decision;
-    try {
-      return run.apply(this, args);
-    } finally {
-      activeDecision = previous;
-    }
+    // Keep the outer decision across both nested checks and asynchronous directory reads.
+    return activeDecision.run(activeDecision.getStore() ?? decision, () => run.apply(this, args));
   };
 }
 
@@ -237,6 +233,11 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
   it.each(["bash", "powershell"] as const)("uses one native helper launch per named decision for approved host %s git status", async (toolName) => {
     // The pre-card PowerShell parse is budgeted on its own above.
     vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockResolvedValue(undefined);
+    // The asynchronous directory observation now starts the card binding's pin.
+    const { withWindowsShellDirectory } = obligations;
+    vi.spyOn(obligations, "withWindowsShellDirectory").mockImplementation(
+      trackDecision("card binding", withWindowsShellDirectory),
+    );
     const { launches, attributed } = await admitGitStatus(toolName);
     for (const phase of ["card", "approved"] as const) {
       const decisions = HOST_SHELL_ADMISSION_DECISIONS[toolName][phase];

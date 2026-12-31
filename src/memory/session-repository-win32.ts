@@ -45,7 +45,7 @@ export class WindowsSessionRepository extends SessionRepository {
   protected override readonly reuseIndex = false;
   private readonly getSearchIndexPolicy: () => SessionSearchIndexPolicy;
   private readonly admission?: WindowsSearchAdmission;
-  /** Rows the index still owes. `true` starts a check for the row; `false` waits for the next one or for a search. */
+  /** Rows the index still owes. Full saves request projection when the journal closes. Reads always drain all rows. */
   private readonly pendingSearchWrites = new Map<string, boolean>();
   private searchSourceRevision = 0;
   private searchSourceWrites = 0;
@@ -134,13 +134,16 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }
 
-  protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
+  protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal"): Promise<void> {
     await this.mutateSessionSearchSource(sessionId, () =>
-      this.commitSessionLocked(sessionId, targetPath, messages, schedules), messages);
+      this.commitSessionLocked(sessionId, targetPath, messages, schedules), hint, messages);
   }
 
-  protected override mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, messages?: unknown[]): Promise<void> {
-    return this.withSearchSourceWrite(sessionId, write, "project", messages);
+  protected override mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, hint?: "before-journal", messages?: unknown[]): Promise<void> {
+    // Resume publication, checkpoint metadata and input precede the journal.
+    // Each is durable and marked for repair even if the journal never opens.
+    const mode = this.admission && hint === "before-journal" ? "defer" : "project";
+    return this.withSearchSourceWrite(sessionId, write, mode, messages);
   }
 
   protected override async appendSessionProgressLocked(
@@ -164,10 +167,15 @@ export class WindowsSessionRepository extends SessionRepository {
     const path = turnInflightPath(this.sessionsDir, sessionId);
     const hadJournal = lstatSync(path, { throwIfNoEntry: false }) !== undefined;
     liveTurnJournals.set(path, (liveTurnJournals.get(path) ?? 0) + 1);
-    if (hadJournal) {
-      await this.withSearchSourceWrite(sessionId, () => writeTurnInflightRecord(path, { v: 1, startedAt }));
-    } else {
-      await writeTurnInflightRecord(path, { v: 1, startedAt });
+    try {
+      if (hadJournal) {
+        await this.withSearchSourceWrite(sessionId, () => writeTurnInflightRecord(path, { v: 1, startedAt }));
+      } else {
+        await writeTurnInflightRecord(path, { v: 1, startedAt });
+      }
+    } catch (error) {
+      this.endTurnJournal(sessionId);
+      throw error;
     }
   }
 
@@ -269,9 +277,16 @@ export class WindowsSessionRepository extends SessionRepository {
     } finally {
       this.searchSourceRevision += 1;
       this.searchSourceWrites -= 1;
-      if (this.searchSourceWrites === 0 && [...this.pendingSearchWrites.values()].includes(true)) {
-        if (this.admission) this.scheduleSearchWrites();
-        else this.flushSearchWrites(this.getSearchIndexPolicy, this.getSearchIndexPolicy, sessionId, messages);
+      if (this.searchSourceWrites === 0) {
+        // The answer and its usage summary can both replace the same row.
+        // Closing the journal schedules the final version. A concurrent
+        // search or another completed turn can still project it earlier.
+        for (const [id, due] of this.pendingSearchWrites) {
+          if (!due || (this.admission && this.isTurnJournalLive(id))) continue;
+          if (this.admission) this.scheduleSearchWrites();
+          else this.flushSearchWrites(this.getSearchIndexPolicy, this.getSearchIndexPolicy, sessionId, messages);
+          break;
+        }
       }
     }
   }

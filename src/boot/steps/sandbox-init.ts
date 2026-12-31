@@ -96,19 +96,22 @@ export async function recoverBackgroundShellTranscripts(
   }
 }
 
-export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSignal): Promise<void> {
+export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSignal, onCheckStarted?: () => void): Promise<void> {
   startupSignal?.throwIfAborted();
   const { settingsService, buildWorkerEgressAllowlists } = ctx;
+  if (process.platform !== "win32") onCheckStarted?.();
   // Sandbox HOMEs are made whether or not the gate activates, so their parent is established here, on every Windows start,
   // before anything can ask for a HOME; a root that cannot be proved private leaves every HOME refused.
   // The sweep is not awaited: the in-use set and live owner markers keep this process's HOMEs, and a slow probe must not hold boot.
   if (process.platform === "win32") {
-    const { establishMxcSandboxHomesParent, WindowsMxcRuntimeRootAbsentError } = await import("../../permissions/mxc-runtime-root.js");
+    const { initializeWindowsSandboxHomes, WindowsMxcRuntimeRootAbsentError } = await import("../../permissions/mxc-runtime-root.js");
     try {
-      establishMxcSandboxHomesParent();
+      await initializeWindowsSandboxHomes(undefined, startupSignal);
+      startupSignal?.throwIfAborted();
       runtimeRootFailure = undefined;
       log.info({ mxcRuntimeRootState: "available" }, "boot: MXC runtime root proved");
     } catch (error) {
+      startupSignal?.throwIfAborted();
       runtimeRootFailure = error instanceof WindowsMxcRuntimeRootAbsentError ? "absent" : "unproved";
       if (isWindowsPathKindHelperUnavailable(error) && getAveHomePrivacyFailure()?.category !== "helper-unavailable") {
         sealAveHomeHelperUnavailable(aveHome());
@@ -240,6 +243,12 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           "unconfined tools retain the pre-exec permission gate.",
       );
     };
+    // Importing the desktop module graph can occupy the main thread for a full
+    // native probe. Start it alongside detection, after HOME establishment.
+    if (process.platform === "win32") {
+      onCheckStarted?.();
+      ctx.pluginRuntime?.beginDirectoryReadRevocationScan();
+    }
     if (sandboxOptIn) {
       // Record every Windows substrate branch for Settings; available containers carry agent shells independently of the other runtime.
       const windowsInputs = process.platform === "win32"
@@ -319,7 +328,6 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           ? { state: "unavailable", reason: "launcher-mismatch" } : mxc;
         windowsShellEgress = windowsMxc.state === "available" ? egress : undefined;
         const settled = at(windowsMxc);
-        if (settled.shells === "mxc") prepareWindowsBashAtBoot();
         publishWindows(settled);
         setActiveSandboxCapability(windowsProxyOnlyCapability(settled));
         if (settled.shells === "mxc") published?.();
@@ -367,7 +375,16 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           }
         }
         const result = await settleWindowsMxcStartProbe(inputs.launcherIdentity);
-        if (!startupSignal?.aborted) settleWindowsStart(result);
+        if (startupSignal?.aborted) return;
+        if (result.mxc.state === "available" && inputs.isLauncherCurrent() && at(result.mxc).shells === "mxc") {
+          const generation = getSandboxGeneration();
+          const current = () => generation === getSandboxGeneration() && getWindowsSandboxSubstrate() === lastPublished;
+          if (!current() || !canSettleWindowsRoute()) return;
+          await prepareWindowsBashAtBoot(startupSignal, () =>
+            current() && inputs.isLauncherCurrent() && isWindowsRelayCurrent?.() === true);
+          if (startupSignal?.aborted || !current()) return;
+        }
+        settleWindowsStart(result);
       };
       const recordWindows = (started: "proxy-only" | "none", failed: boolean): void => {
         if (windowsInputs === undefined) return;

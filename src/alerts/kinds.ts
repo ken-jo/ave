@@ -1,4 +1,5 @@
 /** Persist defaults on first registration; update-added kinds start disabled. Increased visibility revokes existing consent. */
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { join } from "node:path";
 import type { AlertKindDeclaration, AlertVisibility } from "../plugins/public-contract.js";
 import type { AlertKindChoice, AlertSettings } from "../shared/alerts-types.js";
@@ -74,7 +75,7 @@ const LEDGER_FILE = "plugins.json";
 export class RegistrationLedger {
   private known: Set<string> | null = null;
   private seedPending = false;
-  private writes: Promise<void> = Promise.resolve();
+  private readonly writes = createSerialQueue();
 
   constructor(private readonly dir: () => string) {}
 
@@ -102,7 +103,7 @@ export class RegistrationLedger {
       return;
     }
     this.persist();
-    await this.writes;
+    await this.writes.flush();
   }
 
   private loaded(): Set<string> {
@@ -123,14 +124,14 @@ export class RegistrationLedger {
   }
 
   flush(): Promise<void> {
-    return this.writes;
+    return this.writes.flush();
   }
 
   private persist(): void {
     // Host kinds register even when the plugin list is unreadable. A host-only ledger would prevent seeding on restart.
     if (this.seedPending) return;
     const file = { version: 1, plugins: [...this.loaded()].sort() };
-    this.writes = this.writes.then(() => writeJsonAtomic(this.dir(), LEDGER_FILE, file)).catch((err: unknown) => {
+    void this.writes(() => writeJsonAtomic(this.dir(), LEDGER_FILE, file)).catch((err: unknown) => {
       log.warn(`could not persist the alert registration ledger: ${errorMessage(err)}`);
     });
   }

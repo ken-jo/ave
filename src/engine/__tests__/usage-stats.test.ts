@@ -824,6 +824,53 @@ describe("saved turn usage", () => {
     expect(today.cost).toBeCloseTo(0.00081, 10);
   });
 
+  it("fills calendar cards in one scan without extending the selected period or its prices", async () => {
+    const now = new Date(2026, 11, 31, 12);
+    const row = (day: number, tokens: number) => ({
+      role: "assistant",
+      meta: {
+        messageId: `day-${day}`, createdAt: new Date(2026, 11, day, 9).getTime(),
+        turnSummary: {
+          usageByModel: [{
+            vendorProvider: "openai", vendorModel: "gpt-4o",
+            tokenUsage: { inputTokens: tokens, outputTokens: 0 },
+            pricing: { source: "user", rates: { inputPer1M: 10, outputPer1M: 20 } },
+          }],
+          subscriptionUsage: [{
+            provider: "codex", model: "gpt-5.4", source: "provider-reported", billable: false,
+            inputTokens: tokens, outputTokens: 1, totalTokens: tokens + 1,
+          }],
+        },
+      },
+    });
+    const sessions = {
+      listSessions: () => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+      loadSession: vi.fn(() => [row(1, 100), row(1, 100), row(28, 20), row(31, 3), row(32, 4)]),
+    };
+    const period = { dateFrom: "2026-12-02", dateTo: "2026-12-31" };
+    const dashboard = await getUsageRange(sessions, { ...period, calendarTotals: true }, now);
+    expect(sessions.loadSession).toHaveBeenCalledOnce();
+    expect(dashboard.today.totalTokens).toBe(3);
+    expect(dashboard.thisWeek.totalTokens).toBe(23);
+    expect(dashboard.thisMonth.totalTokens).toBe(123);
+    expect(dashboard.thisMonth.cost).toBeCloseTo(0.00123, 8);
+    expect(dashboard.subscription.thisMonth.totalTokens).toBe(126);
+    const selected = await getUsageRange(sessions, period, now);
+    expect(selected.thisMonth.totalTokens).toBe(23);
+    expect(dashboard.trend).toEqual(selected.trend);
+    expect(dashboard.perVendor).toEqual(selected.perVendor);
+    expect(dashboard.topConversations).toEqual(selected.topConversations);
+    expect(dashboard.subscription.trend).toEqual(selected.subscription.trend);
+    expect(dashboard.subscription.sources).toEqual(selected.subscription.sources);
+
+    const newYear = await getUsageRange(sessions, { ...period, calendarTotals: true }, new Date(2027, 0, 1, 12));
+    expect(newYear.today.totalTokens).toBe(4);
+    expect(newYear.thisWeek.totalTokens).toBe(27);
+    expect(newYear.thisMonth.totalTokens).toBe(4);
+    expect(newYear.subscription.thisMonth.totalTokens).toBe(5);
+    expect(newYear.trend).toEqual(selected.trend);
+  });
+
   it("keeps measurable usage, excludes dates and duplicates, and flags partial coverage", async () => {
     const now = new Date(2026, 5, 16, 12);
     const priorDay = new Date(2026, 5, 15, 12);

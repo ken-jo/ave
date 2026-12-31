@@ -15,7 +15,7 @@ function productFiles(dir: string): string[] {
   });
 }
 
-const LAUNCH = /(?<![\w$.])(?:(?:childProcess|child_process|cp)\.)?(spawn|spawnSync|execFile|execFileSync|exec|execSync|execFileAsync|spawnProcessSync|execProcessSync|spawnWindowsSync|execWindowsSync|execAsync|spawnManaged|spawnGatedManagedProcess)\(\s*(["'`])((?:(?!\2)[^\\]|\\.)*)\2/gu;
+const LAUNCH = /(?<![\w$.])(?:(?:childProcess|child_process|cp)\.)?(spawn|spawnSync|execFile|execFileSync|exec|execSync|execFileAsync|spawnProcessSync|execProcessSync|spawnWindowsSync|execWindowsSync|execAsync|spawnManaged|runBoundedProbe|spawnGatedManagedProcess)\(\s*(["'`])((?:(?!\2)[^\\]|\\.)*)\2/gu;
 const THIS_LAUNCH = /\bthis\.(spawn)\(\s*(["'`])((?:(?!\2)[^\\]|\\.)*)\2/gu;
 
 function isAbsoluteProgram(program: string): boolean {
@@ -87,6 +87,7 @@ const LAUNCH_FILES = [
   "plugins/installed-entry-fs.ts",
   "plugins/isolation/child-loopback-link.ts",
   "sandbox/linux-container-shell.ts", // Linux shell supervisor: the hash-pinned launcher, proved at boot, under the absolute resource path
+  "shared/ave-home-configuration-rename.ts",
   "shared/ave-home-configuration.ts",
   "shared/ave-home.ts",
   "shared/host-git.ts",
@@ -104,7 +105,7 @@ const LAUNCH_FILES = [
   "tools/shell-tools.ts",
 ];
 
-const LAUNCH_IMPORT = /import\s+(?!type\b)[^;]*?from\s+["']node:child_process["']|(?:require|import)\(["']node:child_process["']\)|\b(?:spawnManaged|spawnGatedManagedProcess|posix_spawn|spawnProcessSync|execProcessSync|spawnWindowsSync|execWindowsSync)\(/u;
+const LAUNCH_IMPORT = /import\s+(?!type\b)[^;]*?from\s+["']node:child_process["']|(?:require|import)\(["']node:child_process["']\)|\b(?:spawnManaged|runBoundedProbe|spawnGatedManagedProcess|posix_spawn|spawnProcessSync|execProcessSync|spawnWindowsSync|execWindowsSync)\(/u;
 
 // Node's synchronous starts can hang the Windows UI thread for good while another program reads the window (shared/windows-sync-process.ts).
 const NODE_SYNC_START = /\b(?:spawnSync|execFileSync|execSync)\s*\(|import\s+(?!type\b)[^;]*?\b(?:spawnSync|execFileSync|execSync)\b[^;]*?from\s+["'](?:node:)?child_process["']/u;
@@ -165,8 +166,8 @@ describe("host program launch source guard", () => {
   });
 
   it("flags a planted bare launch and passes an absolute one", () => {
-    const planted = [{ path: "planted.ts", text: 'execFile("ssh", ["-G"]);\nspawn(\n  "/usr/bin/ssh", []);\nthis.spawn(`node`, []);\ndb.exec("PRAGMA x");' }];
-    expect(bareLiteralLaunches(planted)).toEqual(['planted.ts:1 execFile("ssh")', 'planted.ts:4 spawn("node")']);
+    const planted = [{ path: "planted.ts", text: 'runBoundedProbe("git", [], config); execFile("ssh", ["-G"]);\nspawn(\n  "/usr/bin/ssh", []);\nthis.spawn(`node`, []);\ndb.exec("PRAGMA x");' }];
+    expect(bareLiteralLaunches(planted)).toEqual(['planted.ts:1 runBoundedProbe("git")', 'planted.ts:1 execFile("ssh")', 'planted.ts:4 spawn("node")']);
   });
 
   it("keeps the set of files that can launch a program to the reviewed list", () => {

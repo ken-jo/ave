@@ -596,6 +596,7 @@
         "!ave-job.exe",
         "!ave-path-kind.exe",
         "!ave-owner-claim.exe",
+        "!ave_path_facts.dll",
         "!wxc-exec.exe",
         "!mxc_ffi.dll",
         "!wslcsdk.dll",
@@ -624,6 +625,10 @@
         {
           "from": "resources/windows-path-kind/${arch}/ave-path-kind.exe",
           "to": "windows-path-kind/${arch}/ave-path-kind.exe"
+        },
+        {
+          "from": "resources/windows-path-kind/${arch}/ave_path_facts.dll",
+          "to": "windows-path-kind/${arch}/ave_path_facts.dll"
         },
         {
           "from": "resources/windows-path-kind/${arch}/ave-owner-claim.exe",

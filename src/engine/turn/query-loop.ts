@@ -105,7 +105,6 @@ import { toolResultCaps } from "../../shared/tool-result-trim.js";
 import { conversationLlmSettings, conversationModelOverride } from "../conversation-route.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
 import type { MemoryTurnQuery } from "../../memory/memory-manager.js";
-import type { UnattendedTurnAuthority } from "../../shared/authorization-required.js";
 
 const log = createLogger("ave");
 
@@ -155,7 +154,7 @@ export async function queryLoop(
       stageSubAgents?: true;
       approvalReasonPrefix?: string;
       remoteControllerAuthority?: import("../../shared/chat-origin.js").RemoteControllerAuthority;
-      unattendedAuthority?: UnattendedTurnAuthority;
+      ownerUnattended?: boolean;
       a2aCausalContext?: A2AAgentCausalContext;
       inputOrigin: ChatInputOrigin;
       toolTrustOrigin: ToolTrustOrigin;
@@ -521,7 +520,7 @@ export async function queryLoop(
     // minutes: nobody comes back to them after a pause.
     const extendedPromptCache = self.deps.settingsService.get("chat").promptCacheExtendedTtl
       && self.sessionKind === "main" && self.deps.headless !== true && self.deps.approvalSurface !== "unavailable"
-      && bounds.unattendedAuthority === undefined && !execTurnRequested(process.argv);
+      && !bounds.ownerUnattended && !execTurnRequested(process.argv);
     let firstBrowserResultId: string | undefined;
     wakeSafetyFilter(self.deps);
     // Tool result rows stay built inside history.appendToolResult (the host-terminal chokepoint);
@@ -1597,7 +1596,6 @@ export async function queryLoop(
 
       // Cap before persistence so every stored call receives a matching executed result.
       const callLimit = toolRoundLimit(pendingToolCalls, {
-        builtin: name => self.deps.toolRegistry.findByName(name)?.source === "builtin" && toolSchemas.some(tool => tool.name === name),
         usage: subscriptionRuntime ? undefined : stream.usage,
         preflight: runtimeContextBudget.preflight,
       });
@@ -2126,10 +2124,8 @@ export async function queryLoop(
           },
           executionCwd: self.getSessionExecutionCwd(),
           permissionContext: {
-            // One-turn unattended authority selects routine approval policy without changing tool or egress scope.
-            ...(bounds.unattendedAuthority !== undefined
-              ? { headless: self.deps.headless, ownerUnattended: true }
-              : { headless: self.deps.headless }),
+            headless: self.deps.headless,
+            ...(bounds.ownerUnattended ? { ownerUnattended: true } : {}),
             approvalSurface: self.deps.approvalSurface,
             allowedPluginIds: new Set(scope.activePluginIds),
             projectDirectories: self.deps.getAdditionalDirectories?.() ?? self.deps.additionalDirectories ?? [],

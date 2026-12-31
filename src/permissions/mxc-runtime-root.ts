@@ -14,7 +14,9 @@ import { renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import { parseProcStat } from "../lib/proc-stat.js";
 import { aveHome } from "../shared/ave-home.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
-import { admitWindowsReparse, windowsObjectKey, windowsPathKey, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
+import { check, runChecksAsync, runChecksSync, type Checks } from "../shared/sync-async-checks.js";
+import { matchesWindowsConfigurationFacts } from "../shared/windows-configuration-handles.js";
+import { admitWindowsReparse, pinWindowsBootPaths, readWindowsBootDacls, windowsObjectKey, windowsPathKey, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import {
   claimStaleInstanceRoots, createInstanceRoot, posixInstanceRootPlatform,
@@ -104,7 +106,7 @@ function darwinProcessStart(pid: number): string | null {
 export async function darwinRunnerStart(pid: number): Promise<string | null> {
   const out = await runBoundedProbe("/bin/ps", startArgs(pid), {
     env: START_ENV, timeout: TOOL_TIMEOUT_POLICY.mxcProcessStartMs, maxBytes: 1024 * 1024,
-  });
+  }).catch(() => null);
   return out?.trim() || null;
 }
 
@@ -486,15 +488,36 @@ function ensureWindowsDirectory(path: string, what: string): string {
 }
 
 /** The existing `homes` child's facts, or undefined when it is absent or not a plain directory (its own proof refuses that). */
-function existingHomesFacts(windows: MxcWindowsRuntimeHost, root: string): WindowsDaclFacts | undefined {
+function* existingHomesFacts(windows: MxcWindowsRuntimeHost, root: string): Checks<WindowsDaclFacts | undefined> {
   const homes = winPath.join(root, "homes");
   const entry = lstatSync(homes, { throwIfNoEntry: false });
-  return entry?.isDirectory() === true && !entry.isSymbolicLink() ? windows.readFacts(homes) : undefined;
+  return entry?.isDirectory() === true && !entry.isSymbolicLink() ? yield* directoryFacts(windows, homes) : undefined;
+}
+
+function* directoryFacts(windows: MxcWindowsRuntimeHost, path: string): Checks<WindowsDaclFacts> {
+  return yield* check(() => windows.readFacts(path), async () => {
+    const [facts] = await readWindowsBootDacls([path]);
+    if (!facts) refuse("The OS reported nothing for the directory");
+    return facts;
+  });
+}
+
+// Never publish an earlier observation after a directory swap or a change to its descriptor.
+// The native creation and legacy migration commands independently validate their operands.
+function assertCurrentDirectory(path: string, facts: WindowsDaclFacts): void {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !matchesWindowsConfigurationFacts(stat, { path, facts, changeTimeRequired: true })) {
+    refuse("Container runtime directory changed during inspection");
+  }
 }
 
 /** The native walk resolves the leaf relative to the retained parent chain. */
-function absentWindowsRuntimeRootAncestors(windows: MxcWindowsRuntimeHost, root: string): [string, ...string[]] {
-  const facts = windows.readPathFacts(root);
+function* absentWindowsRuntimeRootAncestors(windows: MxcWindowsRuntimeHost, root: string): Checks<[string, ...string[]]> {
+  const facts = yield* check(() => windows.readPathFacts(root), async () => {
+    const [row] = await pinWindowsBootPaths([root]);
+    if (!row) refuse("The OS reported nothing for the path");
+    return row;
+  });
   const parent = facts.ancestors.at(-1);
   if (facts.exists !== false || admitWindowsReparse(facts) !== true || parent?.canonical == null
     || windowsPathKey(parent.canonical) !== windowsPathKey(winPath.dirname(root))
@@ -504,7 +527,7 @@ function absentWindowsRuntimeRootAncestors(windows: MxcWindowsRuntimeHost, root:
   return [windowsObjectKey(parent), ...facts.ancestors.slice(0, -1).map(windowsObjectKey)];
 }
 
-function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
+function* createWindowsRuntimeRoot(host: MxcRuntimeHost, boot?: AbortSignal): Checks<EstablishedRoot> {
   const windows = windowsRuntimeHost(host);
   const planned = plannedWindowsRuntimeRoot(host);
   // Before anything is created.
@@ -521,7 +544,8 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   if (root !== planned) refuse("The account's local application data directory changed while the container runtime root was established");
   const existing = lstatSync(root, { throwIfNoEntry: false });
   if (existing === undefined) {
-    const ancestors = absentWindowsRuntimeRootAncestors(windows, root);
+    const ancestors = yield* absentWindowsRuntimeRootAncestors(windows, root);
+    boot?.throwIfAborted();
     const [parentIdentity] = ancestors;
     let creation: ReturnType<MxcWindowsRuntimeHost["createPrivateDirectory"]>;
     try {
@@ -531,7 +555,7 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
       return refuse("Container runtime root could not be created", error);
     }
     if (creation === "target-absent") {
-      const current = absentWindowsRuntimeRootAncestors(windows, root);
+      const current = yield* absentWindowsRuntimeRootAncestors(windows, root);
       if (current.length !== ancestors.length || current.some((identity, index) => identity !== ancestors[index])) {
         refuse("Container runtime root parent chain changed during creation");
       }
@@ -543,25 +567,34 @@ function createWindowsRuntimeRoot(host: MxcRuntimeHost): EstablishedRoot {
   // A root that was already there is proved as it is: it is never given a new descriptor, replaced or bypassed.
   let windowsIdentity: string;
   try {
-    let facts = windows.readFacts(root);
+    let facts = yield* directoryFacts(windows, root);
     const legacyRoot = existing !== undefined && isLegacyPrivateRoot(facts);
-    let homes = existing === undefined || legacyRoot ? undefined : existingHomesFacts(windows, root);
+    let homes = existing === undefined || legacyRoot ? undefined : yield* existingHomesFacts(windows, root);
     // The existing migration adds SYSTEM to the legacy root and restores inheritance to its sandbox HOME parent.
     if (legacyRoot || needsHomesReinherit(facts, homes)) {
+      boot?.throwIfAborted();
       const outcome = windows.upgradeLegacyPrivateDirectory(root, facts.elevated);
       if (outcome === "homes-invalid") {
         refuse("Sandbox HOME parent has an invalid protected access control list; restore inheritance from the runtime root");
       }
-      facts = windows.readFacts(root);
-      if (!legacyRoot || outcome !== "upgraded") homes = existingHomesFacts(windows, root);
+      facts = yield* directoryFacts(windows, root);
+      if (!legacyRoot || outcome !== "upgraded") homes = yield* existingHomesFacts(windows, root);
     }
     const failure = windowsRuntimeRootFailure(facts, root);
     if (failure !== undefined) refuse(`Container runtime root ${root} cannot be used: ${failure}`);
     if (homes?.dacl?.protected && !hasPrivateHomesGrants(homes)) {
       refuse("Sandbox HOME parent has an invalid protected access control list; restore inheritance from the runtime root");
     }
+    if (boot) {
+      boot.throwIfAborted();
+      assertWindowsRuntimeRootUnmoved(root);
+      assertOutsideWindowsAveHome(root, host);
+      assertCurrentDirectory(root, facts);
+      if (homes) assertCurrentDirectory(winPath.join(root, "homes"), homes);
+    }
     windowsIdentity = windowsObjectKey(facts);
   } catch (error) {
+    boot?.throwIfAborted();
     if (error instanceof MxcRuntimeRootError) throw error;
     return refuse("Container runtime root could not be inspected", error);
   }
@@ -623,13 +656,17 @@ function requireWindowsRuntimeRoot(host: MxcRuntimeHost): string {
  * and the system account, and neither inside nor above the Ave home. It is host-only there too.
  */
 export function establishMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntimeHost()): string {
+  return runChecksSync(establishRoot(host));
+}
+
+function* establishRoot(host: MxcRuntimeHost, boot?: AbortSignal): Checks<string> {
   if (established.has(host.cacheHome)) return requireMxcRuntimeRoot(host);
   established.set(host.cacheHome, null);
   establishFailures.delete(host.cacheHome);
   unsupportedFilesystems.delete(host.cacheHome);
   let root: EstablishedRoot;
   try {
-    root = host.platform === "win32" ? createWindowsRuntimeRoot(host) : createRuntimeRoot(host);
+    root = host.platform === "win32" ? yield* createWindowsRuntimeRoot(host, boot) : createRuntimeRoot(host);
   } catch (error) {
     if (error instanceof MxcRuntimeRootError) establishFailures.set(host.cacheHome, error.message);
     if (error instanceof MxcRuntimeRootUnsupportedFilesystemError) unsupportedFilesystems.add(host.cacheHome);
@@ -810,8 +847,18 @@ export function proveWindowsMxcRuntimeRoot(required: boolean, host: MxcRuntimeHo
  * process is granted. POSIX container HOMEs live inside the individual run's staging directory.
  */
 export function establishMxcSandboxHomesParent(host: MxcRuntimeHost = currentMxcRuntimeHost()): string {
+  return runChecksSync(establishHomes(host));
+}
+
+export async function initializeWindowsSandboxHomes(host: MxcRuntimeHost = currentMxcRuntimeHost(), signal?: AbortSignal): Promise<string> {
+  if (windowsRuntimeHost(host) !== WINDOWS_RUNTIME_HOST) refuse("Windows startup requires native directory inspection");
+  signal?.throwIfAborted();
+  return runChecksAsync(establishHomes(host, signal ?? new AbortController().signal));
+}
+
+function* establishHomes(host: MxcRuntimeHost, boot?: AbortSignal): Checks<string> {
   if (host.platform !== "win32") refuse("Sandbox HOMEs live under the container runtime root on Windows only");
-  const root = rootOfThisTestRun(host) ?? establishMxcRuntimeRoot(host);
+  const root = rootOfThisTestRun(host) ?? (yield* establishRoot(host, boot));
   ensureWindowsDirectory(winPath.join(root, "homes"), "Sandbox HOME parent");
   // Again once it exists: a path swapped while it was created is refused before a HOME is placed in it.
   assertWindowsRuntimeRootUnmoved(root);

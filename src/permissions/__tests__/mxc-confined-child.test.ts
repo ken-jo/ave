@@ -38,7 +38,8 @@ import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow 
 import { mxcPolicyModel as buildFixturePolicy } from "../../__tests__/support/mxc-policy-rows.js";
 import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
 import * as pathFacts from "../../shared/windows-boot-path-facts.js";
-import { type GrantObservation, startWindowsBootPathFactsProcess } from "../../__tests__/support/windows-path-facts-job.js";
+import * as localFacts from "../../shared/windows-paths/local-facts.js";
+import type { GrantObservation } from "../../__tests__/support/windows-path-facts-job.js";
 import * as pathFactsJob from "../../main/windows-paths/path-facts-job.js";
 import * as runtimePaths from "../../main/runtime-paths.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
@@ -290,6 +291,10 @@ vi.mock("../../shared/windows-path-facts.js", async original => {
   const readWindowsDacls = () => [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }];
   return { ...actual, pinWindowsPaths, readWindowsDacls, readWindowsBootDacls: async () => readWindowsDacls() };
 });
+
+vi.mock("../windows-launch-account.js", () => ({
+  readWindowsLaunchAccount: () => ({ currentUserSid: "S-1-5-21-1000", elevated: false }),
+}));
 
 import { liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
 import { __resetWindowsSandboxSubstrateForTest, getExtensionBackendPlan, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
@@ -1359,10 +1364,10 @@ describe("native confined holder admission", () => {
     expect(revoke).toHaveBeenCalledOnce();
   });
 
-  it("reuses three transports without dropping repeated grant observations before creation", async () => {
+  it("reuses three ownership scopes without dropping repeated grant observations before creation", async () => {
     const run = async (available: boolean) => {
       const requests: string[] = [];
-      const launches = new Set<object>();
+      const scopes = new Set<object>();
       const runtime = {};
       let active: object | undefined;
       const scoped = <T>(session: object | undefined, check: () => T): T => {
@@ -1382,7 +1387,7 @@ describe("native confined holder admission", () => {
         (check, worker = entry()) => scoped(worker ? runtime : undefined, check),
       );
       const observe = (path: string) => {
-        launches.add(active ?? {});
+        scopes.add(active ?? {});
         requests.push(path);
       };
       const validate = () => {
@@ -1407,10 +1412,10 @@ describe("native confined holder admission", () => {
         return { url: "http://127.0.0.1:43210", port: 43210, close: state.close };
       });
       try {
-        const result = { requests: [] as string[], launches: 0 };
+        const result = { requests: [] as string[], scopes: 0 };
         const holder = await spawnMxcConfinedChild({ ...spec(), beforeCreate: async () => {
           result.requests = [...requests];
-          result.launches = launches.size;
+          result.scopes = scopes.size;
         } });
         await holder.release();
         return result;
@@ -1423,18 +1428,20 @@ describe("native confined holder admission", () => {
     const direct = await run(false);
     const shared = await run(true);
     expect(direct.requests).toEqual(["C:\\Windows", ...Array(7).fill(["D:\\work", "C:\\runtime", "D:\\work"]).flat()]);
-    expect(direct.launches).toBe(direct.requests.length);
+    expect(direct.scopes).toBe(direct.requests.length);
     expect(shared.requests).toEqual(direct.requests);
-    expect(shared.launches).toBe(3);
+    expect(shared.scopes).toBe(3);
   });
 
-  it("requests fresh runtime facts when publishing after the lease worker retires", async () => {
+  it("requests fresh local facts on publication even with an active runtime worker", async () => {
+    await pathFacts._retireWindowsRuntimePathFactsForTest(new AbortController().signal);
     const mainDir = mkdtempSync(join(tmpdir(), "ave-publication-"));
     const path = join(mainDir, "grant");
     const paths = runtimePaths.getRuntimePaths();
     const lookup = vi.spyOn(runtimePaths, "getRuntimePaths").mockReturnValue({ ...paths, mainDir });
     vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "fixture");
     const start = vi.spyOn(pathFactsJob, "startWindowsBootPathFactsProcess");
+    const observe = vi.spyOn(localFacts, "readLocalWindowsFacts");
     const relay = vi.spyOn(egressRelay, "openEgressRelay");
     const proxy = vi.spyOn(proxyListener, "openInvocationProxyListener");
     try {
@@ -1455,15 +1462,27 @@ describe("native confined holder admission", () => {
         }],
       });
       setProcessPlatform("win32");
-      const read = () => pathFacts.readWindowsBootPathFacts("helper", ["--pin", path], 4096,
-        bytes => JSON.parse(Buffer.from(bytes).toString()) as GrantObservation,
-        () => { throw new Error("Expected a framed observation"); }, () => "verified-image");
-      const warm = pathFacts.withWindowsRuntimePathFacts(read);
+      const inspect = () => pathFacts.inspectWindowsBootPaths("helper", ["--pin", path], 4096,
+        performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs, new AbortController().signal,
+        bytes => JSON.parse(Buffer.from(bytes).toString()) as GrantObservation, () => "verified-image");
+      const warm = await inspect();
       if (!warm) throw new Error("Expected a warm runtime observation");
       expect(warm).toMatchObject({ path, exists: false });
+      const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+      observe.mockImplementation((file, args) => {
+        expect(file).toBe("helper");
+        expect(args).toEqual(["--pin", path]);
+        return Buffer.from(JSON.stringify({ path, exists: fs.existsSync(path) }));
+      });
+      const read = () => pathFacts.readWindowsBootPathFacts("helper", ["--pin", path], 4096,
+        bytes => JSON.parse(Buffer.from(bytes).toString()) as Pick<GrantObservation, "path" | "exists">, () => "verified-image");
       const { openMxcEgressLease } = await vi.importActual<typeof import("../egress-host-listener.js")>("../egress-host-listener.js");
-      state.lease.mockImplementationOnce(openMxcEgressLease);
-      const leaseJob = { ...startWindowsBootPathFactsProcess(), close: vi.fn(() => writeFileSync(path, "granted")) };
+      state.lease.mockImplementationOnce((token, check, options) => openMxcEgressLease(token, check, {
+        ...options, beforePublish: async () => {
+          await options.beforePublish();
+          writeFileSync(path, "granted");
+        },
+      }));
       const observations: ReturnType<typeof read>[] = [];
       const registered = vi.fn();
       relay.mockResolvedValueOnce({
@@ -1474,18 +1493,19 @@ describe("native confined holder admission", () => {
         },
       });
       proxy.mockImplementationOnce(async () => {
-        // Observe admission from bind through registration. Only releasing the lease job changes the grant.
-        start.mockReturnValueOnce(leaseJob);
+        // The grant changes between the last lease check and the publication check.
         state.validate.mockImplementation(() => { observations.push(read()); });
         return { url: "http://127.0.0.1:43210", port: 43210, close: state.close };
       });
       const holder = await spawnMxcConfinedChild(spec());
       await holder.release();
-      expect(leaseJob.close).toHaveBeenCalledOnce();
-      expect(observations[0]).toEqual({ threadId: expect.any(Number), id: expect.any(Number), path, exists: false });
-      expect(observations[0]?.threadId).not.toBe(warm.threadId);
-      expect(registered).toHaveBeenCalledExactlyOnceWith(43210, { threadId: warm.threadId, id: warm.id + 1, path, exists: true });
+      expect(observations).toEqual([{ path, exists: false }, { path, exists: true }]);
+      expect(registered).toHaveBeenCalledExactlyOnceWith(43210, { path, exists: true });
+      expect(observe).toHaveBeenCalledTimes(2);
+      expect(await inspect()).toEqual({ threadId: warm.threadId, id: warm.id + 1, path, exists: true });
+      expect(start).toHaveBeenCalledOnce();
     } finally {
+      observe.mockRestore();
       proxy.mockRestore();
       relay.mockRestore();
       start.mockRestore();

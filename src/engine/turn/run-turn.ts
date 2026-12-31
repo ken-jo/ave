@@ -103,7 +103,10 @@ function commitsHostInjectedMessages(stopReason: TurnStopReason | undefined,
 async function flushTranscript(self: LoopContext, reason: string): Promise<void> {
   if (self.deps.disableSessionPersistence) return;
   try {
-    await self.deps.memoryManager.sessions.saveSession(self.sessionId, self.history.getMessages());
+    const sessions = self.deps.memoryManager.sessions;
+    const messages = self.history.getMessages();
+    if (reason === "turn-accepted") await sessions.saveSession(self.sessionId, messages, "before-journal");
+    else await sessions.saveSession(self.sessionId, messages);
   } catch (err) {
     log.warn(`transcript flush failed (${reason}): %s`, err);
   }
@@ -292,7 +295,7 @@ async function runTurnInSpan(
       return runWithLocalOwner(() => turnExtensionPolicyContext.run(Object.freeze({
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,
-        headless: self.deps.headless, ownerUnattended: options.unattendedAuthority !== undefined,
+        headless: self.deps.headless,
         approvalSurface: self.deps.approvalSurface, remoteControllerAuthority: options.remoteControllerAuthority,
         floor: turnFloor(inherited?.floor, otherPrincipal ? otherPrincipalFloor(lifecycleProvenance.approvalReasonPrefix ?? "This principal requires local approval for the action.", lifecycleProvenance.fromFileReads) : undefined),
         overlayTriggerOrigin: lifecycleProvenance.overlayTriggerOrigin, abortSignal: turnSignal,
@@ -623,12 +626,29 @@ async function runTurnInSpan(
     if (options?.subAgentReport && !options.initialGuidance && inputOrigin === "agent-message") {
       userMeta.subAgentReport = options.subAgentReport;
     }
+    // Persist the prefix choice before even an interrupted first turn can leave a transcript.
+    if (self.sessionToolHelp && !self.deps.disableSessionPersistence && self.history.length === 0
+      && self.sessionKind === "main" && effectiveSessionId === self.sessionId) {
+      const { sessions } = self.deps.memoryManager;
+      const metadata = sessions.loadSessionMetadata(effectiveSessionId);
+      if (!metadata?.toolHelp) {
+        await sessions.saveSessionMetadata(effectiveSessionId, {
+          ...(self.sessionProjectIsDefault ? {} : self.getSessionProjectContext()),
+          ...metadata, sessionKind: "main", toolHelp: self.sessionToolHelp,
+        }, "before-journal");
+      }
+    }
     // The prompt gate can still refuse or be cancelled. Only now may replay revoke the old rows' quote evidence.
     if (options.replay) {
       if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
       options.replay.accept();
     }
     const isFirstMessage = self.history.length === 0;
+    if (options.compactTools && options.unattendedAuthority && isFirstMessage && self.sessionSource !== "resume"
+      && self.sessionKind === "main"
+      && effectiveSessionId === self.sessionId) {
+      self.compactToolsSessionId = effectiveSessionId;
+    }
     const memoryQuery = memoryTurnQuery(input, self.history.getMessages());
     const turnUserMessage = self.history.append({
       role: "user",
@@ -806,7 +826,7 @@ async function runTurnInSpan(
           stageSubAgents: options?.stageSubAgents,
           approvalReasonPrefix: options?.approvalReasonPrefix,
           remoteControllerAuthority: options?.remoteControllerAuthority,
-          unattendedAuthority: options?.unattendedAuthority,
+          ownerUnattended: turnExtensionPolicyContext.getStore()?.ownerUnattended === true,
           inputOrigin,
           a2aCausalContext: options?.a2aCausalContext,
           toolTrustOrigin: helpedFileContent ? "file-content" : reportTrustOrigin,

@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "../lib/logger.js";
@@ -87,7 +88,7 @@ export class MemoryUsageLog implements MemoryUsageRecorder {
   private readonly memoryDir: string;
   private readonly maxBytes: number;
   private readonly now: () => Date;
-  private tail: Promise<void> = Promise.resolve();
+  private readonly enqueue = createSerialQueue();
 
   /** `aveDir` is the owning MemoryManager's root; the log lives in its `memories/` directory. */
   constructor(options: { aveDir: string; maxBytes?: number; now?: () => Date }) {
@@ -101,7 +102,7 @@ export class MemoryUsageLog implements MemoryUsageRecorder {
     const records = toRecords(event, this.now().toISOString());
     if (records.length === 0) return;
     // Serialize appends so rows keep call order and rotation never races another write; the disk is an external boundary.
-    this.tail = this.tail.then(async () => {
+    void this.enqueue(async () => {
       try {
         await mkdir(this.memoryDir, { recursive: true, mode: 0o700 });
         await appendJsonlCapped(this.path, records, this.maxBytes);
@@ -113,12 +114,12 @@ export class MemoryUsageLog implements MemoryUsageRecorder {
 
   /** Resolves once every queued row is written or reported. */
   whenIdle(): Promise<void> {
-    return this.tail;
+    return this.enqueue.flush();
   }
 
   /** The retained rows, for the memory lifecycle's "never used" signal. A missing file is an empty log. */
   async readUsage(): Promise<MemoryUsageSummary> {
-    await this.tail;
+    await this.enqueue.flush();
     let text = "";
     try {
       text = await readFile(this.path, "utf-8");

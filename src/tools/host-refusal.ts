@@ -21,6 +21,6 @@ export const UNANSWERED_ACTIVATION = Object.freeze(markHostRefusal({
 }));
 
 export const LOCAL_FETCH_REFUSAL = Object.freeze(markHostRefusal({
-  output: JSON.stringify({ error: "Web access to this computer is blocked (non-public address). No request was sent." }),
+  output: JSON.stringify({ error: "Web access to this computer is blocked (non-public address). No request was sent. Changing the URL spelling cannot grant access. If no authorized tool can reach the service, report the blocked step." }),
   isError: true,
 }));

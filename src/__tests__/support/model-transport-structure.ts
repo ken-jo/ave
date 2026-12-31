@@ -20,6 +20,29 @@ const SDK_DISPATCH = /\b(?:streamText|generateText|streamObject|generateObject|e
 /** Only a source that can touch one of the rules is parsed. */
 const RELEVANT = /@ai-sdk\/|["'`]ai(?:\/[^"'`]*)?["'`]|getRetiredModelId|VercelUnifiedProvider/;
 const ADAPTER = "src/engine/llm/vercel/adapter.ts";
+// Only the factory for the selected route may load lazily. It must still pass all
+// direct-call, gated-fetch and model-identity checks below.
+const LAZY_FACTORIES = new Map([
+  ["@ai-sdk/anthropic", "createAnthropic"],
+  ["@ai-sdk/google", "createGoogleGenerativeAI"],
+  ["@ai-sdk/google-vertex", "createVertex"],
+  ["@ai-sdk/openai", "createOpenAI"],
+  ["@ai-sdk/azure", "createAzure"],
+  ["@ai-sdk/openai-compatible", "createOpenAICompatible"],
+  ["@ai-sdk/typesafe-ai", "createTypeSafeAi"],
+]);
+
+function lazyFactory(node: ts.CallExpression, specifier: string): ts.Identifier | undefined {
+  if (node.expression.kind !== ts.SyntaxKind.ImportKeyword || node.arguments.length !== 1 || !ts.isAwaitExpression(node.parent)) return;
+  const declaration = node.parent.parent;
+  if (!ts.isVariableDeclaration(declaration) || declaration.initializer !== node.parent ||
+    !ts.isVariableDeclarationList(declaration.parent) || !(declaration.parent.flags & ts.NodeFlags.Const) ||
+    !ts.isObjectBindingPattern(declaration.name) || declaration.name.elements.length !== 1) return;
+  const [item] = declaration.name.elements;
+  if (item.propertyName || item.dotDotDotToken || item.initializer || !ts.isIdentifier(item.name)) return;
+  if (LAZY_FACTORIES.get(specifier) === item.name.text) return item.name;
+}
+
 /** Files whose fetches sit between a provider config and the network send. One that waits before sending must declare it. */
 const FETCH_CHAIN_FILES = new Set([
   "src/engine/llm/marketplace-provider-fetch.ts",
@@ -285,6 +308,7 @@ export function inspectModelTransportStructure(sources: ReadonlyMap<string, stri
     if (!isProductionSource(file) || !(RELEVANT.test(text) || FETCH_CHAIN_FILES.has(file) || file === SERVED_REQUEST_FILE)) continue;
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const sdkFactories = new Set<string>();
+    const factoryDeclarations = new Set<ts.Identifier>();
     const sdkDispatch = new Set<string>();
     parsed.set(file, source);
 
@@ -319,7 +343,11 @@ export function inspectModelTransportStructure(sources: ReadonlyMap<string, stri
         const dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword
           || (ts.isIdentifier(node.expression) && node.expression.text === "require");
         if (dynamic && argument && ts.isStringLiteralLike(argument) && isModelSdk(argument.text)) {
-          if (file !== TELEMETRY_FILE || !TELEMETRY_SPECIFIERS.has(argument.text)) {
+          const factory = file === ADAPTER ? lazyFactory(node, argument.text) : undefined;
+          if (factory) {
+            sdkFactories.add(factory.text);
+            factoryDeclarations.add(factory);
+          } else if (file !== TELEMETRY_FILE || !TELEMETRY_SPECIFIERS.has(argument.text)) {
             violations.push(`${file}: loads the model SDK (${argument.text}) dynamically`);
           } else if (SDK_DISPATCH.test(text)) {
             violations.push(`${file}: names an SDK dispatch function beside its telemetry registration`);
@@ -384,7 +412,8 @@ export function inspectModelTransportStructure(sources: ReadonlyMap<string, stri
       const value = model && ts.isPropertyAssignment(model) ? model.initializer
         : model && ts.isShorthandPropertyAssignment(model) ? constInitializer(model.name, checker)
         : undefined;
-      const resolved = value !== undefined && ts.isCallExpression(value) && compact(value.expression.getText()) === "this.resolveModel";
+      const modelCall = value && ts.isAwaitExpression(value) ? value.expression : value;
+      const resolved = modelCall !== undefined && ts.isCallExpression(modelCall) && compact(modelCall.expression.getText()) === "this.resolveModel";
       if (!resolved) violations.push(`${file}: ${node.text}(…) must take its model from this.resolveModel(…)`);
     });
 
@@ -428,7 +457,7 @@ export function inspectModelTransportStructure(sources: ReadonlyMap<string, stri
 
     // Rule 2: inside the adapter, an SDK factory is only ever called directly with a gated fetch.
     each(source, (node) => {
-      if (!ts.isIdentifier(node) || !sdkFactories.has(node.text) || ts.isImportSpecifier(node.parent)) return;
+      if (!ts.isIdentifier(node) || !sdkFactories.has(node.text) || factoryDeclarations.has(node) || ts.isImportSpecifier(node.parent)) return;
       const call = node.parent;
       if (node.text === DECISION_WRAPPER) {
         const [options] = ts.isNewExpression(call) && call.expression === node ? call.arguments ?? [] : [];

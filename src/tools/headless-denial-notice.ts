@@ -13,6 +13,13 @@ function unansweredQuestion(refused: Refused | undefined): { code: string; reaso
   if (refused?.outsideFolders && !request?.floor) return { code: "project-escape", reason: "The target is outside the working and allowed folders." };
   if (!request) return undefined;
   if (request.floor) return { code: request.floor.code, reason: request.floor.reason };
+  // With a person present, Allow mode can hide why the unattended shell needed approval.
+  if (request.headless && request.shell?.headlessExecution && request.shell.sandboxed && request.shell.unproven
+    && !request.shell.ordinaryHost && !request.shell.headlessTargetBlocked && request.rules?.ask === undefined
+    && !request.manualRerun && !request.unattended && !request.userOwnedSurface && !request.agentBrowser
+    && !request.exfiltration && !request.secretRead && isNativeShellRequest(request.tool)) {
+    return { code: "unproven-shell", reason: "The host cannot verify the effects of this command before execution." };
+  }
   const attended = decidePermission({ ...request, headless: false });
   return attended.outcome === "allow" || attended.outcome === "sandbox-auto" || attended.reason === NO_APPROVER_MESSAGE ? undefined : { code: attended.reasonCode, reason: attended.reason };
 }
@@ -20,6 +27,9 @@ function unansweredQuestion(refused: Refused | undefined): { code: string; reaso
 /** For the model: the refusal with its cause. The turn goes on, so it can take another way. */
 export function unansweredRefusal(message: string, refused: Refused | undefined): string {
   const question = unansweredQuestion(refused);
+  if (question?.code === "unproven-shell") {
+    return `${message} ${question.reason} Use authorized file tools if they can complete and verify the task. If it requires running code, report the blocked step. Switching shells or delegating cannot grant approval.`;
+  }
   const cause = question === undefined ? "without a person this action needs a saved rule or project approval."
     : question.code === "other-principal" ? "this turn holds content the user did not write (a file, a page, an extension or another agent), and the action needs a person then."
       : question.reason;
@@ -35,6 +45,7 @@ export function headlessNoApproverNotice(name: string, source: ToolSource = "bui
 /** For the person: the same refusal, what caused it, and what can be installed or switched when isolation is missing. */
 export function unansweredNotice(name: string, source: ToolSource, refused: Refused | undefined, plan: HostShellExecutionPlanAuditProjection | undefined): string {
   const question = unansweredQuestion(refused);
+  if (question?.code === "unproven-shell") return t("be_executor.unansweredUnprovenShell");
   const floor = permissionFloorCode(question?.code);
   const cause = floor === "sandbox-unavailable" && plan !== undefined
     ? [...shellExecutionEnvironmentNotices(plan, { sessionOffered: false }), t("be_executor.unansweredIsolationSwitch")]

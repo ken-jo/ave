@@ -186,6 +186,8 @@ export interface DelegatedTask {
 }
 
 export interface RunTurnOptions {
+  /** Shorter builtin help for a new command session only. */
+  compactTools?: true;
   /** The host-resolved allow-list for a scheduled wake of an open conversation. */
   routineScope?: import("../../shared/routines-types.js").RoutineScope;
   /** Request-local reasoning controls; never mutate persisted provider settings for a retry. */
@@ -373,6 +375,8 @@ export interface ConversationLoopDeps {
   hookTrustCommandOptions?: Omit<HookTrustCommandOptions, "manager">;
   // Isolated children must not write normal main-session persistence.
   disableSessionPersistence?: boolean;
+  /** Only the interactive desktop opts its newly created main conversations in. */
+  compactNewMainSessions?: boolean;
   // Skill registry authorizes reads but holds no bodies; clear it only when replacing the conversation.
   skillOverlay?: {
     list?(sessionId: string): readonly { name: string; filePath: string }[];
@@ -420,6 +424,7 @@ export interface TurnContextRequest {
 }
 
 export interface ToolScope {
+  compactTools?: true;
   workspace?: string;
   /** The conversation the turn's requests are for. */
   sessionId?: string;

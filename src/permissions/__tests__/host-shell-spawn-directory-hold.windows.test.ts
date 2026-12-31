@@ -3,11 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { holdHostShellSpawnDirectory, HostShellDirectoryHoldError, type HostShellSpawnDirectoryHold } from "../host-shell-execution-permit.js";
-import { captureShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
+import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
+import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
+import * as directoryHandles from "../../shared/windows-home-effect.js";
 import { resolveWindowsJobLauncher } from "../../main/windows-job-launcher.js";
 import { __resetTerminalsForTest, hostTerminalSession, killTerminal, setManualShellPreference, spawnTerminal, writeTerminal } from "../../main/terminal/pty-manager.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -98,6 +100,47 @@ describe.runIf(process.platform === "win32")("host shell spawn directory hold", 
     try { process.kill(pid, 0); return true; } catch { return false; }
   };
   const leafHeld = () => /^(EBUSY|EPERM|EACCES)$/u.test(refused(() => renameSync(leaf, join(parent, "moved"))) ?? "");
+
+  it("checks the live cwd on the launch owner while the job helper retains its hold", async () => {
+    const identity = identityOf(leaf);
+    hold = await holdHostShellSpawnDirectory({ cwdIdentity: identity });
+    const owner = vi.fn();
+    const scope = createWindowsPinScope(undefined, owner, inject("windowsPathFactsWorkerEntry"));
+    const wait = vi.spyOn(Atomics, "wait");
+    const acquire = vi.spyOn(directoryHandles, "acquireWindowsLaunchDirectory");
+    try {
+      const current = () => scope.run(() => matchesShellWorkingDirectoryIdentity(leaf, identity));
+      expect(current()).toBe(true);
+      expect(owner).toHaveBeenCalledTimes(3); // scope entry, before and after the observation
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(wait).not.toHaveBeenCalled();
+      hold.assertHeld();
+    } finally {
+      acquire.mockRestore();
+      wait.mockRestore();
+      await scope.close();
+    }
+  });
+
+  it("rejects owner revocation after opening a directory and closes its handles", async () => {
+    const identity = identityOf(leaf);
+    const controller = new AbortController();
+    const scope = createWindowsPinScope(controller.signal, undefined, inject("windowsPathFactsWorkerEntry"));
+    const open = directoryHandles.acquireWindowsLaunchDirectory;
+    const acquire = vi.spyOn(directoryHandles, "acquireWindowsLaunchDirectory").mockImplementationOnce((path, key) => {
+      const held = open(path, key);
+      controller.abort();
+      return held;
+    });
+    try {
+      expect(scope.run(() => matchesShellWorkingDirectoryIdentity(leaf, identity))).toBe(false);
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(leafHeld()).toBe(false);
+    } finally {
+      acquire.mockRestore();
+      await scope.close();
+    }
+  });
 
   /** Start `executable` under the hold the way every shell route does: the hold's command, its standard handles, then bind. */
   const start = (held: HostShellSpawnDirectoryHold, executable: string, args: string[], launcher?: string) => {
@@ -327,6 +370,43 @@ describe.runIf(process.platform === "win32")("host shell spawn directory hold", 
   describe("admission to the hold job", () => {
     const ran = () => existsSync(join(root, "ran"));
     const RAN = "require('fs').writeFileSync('ran', '')";
+
+    it("never starts a command when the held chain changed after job admission", async () => {
+      const held = await holdLeafWithFixture({ AVE_TEST_HOLD_RECHECK: "lost-before-start" });
+      const { child, run } = launch(held, RAN);
+      expect(await run.verdict).toEqual({ kind: "lost" });
+      expect(child.exitCode).toBe(125);
+      expect(ran()).toBe(false);
+    });
+
+    it("never resumes a suspended reader when the chain changed during policy delivery", async () => {
+      const held = await holdLeafWithFixture({ AVE_TEST_HOLD_RECHECK: "lost-before-start" });
+      const target = held.command(process.execPath, ["-e", RAN], true);
+      if (!held.stdio) throw new Error("no held pipes");
+      const child = spawn(target.executable, target.args, {
+        cwd: root, stdio: [...held.stdio, "pipe", "pipe"], windowsHide: true,
+      });
+      const bindReader = vi.fn(async () => {});
+      const run = held.bind(child, { bindReader, onFailure: vi.fn() });
+      expect(await run?.verdict).toEqual({ kind: "lost" });
+      expect(bindReader).toHaveBeenCalledOnce();
+      expect(child.exitCode).toBe(125);
+      expect(ran()).toBe(false);
+    });
+
+    it("does not execute after a stop arrived during the admission handshake", async () => {
+      const held = await holdLeaf();
+      const target = held.command(process.execPath, ["-e", RAN]);
+      const child = spawn(target.executable, target.args, { cwd: root, stdio: held.stdio, windowsHide: true });
+      const owner = child.stdin;
+      if (!owner) throw new Error("no owner pipe");
+      // The handshake cannot finish before bind. Queue the stop first.
+      await new Promise<void>((resolve, reject) => owner.write("!", error => error ? reject(error) : resolve()));
+      const run = held.bind(child);
+      expect(await run?.verdict).toEqual(UNCONFIRMED);
+      expect(child.exitCode).toBe(125);
+      expect(ran()).toBe(false);
+    });
 
     it("never starts a command after the helper has gone", async () => {
       const held = await holdLeaf();

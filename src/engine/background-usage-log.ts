@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SettingsService } from "../data/settings-store.js";
@@ -29,7 +30,7 @@ export interface BackgroundUsageRow {
 }
 
 export class BackgroundUsageLog {
-  private tail: Promise<void> = Promise.resolve();
+  private readonly enqueue = createSerialQueue();
 
   constructor(private readonly options: {
     dir: string;
@@ -50,7 +51,7 @@ export class BackgroundUsageLog {
       ...(call.subscription ? { subscription: call.subscription } : { usage: this.pricedUsage(call) }),
     };
     // One append at a time keeps call order and rotation apart from other writes; the disk is an external boundary.
-    this.tail = this.tail.then(async () => {
+    void this.enqueue(async () => {
       try {
         await mkdir(this.options.dir, { recursive: true, mode: 0o700 });
         await appendJsonlCapped(this.path, [row], this.options.maxBytes ?? DEFAULT_MAX_BYTES);
@@ -62,7 +63,7 @@ export class BackgroundUsageLog {
 
   /** The retained rows, oldest first. A torn line (a crash mid-append) carries no usable row. */
   async read(): Promise<BackgroundUsageRow[]> {
-    await this.tail;
+    await this.enqueue.flush();
     let text = "";
     try {
       text = await readFile(this.path, "utf-8");

@@ -1,4 +1,5 @@
 // Owns setup and authentication checks for approved runtimes; it exposes no LLM provider or native tools.
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
@@ -468,7 +469,7 @@ export class AcpSubscriptionRuntimeClient {
   private status: AcpSubscriptionStatus;
   private pendingLogin: PendingLogin | null = null;
   private completedLoginError: AcpSubscriptionErrorCode | null = null;
-  private operationLock: Promise<void> = Promise.resolve();
+  private readonly withOperationLock = createSerialQueue();
 
   constructor(private readonly options: AcpSubscriptionRuntimeClientOptions) {
     this.manifest = ACP_SUBSCRIPTION_RUNTIME_MANIFESTS[options.provider];
@@ -1010,19 +1011,5 @@ export class AcpSubscriptionRuntimeClient {
 
   private currentStatus(): AcpSubscriptionStatus {
     return { ...this.status };
-  }
-
-  private async withOperationLock<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = this.operationLock;
-    let release: () => void = () => {};
-    this.operationLock = new Promise<void>((resolveLock) => {
-      release = resolveLock;
-    });
-    await previous.catch(() => undefined);
-    try {
-      return await operation();
-    } finally {
-      release();
-    }
   }
 }

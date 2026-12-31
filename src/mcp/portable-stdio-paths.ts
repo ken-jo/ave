@@ -4,7 +4,8 @@ import { hostPlatform } from "../shared/platform.js";
 import { BundledPathRefusalError } from "../plugins/plugin-bundled-command.js";
 import { verifyLocalFilesystemChain } from "../shared/shell-filesystem-path.js";
 import { inspectUnlinkedLocalPaths, withLocalityDecision } from "../shared/local-path-io.js";
-import { admitWindowsReparse, pinWindowsBootPaths, pinWindowsPaths, windowsObjectKey, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, pinWindowsBootPaths, windowsObjectKey, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { acquireWindowsLaunchDirectory } from "../shared/windows-home-effect.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-paths/spelling.js";
 import { expandPluginStdioValue, portableStdioCwd } from "./portable-stdio.js";
 
@@ -80,15 +81,33 @@ export async function preparePortableStdioCwd(declaration: string, packageRoot: 
   // Keep root admission, the launch-time walk and its final recheck on the process owner.
   return { cwd, assertCurrent: () => withLocalityDecision(() => {
     for (const path of roots) verifyLocalFilesystemChain(path);
-    const current = process.platform === "win32" ? pinWindowsPaths(roots, { batch: true }) : [];
-    if (directoryIdentity(packageRoot, current[0]) !== packageIdentity || directoryIdentity(dataRoot, current[1]) !== dataIdentity) {
-      throw new BundledPathRefusalError("MCP launch root changed");
+    // Keep each verified chain open against rename while walking the actual operand.
+    // A review pin is only an expectation. No handle or decision survives this call.
+    const held: { close(): void; matches(): boolean }[] = [];
+    function check(path: string, identity: string, message: string): void {
+      if (process.platform !== "win32") {
+        if (directoryIdentity(path) !== identity) throw new BundledPathRefusalError(message);
+        return;
+      }
+      const lease = acquireWindowsLaunchDirectory(path, identity);
+      if (!lease) throw new BundledPathRefusalError(message);
+      held.push(lease);
     }
-    if (resolveCwd() !== cwd) throw new BundledPathRefusalError("MCP working directory changed");
-    if (cwdIdentity !== undefined) {
-      verifyLocalFilesystemChain(cwd);
-      const facts = process.platform === "win32" ? pinWindowsPaths([cwd])[0] : undefined;
-      if (directoryIdentity(cwd, facts) !== cwdIdentity) throw new BundledPathRefusalError("MCP working directory changed");
+    let releaseFailed = false;
+    try {
+      check(packageRoot, packageIdentity, "MCP launch root changed");
+      check(dataRoot, dataIdentity, "MCP launch root changed");
+      if (resolveCwd() !== cwd) throw new BundledPathRefusalError("MCP working directory changed");
+      if (cwdIdentity !== undefined) {
+        verifyLocalFilesystemChain(cwd);
+        check(cwd, cwdIdentity, "MCP working directory changed");
+      }
+      if (!held.every(lease => lease.matches())) throw new BundledPathRefusalError("MCP directory changed");
+    } finally {
+      for (const lease of held.reverse()) {
+        try { lease.close(); } catch { releaseFailed = true; }
+      }
     }
+    if (releaseFailed) throw new BundledPathRefusalError("MCP directory release failed");
   }) };
 }

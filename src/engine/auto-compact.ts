@@ -132,16 +132,20 @@ export interface WireEstimateRoute {
 
 const UNKNOWN_WIRE_ROUTE: WireEstimateRoute = { imageRoute: { kind: "conservative" } };
 
+function estimateProjectedMessage(row: GenericMessage): number {
+  return estimateTokens(serializeMessageForEstimation(row));
+}
+
 /** Estimate provider-wire content, retaining unknown-route signed reasoning conservatively.
  * Display-only thought does not count; live tool images count on every API-key route. */
 export function estimateMessageTokensForWire(
-  message: GenericMessage, route: WireEstimateRoute = UNKNOWN_WIRE_ROUTE, measure = estimateTokens,
+  message: GenericMessage, route: WireEstimateRoute = UNKNOWN_WIRE_ROUTE, measure = estimateProjectedMessage,
 ): number {
   const { vendor, imageRoute } = route;
   if (message.role === "user") return estimateUserMessageTokens(message.content, imageRoute);
 
   // Count marked results as wire stubs while preserving their raw inspection content in memory.
-  let total = measure(serializeMessageForWireEstimate(message, vendor));
+  let total = measure(projectMessageForWireEstimate(message, vendor));
 
   // Count sibling images only while live, using the serializer stub predicate.
   if (
@@ -211,20 +215,15 @@ export function estimateMessagesTokens(messages: GenericMessage[], route: WireEs
   return total;
 }
 
-function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVendor): string {
+function projectMessageForWireEstimate(message: GenericMessage, vendor?: LLMVendor): GenericMessage {
   if (message.role === "assistant") {
-    return serializeMessageForEstimation({
+    return {
       ...message,
       thought: replayedReasoningContent(message, vendor),
       thinkingBlocks: message.meta?.replayedThinkingWithheld === true ? [] : selectAssistantWireThinkingBlocks(message.thinkingBlocks, vendor),
-    });
+    };
   }
-  if (message.role !== "tool_result") {
-    return serializeMessageForEstimation(message);
-  }
-  if (message.meta?.serializedStub === true) {
-    return serializeMessageForEstimation(message);
-  }
+  if (message.role !== "tool_result" || message.meta?.serializedStub === true) return message;
 
   const content = message.meta?.truncated !== undefined
     ? buildToolResultTruncatedStub(message.toolUseId, message.toolName, message.meta.truncated, message.content)
@@ -234,10 +233,7 @@ function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVe
         : buildToolResultStrippedStub(message.toolUseId, message.toolName, message.content.length)
       : message.content;
 
-  return serializeMessageForEstimation({
-    ...message,
-    content,
-  });
+  return { ...message, content };
 }
 
 /** The turn-boundary clear starts once a request reaches this share of the preflight threshold (0.4 of the usable window). */

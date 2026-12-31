@@ -20,7 +20,9 @@ const PATH_KIND_HELPER = "fixture helper";
 const PATH_KIND_SHA256 = createHash("sha256").update(PATH_KIND_HELPER).digest("hex");
 const OWNER_CLAIM_HELPER = "fixture owner claim helper";
 const OWNER_CLAIM_SHA256 = createHash("sha256").update(OWNER_CLAIM_HELPER).digest("hex");
-const PATH_KIND_BUNDLE = `const __aveWindowsPathKindPin = "${PATH_KIND_SHA256}";\nconst __aveWindowsOwnerClaimPin = "${OWNER_CLAIM_SHA256}";\n`;
+const FACTS_LIBRARY = "fixture path facts library";
+const FACTS_SHA256 = createHash("sha256").update(FACTS_LIBRARY).digest("hex");
+const PATH_KIND_BUNDLE = `const __aveWindowsPathKindPin = "${PATH_KIND_SHA256}";\nconst __aveWindowsOwnerClaimPin = "${OWNER_CLAIM_SHA256}";\nconst __aveWindowsPathFactsPin = "${FACTS_SHA256}";\n`;
 // The macOS holder helper's before-pack record, as the packager process holds it for after-pack (byte check only here).
 const HOLDER_SWEEP_HELPER = "fixture holder helper";
 const DIR_OPS_HELPER = "fixture download helper";
@@ -101,21 +103,24 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
       const helperSha256 = createHash('sha256').update(helper).digest('hex');
       if (context.electronPlatformName === 'win32') {
         const claim = process.argv[14];
+        const facts = process.argv[15];
+        const pathFactsImageSha256 = createHash('sha256').update(facts).digest('hex');
         const ownerClaimImageSha256 = createHash('sha256').update(claim).digest('hex');
-        const build = { binarySha256: helperSha256, imageSha256: helperSha256, ownerClaimImageSha256, ownerClaimBinarySha256: ownerClaimImageSha256 };
+        const build = { binarySha256: helperSha256, imageSha256: helperSha256, ownerClaimImageSha256, ownerClaimBinarySha256: ownerClaimImageSha256, pathFactsImageSha256, pathFactsBinarySha256: pathFactsImageSha256 };
         const bundleDir = join(context.appOutDir, 'staging', 'dist', 'main');
         const bundle = process.argv[7];
         mkdirSync(bundleDir, { recursive: true });
         writeFileSync(join(bundleDir, 'main.js'), bundle);
         const bundleSha256 = { 'main.js': createHash('sha256').update(bundle).digest('hex') };
         const receiptPath = join(context.appOutDir, 'bundle-receipt.json');
-        writeFileSync(receiptPath, JSON.stringify({ arch, imageSha256: build.imageSha256, ownerClaimImageSha256, bundleSha256 }));
+        writeFileSync(receiptPath, JSON.stringify({ arch, imageSha256: build.imageSha256, ownerClaimImageSha256, pathFactsImageSha256, bundleSha256 }));
         (await import(process.argv[4])).recordWindowsPathKindPackageBuild({
           appOutDir: context.appOutDir, arch, bundleDir, build, receiptPath,
         });
         const claimPath = join(context.appOutDir, 'resources', 'windows-path-kind', arch, 'ave-owner-claim.exe');
         mkdirSync(dirname(claimPath), { recursive: true });
         writeFileSync(claimPath, claim);
+        writeFileSync(join(dirname(claimPath), "ave_path_facts.dll"), facts);
       }
       if (context.electronPlatformName === 'darwin') {
         const { representPosixExecutables } = await import(process.argv[13]);
@@ -171,7 +176,7 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
     macPins ?? join(resources, "fixture-sdk-pins.json"), require.resolve("../../scripts/electron-after-pack.cjs"),
     pathToFileURL(require.resolve("../../scripts/lib/windows-path-kind-package.mjs")).href, PATH_KIND_HELPER, JSON.stringify(copy ?? null), PATH_KIND_BUNDLE, HOLDER_SWEEP_PACKAGE, HOLDER_SWEEP_HELPER,
     new URL("../../src/__tests__/support/windows-job-package-fixture.mjs", import.meta.url).href, DIR_OPS_PACKAGE, DIR_OPS_HELPER,
-    new URL("../../src/__tests__/support/posix-executable-fixture.mjs", import.meta.url).href, OWNER_CLAIM_HELPER], {
+    new URL("../../src/__tests__/support/posix-executable-fixture.mjs", import.meta.url).href, OWNER_CLAIM_HELPER, FACTS_LIBRARY], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8",
   });
   if (result.error) throw result.error;

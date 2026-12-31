@@ -37,9 +37,14 @@ export interface WindowsHandleMetadata {
   readonly changeTime?: string;
 }
 
-let windowsHandleMetadataReader: ((path: string, clock: boolean) => WindowsHandleMetadata | undefined) | undefined;
+export interface HeldWindowsMetadata {
+  read(clock: boolean): WindowsHandleMetadata | undefined;
+  close(): boolean;
+}
 
-function bindWindowsHandleMetadata(): (path: string, clock: boolean) => WindowsHandleMetadata | undefined {
+let openMetadata: ReturnType<typeof bindWindowsHandleMetadata> | undefined;
+
+function bindWindowsHandleMetadata() {
   const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
   const ffi: typeof Ffi = requireNative("koffi");
   const kernel = ffi.load("kernel32.dll");
@@ -47,18 +52,30 @@ function bindWindowsHandleMetadata(): (path: string, clock: boolean) => WindowsH
   const legacy = kernel.func("int __stdcall GetFileInformationByHandle(intptr_t, void *)");
   const query = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
-  return (path, clock) => {
-    // FILE_READ_ATTRIBUTES only, OPEN_EXISTING, no-follow and directory-capable: the object is never opened for its data.
-    const handle = open(path, 0x80, 0x07, null, 3, 0x00200000 | 0x02000000, 0);
+  const name = kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)");
+  return (path: string, pin?: "dir" | "file"): HeldWindowsMetadata | undefined => {
+    // Native --pin adds READ_CONTROL and allows only SHARE_READ. Neither mode opens the object for data.
+    // Request directory listing access for rename protection. Regular files remain metadata-only.
+    const access = pin === "dir" ? 0x20081 : pin === "file" ? 0x20080 : 0x80;
+    const handle = open(path, access, pin ? 1 : 7, null, 3, 0x00200000 | 0x02000000, 0);
     if (BigInt(handle) === -1n) return undefined;
-    let observed: WindowsHandleMetadata | undefined;
-    try {
+    let released = false;
+    function read(clock: boolean) {
+      if (released) return undefined;
       const info = Buffer.alloc(52); // BY_HANDLE_FILE_INFORMATION
       const id = Buffer.alloc(24); // FILE_ID_INFO
       if (!legacy(handle, info) || !query(handle, 18, id, id.length)) return undefined;
+      if (pin) {
+        const tag = Buffer.alloc(8); // FILE_ATTRIBUTE_TAG_INFO
+        if (!query(handle, 9, tag, tag.length) || tag.readUInt32LE() !== info.readUInt32LE()
+          || (tag.readUInt32LE() & 0x410) !== (pin === "dir" ? 0x10 : 0) || tag.readUInt32LE(4) !== 0) return undefined;
+        const canonical = Buffer.alloc((path.length + 1) * 2);
+        const length = name(handle, canonical, canonical.length / 2, 0);
+        if (length !== path.length || canonical.toString("utf16le", 0, length * 2) !== path) return undefined;
+      }
       const basic = clock ? Buffer.alloc(40) : undefined; // FILE_BASIC_INFO
       if (basic && !query(handle, 0, basic, basic.length)) return undefined;
-      observed = {
+      return {
         ...(basic && { changeTime: `0x${basic.readBigUInt64LE(24).toString(16).padStart(16, "0")}` }),
         volumeSerial: `0x${id.readBigUInt64LE(0).toString(16).padStart(16, "0")}`,
         fileId: `0x${Buffer.from(id.subarray(8)).reverse().toString("hex")}`,
@@ -68,22 +85,34 @@ function bindWindowsHandleMetadata(): (path: string, clock: boolean) => WindowsH
         size: (BigInt(info.readUInt32LE(32)) << 32n) | BigInt(info.readUInt32LE(36)),
         attributes: info.readUInt32LE(0),
       };
-    } finally {
-      // A failed close fails the observation closed.
-      if (!close(handle)) observed = undefined;
     }
-    return observed;
+    return { read, close() {
+      if (released) return false;
+      released = true;
+      return !!close(handle);
+    } };
   };
+}
+
+/** Retain one no-follow component through a synchronous native pin verification. */
+export function holdWindowsPin(path: string, directory: boolean): HeldWindowsMetadata | undefined {
+  try {
+    openMetadata ??= bindWindowsHandleMetadata();
+    return openMetadata(toNamespacedPath(path), directory ? "dir" : "file");
+  } catch { return undefined; }
 }
 
 /** One no-follow, metadata-only handle observation of a Windows path; undefined when it cannot be taken. */
 export function windowsHandleMetadata(path: string, clock = false): WindowsHandleMetadata | undefined {
   try {
-    windowsHandleMetadataReader ??= bindWindowsHandleMetadata();
-    return windowsHandleMetadataReader(toNamespacedPath(path), clock);
-  } catch {
-    return undefined;
-  }
+    openMetadata ??= bindWindowsHandleMetadata();
+    const held = openMetadata(toNamespacedPath(path));
+    if (!held) return undefined;
+    let observed: WindowsHandleMetadata | undefined;
+    try { observed = held.read(clock); }
+    finally { if (!held.close()) observed = undefined; }
+    return observed;
+  } catch { return undefined; }
 }
 
 export function isOrdinaryFileHandle(fd: number, stat: BigIntStats): boolean {

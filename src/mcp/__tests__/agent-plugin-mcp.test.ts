@@ -6,6 +6,7 @@ import type { AgentPluginComponents } from "../../marketplace/catalog/types.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { simulateWindowsRoutes } from "../../__tests__/support/simulated-mcp-routes.js";
+import * as directoryHandles from "../../shared/windows-home-effect.js";
 import * as pathFacts from "../../shared/windows-path-facts.js";
 import * as drives from "../../shared/windows-drive-locality.js";
 import { verifyLocalFilesystemChain } from "../../shared/shell-filesystem-path.js";
@@ -278,7 +279,7 @@ it.runIf(process.platform === "win32")("admits a local generation junction async
     expect(syncPin).not.toHaveBeenCalled();
     projection?.assertLaunchCurrent?.();
     expect(syncDrive).toHaveBeenCalled();
-    expect(syncPin).toHaveBeenCalledTimes(1);
+    expect(syncPin).not.toHaveBeenCalled();
   } finally {
     syncDrive.mockRestore();
     syncPin.mockRestore();
@@ -340,32 +341,50 @@ it("keeps Windows environment equality separate from POSIX and refuses backend-o
   }
 });
 
-it("rechecks native Windows path-kind evidence for the selected working directory", async () => {
+it.runIf(process.platform === "win32")("rejects an exchanged or redirected working directory and releases every chain", async () => {
+  const item = fixture("npx", ["example-server@1.2.3"], "./server");
+  const [projection] = (await resolveRuntimeMcp(item.staticServers, item.activation)).projections;
+  const check = projection?.assertLaunchCurrent;
+  expect(check).toBeTypeOf("function");
+  check?.();
+  const cwd = join(item.generationRoot, "server");
+  const saved = `${cwd}-original`;
+  renameSync(cwd, saved);
+  mkdirSync(cwd);
+  expect(check).toThrow(/working directory changed/u);
+  renameSync(cwd, `${cwd}-other`);
+  symlinkSync(saved, cwd, "junction");
+  expect(check).toThrow();
+  unlinkSync(cwd);
+  renameSync(saved, cwd);
+  check?.();
+  renameSync(item.dataDir, `${item.dataDir}-old`);
+  mkdirSync(item.dataDir);
+  expect(check).toThrow(/launch root changed/u);
+  renameSync(item.generationRoot, `${item.generationRoot}-old`);
+});
+
+it("rechecks all held Windows directories before dispatch and releases them even on refusal", async () => {
   const item = fixture("npx", ["example-server@1.2.3"]);
-  const packageRootKey = pathFacts.windowsPathKey(realpathSync(item.generationRoot));
   const platform = process.platform;
-  const pin = pathFacts.pinWindowsPaths;
   const restoreRoutes = simulateWindowsRoutes();
+  const close = vi.fn();
+  const matches = vi.fn(() => true);
+  const acquire = vi.spyOn(directoryHandles, "acquireWindowsLaunchDirectory").mockImplementation(() => ({ close, matches }));
   try {
     setProcessPlatform("win32");
     const [projection] = (await resolveRuntimeMcp(item.staticServers, item.activation)).projections;
     expect(projection?.assertLaunchCurrent).toBeTypeOf("function");
-    let reparseTag: number | undefined;
-    const pinMock = vi.spyOn(pathFacts, "pinWindowsPaths").mockImplementation((paths, options) =>
-      pin(paths, options).map(row => {
-        // Native facts retain the extended DOS prefix, while simulated facts echo the operand.
-        const canonical = row.canonical && platform !== "win32" ? `\\\\?\\${row.canonical}` : row.canonical;
-        return canonical !== null && pathFacts.windowsPathKey(canonical) === packageRootKey
-          ? { ...row, canonical, reparseTag: reparseTag ?? row.reparseTag } : row;
-      }));
-    try {
-      expect(() => projection?.assertLaunchCurrent?.()).not.toThrow();
-      reparseTag = 0xa0000003;
-      expect(() => projection?.assertLaunchCurrent?.()).toThrow(/no stable local identity/u);
-    } finally {
-      pinMock.mockRestore();
-    }
+    projection?.assertLaunchCurrent?.();
+    expect(close).toHaveBeenCalledTimes(2);
+    matches.mockReturnValueOnce(false);
+    expect(projection?.assertLaunchCurrent).toThrow(/directory changed/u);
+    expect(close).toHaveBeenCalledTimes(4);
+    close.mockImplementationOnce(() => { throw new Error("close failed"); });
+    expect(projection?.assertLaunchCurrent).toThrow(/release failed/u);
+    expect(close).toHaveBeenCalledTimes(6);
   } finally {
+    acquire.mockRestore();
     setProcessPlatform(platform);
     restoreRoutes?.();
   }

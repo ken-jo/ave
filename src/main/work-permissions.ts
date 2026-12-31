@@ -1,5 +1,6 @@
 /** Which computers may hand work to this one, in which folders, and over which way. Being connected is not enough: the person permits
  * it here, and it ends with the connection it travels over. */
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
@@ -56,13 +57,12 @@ export async function openWorkPermissions({ connectedName, folderPaths, namespac
     if (!isMissingPathError(error)) throw new Error("work-permissions-unreadable", { cause: error });
   }
   const listeners: (() => void)[] = [];
-  let written: Promise<void> = Promise.resolve();
+  const enqueue = createSerialQueue();
   /** In force at once; resolves when it is on disk. */
   const change = (next: readonly WorkPermission[]) => {
     permissions = next;
     for (const listener of listeners) listener();
-    written = written.catch(() => undefined).then(() => namespace.writeJson(FILE_NAME, { version: 1, permissions }));
-    return written;
+    return enqueue(() => namespace.writeJson(FILE_NAME, { version: 1, permissions }));
   };
   const projects = () => folderPaths().map((path) => ({ id: sha256Hex(path).slice(0, 24), name: basename(path) || path, path }));
   const without = (computerId: string) => permissions.filter((entry) => entry.computerId !== computerId);

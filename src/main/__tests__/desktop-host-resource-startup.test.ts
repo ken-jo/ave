@@ -12,6 +12,7 @@ const io = vi.hoisted(() => ({
   helperBytes: vi.fn(),
   lockHelper: vi.fn<(path: string) => { path: string; bytes: Buffer; identity(): string; releaseParents(): void; close(): void }>(),
   spawnHelper: vi.fn(),
+  queryNative: vi.fn(() => "\\Device\\HarddiskVolume1"),
   lstat: vi.fn(),
   readlink: vi.fn(),
   realpath: vi.fn(),
@@ -22,6 +23,7 @@ const io = vi.hoisted(() => ({
 }));
 
 vi.unmock("../../shared/windows-drive-locality.js");
+vi.mock("../../shared/windows-paths/drive-mapping.js", () => ({ queryWindowsDriveMapping: io.queryNative }));
 vi.mock("node:path", async (importOriginal) => {
   const { simulatedDrivePath } = await import("../../__tests__/support/simulated-win32-drive.js");
   const actual = await importOriginal<typeof import("node:path")>();
@@ -121,7 +123,6 @@ beforeEach(() => {
   io.accessHelper.mockReset();
   io.helperBytes.mockReturnValue(BUILT_HELPER);
   io.lockHelper.mockImplementation(path => ({ path, bytes: io.helperBytes(path), identity: () => path, releaseParents: vi.fn(), close: vi.fn() }));
-  io.spawnHelper.mockReturnValue({ status: 0, stdout: Buffer.from("\\Device\\HarddiskVolume1") });
   io.lstat.mockReturnValue({ isSymbolicLink: () => false });
   io.realpath.mockImplementation((path: string) => path);
   io.sharedBootstrap.mockImplementation(async (
@@ -136,6 +137,25 @@ afterEach(() => {
 });
 
 describe("desktop host resource startup", () => {
+  it("exposes only the session registration and the browser action port to callers", async () => {
+    const { createDesktopBootHost } = await import("../../boot/desktop-host-runtime.js");
+    const { registerMainWindow, resetMainWindowsForTests, setSessionContentsLookup } = await import("../app-state.js");
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
+    try {
+      const contents = { id: 27, isDestroyed: () => false, on: vi.fn(), off: vi.fn(), once: vi.fn() };
+      registerMainWindow({ id: 3, isDestroyed: () => false, webContents: contents } as never, "primary");
+      setSessionContentsLookup((id) => id === "held" ? contents as never : null);
+      expect(host.desktop?.findSessionSurface("held")).toEqual({ surfaceId: "3", generation: expect.any(Number) });
+      expect(host.desktop?.findSessionSurface("other")).toBeNull();
+      const actions = await host.desktop?.loadBrowserActions();
+      expect(actions?.upload).toBeTypeOf("function");
+      expect(actions).not.toHaveProperty("settle");
+    } finally {
+      resetMainWindowsForTests();
+      await host.close();
+    }
+  });
+
   it.each(["focused", "primary closed"])("routes link, suggestion and alert to the live secondary when %s", async (state) => {
     const { app } = await import("electron");
     Object.defineProperty(app, "isPackaged", { value: true });
@@ -243,6 +263,7 @@ describe("desktop host resource startup", () => {
     const boot = async () => (await start()).close();
     await expect(boot()).rejects.toThrow(/Windows folder classifier/u);
     expect(io.spawnHelper).not.toHaveBeenCalled();
+    expect(io.queryNative).not.toHaveBeenCalled();
     expect(io.lstat).not.toHaveBeenCalled();
   });
 
@@ -277,7 +298,9 @@ describe("desktop host resource startup", () => {
     const checkHelper = isPackaged ? io.accessHelper : io.lockHelper;
     expect(io.acquireHostInstanceLock).toHaveBeenCalledBefore(checkHelper);
     expect(checkHelper).toHaveBeenCalledWith(win32.join(expectedResources.resourcePath, "windows-path-kind", process.arch, "ave-path-kind.exe"));
-    expect(io.spawnHelper).toHaveBeenCalledBefore(io.realpath);
+    expect(checkHelper).toHaveBeenCalledBefore(io.queryNative);
+    expect(io.queryNative).toHaveBeenCalledBefore(io.realpath);
+    expect(io.spawnHelper).not.toHaveBeenCalled();
     expect(io.realpath).toHaveBeenCalledBefore(io.sharedBootstrap);
   });
 
@@ -319,7 +342,9 @@ describe("desktop host resource startup", () => {
       const root = isPackaged ? PACKAGED_RESOURCES : win32.join(PROJECT_ROOT, "resources");
       const checkHelper = isPackaged ? io.accessHelper : io.lockHelper;
       expect(checkHelper).toHaveBeenCalledExactlyOnceWith(win32.join(root, "windows-path-kind", process.arch, "ave-path-kind.exe"));
-      expect(io.spawnHelper).toHaveBeenCalledBefore(io.lstat);
+      expect(checkHelper).toHaveBeenCalledBefore(io.queryNative);
+      expect(io.queryNative).toHaveBeenCalledBefore(io.lstat);
+      expect(io.spawnHelper).not.toHaveBeenCalled();
       expect(getConfiguredHostResources()).toBeUndefined();
       expect(match(lexical)).toBe("runtime-settings-file");
       expect(match(canonical)).toBe("runtime-settings-file");
@@ -339,6 +364,7 @@ describe("desktop host resource startup", () => {
     try {
       expect(io.accessHelper).toHaveBeenCalledExactlyOnceWith(win32.join(PACKAGED_RESOURCES, "windows-path-kind", process.arch, "ave-path-kind.exe"));
       expect(io.spawnHelper).not.toHaveBeenCalled();
+      expect(io.queryNative).not.toHaveBeenCalled();
       expect(io.realpath).not.toHaveBeenCalled();
       expect(io.lstat).not.toHaveBeenCalled();
 
@@ -416,7 +442,9 @@ describe("desktop host resource startup", () => {
     const host = await createNodeBootHost({ userDataPath: "C:\\profile", resourcePath: PACKAGED_RESOURCES, isPackaged: true, keyFilePath: key });
     try {
       expect(io.accessHelper.mock.calls).toEqual([[binary], [binary]]);
-      expect(io.spawnHelper).toHaveBeenCalledBefore(io.lstat);
+      expect(io.accessHelper).toHaveBeenCalledBefore(io.queryNative);
+      expect(io.queryNative).toHaveBeenCalledBefore(io.lstat);
+      expect(io.spawnHelper).not.toHaveBeenCalled();
       expect(getRuntimeSensitiveKeyPaths()).toEqual([key, physical]);
       expect(getConfiguredHostResources()).toBeUndefined();
     } finally { await host.close(); }
@@ -436,6 +464,7 @@ describe("desktop host resource startup", () => {
     }));
     expect(io.accessHelper).toHaveBeenCalledOnce();
     expect(io.spawnHelper).not.toHaveBeenCalled();
+    expect(io.queryNative).not.toHaveBeenCalled();
     expect(io.realpath).not.toHaveBeenCalled();
     expect(io.lstat).not.toHaveBeenCalled();
   });

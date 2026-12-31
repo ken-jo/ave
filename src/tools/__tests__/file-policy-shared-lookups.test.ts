@@ -193,6 +193,21 @@ describe("file path policy with shared lookups", () => {
     expect(open.filter(path => refused(answers[path]))).toEqual([]);
   });
 
+  it("does not carry the resolved spelling of a link into the next file decision", () => {
+    probe.shared = true;
+    const policy = createFilePathPolicy("read");
+    const candidate = at("to-inside", "one.ts");
+    const judge = () => withLocalityDecision(() => {
+      policy.sensitive(candidate);
+      return policy.admissionDenied(candidate);
+    });
+    expect(judge()).toBeNull();
+    file(join(probe.floor, "one.ts"));
+    unlinkSync(at("to-inside"));
+    link(probe.floor, at("to-inside"));
+    expect(judge()).toBe(probe.floor);
+  });
+
   it("makes each lookup once within a check and again in the next one", () => {
     const policy = createFilePathPolicy("read");
     const check = () => {

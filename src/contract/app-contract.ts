@@ -773,8 +773,9 @@ export const CHANNELS = {
   dev: {
     setPreflightOverride: "ave:dev:setPreflightOverride",
     getPreflightStatus: "ave:dev:getPreflightStatus",
-    /** E2E runtime only: an empty round trip for the IPC latency metric (core-split design §7.1 M3). */
+    /** E2E runtime only: matched empty calls ending in main or in the core (design §7.1 M3). */
     perfNoop: "ave:dev:perfNoop",
+    perfCoreNoop: "ave:dev:perfCoreNoop",
   },
   attach: {
     openFile: "ave:attach:openFile",

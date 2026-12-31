@@ -75,6 +75,22 @@ describe("a change only the user may make", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("refuses a user change redirected to a read command", async () => {
+    const read = vi.fn(() => ({ ok: true }));
+    const { channels, change } = setup(params => ({ ...params, commandId: "ave:permission:listRules" }));
+    channels.handleRead("ave:permission:listRules", read);
+    expect(await change({ pattern: "Bash(ls)", intent })).toEqual(GESTURE_REFUSED);
+    expect(read).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("does not let a later registration replace a gesture requirement", () => {
+    const commands = createCoreCommands(createLoopbackCalls().request);
+    commands.gestureCommand(CHANNEL, () => true);
+    expect(() => commands.command(CHANNEL, () => true)).toThrow("Duplicate core command");
+    expect(() => commands.gestureCommand(CHANNEL, () => true)).toThrow("Duplicate core command");
+  });
+
   it("spends its record, so the same frame is refused the second time", async () => {
     const calls = createLoopbackCalls();
     let replay: Promise<unknown> | undefined;

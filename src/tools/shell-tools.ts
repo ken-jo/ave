@@ -169,6 +169,7 @@ import {
 } from "../permissions/host-shell-execution-permit.js";
 import { admitMxcGitDiscoveryProject } from "../permissions/mxc-git-discovery.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
+import { withWindowsShellDirectory } from "../permissions/admitted-obligation.js";
 import { withSharedWindowsPathFacts, withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
 import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
@@ -4640,7 +4641,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const mxcCwdIdentity = parsesInMxc && process.platform === "win32"
       ? ctx.windowsContainerShellCwd !== undefined ? ctx.windowsContainerShellCwd
         : ctx.hostShellExecutionPermit !== undefined ? hostShellPermitDirectoryIdentity(ctx.hostShellExecutionPermit)
-          : withWindowsRuntimePathFacts(() => captureShellWorkingDirectoryIdentity(resolvedCwd))
+          : await withWindowsShellDirectory(resolvedCwd, () => captureShellWorkingDirectoryIdentity(resolvedCwd), ctx.abortSignal)
       : undefined;
     const markMxcTiming = parsesInMxc ? startMxcPowerShellTiming() : undefined;
     // A command that ends before its own launch still gets its row in the chat.
@@ -5685,7 +5686,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
   try {
     const pinned = pinnedContainerParses.get(parse);
     if (pinned === undefined || pinned.capability !== detectMxcShellCapability()) return;
-    const cwdIdentity = withWindowsRuntimePathFacts(() => captureShellWorkingDirectoryIdentity(parse.cwd));
+    const cwdIdentity = await withWindowsShellDirectory(parse.cwd, () => captureShellWorkingDirectoryIdentity(parse.cwd), signal);
     if (cwdIdentity === undefined) return;
     const cwd = cwdIdentity.realpath;
     const physicalProject = withWindowsRuntimePathFacts(() => admitMxcGitDiscoveryProject(project, cwd));
@@ -5786,7 +5787,7 @@ export async function parsePowerShellAstBeforeCard(
     const home = unattendedShellProfileOf(sessionId) === undefined ? undefined : createSandboxProcessHome();
     const parseCwd = home?.path ?? realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
     try {
-      const identity = withWindowsRuntimePathFacts(() => captureShellWorkingDirectoryIdentity(parseCwd));
+      const identity = await withWindowsShellDirectory(parseCwd, () => captureShellWorkingDirectoryIdentity(parseCwd), parseSignal);
       if (identity == null) return undefined;
       const response = { ...parserResponseTo(command), ...(home === undefined ? {} : { home }) };
       const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], budgetMs / 1000, plan, parseSignal,

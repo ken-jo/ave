@@ -100,6 +100,7 @@ type PromptToolScope = {
   includeEgress: boolean;
   deferral?: boolean;
   holdBuiltins?: boolean;
+  compactTools?: true;
 } | null;
 
 /** What a turn's context is rendered for: the tool scope, session and role preset the turn sends with. */
@@ -114,15 +115,7 @@ const MAX_FROZEN_MEMORY_OVERVIEWS = 32;
 export class SystemPromptBuilder {
   private readonly sources: PromptSource[] = [];
   private readonly deps: SystemPromptBuilderDeps;
-  private toolScope: {
-    activePluginIds: Set<string>;
-    loadedToolNames?: ReadonlySet<string>;
-    includeBuiltins: boolean;
-    includeMcp: boolean;
-    includeEgress: boolean;
-    deferral?: boolean;
-    holdBuiltins?: boolean;
-  } | null = null;
+  private toolScope: PromptToolScope = null;
   private indexedDocsContext: string = "";
   private projectContext: ProjectIdentity | null = null;
   /** Bind the active session before each build so session context cannot leak across sessions. */
@@ -507,15 +500,7 @@ export class SystemPromptBuilder {
   }
 
   /** Measure the same nonempty source list as build, including join separators; restore temporary tool scope before returning. */
-  getSourceSizeBreakdown(scope?: {
-    activePluginIds: Set<string>;
-    loadedToolNames?: ReadonlySet<string>;
-    includeBuiltins: boolean;
-    includeMcp: boolean;
-    includeEgress: boolean;
-    deferral?: boolean;
-    holdBuiltins?: boolean;
-  } | null): {
+  getSourceSizeBreakdown(scope?: PromptToolScope): {
     sources: Array<{ id: number; label: string; chars: number; estTokens: number }>;
     totalChars: number;
     totalEstTokens: number;
@@ -564,15 +549,7 @@ export class SystemPromptBuilder {
   }
 
   /** Null tool scope exposes all tools; otherwise limit schemas to the current turn. */
-  setToolScope(scope: {
-    activePluginIds: Set<string>;
-    loadedToolNames?: ReadonlySet<string>;
-    includeBuiltins: boolean;
-    includeMcp: boolean;
-    includeEgress: boolean;
-    deferral?: boolean;
-    holdBuiltins?: boolean;
-  } | null): void {
+  setToolScope(scope: PromptToolScope): void {
     this.toolScope = scope;
   }
 
@@ -695,8 +672,9 @@ export class SystemPromptBuilder {
     this.sources.push({
       id: 4.5,
       name: "Tool Use Strategy",
-      refresh: "static",
+      refresh: "per-turn",
       build: () => t("be_systemPromptBuilder.toolUseStrategy", {
+        tracking: t(this.toolScope?.compactTools ? "be_systemPromptBuilder.compactTracking" : "be_systemPromptBuilder.tracking"),
         choices: t(execTurnRequested(process.argv) ? "be_systemPromptBuilder.choicesUnanswered" : "be_systemPromptBuilder.choicesAsked"),
       }),
     });

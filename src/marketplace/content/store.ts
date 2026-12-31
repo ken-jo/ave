@@ -1,5 +1,6 @@
 /** Installs prepare unique directories before selecting the generation.
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import { discardMarketplaceScratch } from "./removal.js";
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles, openReadOnlyFile } from "../../shared/ave-home-authority.js";
@@ -284,7 +285,8 @@ async function undo(steps: ReadonlyArray<readonly [string, () => Promise<unknown
 }
 
 export class ContentStore {
-  private queue: Promise<unknown> = Promise.resolve();
+  /** One install or uninstall at a time; reads see the last finished write. */
+  private readonly serialize = createSerialQueue();
   readonly #files: ReturnType<typeof bindAveHomeFiles>;
 
   private constructor(
@@ -306,13 +308,6 @@ export class ContentStore {
       log.warn("Content recovery awaits home permissions");
     }
     return new ContentStore(options, ledger);
-  }
-
-  /** One install or uninstall at a time; reads see the last finished write. */
-  private serialize<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(work, work);
-    this.queue = next.catch(() => undefined);
-    return next;
   }
 
   private mutate<T>(work: () => Promise<T>): Promise<T> {

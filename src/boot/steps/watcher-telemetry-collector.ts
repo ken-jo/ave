@@ -1,5 +1,6 @@
 
 
+import { createSerialQueue } from "../../lib/serial-queue.js";
 import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -40,14 +41,16 @@ export function startWatcherTelemetryCollector(
   const { filePath, subscribe, log } = opts;
   const sessionId = randomUUID();
 
-  let writeChain: Promise<void> = Promise.resolve();
+  const writes = createSerialQueue();
 
   const enqueue = (record: Record<string, unknown>): void => {
-    writeChain = writeChain
-      .then(() => writeOne(filePath, record))
-      .catch((err) => {
+    void writes(async () => {
+      try {
+        await writeOne(filePath, record);
+      } catch (err) {
         log?.("[watcher-telemetry] write failed", String(err instanceof Error ? err.message : err));
-      });
+      }
+    });
   };
 
   const handler = (data: unknown): void => {
@@ -70,7 +73,7 @@ export function startWatcherTelemetryCollector(
 
   return {
     stop: () => unsubscribe(),
-    awaitFlush: () => writeChain,
+    awaitFlush: writes.flush,
   };
 }
 

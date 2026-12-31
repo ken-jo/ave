@@ -288,6 +288,7 @@ struct PolicyReport {
 const _: () = assert!(size_of::<PolicyReport>() == 16);
 
 struct PolicyControl {
+    hold: Handle,
     channel: Handle,
     report_pipe: Handle,
     pid: u32,
@@ -322,11 +323,18 @@ unsafe extern "system" fn confirm_policy_reader(context: *mut c_void) -> u32 {
     let mut extra = 0u8;
     let mut count = 0u32;
     // SAFETY: reads at most one byte into `extra`.
-    if unsafe { win32::ReadFile(control.channel, (&raw mut extra).cast(), 1, &mut count, null_mut()) } != 0 {
-        return if count == 0 { 0 } else { 1 };
+    let eof = if unsafe { win32::ReadFile(control.channel, (&raw mut extra).cast(), 1, &mut count, null_mut()) } != 0 {
+        count == 0
+    } else {
+        matches!(win32::last_error(), win32::ERROR_BROKEN_PIPE | win32::ERROR_PIPE_NOT_CONNECTED)
+    };
+    if !eof {
+        return 1;
     }
-    let error = win32::last_error();
-    if error == win32::ERROR_BROKEN_PIPE || error == win32::ERROR_PIPE_NOT_CONNECTED { 0 } else { 1 }
+    // The child is suspended. The launcher's startup deadline and stop watcher
+    // cover the directory recheck as well as the private policy exchange.
+    confirm_held_directory(control.hold);
+    0
 }
 
 // One frame to the hold helper and its 9-byte reply; returns the reply kind, 0 on failure.
@@ -342,6 +350,13 @@ fn hold_ask(channel: Handle, kind: u32, value: u32, answer: Option<&mut u64>) ->
         *answer = u64::from_le_bytes(reply[1..9].try_into().unwrap_or_default());
     }
     reply[0]
+}
+
+fn confirm_held_directory(hold: Handle) {
+    let pinned = hold_ask(hold, 0x5148_5641, 0, None); // AVHQ
+    if pinned != b'P' {
+        end_held(if pinned == b'X' { LOST } else { UNCONFIRMED }, 125, null_mut());
+    }
 }
 
 // A phase that outlasts its deadline ends the run with that phase's verdict, whatever is stalled.
@@ -661,6 +676,16 @@ fn run_host(argv: &[Vec<u16>]) -> u32 {
             end_held(LOST, 125, null_mut());
         }
         admission_proof = u64::from_le_bytes(reply[1..9].try_into().unwrap_or_default());
+        // Joining the job proves the launcher, not the directory. Reopen the
+        // held chain before execution. Suspended launches do this at resume.
+        if !held_policy {
+            confirm_held_directory(hold);
+            // A stop may have arrived during the challenge or the directory walk.
+            let owner = std_input();
+            if win32::file_type(owner) == win32::FILE_TYPE_PIPE && !is_pipe_open_and_empty(owner) {
+                end_held(UNCONFIRMED, 125, null_mut());
+            }
+        }
         // SAFETY: signals the deadline's own event.
         unsafe { win32::SetEvent(admission.met) };
     }
@@ -747,7 +772,7 @@ fn run_host(argv: &[Vec<u16>]) -> u32 {
         return 125;
     }
     if held_policy {
-        let control = PolicyControl { channel: policy_channel, report_pipe: policy_report, pid: child.process_id, admission: admission_proof };
+        let control = PolicyControl { hold, channel: policy_channel, report_pipe: policy_report, pid: child.process_id, admission: admission_proof };
         let confirm = win32::spawn_thread(confirm_policy_reader, (&raw const control).cast_mut().cast(), 0);
         let startup_waits = [owner, child.process(), confirm];
         const STARTUP_TIMEOUT_MS: u32 = 10_000;
@@ -866,10 +891,7 @@ fn run_host(argv: &[Vec<u16>]) -> u32 {
         if result > win32::WAIT_OBJECT_0 + 1 || empty_job(job, false) == JobCleanup::Failed {
             end_held(UNCONFIRMED, 125, null_mut());
         }
-        let pinned = hold_ask(hold, 0x5148_5641, 0, None);
-        if pinned != b'P' {
-            end_held(if pinned == b'X' { LOST } else { UNCONFIRMED }, 125, null_mut());
-        }
+        confirm_held_directory(hold);
         let record = format!("AVJ1 ok {code} {}\n", u8::from(stopped));
         end_held(Box::leak(record.into_boxed_str()).as_bytes(), code, null_mut());
     }

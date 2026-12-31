@@ -16,7 +16,7 @@ import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-paths/contai
 import { WIN32_POWERSHELL_STARTUP_ARGS, WIN32_POWERSHELL_UTF8_CONSOLE } from "../shared/powershell-startup-policy.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_COMMAND_LINE_MARGIN, windowsCommandLineLength } from "../shared/windows-command-line.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
-import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
 import { expandWindowsEnvRefs, stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { indexMxcPaths } from "./mxc-path-index.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
@@ -2338,7 +2338,7 @@ export async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHel
   if (bootstrap.kind === "unverified") log.warn(mxcProbeHelperWarning(bootstrap.path, bootstrap.reason, "resolve"));
   if (bootstrap.kind !== "verified") return undefined;
   // Both spellings belong to one admission. Never carry the compiled floor into another launch.
-  return withLocalityDecision(() => {
+  return withSharedLookups(() => {
     let covering: ReturnType<typeof protectedReadDenyMatcher> | undefined;
     return mxcStartProbeHelper(bootstrap, path => {
       covering ??= protectedReadDenyMatcher(getProtectedReadDenyFloor());

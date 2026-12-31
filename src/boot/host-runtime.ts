@@ -3,7 +3,7 @@ import type { ProxySettingSource } from "./desktop-proxy.js";
 import type { ResolveProxyRoutes } from "../main/subscription-proxy.js";
 import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { MainWindow } from "../main/main-window-host.js";
-import type { WebContents } from "electron";
+import type { BrowserActionPort } from "../tools/browser-tools.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { desktopAudioCapture } from "./desktop-audio-capture.js";
 import type { desktopFloatingDock } from "./desktop-loopback.js";
@@ -12,8 +12,6 @@ import type { NotificationServiceOptions } from "../main/notification-service.js
 import type { DesktopPluginWindows } from "./desktop-plugin-windows.js";
 import type { ReleasePrepInput, ReleasePrepOutput } from "./steps/post-boot.js";
 import type { HostFetchTransport } from "../main/host-fetch-guard.js";
-import type { BrowserUploadPickerRequest } from "../main/browser/browser-upload.js";
-import type { AgentPreviewHost } from "../main/browser/browser-agent-preview.js";
 import type { DeviceCodePresentation } from "../auth/oauth-device-code.js";
 import type { OpenOAuthLogin } from "../main/oauth-login.js";
 
@@ -38,17 +36,13 @@ interface LiveDesktopEffects {
   getAppWindows(): MainWindow[];
   openOAuthLogin: OpenOAuthLogin;
   deviceCodePresentation: DeviceCodePresentation;
-  /** The live renderer hosting this exact session, or null when it is unhosted. */
-  findSessionSurface(sessionId: string | undefined): WebContents | null;
+  /** The live registration for this exact session, or null when it has no owner. */
+  findSessionSurface(sessionId: string | undefined): SurfaceRef | null;
   onBootShutdown(run: () => Promise<void>, needed: () => boolean): void;
   audioCapture: ReturnType<typeof desktopAudioCapture>;
   resolveQuestionSurface(sessionId: string): SurfaceRef | null;
   dock: ReturnType<typeof desktopFloatingDock>["port"];
-  pickBrowserUploadFiles(request: BrowserUploadPickerRequest): Promise<readonly string[] | null>;
-  browserGuestContentOrigin(guest: WebContents): { x: number; y: number; windowId: number } | null;
-  browserCapturePixelRatio(guest: WebContents): number;
-  /** Thumbnails of what the agent's browser tools captured: decoding and keeping them both need Electron. */
-  browserAgentPreview: AgentPreviewHost;
+  loadBrowserActions(): Promise<BrowserActionPort>;
   beforeShutdown(): void;
   closeDocuments(signal: AbortSignal): Promise<void>;
 }

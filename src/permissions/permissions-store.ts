@@ -1,7 +1,7 @@
 
 
 import { resolve } from "node:path";
-import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, isInRefusedAveHome } from "../shared/ave-home.js";
+import { assertAveHomeAuthorityEffect, aveHome, AveHomeConfigurationRefusedWriteError, isInRefusedAveHome } from "../shared/ave-home.js";
 import type { PermissionRule } from "./permission-manager.js";
 import { DEFAULT_EXECUTION_MODE, migrateStoredExecutionMode, type ExecutionMode } from "../shared/permission-mode.js";
 import { withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
@@ -9,7 +9,8 @@ import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, 
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
 import { withShellPolicyMutation } from "./shell-policy-handoff.js";
 
-import { assertApprovalPersistenceCurrent, commitApprovalFile, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
+import { bindWindowsPermissionsWrite } from "../shared/ave-home-configuration-access.js";
+import { assertApprovalPersistenceCurrent, commitApprovalFile, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
 
 // Location shared by the rules writer and sandbox write protection.
 export function permissionsFilePath(): string {
@@ -104,13 +105,14 @@ export async function updatePermissionsFile(
   const isWindowsHomeStore = process.platform === "win32"
     && resolve(filePath).toLowerCase() === permissionsFilePath().toLowerCase();
   const checkRoot = (): void => {
-    if (isWindowsHomeStore) assertAveHomeRootWritable(aveHome(), filePath);
+    if (isWindowsHomeStore) assertAveHomeAuthorityEffect(aveHome(), filePath);
   };
   await withShellPolicyMutation(() => withPermissionsLock(filePath, async () => {
     checkRoot();
     await withAveHomeAuthorityLock(filePath, async () => {
       checkRoot();
       assertApprovalPersistenceCurrent(authority);
+      const writeSealed = isWindowsHomeStore ? bindWindowsPermissionsWrite(filePath) : undefined;
       const existing = await readPermissionsFile(filePath);
       const file: PermissionsFile = existing ?? {
         version: 1,
@@ -123,10 +125,14 @@ export async function updatePermissionsFile(
       checkRoot();
       validateRuleList(filePath, file.rules, { keepInertWildcards: inert });
       file.updatedAt = new Date().toISOString();
-      if (authority) {
-        await commitApprovalFile(filePath, `${JSON.stringify(file, null, 2)}\n`, authority, checkRoot);
+      const body = `${JSON.stringify(file, null, 2)}\n`;
+      if (writeSealed) {
+        if (authority) await refreshApprovalPersistence(authority);
+        await writeSealed(body, () => assertApprovalPersistenceCurrent(authority));
+      } else if (authority) {
+        await commitApprovalFile(filePath, body, authority, checkRoot);
       } else {
-        await writeAveHomeAuthorityFileAsync(filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
+        await writeAveHomeAuthorityFileAsync(filePath, body, 0o600);
       }
     }, { createTarget: authority === undefined && !isWindowsHomeStore });
   }));

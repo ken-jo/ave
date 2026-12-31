@@ -1,3 +1,4 @@
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger } from "../lib/logger.js";
 import { TailnetOwnerIdentityError } from "./tailnet-owner-identity.js";
@@ -408,24 +409,6 @@ function prune(state: StoreState, now: number): { readonly state: StoreState; re
   };
 }
 
-class AsyncMutex {
-  private tail: Promise<void> = Promise.resolve();
-
-  async run<T>(work: () => Promise<T>): Promise<T> {
-    const previous = this.tail;
-    let release!: () => void;
-    this.tail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    try {
-      return await work();
-    } finally {
-      release();
-    }
-  }
-}
-
 function revokePairingIds(state: StoreState, ids: ReadonlySet<string>, now: number): StoreState {
   return {
     ...state,
@@ -445,7 +428,7 @@ export class TailnetPairingShareStore {
   private readonly randomBytes: (size: number) => Buffer;
   private readonly invitationTtlMs: number;
   private readonly shareTtlMs: number;
-  private readonly mutex = new AsyncMutex();
+  private readonly exclusive = createSerialQueue();
   private readonly ownerGuards = new AsyncLocalStorage<() => void>();
   private readonly listeners = new Set<ChangeListener>();
   private state: StoreState | undefined;
@@ -472,7 +455,7 @@ export class TailnetPairingShareStore {
   }
 
   async open(): Promise<void> {
-    await this.mutex.run(async () => {
+    await this.exclusive(async () => {
       if (this.state !== undefined) return;
       let raw: string;
       try {
@@ -843,7 +826,7 @@ export class TailnetPairingShareStore {
     },
   ): Promise<T> {
     const guard = this.ownerGuards.getStore();
-    return await this.mutex.run(async () => {
+    return await this.exclusive(async () => {
       guard?.();
       const pruned = prune(this.requireState(), this.checkedNow());
       const outcome = operation(pruned.state, this.checkedNow());
@@ -869,7 +852,7 @@ export class TailnetPairingShareStore {
     for (const pairing of invalid) this.invalidatedPairings.add(pairing.id);
     if (invalid.length > 0 && !this.ownerReconciliationQueued) {
       this.ownerReconciliationQueued = true;
-      void this.mutex.run(async () => {
+      void this.exclusive(async () => {
         try {
           const state = this.requireState();
           const now = this.checkedNow();

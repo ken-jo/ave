@@ -7,6 +7,7 @@
 // (schemas/core-protocol/2) by the dispatch layer that the generated
 // forwarders in main add; until then the TypeScript method table is the only
 // guard.
+export * from "./core-session.js";
 export * from "./errors.js";
 export * from "./framing.js";
 export * from "./handshake.js";

@@ -172,6 +172,7 @@ export interface ConversationDeps {
   /** Host-owned capability; defaults false when omitted. */
   supportsA2AParentDelivery?: boolean;
   approvalSurface?: ApprovalSurface;
+  compactNewMainSessions?: boolean;
   memoryManager: MemoryManager;
   /** Main-chat explicit saves use the host's common memory-review path. */
   memoryCaptureService?: MemoryCaptureService;
@@ -236,9 +237,14 @@ export type CommonConversationServices = Pick<ConversationDeps,
   | "broadcastPermissionConfigChanged"
   | "approvalSurface"
   | "tracer"
+  | "isDefaultProjectRoot"
+  | "getDefaultProject"
+  | "authorizeProject"
+  | "sessionHeldElsewhere"
 >;
 
-function projectCommonConversationServices(deps: CommonConversationServices): CommonConversationServices {
+// Project by name so a main-only service cannot leak into a side chat or routine through a wider deps object.
+function baseLoopDeps(deps: CommonConversationServices): CommonConversationServices {
   return {
     settingsService: deps.settingsService,
     toolRegistry: deps.toolRegistry,
@@ -257,6 +263,10 @@ function projectCommonConversationServices(deps: CommonConversationServices): Co
     broadcastPermissionConfigChanged: deps.broadcastPermissionConfigChanged,
     approvalSurface: deps.approvalSurface,
     ...(deps.tracer ? { tracer: deps.tracer } : {}),
+    isDefaultProjectRoot: deps.isDefaultProjectRoot ?? isDefaultWorkspaceRoot,
+    getDefaultProject: deps.getDefaultProject ?? defaultWorkspaceProject,
+    authorizeProject: deps.authorizeProject ?? authorizeWorkspaceProjectRoot,
+    ...(deps.sessionHeldElsewhere ? { sessionHeldElsewhere: deps.sessionHeldElsewhere } : {}),
   };
 }
 
@@ -266,10 +276,6 @@ export type RoutineConversationLoopDeps = CommonConversationServices & Pick<
   | "systemPromptBuilder"
   | "memoryManager"
   | "skillMemory"
-  | "isDefaultProjectRoot"
-  | "getDefaultProject"
-  | "authorizeProject"
-  | "sessionHeldElsewhere"
 >;
 
 export function createRoutineConversationLoop(
@@ -292,18 +298,14 @@ export function createRoutineConversationLoop(
   });
   routineSystemPromptBuilder.setRoutineMode(true);
   return new ConversationLoop({
-    ...projectCommonConversationServices(deps),
+    ...baseLoopDeps(deps),
     systemPromptBuilder: routineSystemPromptBuilder,
     memoryManager: deps.memoryManager,
-    isDefaultProjectRoot: deps.isDefaultProjectRoot ?? isDefaultWorkspaceRoot,
-    getDefaultProject: deps.getDefaultProject ?? defaultWorkspaceProject,
-    authorizeProject: deps.authorizeProject ?? authorizeWorkspaceProjectRoot,
     ...pluginScope,
     additionalDirectories: scope?.directories ?? [],
     // Routine mode asks for a closing <summary> block: the result card reads it from the turn's return, history stores the answer without it.
     stripRoutineSummary: true,
     // A connected schedule loads its chat; that load is refused while another loop holds the chat.
-    ...(deps.sessionHeldElsewhere ? { sessionHeldElsewhere: deps.sessionHeldElsewhere } : {}),
     headless: true,
     // Routine loops omit interactive hooks; normal session persistence still applies.
     skillMemory: deps.skillMemory,
@@ -315,21 +317,12 @@ export type SideChatConversationLoopDeps = CommonConversationServices & Pick<
   ConversationDeps,
   | "rationaleCoordinatorFactory"
   | "closeRationaleSession"
-  | "sessionHeldElsewhere"
 > & {
   /** Isolated MemoryManager rooted at `~/.ave/side-chat/`. */
   sideChatMemoryManager: MemoryManager;
   paneWindowId?: number;
   /** Shared settings service — reads `additionalDirectories` at each turn. */
   getAdditionalDirectories?: () => readonly string[];
-  isDefaultProjectRoot?: (projectRoot: string) => boolean;
-  getDefaultProject?: () => { projectRoot?: string; projectName?: string; isDefault?: boolean;
-  };
-  authorizeProject?: (
-    projectRoot: string,
-    projectName?: string,
-  ) => { projectRoot: string; projectName?: string; isDefault?: boolean;
-  } | null;
 };
 
 export function createSideChatConversationLoop(
@@ -352,7 +345,7 @@ export function createSideChatConversationLoop(
     settingsService: deps.settingsService,
   });
   return new ConversationLoop({
-    ...projectCommonConversationServices(deps),
+    ...baseLoopDeps(deps),
     systemPromptBuilder: sideChatSystemPromptBuilder,
     memoryManager: deps.sideChatMemoryManager,
     postTurnHookChain,
@@ -362,14 +355,10 @@ export function createSideChatConversationLoop(
     ...(deps.closeRationaleSession
       ? { closeRationaleSession: deps.closeRationaleSession }
       : {}),
-    isDefaultProjectRoot: deps.isDefaultProjectRoot ?? isDefaultWorkspaceRoot,
-    getDefaultProject: deps.getDefaultProject ?? defaultWorkspaceProject,
-    authorizeProject: deps.authorizeProject ?? authorizeWorkspaceProjectRoot,
     ...(deps.getAdditionalDirectories
       ? { getAdditionalDirectories: deps.getAdditionalDirectories }
       : {}),
     // Rail and pane chats share storage but cannot load sessions held by another view.
-    ...(deps.sessionHeldElsewhere ? { sessionHeldElsewhere: deps.sessionHeldElsewhere } : {}),
   });
 }
 
@@ -397,13 +386,12 @@ export function createConversationLoop(deps: ConversationDeps,
 ): ConversationLoop {
   const { notificationService } = deps;
   const loop = new ConversationLoop({
+    ...baseLoopDeps(deps),
     picksModelByTask: true,
+    compactNewMainSessions: deps.compactNewMainSessions,
     isSubscriptionConnected: deps.isSubscriptionConnected,
-    settingsService: deps.settingsService,
     systemPromptBuilder: deps.systemPromptBuilder,
-    toolRegistry: deps.toolRegistry,
     supportsA2AParentDelivery: deps.supportsA2AParentDelivery === true,
-    approvalSurface: deps.approvalSurface,
     ...(deps.rationaleCoordinatorFactory
       ? { rationaleCoordinatorFactory: deps.rationaleCoordinatorFactory }
       : {}),
@@ -412,36 +400,17 @@ export function createConversationLoop(deps: ConversationDeps,
       : {}),
     memoryManager: deps.memoryManager,
     memoryCaptureService: deps.memoryCaptureService,
-    memoryReviewer: deps.memoryReviewer,
-    permissionManager: deps.permissionManager,
-    broadcastPermissionConfigChanged: deps.broadcastPermissionConfigChanged,
     routineEngine: deps.routineEngine,
     sessionGoalStore: deps.sessionGoalStore,
     idleScheduler: deps.idleScheduler,
     postTurnHookChain: deps.postTurnHookChain,
-    bashAstValidator: deps.bashAstValidator,
-    approvalGate: deps.approvalGate,
-    hookRunner: deps.hookRunner,
-    scriptHookManager: deps.scriptHookManager,
     additionalDirectories: deps.additionalDirectories,
     getAdditionalDirectories: deps.getAdditionalDirectories,
-    isDefaultProjectRoot: deps.isDefaultProjectRoot ?? isDefaultWorkspaceRoot,
-    getDefaultProject: deps.getDefaultProject ?? defaultWorkspaceProject,
-    authorizeProject: deps.authorizeProject ?? authorizeWorkspaceProjectRoot,
-
-    pluginRuntime: deps.pluginRuntime,
-    pluginOperationGrants: deps.pluginOperationGrants,
-    pluginOperationIdentityProvider: deps.pluginOperationIdentityProvider,
     skillOverlay: deps.skillOverlay,
     skillMemory: deps.skillMemory,
     isSkillName: deps.isSkillName,
     notificationService: notificationService && { fire: cue => postNotice(notificationService, cue) },
     rewireReviewerAgent: deps.rewireReviewerAgent,
-    providerFetch: deps.providerFetch,
-    networkFetch: deps.networkFetch,
-    ...(deps.tracer ? { tracer: deps.tracer } : {}),
-    subscriptionProviderFactory: deps.subscriptionProviderFactory,
-    sessionHeldElsewhere: deps.sessionHeldElsewhere,
   });
   loop.initializeConversation("main");
   return loop;

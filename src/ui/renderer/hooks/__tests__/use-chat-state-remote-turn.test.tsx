@@ -1,6 +1,6 @@
 /** Remote user_message frames create a user row; renderer-origin turns must not echo twice. */
 import "../../../../../test/renderer/setup.js";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { useChatState } from "../use-chat-state.js";
 import type { AveApi } from "../../types.js";
@@ -66,12 +66,52 @@ describe("useChatState — remote-origin turn rendering", () => {
     });
   });
 
+  it("shows the first answer chunk immediately, then batches appends without losing a replacement", () => {
+    vi.useFakeTimers();
+    try {
+      const { result, dispatch } = setup();
+      dispatch({ type: "text_delta", streamId: 5, text: "Hello" });
+      expect(result.current.entries).toMatchObject([{ text: "Hello", streaming: true }]);
+      dispatch({ type: "text_delta", streamId: 5, text: " again" });
+      act(() => { vi.advanceTimersByTime(31); });
+      expect(result.current.entries).toMatchObject([{ text: "Hello" }]);
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(result.current.entries).toMatchObject([{ text: "Hello again" }]);
+      dispatch({ type: "text_delta", streamId: 5, text: " pending" });
+      dispatch({ type: "text_replaced", streamId: 5, text: "Revised" });
+      act(() => { vi.advanceTimersByTime(64); });
+      expect(result.current.entries).toMatchObject([{ text: "Revised" }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps earlier chunks out of replayed and newly selected conversations", () => {
+    const { result, dispatch } = setup();
+    dispatch({ type: "user_message", streamId: 1, messageId: "old", text: "Ask", origin: "platform-bridge" });
+    dispatch({ type: "text_delta", streamId: 1, text: "Original" });
+    dispatch({ type: "text_delta", streamId: 1, text: " pending" });
+    dispatch({ type: "turn_started", streamId: 2, replayState: "pending" });
+    dispatch({ type: "user_message", streamId: 2, replayState: "accepted", replacesMessageId: "old",
+      messageId: "retry", text: "Again", origin: "platform-bridge" });
+    dispatch({ type: "text_delta", streamId: 2, text: "Retry" });
+    dispatch({ type: "text_delta", streamId: 1, text: "Late" });
+    expect(result.current.entries).toMatchObject([{ text: "Again" }, { text: "Retry", streaming: true }]);
+    dispatch({ type: "text_delta", streamId: 2, text: " pending" });
+    act(() => result.current.clearForNewChat());
+    dispatch({ type: "text_delta", streamId: 2, text: "Stale" });
+    dispatch({ type: "text_delta", streamId: 3, text: "New" });
+    expect(result.current.entries).toMatchObject([{ text: "New", streaming: true }]);
+  });
+
   it.each(["done", "error", "abort"] as const)("flushes ordered text before %s", (terminal) => {
     const { result, dispatch } = setup();
     dispatch({ type: "user_message", streamId: 5, text: "Start", origin: "platform-bridge" });
     const deltas = ["One", " two", " three."];
     for (const text of deltas) dispatch({ type: "text_delta", streamId: 5, text });
-    expect(result.current.entries.filter((entry) => entry.kind === "assistant")).toHaveLength(0);
+    expect(result.current.entries.filter((entry) => entry.kind === "assistant")).toMatchObject([
+      { text: deltas[0], streaming: true },
+    ]);
     if (terminal === "error") dispatch({ type: "error", streamId: 5, error: "Failed" });
     else {
       if (terminal === "abort") {
