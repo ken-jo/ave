@@ -28,7 +28,7 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
         .map_or((&[][..], &[][..]), |(verb, rest)| (verb.as_slice(), rest));
     match String::from_utf16(verb).as_deref() {
         Ok("--oem-code-page") if rest.is_empty() => {
-            println!("{}", unsafe { GetOEMCP() });
+            println!("{}", oem_code_page());
             0
         }
         Ok("--mxc-policy") => policy::run(rest, false),

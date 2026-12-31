@@ -1,5 +1,6 @@
 /** Preserve a draft across unchanged broadcasts, but let a changed committed value replace it. */
 import "../../../../../test/renderer/setup.js";
+import { useEffect, useState } from "react";
 import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import { SettingsTextField } from "../SettingsTextField.js";
@@ -18,11 +19,33 @@ function renderField(props: Partial<React.ComponentProps<typeof SettingsTextFiel
   return { ...utils, onCommit };
 }
 
+function LoadedField({ loading, onCommit }: { loading: Promise<string>; onCommit: (next: string) => void }) {
+  const [value, setValue] = useState<string | null>(null);
+  useEffect(() => { void loading.then(setValue); }, [loading]);
+  return value === null ? null : <SettingsTextField id="field" label="Field" value={value} onCommit={onCommit} />;
+}
+
 describe("SettingsTextField", () => {
   it("starts on the committed value with Save disabled", async () => {
     const { findByTestId } = renderField();
     expect(((await findByTestId("field")) as HTMLInputElement).value).toBe("stored");
     expect(((await findByTestId("field-save")) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps an edit made as soon as the field shows a new committed value", async () => {
+    let load!: (value: string) => void;
+    const loading = new Promise<string>((resolve) => { load = resolve; });
+    const onCommit = vi.fn();
+    const { getByTestId, queryByTestId } = render(<LoadedField loading={loading} onCommit={onCommit} />);
+    const shown = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => { if (queryByTestId("field")) { observer.disconnect(); resolve(); } });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    load("stored");
+    await shown;
+    fireEvent.change(getByTestId("field"), { target: { value: "" } });
+    fireEvent.click(getByTestId("field-save"));
+    expect(onCommit).toHaveBeenCalledWith("");
   });
 
   it("commits the trimmed draft", async () => {

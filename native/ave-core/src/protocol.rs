@@ -1,4 +1,4 @@
-//! The lifecycle subset of src/core-protocol. Each line is one UTF-8
+//! The lifecycle and Windows query subset of src/core-protocol. Each line is one UTF-8
 //! JSON-RPC object. Bound the read even if a peer never supplies the LF.
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
@@ -110,6 +110,41 @@ struct Deadline {
     deadline_ms: u64,
 }
 
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(
+    tag = "operation",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum WindowsQuery {
+    DosDevice { drive: String, deadline_ms: u64 },
+    SystemDirectory { deadline_ms: u64 },
+    OemCodePage { deadline_ms: u64 },
+}
+
+#[cfg(windows)]
+fn windows_query(text: &str) -> io::Result<Value> {
+    let query: WindowsQuery = object(text)?;
+    let (name, drive, deadline) = match &query {
+        WindowsQuery::DosDevice { drive, deadline_ms } => {
+            if !matches!(drive.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':']) {
+                return Err(InvalidData.into());
+            }
+            ("dosDevice", Some(drive.as_str()), *deadline_ms)
+        }
+        WindowsQuery::SystemDirectory { deadline_ms } => ("systemDirectory", None, *deadline_ms),
+        WindowsQuery::OemCodePage { deadline_ms } => ("oemCodePage", None, *deadline_ms),
+    };
+    if !(1..=MAX_SAFE_INTEGER).contains(&deadline) {
+        return Err(InvalidData.into());
+    }
+    // Each answer is a new observation under the owning desktop token. Never retain a mapping.
+    let result = crate::windows_queries::query(name, drive);
+    Ok(json!({"ok": result.is_ok(), "value": result.ok().flatten()}))
+}
+
 fn read(input: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<()> {
     buf.clear();
     input.take((LIMIT + 1) as u64).read_until(b'\n', buf)?;
@@ -188,7 +223,7 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
             "jsonrpc":"2.0", "id":frame.id,
             "result":{
                 "protocolVersion":VERSION, "coreVersion":env!("CARGO_PKG_VERSION"),
-                "capabilities":{"lifecycle":true}, "instanceLock":"refused:not-requested"
+                "capabilities":{"lifecycle":true, "windowsQuery":cfg!(windows)}, "instanceLock":"refused:not-requested"
             }
         }),
     )?;
@@ -212,13 +247,22 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
         &mut out,
         json!({
             "jsonrpc":"2.0", "method":"core/ready",
-            "params":{"services":"ready","bootStatus":{"lifecycleOnly":true}}
+            "params":{"services":"ready","bootStatus":{"lifecycleOnly":!cfg!(windows)}}
         }),
     )?;
 
     loop {
         read(&mut input, &mut buf)?;
         let frame = parse(&buf)?;
+        #[cfg(windows)]
+        if frame.method == "core/windowsQuery" {
+            let result = windows_query(frame.params.get())?;
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":result}),
+            )?;
+            continue;
+        }
         let deadline = object::<Deadline>(frame.params.get())?;
         if !(1..=MAX_SAFE_INTEGER).contains(&deadline.deadline_ms) {
             return Err(InvalidData.into());

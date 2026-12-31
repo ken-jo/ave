@@ -2,11 +2,11 @@
 
 ## Current boundary
 
-Desktop, `--serve` and `--exec` share the TypeScript `startCore`. It owns
-live application services. A renderer never selects a core, supplies a
-channel or attests its own identity. The new native entry point has no
-application authority. It is exercised by the contract runner only. No
-native daemon starts with the app in this stage.
+Desktop, `--serve` and `--exec` share the TypeScript `startCore`. The
+Windows development trial delegates three asynchronous OS queries to a
+single private Rust process per host. The renderer cannot select the
+owner, supply a channel or attest its own identity. The existing host
+retains application state and all access decisions.
 
 Use the existing protocol version 2. The typed method table, JSON wire
 rules and 16 MiB frame limit apply on both transports. The native stream
@@ -23,13 +23,41 @@ requests on loss and requires a stop receipt. A timeout ends the control
 session. Never retry a mutation or fall back to another implementation on
 a transport error. A missing receipt leaves the exit unconfirmed.
 
-The host supplies the launch function. Only the contract runner does so
-today. After a ready process crashes, `CoreProcess` waits for the child and
+The host supplies the launch function. After a ready process crashes,
+`CoreProcess` waits for the child and
 all pipes to close, then starts a fresh epoch with a new key. It permits
 three restarts within any five-minute window. A startup error, bad handshake,
 invalid protocol, deliberate shutdown or exhausted restart budget ends the
 attempt. No pending call transfers to the next epoch. Each credential is
 valid for one child only. The control session owns no grants or user files.
+
+## Windows service trial
+
+Build from a Windows checkout with `AVE_BUILD_WINDOWS_CORE=1`. This pins
+the SHA-256 of the Cargo release executable and a fixed checkout-relative
+location in the host bundle. Before opening the profile, launch that build
+with `AVE_NATIVE_WINDOWS_QUERIES=1` to select the native owner. Omit the
+runtime flag for the control group. A normal build has no pin and the
+packaged app cannot opt in. The experiment has no installer payload.
+
+The first asynchronous drive mapping, system directory or OEM code page
+request starts the owner. Concurrent requests share that start. Each launch
+and replacement locks the executable and its ancestors, checks its bytes
+against the bundle and spawns while locked. The private channel negotiates
+`windowsQuery` on Windows only. It accepts fixed operations and a single
+drive letter plus colon for `dosDevice`. It never accepts a path or an
+arbitrary command. The same Rust functions serve both the existing
+one-shot helper and the private owner. The owner issues a fresh OS query
+for every request. Only a confirmed missing mapping produces a successful
+null answer. Failures, invalid replies and disconnects cannot route a call
+back to the one-shot helper. The host still validates the returned directory
+and owns its existing code page cache. Both normal and incomplete shutdown
+await the owner under the application cleanup deadline.
+
+The synchronous startup verifier, directory handles held through effects,
+and other workers keep their original contracts. The service does not
+accept file operations or replace the permission authority. Switching the
+default requires the signed desktop trial and release gates below.
 
 ## One migration path
 

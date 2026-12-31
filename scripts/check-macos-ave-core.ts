@@ -1,0 +1,141 @@
+// node --import tsx scripts/check-macos-ave-core.ts
+// Only the development app created here can be launched or signalled by this check.
+import { strict as assert } from "node:assert";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { createPackage, getRawHeader } from "@electron/asar";
+import { build } from "esbuild";
+import { CORE_PROTOCOL_VERSION } from "../src/core-protocol/version.js";
+import { packageMacosAveCore } from "./lib/macos-ave-core-package.mjs";
+
+const appName = "AveCoreTrial";
+
+async function assemble(root: string, appBundle: string) {
+  const runtime = createRequire(import.meta.url).resolve("electron/package.json");
+  execFileSync("/usr/bin/ditto", [resolve(runtime, "../dist/Electron.app"), appBundle]);
+  const contents = join(appBundle, "Contents");
+  const resources = join(contents, "Resources");
+  const executable = join(contents, "MacOS", appName);
+  renameSync(join(contents, "MacOS", "Electron"), executable);
+  unlinkSync(join(resources, "default_app.asar"));
+  const info = join(contents, "Info.plist");
+  for (const key of ["CFBundleExecutable", "CFBundleName", "CFBundleDisplayName", "CFBundleIdentifier"]) {
+    const value = key === "CFBundleIdentifier" ? "local.ave.coretrial" : appName;
+    execFileSync("/usr/bin/plutil", ["-replace", key, "-string", value, info]);
+  }
+
+  const core = packageMacosAveCore({ appBundle });
+  const stage = join(root, "stage");
+  mkdirSync(stage);
+  writeFileSync(join(stage, "package.json"), JSON.stringify({ name: "ave-core-trial", version: "0.0.0", main: "main.cjs" }));
+  await build({
+    entryPoints: [join(import.meta.dirname, "lib/macos-ave-core-trial.ts")],
+    outfile: join(stage, "main.cjs"), bundle: true, platform: "node", format: "cjs", external: ["electron"],
+    define: {
+      TRIAL_IMAGE_SHA256: JSON.stringify(core.imageSha256),
+      "import.meta.url": JSON.stringify("file:///ave/trial-runner.mjs"),
+    },
+  });
+  const archive = join(resources, "app.asar");
+  await createPackage(stage, archive);
+  const hash = createHash("sha256").update(getRawHeader(archive).headerString).digest("hex");
+  const integrity = { "Resources/app.asar": { algorithm: "SHA256", hash } };
+  execFileSync("/usr/bin/plutil", ["-replace", "ElectronAsarIntegrity", "-json", JSON.stringify(integrity), info]);
+  for (const target of [core.executable, appBundle]) {
+    execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", target]);
+    execFileSync("/usr/bin/codesign", ["--verify", "--strict", target]);
+  }
+  return { executable, core: core.executable, imageSha256: core.imageSha256 };
+}
+
+function liveBundleProcesses(appBundle: string, pids: readonly number[]) {
+  // A zombie may lack its executable path. Check the reported PIDs as well as unreported helpers.
+  const rows = execFileSync("/bin/ps", ["-axww", "-o", "pid=,ppid=,comm="], { encoding: "utf8" });
+  return rows.split("\n").filter(row => row.includes(`${appBundle}/`) || pids.includes(Number.parseInt(row, 10)));
+}
+
+async function run(root: string, appBundle: string, trial: Awaited<ReturnType<typeof assemble>>, ending: "quit" | "owner-loss" | "restart") {
+  const profile = join(root, ending);
+  mkdirSync(profile);
+  const app = spawn(trial.executable, [`--user-data-dir=${join(profile, "data")}`], {
+    cwd: profile, stdio: ["ignore", "pipe", "inherit"],
+    env: { HOME: profile, CFFIXED_USER_HOME: profile, TMPDIR: profile, PATH: "/usr/bin:/bin", AVE_TRIAL_ENDING: ending },
+  });
+  const closed = once(app, "close");
+  let timedOut = false;
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    app.kill("SIGKILL");
+  }, 30_000);
+  let epochs = 0;
+  let pids: number[] = [];
+  const start = performance.now();
+  try {
+    for await (const line of createInterface({ input: app.stdout })) {
+      const receipt = JSON.parse(line);
+      assert.equal(epochs, 0);
+      assert.equal(receipt.signing, "ad-hoc");
+      assert.equal(receipt.epoch, ending === "restart" ? 2 : 1);
+      epochs = receipt.epoch;
+      pids = receipt.pids;
+      assert(Array.isArray(pids) && pids.every(pid => Number.isSafeInteger(pid) && pid > 0));
+      assert.equal(pids.length, epochs);
+      assert.equal(new Set(pids).size, epochs);
+      if (ending === "owner-loss") {
+        assert.equal(receipt.event, "ready");
+        assert.equal(receipt.closed, 0);
+        const expected = [pids[0], app.pid, trial.core].join(" ");
+        assert(liveBundleProcesses(appBundle, pids).some(row => row.trim().replace(/^([0-9]+)\s+([0-9]+)\s+/u, "$1 $2 ") === expected),
+          "The app must own a live core before owner loss");
+        assert(app.kill("SIGKILL"));
+      } else {
+        assert.equal(receipt.event, "stopped");
+        assert.equal(receipt.closed, epochs);
+      }
+    }
+    const [code, signal] = await closed;
+    assert(!timedOut, "The test app reached its watchdog");
+    assert(epochs > 0, "The test app did not report completion");
+    assert.deepEqual([code, signal], ending === "owner-loss" ? [null, "SIGKILL"] : [0, null]);
+    const exited = performance.now();
+    let orphanCount = liveBundleProcesses(appBundle, pids).length;
+    while (orphanCount > 0) {
+      assert(performance.now() - exited < 5000, "A process survived the test app");
+      await delay(25);
+      orphanCount = liveBundleProcesses(appBundle, pids).length;
+    }
+    return { ending, epochs, orphanCount, elapsedMs: Math.round(performance.now() - start) };
+  } finally {
+    clearTimeout(watchdog);
+    if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL");
+    await closed;
+  }
+}
+
+async function main() {
+  assert.equal(process.platform, "darwin");
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "ave-core-"));
+  const appBundle = join(root, `${appName}.app`);
+  try {
+    const trial = await assemble(root, appBundle);
+    const results = [];
+    for (const ending of ["quit", "owner-loss", "restart"] as const) {
+      results.push(await run(root, appBundle, trial, ending));
+    }
+    console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, signing: "ad-hoc", imageSha256: trial.imageSha256, results }));
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+void main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
