@@ -57,16 +57,18 @@ function recoveryInstructions(quotedToolUseId: string): string {
 
 /** Project only the host-authored suffix. Output previews, quoted IDs and stored history keep their bytes. */
 export function withFileReadInstructions(content: string, toolUseId: string): string {
+  const id = JSON.stringify(toolUseId);
+  const args = `{"result":{"toolUseId":${id}}}`;
   if (isToolResultStrippedStub(content)) {
-    const ending = `call read_tool_result_chunk with toolUseId=${JSON.stringify(toolUseId)} and offset=0 to read it again.]`;
-    return content.endsWith(ending) ? content.slice(0, -ending.length) + ending.replace("read_tool_result_chunk", "read_file") : content;
+    const ending = `call read_tool_result_chunk with toolUseId=${id} and offset=0 to read it again.]`;
+    return content.endsWith(ending) ? `${content.slice(0, -ending.length)}call read_file with ${args} to read it again.]` : content;
   }
   if (!content.startsWith("[tool_result truncated by host:")) return content;
   const note = content.endsWith(`${PARTIAL_RECOVERY_NOTE}]`) ? PARTIAL_RECOVERY_NOTE : "";
-  const suffix = `${recoveryInstructions(JSON.stringify(toolUseId))}${note}]`;
-  return content.endsWith(suffix)
-    ? content.slice(0, -suffix.length) + suffix.replace("Call read_tool_result_chunk", "Call read_file")
-    : content;
+  const suffix = `${recoveryInstructions(id)}${note}]`;
+  if (!content.endsWith(suffix)) return content;
+  return `${content.slice(0, -suffix.length)} Call read_file with ${args}.` +
+    ` Continue at result.offset=nextOffset, or set result.query for a literal search.${note}]`;
 }
 
 export function buildToolResultTruncatedStub(

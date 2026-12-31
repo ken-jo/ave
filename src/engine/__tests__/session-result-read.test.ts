@@ -66,14 +66,14 @@ describe("session result reads", () => {
       jsonSchema: { type: "object", properties: {} }, isReadOnly: () => true,
       execute: async () => ({ output: content, isError: false }),
     }));
-    const args = { toolUseId: "large", query: "SENTINEL", maxChars: 500 };
+    const args = { result: { toolUseId: "large", query: "SENTINEL", maxChars: 500 } };
     const name = indirect ? "call_tool" : "read_file";
     const input = indirect ? { name: "read_file", arguments: args } : args;
     const provider = new ScriptedTurnProvider([
       toolRound("large", "long_output"),
       toolRound("find", name, input),
       toolRound("mixed", "read_file", { ...args, path: "private" }),
-      toolRound("missing", "read_file", { toolUseId: "another-session" }),
+      toolRound("missing", "read_file", { result: { toolUseId: "another-session" } }),
       said("done"),
     ]);
     const requests = vi.spyOn(provider, "streamTurn");
@@ -88,12 +88,12 @@ describe("session result reads", () => {
       expect(JSON.stringify(request.tools)).not.toContain("read_tool_result_chunk");
     }
     const rows = last.messages;
-    expect(rows.find(m => m.role === "tool_result" && m.toolUseId === "large")?.content).toContain("Call read_file with toolUseId=");
+    expect(rows.find(m => m.role === "tool_result" && m.toolUseId === "large")?.content).toContain('Call read_file with {"result":{"toolUseId":');
     expect(rows).toContainEqual(expect.objectContaining({ role: "assistant", toolCalls: [expect.objectContaining({ id: "find", name, input })] }));
     const found = rows.find(m => m.role === "tool_result" && m.toolUseId === "find");
     expect(found).toMatchObject({ toolName: name });
     if (found?.role !== "tool_result") throw new Error("Missing result");
-    expect(JSON.parse(found.content)).toMatchObject({ matchOffset: content.indexOf(args.query), found: true });
+    expect(JSON.parse(found.content)).toMatchObject({ matchOffset: content.indexOf(args.result.query), found: true });
     for (const id of ["mixed", "missing"]) {
       expect(rows.find(m => m.role === "tool_result" && m.toolUseId === id)).toMatchObject({ isError: true });
     }

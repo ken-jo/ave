@@ -382,14 +382,14 @@ describe("file read instructions for retained output", () => {
     const legacy = prepareMarkedToolResultsForWire([row])[0].content;
     const combined = prepareMarkedToolResultsForWire([row], true)[0].content;
     expect(combined).toContain(content);
-    expect(combined).toContain(`Call read_file with toolUseId="${toolUseId}"`);
+    expect(combined).toContain(`Call read_file with {"result":{"toolUseId":"${toolUseId}"`);
     expect(prepareMarkedToolResultsForWire([row])[0].content).toBe(legacy);
     const archived = makeToolResult({ toolName: "long_output", toolUseId, content: String(legacy), serializedStub: true, truncated });
     expect(prepareMarkedToolResultsForWire([archived], true)[0].content).toBe(combined);
     const cleared = makeToolResult({ toolName: "long_output", toolUseId, content, compactedAt: "2026-01-01" });
     const text = prepareMarkedToolResultsForWire([cleared], true)[0].content;
     expect(text).toContain(`toolUseId="${toolUseId}". The host cleared`);
-    expect(text).toContain(`call read_file with toolUseId="${toolUseId}"`);
+    expect(text).toContain(`call read_file with {"result":{"toolUseId":"${toolUseId}"`);
   });
 
   it("only offers the retained range of a partial capture and never offers a missing one", () => {

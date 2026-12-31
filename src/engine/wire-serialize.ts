@@ -79,7 +79,7 @@ function withForwardedCallsAsWritten(messages: GenericMessage[]): GenericMessage
     if (row.role === "assistant" && row.toolCalls?.some((call) => forwarded.has(call.id))) {
       return { ...row, toolCalls: row.toolCalls.map(({ via, viaInput, ...call }) => via === CALL_TOOL_NAME
         ? { ...call, name: CALL_TOOL_NAME, input: viaInput ?? { name: call.name, arguments: call.input } }
-        : via === "read_file" ? { ...call, name: via } : call) };
+        : via === "read_file" ? { ...call, name: via, input: { result: call.input } } : call) };
     }
     return row.role === "tool_result" && forwarded.has(row.toolUseId) ? { ...row, toolName: forwarded.get(row.toolUseId) } : row;
   });

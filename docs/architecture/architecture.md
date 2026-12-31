@@ -1408,8 +1408,8 @@ not split Unicode surrogate pairs. Search misses return `found: false` and no
 next offset; after a match, `nextOffset` continues after the returned context.
 
 In conversations with combined reads, the model calls `read_file` with
-`toolUseId` in place of `path`. In this form `offset` is a UTF-16 position,
-`maxChars` replaces the line limit, and `query` is optional. The loop resolves
+a single `result` object in place of `path`. It contains `toolUseId`, a UTF-16
+`offset`, a `maxChars` budget and an optional literal `query`. The loop resolves
 the call to the original result reader before authorization. Mixed arguments
 are rejected. It never records a file read for editing. Producer trust,
 artifact availability and audit follow the result reader. Provider replay

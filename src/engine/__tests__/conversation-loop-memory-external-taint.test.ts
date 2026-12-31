@@ -208,7 +208,7 @@ describe("read_tool_result_chunk is as external as the result it re-reads", () =
     (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
       [{ type: "tool_call", id: "tu-earlier", name: source, input: {} }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "text_delta", text: "read it" }, { type: "message_complete", stopReason: "end_turn" }],
-      [{ type: "tool_call", id: "tu-chunk", name: combined ? "read_file" : "read_tool_result_chunk", input: { toolUseId } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "tool_call", id: "tu-chunk", name: combined ? "read_file" : "read_tool_result_chunk", input: combined ? { result: { toolUseId } } : { toolUseId } }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "tool_call", id: "tu-memory", name: "memory_write", input: { title: "pnpm", content: "alpha uses pnpm" } }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
     ]);
