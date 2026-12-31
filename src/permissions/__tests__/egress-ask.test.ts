@@ -520,6 +520,18 @@ describe("egress ask callback — shell calls", () => {
     expect(await ask({ host: "github.com", port: 443 }, listener(OTHER_SHELL_TOKEN))).not.toBe(true);
   });
 
+  it("This session saves the asked host only: npm's registry opens no other host", async () => {
+    answer = async () => ({ allow: true, scope: "session" });
+    const ask = callback();
+    expect(await ask({ host: "registry.npmjs.org", port: 443 }, listener(SHELL_TOKEN))).toBe(true);
+    answer = async () => ({ allow: false, reason: "denied by the user" });
+    for (const host of ["www.npmjs.org", "npmjs.org", "example.com"]) {
+      expect(await ask({ host, port: 443 }, listener(SHELL_TOKEN)), host).not.toBe(true);
+    }
+    expect(await ask({ host: "registry.npmjs.org", port: 443 }, listener(SHELL_TOKEN))).toBe(true);
+    expect(asked.map(({ destination }) => destination.host)).toEqual(["registry.npmjs.org", "www.npmjs.org", "npmjs.org", "example.com"]);
+  });
+
   it("This project covers calls in that workspace from any conversation, and persists", async () => {
     answer = async () => ({ allow: true, scope: "project" });
     expect(await callback()({ host: "github.com", port: 443 }, listener(SHELL_TOKEN))).toBe(true);
