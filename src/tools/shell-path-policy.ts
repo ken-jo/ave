@@ -1918,6 +1918,14 @@ function gitSubcommand(argv: readonly (string | undefined)[]): string | undefine
   return argv.find((value, at) => at > 0 && value !== undefined && !value.startsWith("-") && !/^(?:-[Cc]|--(?:git-dir|work-tree|namespace))$/u.test(argv[at - 1] ?? ""));
 }
 
+/** Text that git searches for, not a path: the pattern of `git grep`, or an option's value in the history commands. */
+function isGitSearchText(argv: readonly (string | undefined)[], index: number): boolean {
+  const start = gitSubcommandIndex(argv);
+  const before = argv[index - 1] ?? "";
+  if (argv[start] === "grep") return before === "-e" || !argv.slice(start + 1, index).some((value) => value === undefined || !value.startsWith("-") || /^-[ef]/u.test(value));
+  return ["log", "shortlog", "rev-list", "diff", "show"].includes(argv[start] ?? "") && /^(?:--grep|--author|--committer|-G|-S)$/u.test(before);
+}
+
 /** Operands that are a file pattern in a written folder. A program, an option's value, a URL and what stands before git's subcommand stay unread. */
 function filePatternOperands({ argv, words, slots }: CommandPolicyView): Map<number, FilePattern> {
   const patterns = new Map<number, FilePattern>();
@@ -2825,6 +2833,18 @@ function findShellPathPolicyViolationInDecision(
           && words.every((word, index) => staticShellWord(word) === argv[index] && argv[index] !== undefined)
           ? gitRevisionOperandIndices(knownArgv) : undefined;
         let optionsEnded=false;
+        const filesFound = (pattern: FilePattern, index: number): string[] => protectedFilesFound(pattern, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
+          && !(verb === "git" && ["add", "rm", "mv", "checkout", "restore"].includes(gitSubcommand(argv) ?? ""))
+          && (verb !== "cp" || index === knownArgv.length - 1 || knownArgv.some((value) => /^-[^-]*t|^--target/u.test(value))));
+        // A word that only the program expands stays the argument it is, beside the protected files it finds. Git leaves its own folder out.
+        const filesProgramFinds = (path: string, index: number): string[] => {
+          if (!evidence || !facts.programsExpandPatterns) return [];
+          const pattern = wildcardFilePattern(path);
+          if (pattern) return filesFound(pattern, index).filter((file) => verb !== "git" || file !== `${pattern.folder}.git`);
+          // A pattern of folders still writes the file's name out, and Windows drops spaces and dots behind a name.
+          const name = /[*?[].*[\\/]/u.test(path) ? path.replace(/^.*[\\/]/u, "") : path.replace(/(?<=[^\\/. ])[ .]+$/u, "");
+          return name === path ? [] : [name];
+        };
         for(let index=1;index<knownArgv.length;index++){
           const argument=knownArgv[index]!;
           if (evidence && argv[index] === undefined) continue;
@@ -2844,9 +2864,8 @@ function findShellPathPolicyViolationInDecision(
             continue;
           }
           const found = patterns.get(index);
-          const names = found ? protectedFilesFound(found, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
-            && !(verb === "git" && ["add", "rm", "mv", "checkout", "restore"].includes(gitSubcommand(argv) ?? ""))
-            && (verb !== "cp" || index === knownArgv.length - 1 || knownArgv.some((value) => /^-[^-]*t|^--target/u.test(value)))) : [];
+          const searchesText = verb === "git" && isGitSearchText(argv, index);
+          const names = found ? filesFound(found, index) : searchesText ? [] : operandPaths(argument, !optionsEnded, verb).flatMap((path) => filesProgramFinds(path, index));
           for(const path of [argument, ...names].flatMap((name) => operandPaths(name, !optionsEnded, verb))) {
             const copySource = evidence && verb === "cp" && (index < knownArgv.length - 1
               || knownArgv.some((value) => value === "-t" || value.startsWith("--target-directory") || /^-[^-]*t/.test(value)));
@@ -2860,7 +2879,7 @@ function findShellPathPolicyViolationInDecision(
         }
         for(const path of projectedSlots.extraCandidates){
           if (evidence && argv[path.index] === undefined) continue;
-          checkPath(path.value,words[path.index]!.source.raw,projectedCwd,evidence ? path.effect ?? (isUnknownWriteTarget(verb, path.index, argv, knownArgv, projectedSlots, words[path.index]) ? "write" : "read") : path.refuseAfterCheck ? path.effect ?? effect : effect, path.deleteIntent === true);
+          for (const value of [path.value, ...filesProgramFinds(path.value, path.index)]) checkPath(value,words[path.index]!.source.raw,projectedCwd,evidence ? path.effect ?? (isUnknownWriteTarget(verb, path.index, argv, knownArgv, projectedSlots, words[path.index]) ? "write" : "read") : path.refuseAfterCheck ? path.effect ?? effect : effect, path.deleteIntent === true);
           // File-backed options are reads, but can redirect output at runtime.
           if(path.refuseAfterCheck)ambiguousTransferPath();
         }

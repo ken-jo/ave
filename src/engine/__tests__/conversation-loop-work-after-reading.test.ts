@@ -359,6 +359,20 @@ describe("work after reading a file", () => {
         expect(await ran(command)).toBe(false);
       });
 
+      it.runIf(shell === "powershell" && process.platform === "win32").each([
+        ["git grep --no-index x '.e*'", false], ["git add '.e*'", false], ["git add '.en?'", false], ["git add 'sub/../.e*'", false], ["git grep -f '.e*' sub", false], ["more.com '.e*'", false],
+        ["xcopy.exe '.e*' sub", false], ["node x.js '--f=.e*'", false], ["more.com '.env '", false], ["git add '*'", false],
+        ["git grep 'foo.*bar' sub", true], ["git grep '.*' sub", true], ["git log --grep '.*'", true], ["git add '*.ts'", true], ["rg.exe 'a[bc]' sub", true], ["rg.exe '.*' sub", true],
+        ["findstr.exe 'x*' notes.md", true], ["git commit -m '*'", true], ["npm run lint -- 'src/**/*.ts'", true],
+      ] as const)("judges a pattern that the program expands by the kept files it finds: %s", async (command, runs) => {
+        for (const folder of ["sub", ".git"]) await mkdir(join(project, folder));
+        await writeFile(join(project, ".env"), "x");
+        expect(await ran(command)).toBe(runs);
+        if (!command.startsWith("git add '*'")) return;
+        await rm(join(project, ".env"));
+        expect(await ran(command)).toBe(true);
+      });
+
       // PowerShell is read this way on Windows only.
       describe.runIf(process.platform === "win32")("lines of literal words", () => {
         it.each([

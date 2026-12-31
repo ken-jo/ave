@@ -2006,7 +2006,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         }).join(" ")
         : source;
       for (const text of foldedSource === source ? [source] : [source, foldedSource]) {
-        const native = inspectPosixShellPermissionPaths(text, currentDirectory ?? (inspectHostFiles ? cwd : ""), shellFacts(currentDirectory, {}), undefined, budget, inspectPowerShellPermissionPaths, { rootAlreadyParsed: true, literalBodiesAlreadyInspected: literalBodies.length > 0 });
+        const native = inspectPosixShellPermissionPaths(text, currentDirectory ?? (inspectHostFiles ? cwd : ""), { ...shellFacts(currentDirectory, {}), ...(inspectHostFiles ? { programsExpandPatterns: true as const } : {}) }, undefined, budget, inspectPowerShellPermissionPaths, { rootAlreadyParsed: true, literalBodiesAlreadyInspected: literalBodies.length > 0 });
         paths.push(...native.paths);
         nativeUnproven ||= native.unproven !== null;
         evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
