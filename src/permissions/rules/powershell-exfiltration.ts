@@ -114,6 +114,8 @@ interface PsWord {
   quoted: boolean;
   // Adjacent bare/quoted fragments are retained for floor inspection, but their argv identity is not modeled.
   adjacent?: true;
+  // The whole value of the option before it (`--call='…'`).
+  optionValue?: true;
   // `$(…)` bodies inside the word or an expandable string.
   nested: PsPipeline[][];
   reason?: (typeof TOKEN_REASONS)[keyof typeof TOKEN_REASONS];
@@ -326,6 +328,7 @@ class Lexer {
         const following = src[this.index];
         if (following && !/[\s;|&(){},=+\-<>]/.test(following)) throw new PsUnreadable("unsupported adjacent string fragment");
         if (following && /[=+\-]/.test(following)) token.adjacent = true;
+        else if (previous === "=") token.optionValue = true;
         pushToken(token);
         continue;
       }
@@ -1492,9 +1495,6 @@ function literalStageBodies(stage: StaticStage) {
     if (token.kind === "word") {
       if (!token.quoted && ["&", "."].includes(token.raw)) return token.raw;
       if (!token.quoted && /^(?:\$ExecutionContext\.InvokeCommand\.InvokeScript|\[scriptblock\]::Create)$/iu.test(token.raw)) return token.raw;
-      // `npx --call='…'` joins its text to the option in one word.
-      const call = /^--call=(?:'([^']*)'|"([^"$`]*)")$/u.exec(token.raw);
-      if (call) return `--call=${call[1] ?? call[2]}`;
       return token.raw === "," ? "," : literalWordValue(token);
     }
     if (token.open === "{") return { kind: "scriptblock", text: token.raw.slice(1, -1) };
@@ -1512,7 +1512,13 @@ function literalStageBodies(stage: StaticStage) {
     }
     return token.open === "(" ? { kind: "parenthesized", values } : values;
   };
-  const argv = stage.command.tokens.map(argument);
+  // `--call='…'` is one word to the program; its parts are read as the option and its text.
+  const argv = stage.command.tokens.map((token, index, tokens) => {
+    const next = tokens[index + 1];
+    if (token.raw === "--call=" && next?.kind === "word" && next.optionValue) return "--call";
+    return token.kind === "word" && token.optionValue && tokens[index - 1]?.raw === "--call=" && token.nested.length === 0
+      ? literalRuleWord(token.raw, "powershell") : argument(token);
+  });
   if (argv.every((value): value is string => typeof value === "string")) {
     const words = argv.map((value, index) => literalWord(value, { raw: stage.raw[index]!, start: index, end: index + 1 }));
     const effective = effectiveShellWords(words);
