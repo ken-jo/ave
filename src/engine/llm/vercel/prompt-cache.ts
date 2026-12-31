@@ -1,10 +1,12 @@
 /*
  * Portions adapted from microsoft/vscode extensions/copilot/src/platform/endpoint/node/messagesApi.ts @ 916c9fa0604499ab53ea75c4794423f10933b9ab, Copyright (c) Microsoft Corporation, MIT License.
  */
-// Cache the last tool, one system block, and the two newest conversation messages. Projected schedule runs are history
+// Cache the last tool, the system block, and the two newest conversation messages. Projected schedule runs are history
 // like any other row (append-only between compactions), so they are cached the same way.
-// Keep the system block whole so bounded lookback can reach earlier cached content.
+// Only project instructions split the system block: the part before them is equal in every folder and gets a mark of its
+// own. That mark also covers the tools, which come first in the provider's order, so it takes the tool mark's place.
 import type { ModelMessage, SystemModelMessage, tool } from "ai";
+import { fixedSystemPromptLength } from "../../../shared/system-prompt-tail.js";
 import type { PromptCacheLifetime, PromptCacheTtl, TokenUsage } from "../types.js";
 
 // Each breakpoint asks for a lifetime: unset, Anthropic's ephemeral cache lives 5 minutes, refreshed on each hit; "1h"
@@ -41,8 +43,19 @@ export function writtenPromptCacheTtl(
 
 type SdkTool = ReturnType<typeof tool>;
 
-export function cachedSystemPrompt(systemPrompt: string, ttl?: PromptCacheTtl): SystemModelMessage {
-  return { role: "system", content: systemPrompt, providerOptions: breakpoint(earlierLifetime(ttl)) };
+/** The fixed part and, when there is one, the project part. */
+function systemPromptParts(systemPrompt: string): string[] {
+  const fixed = fixedSystemPromptLength(systemPrompt);
+  return fixed > 0 && fixed < systemPrompt.length ? [systemPrompt.slice(0, fixed), systemPrompt.slice(fixed)] : [systemPrompt];
+}
+
+/** True when the system prompt takes two marks, which leaves none of the provider's four for the tool list. */
+export function systemPromptMarksTools(systemPrompt: string): boolean {
+  return systemPromptParts(systemPrompt).length > 1;
+}
+
+export function cachedSystemPrompt(systemPrompt: string, ttl?: PromptCacheTtl): SystemModelMessage[] {
+  return systemPromptParts(systemPrompt).map((content) => ({ role: "system", content, providerOptions: breakpoint(earlierLifetime(ttl)) }));
 }
 
 export function withCachedToolList(
@@ -147,11 +160,15 @@ export const OPENROUTER_MARKED_MODELS =
  * for at double price and still be judged lapsed after five minutes.
  */
 export function withOpenRouterCacheBreakpoints(body: Record<string, unknown>): Record<string, unknown> {
+  const systemText = (body.messages as WireMessage[])[0]?.role === "system" ? (body.messages as WireMessage[])[0]?.content : undefined;
+  const systemParts = typeof systemText === "string" ? systemPromptParts(systemText) : [];
   const tools = Array.isArray(body.tools) ? body.tools.slice() as Array<Record<string, unknown>> : undefined;
-  if (tools && tools.length > 0) tools[tools.length - 1] = { ...tools[tools.length - 1], cache_control: { type: "ephemeral" } };
+  if (tools && tools.length > 0 && systemParts.length < 2) tools[tools.length - 1] = { ...tools[tools.length - 1], cache_control: { type: "ephemeral" } };
   const messages = (body.messages as WireMessage[]).slice();
   const system = messages[0]?.role === "system" ? messages[0] : undefined;
-  if (system) messages[0] = withMarkedText(system) ?? system;
+  if (system) messages[0] = systemParts.length > 1
+    ? { ...system, content: systemParts.map((text) => ({ type: "text", text, cache_control: { type: "ephemeral" } })) }
+    : withMarkedText(system) ?? system;
   const firstRow = system ? 1 : 0;
   const isUserSide = messages.map((message) => isUserSideRole(message.role));
   let marked = 0;

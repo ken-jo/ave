@@ -26,7 +26,7 @@ builtins. The existing `xlsx` preview dependency is Apache-2.0 CE; its commercia
 extensions are excluded, and the preview package is not the editor's serializer.
 
 The host advertises `javascriptRuntime` and `bundledScriptsDirectory` in
-**Application paths (JSON)**. The runtime is `process.execPath` with
+**Application paths (JSON)** of the turn context. The runtime is `process.execPath` with
 `ELECTRON_RUN_AS_NODE=1`; the skill gives the exact POSIX and Windows PowerShell
 commands. Neither PATH lookup nor another interpreter supplies this contract.
 Missing paths, an unverified bundle or unavailable confinement blocks the skill

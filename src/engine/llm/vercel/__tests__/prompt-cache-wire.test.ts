@@ -194,6 +194,18 @@ describe("prompt-prefix cache breakpoints", () => {
     expect(marked).toEqual([expect.objectContaining({ type: "text", text: "Continue the analysis." })]);
   });
 
+  it("marks the shared part of the system prompt apart from the project's instructions, within four marks", async () => {
+    const project = "\n\n<ave-project-agents-context source=\"one\" trust=\"project-provided\">\nUse tabs.\n</ave-project-agents-context>";
+    const body = await sentBody("claude", "claude-haiku-4-5", { systemPrompt: `Return the result.${project}` });
+    expect(body.system).toEqual([
+      { type: "text", text: "Return the result.", cache_control: { type: "ephemeral" } },
+      { type: "text", text: project, cache_control: { type: "ephemeral" } },
+    ]);
+    // The tools come before the system blocks, so the first system mark covers them.
+    expect(countBreakpoints(body.tools)).toBe(0);
+    expect(countBreakpoints(body)).toBe(4);
+  });
+
   it("puts no breakpoint on an empty system prompt", async () => {
     const body = await sentBody("claude", "claude-haiku-4-5", { systemPrompt: "", tools: undefined });
     expect(countBreakpoints(body.system ?? [])).toBe(0);
@@ -370,6 +382,17 @@ describe("Claude through OpenRouter", () => {
     expect(rows.map((row) => row.role)).toEqual(["system", "user", "assistant", "tool", "assistant", "tool"]);
     expect(rows[3]?.content).toEqual([{ type: "text", text: "result 0", cache_control: MARK }]);
     expect(rows[5]?.content).toEqual([{ type: "text", text: "result 1", cache_control: MARK }]);
+    expect(countBreakpoints(body)).toBe(4);
+  });
+
+  it("gives the project's instructions their own system part and leaves the tools to the mark before it", async () => {
+    const project = "\n\n<ave-project-agents-context source=\"one\" trust=\"project-provided\">\nUse tabs.\n</ave-project-agents-context>";
+    const body = await sentBody("openrouter", CLAUDE, { messages: turnAfter(2), systemPrompt: `Return the result.${project}` }, OPENROUTER);
+    expect((body.messages as WireRow[])[0]?.content).toEqual([
+      { type: "text", text: "Return the result.", cache_control: MARK },
+      { type: "text", text: project, cache_control: MARK },
+    ]);
+    expect(countBreakpoints(body.tools)).toBe(0);
     expect(countBreakpoints(body)).toBe(4);
   });
 
