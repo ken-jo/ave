@@ -465,9 +465,10 @@ describe.runIf(TERMINAL_TEST_ZSH !== undefined)("zsh with a right-hand prompt", 
 });
 
 describe.runIf(BASH !== undefined)("bash prompt hook", () => {
+  const bash = BASH ?? "";
   it("has no child of its own left when the prompt is drawn", async () => {
     // A child that has closed its output and is slow to exit, as on a busy computer.
-    const shell = await startShell(BASH!, { startup: [
+    const shell = await startShell(bash, { startup: [
       "builtin() {",
       "  command builtin \"$@\"",
       "  local status=$?",
@@ -479,17 +480,17 @@ describe.runIf(BASH !== undefined)("bash prompt hook", () => {
   }, 30_000);
 
   it("leaves the user's last status and last background process alone", async () => {
-    const shell = await startShell(BASH!);
+    const shell = await startShell(bash);
     // Keys, not terminal_run: its Ctrl-C sets the status to 130.
     const enter = async (line: string) => {
       const prompt = shell.tracker.promptEndCount();
       const id = shell.tracker.nextBlockId();
       shell.press(`${line}\r`);
       await until(() => shell.tracker.promptEndCount() > prompt);
-      return shell.tracker.get(id)!.output;
+      return shell.tracker.get(id)?.output;
     };
     await enter("(exit 7)");
-    expect(await enter("echo \"status=$? job=${!:-none}\"")).toBe("status=7 job=none\n");
+    expect(await enter("echo \"status=$? job=$!\"")).toBe("status=7 job=\n");
   }, 30_000);
 });
 
