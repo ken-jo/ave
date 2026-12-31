@@ -6,8 +6,8 @@ import { MCP_RESOURCE_FENCE_OPEN } from "../shared/mcp-resource-bounds.js";
 import { parseStagedEnvelope } from "../shared/staged-origins.js";
 import type { GenericMessage, MessageMeta } from "./llm/types.js";
 
-// A whole address: a longer host or port, credentials before the host and an address inside another one do not count.
-const OWN_ADDRESS_RE = /(?<![\w+.\-/=&?%#])https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d{1,5})?(?![\w@%-]|\.\w|:[\w@]|[^\s/?#]*@)/gi;
+// A whole address, with a scheme or a port: a longer host or port, credentials, and an address inside another one, a path or a word do not count.
+const OWN_ADDRESS_RE = /(?<![\w+.\-/\\=&?%#@]|\w:)(?:https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d{1,5})?|(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]):\d{1,5})(?![\w@%-]|\.\w|:[\w@]|[^\s/?#]*@)/gi;
 
 /** The part of a sent message that its sender wrote: without attached or pasted text, server resources and quoted lines. */
 function writtenPart(text: string): string {
@@ -30,7 +30,7 @@ function writtenPart(text: string): string {
 export function typedOwnAddressMeta(sessionId: string, text: string): Pick<MessageMeta, "typedOwnAddresses"> {
   const addresses = new Set<string>();
   for (const [address] of writtenPart(text).matchAll(OWN_ADDRESS_RE)) {
-    const url = URL.parse(address);
+    const url = URL.parse(/^https?:/i.test(address) ? address : `http://${address}`);
     if (url === null || !isLoopbackUrlHostname(url.hostname)) continue;
     const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
     if (port > 0) addresses.add(`${url.hostname.replace(/^\[|\]$/g, "")} ${port}`);

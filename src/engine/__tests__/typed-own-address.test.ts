@@ -29,11 +29,17 @@ describe("the addresses that a message counts", () => {
     ["IPv6", "open http://[::1]:8080/x", ["::1 8080"]],
     ["the end of a sentence", "See http://localhost:3000. Then (http://127.0.0.1:81)", ["localhost 3000", "127.0.0.1 81"]],
     ["a Korean particle", "주소는 http://localhost:3000에서 열려요", ["localhost 3000"]],
+    ["no scheme but a port", "open localhost:3000, 127.0.0.1:8080/admin or ([::1]:81).", ["localhost 3000", "127.0.0.1 8080", "::1 81"]],
+    ["no scheme before a Korean particle", "주소:localhost:3000에서 열려요", ["localhost 3000"]],
     ["capitals", "HTTP://LOCALHOST:3000/", ["localhost 3000"]],
   ])("counts %s", (_name, text, addresses) => { expect(wrote(text)).toEqual(addresses); });
 
   it.each([
-    ["no scheme", "localhost:3000"],
+    ["neither a scheme nor a port", "localhost, 127.0.0.1/admin and [::1]"],
+    ["another scheme", "ws://localhost:3000/ ftp:localhost:21"],
+    ["no scheme, inside something else", "https://example.com/localhost:3000 example.com/?to=localhost:3000 src/127.0.0.1:80 my-localhost:3000 app.localhost:3000 mylocalhost:3000 1127.0.0.1:80"],
+    ["no scheme, with more behind it", "localhost:3000x localhost:3000.example.com localhost:8080:80 127.0.0.1:5432-a localhost:99999 localhost:0"],
+    ["no scheme, an e-mail address or credentials", "me@localhost:3000 me:pw@127.0.0.1:3000 localhost:3000@example.com localhost:pw@example.com"],
     ["a private address", "http://192.168.0.5:3000/ http://10.0.0.1/"],
     ["an unspecified address", "http://0.0.0.0:3000/"],
     ["a name below localhost", "http://app.localhost:3000/"],
