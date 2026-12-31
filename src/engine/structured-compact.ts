@@ -176,6 +176,27 @@ export function renderCompactSummaryMessage(compactNum: number, summary: string,
   ].join("\n");
 }
 
+/** Put the person's messages into a boundary row, as far as `fits` allows once they are in: the summary and the recent turns go first. */
+export function keepPersonMessages(
+  row: { content: string; meta: { compactNum: number; keptMessages?: KeptMessage[] } },
+  summary: string,
+  messages: readonly KeptMessage[],
+  budget: number,
+  fits: () => boolean,
+): void {
+  const render = (kept: KeptMessage[]) => {
+    row.content = renderCompactSummaryMessage(row.meta.compactNum, summary, kept);
+    row.meta.keptMessages = kept;
+  };
+  if (messages.length) {
+    for (let room = budget; room >= 100; room = Math.floor(room / 2)) {
+      render(fitKeptMessages(messages, room));
+      if (fits()) return;
+    }
+  }
+  render([]);
+}
+
 /** Migrate metadata-only summaries into their existing boundary row without rewriting populated rows. */
 function withCompactSummaryInLatestBoundary(
   messages: GenericMessage[],
@@ -689,18 +710,6 @@ export async function compactWithBoundary(
   // Persist checkpoint metadata so reload renders a divider rather than a raw user bubble.
   // Use the same pre/post token delta as the live compact notice.
   const preamble = renderBoundaryAsPreamble(boundary);
-  const keep = (rows: GenericMessage[]) => {
-    const keptMessages = fitKeptMessages(rows.flatMap(personMessages), keptMessagesBudget(contextWindow, preflightTokens));
-    return { keptMessages, content: renderCompactSummaryMessage(compactNum, preamble, keptMessages) };
-  };
-  const { keptMessages, content: boundaryContent } = keep(toCompact);
-  const stubEstimatedAfter = estimateMessagesTokens([
-    { role: "user" as const, content: boundaryContent },
-  ], wireRoute);
-  const stubFreedTokens = Math.max(
-    0,
-    estimateMessagesTokens(finalToCompact, wireRoute) - stubEstimatedAfter,
-  );
   const stubRemovedMessages = finalToCompact.length + reverseBudgetResult.droppedCount;
   const summaryCounts = { summarized: finalToCompact.length, dropped: reverseBudgetResult.droppedCount };
   const boundaryCreatedAtMs = new Date(boundary.createdAt).getTime();
@@ -712,10 +721,10 @@ export async function compactWithBoundary(
   }
   const stubMessage = {
     role: "user",
-    content: boundaryContent,
+    content: "",
     meta: {
       compactBoundary: true,
-      keptMessages,
+      keptMessages: [] as KeptMessage[],
       compactedScheduleRunIds: [...compactedScheduleRunIds],
       // A cutoff from the rolling window older sessions used still applies to the runs before it.
       ...(priorBoundary?.meta?.omittedScheduleRunsThrough !== undefined
@@ -729,7 +738,7 @@ export async function compactWithBoundary(
       checkpointMeta: {
         removedMessages: stubRemovedMessages,
         summaryCounts,
-        freedTokens: stubFreedTokens,
+        freedTokens: 0,
         compactNum,
         trigger: "auto-compact",
         ...(summary.raw ? { summary: summary.raw.slice(0, 200) } : {}),
@@ -740,7 +749,14 @@ export async function compactWithBoundary(
   // as its prefix, so it no longer matches the conversation it would be replayed
   // in. Text and tool calls stay; only an open tool round on an extended-thinking route keeps its reasoning.
   let newHistory: GenericMessage[] = [stubMessage, ...withoutReplayedReasoning(toPreserve, prefixCheckedThinking)];
+  const keep = (rows: GenericMessage[]) => keepPersonMessages(
+    stubMessage, preamble, rows.flatMap(personMessages), keptMessagesBudget(contextWindow, preflightTokens),
+    () => preflightTokens <= 0 || estimateMessagesTokens(newHistory, wireRoute) <= preflightTokens,
+  );
+  keep(toCompact);
   let estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
+  stubMessage.meta.checkpointMeta.freedTokens = Math.max(0, estimateMessagesTokens(finalToCompact, wireRoute)
+    - estimateMessagesTokens([{ role: "user", content: stubMessage.content }], wireRoute));
 
   // If summarized history still exceeds budget, archive an older preserve slice while protecting recent turns.
   const forcedDropCap = Math.max(0, toPreserve.length - protectedPreserveCount);
@@ -759,10 +775,8 @@ export async function compactWithBoundary(
         compactNum,
         "forced-drop",
       );
-      const kept = keep([...toCompact, ...droppedSlice]);
-      stubMessage.content = kept.content;
-      stubMessage.meta.keptMessages = kept.keptMessages;
       newHistory = [stubMessage, ...withoutReplayedReasoning(survivingPreserve, prefixCheckedThinking)];
+      keep([...toCompact, ...droppedSlice]);
       estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
       const finalTruncDir = forcedArchiveDir || reverseBudgetDir || perMessageTruncDir || "";
       const finalTruncCount = totalTruncatedCount + dropCount;

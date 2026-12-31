@@ -16,7 +16,7 @@ import type { ConversationLoop } from "../conversation-loop.js";
 import { isUserTurnMessage, serializeMessageForEstimation, type GenericMessage } from "../llm/types.js";
 import {
   callSummaryLLM, collectPinned, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
-  parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage,
+  parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage, keepPersonMessages,
   SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, transcriptByteRoom, withSummaryBoundary,
   type CompactBoundary,
 } from "../structured-compact.js";
@@ -457,14 +457,7 @@ export async function compactLargeResume(
     };
     const fits = () => estimateMessagesTokens(projectScheduleRunHistory(history, runs), route) <= budget.preflight;
     if (!fits()) throw new Error("Resume summary and recent turns exceed the context budget");
-    // The person's messages take what the summary and the recent turns leave.
-    const { content, meta } = stub;
-    for (let room = keptTokens; kept.length && room >= 100; room = Math.floor(room / 2)) {
-      const keptMessages = fitKeptMessages(kept, room);
-      Object.assign(stub, { content: renderCompactSummaryMessage(compactNum, summary, keptMessages), meta: { ...meta, keptMessages } });
-      if (fits()) return history;
-    }
-    Object.assign(stub, { content, meta });
+    keepPersonMessages(stub as Parameters<typeof keepPersonMessages>[0], summary, kept, keptTokens, fits);
     return history;
   } finally {
     self.isCompacting = false;

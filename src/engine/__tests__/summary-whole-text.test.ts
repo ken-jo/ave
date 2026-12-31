@@ -157,10 +157,15 @@ describe("what the summary request carries", () => {
       preflightTokens: 5_000, compactNum: 1, ...options,
     });
     const turns = Array.from({ length: 30 }, (_, i) => [typed(`rule ${i}.`), assistant(`answer${i}`, 4_000)]).flat();
-    const dropped = await run(turns, {});
+    const dropped = await run(turns, { preserveRecentTokens: 6_000 });
     expect(dropped.status).toBe("reduced_insufficient_forced");
     const text = JSON.stringify(dropped.newHistory.map(({ content }) => content));
     for (let i = 0; i < 30; i++) expect(text.split(`rule ${i}.`)).toHaveLength(2);
+
+    // Recent turns that fill the threshold leave no room, and the words must not cause the next shortening.
+    const full = await run([typed("rule 1. ".repeat(400)), assistant("answer", 400), typed("go on"), assistant("big", 17_000)], { preserveRecentTokens: 50 });
+    expect(full.estimatedAfter).toBeGreaterThan(4_000);
+    expect(full.estimatedAfter).toBeLessThanOrEqual(5_000);
 
     const long = withFacts("long", 40_000);
     const first = await run([typed(long), ...TAIL], { preflightTokens: 20_000, preserveRecentTokens: 50 });
