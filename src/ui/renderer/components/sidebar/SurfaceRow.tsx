@@ -164,7 +164,7 @@ export function SurfaceRow({
         type="button"
         tabIndex={-1}
         onClick={openMenuAt}
-        className="hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+        className="hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
         aria-label={t("sidebar.surfaceMenu")}
         title={t("sidebar.surfaceMenu")}
         data-testid={`sidebar-surface-menu-${surface.tabId}`}
@@ -179,7 +179,7 @@ export function SurfaceRow({
             event.stopPropagation();
             onClose();
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
           aria-label={t(surface.kind === "terminal" ? "sidebar.closeTerminalEnding" : "sidebar.closePage")}
           title={t(surface.kind === "terminal" ? "sidebar.closeTerminalEnding" : "sidebar.closePage")}
           data-testid={`sidebar-surface-close-${surface.tabId}`}

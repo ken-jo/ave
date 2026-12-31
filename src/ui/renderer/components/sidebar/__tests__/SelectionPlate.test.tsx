@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../../test/renderer/setup.js";
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -102,6 +102,14 @@ describe("row grounds on glass", () => {
     expect(css).toContain("--color-tree-row-hover: hsl(var(--row-hover, var(--muted)));");
     render(rail("memory"));
     expect(screen.getByTestId("board").className).toContain("hover:bg-row-hover");
+  });
+
+  it("names a colour the stylesheet defines in every row-hover class of the renderer", () => {
+    const renderer = join(__dirname, "../../..");
+    const used = globSync("**/*.tsx", { cwd: renderer }).filter((file) => !file.includes("__tests__"))
+      .flatMap((file) => [...readFileSync(join(renderer, file), "utf8").matchAll(/\bbg-([\w-]*row-hover[\w-]*)/g)].map(([, name = ""]) => name));
+    expect(used.length).toBeGreaterThan(0);
+    expect([...new Set(used)].filter((name) => !css.includes(`--color-${name}:`))).toEqual([]);
   });
 
   it("is see-through on dark glass over a bright-capable material only", () => {

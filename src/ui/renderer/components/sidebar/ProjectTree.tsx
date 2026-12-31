@@ -421,7 +421,7 @@ function SessionRow({
             event.stopPropagation();
             onOpenMenu(event);
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex group-focus-within:flex"
+          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.conversationMenu")}
           title={t("sidebar.conversationMenu")}
           data-testid={`sidebar-session-menu-${session.id}`}
@@ -1191,7 +1191,7 @@ export function ProjectTree({
             event.stopPropagation();
             newChatIn(project);
           }}
-          className="hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.newProjectChat", { project: name })}
           title={t("sidebar.newProjectChat", { project: name })}
           data-new-chat-launcher=""
@@ -1206,7 +1206,7 @@ export function ProjectTree({
             event.stopPropagation();
             openNativeContextMenu(event, "project", projectMenuHandlers(project));
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-tree-row-hover-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.projectMenu")}
           title={t("sidebar.projectMenu")}
           data-new-chat-launcher=""
