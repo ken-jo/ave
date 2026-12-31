@@ -5,6 +5,8 @@ import type { ToolSource, ToolTrustOrigin } from "./types.js";
 
 // Rule "Tainted project read" in docs/architecture/permission-decision-tree.md.
 const TAINTED_PROJECT_READ_TOOLS = new Set(["read_file", "grep_files", "list_files", "glob_files"]);
+// Rule "Work after reading" in the same file: these ask again once web, extension or another agent's content is in the turn.
+const OWN_READS_PROJECT_READ_TOOLS = new Set(["view_image", "read_document"]);
 
 const fold = (path: string): string => caseFoldForMatch(foldCanonicalPathSeparators(path)).replace(/\/+$/u, "");
 
@@ -31,6 +33,8 @@ export function isTaintedProjectReadExempt(input: {
   source: ToolSource;
   category: string;
   trustOrigin: ToolTrustOrigin | undefined;
+  /** The turn's own built-in file reads are the only other content in it. */
+  onlyFileReads: boolean;
   approvalReasonPrefix: string | undefined;
   overlayTriggerOrigin: string | null | undefined;
   /** A phone, share, bridge or job; the owner over their remote connection reads as at this computer. */
@@ -38,7 +42,8 @@ export function isTaintedProjectReadExempt(input: {
   floorCode: string | undefined;
   targetsClear: () => boolean;
 }): boolean {
-  return input.source === "builtin" && input.category === "read" && TAINTED_PROJECT_READ_TOOLS.has(input.toolName)
+  return input.source === "builtin" && input.category === "read"
+    && (TAINTED_PROJECT_READ_TOOLS.has(input.toolName) || input.onlyFileReads && OWN_READS_PROJECT_READ_TOOLS.has(input.toolName))
     && input.trustOrigin === "file-content" && input.approvalReasonPrefix === undefined
     && !isStagedTurnSource(input.overlayTriggerOrigin) && !input.remoteController && input.floorCode === undefined
     && input.targetsClear();

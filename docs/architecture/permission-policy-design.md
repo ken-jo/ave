@@ -1288,6 +1288,49 @@ existing read protections, including the [saved-session projection](#saved-sessi
 The host sensitive-path floor and other mandatory host gates retain authority
 even for a sandboxed command.
 
+**Installed Node, Bun and Python on Windows.** The container of an isolated
+PowerShell command reads only what its list names, so each start finds the
+three on PATH and adds their install folders to its reads, never to its writes.
+[contained-path-runtime.ts](../../src/sandbox/contained-path-runtime.ts) checks
+each folder with the rules it applies to a local extension's program: it is on
+a fixed disk, is not a profile or drive root, holds and sits in no protected or
+Ave path, and no project, saved write folder or temp folder overlaps it. The
+shell adds the Downloads folder and the user's temp folder to that list. An app
+execution alias is no install. The folder must be the program's own: npm sits
+beside `node.exe`, `Lib` beside `python.exe`, and Bun is in its own `.bun\bin`,
+`BUN_INSTALL\bin` or release folder. A shared folder of shims, a virtual
+environment and a Conda base install, which holds every environment made from
+it, are not opened. PATH entries that lead to a network share are not looked into.
+
+An unattended shell, of a workflow stage or of a job from the owner's own other
+computer, gets the same install folders with the same settings files closed.
+They re-open nothing else in the home folder that is closed to it.
+
+These folders bring the one read deny this section adds: settings files that
+can hold a sign-in (`npmrc`, `bunfig.toml`, `pip.ini` and the like) are denied
+inside an opened folder when they exist. The user's read denies hold there too.
+The container takes paths, not patterns, so Ave looks up which existing files
+in the folder a pattern names and denies those; the folder stays open. That
+lookup runs once per start and is apart from the 20,000 entries that patterns
+may walk in all other read roots together, past which a start is refused: a
+Python install alone holds more. The whole folder stays closed when
+
+- a read deny names it or a folder above it, or one path in it that is absent;
+- the names of the matching files pass 256 KiB, a quarter of what one container
+  request holds, or the folder holds more than 100,000 entries;
+- a pattern has a character class or a short name that may match in it;
+- it cannot be checked, or one of its settings files is a link.
+
+The shell then starts as it does without the folder. The parser and a variable
+read that Ave scans before it runs never get these folders. When a command
+fails because one of the three could not be started, its result says that the
+program is installed, names the read rule when one keeps it closed, and says
+not to install it again.
+
+On every system an isolated shell sets `npm_config_update_notifier=false`,
+or hands on the value the person set, so `npm test` does not ask for a network
+connection to look for a newer npm. `npm install` still asks.
+
 Sandboxed shell network traffic must pass through the local egress proxy.
 The shell domain allowlist starts empty; plugin-declared domains do not seed
 it. An unknown destination invokes the host approval callback and the existing
