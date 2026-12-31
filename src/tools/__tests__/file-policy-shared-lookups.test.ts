@@ -46,8 +46,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   }) as typeof actual.readdir };
 });
 
-import { getRuntimeSensitiveKeyPaths, allowKeyMaterialInspection } from "../../permissions/sensitive-paths.js";
-import { admitLocalPath, admitLocalRoute, localFs, withLiveLookups, withLocalityDecision, withSharedLookups } from "../../shared/local-path-io.js";
+import { getRuntimeSensitiveKeyPaths, allowKeyMaterialInspection, isSensitivePath } from "../../permissions/sensitive-paths.js";
+import { admitLocalPath, admitLocalRoute, localFs, withLiveLookups, withLocalityDecision, withLookupsSharedOnce, withSharedLookups } from "../../shared/local-path-io.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../file-access-policy.js";
 import { GlobFilesTool, GrepFilesTool, ListFilesTool } from "../file-tools.js";
 
@@ -240,6 +240,40 @@ it("keeps shared answers inside one decision and off lookups that have to be liv
     });
   });
   expect(withSharedLookups(there)).toBe(true);
+});
+
+it("forgets what one run shared when the run ends", () => {
+  const path = at("once.ts");
+  const there = () => localFs.lstat(admitLocalPath(path)) !== undefined;
+  withLocalityDecision(() => {
+    expect(withLookupsSharedOnce(() => {
+      const before = there();
+      file(path);
+      return [before, there()];
+    })).toEqual([false, false]);
+    expect(there()).toBe(true);
+    expect(withLookupsSharedOnce(there)).toBe(true);
+    withSharedLookups(() => {
+      expect(there()).toBe(true);
+      unlinkSync(path);
+      // Inside a wider share it answers as that share does.
+      expect(withLookupsSharedOnce(there)).toBe(true);
+    });
+  });
+});
+
+it.skipIf(!windows)("looks a protected folder's parent up once per check and sees a change before the next one", () => {
+  probe.shared = false;
+  const moved = join(outside, "moved-keys", "deep.txt");
+  file(moved);
+  probe.asked.length = 0;
+  expect(isSensitivePath(moved)).toBeNull();
+  const parent = `realpath ${home}`.toLowerCase();
+  expect(probe.asked.filter(asked => asked.toLowerCase() === parent).length).toBeLessThan(5);
+  link(dirname(moved), join(home, "keys"));
+  expect(isSensitivePath(moved)).not.toBeNull();
+  unlinkSync(join(home, "keys"));
+  expect(isSensitivePath(moved)).toBeNull();
 });
 
 it.skipIf(!windows)("reads key material on a live walk of its path", () => {
