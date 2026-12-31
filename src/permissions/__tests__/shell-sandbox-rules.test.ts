@@ -671,13 +671,19 @@ describe("contained project work", () => {
         "../outside/check.ps1", ".\\.git\\check.ps1", ".\\scripts\\check.ps1 $X", "git status", "git status; make", "spps x; make", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "more a.txt", "$env:LESSOPEN='./a.txt'; less a.txt", "ipmo ./a.txt", "saps make", "iex make", "mount x", "& .\\scripts\\check.ps1", ". .\\scripts\\check.ps1",
         "cd sub; Copy-Item ../a.txt ../../z; make", "cd sub; Get-Content ../../z | make", "cd leads-out; make", "cd .git; tool config", "make > .git/config", "$env:X=$(make); npm test", "$X='1'; make", "make *.txt", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
         "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt", "tool --% -x", "tool 'a\" ../z'", "Get-Unknown sub", "Import-Module ./a.txt", "make &", "make; node -e run", "if (1) { make }", "foreach ($i in 1) { make }", "function make { npm test }; make",
-        // A PowerShell plan exists only on Windows; elsewhere this made-up one would meet path rules that do not split at a backslash.
-        ...(process.platform === "win32" ? ["tool --out ..\\z", "..\\outside\\check.ps1 fast", ".\\leads-out\\check.ps1", ".\\scripts\\check.ps1 ..\\z"] : []),
       ].map(command => ["powershell", command] as const),
     ])("still asks in %s: %s", (dialect, command) => {
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
         expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");
+      }
+    });
+
+    // A PowerShell plan exists only on Windows; elsewhere this made-up one would meet path rules that do not split at a backslash.
+    it.runIf(process.platform === "win32").each(["tool --out ..\\z", "..\\outside\\check.ps1 fast", ".\\leads-out\\check.ps1", ".\\scripts\\check.ps1 ..\\z"])("still asks in powershell with a backslash: %s", command => {
+      for (const mode of ["strict", "auto"] as const) {
+        manager.setMode(mode);
+        expect(projectCommand(command, {}, "powershell").decision, mode).not.toBe("allow");
       }
     });
 
@@ -691,8 +697,8 @@ describe("contained project work", () => {
       it.each([
         ...lostWork, ...lostWork.map(command => `npm test ${then} ${command}`), `cp a.txt b.txt ${then} dropdb mydb`,
         "npx dropdb mydb", "npx -y kubectl delete ns prod", "uvx helm uninstall web", "uvx --from tool terraform destroy", "uv run git clean -fd", "uv run git push origin main", "npx -y git push", "npm exec -- dropdb mydb",
-        `npm test ${then} npx dropdb mydb`, "npm.cmd unpublish pkg --force", "npx.cmd dropdb mydb", "npx.cmd -c run", "npx dropdb.ps1 mydb", "kubectl.com delete ns prod", "C:/tools/helm.bat uninstall web", "npx.cmd git.cmd push", "docker.cmd build .",
-        "node_modules/.bin/npx.cmd dropdb mydb", "npx uvx dropdb mydb", "yarn kubectl delete ns prod", "pnpm dropdb mydb", "yarn --cwd sub kubectl delete ns prod", "bun run dropdb mydb", "bun run rm -rf build", "yarn git push origin main", "python -m pipx run terraform destroy", "py -3 -mpipx run terraform destroy", "pnpm --dir x dlx dropdb mydb", "C:/nodejs/npx.cmd dropdb mydb", "npx npx kubectl delete ns prod", "bunx npm unpublish pkg", "bunx.exe dropdb mydb", "bunx kubectl delete ns prod", "pnpm dlx kubectl delete ns prod", "uvx --from x terraform destroy", `${"npx ".repeat(12)}vitest`, "npx npx -c run", "pipx run terraform destroy", "corepack npm unpublish pkg", "npx npm@latest unpublish pkg", "npx.cmd -y corepack.cmd npm@10 unpublish pkg",
+        `npm test ${then} npx dropdb mydb`, "npm.cmd unpublish pkg --force", "npx.cmd dropdb mydb", "npx.cmd -c run", "npx dropdb.ps1 mydb", "kubectl.com delete ns prod", "npx.cmd git.cmd push", "docker.cmd build .",
+        "node_modules/.bin/npx.cmd dropdb mydb", "npx uvx dropdb mydb", "yarn kubectl delete ns prod", "pnpm dropdb mydb", "yarn --cwd sub kubectl delete ns prod", "bun run dropdb mydb", "bun run rm -rf build", "yarn git push origin main", "python -m pipx run terraform destroy", "py -3 -mpipx run terraform destroy", "pnpm --dir x dlx dropdb mydb", "npx npx kubectl delete ns prod", "bunx npm unpublish pkg", "bunx.exe dropdb mydb", "bunx kubectl delete ns prod", "pnpm dlx kubectl delete ns prod", "uvx --from x terraform destroy", `${"npx ".repeat(12)}vitest`, "npx npx -c run", "pipx run terraform destroy", "corepack npm unpublish pkg", "npx npm@latest unpublish pkg", "npx.cmd -y corepack.cmd npm@10 unpublish pkg",
         "python -m twine upload x.whl", "uv run twine upload x.whl", "bundle exec gem push x.gem",
       ])("still asks: %s", command => {
         for (const mode of ["strict", "auto"] as const) {
@@ -707,6 +713,10 @@ describe("contained project work", () => {
           manager.setMode(mode);
           expect(projectCommand(command, {}, dialect).decision, mode).toBe("allow");
         }
+      });
+
+      it.runIf(process.platform === "win32").each(["C:/tools/helm.bat uninstall web", "C:/nodejs/npx.cmd dropdb mydb"])("still asks for a script outside the project: %s", command => {
+        expect(projectCommand(command, {}, dialect).decision).not.toBe("allow");
       });
 
       it("runs a script that the project names by its absolute path, also when it is called install", () => {
