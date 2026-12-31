@@ -65,6 +65,8 @@
         "tools/mxc-probes/packaged-main.ts",
         "tools/mxc-probes/packaged.mjs",
         "tools/mxc-probes/packaged-fixture.mjs",
+        "scripts/check-macos-ave-core.ts",
+        "scripts/lib/macos-ave-core-trial.ts",
         "scripts/smoke-live-model.mjs",
         // Informational hook-matcher benchmark, run by hand (see its header).
         "scripts/bench-hook-matchers.ts",
