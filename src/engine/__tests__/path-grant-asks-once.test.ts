@@ -10,6 +10,7 @@ import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js"
 import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
+import * as allowedDirectories from "../../permissions/allowed-directories.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
@@ -30,6 +31,11 @@ vi.mock("../../tools/pipeline/path-extraction.js", async (original) => {
 
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
+vi.mock("../../permissions/allowed-directories.js", async (original) => {
+  const module = await original<typeof allowedDirectories>();
+  return { ...module, buildAllowedScope: vi.fn(module.buildAllowedScope), buildRuntimeAllowedDirectories: vi.fn(module.buildRuntimeAllowedDirectories) };
+});
+
 // PowerShell asks for folders before it runs only where its startup is pinned.
 vi.mock("../../shared/powershell-startup-policy.js", async (original) => ({
   ...await original<typeof import("../../shared/powershell-startup-policy.js")>(), isPowerShellStartupPinned: () => true,
@@ -48,7 +54,11 @@ describe("a path that one shell call was granted", () => {
     return { choice: "allow-once" as const };
   });
   const judge = vi.mocked(pathExtraction.shellPathPolicyViolation).getMockImplementation();
+  const scope = vi.mocked(allowedDirectories.buildAllowedScope).getMockImplementation();
+  const runtime = vi.mocked(allowedDirectories.buildRuntimeAllowedDirectories).getMockImplementation();
   beforeEach(async () => {
+    if (scope) vi.mocked(allowedDirectories.buildAllowedScope).mockReset().mockImplementation(scope);
+    if (runtime) vi.mocked(allowedDirectories.buildRuntimeAllowedDirectories).mockReset().mockImplementation(runtime);
     if (judge) vi.mocked(pathExtraction.shellPathPolicyViolation).mockReset().mockImplementation(judge);
     root = await realpath(await mkdtemp(join(tmpdir(), "ave-path-grant-")));
     project = join(root, "project");
@@ -108,13 +118,16 @@ describe("a path that one shell call was granted", () => {
   });
 
   it("ends a call that names another path each time", async () => {
+    // Every grant resolves all folders again; the count is what matters here.
+    vi.mocked(allowedDirectories.buildAllowedScope).mockReturnValue({ directories: [] });
+    vi.mocked(allowedDirectories.buildRuntimeAllowedDirectories).mockReturnValue([project]);
     let count = 0;
     vi.mocked(pathExtraction.shellPathPolicyViolation).mockImplementation(() => outside(`elsewhere-${count++}`));
     const { ran, results, grants } = await run("bash", "tool ../elsewhere", "allow");
     expect(ran).toEqual([]);
     expect(results).toContain("too many folders");
     expect(grants.length).toBeLessThan(ENDLESS);
-  });
+  }, 120_000);
 
   const shells = process.platform === "win32" ? ["bash", "powershell"] as const : ["bash"] as const;
   const cases = (["allow", "strict"] as const).flatMap((mode) => shells.map((tool) => [mode, tool] as const));

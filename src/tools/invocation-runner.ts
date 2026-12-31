@@ -260,8 +260,8 @@ function containedDynamicPathReason({ reason, candidate }: ShellPathPolicyViolat
  * budget the enumeration would otherwise eat.
  */
 const DENIAL_GUIDANCE_DIRECTORY_LIMIT = 8;
-/** Folders one shell call may ask for. Real commands name a few; this only ends a check that never settles. */
-const MAX_PATH_QUESTIONS_PER_CALL = 32;
+/** Paths one shell call may ask for. Real commands name a few; this only ends a check that never settles. */
+const MAX_PATH_QUESTIONS_PER_CALL = 64;
 
 /**
  * Rule id stamped on the Layer 1 audit row for a read admitted outside the
