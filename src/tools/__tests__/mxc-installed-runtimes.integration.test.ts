@@ -96,7 +96,10 @@ function madeUpNode(base: string): { folder: string; program: string; closed: st
   };
   const program = put("node_modules\\npm\\package.json");
   const closed = [".npmrc", "etc\\npmrc", "node_modules\\npm\\npmrc", "certs\\key.pem"].map(put);
-  copyFileSync(process.execPath, join(folder, "node.exe"));
+  // Vitest runs under Electron, a window program that PowerShell starts without waiting or reporting: copy the installed Node.
+  const installed = (process.env.PATH ?? "").split(";").map((dir) => join(dir, "node.exe")).find((path) => existsSync(path));
+  if (installed === undefined) throw new Error("this test needs an installed Node");
+  copyFileSync(installed, join(folder, "node.exe"));
   return { folder, program, closed };
 }
 
