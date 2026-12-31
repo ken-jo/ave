@@ -431,6 +431,8 @@ export interface ToolScope {
   resultRead?: true;
   /** The session offers reference tools through the on-demand catalog. */
   referenceCatalog?: true;
+  /** The session presents file operations through the grouped file tools. */
+  fileBatches?: true;
   workspace?: string;
   /** The conversation the turn's requests are for. */
   sessionId?: string;

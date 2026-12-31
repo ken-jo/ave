@@ -29,7 +29,7 @@ export async function startModel(answers: Readonly<Record<string, Answer>>) {
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (answer.call && messages.at(-1)?.role !== "tool") {
-      const call = modelToolCall(...answer.call);
+      const call = modelToolCall(...answer.call, tools);
       send({ role: "assistant", tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
       send({}, "tool_calls");
     } else {

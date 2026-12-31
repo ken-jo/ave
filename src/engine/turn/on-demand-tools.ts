@@ -17,7 +17,7 @@ const MAX_INPUT_ERRORS = 3;
 /** What the present request offers. */
 export interface OfferedTools {
   /** The tool list. */
-  loaded: readonly CatalogEntry[];
+  loaded: readonly (CatalogEntry & { loadedReminder?: string })[];
   /** Offered, but not in the list. */
   heldBack: readonly ToolCatalogEntry[];
   /** Skills this request may read with skill_load. */
@@ -93,7 +93,8 @@ export function handleToolSearch(
     const definition = best?.tool && offered.definition(best.tool.name);
     if (!definition && !best?.skill) {
       results.push(loaded !== undefined
-        ? { tool_use_id: use.id, content: t("be_toolSearch.alreadyLoaded", { name: loaded }), is_error: false }
+        ? { tool_use_id: use.id, is_error: false, content: offered.loaded.find(entry => entry.name === loaded)?.loadedReminder
+          ?? t("be_toolSearch.alreadyLoaded", { name: loaded }) }
         : { tool_use_id: use.id, content: t("be_toolSearch.noMatchFound", { query }), is_error: true });
       continue;
     }

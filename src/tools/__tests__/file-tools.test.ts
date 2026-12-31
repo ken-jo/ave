@@ -3,8 +3,11 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -22,6 +25,8 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { configureHostResources } from "../../main/host-resources.js";
+import * as heldFiles from "../../main/browser/browser-download-files.js";
+import { withOwnedWrites } from "../../main/terminal/changed-file-evidence.js";
 import { buildImagePreparationEntry, imageFixturePath } from "../../__tests__/support/image-preparation-runtime.js";
 import { IMAGE_PREPARATION_POLICY } from "../../shared/image-preparation-policy.js";
 import {
@@ -1048,7 +1053,7 @@ describe("file native tools", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32")("cleans the POSIX staging name when its exclusive open fails", async () => {
+  it.skipIf(process.platform === "win32")("leaves a preexisting POSIX staging name untouched on an exclusive open failure", async () => {
     const target = join(workDir, "collision.txt");
     const id = "00000000-0000-0000-0000-000000000001";
     const staging = `${target}.ave-tmp-${process.pid}-${id}`;
@@ -1057,7 +1062,7 @@ describe("file native tools", () => {
     syncBuiltinESMExports();
     try {
       await expect(new WriteFileTool().execute({ path: target, content: "new" }, ctx())).rejects.toMatchObject({ code: "EEXIST" });
-      expect(existsSync(staging)).toBe(false);
+      expect(readFileSync(staging, "utf8")).toBe("existing entry");
       expect(existsSync(target)).toBe(false);
     } finally {
       uuid.mockRestore();
@@ -1204,6 +1209,72 @@ describe("file native tools", () => {
     expect(results.filter((result) => !result.isError)).toHaveLength(1);
     expect(results.filter((result) => result.isError && result.output.includes("destination exists"))).toHaveLength(1);
     expect(["one\n", "two\n"]).toContain(readFileSync(join(workDir, "race", "out.txt"), "utf8"));
+    const loser = results[0]?.isError ? "one" : "two";
+    expect(readFileSync(join(workDir, `${loser}.txt`), "utf8")).toBe(`${loser}\n`);
+  });
+
+  describe.runIf(process.platform === "darwin" || process.platform === "linux")("exclusive move_file", () => {
+    it.each([0o600, 0o755])("retains binary contents, inode, hard links, provenance and mode %i", async (mode) => {
+      const sourcePath = join(workDir, "original");
+      const sibling = join(workDir, "sibling");
+      const destinationPath = join(workDir, "src", "moved");
+      const content = Buffer.from([0, 0xff, 0x0a, 0x0d]);
+      writeFileSync(sourcePath, content);
+      chmodSync(sourcePath, mode);
+      linkSync(sourcePath, sibling);
+      const { dev, ino, birthtimeNs } = statSync(sourcePath, { bigint: true });
+      const { result, owned } = await withOwnedWrites(() => new MoveFileTool().execute({ sourcePath, destinationPath }, ctx()));
+      expect(result.isError, result.output).toBe(false);
+      expect(existsSync(sourcePath)).toBe(false);
+      expect(readFileSync(destinationPath)).toEqual(content);
+      expect(statSync(destinationPath).mode & 0o777).toBe(mode);
+      for (const path of [sibling, destinationPath]) {
+        expect(statSync(path, { bigint: true })).toMatchObject({ dev, ino, birthtimeNs, nlink: 2n });
+      }
+      expect([...owned.values()]).toEqual([{ dev, ino, birthtimeNs }]);
+    });
+
+    it.runIf(process.platform === "darwin")("retains extended attributes and ACL entries", async () => {
+      const sourcePath = join(workDir, "README.md");
+      const destinationPath = join(workDir, "src", "moved");
+      execFileSync("/usr/bin/xattr", ["-w", "com.example.ave", "synthetic", sourcePath]);
+      execFileSync("/bin/chmod", ["+a", "everyone deny execute", sourcePath]);
+      const result = await new MoveFileTool().execute({ sourcePath, destinationPath }, ctx());
+      expect(result.isError, result.output).toBe(false);
+      expect(execFileSync("/usr/bin/xattr", ["-p", "com.example.ave", destinationPath], { encoding: "utf8" }).trim()).toBe("synthetic");
+      expect(execFileSync("/bin/ls", ["-led", destinationPath], { encoding: "utf8" })).toMatch(/everyone\s+deny\s+execute/);
+    });
+
+    it("refuses links as the source or the destination", async () => {
+      const file = join(workDir, "README.md");
+      const link = join(workDir, "pointer");
+      const next = join(workDir, "new");
+      symlinkSync(file, link);
+      const tool = new MoveFileTool();
+      expect((await tool.execute({ sourcePath: link, destinationPath: next }, ctx())).isError).toBe(true);
+      expect((await tool.execute({ sourcePath: file, destinationPath: link }, ctx())).isError).toBe(true);
+      expect(existsSync(next)).toBe(false);
+      expect(readFileSync(link, "utf8")).toBe("# Ave\nneedle docs\n");
+      expect(readFileSync(file, "utf8")).toBe("# Ave\nneedle docs\n");
+    });
+
+    it.each(["cross-volume", "unavailable", "cancelled"] as const)("leaves the original untouched when %s", async (reason) => {
+      const sourcePath = join(workDir, "README.md");
+      const destinationPath = join(workDir, "new");
+      const before = statSync(sourcePath, { bigint: true });
+      const files = heldFiles.heldFileOperations(resolve("resources"));
+      const held = vi.spyOn(heldFiles, "heldFileOperations").mockImplementationOnce(() => {
+        if (reason === "unavailable") throw new heldFiles.HeldFileHelperUnavailableError("missing");
+        return reason === "cross-volume" ? { ...files, move: async () => "cross-volume" as const } : files;
+      });
+      try {
+        const context = reason === "cancelled" ? { ...ctx(), abortSignal: AbortSignal.abort() } : ctx();
+        const result = await new MoveFileTool().execute({ sourcePath, destinationPath }, context);
+        expect(result.isError).toBe(true);
+        expect(statSync(sourcePath, { bigint: true }).ino).toBe(before.ino);
+        expect(existsSync(destinationPath)).toBe(false);
+      } finally { held.mockRestore(); }
+    });
   });
 
   it("delete_file removes a regular file", async () => {

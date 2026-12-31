@@ -264,7 +264,7 @@ function isValidToolCallBlock(call: unknown): boolean {
   if (!call || typeof call !== "object" || Array.isArray(call)) return false;
   const c = call as Record<string, unknown>;
   // Accept exported registry origin only after validating every value.
-  if (!hasOnlyKeys(c, ["id", "name", "input", "source", "category", "pluginId", "mcpServerId", "via", "viaInput"])) {
+  if (!hasOnlyKeys(c, ["id", "name", "input", "source", "category", "pluginId", "mcpServerId", "via", "viaInput", "fileBatch"])) {
     return false;
   }
   return (
@@ -278,7 +278,8 @@ function isValidToolCallBlock(call: unknown): boolean {
     isValidOptionalString(c.pluginId) &&
     isValidOptionalString(c.mcpServerId) &&
     (c.via === undefined || c.via === "call_tool" || (c.via === "read_file" && c.name === "read_tool_result_chunk" && c.viaInput === undefined)) &&
-    (c.viaInput === undefined || isRecord(c.viaInput))
+    (c.viaInput === undefined || isRecord(c.viaInput)) &&
+    (c.fileBatch === undefined || (isRecord(c.fileBatch) && c.via === undefined && c.viaInput === undefined))
   );
 }
 
@@ -336,7 +337,7 @@ function normalizeImportedMessage(message: GenericMessage): GenericMessage | nul
         ...(message.toolCalls !== undefined ? {
           // A file from elsewhere could carry text in viaInput that only the provider would see; the call is rebuilt from `input`.
           // Imported sessions use the standard catalog with a separate result reader.
-          toolCalls: message.toolCalls.map(({ viaInput: _written, via, ...call }) =>
+          toolCalls: message.toolCalls.map(({ viaInput: _written, fileBatch: _batch, via, ...call }) =>
             via === "call_tool" ? { ...call, via } : call),
         } : {}),
       };

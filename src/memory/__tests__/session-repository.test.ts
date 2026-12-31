@@ -103,7 +103,7 @@ describe("SessionRepository", () => {
 
   it.each(["routine", "subagent", undefined] as const)("excludes result reads from %s metadata", async (sessionKind) => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
-    for (const toolHelp of ["compact-result-read", "compact-reference-catalog"] as const) {
+    for (const toolHelp of ["compact-result-read", "compact-reference-catalog", "compact-file-batches"] as const) {
       const metadata = { sessionKind, toolHelp };
       expect(normalizeSessionMetadata(metadata).toolHelp).toBeUndefined();
       await repository.saveSessionMetadata(id, metadata);

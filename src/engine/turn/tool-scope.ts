@@ -1,3 +1,5 @@
+import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
+import { projectFileBatches } from "./file-batch-offer.js";
 import { combineResultRead } from "./result-read.js";
 import { compactBashHelp } from "../../tools/bash-help.js";
 import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
@@ -43,9 +45,14 @@ function compactFieldHelp(schema: ToolSchema["inputSchema"], fields: Readonly<Re
   return { ...schema, properties };
 }
 
-export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
+export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope, refuseImages = false,
 ): ToolSchema[] {
-    const raw = toolRegistry.getToolSchemasForScope(scope);
+    const raw = toolRegistry.getToolSchemasForScope(scope).filter(s => {
+      if (refuseImages && toolRegistry.findByName(s.name)?.requiresImageInput) return false;
+      // The registry includes the optional interpreter even on systems without an installation.
+      return !scope.fileBatches || s.source !== "builtin" || s.name !== "powershell" || process.platform === "win32"
+        || resolveTrustedPowerShellExecutable() !== null;
+    });
     const combined = scope.resultRead && raw.some(s => s.source === "builtin" && s.name === "read_file")
       && raw.some(s => s.source === "builtin" && s.name === "read_tool_result_chunk");
     const result: ToolSchema[] = [];
@@ -73,6 +80,7 @@ export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
       );
     }
     }
+    if (scope.fileBatches) return projectFileBatches(result, toolRegistry);
     return combined ? combineResultRead(result) : result;
   }
 
