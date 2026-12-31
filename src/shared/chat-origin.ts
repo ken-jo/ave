@@ -217,6 +217,8 @@ export interface ChatSendOptions {
   sendRequestId?: string;
   /** Session that owns the draft captured by the tile. */
   expectedSessionId?: string;
+  /** The app wrote this text (a suggestion card, a request with the app's words around it); the person only chose to send it. */
+  suggested?: true;
 }
 
 export interface ChatSendPayload extends Omit<ChatSendOptions, "interrupt"> {

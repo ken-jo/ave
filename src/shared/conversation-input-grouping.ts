@@ -12,6 +12,11 @@ export function formatQueueDisplay(items: readonly { readonly text: string }[]):
   return items.length > 1 ? items.map(item => item.text).join("\n\n") : undefined;
 }
 
+/** What of a delivery a person is known to have typed. */
+export function queueTypedText(items: readonly { readonly text: string; readonly typed?: true }[]): string[] {
+  return items.flatMap(item => item.typed ? item.text : []);
+}
+
 interface QueueInputSource {
   readonly appSource?: string;
 }

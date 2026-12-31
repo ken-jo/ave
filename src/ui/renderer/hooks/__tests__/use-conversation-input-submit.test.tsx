@@ -1,6 +1,6 @@
 import "../../../../../test/renderer/setup.js";
 import { useRef, useState } from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 import { requiredFixture } from "../../../../__tests__/support/required-fixture.js";
@@ -19,6 +19,8 @@ import { useConversationInput } from "../use-conversation-input.js";
 import { useComposerDraft } from "../use-composer-draft.js";
 import { discardDeletedSessionDrafts } from "../../state/refused-conversation-drafts.js";
 
+const NO_ATTACHMENTS: Attachment[] = [];
+const DRAFT = { text: "typed" };
 type QueueCommand = (command: ConversationInputCommand) => Promise<ConversationInputReply>;
 
 function BusyComposer({ command, subscribe, sessionId = "session", initialAppSource, interceptSubmit, intercepts, guide }: {
@@ -100,6 +102,24 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
   const switchSession = (sessionId: string) => act(async () => { mounted.rerender(view(sessionId)); });
   return { textarea: field(), field, type, sendAfter, rows, command, switchSession };
 }
+
+it("hands over a typing proof with a composer message and an edit, and none with a suggestion card", async () => {
+  const command = vi.fn(async (_input: ConversationInputCommand, _intent?: unknown): Promise<ConversationInputReply> =>
+    ({ ok: true, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision: 1 }));
+  const queue = new ConversationInputQueue();
+  const id = queue.add("waiting", "queue") ?? "";
+  const { result } = renderHook(() => useConversationInput({
+    command, composerRef: useRef<ComposerHandle>(null), currentSessionId: "session", question: "typed", attachments: NO_ATTACHMENTS, draftIdentity: DRAFT,
+    restoreAppDraft: vi.fn(), setQuestion: vi.fn(), setAttachments: vi.fn(), onAsk: vi.fn(), onAbort: vi.fn(),
+  }));
+  await act(async () => {});
+  await act(async () => { await result.current.sendSuggestion("a card"); });
+  await act(async () => { await result.current.store.update(id, "changed"); });
+  await act(async () => { result.current.handleComposerSend(captureComposerKeyboardIntent()); });
+  const proof = (text: string) => command.mock.calls.find(([input]) => "text" in input && input.text === text)?.[1];
+  expect(proof("a card")).toBeUndefined();
+  expect([proof("changed"), proof("typed")]).toEqual([expect.objectContaining({ inputOrigin: "user-keyboard" }), expect.objectContaining({ inputOrigin: "user-keyboard" })]);
+});
 
 describe("after-turn composer submissions", () => {
   afterEach(__resetShortcutsForTest);

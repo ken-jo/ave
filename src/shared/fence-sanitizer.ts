@@ -19,6 +19,7 @@ export type FenceTag =
   | "ave-parent-directive"
   | "ave-stage-input"
   | "prior-context-summary"
+  | "earlier-user-message"
   | "compact-focus"
   | "mcp-resource"
   | "web-content"

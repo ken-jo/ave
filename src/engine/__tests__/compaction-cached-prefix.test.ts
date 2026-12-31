@@ -48,7 +48,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
 import { buildProvider } from "../turn/provider.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
-import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
+import { compactionInputBudget, contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import type { ReasoningPlan } from "../llm/reasoning-plan.js";
@@ -69,6 +69,8 @@ class RecordingProvider implements LLMProvider {
   readonly script: StreamEvent[][] = [];
   compacting = false;
   reportCache = true;
+  /** Ends a chat round as a subscription sign-in does: a token count for the window, no `usage`. */
+  subscription = false;
   summaryReply: "summary" | "fail" | "empty" = "summary";
   /** Chat requests to refuse as a retired model, so the fallback route answers them. */
   retireNext = 0;
@@ -92,6 +94,10 @@ class RecordingProvider implements LLMProvider {
     const next = this.script.shift();
     if (!next) throw new Error("script exhausted");
     for (const event of next) {
+      if (event.type === "message_complete" && this.subscription) {
+        yield { ...event, subscriptionContext: { model: input.model, inputTokens: 1_000 } };
+        continue;
+      }
       yield event.type === "message_complete" && this.reportCache
         ? { ...event, usage: { inputTokens: 1_000, outputTokens: 20, cacheReadTokens: 600, cacheWriteTokens: 400 } }
         : event;
@@ -108,7 +114,7 @@ function registry(): ToolRegistry {
   return tools;
 }
 
-function makeLoop(repository: SessionRepository, provider: RecordingProvider) {
+function makeLoop(repository: SessionRepository, provider: RecordingProvider, model = "claude-sonnet-4-5") {
   const memory = {
     ...makePromptMemorySource(),
     sessions: repository,
@@ -120,7 +126,7 @@ function makeLoop(repository: SessionRepository, provider: RecordingProvider) {
   const settings = {
     get: (key: string) => {
       if (key === "chat") return { systemPrompt: "", autoCompact: false, progressNudgeRounds: 0 };
-      if (key === "llm") return fakeLlmSettings({ provider: "claude", model: "claude-sonnet-4-5" });
+      if (key === "llm") return fakeLlmSettings({ provider: "claude", model });
       return {};
     },
     getAll: () => ({}), patch: vi.fn(), getSecret: () => null, setSecret: vi.fn(), deleteSecret: vi.fn(),
@@ -177,8 +183,8 @@ describe("compaction summary request on the cached prefix", () => {
 
   const turnCallbacks = { onModelAttempt: vi.fn(), onFallback: vi.fn(), onLlmStatus: vi.fn() };
 
-  async function session(turns: number) {
-    const made = makeLoop(repository, provider);
+  async function session(turns: number, model?: string) {
+    const made = makeLoop(repository, provider, model);
     await made.loop.resetAndResume(SESSION_ID);
     for (let turn = 0; turn < turns; turn++) {
       provider.script.push(toolCallRound(`toolu_probe_${turn}`, "probe"), [
@@ -379,13 +385,17 @@ describe("compaction summary request on the cached prefix", () => {
     const guard = loop as unknown as { runPreflightGuard: (...args: unknown[]) => Promise<boolean> };
     const projection = {
       systemPrompt: "", toolSchemas: [],
-      estimateCurrent: () => (loop as unknown as { projectProviderRequestInput: (input: unknown) => unknown }).projectProviderRequestInput({
+      estimateCurrent: () => (loop as unknown as { projectProviderRequestInput: (input: unknown) => { totalTokens: number } }).projectProviderRequestInput({
         systemPrompt: "", messages: (loop as unknown as { history: { getMessages: () => unknown[] } }).history.getMessages(), toolSchemas: [],
       }),
     };
+    const refused = projection.estimateCurrent().totalTokens;
     expect(await guard.runPreflightGuard(projection, undefined, undefined, { forceReason: "rate-limit" })).toBe(true);
     expect(provider.summaries).toHaveLength(0);
     expect(digest).toHaveBeenCalledTimes(1);
+    // The refused request says how much is too much for the summary as well.
+    expect(vi.mocked(compactWithBoundary).mock.calls[0]?.[0].summaryInputTokens).toBeLessThan(refused);
+    expect(vi.mocked(compactWithBoundary).mock.calls[0]?.[0].smallSummary).toBe(true);
   });
 
   it.each([
@@ -406,6 +416,29 @@ describe("compaction summary request on the cached prefix", () => {
     expect((await loop.manualCompact()).compacted).toBe(true);
     expect(provider.summaries).toHaveLength(0);
     expect(digest).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the digest alone on a subscription sign-in, whose answers carry no usage to prove a cached prefix", async () => {
+    provider.subscription = true;
+    const { loop, digest } = await session(8);
+    expect(loop.lastCachedChatRequest).toBeUndefined();
+    expect((await loop.manualCompact()).compacted).toBe(true);
+    expect(provider.summaries).toHaveLength(0);
+    expect(digest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, "claude-haiku-5-5"])("holds a summary on the Claude sign-in to what its CLI takes as one prompt: model %s", async (model) => {
+    const { loop } = await session(1);
+    const signedIn = Object.assign(loop as unknown as Parameters<typeof compactionInputBudget>[0], {
+      provider: { vendor: "claude", subscriptionRuntime: { provider: "claude-code", ...(model ? { model } : {}) } },
+    });
+    expect(compactionInputBudget(signedIn, contextBudgetForCurrentRuntime(signedIn)).summaryMaxPromptBytes).toBe(512 * 1024);
+  });
+
+  it("knows the price step of the model that writes the summary", async () => {
+    const { loop } = await session(8, "claude-haiku-5-5");
+    await loop.manualCompact();
+    expect(vi.mocked(compactWithBoundary).mock.calls[0]?.[0].summaryPriceSteps).toEqual([100_000]);
   });
 
   it("sends the digest alone when a row the last request carried has changed since", async () => {

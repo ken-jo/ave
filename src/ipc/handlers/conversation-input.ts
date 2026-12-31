@@ -2,7 +2,7 @@ import type { VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js
 import { t } from "../../i18n/runtime.js";
 import type { TerminalPaneInput } from "./terminal-pane-input.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
+import { formatQueueDisplay, formatQueueInject, queueAppSource, queueTypedText } from "../../shared/conversation-input-grouping.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { parseFileMentionReferences } from "../../shared/file-mention-reference.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
@@ -56,6 +56,7 @@ export function createConversationInputSteerer(
         const result = enqueue(text, {
           ...(source === undefined ? { steering: true as const } : {}),
           ...(displayText === undefined ? {} : { displayText }),
+          typedText: queueTypedText(claim.rows).flatMap(typed => sanitize(typed, "display") ?? []),
           onInjected: () => {
             queue.settleHandoff(turnId, handoffId, true);
             reconcile();
@@ -90,6 +91,7 @@ export function createConversationInputSteerer(
 export interface ConversationInputAdmission {
   readonly delivery: QueueDelivery;
   readonly displayText?: string;
+  readonly typedText: readonly string[];
   canEnter(): boolean;
   enter(): void;
 }
@@ -253,6 +255,7 @@ export class ConversationInputBinding {
         const result = this.owner.send(claim, {
           delivery: selected ? "interrupt" : "queue",
           ...(displayText === undefined ? {} : { displayText }),
+          typedText: queueTypedText(claim.rows),
           canEnter: () => this.canDispatch(queue),
           enter: () => {
             if (!queue.admit(claim.requestId)) return;
@@ -302,7 +305,8 @@ export class ConversationInputBinding {
     return state;
   };
 
-  command(raw: unknown, allowAppSource: boolean, keyboardIntent?: VerifiedUserKeyboardIntent) {
+  /** `typed`: the person typed the command's words. A proof says so too, but it alone also lets a command stop a turn. */
+  command(raw: unknown, allowAppSource: boolean, keyboardIntent?: VerifiedUserKeyboardIntent, typed = keyboardIntent !== undefined) {
     const parsed = ConversationInputCommandSchema.safeParse(raw);
     if (!parsed.success) return { ok: false as const, error: "invalid-input" };
     const command = parsed.data;
@@ -319,13 +323,13 @@ export class ConversationInputBinding {
         if (queue.isFull(command.text)) return { ok: false as const, error: "queue-full" };
         if (!allowAppSource && command.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
         const id = this.owner.terminal
-          ? this.owner.terminal.add(queue, command, keyboardIntent)
-          : queue.add(command.text, command.mode, command.appSource);
+          ? this.owner.terminal.add(queue, command, keyboardIntent, typed)
+          : queue.add(command.text, command.mode, command.appSource, false, typed);
         if (!id) return { ok: false as const, error: "invalid-input" };
         break;
       }
       case "edit": {
-        const error = queue.edit(command.id, command.text);
+        const error = queue.edit(command.id, command.text, typed);
         if (error) return { ok: false as const, error };
         this.owner.terminal?.edited(command.id);
         break;
@@ -344,7 +348,7 @@ export class ConversationInputBinding {
         if (command.draft !== undefined) {
           if (queue.isFull(command.draft.text)) return { ok: false as const, error: "queue-full" };
           if (!allowAppSource && command.draft.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
-          const id = queue.add(command.draft.text, "queue", command.draft.appSource);
+          const id = queue.add(command.draft.text, "queue", command.draft.appSource, false, typed);
           if (!id) return { ok: false as const, error: "invalid-input" };
           ids.add(id);
         }

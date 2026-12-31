@@ -21,6 +21,79 @@ pub struct ProfilePin<'a> {
     file: Handle,
 }
 
+/// Read a checkpointed, closed search database without creating any SQLite
+/// sidecars. The pin excludes writers and renames while SQLite uses its own
+/// read-only handle. A surviving journal is for the existing recovery owner.
+pub struct SearchIndexPin<'a> {
+    chain: admission::BootPath<'a>,
+    directory: Handle,
+    file: Handle,
+}
+
+impl<'a> SearchIndexPin<'a> {
+    pub fn acquire(path: &'a [u16]) -> Option<Self> {
+        let root = hex(path.iter().flat_map(|unit| unit.to_le_bytes()));
+        if !configuration::bound_home(&root, path) {
+            return None;
+        }
+        let user = Identity::current().ok()?;
+        let chain = admission::pin_existing(path, &user).ok()?;
+        let directory = Self::existing(chain.home(), "search", true)??;
+        let file = Self::existing(&directory, "index.db", false)??;
+        let pin = Self {
+            chain,
+            directory,
+            file,
+        };
+        pin.valid().then_some(pin)
+    }
+
+    fn existing(parent: &Handle, name: &str, directory: bool) -> Option<Option<Handle>> {
+        let options = HomeOpen {
+            access: READ_ONLY | if directory { TRAVERSE } else { 0 },
+            share: if directory { PINNED_SHARE } else { SHARE_READ },
+            disposition: OPEN,
+            directory,
+            no_reparse: true,
+        };
+        // OPEN never creates a file. These names are all fixed ASCII leaves.
+        unsafe { options.relative(parent, &ascii(name), std::ptr::null(), false) }.ok()
+    }
+
+    fn verify(&self) -> Option<()> {
+        self.chain.verify().ok()?;
+        let user = Identity::current().ok()?;
+        let root_acl =
+            replace::private_acl(admission::read(self.chain.home()).ok()?.1, &user, None).ok()?;
+        let directory_acl = replace::private_acl(
+            admission::read(&self.directory).ok()?.1,
+            &user,
+            Some((&root_acl, true)),
+        )
+        .ok()?;
+        replace::private_acl(
+            read_descriptor(&self.file).ok()?.1,
+            &user,
+            Some((&directory_acl, false)),
+        )
+        .ok()?;
+        let info = legacy(self.file.raw()).ok()?;
+        if info.links != 1 || info.attributes & (DIRECTORY | REPARSE) != 0 {
+            return None;
+        }
+        for name in ["index.db-wal", "index.db-shm", "index.db-journal"] {
+            if Self::existing(&self.directory, name, false)?.is_some() {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    pub fn valid(&self) -> bool {
+        self.verify().is_some()
+    }
+}
+
 impl<'a> ProfilePin<'a> {
     pub fn acquire(root: &str, path: &'a [u16]) -> Option<Self> {
         if !configuration::bound_home(root, path) {

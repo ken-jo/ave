@@ -93,7 +93,7 @@ describe("web_fetch to an address of this computer", () => {
 
   it.each([
     ["typed here", () => userKeyboardTurn()],
-    ["queued here", () => ({ inputOrigin: "queue-auto" as const })],
+    ["queued here", () => ({ inputOrigin: "queue-auto" as const, typedText: [`Use ${SITE}`] })],
     ["sent over the user's remote connection", (id: string) => ({ inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: remoteConnectionFixture().in(id) })],
     ["sent as a job of the user's own computer", (id: string) => ({ inputOrigin: "own-computer" as const, remoteControllerAuthority: bindRemoteControllerToSession(
       { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true }, id) })],
@@ -105,6 +105,7 @@ describe("web_fetch to an address of this computer", () => {
   });
 
   it.each([
+    ["the user clicked it as a suggestion", () => ({ ...userKeyboardTurn(), typedText: [] })],
     ["another agent sent it", () => ({ inputOrigin: "agent-message" as const })],
     ["a phone sent it", (id: string) => ({ inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) })],
   ])("stays closed when %s", async (_name, options) => {

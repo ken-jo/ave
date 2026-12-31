@@ -91,6 +91,12 @@ pub(crate) struct Configuration {
     pending: Option<Pending>,
 }
 
+impl Drop for Configuration {
+    fn drop(&mut self) {
+        let _ = self.cancel();
+    }
+}
+
 impl Configuration {
     pub(crate) fn receive_part(&mut self, input: &mut impl std::io::Read) -> io::Result<()> {
         let mut id = [0; 32];

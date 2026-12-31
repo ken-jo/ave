@@ -3318,7 +3318,7 @@ async function runToolInvocationAttempt(
 
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
       toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
-      approvalReasonPrefix, overlayTriggerOrigin,
+      onlyFileReads: invocationPermissionContext.onlyFileReads === true, approvalReasonPrefix, overlayTriggerOrigin,
       // The owner over their remote connection reads as at this computer, and a job from their own computer reads on in its folder.
       remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
         && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),

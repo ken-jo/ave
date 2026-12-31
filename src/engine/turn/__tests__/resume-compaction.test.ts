@@ -1,11 +1,15 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { inspectLargeTranscript, regularTranscript } from "../../../memory/large-session-resume.js";
 import { scheduleRunKey, type ScheduleRunRecord } from "../../../shared/routines-types.js";
+import { aveHome } from "../../../shared/ave-home.js";
 import { minimumTokens } from "../../../shared/token-estimate.js";
 import { estimateMessageTokensForWire, estimateTokens } from "../../auto-compact.js";
 import { streamBackgroundCall } from "../../background-usage.js";
@@ -16,10 +20,11 @@ import { SUMMARY_TEMPLATE_HEADERS_V1, withSummaryBoundary, type CompactRecapRevi
 import { compactLargeResume, draftLargeResume, resumeTokenCounter } from "../resume-compaction.js";
 import { projectScheduleRunHistory } from "../schedule-run-context.js";
 
+const route = vi.hoisted((): { limits: object } => ({ limits: {} }));
 vi.mock("../compaction.js", () => ({
-  contextBudgetForCurrentRuntime: () => ({ preflight: 12_000 }),
+  contextBudgetForCurrentRuntime: () => ({ preflight: 12_000, usableContext: 15_000, contextWindow: 100_000 }),
   wireEstimateRoute: () => undefined,
-  compactionInputBudget: () => ({ summaryInputTokens: 5_000, summaryMaxTokens: 1_000 }),
+  compactionInputBudget: () => ({ summaryInputTokens: 5_000, summaryMaxTokens: 1_000, ...route.limits }),
   compactionReviewer: (self: ConversationLoop) => self.deps.memoryReviewer,
 }));
 
@@ -149,21 +154,23 @@ describe("first send after opening a large session without a summary", () => {
       expect(estimateTokens(prompt)).toBeLessThanOrEqual(4_500);
       const body = summaryBody(prompt);
       expect(body).not.toContain("recent-");
-      expect(body).not.toContain("older-4");
+      expect(body).not.toContain("older-3");
       return body;
     });
     expect(pieces[0]).toContain("older-7");
     expect(pieces[0]).toContain(`before-tool\n[tool_result read] ${requiredFixture(rows[9]).content}`);
     expect(pieces[1]).toContain("older-6");
     expect(pieces[2]).toContain("older-5");
+    // The room left after three whole blocks takes the beginning and the end of the next older message.
+    expect(pieces[2]).toMatch(/older-4가+\n\[… \d+ characters left out …\]\n가+\n\[user\] older-5/);
     expect(pieces.slice(0, 3).join("")).not.toContain("recap-");
     expect(pieces[3]).toContain([summary(3), summary(2), summary(1)].join("\n\n"));
     const stub = requiredFixture(history[0]);
     expect(stub.content).toContain("recap-4");
     expect(stub.meta).toMatchObject({
-      compactBoundary: true, compactNum: 1, checkpointMeta: { summaryCounts: { summarized: 5, dropped: 5 } },
+      compactBoundary: true, compactNum: 1, checkpointMeta: { summaryCounts: { summarized: 6, dropped: 4 } },
     });
-    expect(stub.meta?.checkpointMeta?.summary).toContain("5");
+    expect(stub.meta?.checkpointMeta?.summary).toContain("4");
     expect(stub.content).toContain(requiredFixture(stub.meta?.checkpointMeta?.summary));
     expect(history.slice(1)).toEqual(recent);
     expect(withSummaryBoundary(history, { compactNum: 1, summary: "stored" })).toBe(history);
@@ -260,7 +267,107 @@ describe("first send after opening a large session without a summary", () => {
       expect(body).not.toMatch(/[\uD800-\uDFFF]/u);
       return body.replace(`${notice}\n`, "");
     });
-    expect(parts.reverse().join("")).toBe(`[user] ${long}\n`);
+    expect(parts.reverse().join("")).toBe(`[user] ${long}`);
+  });
+
+  it("shortens a tool round too large for a block, with its amount, instead of leaving out it and all before it", async () => {
+    const { self, rows, recent, review } = fixture();
+    const result = `result-begin ${"a".repeat(80_000)} result-end`;
+    const round: GenericMessage[] = [
+      { role: "assistant", content: "reading", toolCalls: [{ id: "x", name: "read", input: {} }] },
+      { role: "tool_result", toolName: "read", toolUseId: "x", content: result },
+    ];
+    await resume(self, [...rows.slice(0, 2), ...round, ...recent]);
+    const bodies = review.mock.calls.slice(0, -1).map(([, prompt]) => summaryBody(prompt)).join("\n");
+    expect(bodies).toContain("older-1");
+    expect(bodies).toContain("result-begin");
+    expect(bodies).toContain("result-end");
+    expect(bodies).toMatch(/\[… \d+ characters left out …\]/);
+  });
+
+  it.each([
+    ["a price step", { summaryPriceSteps: [4_000] }, "a", (prompt: string) => estimateTokens(prompt), 3_000],
+    ["a prompt limit in bytes", { summaryMaxPromptBytes: 24 * 1024 }, "я", (prompt: string) => Buffer.byteLength(JSON.stringify(prompt)), 16 * 1024],
+  ] as const)("holds each block to %s", async (_case, limits, letter, size, most) => {
+    route.limits = limits;
+    onTestFinished(() => { route.limits = {}; });
+    const { self, recent, review } = fixture();
+    await resume(self, [
+      { role: "user", content: "older-1" },
+      { role: "assistant", content: "reading", toolCalls: [{ id: "x", name: "read", input: {} }] },
+      { role: "tool_result", toolName: "read", toolUseId: "x", content: `result-begin ${letter.repeat(80_000)} result-end` },
+      ...recent,
+    ]);
+    const blocks = review.mock.calls.slice(0, -1).map(([, prompt]) => prompt);
+    expect(Math.max(...blocks.map(size))).toBeLessThanOrEqual(most);
+    expect(blocks.join("\n")).toContain("older-1");
+  });
+
+  it("keeps the older messages the person typed, newest first, and gives way to large recent turns", async () => {
+    const typed = (text: string): GenericMessage => ({ role: "user", content: text, meta: { typedByUser: true } });
+    const older = [
+      typed("the oldest rule"), ...Array.from({ length: 40 }, () => typed("filler ".repeat(200))), { role: "user", content: "not typed" } as const,
+      typed("rule 7731"), { role: "assistant", content: "noted" } as const,
+    ];
+    const open = async (tail: string) => {
+      const { self, recent } = fixture();
+      const [boundary] = await resume(self, [...older, ...recent.slice(0, -1), { role: "assistant", content: tail }]);
+      return { content: boundary?.content as string, kept: boundary?.meta?.keptMessages?.map(({ text }) => text) ?? [] };
+    };
+    const small = await open("short");
+    expect(small.kept.at(-1)).toBe("rule 7731");
+    expect(small.content.split("rule 7731")).toHaveLength(2);
+    expect(small.content).not.toMatch(/the oldest rule|not typed/);
+    const kept = small.kept.reduce((sum, text) => sum + estimateTokens(text), 0);
+    expect(kept).toBeGreaterThan(2_000);
+    expect(kept).toBeLessThanOrEqual(2_400);
+    // About 1,000 tokens are left under the threshold.
+    const large = await open("가".repeat(10_400));
+    expect(large.kept.at(-1)).toBe("rule 7731");
+    expect(large.kept.length).toBeLessThan(small.kept.length);
+  });
+
+  it("reads the whole text of a message that stands in the file as its preview", async () => {
+    const { self, recent } = fixture();
+    const file = "compact-1-msg-0-1798700000000-0b9d1c3e-5f7a-4c2d-8e6f-1a3b5c7d9e0f.txt";
+    const whole = ["begin QX-7731", ...Array.from({ length: 60 }, (_, i) => `rule ${i}`), "end 137"].join("\n");
+    const folder = join(aveHome(), "sessions", self.sessionId, "truncated");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, file), whole);
+    const content = `[…earlier 32 lines truncated, full content saved to ${join(folder, file)}]\n${whole.split("\n").slice(-30).join("\n")}`;
+    const preview: GenericMessage = {
+      role: "user", content,
+      meta: { archivedText: { file, sha256: createHash("sha256").update(whole).digest("hex"), shown: content.length, typed: true } },
+    };
+    const filler = Array.from({ length: 60 }, (): GenericMessage => ({ role: "assistant", content: "filler ".repeat(200) }));
+    const [boundary] = await resume(self, [...filler, preview, { role: "assistant", content: "noted" }, ...recent]);
+    expect(boundary?.meta?.keptMessages).toEqual([{ text: whole }]);
+  });
+
+  it("does not hold the text of a very large tool round while it reads the file", async () => {
+    setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    const { self, recent, review } = fixture();
+    const results = 60;
+    let peak = 0;
+    // A string made from a large buffer lies outside the heap.
+    const used = () => { collect(); const { heapUsed, external } = process.memoryUsage(); return heapUsed + external; };
+    const replay = async (visit: (row: GenericMessage) => void) => {
+      const before = used();
+      visit({ role: "user", content: "older-1" });
+      visit({ role: "assistant", content: "reading", toolCalls: Array.from({ length: results }, (_, i) => ({ id: `x${i}`, name: "read", input: {} })) });
+      for (let i = 0; i < results; i++) {
+        visit({ role: "tool_result", toolName: "read", toolUseId: `x${i}`, content: Buffer.alloc(1024 * 1024, 97 + i % 26).toString("latin1") });
+        if (i % 10 === 9) peak = Math.max(peak, used() - before);
+      }
+      for (const row of recent) visit(row);
+    };
+    const turnStarts = [0, ...scan(recent).recentTurnStarts.map((start) => results + 2 + start)];
+    await compactLargeResume(self, replay, undefined, [], { count: results + 2 + recent.length, recentTurnStarts: turnStarts });
+    expect(peak).toBeLessThan(15 * 1024 * 1024);
+    const bodies = review.mock.calls.slice(0, -1).map(([, prompt]) => summaryBody(prompt)).join("\n");
+    // Each amount counts from the whole result, however often it was cut on the way.
+    expect(bodies).toContain(`[tool_result read] [… ${1024 * 1024} characters left out …]`);
   });
 
   it("keeps schedule envelopes whole and marks only the archived runs", async () => {

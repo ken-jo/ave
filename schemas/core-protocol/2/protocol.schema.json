@@ -2861,6 +2861,37 @@
             ]
           }
         },
+        "core/windowsSessionSearch": {
+          "description": "Searches the reserved profile index without accepting a database path or SQL.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "request"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "response": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "response"
+            ],
+            "type": "object"
+          }
+        },
         "effect/check": {
           "description": "Rechecks the core authority of a pending private presentation.",
           "params": {
@@ -3316,6 +3347,9 @@
               },
               "side": {
                 "$ref": "#/$defs/types/CoreSideTurnOwner"
+              },
+              "typedAfar": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -3798,6 +3832,9 @@
               },
               "payload": {
                 "$ref": "#/$defs/types/JsonObject"
+              },
+              "typedAfar": {
+                "type": "boolean"
               }
             },
             "required": [

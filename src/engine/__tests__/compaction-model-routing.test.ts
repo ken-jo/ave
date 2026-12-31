@@ -425,7 +425,7 @@ describe("turn-start compaction after a model switch", () => {
   });
 
   it("leaves the oldest messages out in one call and restores the live counts", async () => {
-    const made = await session({ oldWindow: 150_000 });
+    const made = await session({ oldWindow: 150_000, turns: 500 });
     const onCompactOccurred = vi.fn<NonNullable<TurnCallbacks["onCompactOccurred"]>>();
     await made.runNewTurn({ onCompactOccurred });
 

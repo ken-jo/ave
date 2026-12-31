@@ -41,7 +41,7 @@ fn open_image_for_identity(path: &[u16]) -> Handle {
 
 type QueryInformationProcess = unsafe extern "system" fn(Handle, u32, *mut core::ffi::c_void, u32, *mut u32) -> i32;
 
-fn image_section_matches(process: Handle, image: Handle) -> bool {
+pub(crate) fn image_section_matches(process: Handle, image: Handle) -> bool {
     let ntdll = win32::wide("ntdll.dll");
     // SAFETY: ntdll is loaded in every process.
     let module = unsafe { win32::GetModuleHandleW(ntdll.as_ptr()) };

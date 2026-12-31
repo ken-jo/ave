@@ -24,7 +24,8 @@ import {
   TURN_SPAN_NAME,
 } from "../telemetry/tracing.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
-import type { MessageMeta } from "../llm/types.js";
+import { userContentText, type MessageMeta } from "../llm/types.js";
+import { ARCHIVED_NOTE } from "../summary-transcript.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isOwnComputerJob, isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
 import { typedOwnAddressMeta } from "../typed-own-address.js";
@@ -595,12 +596,24 @@ async function runTurnInSpan(
     }
     // Show typed resource markers rather than server attachment bodies in the user transcript bubble.
     const carriesResourceAttachment = countResourceAttachmentFences(attachmentParts) > 0;
+    // A replayed row stays what it was: the click does not show who wrote it.
+    const replacedRow = options.replay && self.history.getMessages()[options.replay.from];
+    const replaced = replacedRow?.meta;
+    const provenByKeyboard = userKeyboardVerified && !isRemoteControllerTurn && options.unattendedAuthority === undefined && !options.resumesInterruptedTurn;
+    // The archive stays with a text that still starts with its preview; any other edit is a new text.
+    const archived = replacedRow?.role === "user" && turnInput.startsWith(userContentText(replacedRow.content).slice(0, replaced?.archivedText?.shown)) ? replaced?.archivedText : undefined;
+    const typedAnew = !archived && replaced?.archivedText?.typed === true && !ARCHIVED_NOTE.test(options.displayText ?? turnInput);
+    const typedText = options.typedText ?? (provenByKeyboard ? replaced?.typedText?.filter((text) => turnInput.includes(text)) : undefined) ?? [];
+    const typedByUser = options.typedText || typedText.length ? typedText.length === 1 && typedText[0] === (options.displayText ?? turnInput)
+      : provenByKeyboard && (!options.replay || replaced?.typedByUser === true || typedAnew);
     const userMeta: MessageMeta = {
       // Preserve a caller-announced row ID; append mints one only if absent.
       messageId: userMessageId,
       ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, hostInputKind: "agent-message" as const } : {}),
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
+      ...(typedByUser ? { typedByUser: true as const } : typedText.length ? { typedText } : {}),
+      ...(archived ? { archivedText: { file: archived.file, sha256: archived.sha256, shown: archived.shown, ...(archived.typed && provenByKeyboard ? { typed: true as const } : {}) } } : {}),
       ...(options.displayText !== undefined
         ? { displayText: options.displayText }
         : customCommandDisplayText !== undefined
@@ -624,10 +637,11 @@ async function runTurnInSpan(
     };
 
     const fromOwnComputer = isRemoteUserOrigin(inputOrigin) && (isRemoteConnection(options.remoteControllerAuthority) || isOwnComputerJob(options.remoteControllerAuthority));
-    // A queued message is the user's own and carries no fresh keyboard proof.
-    if ((isUserKeyboardOrigin(inputOrigin) || inputOrigin === "queue-auto" || fromOwnComputer)
-      && options.resumesInterruptedTurn !== true) {
-      Object.assign(userMeta, typedOwnAddressMeta(effectiveSessionId, input));
+    // Where the host recorded the typed parts, only they count: a clicked suggestion is not typed. A command-line prompt and a job have no such record.
+    const ownText = options.typedText || typedText.length ? typedText.join("\n")
+      : typedByUser || options.unattendedAuthority !== undefined || fromOwnComputer ? input : "";
+    if ((isUserKeyboardOrigin(inputOrigin) || inputOrigin === "queue-auto" || fromOwnComputer) && options.resumesInterruptedTurn !== true) {
+      Object.assign(userMeta, typedOwnAddressMeta(effectiveSessionId, ownText));
     }
 
     // Stamp exactly the row holding a child report, whether turn input or guidance.

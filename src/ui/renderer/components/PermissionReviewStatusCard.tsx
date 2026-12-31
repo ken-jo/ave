@@ -6,6 +6,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useStatusLiveRegion } from "./transcript-log-context.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
+import { toolArrivalId } from "../utils/history.js";
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -72,7 +73,7 @@ export function PermissionReviewStatusCard({
   const { t: tComp } = useTranslation();
   const liveRegion = useStatusLiveRegion();
   // Attached to a tool row, the row carries the arrival; standalone, the card is its own transcript entry.
-  const enter = useEntersLive(variant === "standalone" ? `review:${entry.toolUseId}` : undefined);
+  const enter = useEntersLive(variant === "standalone" ? toolArrivalId(entry) : undefined);
   const source = entry.source === "plugin" ? tComp("permissionReviewStatusCard.sourcePlugin") :
     entry.source === "mcp" ? "MCP" :
     entry.source === "builtin" ? tComp("permissionReviewStatusCard.sourceBuiltin") :
