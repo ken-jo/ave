@@ -245,6 +245,35 @@ describe("streaming Markdown", () => {
   };
   afterEach(() => { vi.useRealTimers(); });
 
+  it("strips only a final legacy interruption and leaves whitespace in a fenced block intact", () => {
+    const code = `before [Interrupted] after${"\n".repeat(512)}end`;
+    const text = `~~~\n${code}\n~~~\t\n\n  [중단됨]\t\n`;
+    const view = render(show(text, false));
+    expect(body(view.container).querySelector("code")?.textContent?.trimEnd()).toBe(code);
+    expect(body(view.container).textContent).not.toContain("[중단됨]");
+  });
+
+  it("keeps short prose sections stable when frame batching starts, then bounds further splits", () => {
+    const paragraph = `${"a".repeat(254)}\n\n`;
+    const parsed: string[] = [];
+    const observe = () => (_tree: unknown, file: { value: unknown }) => { parsed.push(String(file.value)); };
+    MARKDOWN_REMARK_PLUGINS?.push(observe);
+    try {
+      const view = render(show(`${paragraph}next`));
+      expect(parsed).toEqual([paragraph, "next"]);
+      view.rerender(show(`${paragraph.repeat(15)}next`));
+      parsed.length = 0;
+      const complete = `${paragraph.repeat(20)}end`;
+      view.rerender(show(complete));
+      expect(parsed).toEqual([paragraph, paragraph.repeat(4), "end"]);
+      const streamed = body(view.container).innerHTML;
+      view.rerender(show(complete, false));
+      expect(body(view.container).innerHTML).toBe(streamed);
+    } finally {
+      MARKDOWN_REMARK_PLUGINS?.pop();
+    }
+  });
+
   it("reuses closed prose while streaming and reparses an edited prefix or final answer", () => {
     const prefix = `${"한국어 **문장**과 English prose. ".repeat(40)}\n\n`;
     const parsed: string[] = [];

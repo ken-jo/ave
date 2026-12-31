@@ -237,6 +237,7 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
     let mut capabilities = json!({"lifecycle": true, "windowsQuery": cfg!(windows)});
     if params.windows_configuration_root.is_some() {
         capabilities["windowsConfiguration"] = json!(true);
+        capabilities["windowsProfile"] = json!(true);
     }
     send(
         out,
@@ -251,6 +252,30 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
     Ok(params)
 }
 
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProfileRequest {
+    operation: ProfileOperation,
+    deadline_ms: u64,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ProfileOperation {
+    Reserve,
+    Confirm,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PolicyRequest {
+    evidence: String,
+    deadline_ms: u64,
+}
+
 pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io::Result<()> {
     let mut buf = Vec::new();
     read(&mut input, &mut buf)?;
@@ -258,6 +283,23 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
     let epoch = init.epoch;
     #[cfg(windows)]
     let mut config = crate::windows_configuration::Configuration::default();
+    #[cfg(windows)]
+    let units = init
+        .windows_configuration_root
+        .as_deref()
+        .unwrap_or_default()
+        .as_bytes()
+        .chunks_exact(4)
+        .map(|b| {
+            u16::from_str_radix(std::str::from_utf8(b).map_err(|_| InvalidData)?, 16)
+                .map(u16::swap_bytes)
+                .map_err(|_| InvalidData)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    #[cfg(windows)]
+    let mut profile: Option<crate::windows_profile::Owner<'_>> = None;
+    #[cfg(windows)]
+    let mut attached = false;
     buf.fill(0);
     read(&mut input, &mut buf)?;
     let frame = parse(&buf)?;
@@ -288,12 +330,65 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
             continue;
         }
         #[cfg(windows)]
+        if frame.method == "core/windowsProfile" {
+            let request: ProfileRequest = object(frame.params.get())?;
+            let root = init
+                .windows_configuration_root
+                .as_deref()
+                .ok_or(InvalidData)?;
+            if !(1..=0x7fff_ffff).contains(&request.deadline_ms) {
+                return Err(InvalidData.into());
+            }
+            let status = match request.operation {
+                ProfileOperation::Reserve if profile.is_none() => {
+                    profile = crate::windows_profile::Owner::acquire(root, &units);
+                    if profile.is_some() {
+                        "reserved"
+                    } else {
+                        "refused"
+                    }
+                }
+                ProfileOperation::Confirm
+                    if !attached && profile.as_ref().is_some_and(|p| p.valid()) =>
+                {
+                    attached = true;
+                    "held"
+                }
+                _ => "refused",
+            };
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":{"status":status}}),
+            )?;
+            continue;
+        }
+        #[cfg(windows)]
+        if frame.method == "core/windowsPolicy" {
+            let request: PolicyRequest = object(frame.params.get())?;
+            if !(1..=0x7fff_ffff).contains(&request.deadline_ms)
+                || !attached
+                || request.evidence.len() > 512
+            {
+                return Err(InvalidData.into());
+            }
+            let decision = crate::policy::decide(&request.evidence).ok_or(InvalidData)?;
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":{"decision":decision}}),
+            )?;
+            continue;
+        }
+        #[cfg(windows)]
         if frame.method == "core/windowsConfiguration" {
             let root = init
                 .windows_configuration_root
                 .as_deref()
                 .ok_or(InvalidData)?;
-            let result = config.request(root, frame.params.get())?;
+            let result = config.admitted_request(
+                root,
+                frame.params.get(),
+                attached && profile.as_ref().is_some_and(|p| p.valid()),
+            )?;
             send(
                 &mut out,
                 json!({"jsonrpc":"2.0","id":frame.id,"result":result}),

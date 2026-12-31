@@ -253,5 +253,128 @@ fn owner_binding_holds_across_recovery_commit_and_revocation() -> std::io::Resul
         b'X'
     );
     assert!(stages().is_empty());
+    session_replacement(&path, &home, &sid, &root_id)?;
     crate::faults::remove_fixture_tree(&path)
+}
+
+fn session_replacement(
+    path: &std::path::Path,
+    home: &str,
+    sid: &str,
+    root_id: &str,
+) -> std::io::Result<()> {
+    // Create both directory and initial target by inheritance, as Node does.
+    let directory = path.join("sessions");
+    fs::create_dir(&directory)?;
+    let sessions = open_absolute(
+        &directory.as_os_str().encode_wide().collect::<Vec<_>>(),
+        super::handles::READ_ONLY,
+        SHARE_ALL,
+        0x02000000 | OPEN_REPARSE,
+    )
+    .unwrap();
+    let directory_id = admission::identity_key(admission::identity(&sessions).unwrap());
+    drop(sessions);
+    let id = "a2a-wire-8ab-12345678-1234-1234-1234-123456789abc";
+    let target = directory.join(format!("{id}.jsonl"));
+    let stamp = || {
+        let handle = open_absolute(
+            &target.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE,
+        )
+        .unwrap();
+        format!(
+            "{}:0x{:016x}",
+            admission::identity_key(admission::identity(&handle).unwrap()),
+            basic(handle.raw()).unwrap().change
+        )
+    };
+    let stages = || -> Vec<_> {
+        fs::read_dir(&directory)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+            .collect()
+    };
+    let prefix = format!("session-v1\n{sid}\n{root_id}\n{directory_id}\n{id}\n");
+    let body = "{\"text\":\"\u{d55c}\u{ae00}\"}\n{}\n";
+    let hash = "ucgOFWG1duafT/BW1Ig2dD9/5dO4mRPflVCr2Ntq5/A=";
+    let request = |stamp: &str| format!("{prefix}{stamp}\n{}\n{hash}\n{body}", body.len());
+    let create = request("");
+    for invalid in [
+        create.replace(root_id, &directory_id),
+        create.replace(&directory_id, root_id),
+        create.replace(sid, "wrong"),
+        create.replace(id, "other"),
+        create.replace(id, &format!(r"..\{id}")),
+        create.replace(hash, &"0".repeat(44)),
+        create.replace(body, body.trim_end()),
+        create.replace(body, &body.replace("{}", "é")),
+    ] {
+        assert_eq!(
+            replace_configuration(home, &invalid, || panic!("invalid session")),
+            b'X'
+        );
+        assert!(!target.exists() && stages().is_empty());
+    }
+    let mut entered_grant = false;
+    assert_eq!(
+        replace_configuration(home, &create, || {
+            entered_grant = true;
+            assert!(crate::faults::move_fixture_entry(&directory, &path.join("moved")).is_err());
+            let pending = stages();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(
+                fs::write(&pending[0], b"lost").unwrap_err().raw_os_error(),
+                Some(32)
+            );
+            false
+        }),
+        b'X'
+    );
+    assert!(entered_grant && !target.exists() && stages().is_empty());
+    assert_eq!(
+        replace_configuration(home, &create, || {
+            fs::write(&target, b"other").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"other");
+    assert!(stages().is_empty());
+    let update = request(&stamp());
+    assert_eq!(replace_configuration(home, &update, || true), b'C');
+    assert_eq!(fs::read(&target)?, body.as_bytes());
+    assert_eq!(
+        replace_configuration(home, &update, || panic!("stale target")),
+        b'X'
+    );
+    let empty = |stamp: &str| {
+        format!("{prefix}{stamp}\n1\nAbpHGcgLb+kRsJGnwFEktk7uzpZOCcBY74+YBdrKVGs=\n\n")
+    };
+    let update = empty(&stamp());
+    assert_eq!(
+        replace_configuration(home, &update, || {
+            crate::faults::move_fixture_entry(&target, &directory.join("prior")).unwrap();
+            fs::write(&target, b"concurrent").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"concurrent");
+    crate::faults::move_fixture_entry(&target, &directory.join("changed"))?;
+    assert_eq!(replace_configuration(home, &empty(""), || true), b'C');
+    assert_eq!(fs::read(&target)?, b"\n");
+    let alias = directory.join("alias");
+    fs::hard_link(&target, &alias)?;
+    assert_eq!(
+        replace_configuration(home, &request(&stamp()), || panic!("linked transcript")),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"\n");
+    assert_eq!(fs::read(&alias)?, b"\n");
+    assert!(stages().is_empty());
+    Ok(())
 }

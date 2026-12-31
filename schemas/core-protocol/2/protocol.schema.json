@@ -2693,6 +2693,77 @@
             ]
           }
         },
+        "core/windowsPolicy": {
+          "description": "Resolves a reviewed request using the current profile owner.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "evidence"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "decision": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "decision"
+            ],
+            "type": "object"
+          }
+        },
+        "core/windowsProfile": {
+          "description": "Reserves the profile writer and confirms the host's lifetime read guard.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "operation": {
+                "enum": [
+                  "reserve",
+                  "confirm"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "operation"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "status": {
+                "enum": [
+                  "reserved",
+                  "held",
+                  "refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        },
         "core/windowsQuery": {
           "description": "Reads one Windows OS fact after the core advertises windowsQuery for this epoch.",
           "params": {

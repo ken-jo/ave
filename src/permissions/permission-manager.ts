@@ -1,4 +1,5 @@
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
+import { windowsQueryCore, type WindowsQueryCore } from "../main/windows-paths/query-core.js";
 import type { WindowsNativeInvocation } from "./windows-native-invocation.js";
 import { isStageReportFailureTool } from "../shared/workflow-template-types.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -64,7 +65,7 @@ import { FILE_INTERPRETERS, INTERPRETERS, isDestructiveShellArgv, noReusableRule
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
-import { decidePermission, isProjectFileEdit, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { decidePermission, isProjectFileEdit, reviewedPolicyDecision, reviewedPolicyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
 import { isNativeShellRequest } from "./headless-decisions.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
@@ -347,6 +348,14 @@ export interface PermissionCheckContext {
 }
 
 type HostTerminalPermissionContext = Pick<PermissionCheckContext, "agentBrowser" | "hostTerminalTurn" | "userOwnedBrowser" | "trustOrigin" | "sessionId" | "remoteControllerAuthority" | "headless" | "approvalSurface">;
+type IssuedPipelineRequest = {
+  request: PermissionDecisionRequest;
+  policyEpoch: string;
+  policyContextEpoch: string;
+  chatRuntimeGeneration?: number;
+  hostTerminalContext?: HostTerminalPermissionContext;
+  pendingReview?: "checkpoint" | "ordinary";
+};
 
 // Permission policy input bundle for reviewer-agent dispatch. Set when the caller wants the headless lane to consult the Layer 5 classifier (rather than the temporary "reviewer → ask" mapping).
 export interface ReviewerDispatchInput {
@@ -815,7 +824,7 @@ export class PermissionManager {
   private reviewerVerdictCacheEnabled = true;
   private reviewerFollowsChat = true;
   private recentlyDenied: RecentlyDeniedStore | null = null;
-  private readonly pipelineRequests = new WeakMap<PermissionCheckResult, { request: PermissionDecisionRequest; policyEpoch: string; policyContextEpoch: string; chatRuntimeGeneration?: number; hostTerminalContext?: HostTerminalPermissionContext }>();
+  private readonly pipelineRequests = new WeakMap<PermissionCheckResult, IssuedPipelineRequest>();
   private reviewerCacheScope: Record<string, unknown> = {};
   // Runtime degrade flag — true when the persisted reviewer mode is "llm" but boot wiring could not instantiate the LLM provider adapter (fresh install: no chat provider/key configured) and fell back to the rule classifier. Surfaced to the renderer (PermissionsTab banner) so the user understands the reviewer is running rule-only until they configure a provider. Reset to false on every successful "llm" wiring.
   private reviewerDegradedToRule = false;
@@ -1978,6 +1987,11 @@ export class PermissionManager {
   }
 
   private pipelineResult(evidence: PermissionDecisionRequest, context?: HostTerminalPermissionContext, reportDenial = true): PermissionCheckResult {
+    const { request, hostTerminalContext } = this.preparePipeline(evidence, context);
+    return this.issueDecision(request, hostTerminalContext, decidePermission(request), reportDenial);
+  }
+
+  private preparePipeline(evidence: PermissionDecisionRequest, context?: HostTerminalPermissionContext) {
     const liveUnattended = unattendedStageOf(evidence.sessionId);
     const unattended = evidence.unattended ?? registeredUnattendedStageOf(evidence.sessionId);
     if (unattended || turnExtensionPolicyContext.getStore()?.unattendedStage === true) {
@@ -2045,7 +2059,12 @@ export class PermissionManager {
       ...(evidence.pathFacts ? { pathFacts: Object.freeze({ ...evidence.pathFacts }) } : {}),
       ...(evidence.reviewer ? { reviewer: Object.freeze({ ...evidence.reviewer }) } : {}),
     });
-    const decision = decidePermission(request);
+    return { request, hostTerminalContext };
+  }
+
+  private issueDecision(request: PermissionDecisionRequest, hostTerminalContext: HostTerminalPermissionContext | undefined,
+      decision: PermissionPipelineDecision, reportDenial = true): PermissionCheckResult {
+    const { unattended } = request;
     if (reportDenial && unattended && request.sessionId !== undefined && decision.outcome === "deny" && !decision.reviewRequired) {
       reportUnattendedDenial({
         sessionId: request.sessionId, code: decision.reasonCode,
@@ -2069,6 +2088,7 @@ export class PermissionManager {
     const followsChat = (decision.reviewRequired || request.reviewer !== undefined) &&
       this.reviewFollowsChat(category, request.userOwnedSurface?.choice === "auto");
     this.pipelineRequests.set(result, { request, policyEpoch, policyContextEpoch: unattended ? policyEpoch : this.getPolicyContextEpoch(),
+      ...(decision.reviewRequired ? { pendingReview: decision.requiresCodeCheckpoint ? "checkpoint" : "ordinary" } : {}),
       ...(followsChat ? { chatRuntimeGeneration: this.chatRuntimeReviewerGeneration } : {}), ...(hostTerminalContext ? { hostTerminalContext } : {}) });
     return result;
   }
@@ -2103,7 +2123,9 @@ export class PermissionManager {
     return refreshed;
   }
 
-  resolveReviewedPermission(result: PermissionCheckResult, review: ReviewerDispatchResult): PermissionCheckResult {
+  resolveReviewedPermission(result: PermissionCheckResult, review: ReviewerDispatchResult, options: { signal?: AbortSignal }): PermissionCheckResult | Promise<PermissionCheckResult>;
+  resolveReviewedPermission(result: PermissionCheckResult, review: ReviewerDispatchResult): PermissionCheckResult;
+  resolveReviewedPermission(result: PermissionCheckResult, review: ReviewerDispatchResult, options?: { signal?: AbortSignal }): PermissionCheckResult | Promise<PermissionCheckResult> {
     const issued = this.pipelineRequests.get(result);
     if (!issued || !result.reviewer) throw new Error("Permission review requires an issued pipeline request");
     const judge = review.judge;
@@ -2124,13 +2146,49 @@ export class PermissionManager {
     const failed = stale || !isReviewerAutoDecisionOutcome(review.outcome) || judge.judged && judge.fallback !== undefined ||
       issued.request.unattended !== undefined && (!judge.judged || judge.mode !== "active" || !judge.applied);
     const level = judge.judged && judge.decision !== "allow" ? "high" : review.verdict.level;
-    const resolved = this.pipelineResult({ ...issued.request, ...(stale ? { admissionDenial: { code: "policy-changed", reason: "Permission policy changed during review." } } : {}), reviewer: {
+    const evidence: PermissionDecisionRequest = { ...issued.request, ...(stale ? { admissionDenial: { code: "policy-changed", reason: "Permission policy changed during review." } } : {}), reviewer: {
       level, status: failed ? "error" : "success",
       breakerOpen: judge.judged && judge.pause !== undefined,
-    } }, issued.hostTerminalContext);
-    resolved.reviewer = { route: result.reviewer.route, ...(review.requestId === undefined ? {} : { requestId: review.requestId }), verdict: review.verdict, outcome: review.outcome,
+    } };
+    const reviewer = { route: result.reviewer.route, ...(review.requestId === undefined ? {} : { requestId: review.requestId }), verdict: review.verdict, outcome: review.outcome,
       ...(review.approvalBasis ? { approvalBasis: review.approvalBasis } : {}) };
+    const owner = windowsQueryCore();
+    if (owner && !issued.request.unattended) {
+      if (!options || !issued.pendingReview) throw new JudgeContractError("The selected owner requires an asynchronous pending review");
+      return this.resolveOwnedReview(owner, issued, evidence, reviewer, options.signal);
+    }
+    const resolved = this.pipelineResult(evidence, issued.hostTerminalContext);
+    resolved.reviewer = reviewer;
     return resolved;
+  }
+
+  private async resolveOwnedReview(owner: WindowsQueryCore, issued: IssuedPipelineRequest, evidence: PermissionDecisionRequest,
+      reviewer: PermissionCheckResult["reviewer"], signal?: AbortSignal): Promise<PermissionCheckResult> {
+    const refuse = (denial: { code: string; reason: string }) => {
+      const request = Object.freeze({ ...evidence, admissionDenial: Object.freeze(denial) });
+      return this.issueDecision(request, issued.hostTerminalContext, reviewedPolicyDecision(request, "admission-denied"));
+    };
+    const approvalGeneration = getUserApprovalGeneration();
+    const current = () => !signal?.aborted && windowsQueryCore() === owner &&
+      issued.policyEpoch === this.requestPolicyEpoch(issued.request) && approvalGeneration === getUserApprovalGeneration() &&
+      (issued.chatRuntimeGeneration === undefined || issued.chatRuntimeGeneration === this.chatRuntimeReviewerGeneration);
+    if (!current()) return refuse(evidence.admissionDenial ?? STALE_PERMISSION_POLICY);
+    try {
+      const prepared = this.preparePipeline(evidence, issued.hostTerminalContext);
+      const facts = reviewedPolicyEvidence(prepared.request);
+      const code = await owner.decidePolicy(facts);
+      // No replay. Reobserve mutable admission, turn, surface and pause state,
+      // then publish against the same epoch without another asynchronous gap.
+      const { request, hostTerminalContext } = this.preparePipeline(evidence, issued.hostTerminalContext);
+      if (!current() || request.unattended || facts !== reviewedPolicyEvidence(request)) return refuse(STALE_PERMISSION_POLICY);
+      const decision = reviewedPolicyDecision(request, code);
+      if (issued.pendingReview === "checkpoint" && !request.admissionDenial) decision.requiresCodeCheckpoint = true;
+      const resolved = this.issueDecision(request, hostTerminalContext, decision);
+      resolved.reviewer = reviewer;
+      return resolved;
+    } catch {
+      return refuse({ code: "policy-unavailable", reason: "Permission review could not be confirmed. Nothing was done." });
+    }
   }
 
   resolveRememberedPermission(result: PermissionCheckResult, rememberedReason: string): PermissionCheckResult {

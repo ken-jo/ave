@@ -5,18 +5,29 @@ import { openFeatureNamespace } from "./storage/feature-namespace.js";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
 import { requireAveHomeEffectSeal } from "../shared/ave-home.js";
+import { windowsQueryCore } from "./windows-paths/query-core.js";
 
 // Keep ownership until the OS process exits, including after a cleanup timeout.
 let processLock: Database.Database | undefined;
+let acquiring = false;
 
 /** Whether this process holds the host instance lock now. */
 export function isHostInstanceLockHeld(): boolean {
-  return processLock?.open === true && processLock.inTransaction;
+  return processLock?.open === true && processLock.inTransaction && (windowsQueryCore()?.ownsProfile ?? true);
 }
 
 // A kernel-backed exclusive transaction survives event-loop pauses.
 export async function acquireHostInstanceLock(): Promise<void> {
-  if (processLock) throw new Error("host-already-running");
+  if (processLock || acquiring) throw new Error("host-already-running");
+  acquiring = true;
+  try {
+    await acquire();
+  } finally {
+    acquiring = false;
+  }
+}
+
+async function acquire(): Promise<void> {
   if (process.platform === "win32") requireAveHomeEffectSeal();
   const namespace = openFeatureNamespace("host-runtime", undefined, { role: "ordinary" });
   const directory = await namespace.childDir(".");
@@ -33,8 +44,26 @@ export async function acquireHostInstanceLock(): Promise<void> {
   }
   let database: Database.Database | undefined;
   try {
-    database = new Database(path, { timeout: 0 });
-    database.exec("BEGIN EXCLUSIVE");
+    const core = windowsQueryCore();
+    if (core) {
+      // Rust reserves the only writer. Hold a read transaction until host exit
+      // so even older clients cannot start if the owner dies during cleanup.
+      const reader = new Database(path, { timeout: 0, readonly: true, fileMustExist: true });
+      database = reader;
+      try {
+        await core.acquireProfile(() => {
+          reader.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
+          if (!reader.inTransaction || reader.pragma("journal_mode", { simple: true }) !== "delete") {
+            throw new AveHomeConfigurationNotOwnerError();
+          }
+        });
+      } catch {
+        throw new AveHomeConfigurationNotOwnerError();
+      }
+    } else {
+      database = new Database(path, { timeout: 0 });
+      database.exec("BEGIN EXCLUSIVE");
+    }
     processLock = database;
     setAveHomeConfigurationOwner({ hasSingleInstanceLock: isHostInstanceLockHeld });
   } catch (error) {

@@ -7,6 +7,10 @@ mod tests;
 mod windows_configuration;
 #[cfg(windows)]
 mod windows_queries;
+#[cfg(windows)]
+mod windows_profile;
+#[cfg(windows)]
+mod policy;
 
 use std::io::{self, Read};
 use std::process::ExitCode;

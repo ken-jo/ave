@@ -110,6 +110,27 @@ describe.runIf(process.platform === "win32")("pin facts within one decision", ()
     expect(commit).not.toHaveBeenCalled();
   });
 
+  it("shares the read and write inventory walk but opens both routes again at commit", async () => {
+    const request = (access: "read" | "write") => ({
+      purpose: "sandbox-config", principal: "os-sandbox", rows: [{
+        spelling: { path: a, literal: true }, polarity: { effect: "deny", access }, source: "floor",
+      }],
+    } as const);
+    const requests = [request("read"), request("write")];
+    const native = vi.spyOn(realpathSync, "native");
+    try {
+      const reads = () => native.mock.calls.filter(([path]) => path === a).length;
+      const apply = await prepareSandboxDenies(requests);
+      expect(reads()).toBe(1);
+      native.mockClear();
+      const rows = apply(() => requests.map(row => admitObligations(row).admitted[0]));
+      expect(rows.map(row => row?.polarity.access)).toEqual(["read", "write"]);
+      expect(reads()).toBe(2);
+    } finally {
+      native.mockRestore();
+    }
+  });
+
   it("rechecks boot pins and admits a changed identity only through a fresh walk", async () => {
     const target = join(root, "boot-identity.txt");
     writeFileSync(target, "before");

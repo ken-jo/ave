@@ -956,6 +956,11 @@ type MetadataReader = (id: string) => SessionMetadata | null;
 
 const SEARCH_REPAIR_INTENT = ".search-repair.json";
 
+export interface TranscriptReplacement {
+  replace(lines: string): Promise<void>;
+  verifyUnchanged?(): void;
+}
+
 export class SessionRepository {
   private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
   private readonly writer = Symbol();
@@ -1217,11 +1222,17 @@ export class SessionRepository {
   }
 
   // Rewrite through temp, fsync, and rename so crashes retain a complete prior transcript.
+  protected bindTranscriptReplacement(_sessionId: string, targetPath: string): TranscriptReplacement {
+    // Replacement holds the transcript lock, so retain its one-second contention budget.
+    return { replace: lines => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS) };
+  }
+
   protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
     this.assertSessionWritable(sessionId);
     if (!schedules && this.isLargeSession(sessionId) && !this.continuesLargeTranscript(targetPath, messages)) {
       throw new Error("Large session resume required before saving");
     }
+    const publication = this.bindTranscriptReplacement(sessionId, targetPath);
     const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
     let bytes: Buffer | undefined;
     try {
@@ -1231,16 +1242,18 @@ export class SessionRepository {
     }
     const records = schedules ?? (bytes ? schedulesInBuffer(bytes) : []);
     const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
-    // Replacement still holds the transcript lock, so retain its one-second contention budget.
-    const replace = () => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS);
+    let synced = false;
     if (bytes?.equals(Buffer.from(lines, "utf8"))) {
+      publication.verifyUnchanged?.();
       try {
         await syncExistingFile(targetPath);
+        synced = true;
       } catch {
-        // Retry through the atomic writer when in-place durability cannot be confirmed.
-        await replace();
+        // Only a failed sync may use the atomic writer, never a lost owner or changed source.
       }
-    } else await replace();
+    }
+    if (synced) publication.verifyUnchanged?.();
+    else await publication.replace(lines);
     const version = fileVersion(targetPath);
     if (version) this.rememberReferences(targetPath, version, {
       captureIds: prepared.keepCaptureIds, resultKeys: prepared.keepArtifactKeys,
@@ -2003,7 +2016,10 @@ export class SessionRepository {
     });
     // Pin before finish publishes or releases its reservation; waiting first permits pruning in the microtask gap.
     let pending = this.unpublishedOutputCaptures.get(sessionId);
-    if (!pending) this.unpublishedOutputCaptures.set(sessionId, pending = new Set());
+    if (!pending) {
+      pending = new Set();
+      this.unpublishedOutputCaptures.set(sessionId, pending);
+    }
     pending.add(capture.captureId);
     return {
       captureId: capture.captureId,

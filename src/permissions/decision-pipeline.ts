@@ -122,6 +122,55 @@ const SHELL_CONVERSATION_REASON = "You allowed this command for this conversatio
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
 export const SHELL_UNRESOLVED_OPERAND_REASON = "A path in this shell command is only known when it runs, so nothing is proven about where it reads or writes; it needs your approval.";
 
+// Only an issued, pending review may cross this boundary. Every earlier rule and
+// path observation belongs to its frozen request. No command, rule text, session
+// identity or reviewer prose leaves the host.
+export function reviewedPolicyEvidence(request: PermissionDecisionRequest): string {
+  const review = request.reviewer;
+  if (!review || request.unattended) throw new Error("Expected an ordinary issued review");
+  return JSON.stringify({
+    admissionDenied: !!request.admissionDenial,
+    headless: request.headless,
+    floor: !request.floor ? "none" : request.floor.code === "sandbox-unavailable" ? "sandbox-unavailable" : "other",
+    exactHostTerminal: request.floorSessionEligible === true && request.rules?.exactHostRule !== undefined &&
+      request.userOwnedSurface?.kind === "host-terminal" && request.tool.source === "builtin" && request.tool.name === "terminal_run",
+    surface: request.userOwnedSurface?.choice ?? "none",
+    paused: !!request.automationPause,
+    success: review.status === "success",
+    breakerOpen: !!review.breakerOpen,
+    risk: review.level ?? "unknown",
+    rationaleAvailable: !!request.rationaleAvailable,
+  });
+}
+
+// Both owners use these renderings. A refusal and a rationale request remain
+// distinct even when the two cards have the same public reason code.
+export function reviewedPolicyDecision(request: PermissionDecisionRequest, code: string): PermissionPipelineDecision {
+  switch (code) {
+    case "admission-denied":
+      if (request.admissionDenial) return { outcome: "deny", reasonCode: request.admissionDenial.code, reason: request.admissionDenial.reason };
+      break;
+    case "floor":
+      if (request.floor) return { outcome: "ask-forced", reasonCode: request.floor.code, reason: request.floor.reason };
+      break;
+    case "automation-paused":
+      if (request.automationPause) return { outcome: "ask", reasonCode: code, reason: request.automationPause.reason };
+      break;
+    case "exact-host-rule":
+      if (request.rules?.exactHostRule !== undefined) return { outcome: "allow", reasonCode: code, reason: `Saved exact rule ${request.rules.exactHostRule} allows this command without the OS sandbox.` };
+      break;
+    case "no-approver": return { outcome: "deny", reasonCode: code, reason: NO_APPROVER_MESSAGE };
+    case "reviewer-allow": return { outcome: "allow", reasonCode: code, reason: "Automatic review allowed this action." };
+    case "reviewer-rationale": return { outcome: "ask", reasonCode: "reviewer-human-required", reason: "Automatic review declined this action; accept, resubmit once with a verified user quote, or ask the user." };
+    case "reviewer-human-required": return { outcome: "ask", reasonCode: code, reason: "Automatic review requires human approval." };
+    case "user-owned-surface-allow": return { outcome: "allow", reasonCode: code, reason: "The user allowed browser and host terminal actions for the session." };
+    case "user-owned-surface-reviewed": return { outcome: "allow", reasonCode: code, reason: "The action follows the user's request." };
+    case "user-owned-surface-human-required": return { outcome: "ask", reasonCode: code, reason: "The action needs human confirmation." };
+    case "user-owned-surface-ask": return { outcome: "ask", reasonCode: code, reason: "Choose how to approve actions on this user-owned surface." };
+  }
+  throw new Error("Invalid reviewed permission decision");
+}
+
 function askHuman(request: PermissionDecisionRequest, reasonCode: string, reason: string): PermissionPipelineDecision {
   return request.headless
     ? { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE }
@@ -139,12 +188,12 @@ function applyMode(request: PermissionDecisionRequest, reasonCode: string, reaso
     return { outcome: "ask", reasonCode: "review-required", reason: "Automatic review is required.", reviewRequired: true };
   }
   if (!reviewer.breakerOpen && reviewer.status === "success" && (reviewer.level === "low" || reviewer.level === "medium")) {
-    return { outcome: "allow", reasonCode: "reviewer-allow", reason: "Automatic review allowed this action." };
+    return reviewedPolicyDecision(request, "reviewer-allow");
   }
   if (!reviewer.breakerOpen && reviewer.status === "success" && reviewer.level === "high" && request.rationaleAvailable) {
-    return { outcome: "ask", reasonCode: "reviewer-human-required", reason: "Automatic review declined this action; accept, resubmit once with a verified user quote, or ask the user." };
+    return reviewedPolicyDecision(request, "reviewer-rationale");
   }
-  return askHuman(request, "reviewer-human-required", "Automatic review requires human approval.");
+  return reviewedPolicyDecision(request, request.headless ? "no-approver" : "reviewer-human-required");
 }
 
 export function isProjectFileEdit(tool: Pick<PermissionDecisionRequest["tool"], "name" | "source">): boolean {
@@ -195,7 +244,7 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
       const decided = decidePermission({ ...ordinary, rules: { ...ordinary.rules, allow: request.rules.exactHostRule } });
       if (decided.reasonCode === "rule-allow" || hostTerminal &&
           (decided.reasonCode === "user-owned-surface-allow" || decided.reasonCode === "user-owned-surface-reviewed")) {
-        return { outcome: "allow", reasonCode: EXACT_HOST_RULE_REASON_CODE, reason: `Saved exact rule ${request.rules.exactHostRule} allows this command without the OS sandbox.` };
+        return reviewedPolicyDecision(request, EXACT_HOST_RULE_REASON_CODE);
       }
       if (hostTerminal && decided.outcome === "ask") return decided;
     }
@@ -235,14 +284,14 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   if (request.userOwnedSurface && request.exfiltration) return askHuman(request, "exfiltration-guardrail", request.exfiltration.reason);
   if (request.userOwnedSurface) {
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
-    if (request.userOwnedSurface.choice === "allow") return { outcome: "allow", reasonCode: "user-owned-surface-allow", reason: "The user allowed browser and host terminal actions for the session." };
+    if (request.userOwnedSurface.choice === "allow") return reviewedPolicyDecision(request, "user-owned-surface-allow");
     if (request.userOwnedSurface.choice === "auto") {
       if (request.automationPause) return askHuman(request, "automation-paused", request.automationPause.reason);
       if (!request.reviewer) return { outcome: "ask", reasonCode: "user-owned-surface-review", reason: "Logical consistency review is required.", reviewRequired: true };
-      if (request.reviewer.status === "success" && request.reviewer.level === "low" && !request.reviewer.breakerOpen) return { outcome: "allow", reasonCode: "user-owned-surface-reviewed", reason: "The action follows the user's request." };
-      return askHuman(request, "user-owned-surface-human-required", "The action needs human confirmation.");
+      if (request.reviewer.status === "success" && request.reviewer.level === "low" && !request.reviewer.breakerOpen) return reviewedPolicyDecision(request, "user-owned-surface-reviewed");
+      return reviewedPolicyDecision(request, "user-owned-surface-human-required");
     }
-    return askHuman(request, "user-owned-surface-ask", "Choose how to approve actions on this user-owned surface.");
+    return reviewedPolicyDecision(request, "user-owned-surface-ask");
   }
   if (request.agentBrowser) {
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };

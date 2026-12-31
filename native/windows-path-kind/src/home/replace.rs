@@ -3,8 +3,10 @@
 use super::{
     admission,
     configuration::{borrowed_file, digest},
+    descriptor::{DACL_PROTECTED, Dacl, RawAcl, Snapshot},
     handles::*,
     identity::Identity,
+    inheritance::inherited_acl,
     recovery::{marker_matches, unique_suffix},
     root::Root,
 };
@@ -19,13 +21,35 @@ fn require(current: bool) -> Result<()> {
     if current { Ok(()) } else { Err(REFUSED.into()) }
 }
 
-fn private(handle: &Handle, user: &Identity) -> Result<()> {
-    let (_, descriptor) = admission::read(handle)?;
-    match Root::classify(&descriptor, &user.sid) {
-        Root::Strict => Ok(()),
-        Root::Protected { foreign, .. } if foreign.is_empty() => Ok(()),
-        _ => Err(REFUSED.into()),
+pub(super) fn private_acl(
+    descriptor: Snapshot,
+    user: &Identity,
+    inherited: Option<(&RawAcl, bool)>,
+) -> Result<RawAcl> {
+    let private = match Root::classify(&descriptor, &user.sid) {
+        Root::Strict => true,
+        Root::Protected { foreign, .. } => foreign.is_empty(),
+        _ => false,
+    };
+    let Dacl::Present(acl) = descriptor.dacl else {
+        return Err(REFUSED.into());
+    };
+    if !private {
+        // Sessions created by the host inherit their parent ACL. Accept only
+        // the exact inheritance of an already verified private parent.
+        let (parent, directory) = inherited.ok_or(REFUSED)?;
+        require(
+            descriptor.owner.as_deref() == Some(user.sid.as_slice())
+                && descriptor.control & DACL_PROTECTED == 0
+                && !acl.aces.is_empty()
+                && acl == inherited_acl(parent, directory, Some(&user.sid)),
+        )?;
     }
+    Ok(acl)
+}
+
+pub(super) fn private(handle: &Handle, user: &Identity) -> Result<RawAcl> {
+    private_acl(admission::read(handle)?.1, user, None)
 }
 
 fn stamp(file: &Handle) -> Result<String> {
@@ -59,7 +83,49 @@ fn valid_stage(stage: &str, name: &str) -> bool {
 
 const MAX_REQUEST: usize = 32767 * 4 + 2048;
 
-const MAX_PERMISSIONS_BYTES: usize = 1024 * 1024;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+// Keep in sync with src/shared/session-id.ts. The suffix is added here,
+// never supplied as a Windows path component by the host.
+fn valid_session_id(id: &str) -> bool {
+    if id.len() + ".jsonl".len() > 255 {
+        return false;
+    }
+    let uuid = match id
+        .strip_prefix("sub-")
+        .or_else(|| id.strip_prefix("a2a-wire-"))
+    {
+        None => id,
+        Some(rest) => {
+            let Some((key, uuid)) = rest.split_once('-') else {
+                return false;
+            };
+            if key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            {
+                return false;
+            }
+            uuid
+        }
+    };
+    uuid.len() == 36
+        && uuid.bytes().enumerate().all(|(index, b)| match index {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || matches!(b, b'a'..=b'f'),
+        })
+}
+
+fn validate_body(message: &str, body: &str, length: &str, hash: &str) -> Result<()> {
+    require(
+        (1..=MAX_BODY_BYTES).contains(&body.len())
+            && message.len() - body.len() <= 2048
+            && length == body.len().to_string()
+            && hash.len() == 44
+            && !body.contains('\0'),
+    )
+}
 
 /// Only one grant can be spent, inside the same stack frame that holds the
 /// verified handles. Never hand those handles to the transport.
@@ -70,51 +136,56 @@ pub fn replace_configuration(home_hex: &str, message: &str, grant: impl FnOnce()
 
 enum Source<'a> {
     Staged { leaf: &'a str, id: &'a str },
-    Permissions(&'a [u8]),
+    Owned(&'a [u8]),
 }
 
 fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) -> Result<u8> {
+    let session = message.starts_with("session-v1\n");
+    let session_name;
     let (
         home,
         sid,
         root_stamp,
-        config_stamp,
+        directory_stamp,
         marker_stamp,
         name,
         target_stamp,
         length,
         hash,
         source,
-    ) = if message.starts_with("permissions-v1\n") {
-        // Only the private core has a launch-bound home. This variant
-        // accepts neither a destination nor a caller-selected stage.
+    ) = if session || message.starts_with("permissions-v1\n") {
+        // Only the private core has a launch-bound home. Neither body
+        // variant accepts a path or a caller-selected stage.
         let home = home_hex.ok_or(REFUSED)?;
-        let fields: [&str; 7] = message
-            .splitn(7, '\n')
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| REFUSED)?;
-        let [_, sid, root, target, length, hash, body] = fields;
-        require(
-            (1..=MAX_PERMISSIONS_BYTES).contains(&body.len())
-                && message.len() - body.len() <= 2048
-                && length == body.len().to_string()
-                && hash.len() == 44
-                && !body.contains('\0')
-                && body.trim().starts_with('{')
-                && body.trim().ends_with('}'),
-        )?;
+        let mut fields = message.splitn(if session { 9 } else { 7 }, '\n').skip(1);
+        let mut next = || fields.next().ok_or(REFUSED);
+        let (sid, root) = (next()?, next()?);
+        let (directory, name) = if session {
+            let (sessions, id) = (next()?, next()?);
+            require(valid_session_id(id))?;
+            session_name = format!("{id}.jsonl");
+            (sessions, session_name.as_str())
+        } else {
+            ("", "permissions.json")
+        };
+        let (target, length, hash, body) = (next()?, next()?, next()?, next()?);
+        validate_body(message, body, length, hash)?;
+        require(if session {
+            body.ends_with('\n')
+        } else {
+            body.trim().starts_with('{') && body.trim().ends_with('}')
+        })?;
         (
             home,
             sid,
             root,
+            directory,
             "",
-            "",
-            "permissions.json",
+            name,
             target,
             length,
             hash,
-            Source::Permissions(body.as_bytes()),
+            Source::Owned(body.as_bytes()),
         )
     } else {
         require(
@@ -157,7 +228,7 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
         )
     };
     let permissions = name == "permissions.json";
-    require(!permissions || (config_stamp.is_empty() && marker_stamp.is_empty()))?;
+    require(!permissions || (directory_stamp.is_empty() && marker_stamp.is_empty()))?;
     require(!home.is_empty() && home.len() % 4 == 0 && home.len() / 4 <= 32767)?;
     let path = decode_hex(&ascii(home), home.len() / 2)
         .ok_or(REFUSED)?
@@ -187,7 +258,7 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
                     no_reparse: true,
                 },
                 root,
-                &ascii("config"),
+                &ascii(if session { "sessions" } else { "config" }),
                 true,
                 REFUSED,
             )?
@@ -219,24 +290,41 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
     };
     let verify = || -> Result<()> {
         chain.verify()?;
+        let mut session_acl = None;
         if let Some(marker) = &marker {
             regular(marker)?;
             require(stamp(marker)? == marker_stamp)?;
         } else {
-            private(root, &user)?;
+            let root_acl = private(root, &user)?;
+            if session {
+                session_acl = Some(private_acl(
+                    admission::read(directory)?.1,
+                    &user,
+                    Some((&root_acl, true)),
+                )?);
+            }
         }
-        if permissions {
+        if permissions || session {
             // A sibling log or workspace may change the root clock at any time.
             // Require the sealed object and freshly verify its DACL on each pass.
             require(admission::identity_key(admission::identity(root)?) == root_stamp)?;
+            if session {
+                require(
+                    admission::identity_key(admission::identity(directory)?) == directory_stamp,
+                )?;
+            }
         } else {
             private(directory, &user)?;
-            require(stamp(root)? == root_stamp && stamp(directory)? == config_stamp)?;
+            require(stamp(root)? == root_stamp && stamp(directory)? == directory_stamp)?;
         }
-        match open_file(name, READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL)? {
+        let access = READ_ATTRIBUTES | SYNCHRONIZE | if session { READ_CONTROL } else { 0 };
+        match open_file(name, access, SHARE_ALL)? {
             None => require(target_stamp.is_empty()),
             Some(handle) => {
                 regular(&handle)?;
+                if let Some(acl) = &session_acl {
+                    private_acl(read_descriptor(&handle)?.1, &user, Some((acl, false)))?;
+                }
                 require(stamp(&handle)? == target_stamp)
             }
         }
@@ -250,9 +338,14 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
             require(format!("{}:{}:{birth}", facts.volume, facts.index()) == id)?;
             stage
         }
-        Source::Permissions(_) => {
+        Source::Owned(_) => {
             verify()?;
-            let leaf = ascii(&format!(".permissions.json.{}.tmp", unique_suffix()?));
+            let prefix = if session {
+                "session"
+            } else {
+                "permissions.json"
+            };
+            let leaf = ascii(&format!(".{prefix}.{}.tmp", unique_suffix()?));
             creation
                 .relative(
                     &HomeOpen {
@@ -274,7 +367,7 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
     // through the same handle-only cleanup. A caller-owned stage stays its own.
     let check_stage = || -> Result<()> {
         regular(&stage)?;
-        if matches!(source, Source::Permissions(_)) {
+        if matches!(source, Source::Owned(_)) {
             let (_, descriptor) = read_descriptor(&stage)?;
             require(matches!(
                 Root::classify(&descriptor, &user.sid),
@@ -284,7 +377,7 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
         Ok(())
     };
     let commit = || -> Result<u8> {
-        if let Source::Permissions(body) = source {
+        if let Source::Owned(body) = source {
             check_stage()?;
             write_all(stage.raw(), body).map_err(Error::system(REFUSED))?;
             flush(stage.raw()).map_err(Error::system(REFUSED))?;
@@ -316,7 +409,7 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
         )
     };
     let result = commit();
-    if matches!(source, Source::Permissions(_)) && !matches!(result, Ok(b'C')) {
+    if matches!(source, Source::Owned(_)) && !matches!(result, Ok(b'C')) {
         require(discard_home_entry(&stage))?;
     }
     result
@@ -369,5 +462,65 @@ mod tests {
         let message =
             "permissions-v1\nS-1\nroot\n\n2\nRBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=\n{}";
         assert!(replace(None, message, || panic!("unbound request")).is_err());
+    }
+
+    #[test]
+    fn only_the_core_accepts_session_bodies() {
+        let message = "session-v1\nS-1\nr\nd\n12345678-1234-1234-1234-123456789abc\n\n1\nAb\n\n";
+        assert!(replace(None, message, || panic!("unbound session")).is_err());
+        let max = "x".repeat(MAX_BODY_BYTES);
+        assert!(validate_body(&max, &max, "1048576", &"0".repeat(44)).is_ok());
+        let too_large = format!("{max}\n");
+        assert!(validate_body(&too_large, &too_large, "1048577", &"0".repeat(44)).is_err());
+    }
+
+    #[test]
+    fn inherited_session_acl_requires_exact_parent_grants_and_owner() {
+        let user = Identity::current().unwrap();
+        let root = super::super::root::private_acl(&user.sid);
+        for directory in [true, false] {
+            let acl = inherited_acl(&root, directory, Some(&user.sid));
+            let snapshot = |owner, acl| Snapshot {
+                owner,
+                group: None,
+                control: super::super::descriptor::DACL_PRESENT,
+                dacl: Dacl::Present(acl),
+            };
+            let check = |s| private_acl(s, &user, Some((&root, directory)));
+            assert!(check(snapshot(Some(user.sid.clone()), acl.clone())).is_ok());
+            assert!(check(snapshot(None, acl.clone())).is_err());
+            let mut extra = acl;
+            extra.aces.push(root.aces[0].clone());
+            assert!(check(snapshot(Some(user.sid.clone()), extra)).is_err());
+        }
+    }
+
+    #[test]
+    fn session_names_follow_the_host_grammar_before_appending_jsonl() {
+        let id = "12345678-1234-1234-1234-123456789abc";
+        for prefix in ["", "sub-a1-", "a2a-wire-9z-"] {
+            assert!(valid_session_id(&format!("{prefix}{id}")));
+        }
+        for prefix in [
+            "sub--",
+            "sub-A-",
+            "a2a-wire-z_-",
+            "a2a-",
+            r"..\",
+            "x:",
+            "a/",
+            "sub-a-b-",
+        ] {
+            assert!(!valid_session_id(&format!("{prefix}{id}")));
+        }
+        for invalid in [
+            id.to_uppercase(),
+            format!("{id}.jsonl"),
+            format!("{id}:x"),
+            id.replace('-', "a"),
+            format!("sub-{}-{id}", "z".repeat(220)),
+        ] {
+            assert!(!valid_session_id(&invalid));
+        }
     }
 }

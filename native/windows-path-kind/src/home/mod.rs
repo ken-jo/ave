@@ -10,6 +10,8 @@ mod managed;
 pub(crate) mod offpath;
 #[cfg(test)]
 mod owned_tests;
+#[allow(dead_code)]
+pub(crate) mod profile;
 pub(crate) mod protocol;
 mod recovery;
 pub(crate) mod replace;

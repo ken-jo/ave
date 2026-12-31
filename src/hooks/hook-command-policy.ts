@@ -99,7 +99,7 @@ export function createHookCommandAuthorizer(deps: {
         finalInput: args, executionCwd: cwd, allowedDirectories: [projectDir], sensitivePathsAdjacent: [],
         trustOrigin, permissionDecision: result, evaluationContext, hostShellExecutionPlan: plan,
       }, { hookId: hook.id, event: payload.hookType }, { lane: result.reviewer.route, abortSignal });
-      result = deps.permissionManager.resolveReviewedPermission(result, review);
+      result = await deps.permissionManager.resolveReviewedPermission(result, review, { signal: abortSignal });
     }
     if (abortSignal?.aborted) return { decision: "deny", reason: "Hook command was cancelled" };
     if (result.decision === "deny") return { decision: "deny", reason: result.reason };

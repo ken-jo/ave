@@ -64,6 +64,8 @@ function bindOwner(): () => void {
   };
 }
 
+export { bindOwner as bindAveHomeConfigurationOwner };
+
 function homeKey(home: string): string {
   return process.platform === "win32" ? resolve(home).toLowerCase() : resolve(home);
 }

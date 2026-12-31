@@ -29,8 +29,32 @@ export class WindowsQueryCore {
 
   constructor(private readonly binary: string, private readonly digest: string, private readonly home?: string) {}
 
+  #profileEpoch?: number;
+  get ownsProfile(): boolean {
+    return !this.#closed && this.#profileEpoch !== undefined && this.#core?.state === "ready" && this.#core.epoch === this.#profileEpoch;
+  }
+
+  async acquireProfile(attachReader: () => void): Promise<void> {
+    if (this.#closed || !this.home || this.#profileEpoch !== undefined) throw new Error("Profile owner unavailable");
+    this.#ready ??= this.#start();
+    const core = await this.#ready;
+    const epoch = core.epoch;
+    await core.windowsProfile(epoch, "reserve");
+    attachReader();
+    await core.windowsProfile(epoch, "confirm");
+    this.#profileEpoch = epoch;
+    if (!this.ownsProfile) throw new Error("Profile owner lost");
+  }
+
+  async decidePolicy(evidence: string): Promise<string> {
+    if (!this.ownsProfile) throw new Error("Policy owner unavailable");
+    const decision = await this.#core!.windowsPolicy(this.#profileEpoch!, evidence);
+    if (!this.ownsProfile) throw new Error("Policy owner changed");
+    return decision;
+  }
+
   jobImage(): { binary: string; digest: string } {
-    if (this.#closed) throw new Error("Windows execution owner stopped");
+    if (this.#closed || (this.#profileEpoch !== undefined && !this.ownsProfile)) throw new Error("Windows execution owner stopped");
     return { binary: this.binary, digest: this.digest };
   }
 

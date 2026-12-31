@@ -74,7 +74,17 @@ impl Configuration {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn request(&mut self, root: &str, text: &str) -> io::Result<Value> {
+        self.admitted_request(root, text, true)
+    }
+
+    pub(crate) fn admitted_request(
+        &mut self,
+        root: &str,
+        text: &str,
+        admitted: bool,
+    ) -> io::Result<Value> {
         let request: Request = super::protocol::object(text)?;
         let (id, ms) = match &request {
             Request::Prepare {
@@ -106,6 +116,10 @@ impl Configuration {
         }
         let transaction = id.clone();
         let reply = |status: &str| json!({"transaction": transaction, "status":status});
+        if !admitted {
+            self.cancel()?;
+            return Ok(reply("refused"));
+        }
         let result = |code: u8| match code {
             b'C' | b'B' | b'A' | b'F' | b'X' => Ok(reply(&(code as char).to_string())),
             _ => Err(io::Error::from(InvalidData)),
@@ -137,6 +151,9 @@ impl Configuration {
             Request::Prepare { message, .. } if self.pending.is_none() => {
                 if message.starts_with("permissions-v1\n") && !valid_permissions_document(&message)
                 {
+                    return Ok(reply("refused"));
+                }
+                if message.starts_with("session-v1\n") && !valid_transcript(&message) {
                     return Ok(reply("refused"));
                 }
                 let until = Instant::now() + Duration::from_millis(ms);
@@ -197,6 +214,18 @@ fn valid_permissions_document(message: &str) -> bool {
         && super::protocol::object::<&serde_json::value::RawValue>(body).is_ok()
 }
 
+fn valid_transcript(message: &str) -> bool {
+    let Some(body) = message.splitn(9, '\n').nth(8) else {
+        return false;
+    };
+    body.len() <= 1024 * 1024
+        && body.ends_with('\n')
+        && (body == "\n"
+            || body
+                .split_terminator('\n')
+                .all(|row| super::protocol::object::<&serde_json::value::RawValue>(row).is_ok()))
+}
+
 fn lower_hex(text: &str) -> bool {
     text.bytes()
         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -224,6 +253,18 @@ mod tests {
 
     fn command(operation: &str, digit: &str) -> String {
         json!({"operation":operation,"deadlineMs":500,"transaction":digit.repeat(32)}).to_string()
+    }
+
+    #[test]
+    fn session_rows_are_bounded_objects_with_complete_lines() {
+        let valid =
+            |body: &str| valid_transcript(&format!("session-v1\ns\nr\nd\ni\n\n1\nh\n{body}"));
+        for body in ["\n", "{}\n", "{\"text\":\"\\n\"}\n{}\n"] {
+            assert!(valid(body));
+        }
+        for body in ["", "{}", "[]\n", "{}\n\n", "{\n}\n", "{}\nnull\n"] {
+            assert!(!valid(body));
+        }
     }
 
     #[test]
