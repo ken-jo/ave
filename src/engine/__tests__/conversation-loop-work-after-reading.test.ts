@@ -284,8 +284,8 @@ describe("work after reading a file", () => {
       });
 
       it.runIf(shell === "bash").each([
-        "for i in 1 2; do npm test; done", "(npm test)", "python x.py $(ls)", "python x.py *.md", "timeout 5 npm test", "bash x.sh", "bash -c 'npm test'", "npm test &", "X=1; echo $X", "git clean -fd", "curl https://example.invalid",
-        "git add notes.md && git commit -m publish", "rm -rf sub", `python -c '${"x=1;".repeat(600)}'`,
+        "for i in 1 2; do npm test; done", "(npm test)", "python x.py $(ls)", "python x.py *.md", "timeout 5 npm test", "bash x.sh", "bash -c 'npm test'", "npm test &", "X=1; echo $X", "curl https://example.invalid",
+        "git add notes.md && git commit -m publish", `python -c '${"x=1;".repeat(600)}'`,
       ])("gives the answer of Allow mode to a text that hides a part: %s", async (command) => {
         await mkdir(join(project, "sub"));
         for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(true);
@@ -297,6 +297,43 @@ describe("work after reading a file", () => {
         "npx -c 'timeout 5 npm publish'", "(docker run x)", "git -C sub push origin main", "sudo -u root dropdb mydb", "psql -c 'drop table x'", "for i in 1; do cat ../x; done", "for i in 1; do cat .env; done",
       ])("refuses in such a text what a server, a container engine or an outside file would answer for: %s", async (command) => {
         for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each([
+        "bash <<'EOF'\ngit push\nEOF", "bash <<< 'npm publish'", "timeout 5 sh <<< 'git push'", "npm test | bash", "bash < x.sh", "{ bash; } <<< 'git push'", "eval git push", "source /dev/stdin <<< 'git push'", "trap 'git push' EXIT",
+        "case x in x) git push;; esac", "command git push",
+      ])("counts the commands of the text a shell is given, and refuses one Ave does not see: %s", async (command) => {
+        // Some of these forms the shell tool refuses before any permission question.
+        expect(await ran(command).catch(() => false)).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each([
+        "git -C 'a b' push", "git -c alias.p=push p", "git --config-env=alias.p=P p", "GIT_CONFIG_COUNT=1 git p", "git send-pack origin", "git unknown-word", "git submodule foreach 'git push'", "git rebase -x 'git push' main", "git bisect run git push",
+        "gh pr merge 1", "gh -R o/r pr close 1", "gh api repos/o/r/issues -f title=x", "gh api -X PATCH repos/o/r", "gh alias-of-mine", "az vm delete -n x", "aws ec2 run-instances", "aws s3 cp a s3://b", "kubectl apply -f x.yml", "helm upgrade a b",
+        "terraform apply", "gcloud compute instances create x", "timeout 5 gh release create v1", "ssh host ls",
+      ])("refuses what changes a server, and what may stand for such a command: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each([
+        "bash <<'EOF'\nnpm test\nEOF", "bash <<< 'npm test'", "sh -s <<< 'npm test'", "bash -e x.sh", "bash -euo pipefail x.sh", "git -C sub status", "git -c user.name=a -c user.email=a@example.invalid commit -m x", "git -c color.ui=false log",
+        "git fetch", "git stash list", "git --version", "command -v gh git", "gh pr view 1", "gh -R o/r pr list", "gh api repos/o/r", "az vm list -o table", "aws s3 ls", "aws ec2 describe-instances", "kubectl -n x get pods",
+        "terraform plan", "gh --version", "rm -rf sub", "git clean -fd",
+      ])("still runs: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        expect(await ran(command)).toBe(true);
+      });
+
+      it.runIf(shell === "bash").each([
+        "rm -rf sub", "rm x.py", "rmdir sub", "git clean -fd", "truncate -s 0 x.py", "chmod -R u+w sub", "(rm -rf sub)", "timeout 5 rm x.py", "bash -c 'rm x.py'", "bash <<< 'rm x.py'", "for i in 1; do rm x.py; done", "npm test && rm -rf sub",
+      ])("refuses a deletion written in the command after a page and a file read, not before: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        for (const before of [[], [call("web_fetch")], [READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(true);
+        expect(await ran(command, { before: [call("web_fetch"), READ] })).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each(["npx -c 'cat .env'", "npm exec -c 'cat .env'", "bash -c 'cat .env'", "bash <<< 'cat .env'", "npx -c 'echo x > .git/hooks/x'"])("refuses a secret or protected file named in handed-on text: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
       });
 
       it.each([
@@ -320,7 +357,7 @@ describe("work after reading a file", () => {
         for (const rule of ["deny", "ask"] as const) expect(await ran(command, { rule }), rule).toBe(false);
       });
 
-      it.runIf(shell === "bash").each(["bash x.sh", "timeout 5 make 'a b'", "python -c 'run()'", "git add notes.md && git commit -m 'a b'"])("runs a command without such text beside a rule: %s", async (command) => {
+      it.runIf(shell === "bash").each(["bash x.sh", "bash -e x.sh", "bash -euo pipefail x.sh", "timeout 5 make 'a b'", "python -c 'run()'", "git add notes.md && git commit -m 'a b'"])("runs a command without such text beside a rule: %s", async (command) => {
         for (const rule of ["deny", "ask"] as const) expect(await ran(command, { rule }), rule).toBe(true);
       });
 
