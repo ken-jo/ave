@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import {
   isClaudeCodeSubscriptionProviderId,
   claudeCodeSubscriptionStatus,
@@ -177,6 +178,8 @@ function connectedClaudeClient(): ClaudeCodeSubscriptionClient {
       executable: "/approved/claude", identity: "approved-runtime",
       verify: vi.fn(async () => undefined), discard: vi.fn(async () => undefined),
     })),
+    startBrowserLogin: vi.fn(async () => claudeCodeSubscriptionStatus("unverified", "signed-out", "2.1.0")),
+    logout: vi.fn(async () => claudeCodeSubscriptionStatus("unverified", "signed-out", "2.1.0")),
     getRuntimePaths: vi.fn(() => ({
       runtimeHome: "/isolated/claude-home",
       workspaceDir: "/isolated/claude-workspace",
@@ -200,6 +203,25 @@ async function claudeService() {
   });
   return { service, opened };
 }
+
+describe("the cache marker across accounts", () => {
+  it.each([
+    ["a sign-out", (service: SubscriptionRuntimeService) => service.logout("claude-code")],
+    ["a new sign-in", (service: SubscriptionRuntimeService) => service.startLogin("claude-code", "browser")],
+  ])("forgets the lifetime and the refusals on %s", async (_name, change) => {
+    const { service, opened } = await claudeService();
+    await service.openTextSession({ kind: "subscription", provider: "claude-code" });
+    const marks = requiredFixture(opened[0]?.cacheMarks);
+    marks.learn("1h");
+    expect(marks.take()).toBe("1h");
+    marks.refused(); marks.refused();
+    expect(marks.take()).toBeUndefined();
+    await change(service);
+    expect(marks.take()).toBeUndefined();
+    marks.learn("5m");
+    expect(marks.take()).toBe("5m");
+  });
+});
 
 describe("subscription model choice through the installed CLI", () => {
   it("offers only chat models listed by the catalog", async () => {

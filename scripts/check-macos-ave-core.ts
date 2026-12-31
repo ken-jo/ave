@@ -17,7 +17,7 @@ import { createClient, restart } from "./lib/macos-ave-core-client.js";
 import { createMacosAveCoreLauncher, packageMacosAveCore } from "./lib/macos-ave-core-package.mjs";
 
 const appName = "AveCoreTrial";
-const endings = ["quit", "owner-loss", "restart", "independent-restart", "shutdown-loss"] as const;
+const endings = ["quit", "owner-loss", "restart", "independent-restart", "shutdown-loss", "client-refusal"] as const;
 
 async function assemble(root: string, appBundle: string) {
   const runtime = createRequire(import.meta.url).resolve("electron/package.json");
@@ -50,11 +50,22 @@ async function assemble(root: string, appBundle: string) {
   const hash = createHash("sha256").update(getRawHeader(archive).headerString).digest("hex");
   const integrity = { "Resources/app.asar": { algorithm: "SHA256", hash } };
   execFileSync("/usr/bin/plutil", ["-replace", "ElectronAsarIntegrity", "-json", JSON.stringify(integrity), info]);
-  for (const target of [core.executable, appBundle]) {
-    execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", target]);
-    execFileSync("/usr/bin/codesign", ["--verify", "--strict", target]);
-  }
   const options = { appBundle, imageSha256: core.imageSha256 };
+  const plist = join(root, "core.plist");
+  function seal(entries: string) {
+    writeFileSync(plist, `<plist version="1.0"><dict>${entries}</dict></plist>`);
+    for (const target of [core.executable, appBundle]) {
+      const extra = target === core.executable ? ["--options", "runtime", "--entitlements", plist] : [];
+      execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", ...extra, target]);
+      execFileSync("/usr/bin/codesign", ["--verify", "--strict", target]);
+    }
+  }
+  // Never launch the negative control. Seal and verify the empty policy before starting any client.
+  seal("<key>com.apple.security.app-sandbox</key><true/>");
+  const launcher = createMacosAveCoreLauncher({ ...options, allowAdHoc: true });
+  assert.throws(() => launcher.verify(), /Unexpected macOS core entitlements/u);
+  seal("");
+  assert.equal(launcher.verify().signing, "ad-hoc");
   assert.throws(() => createMacosAveCoreLauncher(options).verify(), /Ad hoc signing requires an explicit trial/u);
   return { executable, core: core.executable, imageSha256: core.imageSha256 };
 }
@@ -119,10 +130,11 @@ async function run(root: string, appBundle: string, trial: Awaited<ReturnType<ty
     timedOut = true;
     app.kill("SIGKILL");
   }, 30_000);
-  const expected = ending === "independent-restart" ? [2, 1] : ending === "restart" ? [2] : [1];
+  const expected = ending === "client-refusal" ? [1, 1, 1, 1, 1] :
+    ending === "independent-restart" ? [2, 1] : ending === "restart" ? [2] : [1];
   let epochs = 0;
   let event: string | undefined;
-  let checks: { rejected: number; replayed: number; survivorPings: number } | undefined;
+  let checks: unknown;
   let companion: Awaited<ReturnType<typeof checkOwnerLoss>> | undefined;
   let pids: number[] = [];
   const start = performance.now();
@@ -134,7 +146,12 @@ async function run(root: string, appBundle: string, trial: Awaited<ReturnType<ty
       event = receipt.event;
       assert.deepEqual(receipt.epochs, expected);
       epochs = expected.reduce((total, count) => total + count, 0);
-      if (ending === "independent-restart" || ending === "restart") {
+      if (ending === "client-refusal") {
+        checks = receipt.checks;
+        assert.deepEqual(checks, {
+          refused: ["old-version", "wrong-key", "instance-lock"], restrictedWrites: 0, survivorPings: 4, freshPings: 1,
+        });
+      } else if (ending === "independent-restart" || ending === "restart") {
         checks = receipt.checks;
         const independent = ending === "independent-restart";
         assert.deepEqual(checks, { rejected: independent ? 8 : 1, replayed: 0, survivorPings: independent ? 8 : 0 });
@@ -187,7 +204,7 @@ async function main() {
     }
     console.log(JSON.stringify({
       protocol: CORE_PROTOCOL_VERSION, signing: "ad-hoc", releaseVerification: "rejected", imageSha256: trial.imageSha256,
-      ownership: "private-per-client", results,
+      ownership: "private-per-client", extraEntitlements: "rejected", results,
     }));
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 3 });

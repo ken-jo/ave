@@ -20,6 +20,8 @@ import {
 import {
   CLAUDE_CODE_MAX_OUTPUT_BYTES,
   CLAUDE_CODE_MCP_SERVER_NAME,
+  claudeCodeBlockInput,
+  type ClaudeCodeCacheMarks,
   claudeCodePrintArgs,
   ClaudeCodeStream,
   ClaudeCodeStreamError,
@@ -44,6 +46,8 @@ export interface ClaudeCodeConversationRuntimeOptions {
   readonly bridge: SubscriptionToolBridge;
   // A model the service validated against `listModels`; absent: the CLI's default.
   readonly model?: string;
+  // Shared by the conversations of one service; absent: the chat is sent without a cache marker.
+  readonly cacheMarks?: ClaudeCodeCacheMarks;
   readonly spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   readonly platform?: NodeJS.Platform;
 }
@@ -70,6 +74,12 @@ function streamFailure(error: unknown): ClaudeCodeSubscriptionError {
     ? new ClaudeCodeSubscriptionError(STREAM_FAILURE_CODES[error.failure], error.reason) : operationFailed("output");
 }
 
+// CLIs before 2.1.300 report a refused request only as an unspecified service failure.
+function mayRefuseMarker(error: unknown): boolean {
+  return error instanceof ClaudeCodeSubscriptionError && (error.code === "claude-code-request-rejected"
+    || (error.code === "claude-code-operation-failed" && error.reason === "service-unknown"));
+}
+
 function abortError(): Error {
   const error = new Error("subscription-runtime-aborted");
   error.name = "AbortError";
@@ -89,7 +99,37 @@ export class ClaudeCodeConversationRuntime {
       spawnManaged(command, args, spawnOptions, { label: "claude-code-conversation" }));
   }
 
-  async *streamTurn(text: string, signal?: AbortSignal, attachments?: readonly unknown[]): AsyncIterable<StreamEvent> {
+  /** `blocks` join to `text`. They let the service reuse the unchanged part of the chat; when that is not possible, `text` is sent as before. */
+  async *streamTurn(
+    text: string, signal?: AbortSignal, attachments?: readonly unknown[], blocks?: readonly string[],
+  ): AsyncIterable<StreamEvent> {
+    const marks = this.options.cacheMarks;
+    const lifetime = blocks && blocks.length > 1 && !attachments?.length ? marks?.take() : undefined;
+    if (blocks && marks && lifetime) {
+      let began = false;
+      try {
+        for await (const event of this.sendTurn(text, signal, attachments, claudeCodeBlockInput(blocks, lifetime))) {
+          if (!began) marks.accepted();
+          began = true;
+          yield event;
+        }
+        return;
+      } catch (error) {
+        if (began || !mayRefuseMarker(error)) throw error;
+      }
+      marks.retrying();
+      for await (const event of this.sendTurn(text, signal, attachments)) {
+        if (event.type === "message_complete") marks.refused();
+        yield event;
+      }
+      return;
+    }
+    yield* this.sendTurn(text, signal, attachments);
+  }
+
+  private async *sendTurn(
+    text: string, signal?: AbortSignal, attachments?: readonly unknown[], blockInput?: string,
+  ): AsyncIterable<StreamEvent> {
     if (attachments?.length) throw new SubscriptionAttachmentTransportError("subscription-attachment-not-supported");
     if (this.stopped || this.running || typeof text !== "string" || !text.trim()
       || Buffer.byteLength(text, "utf8") > CLAUDE_CODE_MAX_PROMPT_BYTES) throw operationFailed();
@@ -151,9 +191,10 @@ export class ClaudeCodeConversationRuntime {
       assertActive();
       const toolNames = claudeCodeMcpToolNames(bridge.tools);
       const stream = new ClaudeCodeStream(toolNames, this.options.onPlanUsage);
-      const completed = (stopReason: "tool_use" | "end_turn" | "max_tokens"): StreamEvent => ({
-        type: "message_complete", stopReason, ...(stream.context ? { subscriptionContext: stream.context } : {}),
-      });
+      const completed = (stopReason: "tool_use" | "end_turn" | "max_tokens"): StreamEvent => {
+        this.options.cacheMarks?.learn(stream.cacheLifetime);
+        return { type: "message_complete", stopReason, ...(stream.context ? { subscriptionContext: stream.context } : {}) };
+      };
       bridge.setHandler((call) => {
         if (!stream.initialized || toolBoundary || failure || ended || this.stopped || signal?.aborted) throw operationFailed();
         stream.acceptHostCall();
@@ -173,7 +214,7 @@ export class ClaudeCodeConversationRuntime {
       const proxy = await subscriptionProxyEnvironment("claude");
       const executable = await this.options.resolveRuntime();
       assertActive();
-      const spawned = this.spawn(executable, claudeCodePrintArgs(configPath, toolNames, this.options.model), {
+      const spawned = this.spawn(executable, claudeCodePrintArgs(configPath, toolNames, this.options.model, blockInput !== undefined), {
         cwd: workspaceDir,
         env: { ...sanitizedClaudeCodeEnvironment(runtimeHome, process.env, this.options.platform, runtimeTempDir,
           claudeCodeAccount(this.options.platform)), ...proxy },
@@ -254,7 +295,7 @@ export class ClaudeCodeConversationRuntime {
       });
       if (!spawned.stdin || !spawned.stdout || !spawned.stderr) fail(operationFailed());
       assertActive();
-      spawned.stdin!.end(text, (error?: Error | null) => { if (error) fail(operationFailed()); });
+      spawned.stdin!.end(blockInput ?? text, (error?: Error | null) => { if (error) fail(operationFailed()); });
       yield* queue;
     } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
